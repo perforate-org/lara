@@ -96,6 +96,26 @@ fn detaching_removes_every_edge_and_reports_its_true_halves() {
     check(&g);
 }
 
+/// A deleted id never names another node, even when it was the newest and the graph is
+/// reopened. Users key state by node id and drop it once a delete is old enough (the Gleaph
+/// vector index collects deleted clocks), which is sound only because of this.
+#[test]
+fn a_deleted_newest_id_is_not_reissued_even_after_reopen() {
+    let backing = Backing::default();
+    {
+        let mut g = backing.create(3);
+        detach_fully(&mut g, v(2), 1);
+        assert_eq!(g.node_count(), 3);
+        assert_eq!(g.add_node(&[]), Ok(v(3)));
+        detach_fully(&mut g, v(3), 1);
+    }
+    let mut g = backing.open();
+    assert_eq!(g.node_state(v(3)), Ok(NodeState::Deleted));
+    assert_eq!(g.add_node(&[]), Ok(v(4)));
+    assert_eq!(g.node_count(), 5);
+    check(&g);
+}
+
 #[test]
 fn a_step_needs_a_detaching_node_and_an_isolated_one_finishes_at_once() {
     let backing = Backing::default();
