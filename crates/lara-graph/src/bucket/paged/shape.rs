@@ -14,6 +14,9 @@
 //! - [`entry_index`] is where a data page's path crosses a node: the path entry at each level is
 //!   the one `holes` counts on (`holes::on_path`), sitting in the node its parent entry points to
 //!   (`lemma_in_parent`), and the top's is within the top (`lemma_top_index`).
+//! - A data page's node at a level holds a page before it unless the page starts it, its number
+//!   a multiple of the node's span (`lemma_shared`), which is how `growth` finds the nodes to
+//!   make.
 //! - A node `growth` makes fresh for a new last data page, which has no hole, is right to start
 //!   with a count of zero (`lemma_fresh_node`).
 
@@ -52,7 +55,7 @@ pub(crate) open spec fn fan(n: nat) -> nat
     }
 }
 
-proof fn lemma_fan_values()
+pub(crate) proof fn lemma_fan_values()
     ensures
         fan(0) == 1,
         fan(1) == 512,
@@ -119,7 +122,7 @@ pub(crate) proof fn lemma_in_parent(p: int, level: nat)
 pub(crate) proof fn lemma_top_index(p: int, pages: u32)
     requires
         0 <= p < pages,
-        pages <= MAX_PAGES,
+        pages <= fan(3),
     ensures
         on_path(p, depth_spec(pages)) < FANOUT,
         on_path(p, depth_spec(pages)) % FANOUT as int == on_path(p, depth_spec(pages)),
@@ -138,6 +141,52 @@ pub(crate) proof fn lemma_top_index(p: int, pages: u32)
     ;
 }
 
+/// Whether data page `number`'s node at `level` (below the top) holds a data page before it:
+/// whether it already exists when `number` is appended.
+pub(crate) open spec fn shared(number: int, level: nat) -> bool {
+    exists|q: int| 0 <= q < number && #[trigger] on_path(q, level + 1) == on_path(number, level + 1)
+}
+
+/// A node holds a page before data page `number` unless `number` starts it.
+pub(crate) proof fn lemma_shared(number: int, level: nat)
+    requires
+        number >= 0,
+        level >= 1,
+    ensures
+        shared(number, level) <==> number % fan(level) as int != 0,
+{
+    let f = fan(level) as int;
+    lemma_fan_positive(level);
+    lemma_on_path_div(number, level + 1);
+    let k = number / f;
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(number, f);
+    if number % f != 0 {
+        let q = number - 1;
+        lemma_on_path_div(q, level + 1);
+        assert(q == k * f + (number % f - 1)) by (nonlinear_arith)
+            requires
+                number == f * k + number % f,
+                q == number - 1,
+        ;
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(q, f, k, number % f - 1);
+        assert(on_path(q, level + 1) == on_path(number, level + 1));
+    } else {
+        assert forall|q: int| 0 <= q < number implies #[trigger] on_path(q, level + 1) != on_path(
+            number,
+            level + 1,
+        ) by {
+            lemma_on_path_div(q, level + 1);
+            assert(number - 1 == (k - 1) * f + (f - 1)) by (nonlinear_arith)
+                requires
+                    number == f * k + number % f,
+                    number % f == 0,
+            ;
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(number - 1, f, k - 1, f - 1);
+            vstd::arithmetic::div_mod::lemma_div_is_ordered(q, number - 1, f);
+        }
+    }
+}
+
 /// Fewest levels with `pages` under one top node.
 pub(crate) open spec fn depth_spec(pages: u32) -> nat {
     if pages <= fan(1) {
@@ -152,7 +201,7 @@ pub(crate) open spec fn depth_spec(pages: u32) -> nat {
 /// The depth fits `pages` and is the least that does; never more than [`MAX_DEPTH`].
 pub(crate) proof fn lemma_depth(pages: u32)
     requires
-        pages <= MAX_PAGES,
+        pages <= fan(3),
     ensures
         1 <= depth_spec(pages) <= MAX_DEPTH,
         pages <= fan(depth_spec(pages)),
@@ -259,7 +308,7 @@ pub(crate) fn data_pages(stored: u32) -> u32 {
 /// Index levels needed for `pages` data pages.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        pages <= MAX_PAGES,
+        pages <= fan(3),
     ensures
         r == depth_spec(pages),
 ))]
@@ -274,7 +323,7 @@ pub(super) fn depth(pages: u32) -> u32 {
         invariant
             1 <= depth <= 3,
             reach == fan(depth as nat),
-            pages <= MAX_PAGES,
+            pages <= fan(3),
             fan(1) == 512,
             fan(2) == 262144,
             fan(3) == 134217728,

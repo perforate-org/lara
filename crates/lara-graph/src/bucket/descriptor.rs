@@ -190,6 +190,7 @@ impl Beside {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) struct Paged {
     /// The top level of the page index.
     pub(crate) index: Extent,

@@ -253,6 +253,15 @@ impl Extent {
         self.class
     }
 
+    /// Bytes the extent holds: its class's.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_len(),
+    ))]
+    pub(crate) fn len(self) -> u32 {
+        self.class.bytes()
+    }
+
     /// A whole page as an extent.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
@@ -277,10 +286,6 @@ impl Extent {
             corrupt("extent index");
         }
         Self::at(page, index, class)
-    }
-
-    pub(crate) fn len(self) -> u32 {
-        self.class.bytes()
     }
 
     /// Where the extent starts in the memory.
@@ -346,6 +351,11 @@ impl Extent {
 
     pub(crate) closed spec fn spec_class(self) -> ByteClass {
         self.class
+    }
+
+    /// Bytes the extent holds.
+    pub(crate) closed spec fn spec_len(self) -> u32 {
+        class::bytes(self.class)
     }
 }
 

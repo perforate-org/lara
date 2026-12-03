@@ -24,9 +24,10 @@
 //! - [`first_hole_in`] finds the first hole among stored slots, as `first_tombstone` searches
 //!   each window it reads for a filled hole's successor.
 //!
-//! Which entries lie on a page's path, and that fresh nodes start at zero, is `shape`'s. Trusted,
-//! not proved: that reads and writes reach the entries and slots they name (`walk`, `path`,
-//! `link_path`, the windows `first_tombstone` reads), and `growth`'s choice of fresh levels.
+//! Which entries lie on a page's path, and that fresh nodes start at zero, is `shape`'s; which
+//! nodes appending a page makes is `growth`'s. Trusted, not proved: that reads and writes reach
+//! the entries and slots they name (`walk`, `path`, `link_path`, the windows `first_tombstone`
+//! reads).
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
