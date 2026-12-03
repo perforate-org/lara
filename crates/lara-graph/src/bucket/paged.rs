@@ -40,8 +40,10 @@ use core::ops::{ControlFlow, Range};
 use vstd::prelude::verus_spec;
 
 mod growth;
+mod holes;
 
 pub(crate) use growth::append_page;
+pub(crate) use holes::merged_holes;
 
 /// Bytes per index entry.
 const ENTRY: usize = 8;
@@ -51,6 +53,7 @@ pub(crate) const ENTRY_BYTES: u32 = 8;
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) const FANOUT: u32 = 4096 / ENTRY_BYTES;
 /// The first-hole slot of a page without holes.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) const NO_HOLE: u16 = 1024;
 
 /// A data page, its tombstone count and the slot of its first hole ([`NO_HOLE`] for none). A
@@ -382,23 +385,15 @@ fn rewrite_leaf<M: Memory>(
     let old = decode(view.read_array(at));
     let new = make(old);
     store.write(at, &encode(new));
-    let mut gained = match (fillable(1, old), fillable(1, new)) {
-        (false, true) => Some(true),
-        (true, false) => Some(false),
-        (true, true) | (false, false) => None,
-    };
+    // Up the path, each count changes only while the one below starts or stops being zero.
+    let mut gained = holes::gained(old, new);
     for &above in path.entries().iter().rev().skip(1) {
-        let Some(gain) = gained else { break };
+        let Some(flip) = gained else { break };
         let entry = decode(view.read_array(above));
-        let count = if gain {
-            entry.tombstones.checked_add(1)
-        } else {
-            entry.tombstones.checked_sub(1)
-        }
-        .unwrap_or_else(|| corrupt("index hole count"));
+        let (count, next) =
+            holes::carry(entry.tombstones, flip).unwrap_or_else(|| corrupt("index hole count"));
         store.write(above, &encode(Leaf::node(entry.present(), count)));
-        // The node above sees a change only when this one starts or stops having holes.
-        gained = ((entry.tombstones == 0) != (count == 0)).then_some(gain);
+        gained = next;
     }
     old
 }
@@ -439,13 +434,8 @@ pub(crate) fn data_page<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u
 
 /// Records that the edge at `slot` of data page `number` was removed.
 pub(crate) fn removed<M: Memory>(store: &PageStore<M>, paged: &Paged, number: u32, slot: u16) {
-    rewrite_leaf(store, paged, number, |leaf| Leaf {
-        tombstones: leaf
-            .tombstones
-            .checked_add(1)
-            .unwrap_or_else(|| corrupt("tombstone count")),
-        first_hole: leaf.first_hole.min(slot),
-        ..leaf
+    rewrite_leaf(store, paged, number, |leaf| {
+        holes::removed_leaf(leaf, slot).unwrap_or_else(|| corrupt("tombstone count"))
     });
 }
 
@@ -459,20 +449,12 @@ pub(crate) fn filled<M: Memory>(
     next_hole: impl FnOnce() -> u16,
 ) {
     rewrite_leaf(store, paged, number, |leaf| {
-        let tombstones = leaf
-            .tombstones
-            .checked_sub(1)
-            .unwrap_or_else(|| corrupt("tombstone count"));
-        let first_hole = match (tombstones, leaf.first_hole == slot) {
-            (0, _) => NO_HOLE,
-            (_, true) => next_hole(),
-            (_, false) => leaf.first_hole,
+        let next = if holes::needs_next(leaf, slot) {
+            next_hole()
+        } else {
+            NO_HOLE
         };
-        Leaf {
-            tombstones,
-            first_hole,
-            ..leaf
-        }
+        holes::filled_leaf(leaf, slot, next).unwrap_or_else(|| corrupt("tombstone count"))
     });
 }
 

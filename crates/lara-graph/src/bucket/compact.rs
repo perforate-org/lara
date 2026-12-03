@@ -322,8 +322,7 @@ fn merge<M: Memory>(
     store.write(first.1.present().offset(), &bytes);
     // The live edges are packed at the front: the first hole follows them.
     let live = narrow(stored_u32(edges.len()));
-    let holes = (narrow(PAGE_SLOTS) - live, live.min(paged::NO_HOLE));
-    paged::set_holes(store, paged, first.0, holes);
+    paged::set_holes(store, paged, first.0, paged::merged_holes(live));
     paged::hollow(store, paged, second.0);
 }
 
