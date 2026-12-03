@@ -41,9 +41,13 @@ use vstd::prelude::verus_spec;
 
 mod growth;
 mod holes;
+mod shape;
 
 pub(crate) use growth::append_page;
-pub(crate) use holes::merged_holes;
+use holes::fillable;
+pub(crate) use holes::{first_hole_in, merged_holes};
+pub(crate) use shape::data_pages;
+use shape::{MAX_DEPTH, depth, entry_index, span};
 
 /// Bytes per index entry.
 const ENTRY: usize = 8;
@@ -68,12 +72,6 @@ pub(crate) struct Leaf {
     pub(crate) page: Option<PageId>,
     pub(crate) tombstones: u16,
     pub(crate) first_hole: u16,
-}
-
-/// Whether an entry at `level` has a hole an insert can fill below it: a present data page with a
-/// tombstone, or a node with such a child. A hollow page's holes are not filled: its page is gone.
-const fn fillable(level: u32, entry: Leaf) -> bool {
-    entry.tombstones > 0 && (level > 1 || entry.page.is_some())
 }
 
 impl Leaf {
@@ -104,27 +102,6 @@ impl Leaf {
 
 /// Encoded page id of a hollow entry.
 const HOLLOW: u32 = u32::MAX;
-
-/// Data pages a bucket of `stored` positions uses.
-pub(crate) fn data_pages(stored: u32) -> u32 {
-    stored.div_ceil(PAGE_SLOTS)
-}
-
-/// Index levels needed for `pages` data pages.
-fn depth(pages: u32) -> u32 {
-    let mut depth = 1;
-    let mut reach = u64::from(FANOUT);
-    while u64::from(pages) > reach {
-        depth += 1;
-        reach *= u64::from(FANOUT);
-    }
-    depth
-}
-
-/// Data pages one entry at `level` covers (level 1 is the bottom).
-fn span(level: u32) -> u64 {
-    u64::from(FANOUT).pow(level - 1)
-}
 
 fn entry_at(node: ByteOffset, index: u64) -> ByteOffset {
     ByteOffset::new(node.get() + index * u64::from(ENTRY_BYTES))
@@ -324,16 +301,13 @@ pub(crate) fn leaves<M: Memory>(view: &Pages<'_, M>, paged: &Paged) -> Vec<Leaf>
     out
 }
 
-/// Levels the index of any bucket can have: three cover every `u32` position.
-const MAX_DEPTH: usize = 3;
-
 /// The entries on the way to data page `number`, top first, ending at its bottom-level entry.
 fn path<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u32) -> Path {
     let mut entries = [ByteOffset::new(0); MAX_DEPTH];
     let mut node = paged.index.offset();
     let depth = depth(data_pages(paged.stored));
     for (slot, level) in entries.iter_mut().zip((1..=depth).rev()) {
-        let at = entry_at(node, (u64::from(number) / span(level)) % u64::from(FANOUT));
+        let at = entry_at(node, entry_index(number, level));
         *slot = at;
         if level > 1 {
             node = decode(view.read_array(at)).present().offset();
@@ -497,10 +471,6 @@ pub(crate) fn index_nodes<M: Memory>(view: &Pages<'_, M>, paged: &Paged) -> Vec<
 /// Bytes of `entries` index entries.
 fn byte_len_of(entries: u32) -> usize {
     usize::try_from(entries * ENTRY_BYTES).unwrap_or_else(|_| corrupt("index"))
-}
-
-fn stored_count(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or_else(|_| corrupt("index entry count"))
 }
 
 fn narrow(count: u32) -> u16 {

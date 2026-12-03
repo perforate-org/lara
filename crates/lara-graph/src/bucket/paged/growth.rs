@@ -4,7 +4,7 @@
 
 use super::{
     ENTRY, ENTRY_BYTES, FANOUT, Leaf, NO_HOLE, Node, byte_len_of, data_pages, decode, depth,
-    encode, entry_at, fillable, index_class, narrow, span, stored_count,
+    encode, entry_at, entry_index, holes, index_class, span,
 };
 use crate::bucket::descriptor::Paged;
 use crate::store::corrupt::corrupt;
@@ -81,13 +81,14 @@ pub(crate) fn append_page<M: Memory>(
             let bytes = store
                 .pages()
                 .read(paged.index.offset(), byte_len_of(FANOUT));
-            let holed = bytes
+            let entries: Vec<Leaf> = bytes
                 .as_chunks::<ENTRY>()
                 .0
                 .iter()
-                .filter(|&&raw| fillable(old.level, decode(raw)))
-                .count();
-            let first = Leaf::node(paged.index.page(), narrow(stored_count(holed)));
+                .map(|&raw| decode(raw))
+                .collect();
+            let holed = holes::holed(&entries, old.level);
+            let first = Leaf::node(paged.index.page(), holed);
             store.write(entry_at(grown.top.offset(), 0), &encode(first));
         }
         TopChange::Grow { .. } => {
@@ -126,10 +127,9 @@ fn allocate<M: Memory>(
 
 /// Walks the new page's path from the top, linking fresh nodes and writing its entry.
 fn link_path<M: Memory>(store: &PageStore<M>, growth: &Growth, grown: &Grown) {
-    let number = u64::from(growth.number);
     let mut node = grown.top.offset();
     for level in (2..=growth.depth).rev() {
-        let at = entry_at(node, (number / span(level)) % u64::from(FANOUT));
+        let at = entry_at(node, entry_index(growth.number, level));
         let child = match grown.fresh.iter().find(|(l, _)| *l == level - 1) {
             Some(&(_, page)) => {
                 store.write(at, &encode(Leaf::node(page, 0)));
@@ -139,7 +139,7 @@ fn link_path<M: Memory>(store: &PageStore<M>, growth: &Growth, grown: &Grown) {
         };
         node = child.offset();
     }
-    let at = entry_at(node, number % u64::from(FANOUT));
+    let at = entry_at(node, entry_index(growth.number, 1));
     store.write(at, &encode(Leaf::data(grown.data, 0, NO_HOLE)));
 }
 

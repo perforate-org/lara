@@ -174,8 +174,7 @@ fn first_tombstone<M: Memory>(
         let high = (low + window).min(slots.end);
         window = HOLE_WINDOWS.1;
         let bytes = view.read(slot_offset(page.offset(), low), byte_len(high - low));
-        let mut words = bytes.as_chunks::<4>().0.iter();
-        if let Some(i) = words.position(|&s| u32::from_le_bytes(s) == TOMBSTONE) {
+        if let Some(i) = paged::first_hole_in(bytes.as_chunks::<4>().0) {
             return Some(low + stored_u32(i));
         }
         low = high;

@@ -16,11 +16,17 @@
 //! - [`gained`] and [`carry`], applied up a data page's path as `rewrite_leaf` does, stopping
 //!   when a count neither starts nor stops being zero, leave every count on the path counted
 //!   (`lemma_path_counted`); no count off the path changes (`lemma_off_path`). An entry is
-//!   fillable exactly when its count is not zero, which is what lets `first_fillable` skip one.
+//!   fillable exactly when its count is not zero, which is what lets `first_fillable` skip one;
+//!   [`fillable`] reads that off an entry.
+//! - [`holed`], counting a full old top's entries as deepening does, gives the count the new
+//!   top's first entry calls for (`lemma_holed`), and appending a data page without a hole
+//!   changes no count (`lemma_push_unfillable`).
+//! - [`first_hole_in`] finds the first hole among stored slots, as `first_tombstone` searches
+//!   each window it reads for a filled hole's successor.
 //!
-//! Trusted, not proved: the walks that read and write the entries (`walk`, `path`), the
-//! deepening that counts the old top's entries (`growth`), and `first_tombstone`, which finds
-//! the next hole a filled one needs.
+//! Which entries lie on a page's path, and that fresh nodes start at zero, is `shape`'s. Trusted,
+//! not proved: that reads and writes reach the entries and slots they name (`walk`, `path`,
+//! `link_path`, the windows `first_tombstone` reads), and `growth`'s choice of fresh levels.
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -414,7 +420,7 @@ pub(crate) proof fn lemma_count_says_fillable(leaves: Seq<Leaf>, level: nat, i: 
 }
 
 /// Changing one data page's entry changes `fillable_in` by that page's entry at `level` alone.
-proof fn lemma_fillable_in_one(before: Seq<Leaf>, after: Seq<Leaf>, level: nat, lo: int, hi: int, q: int)
+pub(crate) proof fn lemma_fillable_in_one(before: Seq<Leaf>, after: Seq<Leaf>, level: nat, lo: int, hi: int, q: int)
     requires
         forall|k: int| lo <= k < hi && k != q ==> #[trigger] fillable_at(after, level, k) == fillable_at(before, level, k),
     ensures
@@ -541,6 +547,121 @@ pub(crate) proof fn lemma_path_counted(before: Seq<Leaf>, after: Seq<Leaf>, p: i
     }
 }
 
+
+// --- reading the counts back --------------------------------------------------------------------
+
+/// Entry `e` at `level` reads as having a fillable hole below it: a present data page with a
+/// tombstone, or a node with a non-zero count.
+pub(crate) open spec fn reads_fillable(level: nat, e: Leaf) -> bool {
+    e.tombstones > 0 && (level > 1 || e.page is Some)
+}
+
+/// Entries of `entries` that read as fillable at `level`.
+pub(crate) open spec fn holed_spec(entries: Seq<Leaf>, level: nat) -> nat
+    decreases entries.len(),
+{
+    if entries.len() == 0 {
+        0
+    } else {
+        holed_spec(entries.drop_last(), level) + if reads_fillable(level, entries.last()) {
+            1nat
+        } else {
+            0nat
+        }
+    }
+}
+
+/// `entries` are entries `0..entries.len()` at `level` of an index over `leaves` whose counts are
+/// right: the data pages themselves at the bottom, nodes with their counts above it.
+pub(crate) open spec fn entries_right(leaves: Seq<Leaf>, level: nat, entries: Seq<Leaf>) -> bool {
+    forall|k: int|
+        0 <= k < entries.len() ==> if level <= 1 {
+            k < leaves.len() && #[trigger] entries[k] == leaves[k]
+        } else {
+            #[trigger] entries[k].page is Some && entries[k].tombstones == counted(leaves, level, k)
+        }
+}
+
+/// No entry of `lo..hi` at `level` fillable: none counted.
+pub(crate) proof fn lemma_none_fillable(leaves: Seq<Leaf>, level: nat, lo: int, hi: int)
+    requires
+        forall|k: int| lo <= k < hi ==> !#[trigger] fillable_at(leaves, level, k),
+    ensures
+        fillable_in(leaves, level, lo, hi) == 0,
+    decreases hi - lo,
+{
+    if hi > lo {
+        lemma_none_fillable(leaves, level, lo, hi - 1);
+        assert(!fillable_at(leaves, level, hi - 1));
+    }
+}
+
+/// Counting the entries that read as fillable, as deepening does with the old top, gives the
+/// count those entries call for: with all [`FANOUT`] of a full top, the count of the new top's
+/// first entry, which points to it.
+pub(crate) proof fn lemma_holed(leaves: Seq<Leaf>, level: nat, entries: Seq<Leaf>)
+    requires
+        level >= 1,
+        entries_right(leaves, level, entries),
+    ensures
+        holed_spec(entries, level) == fillable_in(leaves, level, 0, entries.len() as int),
+        entries.len() == FANOUT ==> holed_spec(entries, level) == counted(leaves, level + 1, 0),
+    decreases entries.len(),
+{
+    if entries.len() > 0 {
+        let n = entries.len() - 1;
+        let rest = entries.drop_last();
+        assert forall|k: int| 0 <= k < rest.len() implies (if level <= 1 {
+            k < leaves.len() && #[trigger] rest[k] == leaves[k]
+        } else {
+            #[trigger] rest[k].page is Some && rest[k].tombstones == counted(leaves, level, k)
+        }) by {
+            assert(rest[k] == entries[k]);
+        }
+        lemma_holed(leaves, level, rest);
+        if level >= 2 {
+            lemma_count_says_fillable(leaves, level, n);
+            assert(entries[n].page is Some && entries[n].tombstones == counted(leaves, level, n));
+        } else {
+            assert(n < leaves.len() && entries[n] == leaves[n]);
+        }
+        assert(entries[n] == entries.last());
+        assert(reads_fillable(level, entries[n]) == fillable_at(leaves, level, n));
+    }
+    assert(0 * FANOUT == 0 && ((level + 1) - 1) as nat == level);
+}
+
+/// Appending a data page without a fillable hole changes no entry's fillability, so no count.
+pub(crate) proof fn lemma_push_unfillable(leaves: Seq<Leaf>, x: Leaf, level: nat, i: int)
+    requires
+        !leaf_fillable(x),
+    ensures
+        fillable_at(leaves.push(x), level, i) == fillable_at(leaves, level, i),
+    decreases level,
+{
+    if level >= 2 {
+        let lower = (level - 1) as nat;
+        assert forall|k: int| i * FANOUT <= k < i * FANOUT + FANOUT implies #[trigger] fillable_at(
+            leaves.push(x),
+            lower,
+            k,
+        ) == fillable_at(leaves, lower, k) by {
+            lemma_push_unfillable(leaves, x, lower, k);
+        }
+        lemma_fillable_in_one(leaves, leaves.push(x), lower, i * FANOUT, i * FANOUT + FANOUT, i * FANOUT - 1);
+    } else if 0 <= i < leaves.len() {
+        assert(leaves.push(x)[i] == leaves[i]);
+    }
+}
+
+
+// --- finding a hole -----------------------------------------------------------------------------
+
+/// A stored slot is a hole: its four bytes are [`TOMBSTONE`](crate::bucket::descriptor::TOMBSTONE), zero.
+pub(crate) open spec fn is_hole(w: [u8; 4]) -> bool {
+    w@[0] == 0 && w@[1] == 0 && w@[2] == 0 && w@[3] == 0
+}
+
 } // verus!
 
 /// An entry gained a fillable hole below it, or lost its last.
@@ -557,19 +678,61 @@ pub(crate) enum Flip {
         r == (if leaf_fillable(old) != leaf_fillable(new) { Some(flip_to(leaf_fillable(new))) } else { None }),
 ))]
 pub(super) fn gained(old: Leaf, new: Leaf) -> Option<Flip> {
-    match (fillable(old), fillable(new)) {
+    match (fillable(1, old), fillable(1, new)) {
         (false, true) => Some(Flip::Gained),
         (true, false) => Some(Flip::Lost),
         (true, true) | (false, false) => None,
     }
 }
 
+/// Whether an entry at `level` has a hole an insert can fill below it: a present data page with a
+/// tombstone, or a node with such a child. A hollow page's holes are not filled: its page is gone.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r == leaf_fillable(leaf),
+        r == reads_fillable(level as nat, entry),
+        level == 1 ==> r == leaf_fillable(entry),
 ))]
-fn fillable(leaf: Leaf) -> bool {
-    leaf.page.is_some() && leaf.tombstones > 0
+pub(super) fn fillable(level: u32, entry: Leaf) -> bool {
+    entry.tombstones > 0 && (level > 1 || entry.page.is_some())
+}
+
+/// How many of `entries`, at `level`, have a hole an insert can fill below them.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        entries.len() <= FANOUT,
+    ensures
+        r == holed_spec(entries@, level as nat),
+))]
+pub(super) fn holed(entries: &[Leaf], level: u32) -> u16 {
+    let mut holed: u16 = 0;
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= entries.len() <= FANOUT,
+            holed == holed_spec(entries@.take(i as int), level as nat),
+            holed <= i,
+        decreases
+            entries.len() - i,
+    ))]
+    while i < entries.len() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(entries@.take(i as int + 1).drop_last() =~= entries@.take(i as int));
+        }
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves every index in bounds"
+        )]
+        if fillable(level, entries[i]) {
+            holed += 1;
+        }
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(entries@.take(entries.len() as int) =~= entries@);
+    }
+    holed
 }
 
 /// A count after its child gained or lost a fillable hole, and whether its own entry did: carried
@@ -648,4 +811,36 @@ pub(super) fn filled_leaf(leaf: Leaf, slot: u16, next: u16) -> Option<Leaf> {
 ))]
 pub(crate) fn merged_holes(live: u16) -> (u16, u16) {
     (NO_HOLE - live, live.min(NO_HOLE))
+}
+
+/// The first hole among `words`, slots as stored: their first all-zero one.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        match r {
+            Some(i) => i < words.len() && is_hole(words@[i as int])
+                && forall|j: int| 0 <= j < i ==> !is_hole(#[trigger] words@[j]),
+            None => forall|j: int| 0 <= j < words.len() ==> !is_hole(#[trigger] words@[j]),
+        },
+))]
+pub(crate) fn first_hole_in(words: &[[u8; 4]]) -> Option<usize> {
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= words.len(),
+            forall|j: int| 0 <= j < i ==> !is_hole(#[trigger] words@[j]),
+        decreases
+            words.len() - i,
+    ))]
+    while i < words.len() {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves every index in bounds"
+        )]
+        let w = words[i];
+        if w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 0 {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
