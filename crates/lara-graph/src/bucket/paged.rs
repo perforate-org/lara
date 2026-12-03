@@ -37,17 +37,19 @@ use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 use core::ops::{ControlFlow, Range};
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::verus_spec;
+use vstd::prelude::*;
 
 mod growth;
 mod holes;
 mod shape;
+mod window;
 
 pub(crate) use growth::append_page;
 use holes::fillable;
 pub(crate) use holes::{first_hole_in, merged_holes};
 pub(crate) use shape::data_pages;
 use shape::{MAX_DEPTH, depth, entry_index, span};
+use window::{node_entries, reach_entries, window};
 
 /// Bytes per index entry.
 const ENTRY: usize = 8;
@@ -124,9 +126,18 @@ fn decode(bytes: [u8; ENTRY]) -> Leaf {
     }
 }
 
+/// The class for an index level of `entries` entries: one that holds them.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        1 <= entries <= FANOUT,
+    ensures
+        r.spec_bytes() >= entries * ENTRY_BYTES,
+))]
 fn index_class(entries: u32) -> ByteClass {
-    ByteClass::for_bytes(entries * ENTRY_BYTES)
-        .unwrap_or_else(|| corrupt("index level beyond a page"))
+    match ByteClass::for_bytes(entries * ENTRY_BYTES) {
+        Some(class) => class,
+        None => corrupt("index level beyond a page"),
+    }
 }
 
 /// One index node during a walk: where it is, its level, and the first data page it covers.
@@ -155,6 +166,7 @@ enum Descend {
 }
 
 /// Entries read at a time: a walk that stops early reads little of a large node.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const WALK_ENTRIES: u64 = 64;
 /// Bytes of the largest window a walk reads.
 const WALK_BYTES: usize = 64 * ENTRY;
@@ -190,16 +202,8 @@ fn walk<M: Memory, B>(
     on_entry: &mut impl FnMut(u32, u64, Leaf) -> ControlFlow<B, Descend>,
 ) -> ControlFlow<B> {
     let covered = span(node.level);
-    let entries = (u64::from(total) - node.first)
-        .div_ceil(covered)
-        .min(u64::from(FANOUT));
-    let low = reach.pages.start.saturating_sub(node.first) / covered;
-    let high = reach
-        .pages
-        .end
-        .saturating_sub(node.first)
-        .div_ceil(covered)
-        .min(entries);
+    let entries = node_entries(total, node.first, node.level);
+    let (low, high) = reach_entries(&reach.pages, node.first, covered, entries);
     let mut window = next_window(low..high, reach.order, None);
     // One stack buffer for the node's windows: a heap one per window cost about 250 instructions
     // a read on the IC.
@@ -237,17 +241,8 @@ fn walk<M: Memory, B>(
 /// The entries a walk over `entries` reads after `last`, in `order`: at most [`WALK_ENTRIES`],
 /// from the near end.
 fn next_window(entries: Range<u64>, order: Order, last: Option<Range<u64>>) -> Option<Range<u64>> {
-    let window = match order {
-        Order::Ascending => {
-            let start = last.map_or(entries.start, |l| l.end);
-            start..(start + WALK_ENTRIES).min(entries.end)
-        }
-        Order::Descending => {
-            let end = last.map_or(entries.end, |l| l.start);
-            end.saturating_sub(WALK_ENTRIES).max(entries.start)..end
-        }
-    };
-    (!window.is_empty()).then_some(window)
+    let last = last.map(|l| (l.start, l.end));
+    window(entries.start, entries.end, order, last).map(|(start, end)| start..end)
 }
 
 /// Visits every index entry, as `(level, entry)`.

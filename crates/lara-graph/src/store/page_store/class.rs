@@ -68,8 +68,13 @@ impl ByteClass {
     }
 
     /// The smallest class holding `bytes`; `None` past a page. Trusted to make a class no larger
-    /// than a page, checked by Kani (`classes_for_bytes_are_classes`).
+    /// than a page that holds `bytes`, checked by Kani (`classes_for_bytes_are_classes`).
     #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r is None <==> bytes > 4096,
+            r matches Some(c) ==> c.spec_bytes() >= bytes,
+    ))]
     pub(crate) fn for_bytes(bytes: u32) -> Option<Self> {
         if bytes > PAGE_BYTES {
             return None;
@@ -187,6 +192,11 @@ impl ByteClass {
     /// The class's id.
     pub(crate) closed spec fn spec_id(self) -> u8 {
         self.0
+    }
+
+    /// Bytes of the class, as [`ByteClass::bytes`] reads them.
+    pub(crate) open spec fn spec_bytes(self) -> u32 {
+        bytes(self)
     }
 
     /// A class is a chunk class or a page. Its id is private to this module, where verified code
@@ -440,11 +450,18 @@ mod proofs {
         assert_ne!(read_slab_link(kani::any()), Some(NO_SLAB_LINK));
     }
 
-    /// Whatever the size, the class for it is a chunk class or a page.
+    /// Whatever the size up to a page, the class for it is a chunk class or a page that holds
+    /// it; past a page there is none.
     #[kani::proof]
     fn classes_for_bytes_are_classes() {
-        if let Some(class) = ByteClass::for_bytes(kani::any()) {
-            assert!(class.0 <= ByteClass::PAGE_ID);
+        let bytes = kani::any();
+        match ByteClass::for_bytes(bytes) {
+            Some(class) => {
+                assert!(class.0 <= ByteClass::PAGE_ID);
+                assert!(class.bytes() >= bytes);
+                assert!(bytes <= PAGE_BYTES);
+            }
+            None => assert!(bytes > PAGE_BYTES),
         }
     }
 }

@@ -25,9 +25,10 @@
 //!   each window it reads for a filled hole's successor.
 //!
 //! Which entries lie on a page's path, and that fresh nodes start at zero, is `shape`'s; which
-//! nodes appending a page makes is `growth`'s. Trusted, not proved: that reads and writes reach
-//! the entries and slots they name (`walk`, `path`, `link_path`, the windows `first_tombstone`
-//! reads).
+//! nodes appending a page makes is `growth`'s; that every entry a walk or a path names lies
+//! inside its node is `window`'s and `shape`'s. Trusted, not proved: that the bytes there are
+//! the entries the proofs take them for, and the node pages the entries point to the ones the
+//! index made (`walk`, `path`, `link_path`, the windows `first_tombstone` reads).
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

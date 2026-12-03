@@ -12,15 +12,18 @@
 //!   ascending, fewer than the levels (`fresh_levels_are`);
 //! - the top deepens just when the depth grows, by one level, the new page then the new top's
 //!   second entry; otherwise the new page's top entry is within [`FANOUT`] and the top grows
-//!   just when that entry lies past its bytes (`top_change_is`).
+//!   just when that entry lies past its bytes (`top_change_is`);
+//! - the new top holds the new index's top entries, so the bucket keeps fitting (`shape::fits`),
+//!   and the entries copied from the old top are all it holds: a full page when it deepens.
 //!
-//! Trusted, not proved: that the writes reach the entries they name (`link_path`), as `holes`
-//! lists.
+//! Trusted, not proved: that an extent allocated for a class is that class's size (proved of
+//! the page store's allocator, not carried through `SpanTxn`), and what `holes` lists of reads
+//! and writes.
 
 #[cfg(verus_keep_ghost)]
 use super::shape::{
-    MAX_DEPTH, MAX_PAGES, depth_spec, lemma_depth, lemma_fan_values, lemma_on_path_div,
-    lemma_shared, lemma_top_index, pages_spec, shared,
+    MAX_DEPTH, MAX_PAGES, depth_spec, fan, lemma_depth, lemma_fan_values, lemma_on_path_div,
+    lemma_shared, lemma_top_entries, lemma_top_index, pages_spec, shared, top_entries,
 };
 use super::{
     ENTRY, ENTRY_BYTES, FANOUT, Leaf, NO_HOLE, Node, byte_len_of, data_pages, decode, depth,
@@ -29,7 +32,6 @@ use super::{
 use crate::bucket::descriptor::Paged;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::paged::holes::on_path;
-use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{ByteClass, Extent, PageId, PageStore};
 use crate::store::txn::SpanTxn;
@@ -55,6 +57,10 @@ struct Growth {
     number: u32,
     depth: u32,
     top: TopChange,
+    /// The new top's class, when the top moves.
+    top_class: Option<ByteClass>,
+    /// Entries the old top holds.
+    kept: u32,
     /// Levels below the top that need a new node, bottom first.
     fresh_levels: Vec<u32>,
 }
@@ -73,19 +79,60 @@ struct Grown {
         r.depth == depth_spec((r.number + 1) as u32),
         top_change_is(r.top, r.number, paged.index.spec_len()),
         fresh_levels_are(r.fresh_levels@, r.number),
+        // The new top holds the new page's entries: a new extent's class does, or the old top.
+        r.top_class matches Some(c) ==> c.spec_bytes() >= top_entries((r.number + 1) as u32) * ENTRY_BYTES,
+        r.top_class is None <==> r.top == TopChange::Keep,
+        r.top == TopChange::Keep ==> top_entries((r.number + 1) as u32) * ENTRY_BYTES <= paged.index.spec_len(),
+        // What the old top holds, all of it copied into a grown top and a full page when it deepens.
+        r.kept == top_entries(r.number),
+        r.top != TopChange::Deepen ==> r.kept <= top_entries((r.number + 1) as u32),
+        r.top == TopChange::Deepen ==> r.kept == FANOUT,
 ))]
 fn plan(paged: &Paged) -> Growth {
     let number = data_pages(paged.stored);
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_fan_values();
+        lemma_new_top(number);
     }
+    let top = top_change(number, paged.index.len());
+    let top_class = match top {
+        TopChange::Keep => None,
+        TopChange::Grow { entries } => Some(index_class(entries)),
+        TopChange::Deepen => Some(index_class(2)),
+    };
     Growth {
         number,
         depth: depth(number + 1),
-        top: top_change(number, paged.index.len()),
+        top,
+        top_class,
+        kept: kept_entries(number),
         fresh_levels: fresh_levels(number),
     }
+}
+
+/// Entries the top of an index of `number` data pages holds.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        number <= MAX_PAGES,
+    ensures
+        r == top_entries(number),
+))]
+fn kept_entries(number: u32) -> u32 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_fan_values();
+        lemma_depth(number);
+    }
+    if number == 0 {
+        return 0;
+    }
+    let entries = u64::from(number - 1) / span(depth(number)) + 1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_top_entries((number - 1) as int, number);
+    }
+    u32::try_from(entries).unwrap_or(FANOUT)
 }
 
 /// How the top changes for data page `number`, the top holding `top_bytes`: it deepens when the
@@ -221,6 +268,46 @@ spec fn fresh_levels_are(levels: Seq<u32>, number: u32) -> bool {
     &&& forall|l: u32| #[trigger] levels.contains(l) <==> (1 <= l < depth && !shared(number as int, l as nat))
 }
 
+/// The new top's entries after data page `number` is appended: one past the new page's entry,
+/// two when the index deepens; the old top's are no more than the new top's, or a full page
+/// when it deepens.
+proof fn lemma_new_top(number: u32)
+    requires
+        number <= MAX_PAGES,
+    ensures
+        depth_spec((number + 1) as u32) == depth_spec(number)
+            ==> top_entries((number + 1) as u32) == on_path(number as int, depth_spec(number)) + 1,
+        depth_spec((number + 1) as u32) > depth_spec(number) ==> {
+            &&& top_entries((number + 1) as u32) == 2
+            &&& top_entries(number) == FANOUT
+        },
+        depth_spec((number + 1) as u32) == depth_spec(number)
+            ==> top_entries(number) <= top_entries((number + 1) as u32),
+{
+    lemma_fan_values();
+    lemma_top_change(number);
+    let (old, new) = (depth_spec(number), depth_spec((number + 1) as u32));
+    lemma_on_path_div(number as int, new);
+    lemma_on_path_div(number as int, old);
+    if number > 0 {
+        lemma_top_entries((number - 1) as int, number);
+    }
+    if new == old {
+        let s = fan((old - 1) as nat) as int;
+        if number > 0 {
+            vstd::arithmetic::div_mod::lemma_div_is_ordered(number - 1, number as int, s);
+        }
+    } else if old == 1 {
+        assert(number == 512);
+        assert((number - 1) as int / 1 + 1 == 512);
+        assert(number as int / 512 + 1 == 2);
+    } else {
+        assert(number == 262144);
+        assert((number - 1) as int / 512 + 1 == 512);
+        assert(number as int / 262144 + 1 == 2);
+    }
+}
+
 /// Appending data page `number` deepens the index just when `number` fills the old top: the new
 /// page then sits second under the new top. Otherwise its entry lies within the top.
 proof fn lemma_top_change(number: u32)
@@ -281,9 +368,7 @@ pub(crate) fn append_page<M: Memory>(
             store.write(entry_at(grown.top.offset(), 0), &encode(first));
         }
         TopChange::Grow { .. } => {
-            let entries = u64::from(growth.number).div_ceil(span(growth.depth));
-            let len = usize::try_from(entries * u64::from(ENTRY_BYTES))
-                .unwrap_or_else(|_| corrupt("index"));
+            let len = byte_len_of(growth.kept);
             let bytes = store.pages().read(paged.index.offset(), len);
             store.write(grown.top.offset(), &bytes);
             store.release(paged.index);
@@ -305,10 +390,9 @@ fn allocate<M: Memory>(
     for &level in &growth.fresh_levels {
         fresh.push((level, txn.allocate(ByteClass::PAGE)?.page()));
     }
-    let top = match growth.top {
-        TopChange::Keep => old_top,
-        TopChange::Grow { entries } => txn.allocate(index_class(entries))?,
-        TopChange::Deepen => txn.allocate(index_class(2))?,
+    let top = match growth.top_class {
+        None => old_top,
+        Some(class) => txn.allocate(class)?,
     };
     txn.commit();
     Ok(Grown { data, top, fresh })

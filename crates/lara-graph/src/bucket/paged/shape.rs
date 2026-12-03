@@ -17,6 +17,10 @@
 //! - A data page's node at a level holds a page before it unless the page starts it, its number
 //!   a multiple of the node's span (`lemma_shared`), which is how `growth` finds the nodes to
 //!   make.
+//! - The top holds [`FANOUT`] entries at most, one per data page's path there
+//!   (`lemma_top_entries`): so while a bucket's top extent holds that many (`fits`), every path
+//!   entry lies inside its node, the top or a page. Shortening a one-level index, as compaction
+//!   does, keeps it so (`lemma_fits_shorter`).
 //! - A node `growth` makes fresh for a new last data page, which has no hole, is right to start
 //!   with a count of zero (`lemma_fresh_node`).
 
@@ -26,10 +30,13 @@ use vstd::prelude::*;
 use crate::bucket::descriptor::PAGE_SLOTS;
 use crate::bucket::paged::FANOUT;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::paged::Leaf;
-#[cfg(verus_keep_ghost)]
 use crate::bucket::paged::holes::{
     counted, fillable_at, leaf_fillable, lemma_count_says_fillable, lemma_none_fillable, on_path,
+};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::{
+    descriptor::Paged,
+    paged::{ENTRY_BYTES, Leaf},
 };
 
 /// Levels the index of any bucket can have: three cover every `u32` position.
@@ -185,6 +192,62 @@ pub(crate) proof fn lemma_shared(number: int, level: nat)
             vstd::arithmetic::div_mod::lemma_div_is_ordered(q, number - 1, f);
         }
     }
+}
+
+/// Entries the top of an index of `pages` data pages holds: the pages over what one top entry
+/// covers, rounded up.
+pub(crate) open spec fn top_entries(pages: u32) -> int {
+    if pages == 0 {
+        0
+    } else {
+        (pages - 1) as int / fan((depth_spec(pages) - 1) as nat) as int + 1
+    }
+}
+
+/// The top's entries are at most a node's, and each data page's path entry at the top is one of
+/// them.
+pub(crate) proof fn lemma_top_entries(p: int, pages: u32)
+    requires
+        0 <= p < pages,
+        pages <= fan(3),
+    ensures
+        on_path(p, depth_spec(pages)) < top_entries(pages) <= FANOUT,
+{
+    let d = depth_spec(pages);
+    lemma_depth(pages);
+    lemma_on_path_div(p, d);
+    lemma_fan_positive((d - 1) as nat);
+    let s = fan((d - 1) as nat) as int;
+    assert(fan(d) == FANOUT * fan((d - 1) as nat));
+    vstd::arithmetic::div_mod::lemma_div_is_ordered(p, pages - 1, s);
+    assert((pages - 1) / s < FANOUT) by (nonlinear_arith)
+        requires
+            0 < pages <= FANOUT * s,
+            s > 0,
+    ;
+}
+
+/// A paged bucket's top holds its index's top entries, as every walk and path reads them:
+/// `start` and `append_page` leave it so, and compaction shortens only a one-level index
+/// (`lemma_fits_shorter`).
+pub(crate) open spec fn fits(paged: Paged) -> bool {
+    top_entries(pages_spec(paged.stored)) * ENTRY_BYTES <= paged.index.spec_len()
+}
+
+/// Shortening a one-level index keeps its top fitting: it holds fewer entries.
+pub(crate) proof fn lemma_fits_shorter(paged: Paged, stored: u32)
+    requires
+        fits(paged),
+        0 < pages_spec(stored) <= pages_spec(paged.stored) <= FANOUT,
+    ensures
+        fits(Paged { stored, ..paged }),
+{
+    lemma_fan_values();
+    let (before, after) = (pages_spec(paged.stored), pages_spec(stored));
+    assert((before - 1) as int / 1 == before - 1);
+    assert((after - 1) as int / 1 == after - 1);
+    assert(top_entries(before) == before);
+    assert(top_entries(after) == after);
 }
 
 /// Fewest levels with `pages` under one top node.

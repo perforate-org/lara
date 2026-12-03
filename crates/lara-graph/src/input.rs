@@ -8,6 +8,7 @@ use core::num::NonZeroU32;
 
 /// Which way a read goes through a bucket's positions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub enum Order {
     /// Lowest position first: insertion order under [`Placement::Append`].
     Ascending,
