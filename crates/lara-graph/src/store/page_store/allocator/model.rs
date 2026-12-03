@@ -5,7 +5,7 @@ use vstd::prelude::*;
 use vstd::seq::seq;
 
 use super::{Link, Listing, OpenChunk};
-use crate::store::page_store::class::{bytes, per};
+use crate::store::page_store::class::{CLASS_BYTES, bytes, per};
 pub(in crate::store::page_store) use crate::store::page_store::record::{
     id_canon, link_canon, record_canon, slots_canon,
 };
@@ -31,6 +31,9 @@ pub(in crate::store::page_store) ghost struct DirView {
     pub records: spec_fn(u32) -> PageRecord,
     /// The link each freed slab extent holds, by page and index.
     pub links: spec_fn((u32, u16)) -> Option<u16>,
+    /// The bytes of each page's 16-byte granules, by page and granule: what the extents hold,
+    /// which only a slab link written changes.
+    pub cells: spec_fn((u32, u16)) -> Seq<u8>,
 }
 
 /// The directory a [`super::Directory`] holds.
@@ -495,6 +498,49 @@ pub(in crate::store::page_store) open spec fn allocated_with(v: DirView, slabs: 
 /// The extents a well-formed directory has handed out.
 pub(in crate::store::page_store) open spec fn allocated(v: DirView) -> ISet<Key> {
     allocated_with(v, (choose|w: Lists| holds(v, w)).slabs)
+}
+
+/// Settling an open chunk page writes records and list heads only: the granules stay.
+pub(super) proof fn lemma_cells_stay(v: DirView, class: ByteClass, c: OpenChunk)
+    ensures
+        settled(v, class, c).cells == v.cells,
+{
+}
+
+/// Unlinking a page from a partial list, or giving it to the free list, keeps the granules.
+pub(super) proof fn lemma_cells_relinked(v: DirView)
+    ensures
+        forall|l: u64, prev: Option<PageId>, next: Option<PageId>| #[trigger] unlinked(v, l, prev, next).cells == v.cells,
+        forall|p: PageId| #[trigger] given(v, p).cells == v.cells,
+{
+}
+
+/// Freeing extent `e` changes no granule outside it: a slab link, written only on a slab page of
+/// 16-byte extents, is the freed extent's own granule.
+pub(super) proof fn lemma_freed_cells(v0: DirView, v1: DirView, e: Extent, slots: Slots)
+    requires
+        slots is Bitmap ==> v1 == v0,
+        slots is Slab ==> e.spec_class().spec_id() == 0,
+        forall|k: (u32, u16)| k != (e.spec_page().0, key(e).2) ==> #[trigger] (v1.cells)(k) == (v0.cells)(k),
+    ensures
+        forall|k: (u32, u16)| !granule_in(e, k) ==> #[trigger] (v1.cells)(k) == (v0.cells)(k),
+{
+    if slots is Slab {
+        let id = e.spec_class().spec_id();
+        assert(id & 15 == 0) by (bit_vector)
+            requires
+                id == 0,
+        ;
+        assert(CLASS_BYTES[0] == 16);
+        assert(granule_in(e, (e.spec_page().0, key(e).2)));
+    }
+}
+
+/// Granule `k` lies inside extent `e`, as its key places it: on its page, from its index on.
+pub(in crate::store::page_store) open spec fn granule_in(e: Extent, k: (u32, u16)) -> bool {
+    let n = bytes(e.spec_class()) as int;
+    &&& k.0 == e.spec_page().0
+    &&& key(e).2 * n <= 16 * k.1 < key(e).2 * n + n
 }
 
 /// An extent's key.

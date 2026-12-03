@@ -4,7 +4,7 @@ use vstd::prelude::*;
 
 use super::super::PageStore;
 use super::super::allocator::model::*;
-use super::super::class::slab_of;
+use super::super::class::{CLASS_BYTES, slab_of};
 use super::super::layout::{
     data_slot, directory_slot, lemma_data_apart, lemma_data_not_directory, lemma_records_apart,
     lemma_slots_apart, record_spec, slot_start,
@@ -44,6 +44,16 @@ pub(in crate::store::page_store) open spec fn link_spec(p: u32, index: u16) -> i
     slot_start(data_slot(p)) + 16 * index
 }
 
+/// Bytes of the extents key `k` names: its class's.
+pub(in crate::store::page_store) open spec fn key_len(k: Key) -> int {
+    CLASS_BYTES[(k.1 & 15) as int] as int
+}
+
+/// Where the extent key `k` names starts: its index's place on its page.
+pub(in crate::store::page_store) open spec fn key_start(k: Key) -> int {
+    link_spec(k.0, 0) + k.2 * key_len(k)
+}
+
 /// Where partial list `l`'s head is.
 pub(in crate::store::page_store) open spec fn head_spec(l: u64) -> int {
     12 + 4 * l
@@ -57,6 +67,7 @@ pub(in crate::store::page_store) open spec fn decoded(b: spec_fn(int) -> u8, min
         heads: |l: u64| if l < lanes() { link_of(window(b, head_spec(l), 4)) } else { None },
         records: |p: u32| record_of(window(b, record_spec(p), 32)),
         links: |k: (u32, u16)| if k.1 < 256 { slab_of(window(b, link_spec(k.0, k.1), 2)) } else { None },
+        cells: |k: (u32, u16)| if k.1 < 256 { window(b, link_spec(k.0, k.1), 16) } else { Seq::empty() },
     }
 }
 
@@ -94,6 +105,59 @@ pub(crate) proof fn lemma_write(b: spec_fn(int) -> u8, at: int, data: Seq<u8>)
     }
 }
 
+/// The bytes of the extent key `k` names, inside its page, stay when each granule they cover
+/// does.
+pub(in crate::store::page_store) proof fn lemma_key_bytes(b0: spec_fn(int) -> u8, b1: spec_fn(int) -> u8, m0: nat, m1: nat, k: Key)
+    requires
+        k.2 * key_len(k) + key_len(k) <= 4096,
+        forall|g: u16| g < 256 && k.2 * key_len(k) <= 16 * g < k.2 * key_len(k) + key_len(k)
+            ==> #[trigger] (decoded(b1, m1).cells)((k.0, g)) == (decoded(b0, m0).cells)((k.0, g)),
+    ensures
+        window(b1, key_start(k), key_len(k) as nat) == window(b0, key_start(k), key_len(k) as nat),
+{
+    let n = key_len(k);
+    let id = k.1;
+    assert(id & 15 < 16) by (bit_vector);
+    assert(n % 16 == 0 && n > 0) by {
+        assert(CLASS_BYTES[0] == 16 && CLASS_BYTES[1] == 32 && CLASS_BYTES[2] == 48);
+        assert(CLASS_BYTES[3] == 64 && CLASS_BYTES[4] == 96 && CLASS_BYTES[5] == 128);
+        assert(CLASS_BYTES[6] == 192 && CLASS_BYTES[7] == 256 && CLASS_BYTES[8] == 384);
+        assert(CLASS_BYTES[9] == 512 && CLASS_BYTES[10] == 768 && CLASS_BYTES[11] == 1024);
+        assert(CLASS_BYTES[12] == 2048 && CLASS_BYTES[13] == 4096 && CLASS_BYTES[14] == 4096);
+        assert(CLASS_BYTES[15] == 4096);
+    }
+    let q = k.2 * (n / 16);
+    let a = k.2 * n;
+    assert(a == 16 * q) by (nonlinear_arith)
+        requires
+            n % 16 == 0,
+            q == k.2 * (n / 16),
+            a == k.2 * n,
+    ;
+    assert forall|i: int| 0 <= i < n implies #[trigger] window(b1, key_start(k), n as nat)[i] == window(b0, key_start(k), n as nat)[i] by {
+        let o = a + i;
+        let g = o / 16;
+        let j = o % 16;
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(o, 16);
+        assert(a <= 16 * g < a + n && 0 <= g < 256) by (nonlinear_arith)
+            requires
+                o == 16 * g + j,
+                0 <= j < 16,
+                o == a + i,
+                0 <= i < n,
+                a == 16 * q,
+                n % 16 == 0,
+                a + n <= 4096,
+                q >= 0,
+        ;
+        let gg = g as u16;
+        assert((decoded(b1, m1).cells)((k.0, gg)) == (decoded(b0, m0).cells)((k.0, gg)));
+        assert(window(b1, link_spec(k.0, gg), 16)[j] == window(b0, link_spec(k.0, gg), 16)[j]);
+        assert(link_spec(k.0, gg) + j == key_start(k) + i);
+    }
+    assert(window(b1, key_start(k), n as nat) =~= window(b0, key_start(k), n as nat));
+}
+
 // --- where fields lie ----------------------------------------------------------------------------
 
 /// A record lies inside its group's directory page.
@@ -105,13 +169,14 @@ proof fn lemma_record_slot(p: u32)
 {
 }
 
-/// A slab link lies inside its data page, past the header and the first directory page.
+/// A slab link's granule lies inside its data page, past the header and the first directory
+/// page.
 proof fn lemma_link_slot(p: u32, i: u16)
     requires
         i < 256,
     ensures
         slot_start(data_slot(p)) <= link_spec(p, i),
-        link_spec(p, i) + 2 <= slot_start(data_slot(p)) + 4096,
+        link_spec(p, i) + 16 <= slot_start(data_slot(p)) + 4096,
         128 + 4096 <= link_spec(p, i),
 {
     lemma_data_not_directory(p, 0);
@@ -131,12 +196,12 @@ proof fn lemma_records_meet(p: u32, q: u32)
     }
 }
 
-/// A record and a slab link do not meet.
+/// A record and a slab link's granule do not meet.
 proof fn lemma_record_link(p: u32, q: u32, i: u16)
     requires
         i < 256,
     ensures
-        apart(record_spec(p), 32, link_spec(q, i), 2),
+        apart(record_spec(p), 32, link_spec(q, i), 16),
 {
     let g = (p / 128) as int;
     lemma_record_slot(p);
@@ -149,14 +214,14 @@ proof fn lemma_record_link(p: u32, q: u32, i: u16)
     }
 }
 
-/// Different slab links do not meet.
+/// Different granules, so their slab links, do not meet.
 proof fn lemma_links_meet(p: u32, i: u16, q: u32, j: u16)
     requires
         i < 256,
         j < 256,
         (p, i) != (q, j),
     ensures
-        apart(link_spec(p, i), 2, link_spec(q, j), 2),
+        apart(link_spec(p, i), 16, link_spec(q, j), 16),
 {
     lemma_link_slot(p, i);
     lemma_link_slot(q, j);
@@ -194,6 +259,13 @@ pub(super) proof fn lemma_write_minted(b: spec_fn(int) -> u8, data: Seq<u8>, m: 
             assert(apart(4, 4, link_spec(k.0, k.1), 2));
         }
     }
+    assert forall|k: (u32, u16)| #[trigger] (f.cells)(k) == (o.cells)(k) by {
+        if k.1 < 256 {
+            lemma_link_slot(k.0, k.1);
+            assert(apart(4, 4, link_spec(k.0, k.1), 16));
+        }
+    }
+    assert(f.cells =~= o.cells);
     assert(f.heads =~= o.heads);
     assert(f.records =~= o.records);
     assert(f.links =~= o.links);
@@ -221,6 +293,13 @@ pub(super) proof fn lemma_write_free_head(b: spec_fn(int) -> u8, data: Seq<u8>, 
             assert(apart(8, 4, link_spec(k.0, k.1), 2));
         }
     }
+    assert forall|k: (u32, u16)| #[trigger] (f.cells)(k) == (o.cells)(k) by {
+        if k.1 < 256 {
+            lemma_link_slot(k.0, k.1);
+            assert(apart(8, 4, link_spec(k.0, k.1), 16));
+        }
+    }
+    assert(f.cells =~= o.cells);
     assert(f.heads =~= o.heads);
     assert(f.records =~= o.records);
     assert(f.links =~= o.links);
@@ -254,6 +333,13 @@ pub(super) proof fn lemma_write_head(b: spec_fn(int) -> u8, lane: u64, data: Seq
             assert(apart(at, 4, link_spec(k.0, k.1), 2));
         }
     }
+    assert forall|k: (u32, u16)| #[trigger] (f.cells)(k) == (o.cells)(k) by {
+        if k.1 < 256 {
+            lemma_link_slot(k.0, k.1);
+            assert(apart(at, 4, link_spec(k.0, k.1), 16));
+        }
+    }
+    assert(f.cells =~= o.cells);
     assert(f.heads =~= put(o.heads, lane, link_of(data)));
     assert(f.records =~= o.records);
     assert(f.links =~= o.links);
@@ -284,9 +370,16 @@ pub(super) proof fn lemma_write_record(b: spec_fn(int) -> u8, page: u32, data: S
     assert forall|k: (u32, u16)| #[trigger] (f.links)(k) == (o.links)(k) by {
         if k.1 < 256 {
             lemma_record_link(page, k.0, k.1);
+            assert(apart(at, 32, link_spec(k.0, k.1), 2));
         }
     }
     assert(f.heads =~= o.heads);
+    assert forall|k: (u32, u16)| #[trigger] (f.cells)(k) == (o.cells)(k) by {
+        if k.1 < 256 {
+            lemma_record_link(page, k.0, k.1);
+        }
+    }
+    assert(f.cells =~= o.cells);
     assert(f.records =~= put(o.records, page, record_of(data)));
     assert(f.links =~= o.links);
 }
@@ -297,8 +390,13 @@ pub(super) proof fn lemma_write_link(b: spec_fn(int) -> u8, page: u32, index: u1
         index < 256,
         data.len() == 2,
     ensures
-        decoded(written(b, link_spec(page, index), data), m)
-            == (DirView { links: put(decoded(b, m).links, (page, index), slab_of(data)), ..decoded(b, m) }),
+        decoded(written(b, link_spec(page, index), data), m) == (DirView {
+            links: put(decoded(b, m).links, (page, index), slab_of(data)),
+            cells: decoded(written(b, link_spec(page, index), data), m).cells,
+            ..decoded(b, m)
+        }),
+        forall|k: (u32, u16)| k != (page, index) ==> #[trigger] (decoded(written(b, link_spec(page, index), data), m).cells)(k)
+            == (decoded(b, m).cells)(k),
 {
     let at = link_spec(page, index);
     let (o, f) = (decoded(b, m), decoded(written(b, at, data), m));
@@ -317,11 +415,75 @@ pub(super) proof fn lemma_write_link(b: spec_fn(int) -> u8, page: u32, index: u1
     assert forall|k: (u32, u16)| #[trigger] (f.links)(k) == (put(o.links, (page, index), slab_of(data)))(k) by {
         if k.1 < 256 && k != (page, index) {
             lemma_links_meet(page, index, k.0, k.1);
+            assert(apart(at, 2, link_spec(k.0, k.1), 2));
         }
     }
     assert(f.heads =~= o.heads);
     assert(f.records =~= o.records);
+    assert forall|k: (u32, u16)| k != (page, index) implies #[trigger] (f.cells)(k) == (o.cells)(k) by {
+        if k.1 < 256 {
+            lemma_links_meet(page, index, k.0, k.1);
+            assert(apart(at, 2, link_spec(k.0, k.1), 16));
+        }
+    }
     assert(f.links =~= put(o.links, (page, index), slab_of(data)));
+}
+
+
+/// Writing inside data page `page` changes no header field, no record and no slab link but that
+/// page's ones it meets.
+pub(in crate::store::page_store) proof fn lemma_write_data(b: spec_fn(int) -> u8, page: u32, at: int, data: Seq<u8>, m: nat)
+    requires
+        slot_start(data_slot(page)) <= at,
+        at + data.len() <= slot_start(data_slot(page)) + 4096,
+    ensures
+        ({
+            let (o, f) = (decoded(b, m), decoded(written(b, at, data), m));
+            &&& f.minted == o.minted
+            &&& f.free_head == o.free_head
+            &&& f.heads == o.heads
+            &&& f.records == o.records
+            &&& forall|k: (u32, u16)| (k.0 != page || apart(link_spec(page, k.1), 2, at, data.len() as int))
+                ==> #[trigger] (f.links)(k) == (o.links)(k)
+        }),
+{
+    let (o, f) = (decoded(b, m), decoded(written(b, at, data), m));
+    let n = data.len() as int;
+    lemma_write(b, at, data);
+    lemma_data_not_directory(page, 0);
+    assert(apart(at, n, 8, 4));
+    assert forall|l: u64| #[trigger] (f.heads)(l) == (o.heads)(l) by {
+        if l < lanes() {
+            assert(apart(at, n, head_spec(l), 4));
+        }
+    }
+    assert forall|p: u32| #[trigger] (f.records)(p) == (o.records)(p) by {
+        let g = (p / 128) as int;
+        lemma_record_slot(p);
+        lemma_data_not_directory(page, g);
+        if data_slot(page) < directory_slot(g) {
+            lemma_slots_apart(data_slot(page), directory_slot(g));
+        } else {
+            lemma_slots_apart(directory_slot(g), data_slot(page));
+        }
+        assert(apart(at, n, record_spec(p), 32));
+    }
+    assert forall|k: (u32, u16)| (k.0 != page || apart(link_spec(page, k.1), 2, at, n))
+        implies #[trigger] (f.links)(k) == (o.links)(k) by {
+        if k.1 < 256 {
+            lemma_link_slot(k.0, k.1);
+            if k.0 < page {
+                lemma_data_apart(k.0, page);
+                lemma_slots_apart(data_slot(k.0), data_slot(page));
+            } else if page < k.0 {
+                lemma_data_apart(page, k.0);
+                lemma_slots_apart(data_slot(page), data_slot(k.0));
+            }
+            assert(apart(at, n, link_spec(k.0, k.1), 2));
+        }
+    }
+    assert(f.heads =~= o.heads);
+    assert(f.records =~= o.records);
 }
 
 } // verus!

@@ -105,7 +105,10 @@ use class::Code;
 use class::decode_slab_link;
 pub(crate) use class::{ByteClass, Slots};
 #[cfg(verus_keep_ghost)]
-pub(crate) use directory::{apart, bytes, lemma_held_apart, lemma_write, window, written};
+pub(crate) use directory::{
+    apart, bytes, lemma_held_apart, lemma_held_page, lemma_held_whole, lemma_kept_within,
+    lemma_write, window, within, written,
+};
 pub(crate) use layout::PAGE_BYTES;
 use layout::{GROUP_SLOTS, HEADER_BYTES, PAGES_PER_GROUP, RECORD_BYTES};
 use record::PageRecord;
@@ -441,6 +444,8 @@ pub(crate) proof fn lemma_served(class: ByteClass, extent: Extent)
         crate::store::txn::serves(class, extent),
     ensures
         extent.spec_len() == class.spec_bytes(),
+        extent.spec_class() == class,
+        placed(extent),
 {
     directory::lemma_serves();
 }
@@ -540,17 +545,6 @@ impl<M: Memory> PageStore<M> {
         Region::new(&self.memory).read_uninit(at, buf)
     }
 
-    /// Writes inside an allocated extent. Never grows memory. Trusted: it changes those bytes
-    /// alone.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        ensures
-            bytes(final(self)) == written(bytes(old(self)), at.spec_get() as int, data@),
-    ))]
-    pub(crate) fn write(&mut self, at: ByteOffset, data: &[u8]) {
-        Region::new(&self.memory).overwrite(at, data);
-    }
-
     /// Calls `f` with `len` bytes read at `at` and the store, to write them elsewhere: from a
     /// small stack buffer when they fit, as [`Pages::with_read`] does, else from the heap.
     pub(crate) fn with_read_mut<R>(
@@ -585,8 +579,18 @@ impl<M: Memory> PageStore<M> {
     }
 
     /// Returns an extent. A chunk page that empties goes back to the free pages.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            crate::store::txn::sound(old(self)),
+            crate::store::txn::held(old(self)).contains(crate::store::txn::token(extent)),
+        ensures
+            crate::store::txn::sound(final(self)),
+            crate::store::txn::held(final(self)) == crate::store::txn::held(old(self)).remove(crate::store::txn::token(extent)),
+            crate::store::txn::keeps_contents(old(self), final(self), crate::store::txn::held(final(self))),
+    ))]
     pub(crate) fn release(&mut self, extent: Extent) {
-        allocator::release(self, extent);
+        crate::store::txn::Allocator::release(self, extent);
     }
 
     // --- pages -------------------------------------------------------------------------------
@@ -619,7 +623,13 @@ pub(crate) struct Pages<'a, M: Memory> {
 }
 
 impl<M: Memory> Pages<'_, M> {
-    /// Reads `len` bytes at `at`, with one memory read.
+    /// Reads `len` bytes at `at`, with one memory read. Trusted: the memory reads back what was
+    /// last written.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r@ == window(self.spec_bytes(), at.spec_get() as int, len as nat),
+    ))]
     pub(crate) fn read(&self, at: ByteOffset, len: usize) -> Vec<u8> {
         let mut buf = alloc::vec![0u8; len];
         self.store.read_into(at, &mut buf);

@@ -13,15 +13,18 @@
 //! no pages and nothing allocated (`is_formatted`). As the transactions' [`Allocator`], the store
 //! keeps `txn`'s specs: its allocate and release are the allocator's. Two different extents it
 //! holds lie apart (`lemma_held_apart`): each inside its page, and two on one page of its one
-//! class at different indexes.
+//! class at different indexes. A held extent's bytes (`txn::contents`) are the memory's under it:
+//! allocating changes none of them, and releasing none but the released extent's, its slab link
+//! included; a write inside a held extent changes those bytes alone ([`PageStore::write`]).
 //!
 //! Trusted, not proved: that the memory reads back the bytes last written and keeps them as it
-//! grows (`load`, `store`, `grow_for`, `begin`, `measure`, and for page data
-//! [`PageStore::write`] and `Pages::read_array`), with nothing else writing it during an
+//! grows (`load`, `store`, `grow_for`, `begin`, `measure`, and for page data `overwrite`,
+//! `Pages::read` and `Pages::read_array`), with nothing else writing it during an
 //! allocator call; that a link, a record and a slab link read back as written and decode only to
 //! values an encoding can hold (checked by Kani: `links_round_trip`, `records_round_trip`,
 //! `records_decode_canonically`, `slab_links_round_trip`); `lemma_view`, which names the
-//! directory a store holds; `lemma_names`, which names what a transaction sees of it; and
+//! directory a store holds; `lemma_names`, which names what a transaction sees of it and the
+//! bytes of each extent it holds; and
 //! `lemma_serves`, which names the extents it hands out for a class.
 
 #[cfg(verus_keep_ghost)]
@@ -43,11 +46,15 @@ use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
 use crate::store::txn::Allocator;
 #[cfg(verus_keep_ghost)]
-use crate::store::txn::{held, serves, sound, token};
+use crate::store::txn::{contents, held, serves, sound, token};
 use crate::store::units::{ByteOffset, Overflow};
 
 #[cfg(verus_keep_ghost)]
 mod model;
+#[cfg(verus_keep_ghost)]
+use super::Slots;
+#[cfg(verus_keep_ghost)]
+use super::allocator::lemma_allocated;
 #[cfg(verus_keep_ghost)]
 use super::class::{CLASS_BYTES, CLASS_PER_PAGE, lemma_class, lemma_same_class, per};
 #[cfg(verus_keep_ghost)]
@@ -67,6 +74,10 @@ impl<M: Memory> Allocator for PageStore<M> {
 
     fn allocate(&mut self, class: ByteClass) -> Result<Extent, WriteError> {
         #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost (b0, m0, v0) = (bytes(self), self.minted as nat, view(self));
+        }
+        #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
             lemma_serves();
@@ -77,11 +88,20 @@ impl<M: Memory> Allocator for PageStore<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
+            let (b1, m1) = (bytes(self), self.minted as nat);
+            assert forall|k: Key| allocated(v0).contains(k) implies #[trigger] contents(self, k) == contents(old(self), k) by {
+                lemma_key_in_page(v0, k);
+                lemma_key_bytes(b0, b1, m0, m1, k);
+            }
         }
         r
     }
 
     fn release(&mut self, extent: Extent) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost (b0, m0, v0) = (bytes(self), self.minted as nat, view(self));
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
@@ -90,6 +110,28 @@ impl<M: Memory> Allocator for PageStore<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
+            let (b1, m1) = (bytes(self), self.minted as nat);
+            let x = key(extent);
+            assert forall|k: Key| allocated(view(self)).contains(k) implies #[trigger] contents(self, k) == contents(old(self), k) by {
+                lemma_key_in_page(v0, k);
+                lemma_key_in_page(v0, x);
+                let n = key_len(k);
+                assert forall|g: u16| g < 256 && k.2 * n <= 16 * g < k.2 * n + n
+                    implies #[trigger] (decoded(b1, m1).cells)((k.0, g)) == (decoded(b0, m0).cells)((k.0, g)) by {
+                    if granule_in(extent, (k.0, g)) {
+                        lemma_keys_apart(v0, k, x);
+                        let (i, j) = (k.2 as int, x.2 as int);
+                        assert(false) by (nonlinear_arith)
+                            requires
+                                i * n <= 16 * g < i * n + n,
+                                j * n <= 16 * g < j * n + n,
+                                i != j,
+                                n > 0,
+                        ;
+                    }
+                }
+                lemma_key_bytes(b0, b1, m0, m1, k);
+            }
         }
     }
 }
@@ -98,6 +140,49 @@ impl<M: Memory> Allocator for PageStore<M> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> PageStore<M> {
+    /// Writes `data` at `at`, inside an extent the store holds. Never grows memory. It changes
+    /// those bytes alone, so neither the directory's well-formedness nor what the store holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            sound(old(self)),
+            exists|e: Extent| #[trigger] held(old(self)).contains(token(e)) && within(e, at.spec_get() as int, data@.len()),
+        ensures
+            bytes(final(self)) == written(bytes(old(self)), at.spec_get() as int, data@),
+            sound(final(self)),
+            held(final(self)) == held(old(self)),
+    ))]
+    pub(crate) fn write(&mut self, at: ByteOffset, data: &[u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost e = choose|e: Extent| #[trigger] held(self).contains(token(e)) && within(e, at.spec_get() as int, data@.len());
+            let ghost v0 = view(self);
+            let ghost h0 = held(self);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(self);
+            lemma_view(self);
+        }
+        self.overwrite(at, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(self);
+            lemma_view(self);
+            lemma_write_held(v0, view(self), e, at.spec_get() as int, data@);
+        }
+    }
+
+    /// Writes `data` at `at`. Trusted: it changes those bytes alone.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures
+            bytes(final(self)) == written(bytes(old(self)), at.spec_get() as int, data@),
+            final(self).minted == old(self).minted,
+    ))]
+    fn overwrite(&mut self, at: ByteOffset, data: &[u8]) {
+        Region::new(&self.memory).overwrite(at, data);
+    }
+
     /// Formats `memory` as an empty store, whatever it held: every header field is written, and
     /// nothing past the header is read before it is written. Constant time.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -291,15 +376,16 @@ proof fn lemma_names<M: Memory>(s: &PageStore<M>)
         sound(s) == valid(view(s)),
         held(s) == allocated(view(s)),
         forall|e: Extent| #[trigger] token(e) == key(e),
+        forall|k: Key| #[trigger] contents(s, k) == window(bytes(s), key_start(k), key_len(k) as nat),
 {
 }
 
-/// Names which extents the store hands out for a class: that class's. Trusted: a definition, as
-/// `lemma_names` is.
+/// Names which extents the store hands out for a class: that class's, starting at a multiple of
+/// its bytes. Trusted: a definition, as `lemma_names` is.
 #[verifier::external_body]
 pub(super) proof fn lemma_serves()
     ensures
-        forall|c: ByteClass, e: Extent| #[trigger] serves(c, e) == (e.spec_class() == c),
+        forall|c: ByteClass, e: Extent| #[trigger] serves(c, e) == (e.spec_class() == c && placed(e)),
 {
 }
 
@@ -344,6 +430,225 @@ pub(crate) proof fn lemma_held_apart<M: Memory>(s: &PageStore<M>, a: Extent, b: 
                 x / n != y / n,
         ;
     }
+}
+
+/// An extent the store holds is on a page it has taken: one whose id is never `u32::MAX`.
+pub(crate) proof fn lemma_held_page<M: Memory>(s: &PageStore<M>, e: Extent)
+    requires
+        sound(s),
+        held(s).contains(token(e)),
+    ensures
+        e.spec_page().spec_get() < u32::MAX,
+{
+    lemma_names(s);
+    assert(owns(view(s), (choose|w: Lists| holds(view(s), w)).slabs, key(e)));
+}
+
+/// An extent a well-formed directory has handed out lies inside its page, its class's bytes from
+/// its index on.
+proof fn lemma_key_in_page(v: DirView, k: Key)
+    requires
+        valid(v),
+        allocated(v).contains(k),
+    ensures
+        key_len(k) > 0,
+        k.2 * key_len(k) + key_len(k) <= 4096,
+{
+    let w = choose|w: Lists| holds(v, w);
+    let n = key_len(k);
+    assert(owns(v, w.slabs, k));
+    match (v.records)(k.0) {
+        PageRecord::Whole => {
+            assert(CLASS_BYTES[13] == 4096);
+            let id = k.1;
+            assert(id & 15 == 13) by (bit_vector)
+                requires
+                    id == 13,
+            ;
+        },
+        PageRecord::Chunk { class, slots, .. } => {
+            assert(page_ok(v, k.0, (w.slabs)(k.0), false));
+            lemma_class(class);
+            assert(k.2 < per(class));
+            assert(n == super::class::bytes(class));
+            let (i, p) = (k.2 as int, per(class) as int);
+            assert(i * n + n <= p * n) by (nonlinear_arith)
+                requires
+                    0 <= i < p,
+                    n > 0,
+            ;
+        },
+        PageRecord::Free { .. } => {},
+    }
+}
+
+/// Two different extents a well-formed directory has handed out on one page are of its one class
+/// at different indexes.
+proof fn lemma_keys_apart(v: DirView, a: Key, b: Key)
+    requires
+        valid(v),
+        allocated(v).contains(a),
+        allocated(v).contains(b),
+        a.0 == b.0,
+        a != b,
+    ensures
+        a.1 == b.1,
+        a.2 != b.2,
+{
+    let w = choose|w: Lists| holds(v, w);
+    assert(owns(v, w.slabs, a));
+    assert(owns(v, w.slabs, b));
+}
+
+/// A whole-page extent the store holds, or one of a page's bytes, is its page whole, as
+/// [`Extent::whole`] makes it.
+pub(crate) proof fn lemma_held_whole<M: Memory>(s: &PageStore<M>, e: Extent)
+    requires
+        sound(s),
+        held(s).contains(token(e)),
+        e.spec_class().spec_id() == 13 || e.spec_len() >= 4096,
+        placed(e),
+    ensures
+        token(e) == token(super::whole_spec(e.spec_page())),
+        e.spec_class().spec_id() == 13,
+        extent_start(e) == super::page_start(e.spec_page()),
+{
+    lemma_names(s);
+    super::lemma_whole(e.spec_page());
+    let v = view(s);
+    let w = choose|w: Lists| holds(v, w);
+    let k = key(e);
+    assert(owns(v, w.slabs, k));
+    if let PageRecord::Chunk { class, .. } = (v.records)(k.0) {
+        assert(page_ok(v, k.0, (w.slabs)(k.0), false));
+        lemma_class(class);
+        lemma_same_class(class, e.spec_class());
+        assert(super::class::bytes(class) * 2 <= 4096) by (nonlinear_arith)
+            requires
+                2 <= per(class),
+                per(class) * super::class::bytes(class) <= 4096,
+        ;
+    }
+    lemma_key_in_page(v, k);
+    let id = e.spec_class().spec_id();
+    assert(id & 15 == 13) by (bit_vector)
+        requires
+            id == 13,
+    ;
+    assert(CLASS_BYTES[13] == 4096);
+    let start = e.spec_start() as int;
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(start, 4096);
+}
+
+/// Bytes inside an extent whose contents stayed are as they were.
+pub(crate) proof fn lemma_kept_within<M: Memory>(s0: &PageStore<M>, s1: &PageStore<M>, e: Extent, at: int, n: nat)
+    requires
+        within(e, at, n),
+        contents(s1, token(e)) == contents(s0, token(e)),
+    ensures
+        window(bytes(s1), at, n) == window(bytes(s0), at, n),
+{
+    lemma_names(s0);
+    lemma_names(s1);
+    let k = key(e);
+    let len = e.spec_len() as int;
+    let start = e.spec_start() as int;
+    super::class::lemma_bytes(e.spec_class());
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(start, len);
+    assert(key_len(k) == len);
+    assert(k.2 as int == start / len) by {
+        let q = start / len;
+        assert(0 <= q <= start) by (nonlinear_arith)
+            requires
+                start == len * q + start % len,
+                0 <= start % len,
+                len >= 16,
+                start >= 0,
+        ;
+    }
+    assert(key_start(k) == extent_start(e)) by {
+        assert(k.2 * len == start) by (nonlinear_arith)
+            requires
+                start == len * (start / len) + start % len,
+                start % len == 0,
+                k.2 == start / len,
+        ;
+    }
+    let (w0, w1) = (contents(s0, k), contents(s1, k));
+    assert forall|i: int| 0 <= i < n implies #[trigger] window(bytes(s1), at, n)[i] == window(bytes(s0), at, n)[i] by {
+        let j = at + i - extent_start(e);
+        assert(w1[j] == w0[j]);
+    }
+    assert(window(bytes(s1), at, n) =~= window(bytes(s0), at, n));
+}
+
+/// `n` bytes from `at` lie inside extent `e`, which starts where its class says.
+pub(crate) open spec fn within(e: Extent, at: int, n: nat) -> bool {
+    &&& placed(e)
+    &&& extent_start(e) <= at
+    &&& at + n <= extent_start(e) + e.spec_len()
+}
+
+/// A write inside an extent a well-formed directory has handed out leaves it well formed, with
+/// the same extents handed out: it can change only that page's slab links, and a slab page's
+/// list never passes through an extent in use.
+proof fn lemma_write_held(v0: DirView, v1: DirView, e: Extent, at: int, data: Seq<u8>)
+    requires
+        valid(v0),
+        allocated(v0).contains(key(e)),
+        within(e, at, data.len()),
+        exists|b: spec_fn(int) -> u8, m: nat| v0 == decoded(b, m) && v1 == decoded(written(b, at, data), m),
+    ensures
+        valid(v1),
+        allocated(v1) == allocated(v0),
+{
+    let (b, m) = choose|b: spec_fn(int) -> u8, m: nat| v0 == decoded(b, m) && v1 == decoded(written(b, at, data), m);
+    let w = choose|w: Lists| holds(v0, w);
+    let p = e.spec_page().spec_get();
+    lemma_in_page(v0, w, e);
+    lemma_write_data(b, p, at, data, m);
+    assert(v1.records == v0.records && v1.heads == v0.heads);
+    assert(free_chain(v1, w.free));
+    assert forall|l: u64| l < lanes() implies lane_chain(v1, l, #[trigger] (w.lanes)(l), None) by {
+        assert(lane_chain(v0, l, (w.lanes)(l), None));
+    }
+    assert forall|q: u32| q < v1.minted implies #[trigger] filed(v1, w, q) by {
+        assert(filed(v0, w, q));
+    }
+    // Only an extent's own slab link can change, and a slab's list never holds one in use.
+    assert forall|q: u32| q < v1.minted implies page_ok(v1, q, #[trigger] (w.slabs)(q), false) by {
+        assert(page_ok(v0, q, (w.slabs)(q), false));
+        match (v0.records)(q) {
+            PageRecord::Chunk { class, slots, used, .. } => match slots {
+                Slots::Slab { head, bump } => {
+                    let free = (w.slabs)(q);
+                    assert forall|k: int| 0 <= k < free.len() implies #[trigger] (v1.links)((q, free[k]))
+                        == (v0.links)((q, free[k])) by {
+                        if q == p {
+                            assert(owns(v0, w.slabs, key(e)));
+                            lemma_same_class(class, e.spec_class());
+                            lemma_class(class);
+                            assert(e.spec_len() == 16) by {
+                                assert(CLASS_BYTES[0] == 16);
+                            }
+                            let i = e.spec_start() as int / 16;
+                            assert(!free.contains(i as u16));
+                            assert(free[k] != i);
+                            assert(e.spec_start() as int == 16 * i);
+                            assert(apart(link_spec(p, free[k]), 2, at, data.len() as int));
+                        }
+                    }
+                    assert(slab_chain(v1, q, head, bump, free));
+                },
+                _ => {},
+            },
+            _ => {},
+        }
+    }
+    assert(holds(v1, w));
+    lemma_allocated(v0, w);
+    lemma_allocated(v1, w);
+    assert(allocated_with(v1, w.slabs) =~= allocated_with(v0, w.slabs));
 }
 
 /// An extent the store holds lies inside its page.

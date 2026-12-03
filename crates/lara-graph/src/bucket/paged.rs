@@ -57,16 +57,18 @@ use {
     crate::store::page_store::{
         apart, bytes, lemma_page_start_bound, lemma_served, lemma_write, window as bytes_window,
     },
-    crate::store::txn::sound,
+    crate::store::page_store::{extent_start, lemma_held_page, placed, within},
+    crate::store::txn::{held, sound, token},
     holes::{
         change, counted, flip_to, leaf_fillable, lemma_carry_step, lemma_count_says_fillable,
         lemma_unchanged_above, on_path,
     },
     model::{
-        depth_of, entry_in, entry_spec, in_index, index_ok, keeps_path, leaf_at, leaves_spec,
-        lemma_rewritten, lemma_write_on_path, linked, node_spec, pages_of,
+        counts_hold, depth_of, entry_in, entry_spec, in_index, index_ok, keeps_path, leaf_at,
+        leaves_spec, lemma_entry_held, lemma_owned_kept, lemma_owned_placed, lemma_rewritten,
+        lemma_write_on_path, linked, node_extent, node_spec, owned, pages_of,
     },
-    shape::{lemma_fan_values, lemma_max_depth, top_entries},
+    shape::{depth_spec, fan, lemma_fan_values, lemma_max_depth, top_entries},
 };
 
 /// Bytes per index entry.
@@ -198,12 +200,16 @@ fn read_entry<M: Memory>(view: &Pages<'_, M>, at: ByteOffset) -> Leaf {
     decode(view.read_array(at))
 }
 
-/// Writes `leaf` as the entry at `at`, changing no other byte.
+/// Writes `leaf` as the entry at `at`, inside an extent the store holds, changing no other byte.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         encodes(leaf),
+        sound(old(store)),
+        exists|e: Extent| #[trigger] held(old(store)).contains(token(e)) && within(e, at.spec_get() as int, 8),
     ensures
+        sound(final(store)),
+        held(final(store)) == held(old(store)),
         leaf_of(window_of(bytes(final(store)), at)) == leaf,
         forall|c: int, n: nat| #[trigger] apart(at.spec_get() as int, ENTRY_BYTES as int, c, n as int)
             ==> bytes_window(bytes(final(store)), c, n) == bytes_window(bytes(old(store)), c, n),
@@ -235,6 +241,102 @@ spec fn path_is(path: Path, b: spec_fn(int) -> u8, paged: Paged, number: int) ->
     &&& 1 <= path.len <= MAX_DEPTH
     &&& forall|k: int| 0 <= k < path.len ==> (#[trigger] path.entries@[k]).spec_get()
         == entry_spec(b, paged, number, (path.len - k) as nat)
+}
+
+/// Every node on data page `p`'s path is an extent the store holds, the path entry inside it:
+/// where each write `set_leaf` makes may go.
+proof fn lemma_path_held<M: Memory>(s: &PageStore<M>, paged: Paged, p: int)
+    requires
+        owned(s, paged),
+        linked(bytes(s), paged),
+        0 <= p < pages_of(paged),
+    ensures
+        forall|l: nat| 1 <= l <= depth_of(paged) ==> held(s).contains(token(#[trigger] node_extent(bytes(s), paged, p, l)))
+            && within(node_extent(bytes(s), paged, p, l), entry_spec(bytes(s), paged, p, l), 8),
+{
+    assert forall|l: nat| 1 <= l <= depth_of(paged) implies held(s).contains(token(#[trigger] node_extent(bytes(s), paged, p, l)))
+        && within(node_extent(bytes(s), paged, p, l), entry_spec(bytes(s), paged, p, l), 8) by {
+        assert(in_index(paged, p, l));
+        lemma_entry_held(s, paged, p, l);
+    }
+}
+
+/// Once the carry up data page `p`'s path stops below the top, or reaches it, every count on the
+/// path is the one the new pages call for: those above where it stopped keep theirs.
+proof fn lemma_carried(b0: spec_fn(int) -> u8, b: spec_fn(int) -> u8, paged: Paged, p: int, after: Seq<Leaf>, level: nat)
+    requires
+        counts_hold(b0, paged),
+        0 <= p < pages_of(paged),
+        after.len() == pages_of(paged),
+        forall|j: int| 0 <= j < after.len() && j != p ==> #[trigger] after[j] == leaves_spec(b0, paged)[j],
+        1 <= level <= depth_of(paged),
+        level < depth_of(paged) ==> change(leaves_spec(b0, paged), after, p, level) is None,
+        forall|l: nat| 2 <= l <= level ==> (#[trigger] entry_in(b, entry_spec(b0, paged, p, l))).tombstones
+            == counted(after, l, on_path(p, l)),
+        forall|l: nat| level < l <= depth_of(paged) ==> #[trigger] entry_in(b, entry_spec(b0, paged, p, l))
+            == entry_in(b0, entry_spec(b0, paged, p, l)),
+    ensures
+        forall|l: nat| 2 <= l <= depth_of(paged) ==> (#[trigger] entry_in(b, entry_spec(b0, paged, p, l))).tombstones
+            == counted(after, l, on_path(p, l)),
+{
+    let (before, d) = (leaves_spec(b0, paged), depth_of(paged));
+    if level < d {
+        lemma_unchanged_above(before, after, p, level + 1, d);
+    }
+    assert forall|l: nat| 2 <= l <= d implies (#[trigger] entry_in(b, entry_spec(b0, paged, p, l))).tombstones
+        == counted(after, l, on_path(p, l)) by {
+        if l > level {
+            assert(in_index(paged, p, l));
+            assert(counted(after, l, on_path(p, l)) == counted(before, l, on_path(p, l)));
+        }
+    }
+}
+
+/// Two data pages take one level, its top two entries.
+proof fn lemma_two_pages()
+    ensures
+        depth_spec(2) == 1,
+        top_entries(2) == 2,
+{
+    lemma_fan_values();
+    assert(depth_spec(2) == 1);
+    assert(fan(0) == 1);
+    assert((2 - 1) as int / 1 == 1);
+}
+
+/// A two-page index whose top holds `first` and then `data` at `at` is owned and sound, its
+/// pages those two.
+proof fn lemma_start_index<M: Memory>(s: &PageStore<M>, paged: Paged, at: int, first: Leaf, data: Leaf)
+    requires
+        sound(s),
+        pages_of(paged) == 2,
+        at == extent_start(paged.index),
+        placed(paged.index),
+        paged.index.spec_len() >= 16,
+        held(s).contains(token(paged.index)),
+        entry_in(bytes(s), at) == first,
+        entry_in(bytes(s), at + 8) == data,
+    ensures
+        owned(s, paged),
+        index_ok(bytes(s), paged),
+        leaves_spec(bytes(s), paged) == seq![first, data],
+{
+    let b = bytes(s);
+    lemma_two_pages();
+    assert(depth_of(paged) == 1);
+    assert forall|q: int, level: nat| in_index(paged, q, level) implies node_extent(b, paged, q, level) == paged.index
+        && entry_spec(b, paged, q, level) == at + 8 * q by {
+        assert(level == 1);
+        assert(on_path(q, 1) == q);
+    }
+    assert(leaves_spec(b, paged) =~= seq![first, data]) by {
+        assert(entry_spec(b, paged, 0, 1) == at);
+        assert(entry_spec(b, paged, 1, 1) == at + 8);
+    }
+    assert(owned(s, paged));
+    assert(linked(b, paged));
+    assert(counts_hold(b, paged));
+    lemma_owned_placed(s, paged);
 }
 
 /// The entry's eight bytes at `at` of `b`.
@@ -528,12 +630,18 @@ fn rewrite_leaf<M: Memory>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
-        index_ok(bytes(old(store)), *paged),
+        sound(old(store)),
+        owned(old(store), *paged),
+        linked(bytes(old(store)), *paged),
+        counts_hold(bytes(old(store)), *paged),
         (number as int) < pages_of(*paged),
         path_is(*path, bytes(old(store)), *paged, number as int),
         entries.0 == leaf_at(bytes(old(store)), *paged, number as int),
         encodes(entries.1),
     ensures
+        sound(final(store)),
+        held(final(store)) == held(old(store)),
+        owned(final(store), *paged),
         index_ok(bytes(final(store)), *paged),
         leaves_spec(bytes(final(store)), *paged)
             == leaves_spec(bytes(old(store)), *paged).update(number as int, entries.1),
@@ -560,6 +668,13 @@ fn set_leaf<M: Memory>(
         let ghost before = leaves_spec(b0, *paged);
         let ghost after = before.update(p, new);
         let ghost d = depth_of(*paged);
+        let ghost h0 = held(store);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_owned_placed(store, *paged);
+        lemma_path_held(store, *paged, p);
+        assert(held(store).contains(token(node_extent(b0, *paged, p, 1))));
     }
     write_entry(store, path.bottom(), new);
     #[cfg(verus_keep_ghost)]
@@ -577,6 +692,10 @@ fn set_leaf<M: Memory>(
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             index_ok(b0, *paged),
+            sound(store),
+            held(store) == h0,
+            forall|l: nat| 1 <= l <= d ==> h0.contains(token(#[trigger] node_extent(b0, *paged, p, l)))
+                && within(node_extent(b0, *paged, p, l), entry_spec(b0, *paged, p, l), 8),
             0 <= p < pages_of(*paged),
             path_is(*path, b0, *paged, p),
             d == path.len,
@@ -613,9 +732,7 @@ fn set_leaf<M: Memory>(
                 assert(entry_in(b0, entry_spec(b0, *paged, p, l)).tombstones == counted(before, l, on_path(p, l)));
                 lemma_carry_step(before, after, p, l);
                 lemma_count_says_fillable(before, l, on_path(p, l));
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
+                assert(held(store).contains(token(node_extent(b0, *paged, p, l))));
                 assert(entry_in(b1, entry_spec(b0, *paged, p, l)) == entry_in(b0, entry_spec(b0, *paged, p, l)));
                 assert(entry_in(b0, entry_spec(b0, *paged, p, l)).page is Some);
             }
@@ -637,17 +754,9 @@ fn set_leaf<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        if level < path.len {
-            lemma_unchanged_above(before, after, p, (level + 1) as nat, d);
-        }
-        assert forall|l: nat| 2 <= l <= d implies (#[trigger] entry_in(bytes(store), entry_spec(b0, *paged, p, l))).tombstones
-            == counted(after, l, on_path(p, l)) by {
-            if l > level {
-                assert(in_index(*paged, p, l));
-                assert(counted(after, l, on_path(p, l)) == counted(before, l, on_path(p, l)));
-            }
-        }
+        lemma_carried(b0, bytes(store), *paged, p, after, level as nat);
         lemma_rewritten(b0, bytes(store), *paged, p, new);
+        lemma_owned_kept(old(store), store, *paged, p);
     }
 }
 
@@ -747,9 +856,15 @@ pub(crate) fn index_nodes<M: Memory>(view: &Pages<'_, M>, paged: &Paged) -> Vec<
     out
 }
 
-/// Bytes of `entries` index entries.
+/// Bytes of `entries` index entries: no more than a node's.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        entries <= FANOUT,
+    ensures
+        r == entries * ENTRY_BYTES,
+))]
 fn byte_len_of(entries: u32) -> usize {
-    usize::try_from(entries * ENTRY_BYTES).unwrap_or_else(|_| corrupt("index"))
+    usize::try_from(entries * ENTRY_BYTES).unwrap_or(usize::MAX)
 }
 
 fn narrow(count: u32) -> u16 {
@@ -758,17 +873,59 @@ fn narrow(count: u32) -> u16 {
 
 /// The index of a new paged bucket: the full run's page first (with its tombstones), then a new
 /// empty page. Returns the index and the new page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        sound(old(store)),
+        encodes(first),
+    ensures
+        r matches Ok((index, page)) ==> sound(final(store)) && forall|paged: Paged| paged.index == index && pages_of(paged) == 2
+            ==> {
+                &&& #[trigger] owned(final(store), paged)
+                &&& index_ok(bytes(final(store)), paged)
+                &&& leaves_spec(bytes(final(store)), paged) == seq![first, Leaf { page: Some(page), tombstones: 0, first_hole: NO_HOLE }]
+            },
+))]
 pub(crate) fn start<M: Memory>(
     store: &mut PageStore<M>,
     first: Leaf,
 ) -> Result<(Extent, PageId), WriteError> {
     let (page, index) = start_extents(store)?;
-    write_entry(store, entry_at(index.offset(), 0), first);
-    write_entry(
-        store,
-        entry_at(index.offset(), 1),
-        Leaf::data(page.page(), 0, NO_HOLE),
-    );
+    let data = Leaf::data(page.page(), 0, NO_HOLE);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_two_pages();
+        lemma_page_start_bound(index.spec_page());
+        lemma_held_page(store, page);
+        assert(held(store).contains(token(index)) && within(index, extent_start(index), 8));
+        assert(within(index, extent_start(index) + 8, 8));
+    }
+    let (at0, at1) = (entry_at(index.offset(), 0), entry_at(index.offset(), 1));
+    write_entry(store, at0, first);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost b1 = bytes(store);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(held(store).contains(token(index)));
+        assert(apart(at0.spec_get() as int, ENTRY_BYTES as int, at1.spec_get() as int, 8));
+    }
+    write_entry(store, at1, data);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let b = bytes(store);
+        assert(apart(at1.spec_get() as int, ENTRY_BYTES as int, at0.spec_get() as int, 8));
+        assert(entry_in(b, at0.spec_get() as int) == first);
+        assert(entry_in(b, at1.spec_get() as int) == data);
+        assert forall|paged: Paged| paged.index == index && pages_of(paged) == 2 implies {
+            &&& #[trigger] owned(store, paged)
+            &&& index_ok(bytes(store), paged)
+            &&& leaves_spec(bytes(store), paged) == seq![first, data]
+        } by {
+            lemma_start_index(store, paged, at0.spec_get() as int, first, data);
+        }
+    }
     Ok((index, page.page()))
 }
 
@@ -778,7 +935,15 @@ pub(crate) fn start<M: Memory>(
     requires
         sound(old(store)),
     ensures
-        r matches Ok((_, index)) ==> index.spec_len() >= top_entries(2) * ENTRY_BYTES,
+        r matches Ok((page, index)) ==> {
+            &&& index.spec_len() >= top_entries(2) * ENTRY_BYTES
+            &&& placed(index)
+            &&& sound(final(store))
+            &&& held(final(store)) == held(old(store)).insert(token(page)).insert(token(index))
+            &&& !held(old(store)).contains(token(page))
+            &&& !held(old(store)).contains(token(index))
+            &&& token(page) != token(index)
+        },
 ))]
 fn start_extents<M: Memory>(store: &mut PageStore<M>) -> Result<(Extent, Extent), WriteError> {
     let mut txn = SpanTxn::begin(store);

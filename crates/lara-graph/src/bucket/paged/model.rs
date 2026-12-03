@@ -21,8 +21,10 @@
 //!   one node lie at their own places, and different held extents lie apart
 //!   (`page_store::lemma_held_apart`).
 //!
-//! That a bucket owns its index, and that the index is sound, is assumed of the code that calls
-//! the writes: it is their precondition, not yet proved of the code that makes the nodes.
+//! The code that makes the nodes leaves a bucket owning its index, sound: `paged::start` and
+//! `growth::append_page` prove it. That it stays so between their calls and the writes is
+//! assumed of the code in between: it is the writes' precondition, not yet proved of their
+//! callers.
 
 use vstd::prelude::*;
 
@@ -36,7 +38,7 @@ use crate::bucket::descriptor::Paged;
 use crate::store::memory::Memory;
 use crate::store::page_store::{
     Extent, PageStore, apart, bytes, extent_start, lemma_held_apart, lemma_whole, page_start,
-    placed, whole_spec, window,
+    placed, whole_spec, window, within,
 };
 use crate::store::txn::{held, sound, token};
 
@@ -358,7 +360,7 @@ pub(crate) open spec fn owned<M: Memory>(s: &PageStore<M>, paged: Paged) -> bool
 }
 
 /// A path entry lies inside its node.
-proof fn lemma_in_node(b: spec_fn(int) -> u8, paged: Paged, q: int, level: nat)
+pub(crate) proof fn lemma_in_node(b: spec_fn(int) -> u8, paged: Paged, q: int, level: nat)
     requires
         linked(b, paged),
         fits(paged),
@@ -404,6 +406,52 @@ proof fn lemma_same_node(b: spec_fn(int) -> u8, paged: Paged, q1: int, q2: int, 
         lemma_in_parent(q2, level);
     }
     assert(slot(q1, level) != slot(q2, level));
+}
+
+/// A path entry lies inside its node, an extent the store holds: where a write to it may go.
+pub(crate) proof fn lemma_entry_held<M: Memory>(s: &PageStore<M>, paged: Paged, q: int, level: nat)
+    requires
+        owned(s, paged),
+        linked(bytes(s), paged),
+        in_index(paged, q, level),
+    ensures
+        held(s).contains(token(node_extent(bytes(s), paged, q, level))),
+        within(node_extent(bytes(s), paged, q, level), entry_spec(bytes(s), paged, q, level), 8),
+{
+    let b = bytes(s);
+    lemma_in_node(b, paged, q, level);
+    if level < depth_of(paged) {
+        assert(in_index(paged, q, level + 1));
+        lemma_whole(entry_in(b, entry_spec(b, paged, q, level + 1)).page->Some_0);
+    }
+}
+
+/// A change that keeps data page `p`'s path, and what the store holds, keeps the bucket owning
+/// its index: every node is where it was.
+pub(crate) proof fn lemma_owned_kept<M: Memory>(s0: &PageStore<M>, s1: &PageStore<M>, paged: Paged, p: int)
+    requires
+        owned(s0, paged),
+        well_placed(bytes(s0), paged),
+        keeps_path(bytes(s0), bytes(s1), paged, p),
+        held(s1) == held(s0),
+        in_index(paged, p, 1),
+    ensures
+        owned(s1, paged),
+{
+    let (b0, b1) = (bytes(s0), bytes(s1));
+    lemma_moved(b0, b1, paged, p);
+    assert forall|q: int, level: nat| in_index(paged, q, level) implies #[trigger] node_extent(b1, paged, q, level)
+        == node_extent(b0, paged, q, level) by {
+        if level < depth_of(paged) {
+            let up = level + 1;
+            assert(in_index(paged, q, up));
+            assert(entry_spec(b1, paged, q, up) == entry_spec(b0, paged, q, up));
+            if on_path(q, up) == on_path(p, up) {
+                lemma_same_entry(b0, paged, q, p, up);
+                assert(entry_in(b1, entry_spec(b0, paged, p, up)).page == entry_in(b0, entry_spec(b0, paged, p, up)).page);
+            }
+        }
+    }
 }
 
 /// A bucket that owns its index has it well placed: entries of one node at their own places,

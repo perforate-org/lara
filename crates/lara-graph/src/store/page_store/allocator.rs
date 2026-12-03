@@ -20,6 +20,8 @@
 //!   and none twice; after an error, it is still well formed.
 //! - [`release`] of an allocated extent keeps it well formed and frees that extent alone; a chunk
 //!   page that empties goes to the free list.
+//! - Of the links freed slab extents hold (`model::DirView::cells`), allocating changes none and
+//!   releasing only those inside the extent released.
 //! - No `corrupt` call is reached.
 //!
 //! What each [`Directory`] call does to the model is proved for the page store, from its memory's
@@ -52,6 +54,8 @@ use alloc::vec::Vec;
 use batch::*;
 #[cfg(verus_keep_ghost)]
 use close::*;
+#[cfg(verus_keep_ghost)]
+pub(super) use steps::lemma_allocated;
 #[cfg(verus_keep_ghost)]
 use steps::*;
 #[cfg(verus_keep_ghost)]
@@ -164,7 +168,12 @@ pub(super) trait Directory {
             index < 256,
             link != Some(0xFFFFu16),
         ensures
-            view(final(self)) == (DirView { links: put(view(old(self)).links, (page.0, index), link), ..view(old(self)) }),
+            view(final(self)) == (DirView {
+                links: put(view(old(self)).links, (page.0, index), link),
+                cells: view(final(self)).cells,
+                ..view(old(self))
+            }),
+            forall|k: (u32, u16)| k != (page.0, index) ==> #[trigger] (view(final(self)).cells)(k) == (view(old(self)).cells)(k),
     ))]
     fn set_slab_link(&mut self, page: PageId, index: u16, link: Option<u16>);
 }
@@ -179,11 +188,13 @@ pub(super) trait Directory {
         match r {
             Ok(e) => {
                 &&& e.spec_class() == class
+                &&& super::placed(e)
                 &&& !allocated(view(old(dir))).contains(key(e))
                 &&& allocated(view(final(dir))) == allocated(view(old(dir))).insert(key(e))
             },
             Err(_) => view(final(dir)) == view(old(dir)),
         },
+        view(final(dir)).cells == view(old(dir)).cells,
 ))]
 pub(super) fn allocate<D: Directory>(
     dir: &mut D,
@@ -213,6 +224,7 @@ pub(super) fn allocate<D: Directory>(
         dir.set_record(page, PageRecord::Whole);
         #[cfg(verus_keep_ghost)]
         proof! {
+            assert(view(dir).cells == v0.cells);
             let w2 = lemma_take_whole(v0, v1, w, page);
             lemma_grew_set(v0, w.slabs, view(dir), w2.slabs, (page.0, 13u8, 0u16));
             lemma_allocated(view(dir), w2);
@@ -257,7 +269,12 @@ pub(super) fn allocate<D: Directory>(
         lemma_key_at(chunk.page, index, class);
         assert(holds(view(dir), w3));
     }
-    Ok(Extent::at(chunk.page, index, class))
+    let extent = Extent::at(chunk.page, index, class);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        vstd::arithmetic::div_mod::lemma_mod_multiples_basic(index as int, bytes(class) as int);
+    }
+    Ok(extent)
 }
 
 /// Allocates `count` extents of `class`, batching the chunk-page record updates. After an error,
@@ -273,6 +290,7 @@ pub(super) fn allocate<D: Directory>(
                 && added(allocated(view(old(dir))), allocated(view(final(dir))), out@, class),
             Err(_) => true,
         },
+        view(final(dir)).cells == view(old(dir)).cells,
 ))]
 pub(super) fn allocate_many<D: Directory>(
     dir: &mut D,
@@ -296,6 +314,7 @@ pub(super) fn allocate_many<D: Directory>(
                 class.spec_id() == 13,
                 out@.len() <= count,
                 added(a0, allocated(view(dir)), out@, class),
+                view(dir).cells == view(old(dir)).cells,
             decreases count - out@.len(),
         ))]
         while below(out.len(), count) {
@@ -318,6 +337,7 @@ pub(super) fn allocate_many<D: Directory>(
             class.spec_id() < 13,
             out@.len() <= count,
             added(a0, allocated(view(dir)), out@, class),
+            view(dir).cells == view(old(dir)).cells,
         decreases count - out@.len(),
     ))]
     while below(out.len(), count) {
@@ -345,6 +365,7 @@ pub(super) fn allocate_many<D: Directory>(
                 && added(a0, allocated(view(final(dir))), final(out)@, class),
             Err(_) => view(final(dir)) == view(old(dir)) && final(out)@ == old(out)@,
         },
+        view(final(dir)).cells == view(old(dir)).cells,
 ))]
 fn fill_chunk<D: Directory>(
     dir: &mut D,
@@ -454,6 +475,7 @@ fn fill_chunk<D: Directory>(
     ensures
         valid(view(final(dir))),
         allocated(view(final(dir))) == allocated(view(old(dir))).remove(key(extent)),
+        forall|k: (u32, u16)| !granule_in(extent, k) ==> #[trigger] (view(final(dir)).cells)(k) == (view(old(dir)).cells)(k),
 ))]
 pub(super) fn release<D: Directory>(dir: &mut D, extent: Extent) {
     let page = extent.page();
@@ -526,6 +548,7 @@ pub(super) fn release<D: Directory>(dir: &mut D, extent: Extent) {
             }
             #[cfg(verus_keep_ghost)]
             proof! {
+                lemma_freed_cells(v0, v1, extent, c1.slots);
                 lemma_untake(v0, w, c1, v1, c2, class, free2, index);
                 lemma_shrank_set(v0, w.slabs, overlay(v1, c2, class), wu.slabs, key(extent));
             }
@@ -587,8 +610,13 @@ fn take_page<D: Directory>(dir: &mut D) -> Result<PageId, WriteError> {
         id_canon(page),
     ensures
         view(final(dir)) == given(view(old(dir)), page),
+        view(final(dir)).cells == view(old(dir)).cells,
 ))]
 fn give_page<D: Directory>(dir: &mut D, page: PageId) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_cells_relinked(view(dir));
+    }
     let next = dir.free_head();
     dir.set_record(page, PageRecord::Free { next });
     dir.set_free_head(Some(page));
@@ -633,6 +661,7 @@ enum Listing {
             },
             Err(_) => view(final(dir)) == view(old(dir)),
         },
+        view(final(dir)).cells == view(old(dir)).cells,
 ))]
 #[inline]
 fn open_chunk<D: Directory>(
@@ -699,10 +728,15 @@ fn open_chunk<D: Directory>(
         chunk_canon(*old(chunk), class),
     ensures
         view(final(dir)) == settled(view(old(dir)), class, *old(chunk)),
+        view(final(dir)).cells == view(old(dir)).cells,
         final(chunk).page == old(chunk).page,
 ))]
 #[inline]
 fn settle<D: Directory>(dir: &mut D, class: ByteClass, chunk: &mut OpenChunk) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_cells_stay(view(dir), class, *chunk);
+    }
     let lane = lane(chunk.pool, class);
     let room = chunk.used < class.per_page();
     match chunk.listing {
@@ -850,10 +884,12 @@ fn take_slot<D: Directory>(dir: &D, class: ByteClass, chunk: &mut OpenChunk) -> 
         view(final(dir)) == match old(chunk).slots {
             Slots::Slab { head, .. } => DirView {
                 links: put(view(old(dir)).links, (old(chunk).page.0, index), head),
+                cells: view(final(dir)).cells,
                 ..view(old(dir))
             },
             Slots::Bitmap(_) => view(old(dir)),
         },
+        forall|k: (u32, u16)| k != (old(chunk).page.0, index) ==> #[trigger] (view(final(dir)).cells)(k) == (view(old(dir)).cells)(k),
         slots_ok(view(final(dir)), old(chunk).page.0, class, final(chunk).used, final(chunk).slots, freed(old(chunk).slots, free, index)),
         !taken(final(chunk).slots, per(class), freed(old(chunk).slots, free, index), index),
         forall|i: u16| i != index ==> taken(final(chunk).slots, per(class), freed(old(chunk).slots, free, index), i)
@@ -975,6 +1011,7 @@ fn push_partial<D: Directory>(dir: &mut D, lane: u64, chunk: &mut OpenChunk) {
         link_canon(next),
     ensures
         view(final(dir)) == unlinked(view(old(dir)), lane, prev, next),
+        view(final(dir)).cells == view(old(dir)).cells,
 ))]
 fn unlink_partial<D: Directory>(
     dir: &mut D,
@@ -982,6 +1019,10 @@ fn unlink_partial<D: Directory>(
     prev: Option<PageId>,
     next: Option<PageId>,
 ) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_cells_relinked(view(dir));
+    }
     match prev {
         Some(prev) => relink(dir, prev, Link::Next(next)),
         None => dir.set_partial_head(lane, next),

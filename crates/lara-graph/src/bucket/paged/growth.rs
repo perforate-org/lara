@@ -16,22 +16,52 @@
 //! - the new top holds the new index's top entries, so the bucket keeps fitting (`shape::fits`),
 //!   and the entries copied from the old top are all it holds: a full page when it deepens.
 //!
-//! - the allocations (`prepare`): a new top is of the class chosen, so it holds the new index's
-//!   top entries.
+//! Proved of [`allocate`]: the data page, each fresh node and a new top are extents new to the
+//! store, no two the same, a new top of the class chosen; every extent held before stays held,
+//! its bytes as they were (`txn::keeps_contents`).
 //!
-//! Trusted, not proved: that the store is well formed between calls (`txn::sound`), that
-//! `append_page`'s caller grows the bucket to the new page, and what `holes` lists of reads and
-//! writes.
+//! Proved of [`append_page`], for a bucket that owns its index, sound (`model::owned`,
+//! `model::index_ok`): a top that stays or deepens leaves every old entry where it was, and one
+//! that grows holds a copy of the old top's entries before the old top goes back; a deepened
+//! top's first entry points to the old top, a full page, with the count its entries call for
+//! (`holes::lemma_holed`); `link_path` then writes the new page's path, a fresh node's entry
+//! where its node below is fresh and the new page's at the bottom, each write apart from every
+//! entry kept or written before it. Any bucket of one page more, its top the one returned, then
+//! owns its index, sound, its pages the old ones and the new page after them
+//! (`appended::lemma_appended`).
+//!
+//! Trusted, not proved: that the store is well formed between calls (`txn::sound`), and that
+//! `append_page`'s caller owns a sound index of full pages and grows the bucket to the new
+//! page.
 
+#[cfg(verus_keep_ghost)]
+mod appended;
+
+#[cfg(verus_keep_ghost)]
+use self::appended::{
+    deepened, fresh_at, fresh_held, fresh_in, fresh_leaf, grows_to, lemma_appended,
+    lemma_counted_push, lemma_dropped, lemma_full_top, lemma_kept_before, lemma_kept_grown,
+    lemma_linked_write, lemma_path_node_held, lemma_same_q, lemma_shape, lemma_shared_step,
+    lemma_top_apart, new_leaf, nodes_held, nodes_written, old_at, old_kept, path_node,
+    path_written, whole_token,
+};
+#[cfg(verus_keep_ghost)]
+use super::holes::lemma_holed;
+#[cfg(verus_keep_ghost)]
+use super::model::{
+    depth_of, entry_in, entry_spec, in_index, index_ok, leaves_spec, node_extent, owned, pages_of,
+};
 #[cfg(verus_keep_ghost)]
 use super::shape::{
     MAX_DEPTH, MAX_PAGES, depth_spec, fan, lemma_depth, lemma_fan_values, lemma_on_path_div,
     lemma_shared, lemma_top_entries, lemma_top_index, pages_spec, shared, top_entries,
 };
 use super::{
-    ENTRY, ENTRY_BYTES, FANOUT, Leaf, NO_HOLE, Node, byte_len_of, data_pages, decode, depth,
-    entry_at, entry_index, holes, index_class, read_entry, span, write_entry,
+    ENTRY_BYTES, FANOUT, Leaf, NO_HOLE, byte_len_of, data_pages, depth, entry_at, entry_index,
+    holes, index_class, read_entry, span, write_entry,
 };
+#[cfg(verus_keep_ghost)]
+use crate::bucket::descriptor::PAGE_SLOTS;
 use crate::bucket::descriptor::Paged;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::paged::holes::on_path;
@@ -39,7 +69,13 @@ use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{ByteClass, Extent, PageId, PageStore};
 use crate::store::txn::SpanTxn;
 #[cfg(verus_keep_ghost)]
-use crate::store::{page_store::lemma_served, txn::sound};
+use crate::store::{
+    page_store::{
+        apart, bytes, extent_start, lemma_held_page, lemma_held_whole, lemma_page_start_bound,
+        lemma_served, lemma_whole, placed, whole_spec, within,
+    },
+    txn::{Token, held, keeps_contents, sound, token},
+};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -347,71 +383,97 @@ proof fn lemma_top_change(number: u32)
 
 } // verus!
 
-/// Adds a data page after the last (full) one. Returns the index's new top and the new page.
+/// Adds a data page after the last (full) one. Returns the index's new top and the new page:
+/// the bucket grown to it owns its index, sound, its pages the old ones and the new page.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        sound(old(store)),
+        owned(old(store), *paged),
+        index_ok(bytes(old(store)), *paged),
+        1 <= pages_of(*paged) < MAX_PAGES,
+    ensures
+        r matches Ok((top, data)) ==> sound(final(store)) && forall|q: Paged| q.index == top && pages_of(q) == pages_of(*paged) + 1
+            ==> {
+                &&& #[trigger] owned(final(store), q)
+                &&& index_ok(bytes(final(store)), q)
+                &&& leaves_spec(bytes(final(store)), q) == leaves_spec(bytes(old(store)), *paged).push(new_leaf(data))
+            },
+))]
 pub(crate) fn append_page<M: Memory>(
     store: &mut PageStore<M>,
     paged: &Paged,
 ) -> Result<(Extent, PageId), WriteError> {
-    let (growth, grown) = prepare(store, paged)?;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s0 = *store;
+        let ghost p = *paged;
+    }
+    let growth = plan(paged);
+    let grown = allocate(store, &growth, paged.index)?;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost n = growth.number;
+        let ghost q = Paged { index: grown.top, stored: (n * PAGE_SLOTS + 1) as u32, live: 0 };
+        let ghost fresh = grown.fresh@;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_stored(n);
+        lemma_grown(&s0, store, p, q, growth, grown);
+        lemma_fan_values();
+    }
     // Everything below writes into existing or newly allocated space: nothing fails.
     match growth.top {
-        TopChange::Keep => {}
+        TopChange::Keep => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_kept_before(&s0, store, p, q);
+            }
+        }
         TopChange::Deepen => {
-            // The old top becomes the new top's first child: count its entries with holes.
-            let old = Node::top(paged);
-            let bytes = store
-                .pages()
-                .read(paged.index.offset(), byte_len_of(FANOUT));
-            let entries: Vec<Leaf> = bytes
-                .as_chunks::<ENTRY>()
-                .0
-                .iter()
-                .map(|&raw| decode(raw))
-                .collect();
-            let holed = holes::holed(&entries, old.level);
-            let first = Leaf::node(paged.index.page(), holed);
-            write_entry(store, entry_at(grown.top.offset(), 0), first);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_kept_before(&s0, store, p, q);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(s0), Ghost(q), Ghost(grown.data));
+            deepen(store, paged, grown.top, depth(growth.number));
         }
         TopChange::Grow { .. } => {
-            let len = byte_len_of(growth.kept);
-            let bytes = store.pages().read(paged.index.offset(), len);
-            store.write(grown.top.offset(), &bytes);
-            store.release(paged.index);
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(s0), Ghost(q), Ghost(fresh), Ghost(grown.data));
+            grow_top(store, paged, grown.top, growth.kept);
         }
     }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(s0), Ghost(p), Ghost(q));
     link_path(store, &growth, &grown);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_appended(&s0, store, p, q, fresh, grown.data);
+        assert forall|q2: Paged| q2.index == grown.top && pages_of(q2) == pages_of(p) + 1 implies {
+            &&& #[trigger] owned(store, q2)
+            &&& index_ok(bytes(store), q2)
+            &&& leaves_spec(bytes(store), q2) == leaves_spec(bytes(&s0), p).push(new_leaf(grown.data))
+        } by {
+            lemma_same_q(store, q, q2);
+        }
+    }
     Ok((grown.top, grown.data))
 }
 
-/// What adding a data page needs, allocated: its new top holds the top entries of the index with
-/// the new page, so the bucket, grown to it, keeps fitting (`shape::fits`).
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        sound(old(store)),
-    ensures
-        r matches Ok((growth, grown)) ==> {
-            &&& growth.number == pages_spec(paged.stored)
-            &&& grown.top.spec_len() >= top_entries((growth.number + 1) as u32) * ENTRY_BYTES
-        },
-))]
-fn prepare<M: Memory>(
-    store: &mut PageStore<M>,
-    paged: &Paged,
-) -> Result<(Growth, Grown), WriteError> {
-    let growth = plan(paged);
-    let grown = allocate(store, &growth, paged.index)?;
-    Ok((growth, grown))
-}
-
 /// Allocates the data page, fresh nodes and new top together: all or nothing. A new top is of
-/// the class `growth` chose.
+/// the class `growth` chose. Each extent is new to the store, no two the same, and the extents
+/// held before keep their bytes.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         sound(old(store)),
     ensures
-        r matches Ok(grown) ==> match growth.top_class {
-            Some(class) => grown.top.spec_len() == class.spec_bytes(),
-            None => grown.top == old_top,
+        r matches Ok(grown) ==> {
+            &&& sound(final(store))
+            &&& keeps_contents(old(store), final(store), held(old(store)))
+            &&& forall|t: Token| held(old(store)).contains(t) ==> #[trigger] held(final(store)).contains(t)
+            &&& grown_ok(held(old(store)), held(final(store)), *growth, grown, old_top)
         },
 ))]
 fn allocate<M: Memory>(
@@ -419,15 +481,61 @@ fn allocate<M: Memory>(
     growth: &Growth,
     old_top: Extent,
 ) -> Result<Grown, WriteError> {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost h0 = held(&*store);
+    }
+    let page_class = ByteClass::page();
     let mut txn = SpanTxn::begin(store);
-    let data = txn.allocate(ByteClass::page())?.page();
-    let mut fresh = Vec::new();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost fin = *final(txn.lent());
+    }
+    let data_extent = txn.allocate(page_class)?;
+    let data = data_extent.page();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_served(page_class, data_extent);
+        lemma_held_whole(&*txn.lent(), data_extent);
+    }
+    let mut fresh: Vec<(u32, PageId)> = Vec::new();
+    let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             txn.keeps(),
+            sound(&*txn.lent()),
+            *final(txn.lent()) == fin,
+            page_class.spec_id() == 13,
+            keeps_contents(old(store), &*txn.lent(), h0),
+            h0 == held(old(store)),
+            forall|t: Token| h0.contains(t) ==> #[trigger] held(&*txn.lent()).contains(t),
+            i <= growth.fresh_levels@.len(),
+            fresh_ok(h0, held(&*txn.lent()), growth.fresh_levels@, fresh@, data, i as int),
+        decreases growth.fresh_levels@.len() - i,
     ))]
-    for &level in &growth.fresh_levels {
-        fresh.push((level, txn.allocate(ByteClass::page())?.page()));
+    while i < growth.fresh_levels.len() {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost h1 = held(&*txn.lent());
+            let ghost before = fresh@;
+        }
+        let extent = txn.allocate(page_class)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_served(page_class, extent);
+            lemma_held_whole(&*txn.lent(), extent);
+        }
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves every index in bounds"
+        )]
+        fresh.push((growth.fresh_levels[i], extent.page()));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(fresh@[i as int] == (growth.fresh_levels@[i as int], extent.spec_page()));
+            assert forall|j: int| 0 <= j < i implies #[trigger] fresh@[j] == before[j] by {}
+        }
+        i += 1;
     }
     let top = match growth.top_class {
         None => old_top,
@@ -444,22 +552,433 @@ fn allocate<M: Memory>(
     Ok(Grown { data, top, fresh })
 }
 
-/// Walks the new page's path from the top, linking fresh nodes and writing its entry.
-fn link_path<M: Memory>(store: &mut PageStore<M>, growth: &Growth, grown: &Grown) {
-    let mut node = grown.top.offset();
-    for level in (2..=growth.depth).rev() {
-        let at = entry_at(node, entry_index(growth.number, level));
-        let child = match grown.fresh.iter().find(|(l, _)| *l == level - 1) {
-            Some(&(_, page)) => {
-                write_entry(store, at, Leaf::node(page, 0));
-                page
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The first `i` fresh nodes are taken for `levels`: whole pages new to `h1`, none the data page
+/// or another.
+spec fn fresh_ok(h0: ISet<Token>, h1: ISet<Token>, levels: Seq<u32>, fresh: Seq<(u32, PageId)>, data: PageId, i: int) -> bool {
+    &&& fresh_in(h0, h1, whole_token(data))
+    &&& fresh.len() == i
+    &&& forall|j: int| 0 <= j < i ==> (#[trigger] fresh[j]).0 == levels[j]
+    &&& forall|j: int| 0 <= j < i ==> fresh_in(h0, h1, whole_token((#[trigger] fresh[j]).1))
+        && whole_token(fresh[j].1) != whole_token(data)
+    &&& forall|j: int, k: int| 0 <= j < k < i ==> whole_token((#[trigger] fresh[j]).1) != whole_token((#[trigger] fresh[k]).1)
+}
+
+/// What `allocate` took for `growth`: a data page, the fresh nodes and a new top, each new to
+/// `h1`, no two the same.
+spec fn grown_ok(h0: ISet<Token>, h1: ISet<Token>, growth: Growth, grown: Grown, old_top: Extent) -> bool {
+    let n = growth.fresh_levels@.len() as int;
+    &&& fresh_ok(h0, h1, growth.fresh_levels@, grown.fresh@, grown.data, n)
+    &&& match growth.top_class {
+        Some(class) => {
+            &&& grown.top.spec_len() == class.spec_bytes()
+            &&& placed(grown.top)
+            &&& fresh_in(h0, h1, token(grown.top))
+            &&& token(grown.top) != whole_token(grown.data)
+            &&& forall|j: int| 0 <= j < n ==> token(grown.top) != whole_token((#[trigger] grown.fresh@[j]).1)
+        },
+        None => grown.top == old_top,
+    }
+}
+
+/// A bucket of `n` full data pages and one more position holds `n + 1` pages.
+proof fn lemma_stored(n: u32)
+    requires
+        n < MAX_PAGES,
+    ensures
+        pages_spec((n * PAGE_SLOTS + 1) as u32) == n + 1,
+{
+    assert(n * 1024 + 1 < 0x1_0000_0000) by (nonlinear_arith)
+        requires
+            n < 4194304,
+    ;
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse((n * 1024 + 1) as int, 1024, n as int, 1);
+}
+
+/// What `plan` and `allocate` leave, as the appended index `q` sees it: it grows the bucket by a
+/// page, its top and fresh nodes held and new, the old nodes still held.
+proof fn lemma_grown<M: Memory>(s0: &PageStore<M>, s: &PageStore<M>, p: Paged, q: Paged, growth: Growth, grown: Grown)
+    requires
+        owned(s0, p),
+        1 <= pages_of(p) < MAX_PAGES,
+        forall|t: Token| held(s0).contains(t) ==> #[trigger] held(s).contains(t),
+        grown_ok(held(s0), held(s), growth, grown, p.index),
+        growth.number == pages_spec(p.stored),
+        growth.depth == depth_spec((growth.number + 1) as u32),
+        top_change_is(growth.top, growth.number, p.index.spec_len()),
+        fresh_levels_are(growth.fresh_levels@, growth.number),
+        growth.top_class matches Some(c) ==> c.spec_bytes() >= top_entries((growth.number + 1) as u32) * ENTRY_BYTES,
+        growth.top_class is None <==> growth.top == TopChange::Keep,
+        growth.top == TopChange::Keep ==> top_entries((growth.number + 1) as u32) * ENTRY_BYTES <= p.index.spec_len(),
+        q.index == grown.top,
+        pages_spec(q.stored) == growth.number + 1,
+    ensures
+        grows_to(p, q),
+        nodes_held(s0, s, p, q),
+        fresh_held(s0, s, p, q, grown.fresh@),
+        fresh_in(held(s0), held(s), whole_token(grown.data)),
+        growth.depth == depth_of(q),
+        (growth.top == TopChange::Deepen) == (depth_of(q) > depth_of(p)),
+        growth.top == TopChange::Keep ==> q.index == p.index,
+        growth.top != TopChange::Keep ==> q.index != p.index,
+        q.index.spec_len() >= top_entries(pages_spec(q.stored)) * 8,
+        forall|i: int, j: int| 0 <= i < j < grown.fresh@.len() ==> grown.fresh@[i].0 < grown.fresh@[j].0,
+        forall|i: int| 0 <= i < grown.fresh@.len() ==> !shared(pages_of(p), (#[trigger] grown.fresh@[i]).0 as nat),
+{
+    let (n, h0, h1) = (growth.number, held(s0), held(s));
+    let fresh = grown.fresh@;
+    let levels = growth.fresh_levels@;
+    let d = depth_of(p);
+    lemma_fan_values();
+    lemma_depth(n);
+    lemma_depth((n + 1) as u32);
+    assert(in_index(p, 0, d));
+    assert(node_extent(bytes(s0), p, 0, d) == p.index);
+    assert(h0.contains(token(p.index)));
+    assert forall|i: int| 0 <= i < fresh.len() implies !shared(pages_of(p), (#[trigger] fresh[i]).0 as nat) by {
+        assert(fresh[i].0 == levels[i]);
+        assert(levels.contains(levels[i]));
+    }
+    assert forall|i: int, j: int| 0 <= i < j < fresh.len() implies fresh[i].0 < fresh[j].0 by {
+        assert(fresh[i].0 == levels[i]);
+        assert(fresh[j].0 == levels[j]);
+    }
+    assert forall|l: nat| 1 <= l < depth_of(q) && !shared(pages_of(p), l) implies {
+        &&& exists|i: int| 0 <= i < fresh.len() && (#[trigger] fresh[i]).0 == l
+        &&& fresh_in(h0, h1, #[trigger] whole_token(fresh_at(fresh, l)))
+        &&& whole_token(fresh_at(fresh, l)) != token(q.index)
+    } by {
+        let lu = l as u32;
+        assert(levels.contains(lu));
+        let i = choose|i: int| 0 <= i < levels.len() && levels[i] == lu;
+        assert(fresh[i].0 == l);
+        let j = choose|j: int| 0 <= j < fresh.len() && (#[trigger] fresh[j]).0 == l;
+        assert(fresh_at(fresh, l) == fresh[j].1);
+        assert(fresh_in(h0, h1, whole_token(fresh[j].1)));
+    }
+    assert forall|l: nat, m: nat| 1 <= l < m < depth_of(q) && !shared(pages_of(p), l) && !shared(pages_of(p), m)
+        implies #[trigger] whole_token(fresh_at(fresh, l)) != #[trigger] whole_token(fresh_at(fresh, m)) by {
+        assert(levels.contains(l as u32));
+        assert(levels.contains(m as u32));
+        let il = choose|i: int| 0 <= i < levels.len() && levels[i] == l as u32;
+        let im = choose|i: int| 0 <= i < levels.len() && levels[i] == m as u32;
+        assert(fresh[il].0 == l && fresh[im].0 == m);
+        let jl = choose|j: int| 0 <= j < fresh.len() && (#[trigger] fresh[j]).0 == l;
+        let jm = choose|j: int| 0 <= j < fresh.len() && (#[trigger] fresh[j]).0 == m;
+        if jl < jm {
+            assert(whole_token(fresh[jl].1) != whole_token(fresh[jm].1));
+        } else {
+            assert(whole_token(fresh[jm].1) != whole_token(fresh[jl].1));
+        }
+    }
+    assert(fresh_held(s0, s, p, q, fresh));
+}
+
+} // verus!
+
+/// The fresh node taken for `level`, if any.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        forall|i: int, j: int| 0 <= i < j < fresh@.len() ==> fresh@[i].0 < fresh@[j].0,
+    ensures
+        r is Some <==> exists|i: int| 0 <= i < fresh@.len() && (#[trigger] fresh@[i]).0 == level,
+        r matches Some(page) ==> page == fresh_at(fresh@, level as nat),
+))]
+fn fresh_page(fresh: &[(u32, PageId)], level: u32) -> Option<PageId> {
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= fresh.len(),
+            forall|j: int| 0 <= j < i ==> (#[trigger] fresh@[j]).0 != level,
+            forall|a: int, b: int| 0 <= a < b < fresh@.len() ==> fresh@[a].0 < fresh@[b].0,
+        decreases fresh.len() - i,
+    ))]
+    while i < fresh.len() {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves every index in bounds"
+        )]
+        let (l, page) = fresh[i];
+        if l == level {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(fresh@[i as int].0 == level as nat);
+                let j = choose|j: int| 0 <= j < fresh@.len() && (#[trigger] fresh@[j]).0 == level as nat;
+                assert(j == i);
             }
-            None => read_entry(&store.pages(), at).present(),
-        };
-        node = child.offset();
+            return Some(page);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Points a deepened top's first entry to the old top, a full page, with how many of the old
+/// top's entries have a fillable hole below them.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    with
+        Ghost(s0): Ghost<PageStore<M>>,
+        Ghost(q): Ghost<Paged>,
+        Ghost(data): Ghost<PageId>
+    requires
+        sound(&s0),
+        owned(&s0, *paged),
+        index_ok(bytes(&s0), *paged),
+        sound(old(store)),
+        keeps_contents(&s0, old(store), held(&s0)),
+        grows_to(*paged, q),
+        nodes_held(&s0, old(store), *paged, q),
+        depth_of(q) > depth_of(*paged),
+        top == q.index,
+        level == depth_of(*paged),
+        paged.index.spec_len() >= 4096,
+        old_kept(bytes(&s0), bytes(old(store)), *paged, q),
+    ensures
+        sound(final(store)),
+        held(final(store)) == held(old(store)),
+        old_kept(bytes(&s0), bytes(final(store)), *paged, q),
+        deepened(bytes(&s0), bytes(final(store)), *paged, q, data),
+))]
+fn deepen<M: Memory>(store: &mut PageStore<M>, paged: &Paged, top: Extent, level: u32) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost p = *paged;
+        let ghost b0 = bytes(&s0);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_shape(p, q);
+        lemma_fan_values();
+        assert(in_index(p, 0, depth_of(p)));
+        assert(node_extent(b0, p, 0, depth_of(p)) == p.index);
+        lemma_held_whole(&s0, p.index);
+        lemma_page_start_bound(p.index.spec_page());
+        lemma_held_page(store, p.index);
+    }
+    let start = paged.index.offset();
+    let mut entries: Vec<Leaf> = Vec::new();
+    let mut k: u64 = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= FANOUT,
+            entries@.len() == k,
+            start.spec_get() == extent_start(p.index),
+            extent_start(p.index) < 0x2000_0001_0000,
+            *store == *old(store),
+            forall|j: int| 0 <= j < k ==> #[trigger] entries@[j] == entry_in(bytes(store), extent_start(p.index) + 8 * j),
+        decreases FANOUT - k,
+    ))]
+    while k < u64::from(FANOUT) {
+        entries.push(read_entry(&store.pages(), entry_at(start, k)));
+        k += 1;
+    }
+    let holed = holes::holed(entries.as_slice(), level);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_full_top(&s0, store, p, entries@);
+        lemma_holed(leaves_spec(b0, p), level as nat, entries@);
+        lemma_counted_push(leaves_spec(b0, p), new_leaf(data), (level + 1) as nat, 0);
+        lemma_top_apart(&s0, store, p, q);
+        lemma_page_start_bound(top.spec_page());
+    }
+    let at = entry_at(top.offset(), 0);
+    write_entry(store, at, Leaf::node(paged.index.page(), holed));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|i: int, l: nat| in_index(p, i, l)
+            implies #[trigger] entry_in(bytes(store), old_at(b0, p, q, i, l)) == entry_in(b0, entry_spec(b0, p, i, l)) by {
+            assert(apart(at.spec_get() as int, ENTRY_BYTES as int, old_at(b0, p, q, i, l), 8));
+            assert(entry_in(bytes(old(store)), old_at(b0, p, q, i, l)) == entry_in(b0, entry_spec(b0, p, i, l)));
+        }
+    }
+}
+
+/// Moves the top to a grown extent: copies the old top's entries there and returns the old top.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    with
+        Ghost(s0): Ghost<PageStore<M>>,
+        Ghost(q): Ghost<Paged>,
+        Ghost(fresh): Ghost<Seq<(u32, PageId)>>,
+        Ghost(data): Ghost<PageId>
+    requires
+        owned(&s0, *paged),
+        index_ok(bytes(&s0), *paged),
+        sound(old(store)),
+        keeps_contents(&s0, old(store), held(&s0)),
+        forall|t: Token| held(&s0).contains(t) ==> #[trigger] held(old(store)).contains(t),
+        grows_to(*paged, q),
+        nodes_held(&s0, old(store), *paged, q),
+        fresh_held(&s0, old(store), *paged, q, fresh),
+        fresh_in(held(&s0), held(old(store)), whole_token(data)),
+        depth_of(q) == depth_of(*paged),
+        top == q.index,
+        q.index != paged.index,
+        kept == top_entries(pages_spec(paged.stored)),
+        kept * 8 <= top.spec_len(),
+    ensures
+        sound(final(store)),
+        nodes_held(&s0, final(store), *paged, q),
+        fresh_held(&s0, final(store), *paged, q, fresh),
+        held(final(store)).contains(whole_token(data)),
+        old_kept(bytes(&s0), bytes(final(store)), *paged, q),
+))]
+fn grow_top<M: Memory>(store: &mut PageStore<M>, paged: &Paged, top: Extent, kept: u32) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_shape(*paged, q);
+        lemma_fan_values();
+        lemma_top_entries(0, pages_spec(paged.stored));
+        assert(in_index(*paged, 0, depth_of(*paged)));
+        assert(node_extent(bytes(&s0), *paged, 0, depth_of(*paged)) == paged.index);
+    }
+    let len = byte_len_of(kept);
+    let copied = store.pages().read(paged.index.offset(), len);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s1 = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(held(store).contains(token(top)) && within(top, extent_start(top), copied@.len()));
+    }
+    store.write(top.offset(), copied.as_slice());
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s2 = *store;
+    }
+    store.release(paged.index);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_kept_grown(&s0, &s1, &s2, store, *paged, q, kept as int);
+        lemma_dropped(&s0, &s1, store, *paged, q, fresh, data);
+    }
+}
+
+/// Walks the new page's path from the top, linking fresh nodes and writing its entry.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    with
+        Ghost(s0): Ghost<PageStore<M>>,
+        Ghost(p): Ghost<Paged>,
+        Ghost(q): Ghost<Paged>
+    requires
+        owned(&s0, p),
+        index_ok(bytes(&s0), p),
+        sound(old(store)),
+        grows_to(p, q),
+        nodes_held(&s0, old(store), p, q),
+        fresh_held(&s0, old(store), p, q, grown.fresh@),
+        held(old(store)).contains(whole_token(grown.data)),
+        old_kept(bytes(&s0), bytes(old(store)), p, q),
+        deepened(bytes(&s0), bytes(old(store)), p, q, grown.data),
+        growth.number == pages_of(p),
+        growth.depth == depth_of(q),
+        grown.top == q.index,
+        forall|i: int, j: int| 0 <= i < j < grown.fresh@.len() ==> grown.fresh@[i].0 < grown.fresh@[j].0,
+        forall|i: int| 0 <= i < grown.fresh@.len() ==> !shared(pages_of(p), (#[trigger] grown.fresh@[i]).0 as nat),
+    ensures
+        sound(final(store)),
+        held(final(store)) == held(old(store)),
+        nodes_held(&s0, final(store), p, q),
+        fresh_held(&s0, final(store), p, q, grown.fresh@),
+        old_kept(bytes(&s0), bytes(final(store)), p, q),
+        deepened(bytes(&s0), bytes(final(store)), p, q, grown.data),
+        path_written(bytes(&s0), bytes(final(store)), p, q, grown.fresh@, grown.data, 1),
+))]
+fn link_path<M: Memory>(store: &mut PageStore<M>, growth: &Growth, grown: &Grown) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost b0 = bytes(&s0);
+        let ghost fresh = grown.fresh@;
+        let ghost n = pages_of(p);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_shape(p, q);
+        lemma_fan_values();
+    }
+    let mut node = grown.top.offset();
+    let mut level = growth.depth;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            b0 == bytes(&s0) && fresh == grown.fresh@ && n == pages_of(p) && growth.number == n,
+            owned(&s0, p) && index_ok(b0, p) && grows_to(p, q) && depth_of(q) <= MAX_DEPTH,
+            forall|i: int, j: int| 0 <= i < j < fresh.len() ==> fresh[i].0 < fresh[j].0,
+            forall|i: int| 0 <= i < fresh.len() ==> !shared(n, (#[trigger] fresh[i]).0 as nat),
+            1 <= level <= depth_of(q),
+            node.spec_get() == extent_start(path_node(b0, p, q, fresh, level as nat)),
+            sound(store),
+            held(store) == held(old(store)),
+            held(store).contains(whole_token(grown.data)),
+            nodes_held(&s0, store, p, q),
+            fresh_held(&s0, store, p, q, fresh),
+            old_kept(b0, bytes(store), p, q),
+            deepened(b0, bytes(store), p, q, grown.data),
+            nodes_written(b0, bytes(store), p, q, fresh, level as nat),
+        decreases level,
+    ))]
+    while level > 1 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_path_node_held(&s0, store, p, q, fresh, level as nat);
+            lemma_page_start_bound(path_node(b0, p, q, fresh, level as nat).spec_page());
+        }
+        let at = entry_at(node, entry_index(growth.number, level));
+        let below = level - 1;
+        if let Some(page) = fresh_page(grown.fresh.as_slice(), below) {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost s1 = *store;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(!shared(n, below as nat));
+                assert(fresh_in(held(&s0), held(store), whole_token(fresh_at(fresh, below as nat))));
+                lemma_whole(page);
+                lemma_held_page(store, whole_spec(page));
+            }
+            write_entry(store, at, Leaf::node(page, 0));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_linked_write(&s0, &s1, bytes(store), p, q, fresh, grown.data, level as nat, fresh_leaf(page));
+            }
+            node = page.offset();
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if !shared(n, below as nat) {
+                    assert(fresh_in(held(&s0), held(store), whole_token(fresh_at(fresh, below as nat))));
+                    assert(exists|i: int| 0 <= i < fresh.len() && (#[trigger] fresh[i]).0 == below as nat);
+                }
+                lemma_shared_step(b0, bytes(store), p, q, fresh, below as nat);
+            }
+            let child = read_entry(&store.pages(), at).present();
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_whole(child);
+            }
+            node = child.offset();
+        }
+        level = below;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s1 = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_path_node_held(&s0, store, p, q, fresh, 1);
+        lemma_page_start_bound(path_node(b0, p, q, fresh, 1).spec_page());
+        lemma_whole(grown.data);
+        lemma_held_page(store, whole_spec(grown.data));
     }
     let at = entry_at(node, entry_index(growth.number, 1));
     write_entry(store, at, Leaf::data(grown.data, 0, NO_HOLE));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_linked_write(&s0, &s1, bytes(store), p, q, fresh, grown.data, 1, new_leaf(grown.data));
+    }
 }
 
 #[cfg(test)]

@@ -19,7 +19,9 @@
 //! allocator holding just that (`give_back`). So a transaction dropped without a commit leaves
 //! the allocator holding what it held at its start. A transaction keeps what its rollback needs
 //! (`keeps`) from [`SpanTxn::begin`] through each [`SpanTxn::allocate`], and an extent it hands
-//! out is one for the request (`serves`).
+//! out is one for the request (`serves`). Allocating and releasing keep the bytes of every other
+//! extent held (`contents`, `keeps_contents`), so a transaction's allocations change nothing an
+//! update copies or keeps.
 //!
 //! Trusted, not proved: `drop`, outside what Verus checks (it would need it and all it calls never
 //! to unwind), which passes `give_back` the transaction's own fields; and that the transactions
@@ -48,6 +50,14 @@ pub(crate) uninterp spec fn held<A: ?Sized>(a: &A) -> ISet<Token>;
 /// What extent `e` is called in what its allocator holds.
 pub(crate) uninterp spec fn token<E>(e: E) -> Token;
 
+/// The bytes extent `t` holds in `a`.
+pub(crate) uninterp spec fn contents<A: ?Sized>(a: &A, t: Token) -> Seq<u8>;
+
+/// `a1` keeps the bytes of every extent of `h` as `a0` has them.
+pub(crate) open spec fn keeps_contents<A: ?Sized>(a0: &A, a1: &A, h: ISet<Token>) -> bool {
+    forall|t: Token| h.contains(t) ==> #[trigger] contents(a1, t) == contents(a0, t)
+}
+
 /// The names of the extents in `s`.
 pub(crate) open spec fn tokens<A: Allocator + ?Sized>(s: Seq<A::Extent>) -> ISet<Token> {
     ISet::new(|t: Token| exists|i: int| 0 <= i < s.len() && #[trigger] token(s[i]) == t)
@@ -75,12 +85,14 @@ pub(crate) trait Allocator {
     type Extent: Copy;
     type Error;
 
-    /// A new extent, held from now on; on failure, nothing changes in what is held.
+    /// A new extent, held from now on; on failure, nothing changes in what is held. The extents
+    /// held before keep their bytes.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             sound(old(self)),
         ensures
             sound(final(self)),
+            keeps_contents(old(self), final(self), held(old(self))),
             match r {
                 Ok(e) => {
                     &&& serves(request, e)
@@ -92,13 +104,14 @@ pub(crate) trait Allocator {
     ))]
     fn allocate(&mut self, request: Self::Request) -> Result<Self::Extent, Self::Error>;
 
-    /// Takes back a held extent.
+    /// Takes back a held extent. The extents still held keep their bytes.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             sound(old(self)),
             held(old(self)).contains(token(extent)),
         ensures
             sound(final(self)),
+            keeps_contents(old(self), final(self), held(final(self))),
             held(final(self)) == held(old(self)).remove(token(extent)),
     ))]
     fn release(&mut self, extent: Self::Extent);
@@ -119,6 +132,9 @@ impl<'a, A: Allocator> SpanTxn<'a, A> {
             sound(allocator),
         ensures
             r.keeps(),
+            *r.lent() == *old(allocator),
+            *final(r.lent()) == *final(allocator),
+            r.took() == Seq::<A::Extent>::empty(),
     ))]
     pub(crate) fn begin(allocator: &'a mut A) -> Self {
         Self {
@@ -133,13 +149,30 @@ impl<'a, A: Allocator> SpanTxn<'a, A> {
             old(self).keeps(),
         ensures
             final(self).keeps(),
-            r matches Ok(e) ==> serves(request, e),
+            sound(&*final(self).lent()),
+            *final(final(self).lent()) == *final(old(self).lent()),
+            keeps_contents(&*old(self).lent(), &*final(self).lent(), held(&*old(self).lent())),
+            match r {
+                Ok(e) => {
+                    &&& serves(request, e)
+                    &&& !held(&*old(self).lent()).contains(token(e))
+                    &&& held(&*final(self).lent()) == held(&*old(self).lent()).insert(token(e))
+                    &&& final(self).took() == old(self).took().push(e)
+                },
+                Err(_) => held(&*final(self).lent()) == held(&*old(self).lent()) && final(self).took() == old(self).took(),
+            },
     ))]
     pub(crate) fn allocate(&mut self, request: A::Request) -> Result<A::Extent, A::Error> {
         take(self.allocator, &mut self.acquired, request)
     }
 
-    /// Keeps every allocation.
+    /// Keeps every allocation. Trusted: its drop gives nothing back, so the allocator stays as
+    /// the transaction left it.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures
+            *final(self.lent()) == *self.lent(),
+    ))]
     pub(crate) fn commit(mut self) {
         self.acquired.clear();
     }
@@ -161,6 +194,16 @@ impl<'a, A: Allocator> SpanTxn<'a, A> {
     pub(crate) closed spec fn keeps(self) -> bool {
         kept(&*self.allocator, self.acquired@)
     }
+
+    /// The allocator the transaction borrows.
+    pub(crate) closed spec fn lent(self) -> &'a mut A {
+        self.allocator
+    }
+
+    /// The extents the transaction took, in order.
+    pub(crate) closed spec fn took(self) -> Seq<A::Extent> {
+        self.acquired@
+    }
 }
 
 } // verus!
@@ -173,8 +216,11 @@ impl<'a, A: Allocator> SpanTxn<'a, A> {
     ensures
         kept(final(allocator), final(acquired)@),
         rest(final(allocator), final(acquired)@) == rest(old(allocator), old(acquired)@),
-        r matches Ok(e) ==> final(acquired)@ == old(acquired)@.push(e) && serves(request, e),
-        r is Err ==> final(acquired)@ == old(acquired)@,
+        keeps_contents(old(allocator), final(allocator), held(old(allocator))),
+        r matches Ok(e) ==> final(acquired)@ == old(acquired)@.push(e) && serves(request, e)
+            && !held(old(allocator)).contains(token(e))
+            && held(final(allocator)) == held(old(allocator)).insert(token(e)),
+        r is Err ==> final(acquired)@ == old(acquired)@ && held(final(allocator)) == held(old(allocator)),
 ))]
 fn take<A: Allocator>(
     allocator: &mut A,

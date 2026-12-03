@@ -446,7 +446,7 @@ pub(super) proof fn lemma_slab_unique(v: DirView, page: u32, head: Option<u16>, 
 }
 
 /// Every list a well-formed directory can have gives the same allocated extents.
-pub(super) proof fn lemma_allocated(v: DirView, w: Lists)
+pub(in crate::store::page_store) proof fn lemma_allocated(v: DirView, w: Lists)
     requires
         holds(v, w),
     ensures
