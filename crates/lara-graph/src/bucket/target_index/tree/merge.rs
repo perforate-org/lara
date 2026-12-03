@@ -103,7 +103,7 @@ fn sparsest_child<M: Memory>(view: &Pages<'_, M>, node: PageId) -> Option<PageId
 
 /// Writes the postings of leaves `a` and `b` into `a`'s page, when they fit one leaf. With no
 /// counts left, `a` stays as it is: a leaf is never empty.
-fn merge_leaves<M: Memory>(store: &PageStore<M>, a: Child, b: Child) -> bool {
+fn merge_leaves<M: Memory>(store: &mut PageStore<M>, a: Child, b: Child) -> bool {
     let view = store.pages();
     let postings: Vec<Posting> = [a, b]
         .iter()
@@ -123,7 +123,7 @@ fn merge_leaves<M: Memory>(store: &PageStore<M>, a: Child, b: Child) -> bool {
 }
 
 /// Writes the children of nodes `a` and `b` into `a`'s page, when together they fit one node.
-fn merge_nodes<M: Memory>(store: &PageStore<M>, a: Child, b: Child) -> bool {
+fn merge_nodes<M: Memory>(store: &mut PageStore<M>, a: Child, b: Child) -> bool {
     let view = store.pages();
     if node_len(&view, a.page) + node_len(&view, b.page) > FANOUT {
         return false;

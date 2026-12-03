@@ -283,7 +283,7 @@ fn nth_and_rank_follow_targets_across_leaves() {
     }
     // The zero count single decrements leave is skipped.
     for _ in 0..model.remove(&(7, 0)).unwrap() {
-        lower(&store, root, (7, 0));
+        lower(&mut store, root, (7, 0));
     }
     check_target(&store.pages(), root, &model, 7);
 }

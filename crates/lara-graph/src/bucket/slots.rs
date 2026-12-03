@@ -183,7 +183,12 @@ fn first_tombstone<M: Memory>(
 }
 
 /// Writes `edge` into the hole at `at`, which [`hole`] found. Never fails.
-fn fill<M: Memory>(d: Descriptor, at: Position, edge: Slot, store: &PageStore<M>) -> Descriptor {
+fn fill<M: Memory>(
+    d: Descriptor,
+    at: Position,
+    edge: Slot,
+    store: &mut PageStore<M>,
+) -> Descriptor {
     match d {
         Descriptor::Tiny(tiny) => {
             let i = usize::try_from(at.index()).unwrap_or_else(|_| corrupt("tiny slot"));
@@ -200,9 +205,9 @@ fn fill<M: Memory>(d: Descriptor, at: Position, edge: Slot, store: &PageStore<M>
             let (number, slot) = (at.index() / PAGE_SLOTS, at.index() % PAGE_SLOTS);
             let page = paged::data_page(&store.pages(), &paged, number).present();
             store.write(slot_offset(page.offset(), slot), &edge.encode());
-            let next = || {
+            let next = |view: &Pages<'_, M>| {
                 let after = (slot + 1)..page_slots(&paged, number);
-                first_tombstone(&store.pages(), page, after).map_or(paged::NO_HOLE, narrow)
+                first_tombstone(view, page, after).map_or(paged::NO_HOLE, narrow)
             };
             paged::filled(store, &paged, number, narrow(slot), next);
             Descriptor::Paged(Paged {
@@ -218,7 +223,7 @@ fn fill<M: Memory>(d: Descriptor, at: Position, edge: Slot, store: &PageStore<M>
 pub(crate) fn remove<M: Memory>(
     d: Descriptor,
     at: Position,
-    store: &PageStore<M>,
+    store: &mut PageStore<M>,
 ) -> Option<(Descriptor, NodeId)> {
     if at.index() >= d.stored() {
         return None;
@@ -460,7 +465,7 @@ mod tests {
             d = insert(d, NodeId::new(i), Spot::End, &mut store).unwrap().0;
         }
         for at in (0..total).step_by(7) {
-            d = remove(d, Position::new(at), &store).unwrap().0;
+            d = remove(d, Position::new(at), &mut store).unwrap().0;
         }
         let (low, high) = (900, PAGE_SLOTS + 200);
         let live: Vec<u32> = (low..high).filter(|at| at % 7 != 0).collect();
@@ -497,7 +502,7 @@ mod tests {
             d = insert(d, NodeId::new(i), Spot::End, &mut store).unwrap().0;
             // A hole made before the index deepens is counted in the new top.
             if i == 2 * PAGE_SLOTS {
-                d = remove(d, Position::new(3), &store).unwrap().0;
+                d = remove(d, Position::new(3), &mut store).unwrap().0;
             }
         }
         let Descriptor::Paged(paged) = d else {
@@ -514,7 +519,7 @@ mod tests {
             total - 2,
         ];
         for &at in holes.iter().skip(1).rev() {
-            d = remove(d, Position::new(at), &store).unwrap().0;
+            d = remove(d, Position::new(at), &mut store).unwrap().0;
         }
         let check = |d: &Descriptor, store: &PageStore<VecMemory>| {
             let Descriptor::Paged(paged) = d else {

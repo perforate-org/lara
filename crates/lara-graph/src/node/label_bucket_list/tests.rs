@@ -89,7 +89,7 @@ fn random_adds_and_removes_match_a_sorted_map_through_both_shapes() {
                 model.remove(&i);
             }
             Lookup::Present { entry, .. } => {
-                set(&store, entry, &descriptor(i));
+                set(&mut store, entry, &descriptor(i));
             }
             Lookup::Absent { .. } => {}
         }

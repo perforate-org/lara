@@ -90,8 +90,11 @@ impl<M: Memory> EdgeStore<M> {
             // A filled hole: in place when its posting's segment can take it.
             Some(_) if at.index() < end => match root {
                 Some(root)
-                    if target_index::raise(&self.store, root, target_index::key_at(target, at))
-                        == InPlace::Done =>
+                    if target_index::raise(
+                        &mut self.store,
+                        root,
+                        target_index::key_at(target, at),
+                    ) == InPlace::Done =>
                 {
                     bucket.index
                 }
@@ -178,10 +181,10 @@ impl<M: Memory> EdgeStore<M> {
 
     /// Takes the edge to `target` at `at`, just removed, out of the bucket's index: in place, so
     /// the index stays where it is and no memory is taken.
-    pub(crate) fn index_removed(&self, bucket: &LabelBucket, target: NodeId, at: Position) {
+    pub(crate) fn index_removed(&mut self, bucket: &LabelBucket, target: NodeId, at: Position) {
         match (bucket.indexed(), bucket.index.tree()) {
             (Some(end), Some(root)) if at.index() < end => {
-                target_index::lower(&self.store, root, target_index::key_at(target, at));
+                target_index::lower(&mut self.store, root, target_index::key_at(target, at));
             }
             (Some(end), None) if at.index() < end => corrupt("an indexed edge without an index"),
             (Some(_) | None, _) => {}

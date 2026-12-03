@@ -90,7 +90,7 @@ pub(crate) fn apply_reserved<M: Memory>(
 /// Lowers the count of the posting at `key` by one, in place: no page moves and none is
 /// allocated. A posting whose count reaches zero leaves its segment, unless it is the segment's
 /// first or the leaf's last.
-pub(crate) fn lower<M: Memory>(store: &PageStore<M>, root: Root, key: (u32, u32)) {
+pub(crate) fn lower<M: Memory>(store: &mut PageStore<M>, root: Root, key: (u32, u32)) {
     let lowered = nudge(store, (root.page, root.depth), key, -1, leaf::lowered);
     if lowered == InPlace::Unfit {
         corrupt("an index decrement without its posting");
@@ -100,7 +100,7 @@ pub(crate) fn lower<M: Memory>(store: &PageStore<M>, root: Root, key: (u32, u32)
 /// Raises the count of the posting at `key` by one, adding it when missing, in place when its
 /// segment can take it in its own slot with its own coding parameters. Otherwise nothing is
 /// written: the change goes through a [`plan`].
-pub(crate) fn raise<M: Memory>(store: &PageStore<M>, root: Root, key: (u32, u32)) -> InPlace {
+pub(crate) fn raise<M: Memory>(store: &mut PageStore<M>, root: Root, key: (u32, u32)) -> InPlace {
     nudge(store, (root.page, root.depth), key, 1, leaf::raised)
 }
 
@@ -115,7 +115,7 @@ pub(crate) enum InPlace {
 /// Changes the count at `key` under `page` by `delta` in place: the leaf's patch, then each
 /// parent's count on the way back up. Writes nothing when the leaf gives no patch.
 fn nudge<M: Memory>(
-    store: &PageStore<M>,
+    store: &mut PageStore<M>,
     (page, level): (PageId, u8),
     key: (u32, u32),
     delta: i64,
@@ -131,15 +131,11 @@ fn nudge<M: Memory>(
         return InPlace::Done;
     }
     let i = child_of(&view, page, node_len(&view, page), key);
-    let done = nudge(
-        store,
-        (page_at(&view, page, i), level - 1),
-        key,
-        delta,
-        patch,
-    );
+    // Read before the subtree is written: `view` borrows the store.
+    let (child, count) = (page_at(&view, page, i), count_at(&view, page, i));
+    let done = nudge(store, (child, level - 1), key, delta, patch);
     if done == InPlace::Done {
-        write_child(store, page, i, shifted(count_at(&view, page, i), delta));
+        write_child(store, page, i, shifted(count, delta));
     }
     done
 }

@@ -68,9 +68,9 @@ impl<M: Memory> EdgeStore<M> {
         }
         if bucket.extended() {
             let header = self.store.allocate(crate::bucket::stored::HEADER_CLASS)?;
-            crate::bucket::stored::set_migration_record(&self.store, header, None);
+            crate::bucket::stored::set_migration_record(&mut self.store, header, None);
             bucket.header = Some(header);
-            bucket.write_header(&self.store);
+            bucket.write_header(&mut self.store);
         }
         Ok(bucket.stored())
     }
@@ -87,7 +87,7 @@ impl<M: Memory> EdgeStore<M> {
             let extent = self
                 .store
                 .allocate(descriptor::run_class(count, beside.map(|b| b.width)))?;
-            write_halves(&self.store, extent.offset(), halves);
+            write_halves(&mut self.store, extent.offset(), halves);
             Ok(LabelBucket::plain(Descriptor::Run(Run {
                 extent,
                 stored: slots::narrow(count),
@@ -160,9 +160,9 @@ impl<M: Memory> EdgeStore<M> {
         let first = self.store.allocate(ByteClass::PAGE)?.page();
         let (mut index, second) =
             paged::start(&mut self.store, Leaf::data(first, 0, paged::NO_HOLE))?;
-        write_halves(&self.store, first.offset(), &halves[..page_slots]);
+        write_halves(&mut self.store, first.offset(), &halves[..page_slots]);
         write_halves(
-            &self.store,
+            &mut self.store,
             second.offset(),
             &halves
                 [page_slots..usize::try_from(count.min(2 * PAGE_SLOTS)).unwrap_or(2 * page_slots)],
@@ -177,7 +177,7 @@ impl<M: Memory> EdgeStore<M> {
             };
             let (next, data) = paged::append_page(&mut self.store, &paged)?;
             write_halves(
-                &self.store,
+                &mut self.store,
                 data.offset(),
                 &halves[usize::try_from(before).unwrap_or(0)
                     ..usize::try_from(count.min(before + PAGE_SLOTS)).unwrap_or(0)],
@@ -205,7 +205,7 @@ fn tiny_bucket<H: BuiltHalf>(halves: &[H]) -> Stored {
     clippy::indexing_slicing,
     reason = "one page of slots bounds the slice"
 )]
-fn write_halves<M: Memory, H: BuiltHalf>(store: &PageStore<M>, at: ByteOffset, halves: &[H]) {
+fn write_halves<M: Memory, H: BuiltHalf>(store: &mut PageStore<M>, at: ByteOffset, halves: &[H]) {
     let mut bytes = [0u8; 4096];
     let len = halves.len() * 4;
     for (dst, half) in bytes[..len].as_chunks_mut::<4>().0.iter_mut().zip(halves) {

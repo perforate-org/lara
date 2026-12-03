@@ -178,7 +178,7 @@ fn bitmap_page<M: Memory, B>(
 }
 
 /// Sets `low`'s bit in a bitmap as it joins, clears it as it leaves.
-fn flip<M: Memory>(store: &PageStore<M>, pages: [PageId; 2], low: u16, change: Change) {
+fn flip<M: Memory>(store: &mut PageStore<M>, pages: [PageId; 2], low: u16, change: Change) {
     let low = u32::from(low);
     let [first, second] = pages;
     let page = if low >> 15 == 0 { first } else { second };

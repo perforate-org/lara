@@ -20,7 +20,7 @@ impl<S: GraphMemories> Graph<S> {
         let had_header = bucket.header.is_some();
         let bucket = self.edges.seal(bucket);
         if !had_header || bucket.header.is_none() {
-            label_bucket_list::set(self.edges.store(), entry, &bucket.stored());
+            label_bucket_list::set(self.edges.store_mut(), entry, &bucket.stored());
         }
         bucket
     }

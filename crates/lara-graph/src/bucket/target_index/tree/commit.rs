@@ -130,7 +130,7 @@ pub(crate) fn commit<M: Memory>(
     Ok(root)
 }
 
-fn write_kept<M: Memory>(store: &PageStore<M>, kept: &Kept) {
+fn write_kept<M: Memory>(store: &mut PageStore<M>, kept: &Kept) {
     match &kept.work {
         Work::Leaf(writes) => {
             for (offset, bytes) in writes {

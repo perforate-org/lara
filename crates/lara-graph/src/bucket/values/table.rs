@@ -156,7 +156,7 @@ pub(super) fn link<M: Memory>(
 }
 
 /// Fills a node page with "no page" entries.
-pub(super) fn write_node<M: Memory>(store: &PageStore<M>, node: PageId) {
+pub(super) fn write_node<M: Memory>(store: &mut PageStore<M>, node: PageId) {
     store.write(node.offset(), &vec![0xFFu8; page_len()]);
 }
 

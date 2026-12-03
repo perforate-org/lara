@@ -345,22 +345,21 @@ fn leaf_entry<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u32) -> Byt
 /// Rewrites data page `number`'s entry with `make` applied to it, and keeps the counts above it
 /// in step when whether it has a fillable hole changes. Returns the old entry.
 fn rewrite_leaf<M: Memory>(
-    store: &PageStore<M>,
+    store: &mut PageStore<M>,
     paged: &Paged,
     number: u32,
-    make: impl FnOnce(Leaf) -> Leaf,
+    make: impl FnOnce(&Pages<'_, M>, Leaf) -> Leaf,
 ) -> Leaf {
-    let view = store.pages();
-    let path = path(&view, paged, number);
+    let path = path(&store.pages(), paged, number);
     let at = path.bottom();
-    let old = decode(view.read_array(at));
-    let new = make(old);
+    let old = decode(store.pages().read_array(at));
+    let new = make(&store.pages(), old);
     store.write(at, &encode(new));
     // Up the path, each count changes only while the one below starts or stops being zero.
     let mut gained = holes::gained(old, new);
     for &above in path.entries().iter().rev().skip(1) {
         let Some(flip) = gained else { break };
-        let entry = decode(view.read_array(above));
+        let entry = decode(store.pages().read_array(above));
         let (count, next) =
             holes::carry(entry.tombstones, flip).unwrap_or_else(|| corrupt("index hole count"));
         store.write(above, &encode(Leaf::node(entry.present(), count)));
@@ -404,8 +403,8 @@ pub(crate) fn data_page<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u
 }
 
 /// Records that the edge at `slot` of data page `number` was removed.
-pub(crate) fn removed<M: Memory>(store: &PageStore<M>, paged: &Paged, number: u32, slot: u16) {
-    rewrite_leaf(store, paged, number, |leaf| {
+pub(crate) fn removed<M: Memory>(store: &mut PageStore<M>, paged: &Paged, number: u32, slot: u16) {
+    rewrite_leaf(store, paged, number, |_, leaf| {
         holes::removed_leaf(leaf, slot).unwrap_or_else(|| corrupt("tombstone count"))
     });
 }
@@ -413,15 +412,15 @@ pub(crate) fn removed<M: Memory>(store: &PageStore<M>, paged: &Paged, number: u3
 /// Records that the hole at `slot` of data page `number` was filled. When it was the page's
 /// first, `next_hole` finds the next one: the first after `slot`.
 pub(crate) fn filled<M: Memory>(
-    store: &PageStore<M>,
+    store: &mut PageStore<M>,
     paged: &Paged,
     number: u32,
     slot: u16,
-    next_hole: impl FnOnce() -> u16,
+    next_hole: impl FnOnce(&Pages<'_, M>) -> u16,
 ) {
-    rewrite_leaf(store, paged, number, |leaf| {
+    rewrite_leaf(store, paged, number, |view, leaf| {
         let next = if holes::needs_next(leaf, slot) {
-            next_hole()
+            next_hole(view)
         } else {
             NO_HOLE
         };
@@ -432,7 +431,7 @@ pub(crate) fn filled<M: Memory>(
 /// Releases data page `number` (all of its positions are dead) and leaves a hollow entry, so
 /// no later position moves.
 pub(crate) fn hollow<M: Memory>(store: &mut PageStore<M>, paged: &Paged, number: u32) {
-    let leaf = rewrite_leaf(store, paged, number, |_| Leaf {
+    let leaf = rewrite_leaf(store, paged, number, |_, _| Leaf {
         page: None,
         tombstones: narrow(PAGE_SLOTS),
         first_hole: 0,
@@ -442,12 +441,12 @@ pub(crate) fn hollow<M: Memory>(store: &mut PageStore<M>, paged: &Paged, number:
 
 /// Overwrites data page `number`'s tombstone count and first hole.
 pub(crate) fn set_holes<M: Memory>(
-    store: &PageStore<M>,
+    store: &mut PageStore<M>,
     paged: &Paged,
     number: u32,
     (tombstones, first_hole): (u16, u16),
 ) {
-    rewrite_leaf(store, paged, number, |leaf| Leaf {
+    rewrite_leaf(store, paged, number, |_, leaf| Leaf {
         tombstones,
         first_hole,
         ..leaf

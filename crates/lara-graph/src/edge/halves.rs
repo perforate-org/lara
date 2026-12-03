@@ -64,7 +64,7 @@ impl<M: Memory> EdgeStore<M> {
 
     /// Applies one tombstone to a bucket without publishing it yet.
     fn remove_half(&mut self, bucket: &mut LabelBucket, at: Position) {
-        let (next, target) = slots::remove(bucket.slots, at, &self.store)
+        let (next, target) = slots::remove(bucket.slots, at, &mut self.store)
             .unwrap_or_else(|| corrupt("live half not in its bucket"));
         bucket.slots = next;
         self.index_removed(bucket, target, at);

@@ -75,7 +75,7 @@ impl Record {
         }
     }
 
-    fn write<M: Memory>(self, store: &crate::store::page_store::PageStore<M>, at: Extent) {
+    fn write<M: Memory>(self, store: &mut crate::store::page_store::PageStore<M>, at: Extent) {
         let mut bytes = [0u8; RECORD_BYTES];
         let (root, rest) = bytes.split_at_mut(ROOT_BYTES);
         root.copy_from_slice(&self.plane.encode());
@@ -130,7 +130,7 @@ impl<M: Memory> EdgeStore<M> {
         let stored = bucket.slots.stored();
         let record = self.rewrite_page(record, (cells, stored), transform);
         if record.next < stored {
-            record.write(&self.store, at);
+            record.write(&mut self.store, at);
             let values = Values {
                 migration: Migration::UnderWay,
                 ..cells
@@ -145,7 +145,7 @@ impl<M: Memory> EdgeStore<M> {
         }
         values::release(&mut self.store, cells.plane);
         self.store.release(at);
-        set_migration_record(&self.store, header, None);
+        set_migration_record(&mut self.store, header, None);
         let values = Values {
             plane: record.plane,
             width: schema.width,
@@ -177,7 +177,7 @@ impl<M: Memory> EdgeStore<M> {
         match under_way {
             None => {
                 let at = reserved(self.store.allocate(ByteClass::SMALLEST));
-                set_migration_record(&self.store, header, Some(at));
+                set_migration_record(&mut self.store, header, Some(at));
                 (at, fresh)
             }
             Some(at) => {
@@ -245,7 +245,7 @@ impl<M: Memory> EdgeStore<M> {
             let record = Record::read(&self.store.pages(), at);
             values::release(&mut self.store, record.plane);
             self.store.release(at);
-            set_migration_record(&self.store, header, None);
+            set_migration_record(&mut self.store, header, None);
         }
         Some(Values {
             migration: Migration::Idle,

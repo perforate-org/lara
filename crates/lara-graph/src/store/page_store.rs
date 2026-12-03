@@ -460,8 +460,25 @@ impl<M: Memory> PageStore<M> {
     }
 
     /// Writes inside an allocated extent. Never grows memory.
-    pub(crate) fn write(&self, at: ByteOffset, bytes: &[u8]) {
+    pub(crate) fn write(&mut self, at: ByteOffset, bytes: &[u8]) {
         Region::new(&self.memory).overwrite(at, bytes);
+    }
+
+    /// Calls `f` with `len` bytes read at `at` and the store, to write them elsewhere: from a
+    /// small stack buffer when they fit, as [`Pages::with_read`] does, else from the heap.
+    pub(crate) fn with_read_mut<R>(
+        &mut self,
+        at: ByteOffset,
+        len: usize,
+        f: impl FnOnce(&mut Self, &[u8]) -> R,
+    ) -> R {
+        let mut small = [core::mem::MaybeUninit::<u8>::uninit(); SMALL_READ];
+        if let Some(buf) = small.get_mut(..len) {
+            let bytes = self.read_uninit(at, buf);
+            return f(self, bytes);
+        }
+        let bytes = self.pages().read(at, len);
+        f(self, &bytes)
     }
 
     /// Allocates an extent of `class`.

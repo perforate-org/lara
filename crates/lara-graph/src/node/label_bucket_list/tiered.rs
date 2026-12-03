@@ -124,7 +124,7 @@ fn top_class(leaves: usize) -> ByteClass {
 }
 
 /// Rewrites the whole top. It must fit `top`'s class.
-fn write_top<M: Memory>(store: &PageStore<M>, top: Extent, leaves: &[Leaf]) {
+fn write_top<M: Memory>(store: &mut PageStore<M>, top: Extent, leaves: &[Leaf]) {
     let count = u16::try_from(leaves.len()).unwrap_or_else(|_| corrupt("bucket list leaves"));
     let bytes: Vec<u8> = count
         .to_le_bytes()
@@ -135,7 +135,7 @@ fn write_top<M: Memory>(store: &PageStore<M>, top: Extent, leaves: &[Leaf]) {
 }
 
 fn write_entries<M: Memory>(
-    store: &PageStore<M>,
+    store: &mut PageStore<M>,
     page: PageId,
     entries: &[(LabelBucketKey, Stored)],
 ) {

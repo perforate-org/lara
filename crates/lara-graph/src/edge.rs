@@ -83,8 +83,7 @@ impl<M: Memory> EdgeStore<M> {
         &self.store
     }
 
-    /// The page store, to allocate edge extents from (tests).
-    #[cfg(test)]
+    /// The page store, to write in place.
     pub(crate) const fn store_mut(&mut self) -> &mut PageStore<M> {
         &mut self.store
     }
@@ -119,7 +118,7 @@ impl<M: Memory> EdgeStore<M> {
     /// reserved memory.
     pub(crate) fn seal(&mut self, bucket: LabelBucket) -> LabelBucket {
         let bucket = self.settle(bucket);
-        bucket.write_header(&self.store);
+        bucket.write_header(&mut self.store);
         bucket
     }
 
@@ -129,7 +128,7 @@ impl<M: Memory> EdgeStore<M> {
     #[inline(never)]
     fn new_header(&mut self) -> Extent {
         let header = reserved(self.store.allocate(HEADER_CLASS));
-        set_migration_record(&self.store, header, None);
+        set_migration_record(&mut self.store, header, None);
         header
     }
 

@@ -548,7 +548,7 @@ fn encode_entry(key: LabelBucketKey, d: &Stored) -> [u8; ENTRY_BYTES] {
 }
 
 /// Publishes a bucket's new descriptor in place, keeping the entry's direction. Cannot fail.
-pub(crate) fn set<M: Memory>(store: &PageStore<M>, entry: EntryAt, d: &Stored) {
+pub(crate) fn set<M: Memory>(store: &mut PageStore<M>, entry: EntryAt, d: &Stored) {
     store.write(
         ByteOffset::new(entry.at.get() + 2),
         &with_direction(d, entry.direction_bits()),
@@ -600,9 +600,8 @@ fn add_flat<M: Memory>(
     let extent = store.allocate(class)?;
     if let Some((old, _)) = list {
         // Copy the old entries around the gap, then write the new one into it.
-        let view = store.pages();
         let head = index * ENTRY_BYTES;
-        view.with_read(old.offset(), count * ENTRY_BYTES, |all| {
+        store.with_read_mut(old.offset(), count * ENTRY_BYTES, |store, all| {
             let (before, after) = all.split_at(head.min(all.len()));
             store.write(extent.offset(), before);
             store.write(entry_offset(extent.offset(), index + 1), after);
@@ -634,32 +633,35 @@ pub(crate) fn remove<M: Memory>(
 }
 
 /// Closes the gap entry `index` leaves among `count` entries at `base`.
-fn shift_out<M: Memory>(store: &PageStore<M>, base: ByteOffset, count: usize, index: usize) {
-    let view = store.pages();
+fn shift_out<M: Memory>(store: &mut PageStore<M>, base: ByteOffset, count: usize, index: usize) {
     let len = (count - index - 1) * ENTRY_BYTES;
-    view.with_read(entry_offset(base, index + 1), len, |tail| {
+    store.with_read_mut(entry_offset(base, index + 1), len, |store, tail| {
         store.write(entry_offset(base, index), tail);
     });
 }
 
 /// Opens a gap at entry `index` among `count` entries at `base` and writes the new entry there.
 fn shift_in<M: Memory>(
-    store: &PageStore<M>,
+    store: &mut PageStore<M>,
     base: ByteOffset,
     count: usize,
     index: usize,
     (key, d): (LabelBucketKey, &Stored),
 ) {
-    let view = store.pages();
     let len = (count - index) * ENTRY_BYTES;
-    view.with_read(entry_offset(base, index), len, |tail| {
+    store.with_read_mut(entry_offset(base, index), len, |store, tail| {
         store.write(entry_offset(base, index + 1), tail);
     });
     write_entry(store, entry_offset(base, index), key, d);
 }
 
 /// Writes one entry at `at`.
-fn write_entry<M: Memory>(store: &PageStore<M>, at: ByteOffset, key: LabelBucketKey, d: &Stored) {
+fn write_entry<M: Memory>(
+    store: &mut PageStore<M>,
+    at: ByteOffset,
+    key: LabelBucketKey,
+    d: &Stored,
+) {
     store.write(at, &encode_entry(key, d));
 }
 

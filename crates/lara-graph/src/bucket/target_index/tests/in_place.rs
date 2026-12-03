@@ -20,7 +20,7 @@ fn single_decrements_lower_counts_in_place() {
         if *count == 0 {
             model.remove(&key);
         }
-        lower(&store, root.unwrap(), key);
+        lower(&mut store, root.unwrap(), key);
         if round % 250 == 0 {
             check(&store, root, &model);
         }
@@ -59,7 +59,7 @@ fn single_increments_go_in_place_or_through_a_plan() {
         };
         *model.entry(key).or_default() += 1;
         let pages = store.allocated();
-        match raise(&store, root.unwrap(), key) {
+        match raise(&mut store, root.unwrap(), key) {
             InPlace::Done => {
                 in_place += 1;
                 assert_eq!(store.allocated(), pages, "an in-place raise takes no page");
@@ -97,7 +97,7 @@ fn single_decrements_drain_postings_out_of_their_segments() {
     }
     for (round, key) in keys.iter().enumerate() {
         for _ in 0..model.remove(key).unwrap() {
-            lower(&store, root, *key);
+            lower(&mut store, root, *key);
         }
         if round % 400 == 0 {
             check(&store, Some(root), &model);
@@ -136,7 +136,7 @@ fn merge_steps_fold_sparse_leaves_and_give_pages_back() {
     for (i, key) in keys.iter().enumerate() {
         if i % 30 != 0 {
             for _ in 0..model.remove(key).unwrap() {
-                lower(&store, root, *key);
+                lower(&mut store, root, *key);
             }
         }
     }
@@ -190,7 +190,7 @@ fn segments_without_count_bits_take_every_change() {
                 if *count == 0 {
                     model.remove(&key);
                 }
-                lower(&store, root.unwrap(), key);
+                lower(&mut store, root.unwrap(), key);
             }
             1 | 2 => {
                 let key = if rng.below(2) == 0 {
@@ -199,7 +199,7 @@ fn segments_without_count_bits_take_every_change() {
                     fresh(&mut rng)
                 };
                 *model.entry(key).or_default() += 1;
-                if raise(&store, root.unwrap(), key) == InPlace::Unfit {
+                if raise(&mut store, root.unwrap(), key) == InPlace::Unfit {
                     root = commit_planned(&mut store, root, &[Change { key, delta: 1 }]);
                 }
             }

@@ -445,7 +445,7 @@ fn allocate<M: Memory>(
 }
 
 /// Walks the new page's path from the top, linking fresh nodes and writing its entry.
-fn link_path<M: Memory>(store: &PageStore<M>, growth: &Growth, grown: &Grown) {
+fn link_path<M: Memory>(store: &mut PageStore<M>, growth: &Growth, grown: &Grown) {
     let mut node = grown.top.offset();
     for level in (2..=growth.depth).rev() {
         let at = entry_at(node, entry_index(growth.number, level));
