@@ -10,14 +10,15 @@
 //! do. A write changes its own field alone: the header fields, the records and the slab links lie
 //! apart (`layout`'s placement), and a field reads back as written. Taking a page fails, changing
 //! nothing, before the page ids run out. [`PageStore::format`] leaves a well-formed directory with
-//! no pages and nothing allocated (`is_formatted`).
+//! no pages and nothing allocated (`is_formatted`). As the transactions' [`Allocator`], the store
+//! keeps `txn`'s specs: its allocate and release are the allocator's.
 //!
 //! Trusted, not proved: that the memory reads back the bytes last written and keeps them as it
-//! grows (`load`, `store`, `grow_for`, `begin`, `measure`), with nothing else writing it during an allocator call;
-//! that a link, a record and a slab link read back as written and decode only to values an
-//! encoding can hold (checked by Kani: `links_round_trip`, `records_round_trip`,
-//! `records_decode_canonically`, `slab_links_round_trip`); and `lemma_view`, which names the
-//! directory a store holds.
+//! grows (`load`, `store`, `grow_for`, `begin`, `measure`), with nothing else writing it during an
+//! allocator call; that a link, a record and a slab link read back as written and decode only to
+//! values an encoding can hold (checked by Kani: `links_round_trip`, `records_round_trip`,
+//! `records_decode_canonically`, `slab_links_round_trip`); `lemma_view`, which names the
+//! directory a store holds; and `lemma_names`, which names what a transaction sees of it.
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -31,17 +32,55 @@ use super::layout::{data_start, record_start};
 use super::record::Pool;
 use super::record::{PageRecord, decode_link, encode_link};
 use super::{
-    AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, ByteClass, MAGIC, MAX_PAGES, PageId, PageStore,
-    VERSION,
+    AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, ByteClass, Extent, MAGIC, MAX_PAGES, PageId,
+    PageStore, VERSION,
 };
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
+use crate::store::txn::Allocator;
+#[cfg(verus_keep_ghost)]
+use crate::store::txn::{admits, held, sound, token};
 use crate::store::units::{ByteOffset, Overflow};
 
 #[cfg(verus_keep_ghost)]
 mod model;
 #[cfg(verus_keep_ghost)]
 use model::*;
+
+// --- the transactions' allocator ---------------------------------------------------------------
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> Allocator for PageStore<M> {
+    type Request = ByteClass;
+    type Extent = Extent;
+    type Error = WriteError;
+
+    fn allocate(&mut self, class: ByteClass) -> Result<Extent, WriteError> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+        }
+        let pool = self.pool;
+        let r = super::allocator::allocate(self, class, pool);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+        }
+        r
+    }
+
+    fn release(&mut self, extent: Extent) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+        }
+        super::allocator::release(self, extent);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+        }
+    }
+}
 
 // --- the memory ----------------------------------------------------------------------------------
 
@@ -232,6 +271,18 @@ impl<M: Memory> PageStore<M> {
 }
 
 /// A store with no pages and no list heads is empty and well formed.
+/// Names what a transaction sees of the store: its directory, well formed, and the extents it
+/// has handed out. Trusted: a definition, as `lemma_view` is.
+#[verifier::external_body]
+proof fn lemma_names<M: Memory>(s: &PageStore<M>)
+    ensures
+        sound(s) == valid(view(s)),
+        held(s) == allocated(view(s)),
+        forall|e: Extent| #[trigger] token(e) == key(e),
+        forall|c: ByteClass| #[trigger] admits(c) == (c.0 <= 13),
+{
+}
+
 proof fn lemma_formatted<M: Memory>(s: &PageStore<M>)
     requires
         view(s).minted == 0,

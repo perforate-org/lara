@@ -96,7 +96,6 @@ mod record;
 
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
-use crate::store::txn::Allocator;
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 #[cfg(test)]
@@ -563,20 +562,6 @@ impl<M: Memory> core::ops::DerefMut for ListPool<'_, M> {
 impl<M: Memory> Drop for ListPool<'_, M> {
     fn drop(&mut self) {
         self.store.pool = Pool::Edges;
-    }
-}
-
-impl<M: Memory> Allocator for PageStore<M> {
-    type Request = ByteClass;
-    type Extent = Extent;
-    type Error = WriteError;
-
-    fn allocate(&mut self, class: ByteClass) -> Result<Extent, WriteError> {
-        Self::allocate(self, class)
-    }
-
-    fn release(&mut self, extent: Extent) {
-        Self::release(self, extent);
     }
 }
 
