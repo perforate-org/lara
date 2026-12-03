@@ -286,12 +286,19 @@ impl Extent {
             r.spec_page() == page,
             r.spec_class().spec_id() == 13,
             r.spec_start() == 0,
+            r == whole_spec(page),
     ))]
     pub(crate) const fn whole(page: PageId) -> Self {
+        let class = ByteClass::page();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            class::lemma_page_spec();
+            class::lemma_same_class(class, class::page_spec());
+        }
         Self {
             page,
             start: 0,
-            class: ByteClass::page(),
+            class,
         }
     }
 }

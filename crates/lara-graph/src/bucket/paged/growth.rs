@@ -28,11 +28,12 @@
 //! where its node below is fresh and the new page's at the bottom, each write apart from every
 //! entry kept or written before it. Any bucket of one page more, its top the one returned, then
 //! owns its index, sound, its pages the old ones and the new page after them
-//! (`appended::lemma_appended`).
+//! (`appended::lemma_appended`), and owns those pages too (`appended::lemma_pages_appended`): the
+//! new page is new to the store, neither the top nor a fresh node.
 //!
 //! Trusted, not proved: that the store is well formed between calls (`txn::sound`), and that
-//! `append_page`'s caller owns a sound index of full pages and grows the bucket to the new
-//! page.
+//! `append_page`'s caller holds a sound index of full pages (`model::index_held`) and grows the
+//! bucket to the new page.
 
 #[cfg(verus_keep_ghost)]
 mod appended;
@@ -41,15 +42,16 @@ mod appended;
 use self::appended::{
     deepened, fresh_at, fresh_held, fresh_in, fresh_leaf, grows_to, lemma_appended,
     lemma_counted_push, lemma_dropped, lemma_full_top, lemma_kept_before, lemma_kept_grown,
-    lemma_linked_write, lemma_path_node_held, lemma_same_q, lemma_shape, lemma_shared_step,
-    lemma_top_apart, new_leaf, nodes_held, nodes_written, old_at, old_kept, path_node,
-    path_written, whole_token,
+    lemma_linked_write, lemma_pages_appended, lemma_path_node_held, lemma_same_q, lemma_shape,
+    lemma_shared_step, lemma_top_apart, new_leaf, nodes_held, nodes_written, old_at, old_kept,
+    path_node, path_written, whole_token,
 };
 #[cfg(verus_keep_ghost)]
 use super::holes::lemma_holed;
 #[cfg(verus_keep_ghost)]
 use super::model::{
     depth_of, entry_in, entry_spec, in_index, index_ok, leaves_spec, node_extent, owned, pages_of,
+    pages_owned,
 };
 #[cfg(verus_keep_ghost)]
 use super::shape::{
@@ -390,12 +392,14 @@ proof fn lemma_top_change(number: u32)
         sound(old(store)),
         owned(old(store), *paged),
         index_ok(bytes(old(store)), *paged),
+        pages_owned(old(store), *paged),
         1 <= pages_of(*paged) < MAX_PAGES,
     ensures
         r matches Ok((top, data)) ==> sound(final(store)) && forall|q: Paged| q.index == top && pages_of(q) == pages_of(*paged) + 1
             ==> {
                 &&& #[trigger] owned(final(store), q)
                 &&& index_ok(bytes(final(store)), q)
+                &&& pages_owned(final(store), q)
                 &&& leaves_spec(bytes(final(store)), q) == leaves_spec(bytes(old(store)), *paged).push(new_leaf(data))
             },
 ))]
@@ -421,6 +425,8 @@ pub(crate) fn append_page<M: Memory>(
         lemma_stored(n);
         lemma_grown(&s0, store, p, q, growth, grown);
         lemma_fan_values();
+        assert(q.index != p.index ==> token(q.index) != whole_token(grown.data));
+        assert(forall|j: int| 0 <= j < fresh.len() ==> whole_token((#[trigger] fresh[j]).1) != whole_token(grown.data));
     }
     // Everything below writes into existing or newly allocated space: nothing fails.
     match growth.top {
@@ -451,9 +457,11 @@ pub(crate) fn append_page<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_appended(&s0, store, p, q, fresh, grown.data);
+        lemma_pages_appended(&s0, store, p, q, fresh, grown.data);
         assert forall|q2: Paged| q2.index == grown.top && pages_of(q2) == pages_of(p) + 1 implies {
             &&& #[trigger] owned(store, q2)
             &&& index_ok(bytes(store), q2)
+            &&& pages_owned(store, q2)
             &&& leaves_spec(bytes(store), q2) == leaves_spec(bytes(&s0), p).push(new_leaf(grown.data))
         } by {
             lemma_same_q(store, q, q2);

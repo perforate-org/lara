@@ -9,8 +9,9 @@
 //! that deepened gets an entry for the old top first. The new page's node at each level
 //! (`path_node`) is the top, the node it shares with the page before, or a fresh page.
 //! `lemma_appended` shows that these bytes hold a sound index of one page more that owns its
-//! nodes, its pages the old ones and the new page after them; `lemma_same_q` carries that to
-//! every bucket with the same top and pages.
+//! nodes, its pages the old ones and the new page after them; `lemma_pages_appended` that it owns
+//! those pages, the new one fresh; `lemma_same_q` carries both to every bucket with the same top
+//! and pages.
 //!
 //! The steps `growth::append_page` takes keep these facts: before the top moves the store keeps
 //! the old entries (`lemma_kept_before`), a grown top holds a copy of the old one's
@@ -338,6 +339,74 @@ proof fn lemma_new_path(b0: spec_fn(int) -> u8, b: spec_fn(int) -> u8, p: Paged,
 
 /// Which node of the appended index data page `i`'s path crosses at `level`, and what holds it:
 /// a node of `p`, a fresh node, or the top.
+/// The bucket grown to `q` owns its data pages: the old ones, still held, none a node of `q`,
+/// and the new one, new since `s0`, neither the top nor a fresh node.
+pub(crate) proof fn lemma_pages_appended<M: Memory>(s0: &PageStore<M>, s: &PageStore<M>, p: Paged, q: Paged, fresh: Seq<(u32, PageId)>, data: PageId)
+    requires
+        owned(s0, p) && index_ok(bytes(s0), p) && pages_owned(s0, p),
+        grows_to(p, q) && nodes_held(s0, s, p, q) && fresh_held(s0, s, p, q, fresh),
+        old_kept(bytes(s0), bytes(s), p, q) && deepened(bytes(s0), bytes(s), p, q, data),
+        path_written(bytes(s0), bytes(s), p, q, fresh, data, 1),
+        fresh_in(held(s0), held(s), whole_token(data)),
+        q.index != p.index ==> token(q.index) != whole_token(data),
+        forall|j: int| 0 <= j < fresh.len() ==> whole_token((#[trigger] fresh[j]).1) != whole_token(data),
+        leaves_spec(bytes(s), q) == leaves_spec(bytes(s0), p).push(new_leaf(data)),
+    ensures
+        pages_owned(s, q),
+{
+    let (b0, b, n, d) = (bytes(s0), bytes(s), pages_of(p), depth_of(p));
+    let old = leaves_spec(b0, p);
+    let leaves = leaves_spec(b, q);
+    lemma_shape(p, q);
+    assert(in_index(p, 0, d));
+    assert(node_extent(b0, p, 0, d) == p.index);
+    assert(held(s0).contains(token(p.index)));
+    assert forall|k: int| 0 <= k < leaves.len() && (#[trigger] leaves[k]).page is Some implies held(s).contains(page_token(leaves[k])) by {
+        if k < n {
+            assert(leaves[k] == old[k]);
+            assert(page_token(old[k]) != token(node_extent(b0, p, 0, d)));
+        }
+    }
+    assert forall|k: int, i: int, l: nat| 0 <= k < leaves.len() && (#[trigger] leaves[k]).page is Some && in_index(q, i, l)
+        implies page_token(leaves[k]) != token(#[trigger] node_extent(b, q, i, l)) by {
+        lemma_node_kind(s0, s, p, q, fresh, data, i, l);
+        let r = if i < n { i } else { n - 1 };
+        if k < n {
+            assert(leaves[k] == old[k]);
+            assert(held(s0).contains(page_token(old[k])));
+            if l >= depth_of(q) && q.index == p.index {
+                assert(page_token(old[k]) != token(node_extent(b0, p, 0, d)));
+            }
+            if l < depth_of(q) && (i < n || shared(n, l)) {
+                assert(page_token(old[k]) != token(node_extent(b0, p, r, l)));
+            }
+        } else {
+            assert(leaves[k] == new_leaf(data));
+            if l < depth_of(q) && (i < n || shared(n, l)) {
+                assert(held(s0).contains(token(node_extent(b0, p, r, l))));
+            }
+            if l < depth_of(q) && i == n && !shared(n, l) {
+                assert(1 <= l);
+                assert(exists|j: int| 0 <= j < fresh.len() && (#[trigger] fresh[j]).0 == l);
+                let j = choose|j: int| 0 <= j < fresh.len() && (#[trigger] fresh[j]).0 == l;
+                assert(fresh[j].1 == fresh_at(fresh, l));
+            }
+        }
+    }
+    assert forall|k1: int, k2: int| 0 <= k1 < leaves.len() && 0 <= k2 < leaves.len() && k1 != k2
+        && (#[trigger] leaves[k1]).page is Some && (#[trigger] leaves[k2]).page is Some
+        implies page_token(leaves[k1]) != page_token(leaves[k2]) by {
+        if k1 < n {
+            assert(leaves[k1] == old[k1]);
+            assert(held(s0).contains(page_token(old[k1])));
+        }
+        if k2 < n {
+            assert(leaves[k2] == old[k2]);
+            assert(held(s0).contains(page_token(old[k2])));
+        }
+    }
+}
+
 proof fn lemma_node_kind<M: Memory>(s0: &PageStore<M>, s: &PageStore<M>, p: Paged, q: Paged, fresh: Seq<(u32, PageId)>, data: PageId, i: int, l: nat)
     requires
         owned(s0, p),
@@ -793,6 +862,7 @@ pub(crate) proof fn lemma_same_q<M: Memory>(s: &PageStore<M>, q0: Paged, q: Page
     ensures
         owned(s, q0) ==> owned(s, q),
         index_ok(bytes(s), q0) ==> index_ok(bytes(s), q),
+        pages_owned(s, q0) ==> pages_owned(s, q),
         leaves_spec(bytes(s), q) == leaves_spec(bytes(s), q0),
 {
     let b = bytes(s);
@@ -806,6 +876,14 @@ pub(crate) proof fn lemma_same_q<M: Memory>(s: &PageStore<M>, q0: Paged, q: Page
     assert(leaves_spec(b, q) =~= leaves_spec(b, q0)) by {
         assert forall|k: int| 0 <= k < pages_of(q) implies #[trigger] leaf_at(b, q, k) == leaf_at(b, q0, k) by {
             assert(entry_spec(b, q, k, 1) == entry_spec(b, q0, k, 1));
+        }
+    }
+    if pages_owned(s, q0) {
+        let leaves = leaves_spec(b, q);
+        assert forall|k: int, i: int, l: nat| 0 <= k < leaves.len() && (#[trigger] leaves[k]).page is Some && in_index(q, i, l)
+            implies page_token(leaves[k]) != token(#[trigger] node_extent(b, q, i, l)) by {
+            assert(in_index(q0, i, l));
+            assert(node_extent(b, q, i, l) == node_extent(b, q0, i, l));
         }
     }
     if owned(s, q0) {

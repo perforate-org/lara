@@ -30,18 +30,22 @@
 //! inside its node is `window`'s and `shape`'s. An entry is the eight bytes at its offset as
 //! `leaf_of` reads them: `read_entry` returns those, and `write_entry` makes them read as the
 //! entry written while changing no byte apart from them. Over the index the bytes hold
-//! (`model`), `start` makes a two-page index the bucket owns, sound, and `growth::append_page`
-//! adds a page to one; `path` returns a page's path entries, and `set_leaf`, writing a page's new
-//! entry and carrying the change up, leaves a sound index whose pages are the old ones with that
-//! one replaced.
+//! (`model`), `start` makes a two-page index the bucket holds, nodes and data pages
+//! (`model::index_held`), and `growth::append_page` adds a page to one; `path` returns a page's
+//! path entries, and `set_leaf`, writing a page's new entry and carrying the change up, leaves a
+//! sound index whose pages are the old ones with that one replaced. `removed`, `filled`,
+//! `hollow` and `set_holes` read a page's path and entry (`leaf_path`) and write the entry
+//! [`removed_leaf`], [`filled_leaf`], a hollow one or the holes given; each keeps the index held,
+//! `hollow` releasing the page it drops.
 //!
 //! Trusted, not proved: that `decode` defines `leaf_of`, never yielding the hollow id, and
 //! `encode` inverts it for every page id but that one (checked by Kani:
-//! `index_entries_round_trip`, `decoded_entries_encode`); that the index is still sound, its
-//! nodes the bucket's own, where `path`, `set_leaf` and `append_page` are called
-//! (`model::index_ok`, made by `start` and `append_page` but not proved of the code between);
-//! that `rewrite_leaf` hands `set_leaf` the entry `make` gives; and that a walk reads the entries
-//! the model holds (`walk`, the windows `first_tombstone` reads).
+//! `index_entries_round_trip`, `decoded_entries_encode`); that the index is still held where
+//! `path`, `set_leaf`, `append_page` and the mutators are called (`model::index_held`, made by
+//! `start` and `append_page` and kept by the mutators, but not proved of the code between); and
+//! that a walk reads the entries the model holds (`walk`, the windows `first_tombstone` reads).
+//! `filled` takes the next hole from a caller's closure through `next_hole_by`, outside Verus;
+//! nothing is assumed of what it returns.
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
