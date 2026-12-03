@@ -22,9 +22,8 @@
 //!   page that empties goes to the free list.
 //! - No `corrupt` call is reached.
 //!
-//! Trusted, not proved: what each [`Directory`] call does to the model (that a read returns what
-//! was last written to the memory; that a record reads back as written is checked by Kani,
-//! `record::proofs::records_round_trip`, for every record the model allows); that the users of
+//! What each [`Directory`] call does to the model is proved for the page store, from its memory's
+//! bytes (`directory`, which lists what that proof trusts). Trusted, not proved: that the users of
 //! the store write only inside extents they hold, so the links in freed slab extents stay; and
 //! that a store opened from the memory holds a well-formed directory (a new one, with no pages,
 //! is).
@@ -34,7 +33,7 @@ mod batch;
 #[cfg(verus_keep_ghost)]
 mod close;
 #[cfg(verus_keep_ghost)]
-mod model;
+pub(super) mod model;
 #[cfg(verus_keep_ghost)]
 mod steps;
 
@@ -80,7 +79,8 @@ pub assume_specification[ u128::trailing_ones ](bits: u128) -> (r: u32)
 /// The directory as the allocator sees it: page records, the list heads and the slab links, each
 /// read or written whole. [`super::PageStore`] keeps them in its memory.
 ///
-/// Trusted: what each call does to the directory model (`model::DirView`) is assumed, not proved.
+/// What each call does to the directory model (`model::DirView`): proved for the page store in
+/// `directory`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) trait Directory {
     /// The record of `page`, a page taken from the memory before.
@@ -89,12 +89,14 @@ pub(super) trait Directory {
             page.0 < view(self).minted,
         ensures
             r == (view(self).records)(page.0),
+            record_canon(r),
     ))]
     fn record(&self, page: PageId) -> PageRecord;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             page.0 < view(old(self)).minted,
+            record_canon(record),
         ensures
             view(final(self)) == with_record(view(old(self)), page.0, record),
     ))]
@@ -104,10 +106,13 @@ pub(super) trait Directory {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == view(self).free_head,
+            link_canon(r),
     ))]
     fn free_head(&self) -> Option<PageId>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            link_canon(head),
         ensures
             view(final(self)) == (DirView { free_head: head, ..view(old(self)) }),
     ))]
@@ -119,12 +124,14 @@ pub(super) trait Directory {
             lane < lanes(),
         ensures
             r == (view(self).heads)(lane),
+            link_canon(r),
     ))]
     fn partial_head(&self, lane: u64) -> Option<PageId>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             lane < lanes(),
+            link_canon(head),
         ensures
             view(final(self)) == (DirView { heads: put(view(old(self)).heads, lane, head), ..view(old(self)) }),
     ))]
@@ -144,12 +151,18 @@ pub(super) trait Directory {
 
     /// The link freed extent `index` of slab `page` holds: the next freed one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            index < 256,
         ensures
             r == (view(self).links)((page.0, index)),
+            r != Some(0xFFFFu16),
     ))]
     fn slab_link(&self, page: PageId, index: u16) -> Option<u16>;
 
     #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            index < 256,
+            link != Some(0xFFFFu16),
         ensures
             view(final(self)) == (DirView { links: put(view(old(self)).links, (page.0, index), link), ..view(old(self)) }),
     ))]
@@ -365,6 +378,7 @@ fn fill_chunk<D: Directory>(
             class.0 < 13,
             chunk.page == page,
             checked_out(v1, wc, chunk, class),
+            chunk_canon(chunk, class),
             len0 < out@.len() + 1,
             out@.len() <= count,
             added(a0, allocated_with(overlay(v1, chunk, class), wc.slabs), out@, class),
@@ -549,6 +563,7 @@ pub(super) fn release<D: Directory>(dir: &mut D, extent: Extent) {
         },
     ensures
         took_page(view(old(dir)), view(final(dir)), r),
+        r matches Ok(p) ==> id_canon(p),
 ))]
 fn take_page<D: Directory>(dir: &mut D) -> Result<PageId, WriteError> {
     if let Some(page) = dir.free_head() {
@@ -564,6 +579,7 @@ fn take_page<D: Directory>(dir: &mut D) -> Result<PageId, WriteError> {
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         page.0 < view(old(dir)).minted,
+        id_canon(page),
     ensures
         view(final(dir)) == given(view(old(dir)), page),
 ))]
@@ -608,6 +624,7 @@ enum Listing {
                 &&& checked_out(view(final(dir)), opened_lists(view(old(dir)), w, c), c, class)
                 &&& kept(view(old(dir)), w.slabs, overlay(view(final(dir)), c, class), opened_lists(view(old(dir)), w, c).slabs)
                 &&& c.used < per(class)
+                &&& chunk_canon(c, class)
             },
             Err(_) => view(final(dir)) == view(old(dir)),
         },
@@ -674,6 +691,7 @@ fn open_chunk<D: Directory>(
     requires
         class.0 < 13,
         settle_ready(view(old(dir)), *old(chunk), class),
+        chunk_canon(*old(chunk), class),
     ensures
         view(final(dir)) == settled(view(old(dir)), class, *old(chunk)),
         final(chunk).page == old(chunk).page,
@@ -703,7 +721,9 @@ fn settle<D: Directory>(dir: &mut D, class: ByteClass, chunk: &mut OpenChunk) {
         class.0 < 13,
         old(chunk).used < per(class),
         slots_ok(view(dir), old(chunk).page.0, class, old(chunk).used, old(chunk).slots, free),
+        chunk_canon(*old(chunk), class),
     ensures
+        chunk_canon(*final(chunk), class),
         final(chunk).page == old(chunk).page,
         final(chunk).pool == old(chunk).pool,
         final(chunk).prev == old(chunk).prev,
@@ -813,7 +833,9 @@ fn take_slot<D: Directory>(dir: &D, class: ByteClass, chunk: &mut OpenChunk) -> 
         class.0 < 13,
         slots_ok(view(old(dir)), old(chunk).page.0, class, old(chunk).used, old(chunk).slots, free),
         taken(old(chunk).slots, per(class), free, index),
+        chunk_canon(*old(chunk), class),
     ensures
+        chunk_canon(*final(chunk), class),
         final(chunk).page == old(chunk).page,
         final(chunk).pool == old(chunk).pool,
         final(chunk).prev == old(chunk).prev,
@@ -886,6 +908,7 @@ fn free_slot<D: Directory>(dir: &mut D, chunk: &mut OpenChunk, index: u16) {
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         chunk.page.0 < view(old(dir)).minted,
+        record_canon(chunk_record(*chunk, class)),
     ensures
         view(final(dir)) == with_record(view(old(dir)), chunk.page.0, chunk_record(*chunk, class)),
 ))]
@@ -910,6 +933,7 @@ fn store_chunk<D: Directory>(dir: &mut D, class: ByteClass, chunk: &OpenChunk) {
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         lane < lanes(),
+        id_canon(old(chunk).page),
         match (view(old(dir)).heads)(lane) {
             Some(h) => h.0 < view(old(dir)).minted && is_chunk((view(old(dir)).records)(h.0)),
             None => true,
@@ -917,6 +941,7 @@ fn store_chunk<D: Directory>(dir: &mut D, class: ByteClass, chunk: &OpenChunk) {
     ensures
         view(final(dir)) == pushed(view(old(dir)), lane, old(chunk).page),
         *final(chunk) == (OpenChunk { prev: None, next: (view(old(dir)).heads)(lane), ..*old(chunk) }),
+        link_canon(final(chunk).next),
 ))]
 fn push_partial<D: Directory>(dir: &mut D, lane: u64, chunk: &mut OpenChunk) {
     let head = dir.partial_head(lane);
@@ -941,6 +966,8 @@ fn push_partial<D: Directory>(dir: &mut D, lane: u64, chunk: &mut OpenChunk) {
             Some(q) => q.0 < view(old(dir)).minted && is_chunk((view(old(dir)).records)(q.0)),
             None => true,
         },
+        link_canon(prev),
+        link_canon(next),
     ensures
         view(final(dir)) == unlinked(view(old(dir)), lane, prev, next),
 ))]
@@ -972,6 +999,7 @@ enum Link {
     requires
         page.0 < view(old(dir)).minted,
         is_chunk((view(old(dir)).records)(page.0)),
+        link_canon(link_target(link)),
     ensures
         view(final(dir)) == with_record(view(old(dir)), page.0, relinked((view(old(dir)).records)(page.0), link)),
 ))]

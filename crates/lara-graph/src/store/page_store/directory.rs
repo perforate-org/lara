@@ -1,0 +1,243 @@
+//! The directory as [`PageStore`] keeps it in its memory: the minted count, the free list's and
+//! the partial lists' heads in the header, a 32-byte record per page in the directory pages, and
+//! the link a freed slab extent holds in its first two bytes.
+//!
+//! # Proof
+//!
+//! Checked by Verus (`just verus`). The memory is a row of bytes (`bytes`); the directory the
+//! allocator sees (`allocator::model::DirView`) is what those bytes decode to (`store_view`).
+//! Proved: each [`Directory`] call does to that directory what the allocator's proofs take it to
+//! do. A write changes its own field alone: the header fields, the records and the slab links lie
+//! apart (`layout`'s placement), and a field reads back as written. Taking a page fails, changing
+//! nothing, before the page ids run out.
+//!
+//! Trusted, not proved: that the memory reads back the bytes last written and keeps them as it
+//! grows (`load`, `store`, `grow_for`), with nothing else writing it during an allocator call;
+//! that a link, a record and a slab link read back as written and decode only to values an
+//! encoding can hold (checked by Kani: `links_round_trip`, `records_round_trip`,
+//! `records_decode_canonically`, `slab_links_round_trip`); and `lemma_view`, which names the
+//! directory a store holds.
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+use super::allocator::Directory;
+#[cfg(verus_keep_ghost)]
+use super::allocator::model::*;
+use super::class::{read_slab_link, slab_link_bytes};
+use super::layout::{data_start, record_start};
+use super::record::{PageRecord, decode_link, encode_link};
+use super::{AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, MAX_PAGES, PageId, PageStore};
+use crate::store::corrupt::corrupt;
+use crate::store::memory::{Memory, Region, WriteError};
+use crate::store::units::{ByteOffset, Overflow};
+
+#[cfg(verus_keep_ghost)]
+mod model;
+#[cfg(verus_keep_ghost)]
+use model::*;
+
+// --- the memory ----------------------------------------------------------------------------------
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> PageStore<M> {
+    /// `N` bytes at `at`. Trusted: the memory reads back what was last written.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r@ == window(bytes(self), at as int, N as nat),
+    ))]
+    #[expect(clippy::inline_always, reason = "every directory read; see `record`")]
+    #[inline(always)]
+    fn load<const N: usize>(&self, at: u64) -> [u8; N] {
+        Region::new(&self.memory).read_array(ByteOffset::new(at))
+    }
+
+    /// Writes `data` at `at`, inside the memory. Trusted: it changes those bytes alone.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures
+            bytes(final(self)) == written(bytes(old(self)), at as int, data@),
+            final(self).minted == old(self).minted,
+    ))]
+    #[inline]
+    fn store<const N: usize>(&mut self, at: u64, data: [u8; N]) {
+        Region::new(&self.memory).overwrite(ByteOffset::new(at), &data);
+    }
+
+    /// Grows the memory to hold the first `end` data pages. Trusted: growing keeps every byte.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures
+            bytes(final(self)) == bytes(old(self)),
+            final(self).minted == old(self).minted,
+    ))]
+    fn grow_for(&mut self, end: u32) -> Result<(), WriteError> {
+        Region::new(&self.memory).reserve(PageId(end).offset())?;
+        self.measure_room();
+        Ok(())
+    }
+
+    /// Grows the memory so that `pages` more pages can be taken without growing it: after
+    /// this, allocations that take at most `pages` pages cannot fail. Changes no state.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            bytes(final(self)) == bytes(old(self)),
+            final(self).spec_minted() == old(self).spec_minted(),
+            r is Ok ==> old(self).spec_minted() + pages <= MAX_PAGES,
+    ))]
+    pub(crate) fn reserve(&mut self, pages: u32) -> Result<(), WriteError> {
+        // Beyond the page ids an extent can name, nothing more is taken.
+        let end = match self.minted.checked_add(pages) {
+            Some(end) if end <= MAX_PAGES => end,
+            _ => return Err(too_many()),
+        };
+        if end > self.room {
+            self.grow_for(end)?;
+        }
+        Ok(())
+    }
+}
+
+/// The error for more pages than an extent can name.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+fn too_many() -> WriteError {
+    WriteError::Overflow(Overflow)
+}
+
+/// The minted count's bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+const fn minted_bytes(minted: u32) -> [u8; 4] {
+    minted.to_le_bytes()
+}
+
+/// Where extent `index` of the 16-byte class in `page` starts: its link, when freed.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        index < 256,
+    ensures
+        r == link_spec(page.0, index),
+))]
+fn link_at(page: PageId, index: u16) -> u64 {
+    data_start(page.0) + u64::from(index) * 16
+}
+
+// --- the directory -------------------------------------------------------------------------------
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+broadcast use lemma_view;
+
+impl<M: Memory> PageStore<M> {
+    /// Pages ever taken from the memory.
+    pub(crate) closed spec fn spec_minted(&self) -> nat {
+        self.minted as nat
+    }
+}
+
+} // verus!
+
+/// Each call one read or write of the header, a directory record or a slab link.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> Directory for PageStore<M> {
+    /// Always inlined: every allocation and release reads one or more, and as a call it cost each
+    /// insert about 2 % (`small_insert_*`).
+    #[expect(clippy::inline_always, reason = "measured: see the doc")]
+    #[inline(always)]
+    fn record(&self, page: PageId) -> PageRecord {
+        if page.0 >= self.minted {
+            corrupt("page beyond the minted range");
+        }
+        PageRecord::decode(self.load(record_start(page.0)))
+    }
+
+    fn set_record(&mut self, page: PageId, record: PageRecord) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(self);
+        }
+        let data = record.encode();
+        self.store(record_start(page.0), data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_record(b, page.0, data@, self.minted as nat);
+        }
+    }
+
+    fn free_head(&self) -> Option<PageId> {
+        decode_link(self.load(AT_FREE_HEAD))
+    }
+
+    fn set_free_head(&mut self, head: Option<PageId>) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(self);
+        }
+        let data = encode_link(head);
+        self.store(AT_FREE_HEAD, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_free_head(b, data@, self.minted as nat);
+        }
+    }
+
+    fn partial_head(&self, lane: u64) -> Option<PageId> {
+        decode_link(self.load(AT_PARTIAL_HEADS + 4 * lane))
+    }
+
+    fn set_partial_head(&mut self, lane: u64, head: Option<PageId>) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(self);
+        }
+        let data = encode_link(head);
+        self.store(AT_PARTIAL_HEADS + 4 * lane, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_head(b, lane, data@, self.minted as nat);
+        }
+    }
+
+    fn mint(&mut self) -> Result<PageId, WriteError> {
+        let page = PageId(self.minted);
+        self.reserve(1)?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(self);
+        }
+
+        let next = self.minted + 1;
+        let data = minted_bytes(next);
+        self.store(AT_MINTED, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_bytes(self);
+        }
+        self.minted = next;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_bytes(self);
+            lemma_write_minted(b, data@, self.minted as nat);
+            assert(MAX_PAGES == 1073741824u32) by (compute);
+        }
+        Ok(page)
+    }
+
+    fn slab_link(&self, page: PageId, index: u16) -> Option<u16> {
+        read_slab_link(self.load(link_at(page, index)))
+    }
+
+    fn set_slab_link(&mut self, page: PageId, index: u16, link: Option<u16>) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(self);
+        }
+        let data = slab_link_bytes(link);
+        self.store(link_at(page, index), data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_link(b, page.0, index, data@, self.minted as nat);
+        }
+    }
+}

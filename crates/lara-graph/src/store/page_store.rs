@@ -90,6 +90,7 @@
 
 mod allocator;
 mod class;
+mod directory;
 mod layout;
 mod record;
 
@@ -98,14 +99,18 @@ use crate::store::memory::{Memory, Region, WriteError};
 use crate::store::txn::Allocator;
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
+#[cfg(test)]
 use allocator::Directory;
 use class::Code;
+#[cfg(test)]
+use class::decode_slab_link;
 pub(crate) use class::{ByteClass, Slots};
-use class::{SLAB_LINK_BYTES, decode_slab_link, encode_slab_link};
 pub(crate) use layout::PAGE_BYTES;
 use layout::{GROUP_SLOTS, HEADER_BYTES, PAGES_PER_GROUP, RECORD_BYTES};
 pub(crate) use record::Pool;
-use record::{PageRecord, decode_link, encode_link};
+#[cfg(test)]
+use record::decode_link;
+use record::{PageRecord, encode_link};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -115,8 +120,11 @@ const SMALL_READ: usize = 64;
 /// The memory's magic: "lara page store".
 const MAGIC: [u8; 3] = *b"LPS";
 const VERSION: u8 = 1;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const AT_MINTED: u64 = 4;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const AT_FREE_HEAD: u64 = 8;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const AT_PARTIAL_HEADS: u64 = 12;
 const _: () = assert!((GROUP_SLOTS - 1) * RECORD_BYTES == 4096 && PAGES_PER_GROUP == 128);
 
@@ -155,6 +163,7 @@ pub(crate) struct Extent {
 pub(crate) const EXTENT_BYTES: usize = 6;
 /// Bits of a page id in an encoded extent, and wherever else a page id is packed: a label bucket
 /// list's leaf reference keeps a direction above them in four bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const PAGE_BITS: u32 = 30;
 /// Bits of the index within the page: 128 extents of the 32-byte class. The 16-byte class's 256
 /// take an eighth bit from the class code.
@@ -162,6 +171,7 @@ const INDEX_BITS: u32 = 7;
 /// Bits of the class code.
 const CLASS_BITS: u32 = 4;
 /// Page ids an encoded extent can name: 4 TiB of pages per memory.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const MAX_PAGES: u32 = 1 << PAGE_BITS;
 /// The top bits of an encoded extent's last byte, which the extent leaves zero for its holder (a
 /// node record keeps the node's state there).
@@ -351,6 +361,7 @@ pub(crate) enum OpenError {
 
 /// The store owns its memories exclusively, so it keeps two header values in the heap: how many
 /// pages were ever taken, and how many the memory can hold without growing.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct PageStore<M: Memory> {
     memory: M,
     /// Mirrors the directory's minted count.
@@ -465,23 +476,6 @@ impl<M: Memory> PageStore<M> {
         allocator::allocate_many(self, class, pool, count)
     }
 
-    /// Grows the memory so that `pages` more pages can be taken without growing it: after
-    /// this, allocations that take at most `pages` pages cannot fail. Changes no state.
-    pub(crate) fn reserve(&mut self, pages: u32) -> Result<(), WriteError> {
-        // Beyond the page ids an extent can name, nothing more is taken.
-        let end = self
-            .minted
-            .checked_add(pages)
-            .filter(|&end| end <= MAX_PAGES)
-            .ok_or(WriteError::Overflow(crate::store::units::Overflow))?;
-        if end > self.room {
-            // The first `end` data pages and their groups' directory pages.
-            Region::new(&self.memory).reserve(PageId(end).offset())?;
-            self.measure_room();
-        }
-        Ok(())
-    }
-
     /// Returns an extent. A chunk page that empties goes back to the free pages.
     pub(crate) fn release(&mut self, extent: Extent) {
         allocator::release(self, extent);
@@ -498,74 +492,14 @@ impl<M: Memory> PageStore<M> {
     // --- directory ---------------------------------------------------------------------------
 
     /// The memory, for the header and the directory pages.
+    #[cfg(test)]
     fn directory(&self) -> Region<'_, M> {
         Region::new(&self.memory)
     }
 
+    #[cfg(test)]
     fn link(&self, at: u64) -> Option<PageId> {
         decode_link(self.directory().read_array(ByteOffset::new(at)))
-    }
-
-    fn set_link(&self, at: u64, link: Option<PageId>) {
-        self.directory()
-            .overwrite(ByteOffset::new(at), &encode_link(link));
-    }
-}
-
-/// Each call one read or write of the header, a directory record or a slab link.
-impl<M: Memory> Directory for PageStore<M> {
-    /// Always inlined: every allocation and release reads one or more, and as a call it cost each
-    /// insert about 2 % (`small_insert_*`).
-    #[expect(clippy::inline_always, reason = "measured: see the doc")]
-    #[inline(always)]
-    fn record(&self, page: PageId) -> PageRecord {
-        if page.0 >= self.minted {
-            corrupt("page beyond the minted range");
-        }
-        PageRecord::decode(self.directory().read_array(record_at(page)))
-    }
-
-    fn set_record(&mut self, page: PageId, record: PageRecord) {
-        self.directory()
-            .overwrite(record_at(page), &record.encode());
-    }
-
-    fn free_head(&self) -> Option<PageId> {
-        self.link(AT_FREE_HEAD)
-    }
-
-    fn set_free_head(&mut self, head: Option<PageId>) {
-        self.set_link(AT_FREE_HEAD, head);
-    }
-
-    fn partial_head(&self, lane: u64) -> Option<PageId> {
-        decode_link(self.directory().read_array(partial_head_at(lane)))
-    }
-
-    fn set_partial_head(&mut self, lane: u64, head: Option<PageId>) {
-        self.directory()
-            .overwrite(partial_head_at(lane), &encode_link(head));
-    }
-
-    fn mint(&mut self) -> Result<PageId, WriteError> {
-        let page = PageId(self.minted);
-        self.reserve(1)?;
-        let next = self.minted + 1;
-        self.directory()
-            .overwrite(ByteOffset::new(AT_MINTED), &next.to_le_bytes());
-        self.minted = next;
-        Ok(page)
-    }
-
-    fn slab_link(&self, page: PageId, index: u16) -> Option<u16> {
-        let at = Extent::at(page, index, ByteClass::SMALLEST).offset();
-        decode_slab_link(u16::from_le_bytes(self.pages().read_array(at)))
-    }
-
-    fn set_slab_link(&mut self, page: PageId, index: u16, link: Option<u16>) {
-        let at = Extent::at(page, index, ByteClass::SMALLEST).offset();
-        let bytes: [u8; SLAB_LINK_BYTES] = encode_slab_link(link).to_le_bytes();
-        self.write(at, &bytes);
     }
 }
 
@@ -710,6 +644,7 @@ pub(crate) fn header<M: Memory>(memory: &M, magic: [u8; 3]) -> Option<u8> {
 }
 
 /// Where `page`'s record is: in its group's directory page, the group's first.
+#[cfg(test)]
 fn record_at(page: PageId) -> ByteOffset {
     ByteOffset::new(layout::record_start(page.0))
 }

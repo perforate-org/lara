@@ -6,6 +6,8 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::fmt;
 use core::mem::MaybeUninit;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// Bytes per page; [`Memory::grow`] counts in pages.
 pub const PAGE_SIZE: u64 = 65_536;
@@ -16,6 +18,7 @@ pub const PAGE_SIZE: u64 = 65_536;
 /// page-granular growth); with the `ic-stable-structures` feature, every memory of that crate is
 /// one. All graph state lives
 /// behind this trait, which is what lets a graph be reopened.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub trait Memory {
     /// Current size in pages.
     fn size(&self) -> u64;
@@ -34,6 +37,7 @@ pub trait Memory {
     /// [`Self::read`] into a buffer that need not be initialized, returning it filled. The
     /// default zeroes `buf` first; the IC's stable memory copies into it directly, skipping that,
     /// which was most of the cost of reading a small bucket's slots.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     fn read_uninit<'b>(&self, offset: u64, buf: &'b mut [MaybeUninit<u8>]) -> &'b mut [u8] {
         let buf = zeroed(buf);
         self.read(offset, buf);
@@ -91,6 +95,7 @@ impl<M: ic_stable_structures::Memory> Memory for M {
 
 /// A backend could not grow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub struct GrowFailed {
     current_pages: u64,
     requested_pages: u64,

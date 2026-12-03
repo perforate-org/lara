@@ -144,6 +144,9 @@ impl ByteClass {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// What a freed slab extent's link bytes decode to ([`read_slab_link`] defines it).
+pub(in crate::store::page_store) uninterp spec fn slab_of(bytes: Seq<u8>) -> Option<u16>;
+
 /// Bytes of class `c`, as [`ByteClass::bytes`] reads them.
 pub(crate) open spec fn bytes(c: ByteClass) -> u32 {
     CLASS_BYTES[(c.0 & 15) as int] as u32
@@ -324,4 +327,45 @@ pub(super) const fn encode_slab_link(link: Option<u16>) -> u16 {
 
 pub(super) fn decode_slab_link(raw: u16) -> Option<u16> {
     (raw != NO_SLAB_LINK).then_some(raw)
+}
+
+/// The link a freed slab extent's first bytes hold. Trusted, checked by Kani
+/// (`slab_links_round_trip`).
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == slab_of(bytes@),
+        r != Some(0xFFFFu16),
+))]
+pub(super) fn read_slab_link(bytes: [u8; SLAB_LINK_BYTES]) -> Option<u16> {
+    decode_slab_link(u16::from_le_bytes(bytes))
+}
+
+/// The bytes a freed slab extent holds to link to `link`. Trusted, checked by Kani
+/// (`slab_links_round_trip`).
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        link != Some(0xFFFFu16),
+    ensures
+        slab_of(r@) == link,
+))]
+pub(super) fn slab_link_bytes(link: Option<u16>) -> [u8; SLAB_LINK_BYTES] {
+    encode_slab_link(link).to_le_bytes()
+}
+
+/// Proofs over every input, checked by Kani (`cargo kani -p lara-graph`).
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Any link but the sentinel reads back as written, and no bytes read as the sentinel.
+    #[kani::proof]
+    fn slab_links_round_trip() {
+        let index: u16 = kani::any();
+        kani::assume(index != NO_SLAB_LINK);
+        let link = kani::any::<bool>().then_some(index);
+        assert_eq!(read_slab_link(slab_link_bytes(link)), link);
+        assert_ne!(read_slab_link(kani::any()), Some(NO_SLAB_LINK));
+    }
 }

@@ -92,22 +92,94 @@ pub(super) enum PageRecord {
     Whole,
 }
 
+// What the proofs take of a record's encoding: decoding gives a canonical record, and a canonical
+// record reads back as written (checked by Kani, `proofs`).
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// A page id an encoding can hold: not the sentinel for none.
+pub(in crate::store::page_store) open spec fn id_canon(p: PageId) -> bool {
+    p.0 != 0xFFFF_FFFFu32
+}
+
+pub(in crate::store::page_store) open spec fn link_canon(x: Option<PageId>) -> bool {
+    match x {
+        Some(p) => id_canon(p),
+        None => true,
+    }
+}
+
+/// Slots an encoding can hold: a slab for the 16-byte class alone, its bump at most 256 and its
+/// head not the sentinel.
+pub(in crate::store::page_store) open spec fn slots_canon(class: ByteClass, slots: Slots) -> bool {
+    match slots {
+        Slots::Bitmap(_) => class.0 != 0,
+        Slots::Slab { head, bump } => class.0 == 0 && bump <= 256 && head != Some(0xFFFFu16),
+    }
+}
+
+/// A record an encoding can hold.
+pub(in crate::store::page_store) open spec fn record_canon(r: PageRecord) -> bool {
+    match r {
+        PageRecord::Free { next } => link_canon(next),
+        PageRecord::Whole => true,
+        PageRecord::Chunk { class, prev, next, slots, .. } => {
+            &&& class.0 < 13
+            &&& link_canon(prev)
+            &&& link_canon(next)
+            &&& slots_canon(class, slots)
+        },
+    }
+}
+
+/// What a link's four bytes decode to ([`decode_link`] defines it).
+pub(in crate::store::page_store) uninterp spec fn link_of(bytes: Seq<u8>) -> Option<PageId>;
+
+/// What a record's 32 bytes decode to ([`PageRecord::decode`] defines it).
+pub(in crate::store::page_store) uninterp spec fn record_of(bytes: Seq<u8>) -> PageRecord;
+
+} // verus!
+
 const NONE: u32 = u32::MAX;
 const KIND_FREE: u8 = 1;
 const KIND_CHUNK: u8 = 2;
 const KIND_WHOLE: u8 = 3;
 
+/// Trusted, checked by Kani (`links_round_trip`).
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        link_canon(link),
+    ensures
+        link_of(r@) == link,
+))]
 pub(super) fn encode_link(link: Option<PageId>) -> [u8; 4] {
     link.map_or(NONE, PageId::get).to_le_bytes()
 }
 
+/// Trusted, checked by Kani (`links_round_trip`).
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == link_of(bytes@),
+        link_canon(r),
+))]
 pub(super) fn decode_link(bytes: [u8; 4]) -> Option<PageId> {
     let raw = u32::from_le_bytes(bytes);
     (raw != NONE).then_some(PageId::new(raw))
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl PageRecord {
-    // As the module's Record layout diagram shows.
+    /// As the module's Record layout diagram shows. Trusted, checked by Kani
+    /// (`records_round_trip`).
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            record_canon(self),
+        ensures
+            record_of(r@) == self,
+    ))]
     pub(super) fn encode(self) -> [u8; 32] {
         let (kind, class, pool, used, prev, next, bitmap) = match self {
             Self::Free { next } => (KIND_FREE, 0, 0, 0, None, next, 0),
@@ -158,6 +230,13 @@ impl PageRecord {
         ]
     }
 
+    /// Trusted, checked by Kani (`records_decode_canonically`).
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == record_of(bytes@),
+            record_canon(r),
+    ))]
     pub(super) fn decode(bytes: [u8; 32]) -> Self {
         let [
             kind,
@@ -205,32 +284,55 @@ impl PageRecord {
     }
 }
 
-/// Proofs over every input, checked by Kani (`cargo kani -p lara-graph`).
+/// Proofs over every input, checked by Kani (`cargo kani -p lara-graph`): what the Verus proofs
+/// take of the encodings (`directory`).
 #[cfg(kani)]
 mod proofs {
     use super::*;
 
-    /// Any page id an extent can name survives a link's encoding.
+    /// Any page id but the sentinel survives a link's encoding, as does none, and no bytes
+    /// decode to the sentinel.
     #[kani::proof]
     fn links_round_trip() {
-        let raw: u32 = kani::any();
-        kani::assume(raw < crate::store::page_store::MAX_PAGES);
-        let link = Some(PageId::new(raw));
+        let link = any_link();
         assert_eq!(decode_link(encode_link(link)), link);
-        assert_eq!(decode_link(encode_link(None)), None);
+        assert_ne!(decode_link(kani::any()), Some(PageId::new(NONE)));
     }
 
-    /// A link the allocator may write: none, or a page an extent can name.
+    /// A link an encoding can hold.
     fn any_link() -> Option<PageId> {
         let raw: u32 = kani::any();
-        kani::assume(raw < crate::store::page_store::MAX_PAGES);
+        kani::assume(raw != NONE);
         kani::any::<bool>().then_some(PageId::new(raw))
     }
 
-    /// Any record the allocator may write reads back as written: what its proofs take of
-    /// [`super::super::allocator::Directory`]'s record calls. Its page ids are below
-    /// `MAX_PAGES`, its class is a chunk class, and a slab's free list head lies below its bump,
-    /// at most 256 (`allocator::model::slab_chain`).
+    /// Whether an encoding can hold `record`: `record_canon`.
+    fn canonical(record: PageRecord) -> bool {
+        let link = |l: Option<PageId>| l != Some(PageId::new(NONE));
+        match record {
+            PageRecord::Free { next } => link(next),
+            PageRecord::Whole => true,
+            PageRecord::Chunk {
+                class,
+                prev,
+                next,
+                slots,
+                ..
+            } => {
+                class.0 < ByteClass::PAGE.0
+                    && link(prev)
+                    && link(next)
+                    && match slots {
+                        Slots::Bitmap(_) => !class.is_slab(),
+                        Slots::Slab { head, bump } => {
+                            class.is_slab() && bump <= 256 && head != Some(u16::MAX)
+                        }
+                    }
+            }
+        }
+    }
+
+    /// Every record an encoding can hold reads back as written.
     #[kani::proof]
     fn records_round_trip() {
         let record = match kani::any::<u8>() % 3 {
@@ -238,17 +340,13 @@ mod proofs {
             1 => PageRecord::Whole,
             _ => {
                 let class = ByteClass(kani::any());
-                kani::assume(class.0 < ByteClass::PAGE.0);
-                let slots = if class.is_slab() {
-                    let bump: u16 = kani::any();
-                    let head: u16 = kani::any();
-                    kani::assume(bump <= 256 && head < bump);
-                    Slots::Slab {
-                        head: kani::any::<bool>().then_some(head),
-                        bump,
-                    }
-                } else {
+                let slots = if kani::any() {
                     Slots::Bitmap(kani::any())
+                } else {
+                    Slots::Slab {
+                        head: kani::any(),
+                        bump: kani::any(),
+                    }
                 };
                 PageRecord::Chunk {
                     class,
@@ -264,6 +362,17 @@ mod proofs {
                 }
             }
         };
+        kani::assume(canonical(record));
         assert_eq!(PageRecord::decode(record.encode()), record);
+    }
+
+    /// Bytes that decode at all decode to a record an encoding can hold.
+    #[kani::proof]
+    fn records_decode_canonically() {
+        let bytes: [u8; 32] = kani::any();
+        let [kind, class, .., pool, _, _, _] = bytes;
+        kani::assume(kind == KIND_FREE || kind == KIND_WHOLE || kind == KIND_CHUNK);
+        kani::assume(kind != KIND_CHUNK || (class < ByteClass::PAGE.0 && pool <= 1));
+        assert!(canonical(PageRecord::decode(bytes)));
     }
 }

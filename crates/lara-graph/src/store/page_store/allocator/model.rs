@@ -6,6 +6,9 @@ use vstd::seq::seq;
 
 use super::{Link, Listing, OpenChunk};
 use crate::store::page_store::class::{bytes, per};
+pub(in crate::store::page_store) use crate::store::page_store::record::{
+    id_canon, link_canon, record_canon, slots_canon,
+};
 use crate::store::page_store::{ByteClass, Extent, PageId, PageRecord, Pool, Slots};
 
 verus! {
@@ -621,6 +624,19 @@ pub(in crate::store::page_store) open spec fn freed(slots: Slots, free: Seq<u16>
     match slots {
         Slots::Slab { .. } => seq![index] + free,
         Slots::Bitmap(_) => free,
+    }
+}
+
+/// An open chunk page whose record an encoding can hold.
+pub(super) open spec fn chunk_canon(c: OpenChunk, class: ByteClass) -> bool {
+    id_canon(c.page) && record_canon(chunk_record(c, class))
+}
+
+/// The page a link names.
+pub(super) open spec fn link_target(link: Link) -> Option<PageId> {
+    match link {
+        Link::Prev(to) => to,
+        Link::Next(to) => to,
     }
 }
 

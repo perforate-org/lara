@@ -1,0 +1,327 @@
+//! The directory's bytes, and what writing them does to it.
+
+use vstd::prelude::*;
+
+use super::super::PageStore;
+use super::super::allocator::model::*;
+use super::super::class::slab_of;
+use super::super::layout::{
+    data_slot, directory_slot, lemma_data_apart, lemma_data_not_directory, lemma_records_apart,
+    lemma_slots_apart, record_spec, slot_start,
+};
+use super::super::record::{link_of, record_of};
+use crate::store::memory::Memory;
+
+verus! {
+
+/// A memory, byte by byte; past its end, the zeros growing it will bring.
+pub(crate) uninterp spec fn memory_bytes<M: Memory>(memory: &M) -> spec_fn(int) -> u8;
+
+/// The store's memory, byte by byte.
+pub(crate) closed spec fn bytes<M: Memory>(s: &PageStore<M>) -> spec_fn(int) -> u8 {
+    memory_bytes(&s.memory)
+}
+
+/// The store's bytes are its memory's: setting its other fields keeps them.
+pub(in crate::store::page_store) proof fn lemma_bytes<M: Memory>(s: &PageStore<M>)
+    ensures
+        bytes(s) == memory_bytes(&s.memory),
+{
+}
+
+/// The `n` bytes of `b` from `at`.
+pub(in crate::store::page_store) open spec fn window(b: spec_fn(int) -> u8, at: int, n: nat) -> Seq<u8> {
+    Seq::new(n, |i: int| b(at + i))
+}
+
+/// `b` with `data` written at `at`.
+pub(in crate::store::page_store) open spec fn written(b: spec_fn(int) -> u8, at: int, data: Seq<u8>) -> spec_fn(int) -> u8 {
+    |i: int| if at <= i < at + data.len() { data[i - at] } else { b(i) }
+}
+
+/// Where the 16-byte extent `index` of page `p` starts: its link, when freed.
+pub(in crate::store::page_store) open spec fn link_spec(p: u32, index: u16) -> int {
+    slot_start(data_slot(p)) + 16 * index
+}
+
+/// Where partial list `l`'s head is.
+pub(in crate::store::page_store) open spec fn head_spec(l: u64) -> int {
+    12 + 4 * l
+}
+
+/// The directory bytes `b` hold, `minted` pages taken.
+pub(in crate::store::page_store) open spec fn decoded(b: spec_fn(int) -> u8, minted: nat) -> DirView {
+    DirView {
+        minted,
+        free_head: link_of(window(b, 8, 4)),
+        heads: |l: u64| if l < lanes() { link_of(window(b, head_spec(l), 4)) } else { None },
+        records: |p: u32| record_of(window(b, record_spec(p), 32)),
+        links: |k: (u32, u16)| if k.1 < 256 { slab_of(window(b, link_spec(k.0, k.1), 2)) } else { None },
+    }
+}
+
+/// The directory store `s` holds.
+pub(in crate::store::page_store) open spec fn store_view<M: Memory>(s: &PageStore<M>) -> DirView {
+    decoded(bytes(s), s.minted as nat)
+}
+
+/// Names the directory a page store holds: the allocator's `view`, left open for any directory,
+/// is for a page store what its memory decodes to. A definition, not a claim: nothing else
+/// constrains `view` of a page store.
+#[verifier::external_body]
+pub(in crate::store::page_store) broadcast proof fn lemma_view<M: Memory>(s: &PageStore<M>)
+    ensures
+        #[trigger] view(s) == store_view(s),
+{
+}
+
+/// Two ranges of bytes that do not meet.
+pub(in crate::store::page_store) open spec fn apart(a: int, n: int, c: int, m: int) -> bool {
+    a + n <= c || c + m <= a
+}
+
+/// A write leaves the bytes apart from it as they were, and reads back as written.
+proof fn lemma_write(b: spec_fn(int) -> u8, at: int, data: Seq<u8>)
+    ensures
+        window(written(b, at, data), at, data.len()) == data,
+        forall|c: int, n: nat| #[trigger] apart(at, data.len() as int, c, n as int)
+            ==> window(written(b, at, data), c, n) == window(b, c, n),
+{
+    assert(window(written(b, at, data), at, data.len()) =~= data);
+    assert forall|c: int, n: nat| #[trigger] apart(at, data.len() as int, c, n as int)
+        implies window(written(b, at, data), c, n) == window(b, c, n) by {
+        assert(window(written(b, at, data), c, n) =~= window(b, c, n));
+    }
+}
+
+// --- where fields lie ----------------------------------------------------------------------------
+
+/// A record lies inside its group's directory page.
+proof fn lemma_record_slot(p: u32)
+    ensures
+        slot_start(directory_slot((p / 128) as int)) <= record_spec(p),
+        record_spec(p) + 32 <= slot_start(directory_slot((p / 128) as int)) + 4096,
+        128 <= record_spec(p),
+{
+}
+
+/// A slab link lies inside its data page, past the header and the first directory page.
+proof fn lemma_link_slot(p: u32, i: u16)
+    requires
+        i < 256,
+    ensures
+        slot_start(data_slot(p)) <= link_spec(p, i),
+        link_spec(p, i) + 2 <= slot_start(data_slot(p)) + 4096,
+        128 + 4096 <= link_spec(p, i),
+{
+    lemma_data_not_directory(p, 0);
+}
+
+/// Different records do not meet.
+proof fn lemma_records_meet(p: u32, q: u32)
+    requires
+        p != q,
+    ensures
+        apart(record_spec(p), 32, record_spec(q), 32),
+{
+    if p < q {
+        lemma_records_apart(p, q);
+    } else {
+        lemma_records_apart(q, p);
+    }
+}
+
+/// A record and a slab link do not meet.
+proof fn lemma_record_link(p: u32, q: u32, i: u16)
+    requires
+        i < 256,
+    ensures
+        apart(record_spec(p), 32, link_spec(q, i), 2),
+{
+    let g = (p / 128) as int;
+    lemma_record_slot(p);
+    lemma_link_slot(q, i);
+    lemma_data_not_directory(q, g);
+    if data_slot(q) < directory_slot(g) {
+        lemma_slots_apart(data_slot(q), directory_slot(g));
+    } else {
+        lemma_slots_apart(directory_slot(g), data_slot(q));
+    }
+}
+
+/// Different slab links do not meet.
+proof fn lemma_links_meet(p: u32, i: u16, q: u32, j: u16)
+    requires
+        i < 256,
+        j < 256,
+        (p, i) != (q, j),
+    ensures
+        apart(link_spec(p, i), 2, link_spec(q, j), 2),
+{
+    lemma_link_slot(p, i);
+    lemma_link_slot(q, j);
+    if p < q {
+        lemma_data_apart(p, q);
+        lemma_slots_apart(data_slot(p), data_slot(q));
+    } else if q < p {
+        lemma_data_apart(q, p);
+        lemma_slots_apart(data_slot(q), data_slot(p));
+    }
+}
+
+// --- what a write does to the directory --------------------------------------------------------
+
+/// Writing the minted count changes no field the directory decodes.
+pub(super) proof fn lemma_write_minted(b: spec_fn(int) -> u8, data: Seq<u8>, m: nat)
+    requires
+        data.len() == 4,
+    ensures
+        decoded(written(b, 4, data), m) == decoded(b, m),
+{
+    let (o, f) = (decoded(b, m), decoded(written(b, 4, data), m));
+    lemma_write(b, 4, data);
+    assert(apart(4, 4, 8, 4));
+    assert forall|l: u64| #[trigger] (f.heads)(l) == (o.heads)(l) by {
+        assert(apart(4, 4, head_spec(l), 4));
+    }
+    assert forall|p: u32| #[trigger] (f.records)(p) == (o.records)(p) by {
+        lemma_record_slot(p);
+        assert(apart(4, 4, record_spec(p), 32));
+    }
+    assert forall|k: (u32, u16)| #[trigger] (f.links)(k) == (o.links)(k) by {
+        if k.1 < 256 {
+            lemma_link_slot(k.0, k.1);
+            assert(apart(4, 4, link_spec(k.0, k.1), 2));
+        }
+    }
+    assert(f.heads =~= o.heads);
+    assert(f.records =~= o.records);
+    assert(f.links =~= o.links);
+}
+
+/// Writing the free list's head changes that alone.
+pub(super) proof fn lemma_write_free_head(b: spec_fn(int) -> u8, data: Seq<u8>, m: nat)
+    requires
+        data.len() == 4,
+    ensures
+        decoded(written(b, 8, data), m) == (DirView { free_head: link_of(data), ..decoded(b, m) }),
+{
+    let (o, f) = (decoded(b, m), decoded(written(b, 8, data), m));
+    lemma_write(b, 8, data);
+    assert forall|l: u64| #[trigger] (f.heads)(l) == (o.heads)(l) by {
+        assert(apart(8, 4, head_spec(l), 4));
+    }
+    assert forall|p: u32| #[trigger] (f.records)(p) == (o.records)(p) by {
+        lemma_record_slot(p);
+        assert(apart(8, 4, record_spec(p), 32));
+    }
+    assert forall|k: (u32, u16)| #[trigger] (f.links)(k) == (o.links)(k) by {
+        if k.1 < 256 {
+            lemma_link_slot(k.0, k.1);
+            assert(apart(8, 4, link_spec(k.0, k.1), 2));
+        }
+    }
+    assert(f.heads =~= o.heads);
+    assert(f.records =~= o.records);
+    assert(f.links =~= o.links);
+}
+
+/// Writing partial list `lane`'s head changes that alone.
+pub(super) proof fn lemma_write_head(b: spec_fn(int) -> u8, lane: u64, data: Seq<u8>, m: nat)
+    requires
+        lane < lanes(),
+        data.len() == 4,
+    ensures
+        decoded(written(b, head_spec(lane), data), m)
+            == (DirView { heads: put(decoded(b, m).heads, lane, link_of(data)), ..decoded(b, m) }),
+{
+    let at = head_spec(lane);
+    let (o, f) = (decoded(b, m), decoded(written(b, at, data), m));
+    lemma_write(b, at, data);
+    assert(apart(at, 4, 8, 4));
+    assert forall|l: u64| #[trigger] (f.heads)(l) == (put(o.heads, lane, link_of(data)))(l) by {
+        if l != lane {
+            assert(apart(at, 4, head_spec(l), 4));
+        }
+    }
+    assert forall|p: u32| #[trigger] (f.records)(p) == (o.records)(p) by {
+        lemma_record_slot(p);
+        assert(apart(at, 4, record_spec(p), 32));
+    }
+    assert forall|k: (u32, u16)| #[trigger] (f.links)(k) == (o.links)(k) by {
+        if k.1 < 256 {
+            lemma_link_slot(k.0, k.1);
+            assert(apart(at, 4, link_spec(k.0, k.1), 2));
+        }
+    }
+    assert(f.heads =~= put(o.heads, lane, link_of(data)));
+    assert(f.records =~= o.records);
+    assert(f.links =~= o.links);
+}
+
+/// Writing page `page`'s record changes that alone.
+pub(super) proof fn lemma_write_record(b: spec_fn(int) -> u8, page: u32, data: Seq<u8>, m: nat)
+    requires
+        data.len() == 32,
+    ensures
+        decoded(written(b, record_spec(page), data), m) == with_record(decoded(b, m), page, record_of(data)),
+{
+    let at = record_spec(page);
+    let (o, f) = (decoded(b, m), decoded(written(b, at, data), m));
+    lemma_write(b, at, data);
+    lemma_record_slot(page);
+    assert(apart(at, 32, 8, 4));
+    assert forall|l: u64| #[trigger] (f.heads)(l) == (o.heads)(l) by {
+        if l < lanes() {
+            assert(apart(at, 32, head_spec(l), 4));
+        }
+    }
+    assert forall|p: u32| #[trigger] (f.records)(p) == (put(o.records, page, record_of(data)))(p) by {
+        if p != page {
+            lemma_records_meet(page, p);
+        }
+    }
+    assert forall|k: (u32, u16)| #[trigger] (f.links)(k) == (o.links)(k) by {
+        if k.1 < 256 {
+            lemma_record_link(page, k.0, k.1);
+        }
+    }
+    assert(f.heads =~= o.heads);
+    assert(f.records =~= put(o.records, page, record_of(data)));
+    assert(f.links =~= o.links);
+}
+
+/// Writing a slab link changes that alone.
+pub(super) proof fn lemma_write_link(b: spec_fn(int) -> u8, page: u32, index: u16, data: Seq<u8>, m: nat)
+    requires
+        index < 256,
+        data.len() == 2,
+    ensures
+        decoded(written(b, link_spec(page, index), data), m)
+            == (DirView { links: put(decoded(b, m).links, (page, index), slab_of(data)), ..decoded(b, m) }),
+{
+    let at = link_spec(page, index);
+    let (o, f) = (decoded(b, m), decoded(written(b, at, data), m));
+    lemma_write(b, at, data);
+    lemma_link_slot(page, index);
+    assert(apart(at, 2, 8, 4));
+    assert forall|l: u64| #[trigger] (f.heads)(l) == (o.heads)(l) by {
+        if l < lanes() {
+            assert(apart(at, 2, head_spec(l), 4));
+        }
+    }
+    assert forall|p: u32| #[trigger] (f.records)(p) == (o.records)(p) by {
+        lemma_record_link(p, page, index);
+        assert(apart(at, 2, record_spec(p), 32));
+    }
+    assert forall|k: (u32, u16)| #[trigger] (f.links)(k) == (put(o.links, (page, index), slab_of(data)))(k) by {
+        if k.1 < 256 && k != (page, index) {
+            lemma_links_meet(page, index, k.0, k.1);
+        }
+    }
+    assert(f.heads =~= o.heads);
+    assert(f.records =~= o.records);
+    assert(f.links =~= put(o.links, (page, index), slab_of(data)));
+}
+
+} // verus!
