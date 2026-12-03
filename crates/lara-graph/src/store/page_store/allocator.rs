@@ -23,9 +23,11 @@
 //! - No `corrupt` call is reached.
 //!
 //! Trusted, not proved: what each [`Directory`] call does to the model (that a read returns what
-//! was last written, through the record encoding and the memory); that the users of the store
-//! write only inside extents they hold, so the links in freed slab extents stay; and that a store
-//! opened from the memory holds a well-formed directory (a new one, with no pages, is).
+//! was last written to the memory; that a record reads back as written is checked by Kani,
+//! `record::proofs::records_round_trip`, for every record the model allows); that the users of
+//! the store write only inside extents they hold, so the links in freed slab extents stay; and
+//! that a store opened from the memory holds a well-formed directory (a new one, with no pages,
+//! is).
 
 #[cfg(verus_keep_ghost)]
 mod batch;

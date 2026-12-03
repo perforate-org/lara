@@ -172,7 +172,7 @@ impl PageRecord {
             n1,
             n2,
             n3,
-            bitmap @ ..,
+            ..,
             pool,
             _,
             _,
@@ -186,6 +186,11 @@ impl PageRecord {
                 let class = ByteClass::from_id(class)
                     .filter(|c| !c.is_page())
                     .unwrap_or_else(|| corrupt("chunk class"));
+                // Bytes 12 to 27; a sub-array pattern would do, but Kani cannot check one.
+                let bitmap = bytes
+                    .get(12..28)
+                    .and_then(|b| <[u8; 16]>::try_from(b).ok())
+                    .unwrap_or_else(|| corrupt("record slots"));
                 Self::Chunk {
                     class,
                     pool: Pool::from_id(pool),
@@ -213,5 +218,52 @@ mod proofs {
         let link = Some(PageId::new(raw));
         assert_eq!(decode_link(encode_link(link)), link);
         assert_eq!(decode_link(encode_link(None)), None);
+    }
+
+    /// A link the allocator may write: none, or a page an extent can name.
+    fn any_link() -> Option<PageId> {
+        let raw: u32 = kani::any();
+        kani::assume(raw < crate::store::page_store::MAX_PAGES);
+        kani::any::<bool>().then_some(PageId::new(raw))
+    }
+
+    /// Any record the allocator may write reads back as written: what its proofs take of
+    /// [`super::super::allocator::Directory`]'s record calls. Its page ids are below
+    /// `MAX_PAGES`, its class is a chunk class, and a slab's free list head lies below its bump,
+    /// at most 256 (`allocator::model::slab_chain`).
+    #[kani::proof]
+    fn records_round_trip() {
+        let record = match kani::any::<u8>() % 3 {
+            0 => PageRecord::Free { next: any_link() },
+            1 => PageRecord::Whole,
+            _ => {
+                let class = ByteClass(kani::any());
+                kani::assume(class.0 < ByteClass::PAGE.0);
+                let slots = if class.is_slab() {
+                    let bump: u16 = kani::any();
+                    let head: u16 = kani::any();
+                    kani::assume(bump <= 256 && head < bump);
+                    Slots::Slab {
+                        head: kani::any::<bool>().then_some(head),
+                        bump,
+                    }
+                } else {
+                    Slots::Bitmap(kani::any())
+                };
+                PageRecord::Chunk {
+                    class,
+                    pool: if kani::any() {
+                        Pool::Edges
+                    } else {
+                        Pool::Lists
+                    },
+                    used: kani::any(),
+                    prev: any_link(),
+                    next: any_link(),
+                    slots,
+                }
+            }
+        };
+        assert_eq!(PageRecord::decode(record.encode()), record);
     }
 }
