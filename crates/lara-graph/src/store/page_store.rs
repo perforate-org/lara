@@ -134,17 +134,30 @@ const _: () = assert!((GROUP_SLOTS - 1) * RECORD_BYTES == 4096 && PAGES_PER_GROU
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) struct PageId(u32);
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl PageId {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.spec_get() == raw,
+    ))]
     pub(crate) const fn new(raw: u32) -> Self {
         Self(raw)
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_get(),
+    ))]
     pub(crate) const fn get(self) -> u32 {
         self.0
     }
 
     /// Where the page's data starts: past the directory pages of its group and those before
     /// it, a shift and two adds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.spec_get() == page_start(self),
+    ))]
     pub(crate) fn offset(self) -> ByteOffset {
         ByteOffset::new(layout::data_start(self.0))
     }
@@ -291,7 +304,16 @@ impl Extent {
     }
 
     /// Where the extent starts in the memory.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.spec_get() == extent_start(self),
+    ))]
     pub(crate) fn offset(self) -> ByteOffset {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_page_start_bound(self.page);
+        }
         ByteOffset::new(self.page.offset().get() + u64::from(self.start))
     }
 
@@ -346,6 +368,23 @@ impl PageId {
     pub(crate) closed spec fn spec_get(self) -> u32 {
         self.0
     }
+}
+
+/// Where page `p`'s data starts in the memory.
+pub(crate) open spec fn page_start(p: PageId) -> int {
+    layout::slot_start(layout::data_slot(p.spec_get()))
+}
+
+/// Where extent `e` starts in the memory.
+pub(crate) open spec fn extent_start(e: Extent) -> int {
+    page_start(e.spec_page()) + e.spec_start()
+}
+
+/// Every page starts below 2^45, so offsets inside it never overflow.
+pub(crate) proof fn lemma_page_start_bound(p: PageId)
+    ensures
+        0 < page_start(p) < 0x2000_0000_0000,
+{
 }
 
 impl<M: Memory> Pages<'_, M> {

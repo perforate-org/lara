@@ -13,9 +13,10 @@
 //!   `lemma_merged`); appending to the last page keeps its entry (`lemma_appended`), and a hollow
 //!   entry describes the page of holes it stands for (`lemma_hollow`). An entry that describes
 //!   its page has no more tombstones than slots, as `compact::pick` requires.
-//! - [`gained`] and [`carry`], applied up a data page's path as `rewrite_leaf` does, stopping
-//!   when a count neither starts nor stops being zero, leave every count on the path counted
-//!   (`lemma_path_counted`); no count off the path changes (`lemma_off_path`). An entry is
+//! - [`gained`] and [`carry`], applied up a data page's path as `set_leaf` does, step each count
+//!   to the one the new entries call for and carry on how its entry changed (`lemma_carry_step`);
+//!   once a count neither starts nor stops being zero, none above it changes
+//!   (`lemma_unchanged_above`), and no count off the path ever does (`lemma_off_path`). An entry is
 //!   fillable exactly when its count is not zero, which is what lets `first_fillable` skip one;
 //!   [`fillable`] reads that off an entry.
 //! - [`holed`], counting a full old top's entries as deepening does, gives the count the new
@@ -28,11 +29,18 @@
 //! nodes appending a page makes is `growth`'s; that every entry a walk or a path names lies
 //! inside its node is `window`'s and `shape`'s. An entry is the eight bytes at its offset as
 //! `leaf_of` reads them: `read_entry` returns those, and `write_entry` makes them read as the
-//! entry written while changing no byte apart from them. Trusted, not proved: that `decode`
-//! defines `leaf_of` and `encode` inverts it for every page id but the hollow one (checked by
-//! Kani: `index_entries_round_trip`); that the bytes a path or a walk reads are the entries the
-//! proofs take them for, and the node pages the entries point to the ones the index made
-//! (`walk`, `path`, `link_path`, the windows `first_tombstone` reads).
+//! entry written while changing no byte apart from them. Over the index the bytes hold
+//! (`model`), `path` returns a page's path entries, and `set_leaf`, writing a page's new entry
+//! and carrying the change up, leaves a sound index whose pages are the old ones with that one
+//! replaced.
+//!
+//! Trusted, not proved: that `decode` defines `leaf_of`, never yielding the hollow id, and
+//! `encode` inverts it for every page id but that one (checked by Kani:
+//! `index_entries_round_trip`, `decoded_entries_encode`); that the index is sound where
+//! `path` and `set_leaf` are called, its nodes the bucket's own (`model::index_ok`, which no
+//! caller proves yet); that `rewrite_leaf` hands `set_leaf` the entry `make` gives; and that a
+//! walk reads the entries the model holds (`walk`, `link_path`, the windows `first_tombstone`
+//! reads).
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -369,31 +377,6 @@ pub(crate) open spec fn flip_to(fillable: bool) -> Flip {
     if fillable { Flip::Gained } else { Flip::Lost }
 }
 
-/// The counts on a path, bottom first, after the change below them that `flip` says.
-pub(crate) open spec fn carried(flip: Option<Flip>, counts: Seq<nat>) -> Seq<nat>
-    decreases counts.len(),
-{
-    if counts.len() == 0 {
-        counts
-    } else {
-        match flip {
-            None => counts,
-            Some(g) => seq![step(counts[0], g).0] + carried(step(counts[0], g).1, counts.skip(1)),
-        }
-    }
-}
-
-/// The counts on data page `p`'s path from `level` to `top`, bottom first.
-pub(crate) open spec fn path_counts(leaves: Seq<Leaf>, p: int, level: nat, top: nat) -> Seq<nat>
-    decreases top + 1 - level,
-{
-    if level > top || level < 2 {
-        Seq::empty()
-    } else {
-        seq![counted(leaves, level, on_path(p, level))] + path_counts(leaves, p, level + 1, top)
-    }
-}
-
 /// How entry `on_path(p, level)` changed between `before` and `after`.
 pub(crate) open spec fn change(before: Seq<Leaf>, after: Seq<Leaf>, p: int, level: nat) -> Option<Flip> {
     if fillable_at(before, level, on_path(p, level)) != fillable_at(after, level, on_path(p, level)) {
@@ -507,49 +490,69 @@ pub(crate) proof fn lemma_off_path(before: Seq<Leaf>, after: Seq<Leaf>, p: int, 
     }
 }
 
-/// Carrying the change of data page `p`'s entry up its path, as `rewrite_leaf` does with
-/// [`gained`] and [`carry`], gives the counts the new entries call for, from `level` to `top`.
-pub(crate) proof fn lemma_path_counted(before: Seq<Leaf>, after: Seq<Leaf>, p: int, level: nat, top: nat)
+
+/// One step up data page `p`'s path, as `set_leaf` takes it with [`carry`]: when the entry below
+/// `level` changed by a flip, stepping the count by it gives the count the new entries call for,
+/// the flip carried on is how the entry at `level` changed, and a lost hole leaves a count above
+/// zero to take it from.
+pub(crate) proof fn lemma_carry_step(before: Seq<Leaf>, after: Seq<Leaf>, p: int, level: nat)
     requires
         0 <= p < before.len(),
         before.len() == after.len(),
         forall|j: int| 0 <= j < before.len() && j != p ==> #[trigger] after[j] == before[j],
         level >= 2,
+        change(before, after, p, (level - 1) as nat) is Some,
     ensures
-        carried(change(before, after, p, (level - 1) as nat), path_counts(before, p, level, top))
-            == path_counts(after, p, level, top),
-    decreases top + 1 - level,
+        ({
+            let g = change(before, after, p, (level - 1) as nat)->Some_0;
+            let i = on_path(p, level);
+            &&& step(counted(before, level, i), g).0 == counted(after, level, i)
+            &&& step(counted(before, level, i), g).1 == change(before, after, p, level)
+            &&& g == Flip::Lost ==> counted(before, level, i) > 0
+        }),
 {
     let lower = (level - 1) as nat;
     let i = on_path(p, level);
     let q = on_path(p, lower);
     lemma_on_path_nonnegative(p, lower);
+    assert forall|k: int| i * FANOUT <= k < i * FANOUT + FANOUT && k != q implies
+        #[trigger] fillable_at(after, lower, k) == fillable_at(before, lower, k) by {
+        lemma_off_path(before, after, p, lower, k);
+    }
+    lemma_parent_child(q);
+    lemma_fillable_in_one(before, after, lower, i * FANOUT, i * FANOUT + FANOUT, q);
+    lemma_count_says_fillable(before, level, i);
+    lemma_count_says_fillable(after, level, i);
+}
+
+/// Once the change below `level` stops, no count from `level` to `top` on data page `p`'s path
+/// changes: `set_leaf` stops carrying there.
+pub(crate) proof fn lemma_unchanged_above(before: Seq<Leaf>, after: Seq<Leaf>, p: int, level: nat, top: nat)
+    requires
+        0 <= p < before.len(),
+        before.len() == after.len(),
+        forall|j: int| 0 <= j < before.len() && j != p ==> #[trigger] after[j] == before[j],
+        level >= 2,
+        change(before, after, p, (level - 1) as nat) is None,
+    ensures
+        forall|l: nat| level <= l <= top ==> #[trigger] counted(after, l, on_path(p, l))
+            == counted(before, l, on_path(p, l)),
+    decreases top + 1 - level,
+{
     if level <= top {
-        // Every child but the one on the path keeps its entry.
-        assert forall|k: int| i * FANOUT <= k < i * FANOUT + FANOUT && k != q implies
+        let lower = (level - 1) as nat;
+        let i = on_path(p, level);
+        let q = on_path(p, lower);
+        lemma_on_path_nonnegative(p, lower);
+        assert forall|k: int| i * FANOUT <= k < i * FANOUT + FANOUT implies
             #[trigger] fillable_at(after, lower, k) == fillable_at(before, lower, k) by {
-            lemma_off_path(before, after, p, lower, k);
-        }
-        lemma_parent_child(q);
-        lemma_fillable_in_one(before, after, lower, i * FANOUT, i * FANOUT + FANOUT, q);
-        lemma_count_says_fillable(before, level, i);
-        lemma_count_says_fillable(after, level, i);
-        lemma_path_counted(before, after, p, level + 1, top);
-        let rest_before = path_counts(before, p, level + 1, top);
-        assert(path_counts(before, p, level, top).skip(1) =~= rest_before);
-        match change(before, after, p, lower) {
-            None => {
-                assert(counted(after, level, i) == counted(before, level, i));
-                assert(change(before, after, p, level) is None);
-                assert(carried(None, rest_before) == rest_before);
-                assert(path_counts(after, p, level, top) =~= path_counts(before, p, level, top));
-            }
-            Some(g) => {
-                assert(step(counted(before, level, i), g).1 == change(before, after, p, level));
-                assert(path_counts(after, p, level, top) =~= seq![counted(after, level, i)]
-                    + path_counts(after, p, level + 1, top));
+            if k != q {
+                lemma_off_path(before, after, p, lower, k);
             }
         }
+        lemma_fillable_in_one(before, after, lower, i * FANOUT, i * FANOUT + FANOUT, i * FANOUT - 1);
+        assert(change(before, after, p, level) is None);
+        lemma_unchanged_above(before, after, p, level + 1, top);
     }
 }
 

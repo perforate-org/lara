@@ -41,6 +41,8 @@ use vstd::prelude::*;
 
 mod growth;
 mod holes;
+#[cfg(verus_keep_ghost)]
+mod model;
 mod shape;
 mod window;
 
@@ -52,9 +54,19 @@ use shape::{MAX_DEPTH, depth, entry_index, span};
 use window::{node_entries, reach_entries, window};
 #[cfg(verus_keep_ghost)]
 use {
-    crate::store::page_store::{apart, bytes, lemma_served, lemma_write, window as bytes_window},
+    crate::store::page_store::{
+        apart, bytes, lemma_page_start_bound, lemma_served, lemma_write, window as bytes_window,
+    },
     crate::store::txn::sound,
-    shape::top_entries,
+    holes::{
+        change, counted, flip_to, leaf_fillable, lemma_carry_step, lemma_count_says_fillable,
+        lemma_unchanged_above, on_path,
+    },
+    model::{
+        depth_of, entry_in, entry_spec, in_index, index_ok, keeps_path, leaf_at, leaves_spec,
+        lemma_rewritten, lemma_write_on_path, linked, node_spec, pages_of,
+    },
+    shape::{lemma_fan_values, lemma_max_depth, top_entries},
 };
 
 /// Bytes per index entry.
@@ -83,8 +95,13 @@ pub(crate) struct Leaf {
     pub(crate) first_hole: u16,
 }
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 impl Leaf {
     /// A data page with `tombstones` holes, the first at slot `first_hole`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (Leaf { page: Some(page), tombstones, first_hole }),
+    ))]
     pub(crate) const fn data(page: PageId, tombstones: u16, first_hole: u16) -> Self {
         Self {
             page: Some(page),
@@ -94,6 +111,10 @@ impl Leaf {
     }
 
     /// A node entry: its child, and how many of the child's entries have a fillable hole.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (Leaf { page: Some(page), tombstones: holed, first_hole: NO_HOLE }),
+    ))]
     const fn node(page: PageId, holed: u16) -> Self {
         Self {
             page: Some(page),
@@ -103,15 +124,31 @@ impl Leaf {
     }
 
     /// The page, where one must exist (index nodes, the last data page).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.page is Some,
+        ensures
+            self.page == Some(r),
+    ))]
     pub(crate) fn present(self) -> PageId {
-        self.page
-            .unwrap_or_else(|| corrupt("hollow entry where a page must exist"))
+        match self.page {
+            Some(page) => page,
+            None => corrupt("hollow entry where a page must exist"),
+        }
     }
 }
 
 /// Encoded page id of a hollow entry.
 const HOLLOW: u32 = u32::MAX;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        index <= FANOUT,
+        node.spec_get() < 0x4000_0000_0000,
+    ensures
+        r.spec_get() == node.spec_get() + 8 * index,
+))]
 fn entry_at(node: ByteOffset, index: u64) -> ByteOffset {
     ByteOffset::new(node.get() + index * u64::from(ENTRY_BYTES))
 }
@@ -131,11 +168,13 @@ fn encode(leaf: Leaf) -> [u8; ENTRY] {
     [p0, p1, p2, p3, t0, t1, h0, h1]
 }
 
-/// The entry `bytes` hold. Unverified: it defines `leaf_of`, which says nothing else.
+/// The entry `bytes` hold. Unverified: it defines `leaf_of`, which says nothing else; and
+/// trusted that it never yields the hollow id as a page (checked by Kani).
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r == leaf_of(bytes@),
+        encodes(r),
 ))]
 fn decode(bytes: [u8; ENTRY]) -> Leaf {
     let [p0, p1, p2, p3, t0, t1, h0, h1] = bytes;
@@ -152,6 +191,7 @@ fn decode(bytes: [u8; ENTRY]) -> Leaf {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r == leaf_of(window_of(view.spec_bytes(), at)),
+        encodes(r),
 ))]
 #[inline]
 fn read_entry<M: Memory>(view: &Pages<'_, M>, at: ByteOffset) -> Leaf {
@@ -187,6 +227,14 @@ pub(crate) uninterp spec fn leaf_of(b: Seq<u8>) -> Leaf;
 /// The entry's bytes decode back to it: a present page is never the hollow id.
 pub(crate) open spec fn encodes(leaf: Leaf) -> bool {
     leaf.page matches Some(p) ==> p.spec_get() != u32::MAX
+}
+
+/// `path` holds data page `number`'s path entries, top first, as `b` places them.
+spec fn path_is(path: Path, b: spec_fn(int) -> u8, paged: Paged, number: int) -> bool {
+    &&& path.len == depth_of(paged)
+    &&& 1 <= path.len <= MAX_DEPTH
+    &&& forall|k: int| 0 <= k < path.len ==> (#[trigger] path.entries@[k]).spec_get()
+        == entry_spec(b, paged, number, (path.len - k) as nat)
 }
 
 /// The entry's eight bytes at `at` of `b`.
@@ -367,41 +415,91 @@ pub(crate) fn leaves<M: Memory>(view: &Pages<'_, M>, paged: &Paged) -> Vec<Leaf>
 }
 
 /// The entries on the way to data page `number`, top first, ending at its bottom-level entry.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        (number as int) < pages_of(*paged),
+        linked(view.spec_bytes(), *paged),
+    ensures
+        path_is(r, view.spec_bytes(), *paged, number as int),
+))]
 fn path<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u32) -> Path {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_fan_values();
+        lemma_max_depth(paged.stored);
+        lemma_page_start_bound(paged.index.spec_page());
+    }
     let mut entries = [ByteOffset::new(0); MAX_DEPTH];
     let mut node = paged.index.offset();
     let depth = depth(data_pages(paged.stored));
-    for (slot, level) in entries.iter_mut().zip((1..=depth).rev()) {
+    let mut level = depth;
+    let mut len: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            depth == depth_of(*paged),
+            1 <= depth <= MAX_DEPTH,
+            level <= depth,
+            len + level == depth,
+            (number as int) < pages_of(*paged),
+            linked(view.spec_bytes(), *paged),
+            level >= 1 ==> node.spec_get() == node_spec(view.spec_bytes(), *paged, number as int, level as nat),
+            node.spec_get() < 0x4000_0000_0000,
+            forall|k: int| 0 <= k < len ==> (#[trigger] entries@[k]).spec_get()
+                == entry_spec(view.spec_bytes(), *paged, number as int, (depth - k) as nat),
+        decreases
+            level,
+    ))]
+    while level > 0 {
         let at = entry_at(node, entry_index(number, level));
-        *slot = at;
-        if level > 1 {
-            node = read_entry(view, at).present().offset();
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves the index within the depth"
+        )]
+        {
+            entries[len] = at;
         }
-    }
-    let len = usize::try_from(depth).unwrap_or(MAX_DEPTH);
-    if len > MAX_DEPTH {
-        corrupt("index depth");
+        if level > 1 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(in_index(*paged, number as int, level as nat));
+                assert(entry_in(view.spec_bytes(), entry_spec(view.spec_bytes(), *paged, number as int, level as nat)).page is Some);
+            }
+            let page = read_entry(view, at).present();
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_page_start_bound(page);
+            }
+            node = page.offset();
+        }
+        level -= 1;
+        len += 1;
     }
     Path { entries, len }
 }
 
 /// The index entries above and at a data page's, top first.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 struct Path {
     entries: [ByteOffset; MAX_DEPTH],
     len: usize,
 }
 
 impl Path {
-    fn entries(&self) -> &[ByteOffset] {
-        self.entries.get(..self.len).unwrap_or(&[])
-    }
-
     /// The data page's own entry.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            1 <= self.len <= MAX_DEPTH,
+        ensures
+            r == self.entries@[self.len - 1],
+    ))]
     fn bottom(&self) -> ByteOffset {
-        self.entries()
-            .last()
-            .copied()
-            .unwrap_or_else(|| corrupt("index depth"))
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "Verus proves the index within the depth"
+        )]
+        self.entries[self.len - 1]
     }
 }
 
@@ -419,21 +517,138 @@ fn rewrite_leaf<M: Memory>(
     make: impl FnOnce(&Pages<'_, M>, Leaf) -> Leaf,
 ) -> Leaf {
     let path = path(&store.pages(), paged, number);
-    let at = path.bottom();
-    let old = read_entry(&store.pages(), at);
+    let old = read_entry(&store.pages(), path.bottom());
     let new = make(&store.pages(), old);
-    write_entry(store, at, new);
-    // Up the path, each count changes only while the one below starts or stops being zero.
-    let mut gained = holes::gained(old, new);
-    for &above in path.entries().iter().rev().skip(1) {
-        let Some(flip) = gained else { break };
-        let entry = read_entry(&store.pages(), above);
-        let (count, next) =
-            holes::carry(entry.tombstones, flip).unwrap_or_else(|| corrupt("index hole count"));
-        write_entry(store, above, Leaf::node(entry.present(), count));
-        gained = next;
-    }
+    set_leaf(store, paged, number, &path, (old, new));
     old
+}
+
+/// Writes `entries.1` as data page `number`'s entry, `entries.0` before it, and up the path each
+/// count while the one below starts or stops being zero.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        index_ok(bytes(old(store)), *paged),
+        (number as int) < pages_of(*paged),
+        path_is(*path, bytes(old(store)), *paged, number as int),
+        entries.0 == leaf_at(bytes(old(store)), *paged, number as int),
+        encodes(entries.1),
+    ensures
+        index_ok(bytes(final(store)), *paged),
+        leaves_spec(bytes(final(store)), *paged)
+            == leaves_spec(bytes(old(store)), *paged).update(number as int, entries.1),
+))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(
+        unused_variables,
+        reason = "the bucket and the page number name what the proof writes"
+    )
+)]
+fn set_leaf<M: Memory>(
+    store: &mut PageStore<M>,
+    paged: &Paged,
+    number: u32,
+    path: &Path,
+    entries: (Leaf, Leaf),
+) {
+    let (was, new) = entries;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost b0 = bytes(store);
+        let ghost p = number as int;
+        let ghost before = leaves_spec(b0, *paged);
+        let ghost after = before.update(p, new);
+        let ghost d = depth_of(*paged);
+    }
+    write_entry(store, path.bottom(), new);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_write_on_path(b0, b0, bytes(store), *paged, p, 1);
+        assert(before[p] == was);
+        assert(change(before, after, p, 1) == (if leaf_fillable(was) != leaf_fillable(new) {
+            Some(flip_to(leaf_fillable(new)))
+        } else {
+            None
+        }));
+    }
+    let mut gained = holes::gained(was, new);
+    let mut level: usize = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            index_ok(b0, *paged),
+            0 <= p < pages_of(*paged),
+            path_is(*path, b0, *paged, p),
+            d == path.len,
+            before == leaves_spec(b0, *paged),
+            after == before.update(p, new),
+            1 <= level <= path.len,
+            keeps_path(b0, bytes(store), *paged, p),
+            entry_in(bytes(store), entry_spec(b0, *paged, p, 1)) == new,
+            forall|l: nat| 2 <= l <= level ==> (#[trigger] entry_in(bytes(store), entry_spec(b0, *paged, p, l))).tombstones
+                == counted(after, l, on_path(p, l)),
+            forall|l: nat| level < l <= d ==> #[trigger] entry_in(bytes(store), entry_spec(b0, *paged, p, l))
+                == entry_in(b0, entry_spec(b0, *paged, p, l)),
+            gained == change(before, after, p, level as nat),
+        decreases
+            path.len - level,
+    ))]
+    while level < path.len && gained.is_some() {
+        if let Some(flip) = gained {
+            level += 1;
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "Verus proves the index within the depth"
+            )]
+            let above = path.entries[path.len - level];
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost l = level as nat;
+                let ghost b1 = bytes(store);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(above.spec_get() == entry_spec(b0, *paged, p, l));
+                assert(in_index(*paged, p, l));
+                assert(entry_in(b0, entry_spec(b0, *paged, p, l)).tombstones == counted(before, l, on_path(p, l)));
+                lemma_carry_step(before, after, p, l);
+                lemma_count_says_fillable(before, l, on_path(p, l));
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(entry_in(b1, entry_spec(b0, *paged, p, l)) == entry_in(b0, entry_spec(b0, *paged, p, l)));
+                assert(entry_in(b0, entry_spec(b0, *paged, p, l)).page is Some);
+            }
+            let entry = read_entry(&store.pages(), above);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(entry == entry_in(b0, entry_spec(b0, *paged, p, l)));
+            }
+            let Some((count, next)) = holes::carry(entry.tombstones, flip) else {
+                corrupt("index hole count")
+            };
+            write_entry(store, above, Leaf::node(entry.present(), count));
+            gained = next;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_write_on_path(b0, b1, bytes(store), *paged, p, l);
+            }
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if level < path.len {
+            lemma_unchanged_above(before, after, p, (level + 1) as nat, d);
+        }
+        assert forall|l: nat| 2 <= l <= d implies (#[trigger] entry_in(bytes(store), entry_spec(b0, *paged, p, l))).tombstones
+            == counted(after, l, on_path(p, l)) by {
+            if l > level {
+                assert(in_index(*paged, p, l));
+                assert(counted(after, l, on_path(p, l)) == counted(before, l, on_path(p, l)));
+            }
+        }
+        lemma_rewritten(b0, bytes(store), *paged, p, new);
+    }
 }
 
 /// The first data page numbered `from` or later with a hole an insert can fill, and its entry.
@@ -573,7 +788,7 @@ fn start_extents<M: Memory>(store: &mut PageStore<M>) -> Result<(Extent, Extent)
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_served(class, index);
-        shape::lemma_fan_values();
+        lemma_fan_values();
     }
     txn.commit();
     Ok((page, index))
@@ -650,5 +865,13 @@ mod proofs {
             first_hole: kani::any(),
         };
         assert_eq!(decode(encode(leaf)), leaf);
+    }
+
+    /// No eight bytes decode to an entry whose page is the hollow id: what `decode` is trusted
+    /// with beyond defining `leaf_of`.
+    #[kani::proof]
+    fn decoded_entries_encode() {
+        let leaf = decode(kani::any());
+        assert_ne!(leaf.page, Some(PageId::new(HOLLOW)));
     }
 }
