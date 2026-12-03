@@ -107,10 +107,10 @@ use class::decode_slab_link;
 pub(crate) use class::{ByteClass, Slots};
 pub(crate) use layout::PAGE_BYTES;
 use layout::{GROUP_SLOTS, HEADER_BYTES, PAGES_PER_GROUP, RECORD_BYTES};
+use record::PageRecord;
 pub(crate) use record::Pool;
 #[cfg(test)]
 use record::decode_link;
-use record::{PageRecord, encode_link};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -373,21 +373,6 @@ pub(crate) struct PageStore<M: Memory> {
 }
 
 impl<M: Memory> PageStore<M> {
-    /// Formats `memory` as an empty store, whatever it held: every header field is written, and
-    /// nothing past the header is read before it is written. Constant time.
-    pub(crate) fn format(memory: M) -> Result<Self, WriteError> {
-        let region = Region::new(&memory);
-        let [m0, m1, m2] = MAGIC;
-        region.write(ByteOffset::new(0), &[m0, m1, m2, VERSION])?;
-        region.reserve(ByteOffset::new(HEADER_BYTES))?;
-        region.overwrite(ByteOffset::new(AT_MINTED), &0u32.to_le_bytes());
-        region.overwrite(ByteOffset::new(AT_FREE_HEAD), &encode_link(None));
-        for lane in 0..Pool::COUNT * ByteClass::CHUNK_CLASSES {
-            region.overwrite(partial_head_at(lane), &encode_link(None));
-        }
-        Ok(Self::with_header(memory, 0))
-    }
-
     /// Opens a memory written by [`Self::format`]. Reads the header only.
     pub(crate) fn open(memory: M) -> Result<Self, OpenError> {
         let version = header(&memory, MAGIC).ok_or(OpenError::NotAPageStore)?;
@@ -651,10 +636,6 @@ fn record_at(page: PageId) -> ByteOffset {
 
 const _: () =
     assert!(AT_PARTIAL_HEADS + 4 * Pool::COUNT * ByteClass::CHUNK_CLASSES <= HEADER_BYTES);
-
-fn partial_head_at(lane: u64) -> ByteOffset {
-    ByteOffset::new(AT_PARTIAL_HEADS + 4 * lane)
-}
 
 #[cfg(test)]
 mod tests;

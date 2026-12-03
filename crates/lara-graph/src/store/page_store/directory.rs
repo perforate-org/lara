@@ -9,10 +9,11 @@
 //! Proved: each [`Directory`] call does to that directory what the allocator's proofs take it to
 //! do. A write changes its own field alone: the header fields, the records and the slab links lie
 //! apart (`layout`'s placement), and a field reads back as written. Taking a page fails, changing
-//! nothing, before the page ids run out.
+//! nothing, before the page ids run out. [`PageStore::format`] leaves a well-formed directory with
+//! no pages and nothing allocated (`is_formatted`).
 //!
 //! Trusted, not proved: that the memory reads back the bytes last written and keeps them as it
-//! grows (`load`, `store`, `grow_for`), with nothing else writing it during an allocator call;
+//! grows (`load`, `store`, `grow_for`, `begin`, `measure`), with nothing else writing it during an allocator call;
 //! that a link, a record and a slab link read back as written and decode only to values an
 //! encoding can hold (checked by Kani: `links_round_trip`, `records_round_trip`,
 //! `records_decode_canonically`, `slab_links_round_trip`); and `lemma_view`, which names the
@@ -25,9 +26,14 @@ use super::allocator::Directory;
 #[cfg(verus_keep_ghost)]
 use super::allocator::model::*;
 use super::class::{read_slab_link, slab_link_bytes};
+use super::layout::HEADER_BYTES;
 use super::layout::{data_start, record_start};
+use super::record::Pool;
 use super::record::{PageRecord, decode_link, encode_link};
-use super::{AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, MAX_PAGES, PageId, PageStore};
+use super::{
+    AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, ByteClass, MAGIC, MAX_PAGES, PageId, PageStore,
+    VERSION,
+};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
 use crate::store::units::{ByteOffset, Overflow};
@@ -41,6 +47,88 @@ use model::*;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> PageStore<M> {
+    /// Formats `memory` as an empty store, whatever it held: every header field is written, and
+    /// nothing past the header is read before it is written. Constant time.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Ok(s) ==> s.is_formatted(),
+    ))]
+    pub(crate) fn format(memory: M) -> Result<Self, WriteError> {
+        let mut store = Self {
+            memory,
+            minted: 0,
+            room: 0,
+            pool: Pool::Edges,
+        };
+        store.begin()?;
+        store.store(AT_MINTED, minted_bytes(0));
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(&store);
+        }
+        let none = encode_link(None);
+        store.store(AT_FREE_HEAD, none);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_free_head(b, none@, 0);
+        }
+        let mut lane = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                lane <= lanes(),
+                store.minted == 0,
+                super::record::link_of(none@) == None::<PageId>,
+                view(&store).free_head == None::<PageId>,
+                forall|l: u64| l < lane ==> #[trigger] (view(&store).heads)(l) == None::<PageId>,
+                forall|l: u64| l >= lanes() ==> #[trigger] (view(&store).heads)(l) == None::<PageId>,
+            decreases lanes() - lane,
+        ))]
+        while lane < Pool::COUNT * ByteClass::CHUNK_CLASSES {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost b = bytes(&store);
+            }
+            store.store(AT_PARTIAL_HEADS + 4 * lane, none);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_write_head(b, lane, none@, 0);
+            }
+            lane += 1;
+        }
+        store.measure();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_formatted(&store);
+        }
+        Ok(store)
+    }
+
+    /// Writes the magic and the version, and grows the memory to hold the header. Trusted: it
+    /// keeps the minted count.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures
+            final(self).minted == old(self).minted,
+    ))]
+    fn begin(&mut self) -> Result<(), WriteError> {
+        let region = Region::new(&self.memory);
+        let [m0, m1, m2] = MAGIC;
+        region.write(ByteOffset::new(0), &[m0, m1, m2, VERSION])?;
+        region.reserve(ByteOffset::new(HEADER_BYTES))
+    }
+
+    /// Recomputes the pages the memory holds. Trusted: it changes neither the memory nor the
+    /// minted count.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures
+            bytes(final(self)) == bytes(old(self)),
+            final(self).minted == old(self).minted,
+    ))]
+    fn measure(&mut self) {
+        self.measure_room();
+    }
+
     /// `N` bytes at `at`. Trusted: the memory reads back what was last written.
     #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -74,7 +162,7 @@ impl<M: Memory> PageStore<M> {
     ))]
     fn grow_for(&mut self, end: u32) -> Result<(), WriteError> {
         Region::new(&self.memory).reserve(PageId(end).offset())?;
-        self.measure_room();
+        self.measure();
         Ok(())
     }
 
@@ -134,6 +222,28 @@ impl<M: Memory> PageStore<M> {
     pub(crate) closed spec fn spec_minted(&self) -> nat {
         self.minted as nat
     }
+
+    /// The store is empty and well formed: no pages, no extents.
+    pub(crate) closed spec fn is_formatted(&self) -> bool {
+        &&& view(self).minted == 0
+        &&& valid(view(self))
+        &&& allocated(view(self)) == ISet::<Key>::empty()
+    }
+}
+
+/// A store with no pages and no list heads is empty and well formed.
+proof fn lemma_formatted<M: Memory>(s: &PageStore<M>)
+    requires
+        view(s).minted == 0,
+        view(s).free_head == None::<PageId>,
+        forall|l: u64| #[trigger] (view(s).heads)(l) == None::<PageId>,
+    ensures
+        s.is_formatted(),
+{
+    let v = view(s);
+    let w = Lists { free: Seq::empty(), lanes: |l: u64| Seq::empty(), slabs: |p: u32| Seq::empty() };
+    assert(holds(v, w));
+    assert(allocated(v) =~= ISet::<Key>::empty());
 }
 
 } // verus!

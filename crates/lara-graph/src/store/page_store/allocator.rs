@@ -25,8 +25,8 @@
 //! What each [`Directory`] call does to the model is proved for the page store, from its memory's
 //! bytes (`directory`, which lists what that proof trusts). Trusted, not proved: that the users of
 //! the store write only inside extents they hold, so the links in freed slab extents stay; and
-//! that a store opened from the memory holds a well-formed directory (a new one, with no pages,
-//! is).
+//! that a store reopened from its memory holds a well-formed directory. A new store's does: proved
+//! of `PageStore::format` (`directory`).
 
 #[cfg(verus_keep_ghost)]
 mod batch;

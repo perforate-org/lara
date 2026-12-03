@@ -42,13 +42,11 @@ pub(crate) enum Pool {
     Lists,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Pool {
     /// How many pools there are.
     pub(super) const COUNT: u64 = 2;
-}
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Pool {
     /// The pool's byte in a record, and its place among the partial list heads.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
