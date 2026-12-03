@@ -18,7 +18,8 @@
 //! allocator call; that a link, a record and a slab link read back as written and decode only to
 //! values an encoding can hold (checked by Kani: `links_round_trip`, `records_round_trip`,
 //! `records_decode_canonically`, `slab_links_round_trip`); `lemma_view`, which names the
-//! directory a store holds; and `lemma_names`, which names what a transaction sees of it.
+//! directory a store holds; `lemma_names`, which names what a transaction sees of it; and
+//! `lemma_serves`, which names the extents it hands out for a class.
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -39,7 +40,7 @@ use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
 use crate::store::txn::Allocator;
 #[cfg(verus_keep_ghost)]
-use crate::store::txn::{held, sound, token};
+use crate::store::txn::{held, serves, sound, token};
 use crate::store::units::{ByteOffset, Overflow};
 
 #[cfg(verus_keep_ghost)]
@@ -59,6 +60,7 @@ impl<M: Memory> Allocator for PageStore<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
+            lemma_serves();
             use_type_invariant(class);
         }
         let pool = self.pool;
@@ -280,6 +282,15 @@ proof fn lemma_names<M: Memory>(s: &PageStore<M>)
         sound(s) == valid(view(s)),
         held(s) == allocated(view(s)),
         forall|e: Extent| #[trigger] token(e) == key(e),
+{
+}
+
+/// Names which extents the store hands out for a class: that class's. Trusted: a definition, as
+/// `lemma_names` is.
+#[verifier::external_body]
+pub(super) proof fn lemma_serves()
+    ensures
+        forall|c: ByteClass, e: Extent| #[trigger] serves(c, e) == (e.spec_class() == c),
 {
 }
 

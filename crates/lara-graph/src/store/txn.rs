@@ -17,10 +17,14 @@
 //! at [`SpanTxn::begin`] through every [`SpanTxn::allocate`], failed or not (`take`); the
 //! rollback releases each extent the transaction took, each held and once, which leaves the
 //! allocator holding just that (`give_back`). So a transaction dropped without a commit leaves
-//! the allocator holding what it held at its start.
+//! the allocator holding what it held at its start. A transaction keeps what its rollback needs
+//! (`keeps`) from [`SpanTxn::begin`] through each [`SpanTxn::allocate`], and an extent it hands
+//! out is one for the request (`serves`).
 //!
-//! Trusted, not proved: that the transaction's fields change only through these calls (they are
-//! private, and the struct, holding a mutable borrow, is outside what Verus checks).
+//! Trusted, not proved: `drop`, outside what Verus checks (it would need it and all it calls never
+//! to unwind), which passes `give_back` the transaction's own fields; and that the transactions
+//! unverified code makes begin on a well-formed allocator and keep `keeps`, as verified code
+//! must.
 
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -31,6 +35,9 @@ verus! {
 
 /// An extent's name to its allocator: the page store's key (page, class, index).
 pub(crate) type Token = (u32, u8, u16);
+
+/// Whether `extent` is one an allocator hands out for `request`.
+pub(crate) uninterp spec fn serves<R, E>(request: R, extent: E) -> bool;
 
 /// Whether `a` is well formed: what every call needs and keeps.
 pub(crate) uninterp spec fn sound<A: ?Sized>(a: &A) -> bool;
@@ -76,6 +83,7 @@ pub(crate) trait Allocator {
             sound(final(self)),
             match r {
                 Ok(e) => {
+                    &&& serves(request, e)
                     &&& !held(old(self)).contains(token(e))
                     &&& held(final(self)) == held(old(self)).insert(token(e))
                 },
@@ -98,12 +106,20 @@ pub(crate) trait Allocator {
 
 /// An update in progress. Commit it, or every extent it allocated is released.
 #[must_use = "dropping a transaction rolls back its allocations"]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct SpanTxn<'a, A: Allocator> {
     allocator: &'a mut A,
     acquired: Vec<A::Extent>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a, A: Allocator> SpanTxn<'a, A> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            sound(allocator),
+        ensures
+            r.keeps(),
+    ))]
     pub(crate) fn begin(allocator: &'a mut A) -> Self {
         Self {
             allocator,
@@ -111,6 +127,14 @@ impl<'a, A: Allocator> SpanTxn<'a, A> {
         }
     }
 
+    /// An extent for `request`, given back on rollback.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).keeps(),
+        ensures
+            final(self).keeps(),
+            r matches Ok(e) ==> serves(request, e),
+    ))]
     pub(crate) fn allocate(&mut self, request: A::Request) -> Result<A::Extent, A::Error> {
         take(self.allocator, &mut self.acquired, request)
     }
@@ -121,11 +145,25 @@ impl<'a, A: Allocator> SpanTxn<'a, A> {
     }
 }
 
+// Outside what Verus checks: it would have `drop` and all it calls never unwind. It passes
+// `give_back` the transaction's own fields, which `keeps` as every verified call leaves them.
 impl<A: Allocator> Drop for SpanTxn<'_, A> {
     fn drop(&mut self) {
         give_back(self.allocator, &mut self.acquired);
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<'a, A: Allocator> SpanTxn<'a, A> {
+    /// The allocator holds each extent the transaction took, once: what its rollback needs.
+    pub(crate) closed spec fn keeps(self) -> bool {
+        kept(&*self.allocator, self.acquired@)
+    }
+}
+
+} // verus!
 
 /// Allocates through `allocator`, noting the extent in `acquired`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -135,7 +173,7 @@ impl<A: Allocator> Drop for SpanTxn<'_, A> {
     ensures
         kept(final(allocator), final(acquired)@),
         rest(final(allocator), final(acquired)@) == rest(old(allocator), old(acquired)@),
-        r matches Ok(e) ==> final(acquired)@ == old(acquired)@.push(e),
+        r matches Ok(e) ==> final(acquired)@ == old(acquired)@.push(e) && serves(request, e),
         r is Err ==> final(acquired)@ == old(acquired)@,
 ))]
 fn take<A: Allocator>(

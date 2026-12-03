@@ -50,6 +50,8 @@ pub(crate) use holes::{first_hole_in, merged_holes};
 pub(crate) use shape::data_pages;
 use shape::{MAX_DEPTH, depth, entry_index, span};
 use window::{node_entries, reach_entries, window};
+#[cfg(verus_keep_ghost)]
+use {crate::store::page_store::lemma_served, crate::store::txn::sound, shape::top_entries};
 
 /// Bytes per index entry.
 const ENTRY: usize = 8;
@@ -478,16 +480,35 @@ pub(crate) fn start<M: Memory>(
     store: &mut PageStore<M>,
     first: Leaf,
 ) -> Result<(Extent, PageId), WriteError> {
-    let mut txn = SpanTxn::begin(store);
-    let page = txn.allocate(ByteClass::PAGE)?;
-    let index = txn.allocate(index_class(2))?;
-    txn.commit();
+    let (page, index) = start_extents(store)?;
     store.write(entry_at(index.offset(), 0), &encode(first));
     store.write(
         entry_at(index.offset(), 1),
         &encode(Leaf::data(page.page(), 0, NO_HOLE)),
     );
     Ok((index, page.page()))
+}
+
+/// A new paged bucket's new data page and its index's top, together: a top that holds the
+/// index's two entries.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        sound(old(store)),
+    ensures
+        r matches Ok((_, index)) ==> index.spec_len() >= top_entries(2) * ENTRY_BYTES,
+))]
+fn start_extents<M: Memory>(store: &mut PageStore<M>) -> Result<(Extent, Extent), WriteError> {
+    let mut txn = SpanTxn::begin(store);
+    let page = txn.allocate(ByteClass::page())?;
+    let class = index_class(2);
+    let index = txn.allocate(class)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_served(class, index);
+        shape::lemma_fan_values();
+    }
+    txn.commit();
+    Ok((page, index))
 }
 
 /// Checks that every count above the bottom level is the number of its child's entries with a

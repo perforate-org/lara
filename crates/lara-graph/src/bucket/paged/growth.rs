@@ -16,9 +16,12 @@
 //! - the new top holds the new index's top entries, so the bucket keeps fitting (`shape::fits`),
 //!   and the entries copied from the old top are all it holds: a full page when it deepens.
 //!
-//! Trusted, not proved: that an extent allocated for a class is that class's size (proved of
-//! the page store's allocator, not carried through `SpanTxn`), and what `holes` lists of reads
-//! and writes.
+//! - the allocations (`prepare`): a new top is of the class chosen, so it holds the new index's
+//!   top entries.
+//!
+//! Trusted, not proved: that the store is well formed between calls (`txn::sound`), that
+//! `append_page`'s caller grows the bucket to the new page, and what `holes` lists of reads and
+//! writes.
 
 #[cfg(verus_keep_ghost)]
 use super::shape::{
@@ -35,6 +38,8 @@ use crate::bucket::paged::holes::on_path;
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{ByteClass, Extent, PageId, PageStore};
 use crate::store::txn::SpanTxn;
+#[cfg(verus_keep_ghost)]
+use crate::store::{page_store::lemma_served, txn::sound};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -66,6 +71,7 @@ struct Growth {
 }
 
 /// The allocations a growth made.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Grown {
     data: PageId,
     top: Extent,
@@ -346,8 +352,7 @@ pub(crate) fn append_page<M: Memory>(
     store: &mut PageStore<M>,
     paged: &Paged,
 ) -> Result<(Extent, PageId), WriteError> {
-    let growth = plan(paged);
-    let grown = allocate(store, &growth, paged.index)?;
+    let (growth, grown) = prepare(store, paged)?;
     // Everything below writes into existing or newly allocated space: nothing fails.
     match growth.top {
         TopChange::Keep => {}
@@ -378,21 +383,62 @@ pub(crate) fn append_page<M: Memory>(
     Ok((grown.top, grown.data))
 }
 
-/// Allocates the data page, fresh nodes and new top together: all or nothing.
+/// What adding a data page needs, allocated: its new top holds the top entries of the index with
+/// the new page, so the bucket, grown to it, keeps fitting (`shape::fits`).
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        sound(old(store)),
+    ensures
+        r matches Ok((growth, grown)) ==> {
+            &&& growth.number == pages_spec(paged.stored)
+            &&& grown.top.spec_len() >= top_entries((growth.number + 1) as u32) * ENTRY_BYTES
+        },
+))]
+fn prepare<M: Memory>(
+    store: &mut PageStore<M>,
+    paged: &Paged,
+) -> Result<(Growth, Grown), WriteError> {
+    let growth = plan(paged);
+    let grown = allocate(store, &growth, paged.index)?;
+    Ok((growth, grown))
+}
+
+/// Allocates the data page, fresh nodes and new top together: all or nothing. A new top is of
+/// the class `growth` chose.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        sound(old(store)),
+    ensures
+        r matches Ok(grown) ==> match growth.top_class {
+            Some(class) => grown.top.spec_len() == class.spec_bytes(),
+            None => grown.top == old_top,
+        },
+))]
 fn allocate<M: Memory>(
     store: &mut PageStore<M>,
     growth: &Growth,
     old_top: Extent,
 ) -> Result<Grown, WriteError> {
     let mut txn = SpanTxn::begin(store);
-    let data = txn.allocate(ByteClass::PAGE)?.page();
+    let data = txn.allocate(ByteClass::page())?.page();
     let mut fresh = Vec::new();
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            txn.keeps(),
+    ))]
     for &level in &growth.fresh_levels {
-        fresh.push((level, txn.allocate(ByteClass::PAGE)?.page()));
+        fresh.push((level, txn.allocate(ByteClass::page())?.page()));
     }
     let top = match growth.top_class {
         None => old_top,
-        Some(class) => txn.allocate(class)?,
+        Some(class) => {
+            let top = txn.allocate(class)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_served(class, top);
+            }
+            top
+        }
     };
     txn.commit();
     Ok(Grown { data, top, fresh })

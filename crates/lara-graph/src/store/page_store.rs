@@ -359,6 +359,16 @@ impl Extent {
     }
 }
 
+/// An extent the store hands out for a class holds that class's bytes.
+pub(crate) proof fn lemma_served(class: ByteClass, extent: Extent)
+    requires
+        crate::store::txn::serves(class, extent),
+    ensures
+        extent.spec_len() == class.spec_bytes(),
+{
+    directory::lemma_serves();
+}
+
 } // verus!
 
 /// Opening a page store failed.
