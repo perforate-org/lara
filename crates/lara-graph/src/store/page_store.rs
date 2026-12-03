@@ -105,7 +105,7 @@ use class::Code;
 use class::decode_slab_link;
 pub(crate) use class::{ByteClass, Slots};
 #[cfg(verus_keep_ghost)]
-pub(crate) use directory::{apart, bytes, lemma_write, window, written};
+pub(crate) use directory::{apart, bytes, lemma_held_apart, lemma_write, window, written};
 pub(crate) use layout::PAGE_BYTES;
 use layout::{GROUP_SLOTS, HEADER_BYTES, PAGES_PER_GROUP, RECORD_BYTES};
 use record::PageRecord;
@@ -373,6 +373,28 @@ impl PageId {
 /// Where page `p`'s data starts in the memory.
 pub(crate) open spec fn page_start(p: PageId) -> int {
     layout::slot_start(layout::data_slot(p.spec_get()))
+}
+
+/// Page `p` whole, as an extent.
+pub(crate) closed spec fn whole_spec(p: PageId) -> Extent {
+    Extent { page: p, start: 0, class: class::page_spec() }
+}
+
+/// A whole page as an extent starts where the page does and holds all of it.
+pub(crate) proof fn lemma_whole(p: PageId)
+    ensures
+        whole_spec(p).spec_page() == p,
+        whole_spec(p).spec_class().spec_id() == 13,
+        whole_spec(p).spec_len() == 4096,
+        placed(whole_spec(p)),
+        extent_start(whole_spec(p)) == page_start(p),
+{
+    class::lemma_page_spec();
+}
+
+/// Extent `e` starts at a multiple of its class's bytes, as every extent the store makes does.
+pub(crate) open spec fn placed(e: Extent) -> bool {
+    e.spec_start() as int % class::bytes(e.spec_class()) as int == 0
 }
 
 /// Where extent `e` starts in the memory.

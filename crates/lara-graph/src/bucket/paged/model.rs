@@ -16,17 +16,29 @@
 //!   (`lemma_moved`).
 //! - Such a change that writes a new bottom entry and the counts it calls for up the path leaves
 //!   a sound index whose pages are the old ones with that one replaced (`lemma_rewritten`).
+//! - A bucket that owns its index (`owned`: its top holds its entries, and each node is a
+//!   different extent the store holds) has it well placed (`lemma_owned_placed`): entries of
+//!   one node lie at their own places, and different held extents lie apart
+//!   (`page_store::lemma_held_apart`).
 //!
-//! That indexes stay `well_placed`, their nodes owned by the bucket alone, is assumed here: it
-//! is a precondition of the writes, not yet proved of the code that makes the nodes.
+//! That a bucket owns its index, and that the index is sound, is assumed of the code that calls
+//! the writes: it is their precondition, not yet proved of the code that makes the nodes.
 
 use vstd::prelude::*;
 
 use super::holes::{counted, lemma_off_path, on_path};
-use super::shape::{depth_spec, pages_spec};
+use super::shape::{
+    depth_spec, fits, lemma_fan_values, lemma_in_parent, lemma_top_entries, lemma_top_index,
+    pages_spec,
+};
 use super::{FANOUT, Leaf, leaf_of};
 use crate::bucket::descriptor::Paged;
-use crate::store::page_store::{apart, extent_start, page_start, window};
+use crate::store::memory::Memory;
+use crate::store::page_store::{
+    Extent, PageStore, apart, bytes, extent_start, lemma_held_apart, lemma_whole, page_start,
+    placed, whole_spec, window,
+};
+use crate::store::txn::{held, sound, token};
 
 verus! {
 
@@ -308,6 +320,122 @@ pub(crate) proof fn lemma_rewritten(b0: spec_fn(int) -> u8, b1: spec_fn(int) -> 
             || apart(#[trigger] entry_spec(b1, paged, q1, l1), 8, #[trigger] entry_spec(b1, paged, q2, l2), 8) by {
         assert(entry_spec(b1, paged, q1, l1) == entry_spec(b0, paged, q1, l1));
         assert(entry_spec(b1, paged, q2, l2) == entry_spec(b0, paged, q2, l2));
+    }
+}
+
+// --- the bucket's own nodes ----------------------------------------------------------------------
+
+/// The node data page `q`'s path crosses at `level`, as an extent: the top, or the whole page its
+/// parent entry points to.
+pub(crate) open spec fn node_extent(b: spec_fn(int) -> u8, paged: Paged, q: int, level: nat) -> Extent {
+    if level >= depth_of(paged) {
+        paged.index
+    } else {
+        whole_spec(entry_in(b, entry_spec(b, paged, q, level + 1)).page->Some_0)
+    }
+}
+
+/// Which node data page `q`'s path crosses at `level`: the top, or the node its parent entry
+/// names.
+pub(crate) open spec fn node_id(paged: Paged, q: int, level: nat) -> (nat, int) {
+    if level >= depth_of(paged) {
+        (level, 0)
+    } else {
+        (level, on_path(q, level + 1))
+    }
+}
+
+/// The bucket owns its index in `s`: the top holds its entries (`fits`), and every node is an
+/// extent the store holds, a different one for each node.
+pub(crate) open spec fn owned<M: Memory>(s: &PageStore<M>, paged: Paged) -> bool {
+    &&& placed(paged.index)
+    &&& fits(paged)
+    &&& forall|q: int, level: nat| in_index(paged, q, level)
+        ==> held(s).contains(token(#[trigger] node_extent(bytes(s), paged, q, level)))
+    &&& forall|q1: int, l1: nat, q2: int, l2: nat| in_index(paged, q1, l1) && in_index(paged, q2, l2)
+        && node_id(paged, q1, l1) != node_id(paged, q2, l2)
+        ==> token(#[trigger] node_extent(bytes(s), paged, q1, l1)) != token(#[trigger] node_extent(bytes(s), paged, q2, l2))
+}
+
+/// A path entry lies inside its node.
+proof fn lemma_in_node(b: spec_fn(int) -> u8, paged: Paged, q: int, level: nat)
+    requires
+        linked(b, paged),
+        fits(paged),
+        in_index(paged, q, level),
+    ensures
+        node_spec(b, paged, q, level) == extent_start(node_extent(b, paged, q, level)),
+        0 <= slot(q, level),
+        slot(q, level) + 8 <= node_extent(b, paged, q, level).spec_len(),
+{
+    lemma_fan_values();
+    let d = depth_of(paged);
+    if level >= d {
+        lemma_top_index(q, pages_spec(paged.stored));
+        lemma_top_entries(q, pages_spec(paged.stored));
+    } else {
+        assert(in_index(paged, q, level + 1));
+        let entry = entry_in(b, entry_spec(b, paged, q, level + 1));
+        assert(entry.page is Some);
+        lemma_whole(entry.page->Some_0);
+    }
+}
+
+/// Two entries of one node at different places lie apart.
+proof fn lemma_same_node(b: spec_fn(int) -> u8, paged: Paged, q1: int, q2: int, level: nat)
+    requires
+        linked(b, paged),
+        fits(paged),
+        in_index(paged, q1, level),
+        in_index(paged, q2, level),
+        node_id(paged, q1, level) == node_id(paged, q2, level),
+        on_path(q1, level) != on_path(q2, level),
+    ensures
+        apart(entry_spec(b, paged, q1, level), 8, entry_spec(b, paged, q2, level), 8),
+{
+    lemma_fan_values();
+    let d = depth_of(paged);
+    if level >= d {
+        lemma_top_index(q1, pages_spec(paged.stored));
+        lemma_top_index(q2, pages_spec(paged.stored));
+    } else {
+        lemma_same_entry(b, paged, q1, q2, level + 1);
+        lemma_in_parent(q1, level);
+        lemma_in_parent(q2, level);
+    }
+    assert(slot(q1, level) != slot(q2, level));
+}
+
+/// A bucket that owns its index has it well placed: entries of one node at their own places,
+/// and different nodes different extents the store holds, which lie apart.
+pub(crate) proof fn lemma_owned_placed<M: Memory>(s: &PageStore<M>, paged: Paged)
+    requires
+        sound(s),
+        linked(bytes(s), paged),
+        owned(s, paged),
+    ensures
+        well_placed(bytes(s), paged),
+{
+    let b = bytes(s);
+    assert forall|q1: int, l1: nat, q2: int, l2: nat| in_index(paged, q1, l1) && in_index(paged, q2, l2)
+        implies (l1 == l2 && on_path(q1, l1) == on_path(q2, l2))
+            || apart(#[trigger] entry_spec(b, paged, q1, l1), 8, #[trigger] entry_spec(b, paged, q2, l2), 8) by {
+        if !(l1 == l2 && on_path(q1, l1) == on_path(q2, l2)) {
+            lemma_in_node(b, paged, q1, l1);
+            lemma_in_node(b, paged, q2, l2);
+            if node_id(paged, q1, l1) == node_id(paged, q2, l2) {
+                lemma_same_node(b, paged, q1, q2, l1);
+            } else {
+                let (n1, n2) = (node_extent(b, paged, q1, l1), node_extent(b, paged, q2, l2));
+                if l1 < depth_of(paged) {
+                    lemma_whole(entry_in(b, entry_spec(b, paged, q1, l1 + 1)).page->Some_0);
+                }
+                if l2 < depth_of(paged) {
+                    lemma_whole(entry_in(b, entry_spec(b, paged, q2, l2 + 1)).page->Some_0);
+                }
+                lemma_held_apart(s, n1, n2);
+            }
+        }
     }
 }
 

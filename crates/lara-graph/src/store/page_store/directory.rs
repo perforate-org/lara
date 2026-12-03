@@ -11,7 +11,9 @@
 //! apart (`layout`'s placement), and a field reads back as written. Taking a page fails, changing
 //! nothing, before the page ids run out. [`PageStore::format`] leaves a well-formed directory with
 //! no pages and nothing allocated (`is_formatted`). As the transactions' [`Allocator`], the store
-//! keeps `txn`'s specs: its allocate and release are the allocator's.
+//! keeps `txn`'s specs: its allocate and release are the allocator's. Two different extents it
+//! holds lie apart (`lemma_held_apart`): each inside its page, and two on one page of its one
+//! class at different indexes.
 //!
 //! Trusted, not proved: that the memory reads back the bytes last written and keeps them as it
 //! grows (`load`, `store`, `grow_for`, `begin`, `measure`, and for page data
@@ -46,6 +48,10 @@ use crate::store::units::{ByteOffset, Overflow};
 
 #[cfg(verus_keep_ghost)]
 mod model;
+#[cfg(verus_keep_ghost)]
+use super::class::{CLASS_BYTES, CLASS_PER_PAGE, lemma_class, lemma_same_class, per};
+#[cfg(verus_keep_ghost)]
+use super::{extent_start, placed};
 #[cfg(verus_keep_ghost)]
 use model::*;
 #[cfg(verus_keep_ghost)]
@@ -295,6 +301,91 @@ pub(super) proof fn lemma_serves()
     ensures
         forall|c: ByteClass, e: Extent| #[trigger] serves(c, e) == (e.spec_class() == c),
 {
+}
+
+/// Two different extents the store holds lie apart: each lies inside its page, and two on one
+/// page are of its one class at different indexes.
+pub(crate) proof fn lemma_held_apart<M: Memory>(s: &PageStore<M>, a: Extent, b: Extent)
+    requires
+        sound(s),
+        placed(a),
+        placed(b),
+        held(s).contains(token(a)),
+        held(s).contains(token(b)),
+        token(a) != token(b),
+    ensures
+        apart(extent_start(a), a.spec_len() as int, extent_start(b), b.spec_len() as int),
+{
+    lemma_names(s);
+    let v = view(s);
+    let w = choose|w: Lists| holds(v, w);
+    lemma_in_page(v, w, a);
+    lemma_in_page(v, w, b);
+    let (p, q) = (a.spec_page().spec_get(), b.spec_page().spec_get());
+    if p < q {
+        super::layout::lemma_data_apart(p, q);
+        super::layout::lemma_slots_apart(super::layout::data_slot(p), super::layout::data_slot(q));
+    } else if q < p {
+        super::layout::lemma_data_apart(q, p);
+        super::layout::lemma_slots_apart(super::layout::data_slot(q), super::layout::data_slot(p));
+    } else {
+        // One page holds one class: the extents differ in their index.
+        let (x, y, n) = (a.spec_start() as int, b.spec_start() as int, a.spec_len() as int);
+        assert(a.spec_class().spec_id() == b.spec_class().spec_id());
+        lemma_same_class(a.spec_class(), b.spec_class());
+        assert(x / n != y / n);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, n);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(y, n);
+        assert(x + n <= y || y + n <= x) by (nonlinear_arith)
+            requires
+                n > 0,
+                x == n * (x / n),
+                y == n * (y / n),
+                x / n != y / n,
+        ;
+    }
+}
+
+/// An extent the store holds lies inside its page.
+proof fn lemma_in_page(v: DirView, w: Lists, e: Extent)
+    requires
+        holds(v, w),
+        w == choose|w: Lists| holds(v, w),
+        placed(e),
+        allocated(v).contains(key(e)),
+    ensures
+        e.spec_len() > 0,
+        e.spec_start() + e.spec_len() <= 4096,
+{
+    let k = key(e);
+    let (x, n) = (e.spec_start() as int, e.spec_len() as int);
+    assert(owns(v, w.slabs, k));
+    match (v.records)(k.0) {
+        PageRecord::Whole => {
+            assert(CLASS_BYTES[13] == 4096);
+            let id = e.spec_class().spec_id();
+            assert(id & 15 == 13) by (bit_vector)
+                requires
+                    id == 13,
+            ;
+            assert(x / 4096 == 0);
+        },
+        PageRecord::Chunk { class, slots, .. } => {
+            assert(page_ok(v, k.0, (w.slabs)(k.0), false));
+            lemma_same_class(class, e.spec_class());
+            lemma_class(class);
+            assert(CLASS_PER_PAGE[0] == 256);
+            assert(k.2 < per(class));
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x, n);
+            assert(x + n <= per(class) * n) by (nonlinear_arith)
+                requires
+                    n > 0,
+                    x == n * (x / n),
+                    0 <= x / n < per(class),
+            ;
+        },
+        PageRecord::Free { .. } => {},
+    }
 }
 
 proof fn lemma_formatted<M: Memory>(s: &PageStore<M>)

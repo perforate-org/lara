@@ -215,6 +215,20 @@ pub(crate) broadcast proof fn lemma_same_class(a: ByteClass, b: ByteClass)
 {
 }
 
+/// A whole page's class.
+pub(crate) closed spec fn page_spec() -> ByteClass {
+    ByteClass(13)
+}
+
+/// A whole page's class is id 13, of 4096 bytes.
+pub(crate) proof fn lemma_page_spec()
+    ensures
+        page_spec().spec_id() == 13,
+        bytes(page_spec()) == 4096,
+{
+    assert(13u8 & 15 == 13) by (bit_vector);
+}
+
 /// Bytes of class `c`, as [`ByteClass::bytes`] reads them.
 pub(crate) open spec fn bytes(c: ByteClass) -> u32 {
     CLASS_BYTES[(c.spec_id() & 15) as int] as u32
