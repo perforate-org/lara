@@ -348,9 +348,26 @@ impl<M: Memory> PageStore<M> {
 
     /// Read-only access to page data, never the directory pages: what a scan is given.
     pub(crate) fn pages(&self) -> Pages<'_, M> {
-        Pages {
-            memory: &self.memory,
-        }
+        Pages { store: self }
+    }
+
+    // The reads [`Pages`] lends out. Private: only that view reaches them, so a reader never
+    // writes and never consults the directory.
+
+    fn read_into(&self, at: ByteOffset, buf: &mut [u8]) {
+        Region::new(&self.memory).read(at, buf);
+    }
+
+    fn read_array<const N: usize>(&self, at: ByteOffset) -> [u8; N] {
+        Region::new(&self.memory).read_array(at)
+    }
+
+    fn read_uninit<'b>(
+        &self,
+        at: ByteOffset,
+        buf: &'b mut [core::mem::MaybeUninit<u8>],
+    ) -> &'b mut [u8] {
+        Region::new(&self.memory).read_uninit(at, buf)
     }
 
     /// Writes inside an allocated extent. Never grows memory.
@@ -723,19 +740,19 @@ impl<M: Memory> PageStore<M> {
 /// Read-only access to page data. It reads at extents' and pages' offsets only, which never fall
 /// in a directory page, so a reader cannot consult allocation metadata.
 pub(crate) struct Pages<'a, M: Memory> {
-    memory: &'a M,
+    store: &'a PageStore<M>,
 }
 
 impl<M: Memory> Pages<'_, M> {
     /// Reads `len` bytes at `at`, with one memory read.
     pub(crate) fn read(&self, at: ByteOffset, len: usize) -> Vec<u8> {
         let mut buf = alloc::vec![0u8; len];
-        Region::new(self.memory).read(at, &mut buf);
+        self.store.read_into(at, &mut buf);
         buf
     }
 
     pub(crate) fn read_array<const N: usize>(&self, at: ByteOffset) -> [u8; N] {
-        Region::new(self.memory).read_array(at)
+        self.store.read_array(at)
     }
 
     /// Calls `f` with `len` bytes read at `at`: from a small stack buffer when they fit (the usual
@@ -751,7 +768,7 @@ impl<M: Memory> Pages<'_, M> {
 
     /// Fills `buf` from `at`, with one memory read and no allocation.
     pub(crate) fn read_into(&self, at: ByteOffset, buf: &mut [u8]) {
-        Region::new(self.memory).read(at, buf);
+        self.store.read_into(at, buf);
     }
 
     /// Fills `buf`, which need not be initialized, from `at`, and returns it.
@@ -760,7 +777,7 @@ impl<M: Memory> Pages<'_, M> {
         at: ByteOffset,
         buf: &'b mut [core::mem::MaybeUninit<u8>],
     ) -> &'b mut [u8] {
-        Region::new(self.memory).read_uninit(at, buf)
+        self.store.read_uninit(at, buf)
     }
 }
 
