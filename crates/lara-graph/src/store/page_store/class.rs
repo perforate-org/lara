@@ -1,5 +1,8 @@
 //! Byte classes and the slot bitmaps of the chunk pages they are carved from.
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
 use super::PAGE_BYTES;
 
 /// An allocation size from 16 bytes to a whole page, stored as its id: 16, the powers of two from
@@ -11,26 +14,33 @@ use super::PAGE_BYTES;
 /// small buckets grow into first. Its 256 extents a page outnumber a directory record's 128-bit
 /// bitmap, so its pages are slabs instead (see [`Slots`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct ByteClass(pub(super) u8);
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct ByteClass(pub(crate) u8);
 
 /// Bytes of each class, by id; ids past a page's read as a page.
-pub(super) const CLASS_BYTES: [u16; 16] = [
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const CLASS_BYTES: [u16; 16] = [
     16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096, 4096, 4096,
 ];
 /// Extents of each class a page holds, by id.
-pub(super) const CLASS_PER_PAGE: [u16; 14] = [256, 128, 85, 64, 42, 32, 21, 16, 10, 8, 5, 4, 2, 1];
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const CLASS_PER_PAGE: [u16; 14] = [256, 128, 85, 64, 42, 32, 21, 16, 10, 8, 5, 4, 2, 1];
 /// Bytes of the link a freed slab extent holds: the next free extent's index.
 pub(super) const SLAB_LINK_BYTES: usize = 2;
 /// A slab link to no extent.
 const NO_SLAB_LINK: u16 = u16::MAX;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl ByteClass {
-    pub(super) const PAGE_ID: u8 = 13;
+    pub(crate) const PAGE_ID: u8 = 13;
     /// Chunk classes, i.e. classes below a page.
     pub(super) const CHUNK_CLASSES: u64 = 13;
     pub(crate) const PAGE: Self = Self(Self::PAGE_ID);
     /// The smallest class: 16 bytes.
     pub(crate) const SMALLEST: Self = Self(0);
+}
+
+impl ByteClass {
     /// 32 bytes.
     pub(crate) const B32: Self = Self(1);
     /// 48 bytes: bucket headers.
@@ -69,19 +79,42 @@ impl ByteClass {
     pub(crate) const fn id(self) -> u8 {
         self.0
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl ByteClass {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == bytes(self),
+    ))]
     pub(crate) fn bytes(self) -> u32 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let x = self.0;
+            assert(x & 15 < 16) by (bit_vector);
+        }
         // Masked to the table's length, so the lookup needs no bounds check.
-        CLASS_BYTES
-            .get(usize::from(self.0 & 15))
-            .map_or(PAGE_BYTES, |&bytes| u32::from(bytes))
+        u32::from(
+            CLASS_BYTES
+                .get(usize::from(self.0 & 15))
+                .copied()
+                .unwrap_or(4096),
+        )
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (self.0 == 13),
+    ))]
     pub(crate) const fn is_page(self) -> bool {
         self.0 == Self::PAGE_ID
     }
 
     /// Extents of this class per chunk page, the in-page bitmap's included.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == per(self),
+    ))]
     pub(super) fn per_page(self) -> u16 {
         CLASS_PER_PAGE
             .get(usize::from(self.0))
@@ -90,15 +123,87 @@ impl ByteClass {
     }
 
     /// Whether the class's pages are slabs rather than bitmaps.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (self.0 == 0),
+    ))]
     pub(super) const fn is_slab(self) -> bool {
         self.0 == Self::SMALLEST.0
     }
 
     /// Position of this chunk class among the partial-list heads.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.0,
+    ))]
     pub(super) fn lane(self) -> u64 {
         u64::from(self.0)
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Bytes of class `c`, as [`ByteClass::bytes`] reads them.
+pub(crate) open spec fn bytes(c: ByteClass) -> u32 {
+    CLASS_BYTES[(c.0 & 15) as int] as u32
+}
+
+/// Extents of class `c` a page holds, as [`ByteClass::per_page`] reads them.
+pub(crate) open spec fn per(c: ByteClass) -> u16 {
+    if c.0 < 14 { CLASS_PER_PAGE[c.0 as int] } else { 1 }
+}
+
+/// A chunk class's extents fit their page, at least two of them, and none past 256.
+pub(super) proof fn lemma_class(c: ByteClass)
+    requires
+        c.0 < 13,
+    ensures
+        c.0 & 15 == c.0,
+        2 <= per(c) <= 256,
+        c.0 != 0 ==> per(c) <= 128,
+        16 <= bytes(c),
+        per(c) * bytes(c) <= 4096,
+{
+    let x = c.0;
+    assert(x & 15 == x) by (bit_vector)
+        requires
+            x < 13,
+    ;
+    assert(per(c) == CLASS_PER_PAGE[x as int] && bytes(c) == CLASS_BYTES[x as int]);
+    if x == 0 {
+    } else if x == 1 {
+    } else if x == 2 {
+    } else if x == 3 {
+    } else if x == 4 {
+    } else if x == 5 {
+    } else if x == 6 {
+    } else if x == 7 {
+    } else if x == 8 {
+    } else if x == 9 {
+    } else if x == 10 {
+    } else if x == 11 {
+    } else {
+        assert(x == 12);
+    }
+}
+
+/// Every class's bytes are at least 16.
+pub(super) proof fn lemma_bytes(c: ByteClass)
+    ensures
+        16 <= bytes(c) <= 4096,
+{
+    let x = c.0;
+    assert(x & 15 < 16) by (bit_vector);
+    assert(CLASS_BYTES[0] == 16 && CLASS_BYTES[1] == 32 && CLASS_BYTES[2] == 48);
+    assert(CLASS_BYTES[3] == 64 && CLASS_BYTES[4] == 96 && CLASS_BYTES[5] == 128);
+    assert(CLASS_BYTES[6] == 192 && CLASS_BYTES[7] == 256 && CLASS_BYTES[8] == 384);
+    assert(CLASS_BYTES[9] == 512 && CLASS_BYTES[10] == 768 && CLASS_BYTES[11] == 1024);
+    assert(CLASS_BYTES[12] == 2048 && CLASS_BYTES[13] == 4096 && CLASS_BYTES[14] == 4096);
+    assert(CLASS_BYTES[15] == 4096);
+}
+
+} // verus!
 
 /// What an extent's 4-bit class code stands for, so that decoding one is a single table load.
 #[derive(Clone, Copy)]
@@ -155,6 +260,7 @@ impl Code {
 
 /// Which extents of a chunk page are free, as its directory record's 16 slot bytes hold them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Slots {
     /// A bit per extent, set while it is allocated: classes of at most 128 extents a page.
     Bitmap(u128),
@@ -165,8 +271,13 @@ pub(crate) enum Slots {
     Slab { head: Option<u16>, bump: u16 },
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Slots {
     /// A fresh page's: nothing allocated.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (if class.0 == 0 { Slots::Slab { head: None, bump: 0 } } else { Slots::Bitmap(0) }),
+    ))]
     pub(super) const fn fresh(class: ByteClass) -> Self {
         if class.is_slab() {
             Self::Slab {
@@ -177,7 +288,9 @@ impl Slots {
             Self::Bitmap(0)
         }
     }
+}
 
+impl Slots {
     /// Slots of `class` from a record's slot bytes.
     pub(super) fn decode(class: ByteClass, raw: u128) -> Self {
         if !class.is_slab() {

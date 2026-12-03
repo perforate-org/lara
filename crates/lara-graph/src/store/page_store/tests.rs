@@ -1,3 +1,4 @@
+use super::allocator::lane;
 use super::class::{CLASS_BYTES, CLASS_PER_PAGE, CODES};
 use super::*;
 use crate::store::memory::VecMemory;
@@ -73,12 +74,9 @@ fn check<M: Memory>(store: &PageStore<M>, live: &[Extent]) {
                 used_slots.insert((page, 0, ByteClass::PAGE));
             }
             PageRecord::Chunk {
-                class,
-                used,
-                bitmap,
-                ..
+                class, used, slots, ..
             } => {
-                let allocated = store.allocated_in(page, class, Slots::decode(class, bitmap));
+                let allocated = store.allocated_in(page, class, slots);
                 assert_eq!(allocated.len(), usize::from(used), "slots match use count");
                 assert!(used > 0, "an empty chunk is freed");
                 assert_eq!(

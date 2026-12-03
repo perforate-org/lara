@@ -24,16 +24,17 @@
 //! ----------------------------------------
 //! ```
 
-use super::{ByteClass, PageId};
-use crate::store::corrupt::corrupt;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
-/// Bytes per directory record.
-pub(super) const RECORD_BYTES: u64 = 32;
+use super::{ByteClass, PageId, Slots};
+use crate::store::corrupt::corrupt;
 
 /// Which partial lists a chunk page is on: label bucket lists and node label sets keep their
 /// extents on pages of their own, so that the lists of nodes added together share pages, as they
 /// did in a store of their own (`labels_1024_batched` read 8 % more pages with them mixed in).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Pool {
     /// Label buckets: edges, values, headers and target indexes.
     Edges,
@@ -44,15 +45,24 @@ pub(crate) enum Pool {
 impl Pool {
     /// How many pools there are.
     pub(super) const COUNT: u64 = 2;
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Pool {
     /// The pool's byte in a record, and its place among the partial list heads.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (if self == Pool::Edges { 0u8 } else { 1u8 }),
+    ))]
     pub(super) const fn id(self) -> u8 {
         match self {
             Self::Edges => 0,
             Self::Lists => 1,
         }
     }
+}
 
+impl Pool {
     fn from_id(id: u8) -> Self {
         match id {
             0 => Self::Edges,
@@ -64,19 +74,19 @@ impl Pool {
 
 /// What a page is used for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) enum PageRecord {
     /// On the free list.
     Free { next: Option<PageId> },
-    /// Split into extents of one class, for one pool; `bitmap` marks the allocated ones. While it
-    /// has both used and free slots it is on its pool's partial list of the class (`prev`,
-    /// `next`).
+    /// Split into extents of one class, for one pool; `slots` says which are free. While it has
+    /// both used and free slots it is on its pool's partial list of the class (`prev`, `next`).
     Chunk {
         class: ByteClass,
         pool: Pool,
         used: u16,
         prev: Option<PageId>,
         next: Option<PageId>,
-        bitmap: u128,
+        slots: Slots,
     },
     /// One whole-page extent.
     Whole,
@@ -107,8 +117,16 @@ impl PageRecord {
                 used,
                 prev,
                 next,
-                bitmap,
-            } => (KIND_CHUNK, class.id(), pool.id(), used, prev, next, bitmap),
+                slots,
+            } => (
+                KIND_CHUNK,
+                class.id(),
+                pool.id(),
+                used,
+                prev,
+                next,
+                slots.encode(),
+            ),
             Self::Whole => (KIND_WHOLE, 0, 0, 0, None, None, 0),
         };
         // Laid out by hand: chaining the parts as iterators cost about 1,500 instructions a record
@@ -164,16 +182,19 @@ impl PageRecord {
         match kind {
             KIND_FREE => Self::Free { next },
             KIND_WHOLE => Self::Whole,
-            KIND_CHUNK => Self::Chunk {
-                class: ByteClass::from_id(class)
+            KIND_CHUNK => {
+                let class = ByteClass::from_id(class)
                     .filter(|c| !c.is_page())
-                    .unwrap_or_else(|| corrupt("chunk class")),
-                pool: Pool::from_id(pool),
-                used: u16::from_le_bytes([u0, u1]),
-                prev: decode_link([p0, p1, p2, p3]),
-                next,
-                bitmap: u128::from_le_bytes(bitmap),
-            },
+                    .unwrap_or_else(|| corrupt("chunk class"));
+                Self::Chunk {
+                    class,
+                    pool: Pool::from_id(pool),
+                    used: u16::from_le_bytes([u0, u1]),
+                    prev: decode_link([p0, p1, p2, p3]),
+                    next,
+                    slots: Slots::decode(class, u128::from_le_bytes(bitmap)),
+                }
+            }
             _ => corrupt("page record kind"),
         }
     }

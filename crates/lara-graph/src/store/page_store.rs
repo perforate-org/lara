@@ -88,7 +88,9 @@
 //! ----------------------------------------
 //! ```
 
+mod allocator;
 mod class;
+mod layout;
 mod record;
 
 use crate::store::corrupt::corrupt;
@@ -96,14 +98,17 @@ use crate::store::memory::{Memory, Region, WriteError};
 use crate::store::txn::Allocator;
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
+use allocator::Directory;
 use class::Code;
 pub(crate) use class::{ByteClass, Slots};
 use class::{SLAB_LINK_BYTES, decode_slab_link, encode_slab_link};
+pub(crate) use layout::PAGE_BYTES;
+use layout::{GROUP_SLOTS, HEADER_BYTES, PAGES_PER_GROUP, RECORD_BYTES};
 pub(crate) use record::Pool;
-use record::{PageRecord, RECORD_BYTES, decode_link, encode_link};
+use record::{PageRecord, decode_link, encode_link};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
-/// Bytes per page.
-pub(crate) const PAGE_BYTES: u32 = 4096;
 /// Bytes a stack buffer covers in [`Pages::with_read`]: three label bucket list entries.
 const SMALL_READ: usize = 64;
 
@@ -113,13 +118,6 @@ const VERSION: u8 = 1;
 const AT_MINTED: u64 = 4;
 const AT_FREE_HEAD: u64 = 8;
 const AT_PARTIAL_HEADS: u64 = 12;
-/// Bytes the header takes before the first group: the counts, the free list and the partial list
-/// heads of both pools.
-const HEADER_BYTES: u64 = 128;
-/// Data pages per group, after the group's directory page: as many as one page of records.
-const PAGES_PER_GROUP: u32 = 128;
-/// Physical pages a group takes: its directory page, then its data pages.
-const GROUP_SLOTS: u64 = 129;
 const _: () = assert!((GROUP_SLOTS - 1) * RECORD_BYTES == 4096 && PAGES_PER_GROUP == 128);
 
 /// One page.
@@ -139,13 +137,13 @@ impl PageId {
     /// Where the page's data starts: past the directory pages of its group and those before
     /// it, a shift and two adds.
     pub(crate) fn offset(self) -> ByteOffset {
-        let slot = u64::from(self.0) + u64::from(self.0 / PAGES_PER_GROUP) + 1;
-        ByteOffset::new(HEADER_BYTES + slot * u64::from(PAGE_BYTES))
+        ByteOffset::new(layout::data_start(self.0))
     }
 }
 
 /// An allocation: the `index`-th extent of `class` bytes in `page`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Extent {
     page: PageId,
     /// Where it starts in its page: its index times its class's bytes, so a read adds it alone.
@@ -183,6 +181,85 @@ const _: () = assert!(
 const _: () =
     assert!(PAGE_BITS + INDEX_BITS + CLASS_BITS + FREE_BITS + 2 == 48 && EXTENT_BYTES == 6);
 
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+impl Extent {
+    /// The `index`-th extent of `class` in `page`, `index` below the class's extents per page.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            class.0 < 13,
+            index < class::per(class),
+        ensures
+            r.spec_page() == page,
+            r.spec_class() == class,
+            r.spec_start() == index * class::bytes(class),
+    ))]
+    fn at(page: PageId, index: u16, class: ByteClass) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            class::lemma_class(class);
+            vstd::arithmetic::mul::lemma_mul_inequality(
+                index as int,
+                class::per(class) as int,
+                class::bytes(class) as int,
+            );
+        }
+        let start = u32::from(index) * class.bytes();
+        Self {
+            page,
+            start: match u16::try_from(start) {
+                Ok(start) => start,
+                Err(_) => corrupt("extent start"),
+            },
+            class,
+        }
+    }
+
+    /// Which extent of its class in its page it is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_start() as int / class::bytes(self.spec_class()) as int,
+    ))]
+    fn index(self) -> u16 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            class::lemma_bytes(self.class);
+        }
+        let index = u32::from(self.start) / self.class.bytes();
+        u16::try_from(index).unwrap_or(u16::MAX)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_page(),
+    ))]
+    pub(crate) const fn page(self) -> PageId {
+        self.page
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_class(),
+    ))]
+    pub(crate) const fn class(self) -> ByteClass {
+        self.class
+    }
+
+    /// A whole page as an extent.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.spec_page() == page,
+            r.spec_class().0 == 13,
+            r.spec_start() == 0,
+    ))]
+    pub(crate) const fn whole(page: PageId) -> Self {
+        Self {
+            page,
+            start: 0,
+            class: ByteClass::PAGE,
+        }
+    }
+}
+
 impl Extent {
     /// The `index`-th extent of `class` in `page`.
     #[cfg(test)]
@@ -191,39 +268,6 @@ impl Extent {
             corrupt("extent index");
         }
         Self::at(page, index, class)
-    }
-
-    /// The `index`-th extent of `class` in `page`, `index` below the class's extents per page.
-    fn at(page: PageId, index: u16, class: ByteClass) -> Self {
-        let start = u32::from(index) * class.bytes();
-        Self {
-            page,
-            start: u16::try_from(start).unwrap_or_else(|_| corrupt("extent start")),
-            class,
-        }
-    }
-
-    /// Which extent of its class in its page it is.
-    fn index(self) -> u16 {
-        let index = u32::from(self.start) / self.class.bytes();
-        u16::try_from(index).unwrap_or(u16::MAX)
-    }
-
-    /// A whole page as an extent.
-    pub(crate) const fn whole(page: PageId) -> Self {
-        Self {
-            page,
-            start: 0,
-            class: ByteClass::PAGE,
-        }
-    }
-
-    pub(crate) const fn page(self) -> PageId {
-        self.page
-    }
-
-    pub(crate) const fn class(self) -> ByteClass {
-        self.class
     }
 
     pub(crate) fn len(self) -> u32 {
@@ -267,6 +311,36 @@ impl Extent {
         }
     }
 }
+
+// What Verus sees of an extent (the allocator's proofs).
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Trusted: the standard library's.
+#[expect(unsafe_code, reason = "Verus declares an assumed spec as an unsafe item; no code runs")]
+pub assume_specification<T, E>[ Result::<T, E>::unwrap_or ](result: Result<T, E>, default: T) -> (r: T)
+    ensures
+        r == match result {
+            Ok(v) => v,
+            Err(_) => default,
+        },
+;
+
+impl Extent {
+    pub(crate) closed spec fn spec_page(self) -> PageId {
+        self.page
+    }
+
+    pub(crate) closed spec fn spec_start(self) -> u16 {
+        self.start
+    }
+
+    pub(crate) closed spec fn spec_class(self) -> ByteClass {
+        self.class
+    }
+}
+
+} // verus!
 
 /// Opening a page store failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,176 +451,18 @@ impl<M: Memory> PageStore<M> {
 
     /// Allocates an extent of `class`.
     pub(crate) fn allocate(&mut self, class: ByteClass) -> Result<Extent, WriteError> {
-        if class.is_page() {
-            let page = self.take_page()?;
-            self.set_record(page, PageRecord::Whole);
-            return Ok(Extent::whole(page));
-        }
-        let mut chunk = self.open_chunk(class)?;
-        let index = self.take_slot(class, &mut chunk);
-        self.store_chunk(class, &chunk);
-        if chunk.used == class.per_page() {
-            self.unlink_partial(lane(chunk.pool, class), chunk.page);
-        }
-        Ok(Extent::at(chunk.page, index, class))
+        let pool = self.pool;
+        allocator::allocate(self, class, pool)
     }
 
-    /// Allocates up to `count` extents of `class`, batching the chunk-page bitmap updates.
+    /// Allocates up to `count` extents of `class`, batching the chunk-page record updates.
     pub(crate) fn allocate_many(
         &mut self,
         class: ByteClass,
         count: u32,
     ) -> Result<Vec<Extent>, WriteError> {
-        let mut out = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
-        if class.is_page() {
-            for _ in 0..count {
-                out.push(self.allocate(class)?);
-            }
-            return Ok(out);
-        }
-        while below(&out, count) {
-            self.fill_chunk(class, count, &mut out)?;
-        }
-        Ok(out)
-    }
-
-    /// Takes free extents of one partial (or fresh) chunk page into `out` until it holds `count`
-    /// or the page is full, writing the page's record once.
-    fn fill_chunk(
-        &mut self,
-        class: ByteClass,
-        count: u32,
-        out: &mut Vec<Extent>,
-    ) -> Result<(), WriteError> {
-        let mut chunk = self.open_chunk(class)?;
-        let page = chunk.page;
-        let mut taken = 0u32;
-        while chunk.used < class.per_page() && below(out, count) {
-            let index = self.take_slot(class, &mut chunk);
-            out.push(Extent::at(page, index, class));
-            taken += 1;
-        }
-        self.store_chunk(class, &chunk);
-        if chunk.used >= class.per_page() {
-            self.unlink_partial(lane(chunk.pool, class), page);
-        }
-        if taken == 0 {
-            corrupt("chunk page without a free extent");
-        }
-        Ok(())
-    }
-
-    /// The head of `class`'s partial list, or a fresh empty chunk page pushed onto it, with its
-    /// record read.
-    #[inline]
-    fn open_chunk(&mut self, class: ByteClass) -> Result<OpenChunk, WriteError> {
         let pool = self.pool;
-        let page = if let Some(page) = self.partial_head(lane(pool, class)) {
-            page
-        } else {
-            let page = self.take_page()?;
-            let fresh = OpenChunk {
-                page,
-                pool,
-                used: 0,
-                prev: None,
-                next: None,
-                slots: Slots::fresh(class),
-            };
-            self.store_chunk(class, &fresh);
-            self.push_partial(lane(pool, class), page);
-            page
-        };
-        let PageRecord::Chunk {
-            used,
-            bitmap,
-            prev,
-            next,
-            ..
-        } = self.record(page)
-        else {
-            corrupt("partial list holds a page that is not a chunk")
-        };
-        Ok(OpenChunk {
-            page,
-            pool,
-            used,
-            prev,
-            next,
-            slots: Slots::decode(class, bitmap),
-        })
-    }
-
-    /// Takes a free extent of an open chunk page that has one: the first clear bit, the slab's
-    /// first freed extent (one two-byte read), or its next untouched one.
-    fn take_slot(&self, class: ByteClass, chunk: &mut OpenChunk) -> u16 {
-        let index = match &mut chunk.slots {
-            Slots::Bitmap(bits) => {
-                let index = bits.trailing_ones();
-                *bits |= 1 << index;
-                u16::try_from(index).unwrap_or(u16::MAX)
-            }
-            Slots::Slab {
-                head: Some(index), ..
-            } => {
-                let index = *index;
-                let link = Extent::at(chunk.page, index, class).offset();
-                let next = decode_slab_link(u16::from_le_bytes(self.pages().read_array(link)));
-                chunk.slots = Slots::Slab {
-                    head: next,
-                    bump: slab_bump(chunk.slots),
-                };
-                index
-            }
-            Slots::Slab { head: None, bump } => {
-                *bump += 1;
-                *bump - 1
-            }
-        };
-        if index >= class.per_page() {
-            corrupt("partial chunk has no free slot");
-        }
-        chunk.used += 1;
-        index
-    }
-
-    /// Returns extent `index` of an open chunk page to its free slots.
-    fn free_slot(&self, class: ByteClass, chunk: &mut OpenChunk, index: u16) {
-        match &mut chunk.slots {
-            Slots::Bitmap(bits) => {
-                let bit = 1u128 << index;
-                if *bits & bit == 0 {
-                    corrupt("released extent is not allocated");
-                }
-                *bits &= !bit;
-            }
-            Slots::Slab { head, bump } => {
-                if index >= *bump {
-                    corrupt("released extent is not allocated");
-                }
-                let link = Extent::at(chunk.page, index, class).offset();
-                let bytes: [u8; SLAB_LINK_BYTES] = encode_slab_link(*head).to_le_bytes();
-                self.write(link, &bytes);
-                *head = Some(index);
-            }
-        }
-        chunk.used -= 1;
-    }
-
-    /// Writes back the record of a chunk page opened by [`Self::open_chunk`].
-    #[inline]
-    fn store_chunk(&self, class: ByteClass, chunk: &OpenChunk) {
-        self.set_record(
-            chunk.page,
-            PageRecord::Chunk {
-                class,
-                pool: chunk.pool,
-                used: chunk.used,
-                prev: chunk.prev,
-                next: chunk.next,
-                bitmap: chunk.slots.encode(),
-            },
-        );
+        allocator::allocate_many(self, class, pool, count)
     }
 
     /// Grows the memory so that `pages` more pages can be taken without growing it: after
@@ -568,140 +484,15 @@ impl<M: Memory> PageStore<M> {
 
     /// Returns an extent. A chunk page that empties goes back to the free pages.
     pub(crate) fn release(&mut self, extent: Extent) {
-        let Extent { page, class, .. } = extent;
-        let index = extent.index();
-        match self.record(page) {
-            PageRecord::Whole if class.is_page() => self.give_page(page),
-            PageRecord::Chunk {
-                class: c,
-                pool,
-                used,
-                prev,
-                next,
-                bitmap,
-            } if c == class => {
-                let mut chunk = OpenChunk {
-                    page,
-                    pool,
-                    used,
-                    prev,
-                    next,
-                    slots: Slots::decode(class, bitmap),
-                };
-                let was_full = used == class.per_page();
-                self.free_slot(class, &mut chunk, index);
-                self.store_chunk(class, &chunk);
-                let used = chunk.used;
-                if used == 0 {
-                    if !was_full {
-                        self.unlink_partial(lane(pool, class), page);
-                    }
-                    self.give_page(page);
-                } else if was_full {
-                    self.push_partial(lane(pool, class), page);
-                }
-            }
-            PageRecord::Free { .. } | PageRecord::Whole | PageRecord::Chunk { .. } => {
-                corrupt("released extent does not match its page")
-            }
-        }
+        allocator::release(self, extent);
     }
 
     // --- pages -------------------------------------------------------------------------------
 
     /// Pages ever taken from the memory.
+    #[cfg(test)]
     pub(crate) const fn minted(&self) -> u32 {
         self.minted
-    }
-
-    /// A free page, or a new one. Grows the memory before changing anything.
-    fn take_page(&mut self) -> Result<PageId, WriteError> {
-        if let Some(page) = self.link(AT_FREE_HEAD) {
-            let PageRecord::Free { next } = self.record(page) else {
-                corrupt("free list holds a page in use")
-            };
-            self.set_link(AT_FREE_HEAD, next);
-            return Ok(page);
-        }
-        let page = PageId(self.minted);
-        self.reserve(1)?;
-        let next = self.minted + 1;
-        self.directory()
-            .overwrite(ByteOffset::new(AT_MINTED), &next.to_le_bytes());
-        self.minted = next;
-        Ok(page)
-    }
-
-    fn give_page(&mut self, page: PageId) {
-        let next = self.link(AT_FREE_HEAD);
-        self.set_record(page, PageRecord::Free { next });
-        self.set_link(AT_FREE_HEAD, Some(page));
-    }
-
-    // --- partial chunk lists -----------------------------------------------------------------
-
-    fn partial_head(&self, lane: u64) -> Option<PageId> {
-        decode_link(self.directory().read_array(partial_head_at(lane)))
-    }
-
-    fn set_partial_head(&self, lane: u64, head: Option<PageId>) {
-        self.directory()
-            .overwrite(partial_head_at(lane), &encode_link(head));
-    }
-
-    fn push_partial(&self, lane: u64, page: PageId) {
-        let head = self.partial_head(lane);
-        if let Some(head) = head {
-            self.relink(head, |prev, _| *prev = Some(page));
-        }
-        self.relink(page, |prev, next| {
-            *prev = None;
-            *next = head;
-        });
-        self.set_partial_head(lane, Some(page));
-    }
-
-    fn unlink_partial(&self, lane: u64, page: PageId) {
-        let PageRecord::Chunk { prev, next, .. } = self.record(page) else {
-            corrupt("unlinking a page that is not a chunk")
-        };
-        match prev {
-            Some(prev) => self.relink(prev, |_, n| *n = next),
-            None => self.set_partial_head(lane, next),
-        }
-        if let Some(next) = next {
-            self.relink(next, |p, _| *p = prev);
-        }
-        self.relink(page, |p, n| {
-            *p = None;
-            *n = None;
-        });
-    }
-
-    fn relink(&self, page: PageId, edit: impl FnOnce(&mut Option<PageId>, &mut Option<PageId>)) {
-        let PageRecord::Chunk {
-            class,
-            pool,
-            used,
-            mut prev,
-            mut next,
-            bitmap,
-        } = self.record(page)
-        else {
-            corrupt("partial list links a page that is not a chunk")
-        };
-        edit(&mut prev, &mut next);
-        self.set_record(
-            page,
-            PageRecord::Chunk {
-                class,
-                pool,
-                used,
-                prev,
-                next,
-                bitmap,
-            },
-        );
     }
 
     // --- directory ---------------------------------------------------------------------------
@@ -711,22 +502,6 @@ impl<M: Memory> PageStore<M> {
         Region::new(&self.memory)
     }
 
-    /// `page`'s record. Always inlined: every allocation and release reads one or more, and as a
-    /// call it cost each insert about 2 % (`small_insert_*`).
-    #[expect(clippy::inline_always, reason = "measured: see the doc")]
-    #[inline(always)]
-    fn record(&self, page: PageId) -> PageRecord {
-        if page.0 >= self.minted() {
-            corrupt("page beyond the minted range");
-        }
-        PageRecord::decode(self.directory().read_array(record_at(page)))
-    }
-
-    fn set_record(&self, page: PageId, record: PageRecord) {
-        self.directory()
-            .overwrite(record_at(page), &record.encode());
-    }
-
     fn link(&self, at: u64) -> Option<PageId> {
         decode_link(self.directory().read_array(ByteOffset::new(at)))
     }
@@ -734,6 +509,63 @@ impl<M: Memory> PageStore<M> {
     fn set_link(&self, at: u64, link: Option<PageId>) {
         self.directory()
             .overwrite(ByteOffset::new(at), &encode_link(link));
+    }
+}
+
+/// Each call one read or write of the header, a directory record or a slab link.
+impl<M: Memory> Directory for PageStore<M> {
+    /// Always inlined: every allocation and release reads one or more, and as a call it cost each
+    /// insert about 2 % (`small_insert_*`).
+    #[expect(clippy::inline_always, reason = "measured: see the doc")]
+    #[inline(always)]
+    fn record(&self, page: PageId) -> PageRecord {
+        if page.0 >= self.minted {
+            corrupt("page beyond the minted range");
+        }
+        PageRecord::decode(self.directory().read_array(record_at(page)))
+    }
+
+    fn set_record(&mut self, page: PageId, record: PageRecord) {
+        self.directory()
+            .overwrite(record_at(page), &record.encode());
+    }
+
+    fn free_head(&self) -> Option<PageId> {
+        self.link(AT_FREE_HEAD)
+    }
+
+    fn set_free_head(&mut self, head: Option<PageId>) {
+        self.set_link(AT_FREE_HEAD, head);
+    }
+
+    fn partial_head(&self, lane: u64) -> Option<PageId> {
+        decode_link(self.directory().read_array(partial_head_at(lane)))
+    }
+
+    fn set_partial_head(&mut self, lane: u64, head: Option<PageId>) {
+        self.directory()
+            .overwrite(partial_head_at(lane), &encode_link(head));
+    }
+
+    fn mint(&mut self) -> Result<PageId, WriteError> {
+        let page = PageId(self.minted);
+        self.reserve(1)?;
+        let next = self.minted + 1;
+        self.directory()
+            .overwrite(ByteOffset::new(AT_MINTED), &next.to_le_bytes());
+        self.minted = next;
+        Ok(page)
+    }
+
+    fn slab_link(&self, page: PageId, index: u16) -> Option<u16> {
+        let at = Extent::at(page, index, ByteClass::SMALLEST).offset();
+        decode_slab_link(u16::from_le_bytes(self.pages().read_array(at)))
+    }
+
+    fn set_slab_link(&mut self, page: PageId, index: u16, link: Option<u16>) {
+        let at = Extent::at(page, index, ByteClass::SMALLEST).offset();
+        let bytes: [u8; SLAB_LINK_BYTES] = encode_slab_link(link).to_le_bytes();
+        self.write(at, &bytes);
     }
 }
 
@@ -857,8 +689,8 @@ impl<M: Memory> PageStore<M> {
             match self.record(page) {
                 PageRecord::Free { .. } => {}
                 PageRecord::Whole => out.push(Extent::whole(page)),
-                PageRecord::Chunk { class, bitmap, .. } => {
-                    let used = self.allocated_in(page, class, Slots::decode(class, bitmap));
+                PageRecord::Chunk { class, slots, .. } => {
+                    let used = self.allocated_in(page, class, slots);
                     out.extend(used.into_iter().map(|index| Extent::at(page, index, class)));
                 }
             }
@@ -879,43 +711,11 @@ pub(crate) fn header<M: Memory>(memory: &M, magic: [u8; 3]) -> Option<u8> {
 
 /// Where `page`'s record is: in its group's directory page, the group's first.
 fn record_at(page: PageId) -> ByteOffset {
-    let group = u64::from(page.0 / PAGES_PER_GROUP);
-    let index = u64::from(page.0 % PAGES_PER_GROUP);
-    ByteOffset::new(
-        HEADER_BYTES + group * GROUP_SLOTS * u64::from(PAGE_BYTES) + index * RECORD_BYTES,
-    )
-}
-
-/// A chunk page's record while extents are taken from it.
-struct OpenChunk {
-    page: PageId,
-    pool: Pool,
-    used: u16,
-    prev: Option<PageId>,
-    next: Option<PageId>,
-    slots: Slots,
-}
-
-/// A slab's bump index (0 for a bitmap).
-const fn slab_bump(slots: Slots) -> u16 {
-    match slots {
-        Slots::Slab { bump, .. } => bump,
-        Slots::Bitmap(_) => 0,
-    }
-}
-
-/// Whether `out` holds fewer than `count` extents.
-fn below(out: &[Extent], count: u32) -> bool {
-    u32::try_from(out.len()).unwrap_or(u32::MAX) < count
+    ByteOffset::new(layout::record_start(page.0))
 }
 
 const _: () =
     assert!(AT_PARTIAL_HEADS + 4 * Pool::COUNT * ByteClass::CHUNK_CLASSES <= HEADER_BYTES);
-
-/// The partial list of `pool`'s chunk pages of `class`.
-fn lane(pool: Pool, class: ByteClass) -> u64 {
-    u64::from(pool.id()) * ByteClass::CHUNK_CLASSES + class.lane()
-}
 
 fn partial_head_at(lane: u64) -> ByteOffset {
     ByteOffset::new(AT_PARTIAL_HEADS + 4 * lane)
