@@ -30,12 +30,12 @@ pub(in crate::store::page_store) proof fn lemma_bytes<M: Memory>(s: &PageStore<M
 }
 
 /// The `n` bytes of `b` from `at`.
-pub(in crate::store::page_store) open spec fn window(b: spec_fn(int) -> u8, at: int, n: nat) -> Seq<u8> {
+pub(crate) open spec fn window(b: spec_fn(int) -> u8, at: int, n: nat) -> Seq<u8> {
     Seq::new(n, |i: int| b(at + i))
 }
 
 /// `b` with `data` written at `at`.
-pub(in crate::store::page_store) open spec fn written(b: spec_fn(int) -> u8, at: int, data: Seq<u8>) -> spec_fn(int) -> u8 {
+pub(crate) open spec fn written(b: spec_fn(int) -> u8, at: int, data: Seq<u8>) -> spec_fn(int) -> u8 {
     |i: int| if at <= i < at + data.len() { data[i - at] } else { b(i) }
 }
 
@@ -76,12 +76,12 @@ pub(in crate::store::page_store) broadcast proof fn lemma_view<M: Memory>(s: &Pa
 }
 
 /// Two ranges of bytes that do not meet.
-pub(in crate::store::page_store) open spec fn apart(a: int, n: int, c: int, m: int) -> bool {
+pub(crate) open spec fn apart(a: int, n: int, c: int, m: int) -> bool {
     a + n <= c || c + m <= a
 }
 
 /// A write leaves the bytes apart from it as they were, and reads back as written.
-proof fn lemma_write(b: spec_fn(int) -> u8, at: int, data: Seq<u8>)
+pub(crate) proof fn lemma_write(b: spec_fn(int) -> u8, at: int, data: Seq<u8>)
     ensures
         window(written(b, at, data), at, data.len()) == data,
         forall|c: int, n: nat| #[trigger] apart(at, data.len() as int, c, n as int)

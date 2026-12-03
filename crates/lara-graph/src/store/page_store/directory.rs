@@ -14,7 +14,8 @@
 //! keeps `txn`'s specs: its allocate and release are the allocator's.
 //!
 //! Trusted, not proved: that the memory reads back the bytes last written and keeps them as it
-//! grows (`load`, `store`, `grow_for`, `begin`, `measure`), with nothing else writing it during an
+//! grows (`load`, `store`, `grow_for`, `begin`, `measure`, and for page data
+//! [`PageStore::write`] and `Pages::read_array`), with nothing else writing it during an
 //! allocator call; that a link, a record and a slab link read back as written and decode only to
 //! values an encoding can hold (checked by Kani: `links_round_trip`, `records_round_trip`,
 //! `records_decode_canonically`, `slab_links_round_trip`); `lemma_view`, which names the
@@ -47,6 +48,8 @@ use crate::store::units::{ByteOffset, Overflow};
 mod model;
 #[cfg(verus_keep_ghost)]
 use model::*;
+#[cfg(verus_keep_ghost)]
+pub(crate) use model::{apart, bytes, lemma_write, window, written};
 
 // --- the transactions' allocator ---------------------------------------------------------------
 

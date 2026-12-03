@@ -51,9 +51,14 @@ pub(crate) use shape::data_pages;
 use shape::{MAX_DEPTH, depth, entry_index, span};
 use window::{node_entries, reach_entries, window};
 #[cfg(verus_keep_ghost)]
-use {crate::store::page_store::lemma_served, crate::store::txn::sound, shape::top_entries};
+use {
+    crate::store::page_store::{apart, bytes, lemma_served, lemma_write, window as bytes_window},
+    crate::store::txn::sound,
+    shape::top_entries,
+};
 
 /// Bytes per index entry.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 const ENTRY: usize = 8;
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) const ENTRY_BYTES: u32 = 8;
@@ -111,6 +116,14 @@ fn entry_at(node: ByteOffset, index: u64) -> ByteOffset {
     ByteOffset::new(node.get() + index * u64::from(ENTRY_BYTES))
 }
 
+/// The entry's bytes. Trusted: Kani checks that they decode back to it.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        encodes(leaf),
+    ensures
+        leaf_of(r@) == leaf,
+))]
 fn encode(leaf: Leaf) -> [u8; ENTRY] {
     let [p0, p1, p2, p3] = leaf.page.map_or(HOLLOW, PageId::get).to_le_bytes();
     let [t0, t1] = leaf.tombstones.to_le_bytes();
@@ -118,6 +131,12 @@ fn encode(leaf: Leaf) -> [u8; ENTRY] {
     [p0, p1, p2, p3, t0, t1, h0, h1]
 }
 
+/// The entry `bytes` hold. Unverified: it defines `leaf_of`, which says nothing else.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == leaf_of(bytes@),
+))]
 fn decode(bytes: [u8; ENTRY]) -> Leaf {
     let [p0, p1, p2, p3, t0, t1, h0, h1] = bytes;
     let raw = u32::from_le_bytes([p0, p1, p2, p3]);
@@ -127,6 +146,55 @@ fn decode(bytes: [u8; ENTRY]) -> Leaf {
         first_hole: u16::from_le_bytes([h0, h1]),
     }
 }
+
+/// The entry at `at`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == leaf_of(window_of(view.spec_bytes(), at)),
+))]
+#[inline]
+fn read_entry<M: Memory>(view: &Pages<'_, M>, at: ByteOffset) -> Leaf {
+    decode(view.read_array(at))
+}
+
+/// Writes `leaf` as the entry at `at`, changing no other byte.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        encodes(leaf),
+    ensures
+        leaf_of(window_of(bytes(final(store)), at)) == leaf,
+        forall|c: int, n: nat| #[trigger] apart(at.spec_get() as int, ENTRY_BYTES as int, c, n as int)
+            ==> bytes_window(bytes(final(store)), c, n) == bytes_window(bytes(old(store)), c, n),
+))]
+#[inline]
+fn write_entry<M: Memory>(store: &mut PageStore<M>, at: ByteOffset, leaf: Leaf) {
+    let entry = encode(leaf);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_write(bytes(old(store)), at.spec_get() as int, entry@);
+    }
+    store.write(at, entry.as_slice());
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The entry eight bytes hold. Named by [`decode`], its only definition.
+pub(crate) uninterp spec fn leaf_of(b: Seq<u8>) -> Leaf;
+
+/// The entry's bytes decode back to it: a present page is never the hollow id.
+pub(crate) open spec fn encodes(leaf: Leaf) -> bool {
+    leaf.page matches Some(p) ==> p.spec_get() != u32::MAX
+}
+
+/// The entry's eight bytes at `at` of `b`.
+pub(crate) open spec fn window_of(b: spec_fn(int) -> u8, at: ByteOffset) -> Seq<u8> {
+    bytes_window(b, at.spec_get() as int, ENTRY_BYTES as nat)
+}
+
+} // verus!
 
 /// The class for an index level of `entries` entries: one that holds them.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -307,7 +375,7 @@ fn path<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u32) -> Path {
         let at = entry_at(node, entry_index(number, level));
         *slot = at;
         if level > 1 {
-            node = decode(view.read_array(at)).present().offset();
+            node = read_entry(view, at).present().offset();
         }
     }
     let len = usize::try_from(depth).unwrap_or(MAX_DEPTH);
@@ -352,17 +420,17 @@ fn rewrite_leaf<M: Memory>(
 ) -> Leaf {
     let path = path(&store.pages(), paged, number);
     let at = path.bottom();
-    let old = decode(store.pages().read_array(at));
+    let old = read_entry(&store.pages(), at);
     let new = make(&store.pages(), old);
-    store.write(at, &encode(new));
+    write_entry(store, at, new);
     // Up the path, each count changes only while the one below starts or stops being zero.
     let mut gained = holes::gained(old, new);
     for &above in path.entries().iter().rev().skip(1) {
         let Some(flip) = gained else { break };
-        let entry = decode(store.pages().read_array(above));
+        let entry = read_entry(&store.pages(), above);
         let (count, next) =
             holes::carry(entry.tombstones, flip).unwrap_or_else(|| corrupt("index hole count"));
-        store.write(above, &encode(Leaf::node(entry.present(), count)));
+        write_entry(store, above, Leaf::node(entry.present(), count));
         gained = next;
     }
     old
@@ -399,7 +467,7 @@ fn page_number(first: u64) -> u32 {
 
 /// Data page `number` of a paged bucket.
 pub(crate) fn data_page<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u32) -> Leaf {
-    decode(view.read_array(leaf_entry(view, paged, number)))
+    read_entry(view, leaf_entry(view, paged, number))
 }
 
 /// Records that the edge at `slot` of data page `number` was removed.
@@ -480,10 +548,11 @@ pub(crate) fn start<M: Memory>(
     first: Leaf,
 ) -> Result<(Extent, PageId), WriteError> {
     let (page, index) = start_extents(store)?;
-    store.write(entry_at(index.offset(), 0), &encode(first));
-    store.write(
+    write_entry(store, entry_at(index.offset(), 0), first);
+    write_entry(
+        store,
         entry_at(index.offset(), 1),
-        &encode(Leaf::data(page.page(), 0, NO_HOLE)),
+        Leaf::data(page.page(), 0, NO_HOLE),
     );
     Ok((index, page.page()))
 }
@@ -569,10 +638,17 @@ mod tests {
 mod proofs {
     use super::*;
 
-    /// Any eight bytes decode to a page index entry that encodes back to itself.
+    /// Every entry whose page is not the hollow id encodes to bytes that decode back to it:
+    /// what `encode` is trusted with.
     #[kani::proof]
     fn index_entries_round_trip() {
-        let leaf = decode(kani::any());
+        let raw: u32 = kani::any();
+        kani::assume(raw != HOLLOW);
+        let leaf = Leaf {
+            page: kani::any::<bool>().then_some(PageId::new(raw)),
+            tombstones: kani::any(),
+            first_hole: kani::any(),
+        };
         assert_eq!(decode(encode(leaf)), leaf);
     }
 }

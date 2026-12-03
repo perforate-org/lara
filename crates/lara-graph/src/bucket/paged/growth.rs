@@ -30,7 +30,7 @@ use super::shape::{
 };
 use super::{
     ENTRY, ENTRY_BYTES, FANOUT, Leaf, NO_HOLE, Node, byte_len_of, data_pages, decode, depth,
-    encode, entry_at, entry_index, holes, index_class, span,
+    entry_at, entry_index, holes, index_class, read_entry, span, write_entry,
 };
 use crate::bucket::descriptor::Paged;
 #[cfg(verus_keep_ghost)]
@@ -370,7 +370,7 @@ pub(crate) fn append_page<M: Memory>(
                 .collect();
             let holed = holes::holed(&entries, old.level);
             let first = Leaf::node(paged.index.page(), holed);
-            store.write(entry_at(grown.top.offset(), 0), &encode(first));
+            write_entry(store, entry_at(grown.top.offset(), 0), first);
         }
         TopChange::Grow { .. } => {
             let len = byte_len_of(growth.kept);
@@ -451,15 +451,15 @@ fn link_path<M: Memory>(store: &mut PageStore<M>, growth: &Growth, grown: &Grown
         let at = entry_at(node, entry_index(growth.number, level));
         let child = match grown.fresh.iter().find(|(l, _)| *l == level - 1) {
             Some(&(_, page)) => {
-                store.write(at, &encode(Leaf::node(page, 0)));
+                write_entry(store, at, Leaf::node(page, 0));
                 page
             }
-            None => decode(store.pages().read_array(at)).present(),
+            None => read_entry(&store.pages(), at).present(),
         };
         node = child.offset();
     }
     let at = entry_at(node, entry_index(growth.number, 1));
-    store.write(at, &encode(Leaf::data(grown.data, 0, NO_HOLE)));
+    write_entry(store, at, Leaf::data(grown.data, 0, NO_HOLE));
 }
 
 #[cfg(test)]

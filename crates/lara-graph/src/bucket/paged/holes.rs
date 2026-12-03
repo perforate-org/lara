@@ -26,9 +26,13 @@
 //!
 //! Which entries lie on a page's path, and that fresh nodes start at zero, is `shape`'s; which
 //! nodes appending a page makes is `growth`'s; that every entry a walk or a path names lies
-//! inside its node is `window`'s and `shape`'s. Trusted, not proved: that the bytes there are
-//! the entries the proofs take them for, and the node pages the entries point to the ones the
-//! index made (`walk`, `path`, `link_path`, the windows `first_tombstone` reads).
+//! inside its node is `window`'s and `shape`'s. An entry is the eight bytes at its offset as
+//! `leaf_of` reads them: `read_entry` returns those, and `write_entry` makes them read as the
+//! entry written while changing no byte apart from them. Trusted, not proved: that `decode`
+//! defines `leaf_of` and `encode` inverts it for every page id but the hollow one (checked by
+//! Kani: `index_entries_round_trip`); that the bytes a path or a walk reads are the entries the
+//! proofs take them for, and the node pages the entries point to the ones the index made
+//! (`walk`, `path`, `link_path`, the windows `first_tombstone` reads).
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

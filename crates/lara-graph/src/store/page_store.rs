@@ -104,6 +104,8 @@ use class::Code;
 #[cfg(test)]
 use class::decode_slab_link;
 pub(crate) use class::{ByteClass, Slots};
+#[cfg(verus_keep_ghost)]
+pub(crate) use directory::{apart, bytes, lemma_write, window, written};
 pub(crate) use layout::PAGE_BYTES;
 use layout::{GROUP_SLOTS, HEADER_BYTES, PAGES_PER_GROUP, RECORD_BYTES};
 use record::PageRecord;
@@ -340,6 +342,19 @@ pub assume_specification<T, E>[ Result::<T, E>::unwrap_or ](result: Result<T, E>
         },
 ;
 
+impl PageId {
+    pub(crate) closed spec fn spec_get(self) -> u32 {
+        self.0
+    }
+}
+
+impl<M: Memory> Pages<'_, M> {
+    /// The bytes the view reads: its store's.
+    pub(crate) closed spec fn spec_bytes(self) -> spec_fn(int) -> u8 {
+        bytes(self.store)
+    }
+}
+
 impl Extent {
     pub(crate) closed spec fn spec_page(self) -> PageId {
         self.page
@@ -436,6 +451,11 @@ impl<M: Memory> PageStore<M> {
     }
 
     /// Read-only access to page data, never the directory pages: what a scan is given.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.spec_bytes() == bytes(self),
+    ))]
     pub(crate) fn pages(&self) -> Pages<'_, M> {
         Pages { store: self }
     }
@@ -459,9 +479,15 @@ impl<M: Memory> PageStore<M> {
         Region::new(&self.memory).read_uninit(at, buf)
     }
 
-    /// Writes inside an allocated extent. Never grows memory.
-    pub(crate) fn write(&mut self, at: ByteOffset, bytes: &[u8]) {
-        Region::new(&self.memory).overwrite(at, bytes);
+    /// Writes inside an allocated extent. Never grows memory. Trusted: it changes those bytes
+    /// alone.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures
+            bytes(final(self)) == written(bytes(old(self)), at.spec_get() as int, data@),
+    ))]
+    pub(crate) fn write(&mut self, at: ByteOffset, data: &[u8]) {
+        Region::new(&self.memory).overwrite(at, data);
     }
 
     /// Calls `f` with `len` bytes read at `at` and the store, to write them elsewhere: from a
@@ -526,6 +552,7 @@ impl<M: Memory> PageStore<M> {
 
 /// Read-only access to page data. It reads at extents' and pages' offsets only, which never fall
 /// in a directory page, so a reader cannot consult allocation metadata.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Pages<'a, M: Memory> {
     store: &'a PageStore<M>,
 }
@@ -538,6 +565,12 @@ impl<M: Memory> Pages<'_, M> {
         buf
     }
 
+    /// `N` bytes at `at`. Trusted: the memory reads back what was last written.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r@ == window(self.spec_bytes(), at.spec_get() as int, N as nat),
+    ))]
     pub(crate) fn read_array<const N: usize>(&self, at: ByteOffset) -> [u8; N] {
         self.store.read_array(at)
     }
