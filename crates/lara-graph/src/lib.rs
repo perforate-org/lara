@@ -18,11 +18,22 @@
 //! for its choices, `tests/public-api.txt` pins the public surface, and
 //! `crates/lara-graph-bench/canbench_results.yml` holds the measured costs.
 //!
+//! Proofs cover what tests can only sample: Kani checks the persistent codecs over every input
+//! (`just kani`), and Verus how an edge's two halves find each other and what a compaction step
+//! may do (`just verus`; see `bucket::rank` and `bucket::compact::pick`).
+//!
 //! The crate is `no_std` + `alloc`.
 
 #![no_std]
+// Verus reads loop invariants from attributes on loops (`just verus`).
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 extern crate alloc;
+
+// vstd is used only under Verus (`verus_keep_ghost`); a plain build with the feature links it
+// unused.
+#[cfg(feature = "verus")]
+use vstd as _;
 
 // Runs the README's examples as doctests.
 #[cfg(all(doctest, feature = "ic-stable-structures"))]

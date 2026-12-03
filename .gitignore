@@ -12,3 +12,6 @@ Cargo.lock
 
 # Paper build output
 paper/*.pdf
+
+# The pinned Verus stack (scripts/setup-verus-stack.sh)
+.tools/

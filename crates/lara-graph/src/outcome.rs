@@ -5,20 +5,51 @@
 use crate::graph::Graph;
 use crate::id::{Adjacency, EdgeRef, Halves, NodeId, Position, ValueVersion};
 use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// An edge that compaction moved to a new position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub struct Move {
     from: Position,
     to: Position,
     target: NodeId,
 }
 
+// What Verus sees of a move (`bucket::compact::pick`).
+#[cfg(verus_keep_ghost)]
+verus! {
+
 impl Move {
+    /// Where the edge was, as proofs see it.
+    pub closed spec fn spec_from(self) -> Position {
+        self.from
+    }
+
+    /// Where the edge is now, as proofs see it.
+    pub closed spec fn spec_to(self) -> Position {
+        self.to
+    }
+
+    /// The node the edge points to, as proofs see it.
+    pub closed spec fn spec_node(self) -> NodeId {
+        self.target
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Move {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.spec_from() == from, r.spec_to() == to, r.spec_node() == target))]
     pub(crate) const fn new(from: Position, to: Position, target: NodeId) -> Self {
         Self { from, to, target }
     }
+}
 
+impl Move {
     /// Where the edge was.
     #[must_use]
     pub const fn from(&self) -> Position {

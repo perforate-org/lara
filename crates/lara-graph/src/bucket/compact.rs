@@ -27,6 +27,9 @@ use crate::outcome::{Move, Progress};
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{Extent, PageId, PageStore};
 use alloc::vec::Vec;
+use pick::Pick;
+
+mod pick;
 
 /// Paged buckets with this many live edges or fewer are packed back into a run. Half a page below
 /// the point where a run becomes paged, so a bucket near the line does not change form back and
@@ -118,27 +121,30 @@ pub(crate) fn plan<M: Memory>(d: Descriptor, store: &PageStore<M>) -> Planned {
             Descriptor::Paged(paged) if paged.live <= DEMOTE_AT => {
                 (Action::Demote(paged, live_edges(&d, store)), 0)
             }
-            Descriptor::Paged(paged) => match choose(&paged, store) {
-                // Absorbing the last page into the first leaves one page: a run.
-                PageAction::Merge((0, _), (second, _)) if second == last_page(&paged) => {
-                    (Action::Demote(paged, live_edges(&d, store)), 0)
+            Descriptor::Paged(paged) => {
+                let leaves = paged::leaves(&store.pages(), &paged);
+                match pick::page(&leaves, paged.stored) {
+                    Pick::Demote => (Action::Demote(paged, live_edges(&d, store)), 0),
+                    Pick::Merge(first, second) => {
+                        let (first, second) = (numbered(&leaves, first), numbered(&leaves, second));
+                        let edges = merged_edges(store, &paged, first, second);
+                        let action = PageAction::Merge(first, second);
+                        (Action::Page(paged, action, edges), first.0 * PAGE_SLOTS)
+                    }
+                    Pick::Hollow(number) => {
+                        let action = PageAction::Hollow(stored_u32(number));
+                        (Action::Page(paged, action, Vec::new()), 0)
+                    }
+                    Pick::Nothing => (Action::Page(paged, PageAction::Nothing, Vec::new()), 0),
                 }
-                PageAction::Merge(first, second) => {
-                    let edges = merged_edges(store, &paged, first, second);
-                    let action = PageAction::Merge(first, second);
-                    (Action::Page(paged, action, edges), first.0 * PAGE_SLOTS)
-                }
-                action @ (PageAction::Hollow(_) | PageAction::Nothing) => {
-                    (Action::Page(paged, action, Vec::new()), 0)
-                }
-            },
+            }
         }
     };
     let edges = match &action {
         Action::Unchanged(_) => &[][..],
         Action::Small(_, edges) | Action::Demote(_, edges) | Action::Page(_, _, edges) => edges,
     };
-    let moves = moves_to_front(edges, base);
+    let moves = pick::packed_moves(edges, base);
     Planned { action, moves }
 }
 
@@ -256,41 +262,6 @@ enum PageAction {
     Nothing,
 }
 
-/// The page-level action for `paged`, read-only.
-fn choose<M: Memory>(paged: &Paged, store: &PageStore<M>) -> PageAction {
-    let leaves = paged::leaves(&store.pages(), paged);
-    let last = stored_u32(leaves.len()) - 1;
-    let full = narrow(PAGE_SLOTS);
-    // The last page may be absorbed while the index is one level: shortening a deeper one would
-    // release index nodes and could make it shallower.
-    let partners = if leaves.len() <= usize::try_from(paged::FANOUT).unwrap_or(usize::MAX) {
-        last + 1
-    } else {
-        last
-    };
-    let live =
-        |number: u32, leaf: Leaf| slots::page_slots(paged, number) - u32::from(leaf.tombstones);
-    let candidates = (0u32..).zip(&leaves).take_while(|(n, _)| *n < last);
-    for (number, leaf) in candidates.filter(|(_, l)| l.page.is_some() && l.tombstones > 0) {
-        if leaf.tombstones == full {
-            return PageAction::Hollow(number);
-        }
-        let next = (number + 1..partners).find(|&n| leaf_at(&leaves, n).page.is_some());
-        if let Some(next) = next {
-            let (first, second) = (leaf_at(&leaves, number), leaf_at(&leaves, next));
-            if live(number, first) + live(next, second) <= PAGE_SLOTS {
-                return PageAction::Merge((number, first), (next, second));
-            }
-        }
-    }
-    PageAction::Nothing
-}
-
-/// The last data page of `paged`.
-fn last_page(paged: &Paged) -> u32 {
-    paged::data_pages(paged.stored) - 1
-}
-
 /// Applies a page-level action; returns the bucket after it and the data page it released (its
 /// entry left hollow), or `None` when there was nothing to do. Absorbing the last page shortens
 /// the bucket to the absorbing page's end: every page after it is hollow, and their entries are
@@ -308,15 +279,8 @@ fn page_step<M: Memory>(
         }
         PageAction::Merge(first, second) => {
             merge(store, &paged, (first, second), edges);
-            let after = if second.0 == last_page(&paged) {
-                Paged {
-                    stored: (first.0 + 1) * PAGE_SLOTS,
-                    ..paged
-                }
-            } else {
-                paged
-            };
-            Some((after, second.0))
+            let stored = pick::merged_stored(paged.stored, first.0, second.0);
+            Some((Paged { stored, ..paged }, second.0))
         }
         PageAction::Nothing => None,
     }
@@ -424,18 +388,11 @@ fn live_edges<M: Memory>(d: &Descriptor, store: &PageStore<M>) -> Vec<Neighbor> 
     edges
 }
 
-/// The moves of packing `edges` (in position order) to consecutive positions from `base`.
-fn moves_to_front(edges: &[Neighbor], base: u32) -> Vec<Move> {
-    (base..)
-        .zip(edges)
-        .filter(|(to, e)| e.position().index() != *to)
-        .map(|(to, e)| Move::new(e.position(), Position::new(to), e.node()))
-        .collect()
-}
-
-fn leaf_at(leaves: &[Leaf], number: u32) -> Leaf {
-    usize::try_from(number)
-        .ok()
-        .and_then(|i| leaves.get(i).copied())
-        .unwrap_or_else(|| crate::store::corrupt::corrupt("index entry"))
+/// Data page `number` with its index entry.
+fn numbered(leaves: &[Leaf], number: usize) -> (u32, Leaf) {
+    let leaf = leaves
+        .get(number)
+        .copied()
+        .unwrap_or_else(|| crate::store::corrupt::corrupt("index entry"));
+    (stored_u32(number), leaf)
 }

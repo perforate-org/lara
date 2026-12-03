@@ -124,6 +124,7 @@ const _: () = assert!((GROUP_SLOTS - 1) * RECORD_BYTES == 4096 && PAGES_PER_GROU
 
 /// One page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) struct PageId(u32);
 
 impl PageId {

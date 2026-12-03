@@ -29,6 +29,12 @@ deslop:
 kani:
     cargo kani -p {{crate}}
 
+# Verus proofs of the proved core: `bucket::rank` (how an edge's halves pair) and
+# `bucket::compact::pick` (a compaction step). Needs the pinned Verus stack
+# (`sh scripts/setup-verus-stack.sh`); not part of the gate.
+verus:
+    sh scripts/verus-0.2026.10.18 cargo verus verify -p {{crate}} --features verus -- --triggers-mode silent
+
 # Includes the public API snapshot (`tests/public_api.rs`).
 test:
     cargo test -p {{crate}} --all-features

@@ -11,9 +11,10 @@
 //!   entries; a full one-page run becomes the first data page without copying.
 
 use crate::bucket::descriptor::{
-    Beside, Descriptor, PAGE_SLOTS, Paged, Run, SLOT_BYTES, Slot, TOMBSTONE, run_class,
+    Beside, Descriptor, PAGE_SLOTS, Paged, Run, SLOT_BYTES, Slot, TINY_SLOTS, TOMBSTONE, run_class,
 };
 use crate::bucket::paged;
+use crate::bucket::rank;
 use crate::bucket::values::{self, Plane};
 use crate::id::{NodeId, Position};
 use crate::store::corrupt::corrupt;
@@ -84,11 +85,23 @@ pub(crate) fn hole<M: Memory>(
         return None;
     }
     match d {
-        Descriptor::Tiny(tiny) => reusable_hole(tiny.slots(), target).map(position),
+        Descriptor::Tiny(tiny) => {
+            let mut words = [TOMBSTONE; TINY_SLOTS];
+            for (word, slot) in words.iter_mut().zip(tiny.slots()) {
+                *word = slot.word();
+            }
+            let stored = words.get(..tiny.slots().len()).unwrap_or(&[]);
+            rank::reusable_hole(stored, Slot::Live(target).word()).map(position)
+        }
         Descriptor::Run(run) => {
             let bytes = view.read(run.extent.offset(), byte_len(u32::from(run.stored)));
-            let slots: Vec<Slot> = Slot::decode_all(&bytes).collect();
-            reusable_hole(&slots, target).map(position)
+            let words: Vec<u32> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&w| u32::from_le_bytes(w))
+                .collect();
+            rank::reusable_hole(&words, Slot::Live(target).word()).map(position)
         }
         Descriptor::Paged(paged) => paged_hole(view, paged, last_paged()),
     }
@@ -387,20 +400,6 @@ fn tiny_bytes(slots: &[Slot]) -> Vec<u8> {
 }
 
 // --- helpers -----------------------------------------------------------------------------------
-
-/// The first hole after the last live edge to `target`: filling it keeps equal-target edges in
-/// insertion order. `None` when there is no such hole.
-fn reusable_hole(slots: &[Slot], target: NodeId) -> Option<usize> {
-    let mut hole = None;
-    for (i, slot) in slots.iter().enumerate().rev() {
-        match slot {
-            Slot::Live(t) if *t == target => break,
-            Slot::Tombstone => hole = Some(i),
-            Slot::Live(_) => {}
-        }
-    }
-    hole
-}
 
 fn slot_offset(start: ByteOffset, slot: u32) -> ByteOffset {
     ByteOffset::new(start.get() + u64::from(slot) * u64::from(SLOT_BYTES))

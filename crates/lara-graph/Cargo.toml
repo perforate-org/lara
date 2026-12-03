@@ -18,11 +18,18 @@ default = []
 # Every ic-stable-structures memory (a `VirtualMemory` from a `MemoryManager`, say) is a
 # lara-graph memory.
 ic-stable-structures = ["dep:ic-stable-structures"]
+# Verification builds only (`just verus`): the real Verus macros and vstd. A plain build reads
+# the proved core as ordinary Rust.
+verus = ["dep:vstd"]
 
 [dependencies]
 ic-stable-structures = { version = "0.7", optional = true }
+vstd = { version = "=0.0.0-2026-10-18-0147", optional = true, default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 expect-test = "1.5"
 public-api = "0.52"
 rustdoc-json = "0.9"
+
+[package.metadata.verus]
+verify = true

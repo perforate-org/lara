@@ -1,4 +1,4 @@
-# The gate on every push and pull request; Kani's proofs too. On main, canbench checks that the
+# The gate on every push and pull request; Kani's and Verus's proofs too. On main, canbench checks that the
 # committed instruction counts are what the code measures now.
 name: CI
 
@@ -52,6 +52,22 @@ jobs:
         with:
           kani-version: "0.67.0"
           args: -p lara-graph
+
+  verus:
+    name: Verus proofs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      # The pinned release, with the vstd its proofs were built against in its cargo home.
+      - uses: actions/cache@v4
+        with:
+          path: .tools/verus-0.2026.10.18.7d82994
+          key: verus-0.2026.10.18.7d82994-${{ runner.os }}-${{ hashFiles('crates/lara-graph/Cargo.toml') }}
+      - run: sh scripts/setup-verus-stack.sh
+      - run: just verus
 
   canbench:
     name: canbench results are current

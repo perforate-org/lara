@@ -5,6 +5,7 @@
 pub(crate) mod compact;
 pub(crate) mod descriptor;
 pub(crate) mod paged;
+pub(crate) mod rank;
 pub(crate) mod slots;
 pub(crate) mod stored;
 pub(crate) mod target_index;

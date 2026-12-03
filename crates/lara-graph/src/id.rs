@@ -4,6 +4,8 @@
 use core::cmp::Ordering;
 use core::fmt;
 use core::num::{NonZeroU16, NonZeroU32};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// A node: a local node, or a proxy for a node another graph holds. Local nodes are dense: a
 /// graph with `n` of them has ids `0..n`, below 2^31. Proxies have the top bit set: the graph's
@@ -339,17 +341,21 @@ impl EdgeLabel {
 /// A position in one `(node, label)` bucket. Positions count removed edges, so an edge keeps
 /// its position until the bucket is compacted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub struct Position(u32);
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Position {
     /// The position `index`.
     #[must_use]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r.spec_index() == index))]
     pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
     /// The index of this position.
     #[must_use]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.spec_index()))]
     pub const fn index(self) -> u32 {
         self.0
     }
@@ -359,11 +365,13 @@ impl Position {
 /// its position. The node, label and direction are the read's own; [`EdgeRef`] names the same
 /// half on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub struct Neighbor {
     position: Position,
     target: NodeId,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Neighbor {
     pub(crate) const fn new(position: Position, target: NodeId) -> Self {
         Self { position, target }
@@ -371,16 +379,49 @@ impl Neighbor {
 
     /// The entry's position in its bucket.
     #[must_use]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.spec_position()))]
     pub const fn position(&self) -> Position {
         self.position
     }
 
     /// The neighbour: the node at the edge's other end.
     #[must_use]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == self.spec_node()))]
     pub const fn node(&self) -> NodeId {
         self.target
     }
 }
+
+// What Verus sees of a position and an entry (`bucket::compact::pick`).
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// A node id is opaque to the proofs.
+#[verifier::external_type_specification]
+#[verifier::external_body]
+#[expect(unreachable_pub, reason = "Verus wants the proxy as visible as `NodeId`")]
+pub struct ExNodeId(NodeId);
+
+impl Position {
+    /// The index, as proofs see it.
+    pub closed spec fn spec_index(self) -> u32 {
+        self.0
+    }
+}
+
+impl Neighbor {
+    /// The position, as proofs see it.
+    pub closed spec fn spec_position(self) -> Position {
+        self.position
+    }
+
+    /// The neighbour, as proofs see it.
+    pub closed spec fn spec_node(self) -> NodeId {
+        self.target
+    }
+}
+
+} // verus!
 
 /// One half of an edge: its entry in one bucket. A directed edge `u → v` has an
 /// [`Direction::Outgoing`] half at `u` and an [`Direction::Incoming`] half at `v`; an undirected

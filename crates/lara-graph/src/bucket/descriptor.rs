@@ -70,6 +70,8 @@ use crate::store::corrupt::corrupt;
 use crate::store::page_store::{ByteClass, EXTENT_BYTES, EXTENT_FREE_BITS, Extent, PAGE_BYTES};
 use crate::store::units::ByteOffset;
 use core::num::NonZeroU32;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::verus_spec;
 
 /// Bytes per full descriptor, as a header holds it.
 pub(crate) const DESCRIPTOR_BYTES: usize = 14;
@@ -86,6 +88,7 @@ const _: () = assert!(LISTED_FREE_BITS & !EXTENT_FREE_BITS == 0 && LISTED_FREE_B
 /// bytes.
 pub(crate) const TINY_SLOTS: usize = 2;
 /// Slots in a page, and in the largest run.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) const PAGE_SLOTS: u32 = 1024;
 /// Bytes per slot.
 pub(crate) const SLOT_BYTES: u32 = 4;
@@ -112,13 +115,19 @@ pub(crate) enum Slot {
 
 /// The stored value of a tombstone: zero, the complement of no node's index (an edge stores its
 /// target's complement), so a slot decodes with one comparison and zeroed bytes read as holes.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) const TOMBSTONE: u32 = 0;
 
 impl Slot {
     pub(crate) fn encode(self) -> [u8; 4] {
+        self.word().to_le_bytes()
+    }
+
+    /// The stored word: [`TOMBSTONE`], or the target's complement.
+    pub(crate) fn word(self) -> u32 {
         match self {
-            Self::Live(v) => v.complement().get().to_le_bytes(),
-            Self::Tombstone => TOMBSTONE.to_le_bytes(),
+            Self::Live(v) => v.complement().get(),
+            Self::Tombstone => TOMBSTONE,
         }
     }
 

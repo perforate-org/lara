@@ -36,6 +36,8 @@ use crate::store::txn::SpanTxn;
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 use core::ops::{ControlFlow, Range};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::verus_spec;
 
 mod growth;
 
@@ -43,8 +45,10 @@ pub(crate) use growth::append_page;
 
 /// Bytes per index entry.
 const ENTRY: usize = 8;
-const ENTRY_BYTES: u32 = 8;
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+pub(crate) const ENTRY_BYTES: u32 = 8;
 /// Entries per index page.
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) const FANOUT: u32 = 4096 / ENTRY_BYTES;
 /// The first-hole slot of a page without holes.
 pub(crate) const NO_HOLE: u16 = 1024;
@@ -56,6 +60,7 @@ pub(crate) const NO_HOLE: u16 = 1024;
 /// An entry above the bottom level is read as one too: its page is the child node, and its count
 /// is how many of the child's entries have a fillable hole below them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) struct Leaf {
     pub(crate) page: Option<PageId>,
     pub(crate) tombstones: u16,
