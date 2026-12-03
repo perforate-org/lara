@@ -39,7 +39,7 @@ use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
 use crate::store::txn::Allocator;
 #[cfg(verus_keep_ghost)]
-use crate::store::txn::{admits, held, sound, token};
+use crate::store::txn::{held, sound, token};
 use crate::store::units::{ByteOffset, Overflow};
 
 #[cfg(verus_keep_ghost)]
@@ -59,6 +59,7 @@ impl<M: Memory> Allocator for PageStore<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
+            use_type_invariant(class);
         }
         let pool = self.pool;
         let r = super::allocator::allocate(self, class, pool);
@@ -279,7 +280,6 @@ proof fn lemma_names<M: Memory>(s: &PageStore<M>)
         sound(s) == valid(view(s)),
         held(s) == allocated(view(s)),
         forall|e: Extent| #[trigger] token(e) == key(e),
-        forall|c: ByteClass| #[trigger] admits(c) == (c.0 <= 13),
 {
 }
 

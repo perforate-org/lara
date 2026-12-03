@@ -195,7 +195,7 @@ impl Extent {
     /// The `index`-th extent of `class` in `page`, `index` below the class's extents per page.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            class.0 < 13,
+            class.spec_id() < 13,
             index < class::per(class),
         ensures
             r.spec_page() == page,
@@ -257,14 +257,14 @@ impl Extent {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r.spec_page() == page,
-            r.spec_class().0 == 13,
+            r.spec_class().spec_id() == 13,
             r.spec_start() == 0,
     ))]
     pub(crate) const fn whole(page: PageId) -> Self {
         Self {
             page,
             start: 0,
-            class: ByteClass::PAGE,
+            class: ByteClass::page(),
         }
     }
 }
@@ -293,7 +293,7 @@ impl Extent {
         let code = if self.class.is_slab() {
             u64::from(self.index() >> INDEX_BITS)
         } else {
-            u64::from(self.class.0) + 1
+            u64::from(self.class.id()) + 1
         };
         let word = u64::from(self.page.0)
             | (u64::from(self.index() & ((1 << INDEX_BITS) - 1)) << PAGE_BITS)

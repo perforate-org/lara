@@ -111,8 +111,8 @@ pub(in crate::store::page_store) open spec fn link_canon(x: Option<PageId>) -> b
 /// head not the sentinel.
 pub(in crate::store::page_store) open spec fn slots_canon(class: ByteClass, slots: Slots) -> bool {
     match slots {
-        Slots::Bitmap(_) => class.0 != 0,
-        Slots::Slab { head, bump } => class.0 == 0 && bump <= 256 && head != Some(0xFFFFu16),
+        Slots::Bitmap(_) => class.spec_id() != 0,
+        Slots::Slab { head, bump } => class.spec_id() == 0 && bump <= 256 && head != Some(0xFFFFu16),
     }
 }
 
@@ -122,7 +122,7 @@ pub(in crate::store::page_store) open spec fn record_canon(r: PageRecord) -> boo
         PageRecord::Free { next } => link_canon(next),
         PageRecord::Whole => true,
         PageRecord::Chunk { class, prev, next, slots, .. } => {
-            &&& class.0 < 13
+            &&& class.spec_id() < 13
             &&& link_canon(prev)
             &&& link_canon(next)
             &&& slots_canon(class, slots)
@@ -317,7 +317,7 @@ mod proofs {
                 slots,
                 ..
             } => {
-                class.0 < ByteClass::PAGE.0
+                class.id() < ByteClass::PAGE_ID
                     && link(prev)
                     && link(next)
                     && match slots {
@@ -337,7 +337,9 @@ mod proofs {
             0 => PageRecord::Free { next: any_link() },
             1 => PageRecord::Whole,
             _ => {
-                let class = ByteClass(kani::any());
+                let Some(class) = ByteClass::from_id(kani::any()) else {
+                    return;
+                };
                 let slots = if kani::any() {
                     Slots::Bitmap(kani::any())
                 } else {
@@ -370,7 +372,7 @@ mod proofs {
         let bytes: [u8; 32] = kani::any();
         let [kind, class, .., pool, _, _, _] = bytes;
         kani::assume(kind == KIND_FREE || kind == KIND_WHOLE || kind == KIND_CHUNK);
-        kani::assume(kind != KIND_CHUNK || (class < ByteClass::PAGE.0 && pool <= 1));
+        kani::assume(kind != KIND_CHUNK || (class < ByteClass::PAGE_ID && pool <= 1));
         assert!(canonical(PageRecord::decode(bytes)));
     }
 }

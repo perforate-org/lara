@@ -37,7 +37,7 @@ fn check<M: Memory>(store: &PageStore<M>, live: &[Extent]) {
         .into_iter()
         .flat_map(|pool| (0..ByteClass::CHUNK_CLASSES).map(move |at| (pool, at)))
     {
-        let class = ByteClass(u8::try_from(at).unwrap());
+        let class = ByteClass::from_id(u8::try_from(at).unwrap()).unwrap();
         let mut prev = None;
         let mut cursor = store.partial_head(lane(pool, class));
         while let Some(page) = cursor {

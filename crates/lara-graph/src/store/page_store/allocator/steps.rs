@@ -518,7 +518,7 @@ pub(super) proof fn lemma_tally_none(slots: Slots, per: u16, free: Seq<u16>, n: 
 pub(super) proof fn lemma_open_head(v: DirView, w: Lists, class: ByteClass, pool: Pool, h: PageId)
     requires
         holds(v, w),
-        class.0 < 13,
+        class.spec_id() < 13,
         (v.heads)(lane_of(pool, class)) == Some(h),
     ensures
         h.0 < v.minted,
@@ -537,8 +537,8 @@ pub(super) proof fn lemma_open_head(v: DirView, w: Lists, class: ByteClass, pool
     let c = head_chunk(h, (v.records)(h.0), pool);
     match (v.records)(h.0) {
         PageRecord::Chunk { class: c2, pool: p2, .. } => {
-            assert(c2.0 == class.0);
-            assert(c2 == class);
+            assert(c2.spec_id() == class.spec_id());
+            crate::store::page_store::class::lemma_same_class(c2, class);
             assert(p2 == pool);
         },
         _ => {},
@@ -554,7 +554,7 @@ pub(super) proof fn lemma_open_head(v: DirView, w: Lists, class: ByteClass, pool
 pub(super) proof fn lemma_open_fresh(v0: DirView, v1: DirView, w: Lists, class: ByteClass, pool: Pool, p: PageId)
     requires
         holds(v0, w),
-        class.0 < 13,
+        class.spec_id() < 13,
         (v0.heads)(lane_of(pool, class)) == None::<PageId>,
         took_page(v0, v1, Ok(p)),
     ensures
@@ -569,7 +569,7 @@ pub(super) proof fn lemma_open_fresh(v0: DirView, v1: DirView, w: Lists, class: 
     let l = lane_of(pool, class);
     let empty = Seq::<u16>::empty();
     assert forall|i: u16| !#[trigger] taken(c.slots, per(class), empty, i) by {
-        if class.0 != 0 {
+        if class.spec_id() != 0 {
             let x = i as u128;
             assert((0u128 >> x) & 1 == 0) by (bit_vector);
         }
@@ -629,7 +629,7 @@ pub(super) proof fn lemma_take(v: DirView, w: Lists, c: OpenChunk, c2: OpenChunk
         forall|i: u16| i != index ==> taken(c2.slots, per(class), free2, i) == taken(c.slots, per(class), (w.slabs)(c.page.0), i),
     ensures
         checked_out(v, Lists { slabs: put(w.slabs, c.page.0, free2), ..w }, c2, class),
-        grew(overlay(v, c, class), w.slabs, overlay(v, c2, class), put(w.slabs, c.page.0, free2), (c.page.0, class.0, index)),
+        grew(overlay(v, c, class), w.slabs, overlay(v, c2, class), put(w.slabs, c.page.0, free2), (c.page.0, class.spec_id(), index)),
 {
     lemma_class(class);
     let p = c.page.0;
@@ -654,7 +654,7 @@ pub(super) proof fn lemma_take(v: DirView, w: Lists, c: OpenChunk, c2: OpenChunk
     assert forall|q: u32| q < o2.minted && Some(p) != Some(q) implies #[trigger] filed(o2, w2, q) by {
         assert(filed(o1, w, q));
     }
-    assert forall|k: Key| #[trigger] owns(o2, w2.slabs, k) == (owns(o1, w.slabs, k) || k == (p, class.0, index)) by {
+    assert forall|k: Key| #[trigger] owns(o2, w2.slabs, k) == (owns(o1, w.slabs, k) || k == (p, class.spec_id(), index)) by {
         if k.0 == p && k.2 != index {
             assert(taken(c2.slots, per(class), free2, k.2) == taken(c.slots, per(class), (w.slabs)(p), k.2));
         }

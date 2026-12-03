@@ -15,7 +15,7 @@ use super::PAGE_BYTES;
 /// bitmap, so its pages are slabs instead (see [`Slots`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) struct ByteClass(pub(crate) u8);
+pub(crate) struct ByteClass(u8);
 
 /// Bytes of each class, by id; ids past a page's read as a page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -35,18 +35,41 @@ impl ByteClass {
     pub(crate) const PAGE_ID: u8 = 13;
     /// Chunk classes, i.e. classes below a page.
     pub(super) const CHUNK_CLASSES: u64 = 13;
+}
+
+// Outside what Verus checks, which reads a constant's value from its body; each is a class, as
+// [`ByteClass`]'s invariant has it, checked below as it compiles.
+impl ByteClass {
     pub(crate) const PAGE: Self = Self(Self::PAGE_ID);
     /// The smallest class: 16 bytes.
     pub(crate) const SMALLEST: Self = Self(0);
-}
-
-impl ByteClass {
     /// 32 bytes.
     pub(crate) const B32: Self = Self(1);
     /// 48 bytes: bucket headers.
     pub(crate) const B48: Self = Self(2);
+}
 
-    /// The smallest class holding `bytes`; `None` past a page.
+// The smallest class's id, 0, is one trivially.
+const _: () = assert!(
+    ByteClass::PAGE.0 <= ByteClass::PAGE_ID
+        && ByteClass::B32.0 <= ByteClass::PAGE_ID
+        && ByteClass::B48.0 <= ByteClass::PAGE_ID
+);
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl ByteClass {
+    /// A whole page's class, as [`Self::PAGE`] is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.spec_id() == 13,
+    ))]
+    pub(crate) const fn page() -> Self {
+        Self(Self::PAGE_ID)
+    }
+
+    /// The smallest class holding `bytes`; `None` past a page. Trusted to make a class no larger
+    /// than a page, checked by Kani (`classes_for_bytes_are_classes`).
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     pub(crate) fn for_bytes(bytes: u32) -> Option<Self> {
         if bytes > PAGE_BYTES {
             return None;
@@ -72,10 +95,23 @@ impl ByteClass {
         Some(Self(id))
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(c) ==> c.spec_id() == id,
+            r is None ==> id > 13,
+    ))]
     pub(crate) fn from_id(id: u8) -> Option<Self> {
-        (id <= Self::PAGE_ID).then_some(Self(id))
+        if id <= Self::PAGE_ID {
+            Some(Self(id))
+        } else {
+            None
+        }
     }
 
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_id(),
+    ))]
     pub(crate) const fn id(self) -> u8 {
         self.0
     }
@@ -104,7 +140,7 @@ impl ByteClass {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r == (self.0 == 13),
+            r == (self.spec_id() == 13),
     ))]
     pub(crate) const fn is_page(self) -> bool {
         self.0 == Self::PAGE_ID
@@ -125,16 +161,16 @@ impl ByteClass {
     /// Whether the class's pages are slabs rather than bitmaps.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r == (self.0 == 0),
+            r == (self.spec_id() == 0),
     ))]
     pub(super) const fn is_slab(self) -> bool {
-        self.0 == Self::SMALLEST.0
+        self.0 == 0
     }
 
     /// Position of this chunk class among the partial-list heads.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r == self.0,
+            r == self.spec_id(),
     ))]
     pub(super) fn lane(self) -> u64 {
         u64::from(self.0)
@@ -147,24 +183,46 @@ verus! {
 /// What a freed slab extent's link bytes decode to ([`read_slab_link`] defines it).
 pub(in crate::store::page_store) uninterp spec fn slab_of(bytes: Seq<u8>) -> Option<u16>;
 
+impl ByteClass {
+    /// The class's id.
+    pub(crate) closed spec fn spec_id(self) -> u8 {
+        self.0
+    }
+
+    /// A class is a chunk class or a page. Its id is private to this module, where verified code
+    /// makes classes only so, as do the trusted makers: [`ByteClass::for_bytes`] (checked by Kani),
+    /// [`CODES`] and the constants (checked as they compile).
+    #[verifier::type_invariant]
+    pub(crate) open spec fn within_a_page(self) -> bool {
+        self.spec_id() <= 13
+    }
+}
+
+/// A class is its id.
+pub(crate) broadcast proof fn lemma_same_class(a: ByteClass, b: ByteClass)
+    ensures
+        #[trigger] a.spec_id() == #[trigger] b.spec_id() ==> a == b,
+{
+}
+
 /// Bytes of class `c`, as [`ByteClass::bytes`] reads them.
 pub(crate) open spec fn bytes(c: ByteClass) -> u32 {
-    CLASS_BYTES[(c.0 & 15) as int] as u32
+    CLASS_BYTES[(c.spec_id() & 15) as int] as u32
 }
 
 /// Extents of class `c` a page holds, as [`ByteClass::per_page`] reads them.
 pub(crate) open spec fn per(c: ByteClass) -> u16 {
-    if c.0 < 14 { CLASS_PER_PAGE[c.0 as int] } else { 1 }
+    if c.spec_id() < 14 { CLASS_PER_PAGE[c.spec_id() as int] } else { 1 }
 }
 
 /// A chunk class's extents fit their page, at least two of them, and none past 256.
 pub(super) proof fn lemma_class(c: ByteClass)
     requires
-        c.0 < 13,
+        c.spec_id() < 13,
     ensures
-        c.0 & 15 == c.0,
+        c.spec_id() & 15 == c.spec_id(),
         2 <= per(c) <= 256,
-        c.0 != 0 ==> per(c) <= 128,
+        c.spec_id() != 0 ==> per(c) <= 128,
         16 <= bytes(c),
         per(c) * bytes(c) <= 4096,
 {
@@ -240,6 +298,19 @@ pub(super) const CODES: [Code; 16] = [
     code(13, 0, 0, 4096),
 ];
 
+// Every code names a class, as [`ByteClass`]'s invariant has it.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "evaluated as it compiles, below the table's length"
+)]
+const _: () = {
+    let mut code = 0;
+    while code < CODES.len() {
+        assert!(CODES[code].class.0 <= ByteClass::PAGE_ID);
+        code += 1;
+    }
+};
+
 const fn code_of_page() -> Code {
     code(ByteClass::PAGE_ID, 0, 0, 4096)
 }
@@ -279,7 +350,7 @@ impl Slots {
     /// A fresh page's: nothing allocated.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r == (if class.0 == 0 { Slots::Slab { head: None, bump: 0 } } else { Slots::Bitmap(0) }),
+            r == (if class.spec_id() == 0 { Slots::Slab { head: None, bump: 0 } } else { Slots::Bitmap(0) }),
     ))]
     pub(super) const fn fresh(class: ByteClass) -> Self {
         if class.is_slab() {
@@ -367,5 +438,13 @@ mod proofs {
         let link = kani::any::<bool>().then_some(index);
         assert_eq!(read_slab_link(slab_link_bytes(link)), link);
         assert_ne!(read_slab_link(kani::any()), Some(NO_SLAB_LINK));
+    }
+
+    /// Whatever the size, the class for it is a chunk class or a page.
+    #[kani::proof]
+    fn classes_for_bytes_are_classes() {
+        if let Some(class) = ByteClass::for_bytes(kani::any()) {
+            assert!(class.0 <= ByteClass::PAGE_ID);
+        }
     }
 }

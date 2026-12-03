@@ -173,7 +173,7 @@ pub(super) trait Directory {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         valid(view(old(dir))),
-        class.0 <= 13,
+        class.spec_id() <= 13,
     ensures
         valid(view(final(dir))),
         match r {
@@ -217,7 +217,12 @@ pub(super) fn allocate<D: Directory>(
             lemma_grew_set(v0, w.slabs, view(dir), w2.slabs, (page.0, 13u8, 0u16));
             lemma_allocated(view(dir), w2);
         }
-        return Ok(Extent::whole(page));
+        let whole = Extent::whole(page);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            super::class::lemma_same_class(whole.spec_class(), class);
+        }
+        return Ok(whole);
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(w));
@@ -260,7 +265,7 @@ pub(super) fn allocate<D: Directory>(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         valid(view(old(dir))),
-        class.0 <= 13,
+        class.spec_id() <= 13,
     ensures
         valid(view(final(dir))),
         match r {
@@ -288,7 +293,7 @@ pub(super) fn allocate_many<D: Directory>(
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 valid(view(dir)),
-                class.0 == 13,
+                class.spec_id() == 13,
                 out@.len() <= count,
                 added(a0, allocated(view(dir)), out@, class),
             decreases count - out@.len(),
@@ -310,7 +315,7 @@ pub(super) fn allocate_many<D: Directory>(
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             valid(view(dir)),
-            class.0 < 13,
+            class.spec_id() < 13,
             out@.len() <= count,
             added(a0, allocated(view(dir)), out@, class),
         decreases count - out@.len(),
@@ -330,7 +335,7 @@ pub(super) fn allocate_many<D: Directory>(
         Ghost(a0): Ghost<ISet<Key>>
     requires
         valid(view(old(dir))),
-        class.0 < 13,
+        class.spec_id() < 13,
         old(out)@.len() < count,
         added(a0, allocated(view(old(dir))), old(out)@, class),
     ensures
@@ -375,7 +380,7 @@ fn fill_chunk<D: Directory>(
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             view(dir) == v1,
-            class.0 < 13,
+            class.spec_id() < 13,
             chunk.page == page,
             checked_out(v1, wc, chunk, class),
             chunk_canon(chunk, class),
@@ -408,7 +413,7 @@ fn fill_chunk<D: Directory>(
         proof! {
             lemma_take(v1, wc, c1, chunk, class, free2, index);
             let wt = Lists { slabs: put(wc.slabs, page.0, free2), ..wc };
-            lemma_grew_set(overlay(v1, c1, class), wc.slabs, overlay(v1, chunk, class), wt.slabs, (page.0, class.0, index));
+            lemma_grew_set(overlay(v1, c1, class), wc.slabs, overlay(v1, chunk, class), wt.slabs, (page.0, class.spec_id(), index));
             lemma_key_at(page, index, class);
             wc = wt;
         }
@@ -481,7 +486,7 @@ pub(super) fn release<D: Directory>(dir: &mut D, extent: Extent) {
             prev,
             next,
             slots,
-        } if c.0 == class.0 => {
+        } if c.id() == class.id() => {
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_release_open(v0, w, page, class);
@@ -617,7 +622,7 @@ enum Listing {
         Ghost(w): Ghost<Lists>
     requires
         holds(view(old(dir)), w),
-        class.0 < 13,
+        class.spec_id() < 13,
     ensures
         match r {
             Ok(c) => {
@@ -689,7 +694,7 @@ fn open_chunk<D: Directory>(
 /// when it has a free one too.
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
-        class.0 < 13,
+        class.spec_id() < 13,
         settle_ready(view(old(dir)), *old(chunk), class),
         chunk_canon(*old(chunk), class),
     ensures
@@ -718,7 +723,7 @@ fn settle<D: Directory>(dir: &mut D, class: ByteClass, chunk: &mut OpenChunk) {
     with
         Ghost(free): Ghost<Seq<u16>> -> free2: Ghost<Seq<u16>>
     requires
-        class.0 < 13,
+        class.spec_id() < 13,
         old(chunk).used < per(class),
         slots_ok(view(dir), old(chunk).page.0, class, old(chunk).used, old(chunk).slots, free),
         chunk_canon(*old(chunk), class),
@@ -830,7 +835,7 @@ fn take_slot<D: Directory>(dir: &D, class: ByteClass, chunk: &mut OpenChunk) -> 
         Ghost(class): Ghost<ByteClass>,
         Ghost(free): Ghost<Seq<u16>>
     requires
-        class.0 < 13,
+        class.spec_id() < 13,
         slots_ok(view(old(dir)), old(chunk).page.0, class, old(chunk).used, old(chunk).slots, free),
         taken(old(chunk).slots, per(class), free, index),
         chunk_canon(*old(chunk), class),

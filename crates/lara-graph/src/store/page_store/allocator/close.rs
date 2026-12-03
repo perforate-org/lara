@@ -372,7 +372,7 @@ pub(super) proof fn lemma_release_open(v: DirView, w: Lists, p: PageId, class: B
         p.0 < v.minted,
         is_chunk((v.records)(p.0)),
         match (v.records)(p.0) {
-            PageRecord::Chunk { class: c2, .. } => c2.0 == class.0,
+            PageRecord::Chunk { class: c2, .. } => c2.spec_id() == class.spec_id(),
             _ => false,
         },
     ensures
@@ -385,7 +385,7 @@ pub(super) proof fn lemma_release_open(v: DirView, w: Lists, p: PageId, class: B
     assert(page_ok(v, p.0, (w.slabs)(p.0), None::<u32> == Some(p.0)));
     match r {
         PageRecord::Chunk { class: c2, .. } => {
-            assert(c2 == class);
+            crate::store::page_store::class::lemma_same_class(c2, class);
         },
         _ => {},
     }
@@ -434,7 +434,7 @@ pub(super) proof fn lemma_untake(
         forall|i: u16| i != index ==> taken(c2.slots, per(class), free2, i) == taken(c.slots, per(class), (w.slabs)(c.page.0), i),
     ensures
         checked_out(v2, Lists { slabs: put(w.slabs, c.page.0, free2), ..w }, c2, class),
-        shrank(overlay(v, c, class), w.slabs, overlay(v2, c2, class), put(w.slabs, c.page.0, free2), (c.page.0, class.0, index)),
+        shrank(overlay(v, c, class), w.slabs, overlay(v2, c2, class), put(w.slabs, c.page.0, free2), (c.page.0, class.spec_id(), index)),
 {
     lemma_class(class);
     let p = c.page.0;
@@ -462,7 +462,7 @@ pub(super) proof fn lemma_untake(
     assert forall|q: u32| q < o2.minted && Some(p) != Some(q) implies #[trigger] filed(o2, w2, q) by {
         assert(filed(o1, w, q));
     }
-    assert forall|k: Key| #[trigger] owns(o2, w2.slabs, k) == (owns(o1, w.slabs, k) && k != (p, class.0, index)) by {
+    assert forall|k: Key| #[trigger] owns(o2, w2.slabs, k) == (owns(o1, w.slabs, k) && k != (p, class.spec_id(), index)) by {
         if k.0 == p && k.2 != index {
             assert(taken(c2.slots, per(class), free2, k.2) == taken(c.slots, per(class), (w.slabs)(p), k.2));
         }
@@ -738,10 +738,10 @@ pub(super) proof fn lemma_settle_after_take(
     ensures
         settle_ready(v1, c2, class),
         holds(settled(v1, class, c2), w3),
-        !allocated_with(v0, w.slabs).contains((c1.page.0, class.0, index)),
-        allocated_with(settled(v1, class, c2), w3.slabs) == allocated_with(v0, w.slabs).insert((c1.page.0, class.0, index)),
+        !allocated_with(v0, w.slabs).contains((c1.page.0, class.spec_id(), index)),
+        allocated_with(settled(v1, class, c2), w3.slabs) == allocated_with(v0, w.slabs).insert((c1.page.0, class.spec_id(), index)),
 {
-    let k = (c1.page.0, class.0, index);
+    let k = (c1.page.0, class.spec_id(), index);
     let wt = Lists { slabs: put(w1.slabs, c1.page.0, free2), ..w1 };
     lemma_take(v1, w1, c1, c2, class, free2, index);
     let w3 = lemma_settle(v1, wt, c2, class);
@@ -754,10 +754,10 @@ pub(super) proof fn lemma_settle_after_take(
 /// The key of extent `index` of `class` in `page`.
 pub(super) proof fn lemma_key_at(page: PageId, index: u16, class: ByteClass)
     requires
-        class.0 < 13,
+        class.spec_id() < 13,
     ensures
         forall|e: Extent| e.spec_page() == page && e.spec_class() == class && e.spec_start() == index * bytes(class)
-            ==> #[trigger] key(e) == (page.0, class.0, index),
+            ==> #[trigger] key(e) == (page.0, class.spec_id(), index),
 {
     lemma_class(class);
     vstd::arithmetic::div_mod::lemma_div_multiples_vanish(index as int, bytes(class) as int);

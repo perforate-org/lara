@@ -47,7 +47,7 @@ pub(in crate::store::page_store) open spec fn with_record(v: DirView, page: u32,
 
 /// The partial list of `pool`'s chunk pages of `class`.
 pub(in crate::store::page_store) open spec fn lane_of(pool: Pool, class: ByteClass) -> u64 {
-    ((if pool == Pool::Edges { 0u64 } else { 13u64 }) + class.0) as u64
+    ((if pool == Pool::Edges { 0u64 } else { 13u64 }) + class.spec_id()) as u64
 }
 
 pub(in crate::store::page_store) open spec fn is_free(r: PageRecord) -> bool {
@@ -177,8 +177,8 @@ pub(in crate::store::page_store) open spec fn tally(slots: Slots, per: u16, free
 pub(in crate::store::page_store) open spec fn slots_ok(v: DirView, page: u32, class: ByteClass, used: u16, slots: Slots, free: Seq<u16>) -> bool {
     &&& used == tally(slots, per(class), free, per(class) as nat)
     &&& match slots {
-        Slots::Bitmap(_) => class.0 != 0,
-        Slots::Slab { head, bump } => class.0 == 0 && bump <= 256 && slab_chain(v, page, head, bump, free),
+        Slots::Bitmap(_) => class.spec_id() != 0,
+        Slots::Slab { head, bump } => class.spec_id() == 0 && bump <= 256 && slab_chain(v, page, head, bump, free),
     }
 }
 
@@ -429,7 +429,7 @@ pub(in crate::store::page_store) open spec fn lane_chain(v: DirView, lane: u64, 
 pub(in crate::store::page_store) open spec fn page_ok(v: DirView, page: u32, free: Seq<u16>, open: bool) -> bool {
     match (v.records)(page) {
         PageRecord::Chunk { class, used, slots, .. } => {
-            &&& class.0 < 13
+            &&& class.spec_id() < 13
             &&& (open || 1 <= used)
             &&& used <= per(class)
             &&& slots_ok(v, page, class, used, slots, free)
@@ -483,7 +483,7 @@ pub(in crate::store::page_store) open spec fn owns(v: DirView, slabs: spec_fn(u3
     &&& k.0 < v.minted
     &&& match (v.records)(k.0) {
         PageRecord::Whole => k.1 == 13 && k.2 == 0,
-        PageRecord::Chunk { class, slots, .. } => k.1 == class.0 && taken(slots, per(class), slabs(k.0), k.2),
+        PageRecord::Chunk { class, slots, .. } => k.1 == class.spec_id() && taken(slots, per(class), slabs(k.0), k.2),
         PageRecord::Free { .. } => false,
     }
 }
@@ -499,7 +499,7 @@ pub(in crate::store::page_store) open spec fn allocated(v: DirView) -> ISet<Key>
 
 /// An extent's key.
 pub(in crate::store::page_store) open spec fn key(e: Extent) -> Key {
-    (e.spec_page().0, e.spec_class().0, (e.spec_start() as int / bytes(e.spec_class()) as int) as u16)
+    (e.spec_page().0, e.spec_class().spec_id(), (e.spec_start() as int / bytes(e.spec_class()) as int) as u16)
 }
 
 // --- an open chunk page ------------------------------------------------------------------------
@@ -512,7 +512,7 @@ pub(super) open spec fn overlay(v: DirView, c: OpenChunk, class: ByteClass) -> D
 /// Chunk page `c` of `class` is open: written back as it stands, the directory would be well
 /// formed but for `c` itself, which may be full and listed, or empty.
 pub(super) open spec fn checked_out(v: DirView, w: Lists, c: OpenChunk, class: ByteClass) -> bool {
-    &&& class.0 < 13
+    &&& class.spec_id() < 13
     &&& c.page.0 < v.minted
     &&& holds_x(overlay(v, c, class), w, Some(c.page.0))
     &&& c.listed() == (w.lanes)(lane_of(c.pool, class)).contains(c.page.0)
@@ -534,7 +534,7 @@ pub(super) open spec fn fresh_chunk(p: PageId, pool: Pool, class: ByteClass) -> 
         used: 0,
         prev: None,
         next: None,
-        slots: if class.0 == 0 { Slots::Slab { head: None, bump: 0 } } else { Slots::Bitmap(0) },
+        slots: if class.spec_id() == 0 { Slots::Slab { head: None, bump: 0 } } else { Slots::Bitmap(0) },
         listing: Listing::Unlisted,
     }
 }

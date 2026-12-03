@@ -20,8 +20,7 @@
 //! the allocator holding what it held at its start.
 //!
 //! Trusted, not proved: that the transaction's fields change only through these calls (they are
-//! private, and the struct, holding a mutable borrow, is outside what Verus checks), and that each
-//! request meets the allocator's precondition (`admits`), which the unverified callers pass.
+//! private, and the struct, holding a mutable borrow, is outside what Verus checks).
 
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -41,9 +40,6 @@ pub(crate) uninterp spec fn held<A: ?Sized>(a: &A) -> ISet<Token>;
 
 /// What extent `e` is called in what its allocator holds.
 pub(crate) uninterp spec fn token<E>(e: E) -> Token;
-
-/// Whether `request` is one an allocator serves.
-pub(crate) uninterp spec fn admits<R>(request: R) -> bool;
 
 /// The names of the extents in `s`.
 pub(crate) open spec fn tokens<A: Allocator + ?Sized>(s: Seq<A::Extent>) -> ISet<Token> {
@@ -76,7 +72,6 @@ pub(crate) trait Allocator {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             sound(old(self)),
-            admits(request),
         ensures
             sound(final(self)),
             match r {
@@ -137,7 +132,6 @@ impl<A: Allocator> Drop for SpanTxn<'_, A> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         kept(old(allocator), old(acquired)@),
-        admits(request),
     ensures
         kept(final(allocator), final(acquired)@),
         rest(final(allocator), final(acquired)@) == rest(old(allocator), old(acquired)@),
