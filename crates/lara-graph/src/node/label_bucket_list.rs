@@ -74,7 +74,7 @@ use crate::bucket::descriptor::{LISTED_BYTES, LISTED_FREE_BITS};
 use crate::bucket::stored::Stored;
 use crate::id::{Direction, EdgeLabel, NodeId};
 use crate::node::layout::{
-    EntriesOf, INLINE_REF_BYTES, InlineRef, Layout, RecordEntries, RecordLayout,
+    EntriesOf, INLINE_REF_BYTES, InlineRef, Layout, RecordLayout, entries_of, held_entries,
 };
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
@@ -251,7 +251,7 @@ pub(crate) fn encode_ref<L: Layout>(
     let mut bytes = [0; LABEL_BUCKET_LIST_REF_BYTES];
     let (extent, count) = match list.map(|LabelBucketList(shape)| shape) {
         None => return bytes,
-        Some(Shape::Inline(inline)) => return inline.held().bytes(),
+        Some(Shape::Inline(inline)) => return held_entries::<L>(inline).bytes(),
         Some(Shape::Flat { extent, count }) => (extent, count),
         Some(Shape::Tiered { top }) => (top, TIERED),
     };
@@ -276,7 +276,7 @@ pub(crate) fn decode_ref<L: Layout>(
         if let Some(held_shape) = held.first_mut() {
             *held_shape = count;
         }
-        return RecordEntries::of(InlineRef::new(held))
+        return entries_of::<L>(InlineRef::new(held))
             .map(|held| LabelBucketList(Shape::Inline(held)));
     }
     let &[e0, e1, e2, e3, e4, e5, count] = payload.first_chunk::<PAGED_REF_BYTES>()?;
@@ -291,12 +291,12 @@ pub(crate) fn decode_ref<L: Layout>(
 
 /// The list of inline `entries`, in a layout whose records hold them.
 fn inline_list<L: Layout>(entries: InlineEntries) -> Option<LabelBucketList<L>> {
-    RecordEntries::of(entries.into_ref()).map(|held| LabelBucketList(Shape::Inline(held)))
+    entries_of::<L>(entries.into_ref()).map(|held| LabelBucketList(Shape::Inline(held)))
 }
 
 /// The entries an inline list holds.
-fn unpack<E: RecordEntries>(held: E) -> InlineEntries {
-    InlineEntries::of_ref(held.held())
+fn unpack<L: Layout>(entries: EntriesOf<L>) -> InlineEntries {
+    InlineEntries::of_ref(held_entries::<L>(entries))
 }
 
 /// Finds `node`'s bucket in its `list`: in the record for inline entries, with one read of a
@@ -311,7 +311,7 @@ pub(crate) fn lookup<M: Memory, L: Layout>(
         None => Lookup::Absent {
             gap: EntryAt::inline(node, 0, key),
         },
-        Some(Shape::Inline(inline)) => unpack(inline).lookup(node, key),
+        Some(Shape::Inline(inline)) => unpack::<L>(inline).lookup(node, key),
         Some(Shape::Flat { extent, count }) => {
             search(pages, extent.offset(), usize::from(count), key, 0)
         }
@@ -347,7 +347,7 @@ pub(crate) fn lookup_stored<M: Memory, L: Layout>(
 ) -> Option<Stored> {
     match list.map(|LabelBucketList(shape)| shape) {
         None => None,
-        Some(Shape::Inline(inline)) => unpack(inline).find(key),
+        Some(Shape::Inline(inline)) => unpack::<L>(inline).find(key),
         Some(Shape::Flat { extent, count }) => {
             search_stored(pages, extent.offset(), usize::from(count), key)
         }
@@ -447,7 +447,7 @@ pub(crate) fn first<M: Memory, L: Layout>(
 ) -> (EntryAt, LabelBucketKey, Stored) {
     let (leaf_page, leaf) = match list.0 {
         Shape::Inline(inline) => {
-            let Some(entry) = unpack(inline).entries().next() else {
+            let Some(entry) = unpack::<L>(inline).entries().next() else {
                 corrupt("an inline list without entries");
             };
             let (key, descriptor) = decode_entry(entry);
@@ -495,7 +495,7 @@ pub(crate) fn for_each<M: Memory, B, L: Layout>(
 ) -> Option<B> {
     match list.map(|LabelBucketList(shape)| shape) {
         None => None,
-        Some(Shape::Inline(inline)) => unpack(inline).for_each(&mut f),
+        Some(Shape::Inline(inline)) => unpack::<L>(inline).for_each(&mut f),
         Some(Shape::Flat { extent, count }) => {
             for_each_in(pages, extent.offset(), usize::from(count), &mut f)
         }
@@ -617,7 +617,7 @@ pub(crate) fn buckets<M: Memory, L: Layout>(
 #[cfg(test)]
 pub(crate) fn check_shape<M: Memory, L: Layout>(pages: &Pages<'_, M>, list: LabelBucketList<L>) {
     match list.0 {
-        Shape::Inline(inline) => unpack(inline).check(L::LAYOUT),
+        Shape::Inline(inline) => unpack::<L>(inline).check(L::LAYOUT),
         Shape::Flat { extent, count } => {
             assert!(
                 (1..=LEAF_ENTRIES).contains(&usize::from(count)),
@@ -709,7 +709,7 @@ pub(crate) fn set_inline<L: Layout>(
     let Some(LabelBucketList(Shape::Inline(inline))) = list else {
         corrupt("an inline entry outside an inline list");
     };
-    inline_list(unpack(inline).set(entry.index, d, entry.direction_bits()))
+    inline_list(unpack::<L>(inline).set(entry.index, d, entry.direction_bits()))
         .unwrap_or_else(|| corrupt("an inline list of a layout without one"))
 }
 
@@ -725,7 +725,7 @@ pub(crate) fn add<M: Memory, L: Layout>(
     match list.map(|LabelBucketList(shape)| shape) {
         None => held(&[new]).map_or_else(|| add_flat(store, None, gap.index, key, d), Ok),
         Some(Shape::Inline(inline)) => {
-            let all = unpack(inline).with(gap.index, new);
+            let all = unpack::<L>(inline).with(gap.index, new);
             held(&all).map_or_else(|| flat_of(store, &all), Ok)
         }
         Some(Shape::Flat { extent, count }) if usize::from(count) < LEAF_ENTRIES => {
@@ -805,7 +805,9 @@ pub(crate) fn remove<M: Memory, L: Layout>(
     entry: EntryAt,
 ) -> Option<LabelBucketList<L>> {
     match list.0 {
-        Shape::Inline(inline) => unpack(inline).without(entry.index).and_then(inline_list),
+        Shape::Inline(inline) => unpack::<L>(inline)
+            .without(entry.index)
+            .and_then(inline_list),
         Shape::Flat { extent, count } => {
             if count <= 1 {
                 store.release(extent);

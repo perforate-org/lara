@@ -52,57 +52,61 @@ mod sealed {
         }
     }
 
-    /// What a record holds of its node's buckets: [`InlineRef`], or [`NoEntries`] in a layout
-    /// whose records hold none, so that its lists are no larger than a reference to the page
-    /// store. Larger lists cost the IC's compact graphs a quarter more instructions an edge
-    /// insert: every record and list is copied whole.
-    pub trait RecordEntries: Copy + Eq + core::fmt::Debug + 'static {
-        /// The entries.
-        fn held(self) -> InlineRef;
-
-        /// `entries`, when the layout's records hold entries.
-        fn of(entries: InlineRef) -> Option<Self>;
-    }
-
     /// No entries: a compact record's, which holds none.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum NoEntries {}
 
-    impl RecordEntries for NoEntries {
-        fn held(self) -> InlineRef {
-            match self {}
+    /// Only this crate's layouts: the record code knows each.
+    pub trait Sealed {
+        /// What a record of the layout holds of its node's buckets: [`InlineRef`], or
+        /// [`NoEntries`] for [`super::Compact`], so that its lists are no larger than a reference
+        /// to the page store. Larger lists cost the IC's compact graphs a quarter more
+        /// instructions an edge insert: every record and list is copied whole.
+        type Entries: Copy + Eq + core::fmt::Debug + 'static;
+
+        /// The entries `entries` holds.
+        fn held(entries: Self::Entries) -> InlineRef;
+
+        /// `entries`, when the layout's records hold entries.
+        fn entries(entries: InlineRef) -> Option<Self::Entries>;
+    }
+
+    impl Sealed for super::Compact {
+        type Entries = NoEntries;
+
+        fn held(entries: NoEntries) -> InlineRef {
+            match entries {}
         }
 
-        fn of(_: InlineRef) -> Option<Self> {
+        fn entries(_: InlineRef) -> Option<NoEntries> {
             None
         }
     }
 
-    impl RecordEntries for InlineRef {
-        fn held(self) -> InlineRef {
-            self
+    impl Sealed for super::Inline {
+        type Entries = InlineRef;
+
+        fn held(entries: InlineRef) -> InlineRef {
+            entries
         }
 
-        fn of(entries: InlineRef) -> Option<Self> {
+        fn entries(entries: InlineRef) -> Option<InlineRef> {
             Some(entries)
         }
     }
-
-    /// Only this crate's layouts: the record code knows each.
-    pub trait Sealed {
-        /// What a record of the layout holds of its node's buckets: nothing for [`super::Compact`],
-        /// so that its lists stay as small as its records.
-        type Entries: RecordEntries;
-    }
-    impl Sealed for super::Compact {
-        type Entries = NoEntries;
-    }
-    impl Sealed for super::Inline {
-        type Entries = InlineRef;
-    }
 }
 
-pub(crate) use sealed::{INLINE_REF_BYTES, InlineRef, RecordEntries};
+pub(crate) use sealed::{INLINE_REF_BYTES, InlineRef};
+
+/// The inline entries `entries`, a record of layout `L`'s.
+pub(crate) fn held_entries<L: Layout>(entries: EntriesOf<L>) -> InlineRef {
+    <L as sealed::Sealed>::held(entries)
+}
+
+/// `entries` as a record of layout `L` holds them, if it holds entries.
+pub(crate) fn entries_of<L: Layout>(entries: InlineRef) -> Option<EntriesOf<L>> {
+    <L as sealed::Sealed>::entries(entries)
+}
 
 /// What a record of layout `L` holds of its node's buckets.
 pub(crate) type EntriesOf<L> = <L as sealed::Sealed>::Entries;
