@@ -16,7 +16,7 @@ use crate::id::NodeState;
 use crate::node::label_bucket_list::{
     self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, PAGED_LIST_REF_BYTES, RECORD_BITS,
 };
-use crate::node::layout::RecordLayout;
+use crate::node::layout::{Layout, RecordLayout};
 use crate::store::corrupt::corrupt;
 
 /// Bytes a record of `layout` takes.
@@ -41,12 +41,12 @@ const DELETED: u8 = 0b1000_0000;
 const _: () = assert!(STATE_BITS == RECORD_BITS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Record {
-    pub(crate) list: Option<LabelBucketList>,
+pub(crate) struct Record<L: Layout> {
+    pub(crate) list: Option<LabelBucketList<L>>,
     pub(crate) state: NodeState,
 }
 
-impl Record {
+impl<L: Layout> Record<L> {
     pub(crate) const NEW: Self = Self {
         list: None,
         state: NodeState::Live,
@@ -71,41 +71,42 @@ impl Record {
         bytes
     }
 
-    /// The record of a graph of `layout`.
+    /// The record of a graph of layout `L`.
     #[inline]
-    pub(crate) fn decode(bytes: [u8; RECORD_BYTES], layout: RecordLayout) -> Self {
-        let state = Self::state_of(bytes);
+    pub(crate) fn decode(bytes: [u8; RECORD_BYTES]) -> Self {
+        let state = state_of(bytes);
         let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>() else {
             corrupt("node record");
         };
         Self {
-            list: label_bucket_list::decode_ref(list, layout),
+            list: label_bucket_list::decode_ref(list),
             state,
         }
     }
+}
 
-    /// The state alone, from the state bits: a read of a node's state decodes no list.
-    pub(crate) fn state_of(bytes: [u8; RECORD_BYTES]) -> NodeState {
-        match bytes.first().map_or(0, |flags| flags & STATE_BITS) {
-            0 => NodeState::Live,
-            DETACHING => NodeState::Deleting,
-            DELETED => NodeState::Deleted,
-            _ => corrupt("node state"),
-        }
+/// A record's state alone, from the state bits: a read of a node's state decodes no list.
+pub(crate) fn state_of(bytes: [u8; RECORD_BYTES]) -> NodeState {
+    match bytes.first().map_or(0, |flags| flags & STATE_BITS) {
+        0 => NodeState::Live,
+        DETACHING => NodeState::Deleting,
+        DELETED => NodeState::Deleted,
+        _ => corrupt("node state"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node::layout::{Compact, Inline};
 
     #[test]
     fn records_round_trip_with_their_state() {
         for state in [NodeState::Live, NodeState::Deleting, NodeState::Deleted] {
-            let record = Record { list: None, state };
-            for layout in RecordLayout::ALL {
-                assert_eq!(Record::decode(record.encode(), layout), record);
-            }
+            let compact = Record::<Compact> { list: None, state };
+            assert_eq!(Record::decode(compact.encode()), compact);
+            let inline = Record::<Inline> { list: None, state };
+            assert_eq!(Record::decode(inline.encode()), inline);
         }
     }
 
@@ -121,16 +122,24 @@ mod tests {
 mod proofs {
     use super::*;
 
-    /// Any record bytes with a known state and a known shape decode to a record that encodes
-    /// back to itself.
-    #[kani::proof]
-    fn records_round_trip() {
+    /// Any record bytes of layout `L` with a known state and a known shape decode to a record
+    /// that encodes back to itself.
+    fn records_round_trip_in<L: Layout>() {
         let bytes: [u8; RECORD_BYTES] = kani::any();
         let flags = bytes.first().copied().unwrap_or(0);
         kani::assume(flags & STATE_BITS != STATE_BITS);
-        let layout = label_bucket_list::any_layout();
-        kani::assume(label_bucket_list::known_shape(layout, flags));
-        let record = Record::decode(bytes, layout);
-        assert_eq!(Record::decode(record.encode(), layout), record);
+        kani::assume(label_bucket_list::known_shape(L::LAYOUT, flags));
+        let record = Record::<L>::decode(bytes);
+        assert_eq!(Record::<L>::decode(record.encode()), record);
+    }
+
+    #[kani::proof]
+    fn compact_records_round_trip() {
+        records_round_trip_in::<crate::node::layout::Compact>();
+    }
+
+    #[kani::proof]
+    fn inline_records_round_trip() {
+        records_round_trip_in::<crate::node::layout::Inline>();
     }
 }

@@ -22,6 +22,7 @@ use crate::node::label_bucket_list::LabelBucketList;
 use crate::node::labels::CellLines;
 use crate::node::layout::{Compact, Layout};
 use crate::node::store::RecordLines;
+use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
 use buffers::{ListPageCache, Mode, for_each_list, mode, record, state, stored};
 use core::ops::ControlFlow;
@@ -105,6 +106,7 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
     /// every bucket, each step hinting the next one's reads ([`crate::Memory::prefetch`]). One
     /// node after another, each read waits on the one before; staged, the misses of a stage's
     /// nodes overlap. A one-hop read of 100k random nodes of 10M edges took a third less time.
+    /// A memory whose prefetch does nothing ([`Prefetch::Ignored`]) reads one node after another.
     #[inline]
     fn each_stored<B>(
         &mut self,
@@ -114,6 +116,13 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         mut f: impl FnMut(NodeId, Option<Stored>) -> Option<B>,
     ) -> Option<B> {
         let mode = mode(nodes);
+        if <S::Pages as Memory>::PREFETCH == Prefetch::Ignored {
+            // Without hints, a stage's reads would not overlap: one node after another costs
+            // fewer instructions.
+            return nodes
+                .iter()
+                .find_map(|&v| f(v, self.stored_at(view, v, key, mode)));
+        }
         for chunk in nodes.chunks(STAGE) {
             let lists = self.lists_of(view, chunk, mode);
             let buckets = lists.map(|list| {
@@ -137,7 +146,7 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         view: &BatchView<'g, S>,
         chunk: &[NodeId],
         mode: Mode,
-    ) -> [Option<LabelBucketList>; STAGE] {
+    ) -> [Option<LabelBucketList<L>>; STAGE] {
         let graph = self.graph;
         for &v in chunk {
             graph.prefetch_record(v);

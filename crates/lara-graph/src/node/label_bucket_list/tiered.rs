@@ -42,6 +42,7 @@ use super::{
 };
 use crate::bucket::LabelBucketKey;
 use crate::bucket::stored::Stored;
+use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{ByteClass, Extent, MAX_PAGES, PAGE_BITS, PageId, PageStore, Pages};
@@ -90,7 +91,7 @@ impl Leaf {
     }
 }
 
-const fn tiered(top: Extent) -> LabelBucketList {
+const fn tiered<L: Layout>(top: Extent) -> LabelBucketList<L> {
     LabelBucketList(Shape::Tiered { top })
 }
 
@@ -219,10 +220,10 @@ pub(super) fn extents<M: Memory>(pages: &Pages<'_, M>, top: Extent) -> Vec<Exten
 }
 
 /// A tiered list of two half-full leaves holding `all`, sorted. On error nothing is allocated.
-pub(super) fn from_entries<M: Memory>(
+pub(super) fn from_entries<M: Memory, L: Layout>(
     store: &mut PageStore<M>,
     all: &[(LabelBucketKey, Stored)],
-) -> Result<LabelBucketList, WriteError> {
+) -> Result<LabelBucketList<L>, WriteError> {
     let mut txn = SpanTxn::begin(store);
     let left_page = txn.allocate(ByteClass::PAGE)?.page();
     let right_page = txn.allocate(ByteClass::PAGE)?.page();
@@ -239,13 +240,13 @@ pub(super) fn from_entries<M: Memory>(
     Ok(tiered(top))
 }
 
-pub(super) fn add<M: Memory>(
+pub(super) fn add<M: Memory, L: Layout>(
     store: &mut PageStore<M>,
     top: Extent,
     gap: EntryAt,
     key: LabelBucketKey,
     d: &Stored,
-) -> Result<LabelBucketList, WriteError> {
+) -> Result<LabelBucketList<L>, WriteError> {
     let mut leaves = read_top(&store.pages(), top);
     let l = usize::from(gap.leaf());
     let target = leaf(&leaves, l);
@@ -295,11 +296,11 @@ pub(super) fn add<M: Memory>(
 }
 
 /// Removes `entry`. A leaf left empty is released; a list left with one leaf turns flat.
-pub(super) fn remove<M: Memory>(
+pub(super) fn remove<M: Memory, L: Layout>(
     store: &mut PageStore<M>,
     top: Extent,
     entry: EntryAt,
-) -> LabelBucketList {
+) -> LabelBucketList<L> {
     let mut leaves = read_top(&store.pages(), top);
     let l = usize::from(entry.leaf());
     let target = leaf(&leaves, l);

@@ -120,7 +120,7 @@ fn add_directed<S: GraphMemories, L: Layout>(
     placement: Placement,
 ) -> Result<Vec<Halves>, BatchError> {
     let mut out = Vec::with_capacity(edges.len());
-    let mut cache: Option<(NodeId, LabelBucketKey, Place)> = None;
+    let mut cache: Option<(NodeId, LabelBucketKey, Place<L>)> = None;
     let mut holes = HoleCursor::default();
     for (index, edge) in edges.iter().enumerate() {
         let [from, to] = Half::directed(edge, placement);
@@ -154,7 +154,7 @@ fn add_mixed<S: GraphMemories, L: Layout>(
     placement: Placement,
 ) -> Result<Vec<Halves>, BatchError> {
     let mut out = Vec::with_capacity(edges.len());
-    let mut cache = PlaceCache::<MIXED_CACHE>::EMPTY;
+    let mut cache = PlaceCache::<L, MIXED_CACHE>::EMPTY;
     for (index, edge) in edges.iter().enumerate() {
         let halves = match edge.kind() {
             EdgeKind::Directed => insert_remembered(
@@ -183,7 +183,7 @@ fn insert_remembered<S: GraphMemories, L: Layout, const N: usize>(
     graph: &mut Graph<S, L>,
     halves: [Half; N],
     value: &[u8],
-    cache: &mut PlaceCache<MIXED_CACHE>,
+    cache: &mut PlaceCache<L, MIXED_CACHE>,
 ) -> Result<[EdgeRef; N], Error> {
     let cached = cache.places(halves);
     let (edges, updated) = graph.insert_halves_with(halves, value, &cached, None)?;

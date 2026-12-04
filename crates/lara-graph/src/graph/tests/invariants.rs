@@ -96,7 +96,7 @@ struct Seen {
 fn check_node<M: Memory, L: Layout>(g: &Graph<M, L>, i: u32, seen: &mut Seen) {
     let list = g.label_bucket_list(v(i)).unwrap();
     if let Some(list) = list {
-        label_bucket_list::check_shape(&g.edges.store().pages(), L::LAYOUT, list);
+        label_bucket_list::check_shape(&g.edges.store().pages(), list);
         for extent in label_bucket_list::extents(&g.edges.store().pages(), list) {
             assert!(
                 seen.extents.insert(key(extent)),

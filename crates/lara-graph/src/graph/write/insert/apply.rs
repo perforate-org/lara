@@ -20,6 +20,9 @@ use crate::store::memory::Memory;
 /// Each half's spot, and the block batch of an append that completes a block of a hub's bucket.
 type Spots<const N: usize> = [(Spot, Option<Batch>); N];
 
+/// An insert's edges and the places its halves leave, for the batch to remember.
+type Inserted<L, const N: usize> = ([EdgeRef; N], [Option<Place<L>>; N]);
+
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The one insert path: a cache supplies any half already admitted, then the batch plans
     /// spots, reserves once and applies each half.
@@ -27,9 +30,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         &mut self,
         halves: [Half; N],
         value: &[u8],
-        cached: &[Option<Place>; N],
+        cached: &[Option<Place<L>>; N],
         mut cursor: Option<(usize, &mut HoleCursor)>,
-    ) -> Result<([EdgeRef; N], [Option<Place>; N]), Error> {
+    ) -> Result<Inserted<L, N>, Error> {
         let label = halves
             .first()
             .map_or_else(|| corrupt("an edge without halves"), |h| h.key.label);
@@ -54,7 +57,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let mut places = places.into_iter();
         let mut spots = spots.into_iter();
         let mut touched: Option<NodeId> = None;
-        let mut updated: [Option<Place>; N] = [None; N];
+        let mut updated: [Option<Place<L>>; N] = [None; N];
         let out = core::array::from_fn(|i| {
             let half = halves
                 .get(i)
@@ -88,7 +91,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     fn ensure_places_current<const N: usize>(
         &self,
         halves: &[Half; N],
-        places: &[Place; N],
+        places: &[Place<L>; N],
         schema: Schema,
     ) -> Result<(), Error> {
         let view = self.edge_view().pages();
@@ -133,10 +136,10 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     fn insert_half_place(
         &mut self,
         half: Half,
-        place: Place,
+        place: Place<L>,
         spot: (Spot, Option<Batch>),
         value: Option<(Schema, &[u8])>,
-    ) -> (EdgeRef, Option<Place>) {
+    ) -> (EdgeRef, Option<Place<L>>) {
         let (entry, stored) = match place.target {
             Target::Present(entry, stored) => (Ok(entry), Some(stored)),
             Target::Absent(gap) => (Err(gap), None),
@@ -153,10 +156,10 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     fn finish_place(
         &mut self,
         half: Half,
-        place: Place,
+        place: Place<L>,
         slot: Result<EntryAt, EntryAt>,
         bucket: LabelBucket,
-    ) -> Option<Place> {
+    ) -> Option<Place<L>> {
         match slot {
             Ok(entry) => {
                 let bucket = self.publish(entry, bucket);
@@ -176,7 +179,6 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 let bucket = self.edges.seal(bucket);
                 let list = reserved(label_bucket_list::add(
                     &mut self.edges.lists_mut(),
-                    L::LAYOUT,
                     place.record.list,
                     gap,
                     (half.key, &bucket.stored()),
@@ -191,10 +193,10 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 /// Half `i`'s spot and the block batch its append completes, if any; the cursor, when it is
 /// half `i`'s, finds holes for a run of fresh targets.
 #[inline]
-fn plan<M: Memory, const N: usize>(
+fn plan<M: Memory, L: Layout, const N: usize>(
     edges: &EdgeView<'_, M>,
     halves: &[Half; N],
-    places: &[Place; N],
+    places: &[Place<L>; N],
     i: usize,
     cursor: &mut Option<(usize, &mut HoleCursor)>,
 ) -> Result<(Spot, Option<Batch>), Error> {

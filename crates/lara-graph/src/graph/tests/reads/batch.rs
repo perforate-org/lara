@@ -57,7 +57,26 @@ fn visiting_many_neighbors_matches_one_by_one_and_stops() {
 #[test]
 fn reads_past_a_stage_match_one_by_one() {
     let backing = Backing::default();
-    let mut g = backing.create(50);
+    past_a_stage(backing.create(50));
+}
+
+/// The same reads over a memory that does not prefetch, which a batch reads one node after
+/// another.
+#[cfg(feature = "ic-stable-structures")]
+#[test]
+fn reads_without_prefetching_match_one_by_one() {
+    use ic_stable_structures::DefaultMemoryImpl;
+    let mut g: Graph<DefaultMemoryImpl> =
+        Graph::format(Memories::from_fn(|_| DefaultMemoryImpl::default()));
+    for _ in 0..50 {
+        g.add_node(&[]).unwrap();
+    }
+    past_a_stage(g);
+}
+
+/// Batch reads of many scattered nodes of `g`, which has 50 and no edges, against reads one by
+/// one.
+fn past_a_stage<M: Memory, L: Layout>(mut g: Graph<M, L>) {
     // Every third node has no bucket; the others hold one to twelve edges, so tiny buckets, runs
     // and missing ones fall in every stage.
     for source in (0..50).filter(|source| source % 3 != 0) {

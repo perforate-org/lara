@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::bucket::descriptor::{Descriptor, Tiny};
-use crate::node::layout::RecordLayout;
+use crate::node::layout::{Compact, Inline as InlineLayout, Layout, RecordLayout};
 use crate::store::memory::VecMemory;
 use alloc::collections::BTreeSet;
 
@@ -35,10 +35,9 @@ fn ext_key(e: Extent) -> (u32, u64, u8) {
     (e.page().get(), e.offset().get(), e.class().id())
 }
 
-fn assert_matches(
+fn assert_matches<L: Layout>(
     store: &PageStore<VecMemory>,
-    layout: RecordLayout,
-    list: Option<LabelBucketList>,
+    list: Option<LabelBucketList<L>>,
     model: &BTreeSet<u32>,
 ) {
     let view = store.pages();
@@ -46,7 +45,7 @@ fn assert_matches(
         model.iter().map(|&i| (key(i), descriptor(i))).collect();
     assert_eq!(entries(&view, list), expected);
     if let Some(list) = list {
-        check_shape(&view, layout, list);
+        check_shape(&view, list);
     }
     let owned: BTreeSet<_> = list
         .map_or_else(Vec::new, |l| extents(&view, l))
@@ -87,18 +86,16 @@ enum Lean {
 }
 
 /// One list in a record of `layout`, changed at random and checked against a sorted map.
-struct Walk {
+struct Walk<L: Layout> {
     store: PageStore<VecMemory>,
-    layout: RecordLayout,
-    list: Option<LabelBucketList>,
+    list: Option<LabelBucketList<L>>,
     model: BTreeSet<u32>,
 }
 
-impl Walk {
-    fn new(layout: RecordLayout) -> Self {
+impl<L: Layout> Walk<L> {
+    fn new() -> Self {
         Self {
             store: PageStore::format(VecMemory::new()).unwrap(),
-            layout,
             list: None,
             model: BTreeSet::new(),
         }
@@ -110,18 +107,12 @@ impl Walk {
         let view = self.store.pages();
         match lookup(&view, node(), self.list, key(i)) {
             Lookup::Absent { gap } if lean != Lean::Shrink && has_room(&view, self.list, 1) => {
-                let added = add(
-                    &mut self.store,
-                    self.layout,
-                    self.list,
-                    gap,
-                    (key(i), &descriptor(i)),
-                );
+                let added = add(&mut self.store, self.list, gap, (key(i), &descriptor(i)));
                 self.list = Some(added.unwrap());
                 self.model.insert(i);
             }
             Lookup::Present { entry, .. } if lean != Lean::Grow => {
-                self.list = remove(&mut self.store, self.layout, self.list.unwrap(), entry);
+                self.list = remove(&mut self.store, self.list.unwrap(), entry);
                 self.model.remove(&i);
             }
             Lookup::Present { entry, .. } => match entry.in_record() {
@@ -130,38 +121,43 @@ impl Walk {
             },
             Lookup::Absent { .. } => {}
         }
-        assert_matches(&self.store, self.layout, self.list, &self.model);
-        assert_eq!(decode_ref(encode_ref(self.list), self.layout), self.list);
+        assert_matches(&self.store, self.list, &self.model);
+        assert_eq!(decode_ref(encode_ref(self.list)), self.list);
     }
 }
 
 #[test]
 fn random_adds_and_removes_match_a_sorted_map_through_every_shape() {
-    for layout in RecordLayout::ALL {
-        let mut walk = Walk::new(layout);
-        let mut state = 0x9E37_79B9_7F4A_7C15u64;
-        let (mut tiered_seen, mut inline_seen) = (false, false);
-        for step in 0..4000u32 {
-            let roll = next(&mut state);
-            let i = u32::try_from(roll % 64).unwrap();
-            let lean = if roll.is_multiple_of(4) {
-                Lean::Either
-            } else if (step / 500) % 2 == 0 {
-                Lean::Grow
-            } else {
-                Lean::Shrink
-            };
-            walk.step(i, lean);
-            tiered_seen |= matches!(walk.list, Some(LabelBucketList(Shape::Tiered { .. })));
-            inline_seen |= matches!(walk.list, Some(LabelBucketList(Shape::Inline(_))));
-        }
-        assert!(tiered_seen, "the list tiered");
-        assert_eq!(
-            inline_seen,
-            layout == RecordLayout::Inline,
-            "inline in {layout:?}"
-        );
+    walk_in::<Compact>();
+    walk_in::<InlineLayout>();
+}
+
+/// The random walk in a record of layout `L`.
+fn walk_in<L: Layout>() {
+    let layout = L::LAYOUT;
+    let mut walk = Walk::<L>::new();
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let (mut tiered_seen, mut inline_seen) = (false, false);
+    for step in 0..4000u32 {
+        let roll = next(&mut state);
+        let i = u32::try_from(roll % 64).unwrap();
+        let lean = if roll.is_multiple_of(4) {
+            Lean::Either
+        } else if (step / 500) % 2 == 0 {
+            Lean::Grow
+        } else {
+            Lean::Shrink
+        };
+        walk.step(i, lean);
+        tiered_seen |= matches!(walk.list, Some(LabelBucketList(Shape::Tiered { .. })));
+        inline_seen |= matches!(walk.list, Some(LabelBucketList(Shape::Inline(_))));
     }
+    assert!(tiered_seen, "the list tiered");
+    assert_eq!(
+        inline_seen,
+        layout == RecordLayout::Inline,
+        "inline in {layout:?}"
+    );
 }
 
 /// The shape a list of `left` keys takes in a record of `layout`.
@@ -176,41 +172,46 @@ fn inline_expected(layout: RecordLayout, left: &[u32]) -> bool {
 
 #[test]
 fn a_full_top_refuses_more_and_a_one_leaf_list_turns_flat_then_inline() {
-    for layout in RecordLayout::ALL {
-        let mut store = PageStore::format(VecMemory::new()).unwrap();
-        let mut list = None;
-        let mut added = 0u32;
-        // Ascending keys always land in the last leaf, which splits in half when full.
-        while has_room(&store.pages(), list, 1) {
-            let Lookup::Absent { gap } = lookup(&store.pages(), node(), list, key(added)) else {
-                panic!("absent")
-            };
-            let d = descriptor(added);
-            list = Some(add(&mut store, layout, list, gap, (key(added), &d)).unwrap());
-            added += 1;
-        }
-        assert!(
-            usize::try_from(added).unwrap() > LEAF_ENTRIES * 2,
-            "{added} buckets"
-        );
-        // Remove all but a few: the list turns flat again and owns exactly its extent; down to
-        // what a record holds, its entries move into the record, owning none.
-        for i in 0..added - 1 {
-            let Lookup::Present { entry, .. } = lookup(&store.pages(), node(), list, key(i)) else {
-                panic!("present")
-            };
-            list = remove(&mut store, layout, list.unwrap(), entry);
-            let left: Vec<u32> = (i + 1..added).collect();
-            if left.len() <= 3 {
-                let inline = matches!(list, Some(LabelBucketList(Shape::Inline(_))));
-                assert_eq!(
-                    inline,
-                    inline_expected(layout, &left),
-                    "{layout:?} {left:?}"
-                );
-                assert!(inline || matches!(list, Some(LabelBucketList(Shape::Flat { .. }))));
-                assert_matches(&store, layout, list, &left.iter().copied().collect());
-            }
+    full_top_in::<Compact>();
+    full_top_in::<InlineLayout>();
+}
+
+/// [`a_full_top_refuses_more_and_a_one_leaf_list_turns_flat_then_inline`] in layout `L`.
+fn full_top_in<L: Layout>() {
+    let layout = L::LAYOUT;
+    let mut store = PageStore::format(VecMemory::new()).unwrap();
+    let mut list: Option<LabelBucketList<L>> = None;
+    let mut added = 0u32;
+    // Ascending keys always land in the last leaf, which splits in half when full.
+    while has_room(&store.pages(), list, 1) {
+        let Lookup::Absent { gap } = lookup(&store.pages(), node(), list, key(added)) else {
+            panic!("absent")
+        };
+        let d = descriptor(added);
+        list = Some(add(&mut store, list, gap, (key(added), &d)).unwrap());
+        added += 1;
+    }
+    assert!(
+        usize::try_from(added).unwrap() > LEAF_ENTRIES * 2,
+        "{added} buckets"
+    );
+    // Remove all but a few: the list turns flat again and owns exactly its extent; down to
+    // what a record holds, its entries move into the record, owning none.
+    for i in 0..added - 1 {
+        let Lookup::Present { entry, .. } = lookup(&store.pages(), node(), list, key(i)) else {
+            panic!("present")
+        };
+        list = remove(&mut store, list.unwrap(), entry);
+        let left: Vec<u32> = (i + 1..added).collect();
+        if left.len() <= 3 {
+            let inline = matches!(list, Some(LabelBucketList(Shape::Inline(_))));
+            assert_eq!(
+                inline,
+                inline_expected(layout, &left),
+                "{layout:?} {left:?}"
+            );
+            assert!(inline || matches!(list, Some(LabelBucketList(Shape::Flat { .. }))));
+            assert_matches(&store, list, &left.iter().copied().collect());
         }
     }
 }

@@ -16,11 +16,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     pub(super) fn admit_with<const N: usize>(
         &self,
         halves: &[Half; N],
-        cached: &[Option<Place>; N],
-    ) -> Result<[Place; N], Error> {
-        let mut records: Records = [None; 2];
-        let mut places: [Option<Place>; N] = [None; N];
-        let mut fresh: [Option<(NodeId, Option<LabelBucketList>)>; N] = [None; N];
+        cached: &[Option<Place<L>>; N],
+    ) -> Result<[Place<L>; N], Error> {
+        let mut records: Records<L> = [None; 2];
+        let mut places: [Option<Place<L>>; N] = [None; N];
+        let mut fresh: [Fresh<L>; N] = [None; N];
         for i in 0..N {
             let half = halves
                 .get(i)
@@ -45,10 +45,10 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     #[inline]
     fn admit_half(
         &self,
-        records: &mut Records,
+        records: &mut Records<L>,
         half: Half,
-        cached: Option<Place>,
-    ) -> Result<Place, Error> {
+        cached: Option<Place<L>>,
+    ) -> Result<Place<L>, Error> {
         if half.node.is_proxy() && half.target.is_proxy() {
             return Err(Error::Proxy(half.node));
         }
@@ -60,17 +60,17 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }
     }
 
-    fn place_checked(&self, records: &mut Records, half: Half) -> Result<Place, Error> {
+    fn place_checked(&self, records: &mut Records<L>, half: Half) -> Result<Place<L>, Error> {
         let own = self.record_once(records, half.node)?;
         self.record_once(records, half.target)?;
         Ok(self.place_in(own, half))
     }
 
-    pub(super) fn place(&self, half: Half) -> Result<Place, Error> {
+    pub(super) fn place(&self, half: Half) -> Result<Place<L>, Error> {
         Ok(self.place_in(self.record(half.node)?, half))
     }
 
-    fn place_in(&self, record: Record, half: Half) -> Place {
+    fn place_in(&self, record: Record<L>, half: Half) -> Place<L> {
         let target = match label_bucket_list::lookup(
             &self.edges.store().pages(),
             half.node,
@@ -84,7 +84,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 
     /// `v`'s record, read once per insert; a deleting or deleted node fails the insert.
-    fn record_once(&self, records: &mut Records, v: NodeId) -> Result<Record, Error> {
+    fn record_once(&self, records: &mut Records<L>, v: NodeId) -> Result<Record<L>, Error> {
         if let Some((_, record)) = records.iter().flatten().find(|(w, _)| *w == v) {
             return Ok(*record);
         }
@@ -100,7 +100,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 
     /// Fails when new buckets would not fit a node's label bucket list. `fresh` lists each new
     /// bucket's node with its current list.
-    fn check_room(&self, fresh: &[Option<(NodeId, Option<LabelBucketList>)>]) -> Result<(), Error> {
+    fn check_room(&self, fresh: &[Fresh<L>]) -> Result<(), Error> {
         let pages = self.edges.store().pages();
         for &(v, list) in fresh.iter().flatten() {
             let adding = fresh.iter().flatten().filter(|(w, _)| *w == v).count();
@@ -113,4 +113,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 }
 
 /// The records of an insert's nodes: an edge touches at most two.
-type Records = [Option<(NodeId, Record)>; 2];
+type Records<L> = [Option<(NodeId, Record<L>)>; 2];
+
+/// A new bucket's node and the list it joins, if the half makes one.
+type Fresh<L> = Option<(NodeId, Option<LabelBucketList<L>>)>;

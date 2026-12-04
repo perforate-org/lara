@@ -192,8 +192,8 @@ fn emit_ascending<B>(
     bytes: &[u8],
     f: &mut impl FnMut(Neighbor) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    // Positions count alongside the slots: converting each slot's index cost a checked
-    // conversion a slot, about 3 instructions of a one-hop read's 460.
+    // Positions count alongside the slots: converting each slot's index, a checked conversion
+    // a slot, cost a one-hop read of ten slots about 37 instructions of 440.
     let slots = bytes.as_chunks::<4>().0;
     slots
         .iter()
@@ -211,10 +211,9 @@ fn emit_descending<B>(
     f: &mut impl FnMut(Neighbor) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     let slots = bytes.as_chunks::<4>().0;
-    let end = first + stored_u32(slots.len());
-    for (&raw, at) in slots.iter().rev().zip((first..end).rev()) {
+    for (i, &raw) in slots.iter().enumerate().rev() {
         if let Slot::Live(target) = Slot::decode(raw) {
-            f(Neighbor::new(Position::new(at), target))?;
+            f(Neighbor::new(Position::new(first + stored_u32(i)), target))?;
         }
     }
     ControlFlow::Continue(())

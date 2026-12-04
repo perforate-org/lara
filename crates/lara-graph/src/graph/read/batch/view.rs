@@ -40,7 +40,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 impl<S: GraphMemories> BatchView<'_, S> {
     /// Hints that `list` will be looked up soon.
     #[inline]
-    pub(super) fn prefetch_list(&self, list: LabelBucketList) {
+    pub(super) fn prefetch_list<L: Layout>(&self, list: LabelBucketList<L>) {
         if let Some(extent) = list.first_extent() {
             self.lists.prefetch(extent.offset());
         }
@@ -56,9 +56,9 @@ impl<S: GraphMemories> BatchView<'_, S> {
 
     /// The list entry of `list`'s bucket `key`, if it has one.
     #[inline]
-    pub(super) fn lookup(
+    pub(super) fn lookup<L: Layout>(
         &self,
-        list: Option<LabelBucketList>,
+        list: Option<LabelBucketList<L>>,
         key: LabelBucketKey,
     ) -> Option<Stored> {
         label_bucket_list::lookup_stored(&self.lists, list, key)
@@ -66,9 +66,9 @@ impl<S: GraphMemories> BatchView<'_, S> {
 
     /// Every entry of `list`, in order, until `f` breaks.
     #[inline]
-    pub(super) fn walk<B>(
+    pub(super) fn walk<L: Layout, B>(
         &self,
-        list: LabelBucketList,
+        list: LabelBucketList<L>,
         f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
     ) -> Option<B> {
         label_bucket_list::for_each(&self.lists, Some(list), f)

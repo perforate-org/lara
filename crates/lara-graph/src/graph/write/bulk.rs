@@ -10,7 +10,7 @@ use crate::graph::GraphMemories;
 use crate::id::{Halves, NodeId, NodeState};
 use crate::input::Edge;
 use crate::node::label_bucket_list::{self, LabelBucketList, Lookup};
-use crate::node::layout::{Layout, RecordLayout};
+use crate::node::layout::Layout;
 use crate::node::record::{RECORD_BYTES, Record};
 use crate::store::memory::Memory;
 use crate::store::page_store::PageStore;
@@ -97,24 +97,14 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 let stored = self.build_bucket(node_halves, edges)?;
                 singles.push((head.node, head.key, stored));
                 if singles.len() == SINGLES_PER_BATCH {
-                    flush_singles(
-                        &mut self.edges.lists_mut(),
-                        L::LAYOUT,
-                        &mut singles,
-                        &mut records,
-                    )?;
+                    flush_singles::<_, L>(&mut self.edges.lists_mut(), &mut singles, &mut records)?;
                 }
             } else {
                 let list = self.build_list(head.node, node_halves, edges)?;
                 set_record(&mut records, head.node, list);
             }
         }
-        flush_singles(
-            &mut self.edges.lists_mut(),
-            L::LAYOUT,
-            &mut singles,
-            &mut records,
-        )?;
+        flush_singles::<_, L>(&mut self.edges.lists_mut(), &mut singles, &mut records)?;
         Ok(records)
     }
 
@@ -124,8 +114,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         node: NodeId,
         node_halves: &[Half],
         edges: &[Edge<'_>],
-    ) -> Result<Option<LabelBucketList>, Error> {
-        let mut list: Option<LabelBucketList> = None;
+    ) -> Result<Option<LabelBucketList<L>>, Error> {
+        let mut list: Option<LabelBucketList<L>> = None;
         for bucket in node_halves.chunk_by(|a, b| a.key == b.key) {
             let Some(key) = bucket.first().map(|half| half.key) else {
                 continue;
@@ -141,7 +131,6 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 .reserve(label_bucket_list::PAGES_PER_ADD)?;
             list = Some(label_bucket_list::add(
                 &mut self.edges.lists_mut(),
-                L::LAYOUT,
                 list,
                 gap,
                 (key, &stored),
@@ -151,9 +140,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 }
 
-fn flush_singles<M: Memory>(
+fn flush_singles<M: Memory, L: Layout>(
     store: &mut PageStore<M>,
-    layout: RecordLayout,
     singles: &mut Singles,
     records: &mut [[u8; RECORD_BYTES]],
 ) -> Result<(), Error> {
@@ -164,9 +152,9 @@ fn flush_singles<M: Memory>(
         .iter()
         .map(|&(_, key, stored)| (key, stored))
         .collect();
-    let built = label_bucket_list::one_batch(store, layout, &entries)?;
+    let built = label_bucket_list::one_batch::<M, L>(store, &entries)?;
     for (&(node, _, _), list) in singles.iter().zip(built) {
-        set_record(records, node, Some(list));
+        set_record::<L>(records, node, Some(list));
     }
     singles.clear();
     Ok(())
@@ -174,7 +162,11 @@ fn flush_singles<M: Memory>(
 
 /// Encodes `node`'s record with `list`; a node without a list keeps its empty record.
 #[inline]
-fn set_record(records: &mut [[u8; RECORD_BYTES]], node: NodeId, list: Option<LabelBucketList>) {
+fn set_record<L: Layout>(
+    records: &mut [[u8; RECORD_BYTES]],
+    node: NodeId,
+    list: Option<LabelBucketList<L>>,
+) {
     if let Some(list) = list
         && let Some(record) = records.get_mut(usize::try_from(node.index()).unwrap_or(0))
     {

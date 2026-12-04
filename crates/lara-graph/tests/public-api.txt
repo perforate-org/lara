@@ -83,6 +83,9 @@ pub lara_graph::Order::Descending
 pub enum lara_graph::Placement
 pub lara_graph::Placement::Append
 pub lara_graph::Placement::ReuseHoles
+#[non_exhaustive] pub enum lara_graph::Prefetch
+pub lara_graph::Prefetch::Hinted
+pub lara_graph::Prefetch::Ignored
 pub enum lara_graph::Progress
 pub lara_graph::Progress::Done
 pub lara_graph::Progress::Remaining
@@ -335,6 +338,7 @@ pub struct lara_graph::VecMemory(_)
 impl lara_graph::VecMemory
 pub fn lara_graph::VecMemory::new() -> Self
 impl lara_graph::Memory for lara_graph::VecMemory
+pub const lara_graph::VecMemory::PREFETCH: lara_graph::Prefetch
 pub fn lara_graph::VecMemory::grow(&self, u64) -> core::result::Result<u64, lara_graph::GrowFailed>
 pub fn lara_graph::VecMemory::prefetch(&self, u64)
 pub fn lara_graph::VecMemory::read(&self, u64, &mut [u8])
@@ -362,10 +366,11 @@ pub type lara_graph::Memories<N, PG, NL, P>::NodeLabels = NL
 pub type lara_graph::Memories<N, PG, NL, P>::Nodes = N
 pub type lara_graph::Memories<N, PG, NL, P>::Pages = PG
 pub type lara_graph::Memories<N, PG, NL, P>::Proxies = P
-pub trait lara_graph::Layout: lara_graph::node::layout::sealed::Sealed + 'static
+pub trait lara_graph::Layout: lara_graph::node::layout::sealed::Sealed + core::marker::Copy + core::cmp::Eq + core::fmt::Debug + 'static
 impl lara_graph::Layout for lara_graph::Compact
 impl lara_graph::Layout for lara_graph::Inline
 pub trait lara_graph::Memory
+pub const lara_graph::Memory::PREFETCH: lara_graph::Prefetch
 pub fn lara_graph::Memory::grow(&self, u64) -> core::result::Result<u64, lara_graph::GrowFailed>
 pub fn lara_graph::Memory::prefetch(&self, u64)
 pub fn lara_graph::Memory::read(&self, u64, &mut [u8])
@@ -373,6 +378,7 @@ pub fn lara_graph::Memory::read_uninit<'b>(&self, u64, &'b mut [core::mem::maybe
 pub fn lara_graph::Memory::size(&self) -> u64
 pub fn lara_graph::Memory::write(&self, u64, &[u8])
 impl lara_graph::Memory for lara_graph::VecMemory
+pub const lara_graph::VecMemory::PREFETCH: lara_graph::Prefetch
 pub fn lara_graph::VecMemory::grow(&self, u64) -> core::result::Result<u64, lara_graph::GrowFailed>
 pub fn lara_graph::VecMemory::prefetch(&self, u64)
 pub fn lara_graph::VecMemory::read(&self, u64, &mut [u8])

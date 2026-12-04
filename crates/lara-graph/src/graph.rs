@@ -7,7 +7,7 @@ use crate::id::{NodeId, NodeState};
 use crate::node::label_bucket_list::LabelBucketList;
 use crate::node::labels::LabelStore;
 use crate::node::layout::{Compact, Layout};
-use crate::node::record::{RECORD_BYTES, Record};
+use crate::node::record::{self, RECORD_BYTES, Record};
 use crate::node::store::{NodeStore, RecordLines};
 use crate::store::corrupt::corrupt;
 use crate::store::page_store::PageStore;
@@ -107,16 +107,16 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// one-hop reads cost about 15 % more instructions.
     #[expect(clippy::inline_always, reason = "measured: see the doc")]
     #[inline(always)]
-    fn record(&self, v: NodeId) -> Result<Record, Error> {
+    fn record(&self, v: NodeId) -> Result<Record<L>, Error> {
         self.check(v)?;
-        Ok(Record::decode(self.nodes.record_bytes(v), L::LAYOUT))
+        Ok(Record::decode(self.nodes.record_bytes(v)))
     }
 
     /// `v`'s state alone, without decoding its record's list.
     #[inline]
     fn state(&self, v: NodeId) -> Result<NodeState, Error> {
         self.check(v)?;
-        Ok(Record::state_of(self.nodes.record_bytes(v)))
+        Ok(record::state_of(self.nodes.record_bytes(v)))
     }
 
     /// A known node's record, undecoded: a whole record or the state alone decodes from it.
@@ -140,17 +140,22 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// cost a node's degree about 50 instructions (`degree_1024`).
     #[expect(clippy::inline_always, reason = "measured: see the doc")]
     #[inline(always)]
-    fn label_bucket_list(&self, v: NodeId) -> Result<Option<LabelBucketList>, Error> {
+    fn label_bucket_list(&self, v: NodeId) -> Result<Option<LabelBucketList<L>>, Error> {
         Ok(self.record(v)?.list)
     }
 
     /// Rewrites an existing node's record. Cannot fail.
-    fn write_record(&self, v: NodeId, record: Record) {
+    fn write_record(&self, v: NodeId, record: Record<L>) {
         self.nodes.write(v, record);
     }
 
     /// Publishes `v`'s new label bucket list in `record`, the record `v` has.
-    fn set_label_bucket_list(&self, v: NodeId, record: Record, list: Option<LabelBucketList>) {
+    fn set_label_bucket_list(
+        &self,
+        v: NodeId,
+        record: Record<L>,
+        list: Option<LabelBucketList<L>>,
+    ) {
         self.write_record(v, Record { list, ..record });
     }
 }

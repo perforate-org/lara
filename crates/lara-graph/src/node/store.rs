@@ -75,6 +75,8 @@ const _: () =
 const RECORDS_PER_LINE: u32 = 8;
 /// A line of the widest records, which a narrower line fills the front of.
 const LINE_BYTES: usize = RECORD_BYTES * 8;
+/// A line of compact records.
+const COMPACT_LINE_BYTES: usize = COMPACT_BYTES * 8;
 
 /// The nodes and proxies memories, with both counts mirrored.
 pub(crate) struct NodeStore<M: Memory, P: Memory, L: Layout> {
@@ -155,15 +157,23 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
         }
     }
 
-    /// The line of eight local records from `base`, when the store holds all eight, at the front
-    /// of the buffer.
-    fn line(&self, base: u32) -> Option<[u8; LINE_BYTES]> {
+    /// Reads the line of eight local records from `base` into the front of `line`, when the
+    /// store holds all eight.
+    ///
+    /// Into the batch's buffer, a fixed width per layout: returning a zeroed line of the widest
+    /// records cost a batch of node states on the IC more than twice the instructions.
+    fn read_line(&self, base: u32, line: &mut [u8; LINE_BYTES]) -> Option<()> {
         (self.count.saturating_sub(base) >= RECORDS_PER_LINE).then(|| {
-            let mut line = [0; LINE_BYTES];
-            if let Some(front) = line.get_mut(..record_bytes(L::LAYOUT) * 8) {
-                Region::new(&self.memory).read(record_at(L::LAYOUT, base), front);
+            let region = Region::new(&self.memory);
+            let at = record_at(L::LAYOUT, base);
+            match L::LAYOUT {
+                RecordLayout::Compact => {
+                    if let Some(front) = line.first_chunk_mut::<COMPACT_LINE_BYTES>() {
+                        region.read(at, front);
+                    }
+                }
+                RecordLayout::Inline => region.read(at, line),
             }
-            line
         })
     }
 
@@ -226,7 +236,7 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
     }
 
     /// Rewrites an existing node's record. Cannot fail.
-    pub(crate) fn write(&self, v: NodeId, record: Record) {
+    pub(crate) fn write(&self, v: NodeId, record: Record<L>) {
         let index = v.index();
         let encoded = record.encode();
         let bytes = encoded
@@ -270,7 +280,7 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
     /// Adds new nodes until there are `next`, each with [`Record::NEW`]. On error none is visible.
     #[inline]
     pub(crate) fn extend(&mut self, next: u32) -> Result<(), WriteError> {
-        extend_records(&self.memory, L::LAYOUT, self.count, next)?;
+        extend_records::<M, L>(&self.memory, self.count, next)?;
         self.set_count(next);
         Ok(())
     }
@@ -283,7 +293,7 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
         if proxies.size() == 0 {
             write_proxies_header(proxies, self.version)?;
         }
-        extend_records(proxies, L::LAYOUT, self.proxy_count, next)?;
+        extend_records::<P, L>(proxies, self.proxy_count, next)?;
         Region::new(proxies).overwrite(ByteOffset::new(AT_COUNT), &next.to_le_bytes());
         self.proxy_count = next;
         Ok(())
@@ -321,18 +331,18 @@ fn write_proxies_header<M: Memory>(proxies: &M, version: u8) -> Result<(), Write
     region.write(ByteOffset::new(AT_COUNT), &0u32.to_le_bytes())
 }
 
-/// Writes [`Record::NEW`] for records `first..next` of `memory`, records of `layout`, a line of
-/// eight at a time.
+/// Writes [`Record::NEW`] for records `first..next` of `memory`, records of layout `L`, a line
+/// of eight at a time.
 #[inline]
-fn extend_records<M: Memory>(
+fn extend_records<M: Memory, L: Layout>(
     memory: &M,
-    layout: RecordLayout,
     first: u32,
     next: u32,
 ) -> Result<(), WriteError> {
     let region = Region::new(memory);
+    let layout = L::LAYOUT;
     let width = record_bytes(layout);
-    let new = Record::NEW.encode();
+    let new = Record::<L>::NEW.encode();
     if next == first + 1 {
         return region.write(record_at(layout, first), new.get(..width).unwrap_or(&[]));
     }
@@ -384,27 +394,36 @@ impl RecordLines {
         if base != self.base {
             // A line past the local records (the last partial one, or a proxy's) takes the
             // single-record path: a line read would run past the records the memory holds.
-            let Some(line) = nodes.line(base) else {
+            if nodes.read_line(base, &mut self.bytes).is_none() {
                 return nodes.record_bytes(v);
-            };
-            self.bytes = line;
+            }
             self.base = base;
         }
-        let width = record_bytes(L::LAYOUT);
-        let offset =
-            usize::try_from(v.index() - base).unwrap_or_else(|_| corrupt("record offset")) * width;
-        line_record(&self.bytes, offset, width)
+        let index = usize::try_from(v.index() - base).unwrap_or_else(|_| corrupt("record offset"));
+        line_record(&self.bytes, index, L::LAYOUT)
     }
 }
 
-/// The record of `width` bytes at `offset` in a line, at the front of the widest record's bytes.
-fn line_record(bytes: &[u8; LINE_BYTES], offset: usize, width: usize) -> [u8; RECORD_BYTES] {
-    let mut record = [0; RECORD_BYTES];
-    if let (Some(to), Some(from)) = (
-        record.get_mut(..width),
-        bytes.get(offset..).and_then(|rest| rest.get(..width)),
-    ) {
-        to.copy_from_slice(from);
+/// Record `index` of a line of `layout`'s records, at the front of the widest record's bytes; a
+/// fixed width per layout, so the copy compiles inline.
+#[inline]
+fn line_record(bytes: &[u8; LINE_BYTES], index: usize, layout: RecordLayout) -> [u8; RECORD_BYTES] {
+    let width = record_bytes(layout);
+    let rest = bytes.get(index * width..).unwrap_or(&[]);
+    match layout {
+        RecordLayout::Compact => {
+            let mut record = [0; RECORD_BYTES];
+            if let (Some(to), Some(from)) = (
+                record.first_chunk_mut::<COMPACT_BYTES>(),
+                rest.first_chunk::<COMPACT_BYTES>(),
+            ) {
+                *to = *from;
+            }
+            record
+        }
+        RecordLayout::Inline => rest
+            .first_chunk::<RECORD_BYTES>()
+            .copied()
+            .unwrap_or([0; RECORD_BYTES]),
     }
-    record
 }

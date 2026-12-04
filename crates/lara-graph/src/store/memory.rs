@@ -47,12 +47,28 @@ pub trait Memory {
     /// Copies `buf` to `offset`. The range must lie within the current size.
     fn write(&self, offset: u64, buf: &[u8]);
 
+    /// Whether [`Self::prefetch`] does anything. A batch read takes its nodes in stages, each
+    /// hinting the next one's reads, only for a memory whose prefetch does: without the hints,
+    /// staging only costs instructions (10-20 % on the IC). The default is
+    /// [`Prefetch::Ignored`].
+    const PREFETCH: Prefetch = Prefetch::Ignored;
+
     /// Hints that the bytes at `offset` will be read soon, so that a batch read can start the
     /// fetches of several nodes before it waits on the first. Reads nothing and checks nothing;
     /// the default does nothing.
     fn prefetch(&self, offset: u64) {
         let _ = offset;
     }
+}
+
+/// What a memory's [`Memory::prefetch`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Prefetch {
+    /// Nothing: reads take what they take, as on the IC, whose memory has no cache to warm.
+    Ignored,
+    /// Starts fetching the bytes into the CPU's cache.
+    Hinted,
 }
 
 /// Every ic-stable-structures memory is a lara-graph memory: `DefaultMemoryImpl`, a
@@ -233,6 +249,12 @@ impl Memory for VecMemory {
         let target = target.unwrap_or_else(|| out_of_bounds(offset, buf.len()));
         target.copy_from_slice(buf);
     }
+
+    const PREFETCH: Prefetch = if cfg!(target_arch = "x86_64") {
+        Prefetch::Hinted
+    } else {
+        Prefetch::Ignored
+    };
 
     /// A cache-line prefetch on x86-64; nothing elsewhere. An offset past the end is no error:
     /// a prefetch never faults.

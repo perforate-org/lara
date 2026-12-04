@@ -92,9 +92,9 @@ fn add_edge<S: GraphMemories, L: Layout>(
 
 /// Where a half goes: its node's record and its bucket, or where the bucket belongs.
 #[derive(Clone, Copy)]
-struct Place {
+struct Place<L: Layout> {
     /// The node's record when the half was admitted.
-    record: Record,
+    record: Record<L>,
     target: Target,
 }
 

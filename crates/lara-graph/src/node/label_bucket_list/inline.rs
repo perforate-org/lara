@@ -8,7 +8,7 @@ use super::{
 use crate::bucket::LabelBucketKey;
 use crate::bucket::stored::Stored;
 use crate::id::NodeId;
-use crate::node::layout::RecordLayout;
+use crate::node::layout::{INLINE_REF_BYTES, InlineRef, RecordLayout};
 use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -29,13 +29,13 @@ const _: () = assert!(INLINE_ENTRIES == 2);
 /// record holds them: their label once and each listed descriptor. A lookup compares the label
 /// and the direction bits in place; whole entries are put together only for updates and walks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Inline {
+pub(super) struct InlineEntries {
     label: [u8; 2],
     listed: [[u8; LISTED_BYTES]; INLINE_ENTRIES],
     count: u8,
 }
 
-impl Inline {
+impl InlineEntries {
     /// The list of `all`, which [`fits`]; `None` when `all` is empty.
     pub(super) fn of(all: &[[u8; ENTRY_BYTES]]) -> Option<Self> {
         let &[l0, l1, ..] = all.first()?;
@@ -159,6 +159,25 @@ impl Inline {
         self
     }
 
+    /// The entries `held` names.
+    #[inline]
+    pub(super) fn of_ref(held: InlineRef) -> Self {
+        let bytes = held.bytes();
+        let Some((&count, payload)) = bytes.split_first() else {
+            corrupt("inline entries");
+        };
+        Self::decode(count & INLINE_COUNT_BITS, payload)
+    }
+
+    /// The reference bytes that name these entries.
+    pub(super) fn into_ref(self) -> InlineRef {
+        let mut bytes = [0; INLINE_REF_BYTES];
+        if let Some((shape, payload)) = bytes.split_first_mut() {
+            self.encode(shape, payload);
+        }
+        InlineRef::new(bytes)
+    }
+
     /// Writes the reference's shape byte and the label and descriptors after it.
     pub(super) fn encode(&self, shape: &mut u8, payload: &mut [u8]) {
         *shape = self.count;
@@ -256,15 +275,5 @@ pub(crate) fn known_shape(layout: RecordLayout, shape: u8) -> bool {
     match layout {
         RecordLayout::Compact => count == 0,
         RecordLayout::Inline => count <= INLINE_ENTRIES,
-    }
-}
-
-/// Either layout.
-#[cfg(kani)]
-pub(crate) fn any_layout() -> RecordLayout {
-    if kani::any() {
-        RecordLayout::Compact
-    } else {
-        RecordLayout::Inline
     }
 }
