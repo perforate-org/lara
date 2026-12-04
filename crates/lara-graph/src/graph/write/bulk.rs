@@ -121,7 +121,7 @@ impl<S: GraphMemories> Graph<S> {
             };
             let stored = self.build_bucket(bucket, edges)?;
             let pages = self.edges.store().pages();
-            let gap = match label_bucket_list::lookup(&pages, list, key) {
+            let gap = match label_bucket_list::lookup(&pages, node, list, key) {
                 Lookup::Present { .. } => return Err(Error::TooManyLabelBuckets(node)),
                 Lookup::Absent { gap } => gap,
             };

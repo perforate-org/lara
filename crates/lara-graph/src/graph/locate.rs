@@ -20,7 +20,17 @@ impl<S: GraphMemories> Graph<S> {
         let had_header = bucket.header.is_some();
         let bucket = self.edges.seal(bucket);
         if !had_header || bucket.header.is_none() {
-            label_bucket_list::set(self.edges.store_mut(), entry, &bucket.stored());
+            match entry.in_record() {
+                None => label_bucket_list::set(self.edges.store_mut(), entry, &bucket.stored()),
+                Some(v) => {
+                    // The record as it stands: an earlier publish may have rewritten it.
+                    let record = self
+                        .record(v)
+                        .unwrap_or_else(|_| corrupt("an inline entry of an unknown node"));
+                    let list = label_bucket_list::set_inline(record.list, entry, &bucket.stored());
+                    self.set_label_bucket_list(v, record, Some(list));
+                }
+            }
         }
         bucket
     }
@@ -40,7 +50,7 @@ impl<S: GraphMemories> Graph<S> {
     ) -> Result<Option<Found>, Error> {
         let list = self.label_bucket_list(v)?;
         Ok(
-            match label_bucket_list::lookup(&self.edges.store().pages(), list, key) {
+            match label_bucket_list::lookup(&self.edges.store().pages(), v, list, key) {
                 Lookup::Present { entry, stored } => Some(Found {
                     entry,
                     bucket: LabelBucket::resolve(&self.edge_view().pages(), stored),

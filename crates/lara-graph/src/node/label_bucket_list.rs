@@ -2,22 +2,36 @@
 //! descriptors.
 //!
 //! Entries are 12 bytes (label and a 10-byte listed descriptor, the direction in its free bits),
-//! sorted by key. A list starts
-//! **flat**: one extent in the page store, read whole and searched in memory; adding a bucket
-//! shifts entries in place or moves the list to the next class. A flat list that would outgrow a
+//! sorted by key. A node with at most [`INLINE_ENTRIES`] buckets keeps their entries **inline**, in
+//! its record: finding a bucket then reads nothing but the record. One more moves them to a
+//! **flat** list: one extent in the page store, read whole and searched in memory; adding a bucket
+//! shifts entries in place or moves the list to the next class. A flat list down to
+//! [`INLINE_ENTRIES`] entries moves them back into the record. A flat list that would outgrow a
 //! page becomes **tiered** (`tiered`): a small top extent lists leaf pages with their first key and
 //! count, and each leaf holds a page of entries. Every update copies at most one page. Lists are
 //! independent: changing one never touches another node.
 //!
 //! # Reference
 //!
-//! A node's record holds it ([`LABEL_BUCKET_LIST_REF_BYTES`]); an empty list is all zeros.
+//! A node's record holds it ([`LABEL_BUCKET_LIST_REF_BYTES`]); an empty list is all zeros. Its
+//! last byte says which shape it is: the count of inline entries in its low bits, 0 for a list in
+//! the page store. Its top two bits are left to the record.
 //!
 //! ```text
-//! ---------------------------------------- <- Offset 0
+//! ---------------------------------------- <- Offset 0, a list in the page store
 //! Extent: the flat list or the top↕ 6 bytes
 //! ----------------------------------------
 //! Entry count; 0xFF if tiered     ↕ 1 byte
+//! ----------------------------------------
+//! Zeros                           ↕ to the last byte
+//! ---------------------------------------- <- Offset 0, inline entries
+//! Entry 0 .. INLINE_ENTRIES - 1   ↕ 12 bytes each (zeros past the count)
+//! ----------------------------------------
+//! Zeros                           ↕ to the last byte
+//! ---------------------------------------- <- Last byte
+//! Record bits                     ↕ 2 bits
+//! Reserved                        ↕ 4 bits
+//! Inline entry count              ↕ 2 bits
 //! ----------------------------------------
 //! ```
 //!
@@ -52,7 +66,7 @@ mod tiered;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::{LISTED_BYTES, LISTED_FREE_BITS};
 use crate::bucket::stored::Stored;
-use crate::id::{Direction, EdgeLabel};
+use crate::id::{Direction, EdgeLabel, NodeId};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{ByteClass, EXTENT_BYTES, Extent, PageStore, Pages};
@@ -69,8 +83,26 @@ const _: () = assert!(LEAF_ENTRIES * ENTRY_BYTES <= 4096);
 const _: () = assert!(crate::store::page_store::PAGE_BYTES == 4096);
 /// Pages one [`add`] can take from the store: tiering takes two leaves and a top.
 pub(crate) const PAGES_PER_ADD: u32 = 3;
-/// Bytes of a node's label bucket list reference.
-pub(crate) const LABEL_BUCKET_LIST_REF_BYTES: usize = EXTENT_BYTES + 1;
+/// Buckets whose entries a node's record holds itself, before they move to a list in the page
+/// store: two, so that a node with one edge label, out and in, reads no list.
+pub(crate) const INLINE_ENTRIES: usize = 2;
+/// Bytes of a list in the page store's reference: its extent and its count.
+const PAGED_REF_BYTES: usize = EXTENT_BYTES + 1;
+/// Bytes of the inline entries.
+const INLINE_BYTES: usize = INLINE_ENTRIES * ENTRY_BYTES;
+/// Bytes of a node's label bucket list reference: the larger of the two shapes, and the shape byte.
+pub(crate) const LABEL_BUCKET_LIST_REF_BYTES: usize = if INLINE_BYTES > PAGED_REF_BYTES {
+    INLINE_BYTES + 1
+} else {
+    PAGED_REF_BYTES + 1
+};
+/// The shape byte: the last of the reference.
+const SHAPE_AT: usize = LABEL_BUCKET_LIST_REF_BYTES - 1;
+/// The shape byte's bits that count inline entries.
+const INLINE_COUNT_BITS: u8 = 0b0000_0011;
+const _: () = assert!(INLINE_ENTRIES <= INLINE_COUNT_BITS as usize);
+/// The shape byte's bits a node's record keeps its own state in.
+pub(crate) const RECORD_BITS: u8 = 0b1100_0000;
 /// The count byte that marks a tiered list; flat counts stay below it.
 const TIERED: u8 = u8::MAX;
 // Flat counts never reach [`TIERED`] (0xFF).
@@ -127,21 +159,36 @@ pub(crate) struct LabelBucketList(Shape);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shape {
+    /// `count` entries in the node's record, 1 to [`INLINE_ENTRIES`]; the rest zeros.
+    Inline {
+        entries: [[u8; ENTRY_BYTES]; INLINE_ENTRIES],
+        count: u8,
+    },
     /// One extent of `count` entries.
     Flat { extent: Extent, count: u8 },
     /// A top extent listing leaf pages.
     Tiered { top: Extent },
 }
 
-/// Where an entry is, or where a new one belongs: leaf `leaf` (0 for a flat list), entry `index`
-/// in it, at byte offset `at`.
+/// Where an entry is, or where a new one belongs: in the page store, leaf `leaf` (0 for a flat
+/// list), entry `index` in it, at byte offset `at`; or entry `index` of a node's record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EntryAt {
     /// The leaf, and in the top two bits the key's direction, which [`set`] keeps beside the
     /// descriptor it writes: a field of its own made every lookup's copies of this larger.
     leaf_and_direction: u16,
+    holder: Holder,
     index: usize,
     at: ByteOffset,
+}
+
+/// What holds an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder {
+    /// A list in the page store.
+    Pages,
+    /// The node's record.
+    Record(NodeId),
 }
 
 /// Where [`EntryAt`] keeps the direction: above any leaf's index.
@@ -153,8 +200,26 @@ impl EntryAt {
         let [_, _, direction] = key.encode();
         Self {
             leaf_and_direction: leaf | (u16::from(direction) << LEAF_DIRECTION_SHIFT),
+            holder: Holder::Pages,
             index,
             at,
+        }
+    }
+
+    /// Entry `index` of `node`'s record.
+    fn inline(node: NodeId, index: usize, key: LabelBucketKey) -> Self {
+        Self {
+            holder: Holder::Record(node),
+            ..Self::new(0, index, ByteOffset::new(0), key)
+        }
+    }
+
+    /// The node whose record holds the entry, if a record does: publishing it rewrites that
+    /// record ([`set_inline`]) rather than the page store ([`set`]).
+    pub(crate) const fn in_record(self) -> Option<NodeId> {
+        match self.holder {
+            Holder::Pages => None,
+            Holder::Record(node) => Some(node),
         }
     }
 
@@ -178,20 +243,50 @@ pub(crate) enum Lookup {
     Absent { gap: EntryAt },
 }
 
-/// As the module's Reference diagram shows.
+/// As the module's Reference diagram shows; the record bits are left zero.
 pub(crate) fn encode_ref(list: Option<LabelBucketList>) -> [u8; LABEL_BUCKET_LIST_REF_BYTES] {
-    let encoded = list.map(|LabelBucketList(shape)| match shape {
-        Shape::Flat { extent, count } => (extent, count),
-        Shape::Tiered { top } => (top, TIERED),
-    });
-    encoded.map_or([0; LABEL_BUCKET_LIST_REF_BYTES], |(extent, count)| {
+    let mut bytes = [0; LABEL_BUCKET_LIST_REF_BYTES];
+    let paged = |bytes: &mut [u8; LABEL_BUCKET_LIST_REF_BYTES], extent: Extent, count: u8| {
         let [e0, e1, e2, e3, e4, e5] = extent.encode();
-        [e0, e1, e2, e3, e4, e5, count]
-    })
+        if let Some(to) = bytes.get_mut(..PAGED_REF_BYTES) {
+            to.copy_from_slice(&[e0, e1, e2, e3, e4, e5, count]);
+        }
+    };
+    match list.map(|LabelBucketList(shape)| shape) {
+        None => {}
+        Some(Shape::Inline { entries, count }) => {
+            for (to, entry) in bytes.chunks_exact_mut(ENTRY_BYTES).zip(&entries) {
+                to.copy_from_slice(entry);
+            }
+            if let Some(shape) = bytes.get_mut(SHAPE_AT) {
+                *shape = count;
+            }
+        }
+        Some(Shape::Flat { extent, count }) => paged(&mut bytes, extent, count),
+        Some(Shape::Tiered { top }) => paged(&mut bytes, top, TIERED),
+    }
+    bytes
 }
 
+/// The list a reference names, ignoring the record bits. Inlined: every bucket lookup starts
+/// here, after the record read.
+#[inline]
 pub(crate) fn decode_ref(bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES]) -> Option<LabelBucketList> {
-    let [e0, e1, e2, e3, e4, e5, count] = bytes;
+    let shape = bytes.get(SHAPE_AT).map_or(0, |b| b & INLINE_COUNT_BITS);
+    if shape != 0 {
+        if usize::from(shape) > INLINE_ENTRIES {
+            corrupt("inline entry count");
+        }
+        let (chunks, _) = bytes.as_chunks::<ENTRY_BYTES>();
+        let entries = core::array::from_fn(|i| chunks.get(i).copied().unwrap_or_default());
+        return Some(LabelBucketList(Shape::Inline {
+            entries,
+            count: shape,
+        }));
+    }
+    let Some(&[e0, e1, e2, e3, e4, e5, count]) = bytes.first_chunk::<PAGED_REF_BYTES>() else {
+        return None;
+    };
     (count != 0).then(|| {
         let extent = Extent::decode([e0, e1, e2, e3, e4, e5]);
         LabelBucketList(match count {
@@ -201,16 +296,54 @@ pub(crate) fn decode_ref(bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES]) -> Option<Lab
     })
 }
 
-/// Finds a bucket with one read of a flat list, or a top and a leaf read of a tiered one.
+/// Whether a reference's shape byte names a shape: an inline count a record can hold.
+#[cfg(kani)]
+pub(crate) fn known_shape(shape: u8) -> bool {
+    usize::from(shape & INLINE_COUNT_BITS) <= INLINE_ENTRIES
+}
+
+/// The inline entries in use.
+fn inline_entries(entries: &[[u8; ENTRY_BYTES]; INLINE_ENTRIES], count: u8) -> &[[u8; ENTRY_BYTES]] {
+    entries.get(..usize::from(count)).unwrap_or(&[])
+}
+
+/// An inline list of `all`, at most [`INLINE_ENTRIES`] entries.
+fn inline_of(all: &[[u8; ENTRY_BYTES]]) -> LabelBucketList {
+    let mut entries = [[0; ENTRY_BYTES]; INLINE_ENTRIES];
+    for (to, from) in entries.iter_mut().zip(all) {
+        *to = *from;
+    }
+    let count = u8::try_from(all.len().min(INLINE_ENTRIES)).unwrap_or(0);
+    LabelBucketList(Shape::Inline { entries, count })
+}
+
+/// Finds `node`'s bucket in its `list`: in the record for inline entries, with one read of a
+/// flat list, or a top and a leaf read of a tiered one.
 pub(crate) fn lookup<M: Memory>(
     pages: &Pages<'_, M>,
+    node: NodeId,
     list: Option<LabelBucketList>,
     key: LabelBucketKey,
 ) -> Lookup {
     match list.map(|LabelBucketList(shape)| shape) {
         None => Lookup::Absent {
-            gap: EntryAt::new(0, 0, ByteOffset::new(0), key),
+            gap: EntryAt::inline(node, 0, key),
         },
+        Some(Shape::Inline { entries, count }) => {
+            let entries = inline_entries(&entries, count);
+            let want = key.rank();
+            match entries.binary_search_by(|e| rank_of(e).cmp(&want)) {
+                Ok(index) => Lookup::Present {
+                    entry: EntryAt::inline(node, index, key),
+                    stored: entries
+                        .get(index)
+                        .map_or_else(|| corrupt("inline entry"), |e| Stored::decode(listed_of(e))),
+                },
+                Err(index) => Lookup::Absent {
+                    gap: EntryAt::inline(node, index, key),
+                },
+            }
+        }
         Some(Shape::Flat { extent, count }) => {
             search(pages, extent.offset(), usize::from(count), key, 0)
         }
@@ -223,7 +356,7 @@ impl LabelBucketList {
     pub(crate) fn flat(self) -> Option<(Extent, usize)> {
         match self.0 {
             Shape::Flat { extent, count } => Some((extent, usize::from(count))),
-            Shape::Tiered { .. } => None,
+            Shape::Inline { .. } | Shape::Tiered { .. } => None,
         }
     }
 }
@@ -237,6 +370,9 @@ pub(crate) fn lookup_stored<M: Memory>(
 ) -> Option<Stored> {
     match list.map(|LabelBucketList(shape)| shape) {
         None => None,
+        Some(Shape::Inline { entries, count }) => {
+            find_stored(inline_entries(&entries, count), key)
+        }
         Some(Shape::Flat { extent, count }) => {
             search_stored(pages, extent.offset(), usize::from(count), key)
         }
@@ -327,12 +463,21 @@ fn search<M: Memory>(
     })
 }
 
-/// A node's first bucket in key order, with one small read (two for a tiered list).
+/// `node`'s first bucket in key order, from its record, or with one small read (two for a tiered
+/// list).
 pub(crate) fn first<M: Memory>(
     pages: &Pages<'_, M>,
+    node: NodeId,
     list: LabelBucketList,
 ) -> (EntryAt, LabelBucketKey, Stored) {
     let (leaf_page, leaf) = match list.0 {
+        Shape::Inline { entries, .. } => {
+            let Some(&entry) = entries.first() else {
+                corrupt("an inline list without entries");
+            };
+            let (key, descriptor) = decode_entry(entry);
+            return (EntryAt::inline(node, 0, key), key, descriptor);
+        }
         Shape::Flat { extent, .. } => (extent.offset(), 0),
         Shape::Tiered { top } => (tiered::first_leaf(pages, top), 0),
     };
@@ -349,7 +494,7 @@ pub(crate) fn has_room<M: Memory>(
     adding: usize,
 ) -> bool {
     match list.map(|LabelBucketList(shape)| shape) {
-        None | Some(Shape::Flat { .. }) => true,
+        None | Some(Shape::Inline { .. } | Shape::Flat { .. }) => true,
         Some(Shape::Tiered { top }) => tiered::has_room(pages, top, adding),
     }
 }
@@ -375,6 +520,14 @@ pub(crate) fn for_each<M: Memory, B>(
 ) -> Option<B> {
     match list.map(|LabelBucketList(shape)| shape) {
         None => None,
+        Some(Shape::Inline { entries, count }) => {
+            for entry in inline_entries(&entries, count) {
+                if let ControlFlow::Break(value) = f(key_of(entry), Listed(listed_of(entry))) {
+                    return Some(value);
+                }
+            }
+            None
+        }
         Some(Shape::Flat { extent, count }) => {
             for_each_in(pages, extent.offset(), usize::from(count), &mut f)
         }
@@ -425,7 +578,8 @@ pub(crate) fn entries<M: Memory>(
     all
 }
 
-/// Writes one-entry flat lists for `entries`, allocating their extents in one batch.
+/// One-entry lists for `entries`: inline ones, or, when records hold none, flat ones whose
+/// extents are allocated in one batch.
 #[expect(
     clippy::indexing_slicing,
     reason = "entry offsets stay inside the page"
@@ -434,6 +588,12 @@ pub(crate) fn one_batch<M: Memory>(
     store: &mut PageStore<M>,
     entries: &[(LabelBucketKey, Stored)],
 ) -> Result<Vec<LabelBucketList>, WriteError> {
+    if INLINE_ENTRIES > 0 {
+        return Ok(entries
+            .iter()
+            .map(|(key, stored)| inline_of(&[encode_entry(*key, stored)]))
+            .collect());
+    }
     let class = ByteClass::for_bytes(u32::try_from(ENTRY_BYTES).unwrap_or(u32::MAX))
         .unwrap_or_else(|| corrupt("bucket list entry class"));
     let extents = store.allocate_many(class, u32::try_from(entries.len()).unwrap_or(u32::MAX))?;
@@ -487,9 +647,19 @@ pub(crate) fn buckets<M: Memory>(
 #[cfg(test)]
 pub(crate) fn check_shape<M: Memory>(pages: &Pages<'_, M>, list: LabelBucketList) {
     match list.0 {
+        Shape::Inline { entries, count } => {
+            assert!(
+                (1..=INLINE_ENTRIES).contains(&usize::from(count)),
+                "inline count {count}"
+            );
+            assert!(
+                entries.iter().skip(usize::from(count)).all(|e| *e == [0; ENTRY_BYTES]),
+                "inline entries past the count are zeros"
+            );
+        }
         Shape::Flat { count, .. } => {
             assert!(
-                (1..=LEAF_ENTRIES).contains(&usize::from(count)),
+                (INLINE_ENTRIES + 1..=LEAF_ENTRIES).contains(&usize::from(count)),
                 "flat count {count}"
             );
         }
@@ -501,6 +671,7 @@ pub(crate) fn check_shape<M: Memory>(pages: &Pages<'_, M>, list: LabelBucketList
 #[cfg(test)]
 pub(crate) fn extents<M: Memory>(pages: &Pages<'_, M>, list: LabelBucketList) -> Vec<Extent> {
     match list.0 {
+        Shape::Inline { .. } => Vec::new(),
         Shape::Flat { extent, .. } => alloc::vec![extent],
         Shape::Tiered { top } => tiered::extents(pages, top),
     }
@@ -547,12 +718,33 @@ fn encode_entry(key: LabelBucketKey, d: &Stored) -> [u8; ENTRY_BYTES] {
     [l0, l1, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]
 }
 
-/// Publishes a bucket's new descriptor in place, keeping the entry's direction. Cannot fail.
+/// Publishes a bucket's new descriptor in place in the page store, keeping the entry's direction.
+/// Cannot fail. An entry a record holds is published with [`set_inline`].
 pub(crate) fn set<M: Memory>(store: &mut PageStore<M>, entry: EntryAt, d: &Stored) {
+    if entry.in_record().is_some() {
+        corrupt("an inline entry set in the page store");
+    }
     store.write(
         ByteOffset::new(entry.at.get() + 2),
         &with_direction(d, entry.direction_bits()),
     );
+}
+
+/// `list`, the inline list that holds `entry`, with the bucket's new descriptor, keeping the
+/// entry's direction: the caller writes it to the record.
+pub(crate) fn set_inline(list: Option<LabelBucketList>, entry: EntryAt, d: &Stored) -> LabelBucketList {
+    let Some(LabelBucketList(Shape::Inline { mut entries, count })) = list else {
+        corrupt("an inline entry outside an inline list");
+    };
+    let Some(&[l0, l1, ..]) = entries.get(entry.index).filter(|_| entry.index < usize::from(count))
+    else {
+        corrupt("an inline entry past the count");
+    };
+    let [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9] = with_direction(d, entry.direction_bits());
+    if let Some(e) = entries.get_mut(entry.index) {
+        *e = [l0, l1, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9];
+    }
+    LabelBucketList(Shape::Inline { entries, count })
 }
 
 /// Adds a bucket for `key` at `gap`. Returns the list's new reference; on error the old list is
@@ -564,8 +756,26 @@ pub(crate) fn add<M: Memory>(
     key: LabelBucketKey,
     d: &Stored,
 ) -> Result<LabelBucketList, WriteError> {
+    let new = encode_entry(key, d);
     match list.map(|LabelBucketList(shape)| shape) {
+        None if INLINE_ENTRIES > 0 => Ok(inline_of(&[new])),
         None => add_flat(store, None, gap.index, key, d),
+        Some(Shape::Inline { entries, count }) => {
+            let mut all: Vec<[u8; ENTRY_BYTES]> = inline_entries(&entries, count).to_vec();
+            all.insert(gap.index.min(all.len()), new);
+            if all.len() <= INLINE_ENTRIES {
+                return Ok(inline_of(&all));
+            }
+            // One more than a record holds: they move to a flat list.
+            let class = ByteClass::for_bytes(u32::try_from(all.len() * ENTRY_BYTES).unwrap_or(u32::MAX))
+                .unwrap_or_else(|| corrupt("list beyond a page"));
+            let extent = store.allocate(class)?;
+            store.write(extent.offset(), all.as_flattened());
+            Ok(flat(
+                extent,
+                u8::try_from(all.len()).unwrap_or_else(|_| corrupt("flat list count")),
+            ))
+        }
         Some(Shape::Flat { extent, count }) if usize::from(count) < LEAF_ENTRIES => {
             add_flat(store, Some((extent, count)), gap.index, key, d)
         }
@@ -620,15 +830,39 @@ pub(crate) fn remove<M: Memory>(
     entry: EntryAt,
 ) -> Option<LabelBucketList> {
     match list.0 {
+        Shape::Inline { entries, count } => {
+            let mut all: Vec<[u8; ENTRY_BYTES]> = inline_entries(&entries, count).to_vec();
+            if entry.index < all.len() {
+                all.remove(entry.index);
+            }
+            (!all.is_empty()).then(|| inline_of(&all))
+        }
         Shape::Flat { extent, count } => {
             if count <= 1 {
                 store.release(extent);
                 return None;
             }
             shift_out(store, extent.offset(), usize::from(count), entry.index);
-            Some(flat(extent, count - 1))
+            Some(settle(store, flat(extent, count - 1)))
         }
-        Shape::Tiered { top } => Some(tiered::remove(store, top, entry)),
+        Shape::Tiered { top } => {
+            let list = tiered::remove(store, top, entry);
+            Some(settle(store, list))
+        }
+    }
+}
+
+/// `list`, its entries moved into the record when a flat list is down to what a record holds.
+fn settle<M: Memory>(store: &mut PageStore<M>, list: LabelBucketList) -> LabelBucketList {
+    match list.0 {
+        Shape::Flat { extent, count } if usize::from(count) <= INLINE_ENTRIES => {
+            let bytes = store.pages().read(extent.offset(), usize::from(count) * ENTRY_BYTES);
+            let (all, _) = bytes.as_chunks::<ENTRY_BYTES>();
+            let inline = inline_of(all);
+            store.release(extent);
+            inline
+        }
+        Shape::Inline { .. } | Shape::Flat { .. } | Shape::Tiered { .. } => list,
     }
 }
 
@@ -713,10 +947,13 @@ mod proofs {
         assert_eq!(Stored::decode(listed_of(&entry)), stored);
     }
 
-    /// Any seven bytes decode to a list reference that encodes back to itself.
+    /// Any reference bytes of a known shape decode to a list reference that encodes back to
+    /// itself.
     #[kani::proof]
     fn references_round_trip() {
-        let list = decode_ref(kani::any());
+        let bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES] = kani::any();
+        kani::assume(known_shape(bytes.get(SHAPE_AT).copied().unwrap_or(0)));
+        let list = decode_ref(bytes);
         assert_eq!(decode_ref(encode_ref(list)), list);
     }
 }

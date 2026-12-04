@@ -17,12 +17,15 @@ fn key(i: u32) -> LabelBucketKey {
     }
 }
 
+/// The node whose list a test holds: inline entries name it.
+fn node() -> NodeId {
+    NodeId::new(0)
+}
+
 /// A descriptor that names its key, so a misplaced one shows.
 fn descriptor(i: u32) -> Stored {
     let tiny = (0..i % 3).fold(Tiny::EMPTY, |t, _| {
-        t.push(crate::bucket::descriptor::Slot::Live(
-            crate::id::NodeId::new(i),
-        ))
+        t.push(crate::bucket::descriptor::Slot::Live(NodeId::new(i)))
     });
     Stored::Plain(Descriptor::Tiny(tiny))
 }
@@ -51,24 +54,25 @@ fn assert_matches(
     let allocated: BTreeSet<_> = store.allocated().into_iter().map(ext_key).collect();
     assert_eq!(owned, allocated, "extents: none leaked or shared");
     for &i in model {
-        let Lookup::Present { entry, stored: d } = lookup(&view, list, key(i)) else {
+        let Lookup::Present { entry, stored: d } = lookup(&view, node(), list, key(i)) else {
             panic!("{i} present")
         };
         assert_eq!(d, descriptor(i));
         if model.iter().next() == Some(&i) {
             let list = list.unwrap();
-            assert_eq!(first(&view, list), (entry, key(i), d));
+            assert_eq!(first(&view, node(), list), (entry, key(i), d));
         }
     }
 }
 
 #[test]
-fn random_adds_and_removes_match_a_sorted_map_through_both_shapes() {
+fn random_adds_and_removes_match_a_sorted_map_through_every_shape() {
     let mut store = PageStore::format(VecMemory::new()).unwrap();
     let mut list = None;
     let mut model = BTreeSet::new();
     let mut state = 0x9E37_79B9_7F4A_7C15u64;
     let mut tiered_seen = false;
+    let mut inline_seen = false;
     for step in 0..4000u32 {
         state ^= state << 13;
         state ^= state >> 7;
@@ -76,7 +80,7 @@ fn random_adds_and_removes_match_a_sorted_map_through_both_shapes() {
         let i = u32::try_from(state % 64).unwrap();
         let grow = (step / 500) % 2 == 0;
         let view = store.pages();
-        match lookup(&view, list, key(i)) {
+        match lookup(&view, node(), list, key(i)) {
             Lookup::Absent { gap } if grow || state.is_multiple_of(4) => {
                 if !has_room(&view, list, 1) {
                     continue;
@@ -88,16 +92,19 @@ fn random_adds_and_removes_match_a_sorted_map_through_both_shapes() {
                 list = remove(&mut store, list.unwrap(), entry);
                 model.remove(&i);
             }
-            Lookup::Present { entry, .. } => {
-                set(&mut store, entry, &descriptor(i));
-            }
+            Lookup::Present { entry, .. } => match entry.in_record() {
+                Some(_) => list = Some(set_inline(list, entry, &descriptor(i))),
+                None => set(&mut store, entry, &descriptor(i)),
+            },
             Lookup::Absent { .. } => {}
         }
         tiered_seen |= matches!(list, Some(LabelBucketList(Shape::Tiered { .. })));
+        inline_seen |= matches!(list, Some(LabelBucketList(Shape::Inline { .. })));
         assert_matches(&store, list, &model);
         assert_eq!(decode_ref(encode_ref(list)), list);
     }
     assert!(tiered_seen, "the list tiered");
+    assert!(inline_seen, "the list was inline");
 }
 
 #[test]
@@ -107,7 +114,7 @@ fn a_full_top_refuses_more_and_a_one_leaf_list_turns_flat() {
     let mut added = 0u32;
     // Ascending keys always land in the last leaf, which splits in half when full.
     while has_room(&store.pages(), list, 1) {
-        let Lookup::Absent { gap } = lookup(&store.pages(), list, key(added)) else {
+        let Lookup::Absent { gap } = lookup(&store.pages(), node(), list, key(added)) else {
             panic!("absent")
         };
         list = Some(add(&mut store, list, gap, key(added), &descriptor(added)).unwrap());
@@ -117,15 +124,24 @@ fn a_full_top_refuses_more_and_a_one_leaf_list_turns_flat() {
         usize::try_from(added).unwrap() > LEAF_ENTRIES * 2,
         "{added} buckets"
     );
-    // Remove all but a few: the list turns flat again and owns exactly its extent.
-    for i in 0..added - 2 {
-        let Lookup::Present { entry, .. } = lookup(&store.pages(), list, key(i)) else {
+    // Remove all but a few: the list turns flat again and owns exactly its extent, then, down
+    // to what a record holds, inline, owning none.
+    let flat_left = u32::try_from(INLINE_ENTRIES).unwrap() + 1;
+    let remove_one = |store: &mut PageStore<VecMemory>, list: Option<LabelBucketList>, i| {
+        let Lookup::Present { entry, .. } = lookup(&store.pages(), node(), list, key(i)) else {
             panic!("present")
         };
-        list = remove(&mut store, list.unwrap(), entry);
+        remove(store, list.unwrap(), entry)
+    };
+    for i in 0..added - flat_left {
+        list = remove_one(&mut store, list, i);
     }
     assert!(matches!(list, Some(LabelBucketList(Shape::Flat { .. }))));
-    let model: BTreeSet<u32> = (added - 2..added).collect();
+    let model: BTreeSet<u32> = (added - flat_left..added).collect();
+    assert_matches(&store, list, &model);
+    list = remove_one(&mut store, list, added - flat_left);
+    assert!(matches!(list, Some(LabelBucketList(Shape::Inline { .. }))));
+    let model: BTreeSet<u32> = (added - flat_left + 1..added).collect();
     assert_matches(&store, list, &model);
 }
 

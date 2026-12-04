@@ -71,7 +71,12 @@ impl<S: GraphMemories> Graph<S> {
 
     fn place_in(&self, record: Record, half: Half) -> Place {
         let target =
-            match label_bucket_list::lookup(&self.edges.store().pages(), record.list, half.key) {
+            match label_bucket_list::lookup(
+                &self.edges.store().pages(),
+                half.node,
+                record.list,
+                half.key,
+            ) {
                 Lookup::Present { entry, stored } => Target::Present(entry, stored),
                 Lookup::Absent { gap } => Target::Absent(gap),
             };
