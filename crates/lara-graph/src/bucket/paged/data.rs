@@ -663,8 +663,16 @@ mod proofs {
         kani::assume(len <= 12);
         let words = words_of(&bytes[..len]);
         assert_eq!(words.len(), len / 4);
-        for (i, word) in words.iter().enumerate() {
-            assert_eq!(word.as_slice(), &bytes[4 * i..4 * i + 4]);
-        }
+        let i: usize = kani::any();
+        kani::assume(i < words.len());
+        assert_eq!(
+            words[i],
+            [
+                bytes[4 * i],
+                bytes[4 * i + 1],
+                bytes[4 * i + 2],
+                bytes[4 * i + 3]
+            ]
+        );
     }
 }
