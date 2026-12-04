@@ -139,10 +139,18 @@ fn a_full_top_refuses_more_and_a_one_leaf_list_turns_flat() {
     assert!(matches!(list, Some(LabelBucketList(Shape::Flat { .. }))));
     let model: BTreeSet<u32> = (added - flat_left..added).collect();
     assert_matches(&store, list, &model);
+    // The last two share a label once the first of three goes, when they do.
+    let shared = (added - 2) / 3 == (added - 1) / 3;
     list = remove_one(&mut store, list, added - flat_left);
-    assert!(matches!(list, Some(LabelBucketList(Shape::Inline { .. }))));
+    assert_eq!(
+        matches!(list, Some(LabelBucketList(Shape::Inline { .. }))),
+        shared
+    );
     let model: BTreeSet<u32> = (added - flat_left + 1..added).collect();
     assert_matches(&store, list, &model);
+    list = remove_one(&mut store, list, added - 2);
+    assert!(matches!(list, Some(LabelBucketList(Shape::Inline { .. }))));
+    assert_matches(&store, list, &BTreeSet::from([added - 1]));
 }
 
 #[test]

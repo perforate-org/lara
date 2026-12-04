@@ -89,7 +89,9 @@ pub(crate) const INLINE_ENTRIES: usize = 2;
 /// Bytes of a list in the page store's reference: its extent and its count.
 const PAGED_REF_BYTES: usize = EXTENT_BYTES + 1;
 /// Bytes of the inline entries.
-const INLINE_BYTES: usize = INLINE_ENTRIES * ENTRY_BYTES;
+/// Bytes of the inline entries: one label, then each entry's listed descriptor, since the entries
+/// a record holds share their label.
+const INLINE_BYTES: usize = 2 + INLINE_ENTRIES * LISTED_BYTES;
 /// Bytes of a node's label bucket list reference: the larger of the two shapes, and the shape byte.
 pub(crate) const LABEL_BUCKET_LIST_REF_BYTES: usize = if INLINE_BYTES > PAGED_REF_BYTES {
     INLINE_BYTES + 1
@@ -100,7 +102,7 @@ pub(crate) const LABEL_BUCKET_LIST_REF_BYTES: usize = if INLINE_BYTES > PAGED_RE
 const SHAPE_AT: usize = LABEL_BUCKET_LIST_REF_BYTES - 1;
 /// The shape byte's bits that count inline entries.
 const INLINE_COUNT_BITS: u8 = 0b0000_0011;
-const _: () = assert!(INLINE_ENTRIES <= INLINE_COUNT_BITS as usize);
+const _: () = assert!(INLINE_ENTRIES < 1 << INLINE_COUNT_BITS.count_ones());
 /// The shape byte's bits a node's record keeps its own state in.
 pub(crate) const RECORD_BITS: u8 = 0b1100_0000;
 /// The count byte that marks a tiered list; flat counts stay below it.
@@ -255,8 +257,18 @@ pub(crate) fn encode_ref(list: Option<LabelBucketList>) -> [u8; LABEL_BUCKET_LIS
     match list.map(|LabelBucketList(shape)| shape) {
         None => {}
         Some(Shape::Inline { entries, count }) => {
-            for (to, entry) in bytes.chunks_exact_mut(ENTRY_BYTES).zip(&entries) {
-                to.copy_from_slice(entry);
+            let [first, ..] = entries;
+            if let Some((label, listed)) = bytes.split_first_chunk_mut::<2>() {
+                let [l0, l1, ..] = first;
+                *label = [l0, l1];
+                for (to, entry) in listed
+                    .as_chunks_mut::<LISTED_BYTES>()
+                    .0
+                    .iter_mut()
+                    .zip(&entries)
+                {
+                    to.copy_from_slice(&listed_of(entry));
+                }
             }
             if let Some(shape) = bytes.get_mut(SHAPE_AT) {
                 *shape = count;
@@ -277,16 +289,22 @@ pub(crate) fn decode_ref(bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES]) -> Option<Lab
         if usize::from(shape) > INLINE_ENTRIES {
             corrupt("inline entry count");
         }
-        let (chunks, _) = bytes.as_chunks::<ENTRY_BYTES>();
-        let entries = core::array::from_fn(|i| chunks.get(i).copied().unwrap_or_default());
+        let Some((&[l0, l1], listed)) = bytes.split_first_chunk::<2>() else {
+            corrupt("inline entries");
+        };
+        let (listed, _) = listed.as_chunks::<LISTED_BYTES>();
+        let entries = core::array::from_fn(|i| match listed.get(i) {
+            Some(&[s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]) if i < usize::from(shape) => {
+                [l0, l1, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]
+            }
+            Some(_) | None => [0; ENTRY_BYTES],
+        });
         return Some(LabelBucketList(Shape::Inline {
             entries,
             count: shape,
         }));
     }
-    let Some(&[e0, e1, e2, e3, e4, e5, count]) = bytes.first_chunk::<PAGED_REF_BYTES>() else {
-        return None;
-    };
+    let &[e0, e1, e2, e3, e4, e5, count] = bytes.first_chunk::<PAGED_REF_BYTES>()?;
     (count != 0).then(|| {
         let extent = Extent::decode([e0, e1, e2, e3, e4, e5]);
         LabelBucketList(match count {
@@ -303,11 +321,22 @@ pub(crate) fn known_shape(shape: u8) -> bool {
 }
 
 /// The inline entries in use.
-fn inline_entries(entries: &[[u8; ENTRY_BYTES]; INLINE_ENTRIES], count: u8) -> &[[u8; ENTRY_BYTES]] {
+fn inline_entries(
+    entries: &[[u8; ENTRY_BYTES]; INLINE_ENTRIES],
+    count: u8,
+) -> &[[u8; ENTRY_BYTES]] {
     entries.get(..usize::from(count)).unwrap_or(&[])
 }
 
-/// An inline list of `all`, at most [`INLINE_ENTRIES`] entries.
+/// Whether a record can hold `all` itself: at most [`INLINE_ENTRIES`] entries, of one label.
+fn fits_inline(all: &[[u8; ENTRY_BYTES]]) -> bool {
+    all.len() <= INLINE_ENTRIES
+        && all
+            .windows(2)
+            .all(|w| matches!(w, [[a0, a1, ..], [b0, b1, ..]] if [a0, a1] == [b0, b1]))
+}
+
+/// An inline list of `all`, which [`fits_inline`].
 fn inline_of(all: &[[u8; ENTRY_BYTES]]) -> LabelBucketList {
     let mut entries = [[0; ENTRY_BYTES]; INLINE_ENTRIES];
     for (to, from) in entries.iter_mut().zip(all) {
@@ -370,9 +399,7 @@ pub(crate) fn lookup_stored<M: Memory>(
 ) -> Option<Stored> {
     match list.map(|LabelBucketList(shape)| shape) {
         None => None,
-        Some(Shape::Inline { entries, count }) => {
-            find_stored(inline_entries(&entries, count), key)
-        }
+        Some(Shape::Inline { entries, count }) => find_stored(inline_entries(&entries, count), key),
         Some(Shape::Flat { extent, count }) => {
             search_stored(pages, extent.offset(), usize::from(count), key)
         }
@@ -653,14 +680,22 @@ pub(crate) fn check_shape<M: Memory>(pages: &Pages<'_, M>, list: LabelBucketList
                 "inline count {count}"
             );
             assert!(
-                entries.iter().skip(usize::from(count)).all(|e| *e == [0; ENTRY_BYTES]),
+                entries
+                    .iter()
+                    .skip(usize::from(count))
+                    .all(|e| *e == [0; ENTRY_BYTES]),
                 "inline entries past the count are zeros"
             );
         }
-        Shape::Flat { count, .. } => {
+        Shape::Flat { extent, count } => {
             assert!(
-                (INLINE_ENTRIES + 1..=LEAF_ENTRIES).contains(&usize::from(count)),
+                (2..=LEAF_ENTRIES).contains(&usize::from(count)),
                 "flat count {count}"
+            );
+            let bytes = pages.read(extent.offset(), usize::from(count) * ENTRY_BYTES);
+            assert!(
+                !fits_inline(bytes.as_chunks::<ENTRY_BYTES>().0),
+                "a flat list of entries a record holds"
             );
         }
         Shape::Tiered { top } => tiered::check_shape(pages, top),
@@ -732,11 +767,17 @@ pub(crate) fn set<M: Memory>(store: &mut PageStore<M>, entry: EntryAt, d: &Store
 
 /// `list`, the inline list that holds `entry`, with the bucket's new descriptor, keeping the
 /// entry's direction: the caller writes it to the record.
-pub(crate) fn set_inline(list: Option<LabelBucketList>, entry: EntryAt, d: &Stored) -> LabelBucketList {
+pub(crate) fn set_inline(
+    list: Option<LabelBucketList>,
+    entry: EntryAt,
+    d: &Stored,
+) -> LabelBucketList {
     let Some(LabelBucketList(Shape::Inline { mut entries, count })) = list else {
         corrupt("an inline entry outside an inline list");
     };
-    let Some(&[l0, l1, ..]) = entries.get(entry.index).filter(|_| entry.index < usize::from(count))
+    let Some(&[l0, l1, ..]) = entries
+        .get(entry.index)
+        .filter(|_| entry.index < usize::from(count))
     else {
         corrupt("an inline entry past the count");
     };
@@ -763,12 +804,13 @@ pub(crate) fn add<M: Memory>(
         Some(Shape::Inline { entries, count }) => {
             let mut all: Vec<[u8; ENTRY_BYTES]> = inline_entries(&entries, count).to_vec();
             all.insert(gap.index.min(all.len()), new);
-            if all.len() <= INLINE_ENTRIES {
+            if fits_inline(&all) {
                 return Ok(inline_of(&all));
             }
-            // One more than a record holds: they move to a flat list.
-            let class = ByteClass::for_bytes(u32::try_from(all.len() * ENTRY_BYTES).unwrap_or(u32::MAX))
-                .unwrap_or_else(|| corrupt("list beyond a page"));
+            // More than a record holds: they move to a flat list.
+            let class =
+                ByteClass::for_bytes(u32::try_from(all.len() * ENTRY_BYTES).unwrap_or(u32::MAX))
+                    .unwrap_or_else(|| corrupt("list beyond a page"));
             let extent = store.allocate(class)?;
             store.write(extent.offset(), all.as_flattened());
             Ok(flat(
@@ -856,8 +898,13 @@ pub(crate) fn remove<M: Memory>(
 fn settle<M: Memory>(store: &mut PageStore<M>, list: LabelBucketList) -> LabelBucketList {
     match list.0 {
         Shape::Flat { extent, count } if usize::from(count) <= INLINE_ENTRIES => {
-            let bytes = store.pages().read(extent.offset(), usize::from(count) * ENTRY_BYTES);
+            let bytes = store
+                .pages()
+                .read(extent.offset(), usize::from(count) * ENTRY_BYTES);
             let (all, _) = bytes.as_chunks::<ENTRY_BYTES>();
+            if !fits_inline(all) {
+                return list;
+            }
             let inline = inline_of(all);
             store.release(extent);
             inline
