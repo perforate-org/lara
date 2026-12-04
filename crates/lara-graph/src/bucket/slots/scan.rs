@@ -7,7 +7,7 @@ use crate::bucket::descriptor::{
 use crate::bucket::paged::{self, Leaf};
 use crate::id::{Neighbor, Position, Width};
 use crate::input::Order;
-use crate::store::memory::Memory;
+use crate::store::memory::{Lend, Memory};
 use crate::store::page_store::Pages;
 use crate::store::read_buf::ReadBuf;
 use crate::store::units::ByteOffset;
@@ -380,10 +380,13 @@ impl<M: Memory> Reads<'_, '_, M> {
                     hi
                 }
             };
-            visit(
-                first + start,
-                buf.fill(self.view, slot_offset(at, start), byte_len(n)),
-            )?;
+            let (from, len) = (slot_offset(at, start), byte_len(n));
+            if M::LEND == Lend::Borrowed {
+                self.view
+                    .lend(from, len, |bytes| visit(first + start, bytes))?;
+            } else {
+                visit(first + start, buf.fill(self.view, from, len))?;
+            }
         }
         ControlFlow::Continue(())
     }
