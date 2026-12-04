@@ -100,8 +100,11 @@ impl<S: GraphMemories> Graph<S> {
         }
     }
 
-    /// Inlined, as [`Self::state`] is: a node state read cost 7 % more as a call.
-    #[inline]
+    /// Inlined, as [`Self::state`] is: a node state read cost 7 % more as a call, and since
+    /// records have a layout, left to the compiler it became a call and a compact graph's
+    /// one-hop reads cost about 15 % more instructions.
+    #[expect(clippy::inline_always, reason = "measured: see the doc")]
+    #[inline(always)]
     fn record(&self, v: NodeId) -> Result<Record, Error> {
         self.check(v)?;
         Ok(Record::decode(self.nodes.record_bytes(v)))

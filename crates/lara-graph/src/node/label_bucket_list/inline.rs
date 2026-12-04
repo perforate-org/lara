@@ -82,6 +82,11 @@ impl Inline {
     }
 
     /// The list a reference holds, `count` (non-zero) its shape byte's inline count.
+    ///
+    /// Out of line, so that a record decode stays small enough to inline: inlined, it moved
+    /// `Graph::record` out of line and a compact graph's lookups cost about 15 % more
+    /// instructions.
+    #[inline(never)]
     pub(super) fn decode(count: u8, payload: &[u8]) -> Self {
         if usize::from(count) > INLINE_ENTRIES {
             corrupt("inline entry count");

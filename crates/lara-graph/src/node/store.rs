@@ -52,7 +52,7 @@
 use crate::bucket::values::{Plane, ROOT_BYTES};
 use crate::id::NodeId;
 use crate::node::layout::RecordLayout;
-use crate::node::record::{RECORD_BYTES, Record, record_bytes};
+use crate::node::record::{COMPACT_BYTES, RECORD_BYTES, Record, record_bytes};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
 use crate::store::units::ByteOffset;
@@ -178,12 +178,23 @@ impl<M: Memory, P: Memory> NodeStore<M, P> {
 
     /// The record at `index` of `memory`, at the front of the widest record's bytes.
     #[inline]
+    ///
+    /// Each layout reads a fixed width, so the copy compiles inline: a read of the layout's width
+    /// as a length called `memcpy` and cost the compact layout's lookups about 13 % more
+    /// instructions.
     fn read_record<R: Memory>(&self, memory: &R, index: u32) -> [u8; RECORD_BYTES] {
-        let mut bytes = [0; RECORD_BYTES];
-        if let Some(front) = bytes.get_mut(..record_bytes(self.layout)) {
-            Region::new(memory).read(self.record_at(index), front);
+        let region = Region::new(memory);
+        let at = self.record_at(index);
+        match self.layout {
+            RecordLayout::Compact => {
+                let mut bytes = [0; RECORD_BYTES];
+                if let Some(front) = bytes.first_chunk_mut::<COMPACT_BYTES>() {
+                    *front = region.read_array(at);
+                }
+                bytes
+            }
+            RecordLayout::Inline => region.read_array(at),
         }
-        bytes
     }
 
     /// The proxies memory, given since `v`, a known proxy, was added.

@@ -31,7 +31,7 @@ pub(crate) const fn record_bytes(layout: RecordLayout) -> usize {
 /// to whole eight-byte words. A narrower record is read into its front, the rest left zero.
 pub(crate) const RECORD_BYTES: usize = LABEL_BUCKET_LIST_REF_BYTES.next_multiple_of(8);
 /// Bytes of a [`RecordLayout::Compact`] record: a reference to a list in the page store.
-const COMPACT_BYTES: usize = PAGED_LIST_REF_BYTES;
+pub(crate) const COMPACT_BYTES: usize = PAGED_LIST_REF_BYTES;
 const _: () = assert!(COMPACT_BYTES == 8 && RECORD_BYTES == 24);
 
 /// The state bits: the top two of the reference's first byte, which the list leaves to the record.
