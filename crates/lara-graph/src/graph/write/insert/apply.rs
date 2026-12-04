@@ -13,13 +13,14 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId, Position, ValueVersion, Width};
 use crate::node::label_bucket_list::{self, EntryAt};
+use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
 
 /// Each half's spot, and the block batch of an append that completes a block of a hub's bucket.
 type Spots<const N: usize> = [(Spot, Option<Batch>); N];
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The one insert path: a cache supplies any half already admitted, then the batch plans
     /// spots, reserves once and applies each half.
     pub(super) fn insert_halves_with<const N: usize>(
@@ -175,7 +176,7 @@ impl<S: GraphMemories> Graph<S> {
                 let bucket = self.edges.seal(bucket);
                 let list = reserved(label_bucket_list::add(
                     &mut self.edges.lists_mut(),
-                    self.nodes.layout(),
+                    L::LAYOUT,
                     place.record.list,
                     gap,
                     (half.key, &bucket.stored()),

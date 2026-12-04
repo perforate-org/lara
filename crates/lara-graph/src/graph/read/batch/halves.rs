@@ -6,9 +6,10 @@ use crate::bucket::descriptor::Descriptor;
 use crate::error::Error;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId};
+use crate::node::layout::Layout;
 use alloc::vec::Vec;
 
-impl<S: GraphMemories> ReadBatch<'_, S> {
+impl<S: GraphMemories, L: Layout> ReadBatch<'_, S, L> {
     /// Replaces `out` with the value of each live half's edge, as that half's bucket holds it;
     /// `None` for a hole, a position past the end or a missing bucket. Consecutive halves in the
     /// same bucket reuse one lookup.

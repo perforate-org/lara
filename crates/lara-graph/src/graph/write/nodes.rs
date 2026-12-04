@@ -4,10 +4,11 @@ use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{NodeId, NodeIds, NodeLabel};
+use crate::node::layout::Layout;
 use core::num::NonZeroU32;
 use core::ops::Range;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Adds a node with `labels` (in any order; repeats count once) and no edges, and returns its
     /// id: [`Self::add_nodes`] for one.
     ///

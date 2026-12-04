@@ -10,6 +10,7 @@ use crate::id::{NodeId, NodeState};
 use crate::node::label_bucket_list::{self, LabelBucketList, Listed};
 use crate::node::labels::CellLines;
 use crate::node::labels::set::LabelSet;
+use crate::node::layout::Layout;
 use crate::node::record::{RECORD_BYTES, Record};
 use crate::node::store::RecordLines;
 use crate::store::corrupt::corrupt;
@@ -143,20 +144,20 @@ pub(super) fn mode(nodes: &[NodeId]) -> Mode {
 /// a batch of node states 15 %.
 #[expect(clippy::inline_always, reason = "measured: see the doc")]
 #[inline(always)]
-pub(super) fn record<S: GraphMemories>(
-    graph: &Graph<S>,
+pub(super) fn record<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
     records: &mut RecordLines,
     v: NodeId,
     mode: Mode,
 ) -> Record {
-    Record::decode(record_bytes(graph, records, v, mode))
+    Record::decode(record_bytes(graph, records, v, mode), L::LAYOUT)
 }
 
 /// `v`'s state alone, as [`record`] reads the record: no extent decoded.
 #[expect(clippy::inline_always, reason = "as record")]
 #[inline(always)]
-pub(super) fn state<S: GraphMemories>(
-    graph: &Graph<S>,
+pub(super) fn state<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
     records: &mut RecordLines,
     v: NodeId,
     mode: Mode,
@@ -166,8 +167,8 @@ pub(super) fn state<S: GraphMemories>(
 
 #[expect(clippy::inline_always, reason = "as record")]
 #[inline(always)]
-fn record_bytes<S: GraphMemories>(
-    graph: &Graph<S>,
+fn record_bytes<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
     records: &mut RecordLines,
     v: NodeId,
     mode: Mode,
@@ -211,8 +212,8 @@ pub(super) fn for_each_list<S: GraphMemories, B>(
 
 /// `v`'s label cell, through the batch's line in `Dense` mode.
 #[inline]
-pub(super) fn label_cell<S: GraphMemories>(
-    graph: &Graph<S>,
+pub(super) fn label_cell<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
     lines: &mut CellLines,
     v: NodeId,
     mode: Mode,

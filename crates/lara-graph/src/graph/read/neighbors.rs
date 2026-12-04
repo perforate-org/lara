@@ -10,10 +10,11 @@ use crate::graph::GraphMemories;
 use crate::id::{Adjacency, Direction, EdgeLabel, EdgeRef, Neighbor, NodeId, Position};
 use crate::input::{Cursor, Order};
 use crate::node::label_bucket_list;
+use crate::node::layout::Layout;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The other half of the edge `half` belongs to, or `None` when `half` is not live.
     ///
     /// When the other bucket is small and holds one entry back, that entry is the answer;
@@ -205,7 +206,7 @@ impl<S: GraphMemories> Graph<S> {
     }
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The position of the live edge that `skip` live edges precede in `v`'s `(label,
     /// direction)` bucket, counted in `order`: where a read that skips the first `skip` edges
     /// starts, as [`Self::visit_window`] reads on from it. `None` when the bucket has no more.

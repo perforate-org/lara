@@ -61,7 +61,7 @@ fn widths_across_the_label_range_survive_a_reopen() {
 }
 
 /// The edges of the first four nodes, under labels 0 to 2, on both sides.
-fn snapshot(g: &Graph<VecMemory>) -> Vec<Vec<Vec<(u32, u32)>>> {
+fn snapshot<L: Layout>(g: &Graph<VecMemory, L>) -> Vec<Vec<Vec<(u32, u32)>>> {
     (0..4.min(g.node_count()))
         .map(|x| {
             (0..3)
@@ -103,42 +103,42 @@ fn reopen_reads_the_same_graph() {
 fn init_new_and_load_follow_ic_stable_structures() {
     let backing = Backing::default();
     assert!(matches!(
-        Graph::<VecMemory>::try_load(backing.memories()),
+        TestGraph::try_load(backing.memories()),
         Err(InitError::NotAGraph)
     ));
-    let mut g = Graph::<VecMemory>::init(backing.memories());
+    let mut g = TestGraph::init(backing.memories());
     for _ in 0..3 {
         g.add_node(&[]).unwrap();
     }
     insert(&mut g, v(0), l(1), v(2));
     let before = snapshot(&g);
     let memories = g.into_memories();
-    let reopened = Graph::<VecMemory>::init(memories);
+    let reopened = TestGraph::init(memories);
     assert_eq!(snapshot(&reopened), before);
     check(&reopened);
     // Formatting over a graph leaves an empty one.
-    let fresh = Graph::<VecMemory>::format(backing.memories());
+    let fresh = TestGraph::format(backing.memories());
     assert_eq!(fresh.node_count(), 0);
     check(&fresh);
     // A foreign magic in the nodes memory: init formats, as ic-stable-structures' BTreeMap does.
     let foreign = Backing::default();
     foreign.memories[0].grow(1).unwrap();
     foreign.memories[0].write(0, b"XYZ\x01");
-    assert_eq!(Graph::<VecMemory>::init(foreign.memories()).node_count(), 0);
+    assert_eq!(TestGraph::init(foreign.memories()).node_count(), 0);
     // Another layout version is refused by both.
     backing.memories[0].write(3, &[2]);
     for result in [
-        Graph::<VecMemory>::try_load(backing.memories()),
-        Graph::<VecMemory>::try_init(backing.memories()),
+        TestGraph::try_load(backing.memories()),
+        TestGraph::try_init(backing.memories()),
     ] {
         assert!(matches!(result, Err(InitError::UnsupportedVersion(2))));
     }
     // A graph's nodes memory without its stores is not a graph.
     let partial = Backing::default();
-    drop(Graph::<VecMemory>::format(partial.memories()));
+    drop(TestGraph::format(partial.memories()));
     partial.memories[1].write(0, b"XYZ");
     assert!(matches!(
-        Graph::<VecMemory>::try_init(partial.memories()),
+        TestGraph::try_init(partial.memories()),
         Err(InitError::NotAGraph)
     ));
 }
@@ -166,31 +166,40 @@ fn ic_stable_structures_memories_hold_a_graph() {
     assert!(ic_stable_structures::Memory::size(&nodes) > 0);
 }
 
-/// A graph keeps the record layout it was formatted with across a reopen, `init` keeps it too, and
-/// a layout code no version knows is refused.
+/// A graph keeps the record layout it was formatted with across a reopen and `init`, and is
+/// refused as a graph of the other layout or of a layout code no version knows.
 #[test]
-fn a_graph_keeps_its_record_layout_and_refuses_an_unknown_one() {
-    for layout in RecordLayout::ALL {
-        let backing = Backing::default();
-        let before = {
-            let mut g = backing.create_with(4, layout);
-            for i in 0..40 {
-                insert(&mut g, v(i % 4), l(u16::try_from(i % 3).unwrap()), v(1));
-            }
-            snapshot(&g)
-        };
-        let g = backing.open();
-        assert_eq!(g.nodes.layout(), layout);
-        assert_eq!(snapshot(&g), before);
-        check(&g);
-        let g = Graph::<VecMemory>::init(g.into_memories());
-        assert_eq!(g.nodes.layout(), layout);
-        backing.memories[0].write(15, &[7]);
-        for result in [
-            Graph::<VecMemory>::try_load(backing.memories()),
-            Graph::<VecMemory>::try_init(backing.memories()),
-        ] {
-            assert!(matches!(result, Err(InitError::UnsupportedLayout(7))));
+fn a_graph_keeps_its_record_layout_and_refuses_another() {
+    keeps_layout::<Compact, crate::node::layout::Inline>();
+    keeps_layout::<crate::node::layout::Inline, Compact>();
+}
+
+fn keeps_layout<L: Layout, Other: Layout>() {
+    let backing = Backing::default();
+    let before = {
+        let mut g = backing.create_as::<L>(4);
+        for i in 0..40 {
+            insert(&mut g, v(i % 4), l(u16::try_from(i % 3).unwrap()), v(1));
         }
+        snapshot(&g)
+    };
+    let g = backing.open_as::<L>();
+    assert_eq!(snapshot(&g), before);
+    check(&g);
+    let g = Graph::<VecMemory, L>::init(g.into_memories());
+    assert_eq!(snapshot(&g), before);
+    let code = L::LAYOUT.code();
+    for result in [
+        Graph::<VecMemory, Other>::try_load(backing.memories()),
+        Graph::<VecMemory, Other>::try_init(backing.memories()),
+    ] {
+        assert!(matches!(result, Err(InitError::UnsupportedLayout(c)) if c == code));
+    }
+    backing.memories[0].write(15, &[7]);
+    for result in [
+        Graph::<VecMemory, L>::try_load(backing.memories()),
+        Graph::<VecMemory, L>::try_init(backing.memories()),
+    ] {
+        assert!(matches!(result, Err(InitError::UnsupportedLayout(7))));
     }
 }

@@ -14,9 +14,10 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Adjacency, Direction, EdgeRef, NodeId, Position};
 use crate::input::Order;
+use crate::node::layout::Layout;
 use core::ops::ControlFlow;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Calls `f` with each live edge between `u` and `v` that `u` holds in its
     /// `adjacency` bucket, in `order`, until it breaks; returns the break value. Each
     /// edge comes as the half at whichever end is cheaper to read, `u`'s or `v`'s: both name the

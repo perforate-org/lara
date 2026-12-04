@@ -20,8 +20,8 @@ const PAGE: f64 = 4096.0;
 
 /// A hub with an edge to each of `targets` (by index into a pool of `pool` nodes), in order, with
 /// each edge's halves.
-fn hub(pool: u32, targets: impl Iterator<Item = u32>) -> (Graph<VecMemory>, NodeId, Vec<Halves>) {
-    let mut g = Graph::format_with(Memories::from_fn(|_| VecMemory::new()), TEST_LAYOUT);
+fn hub(pool: u32, targets: impl Iterator<Item = u32>) -> (TestGraph, NodeId, Vec<Halves>) {
+    let mut g = TestGraph::format(Memories::from_fn(|_| VecMemory::new()));
     let hub = g.add_node(&[]).unwrap();
     let leaves: Vec<NodeId> = (0..pool).map(|_| g.add_node(&[]).unwrap()).collect();
     let edges = targets
@@ -34,7 +34,7 @@ fn hub(pool: u32, targets: impl Iterator<Item = u32>) -> (Graph<VecMemory>, Node
 }
 
 /// Pages of the target index of `hub`'s out bucket.
-fn pages(g: &Graph<VecMemory>, hub: NodeId) -> usize {
+fn pages(g: &TestGraph, hub: NodeId) -> usize {
     let key = LabelBucketKey {
         label: LABEL,
         direction: Direction::Outgoing,
@@ -47,7 +47,7 @@ fn pages(g: &Graph<VecMemory>, hub: NodeId) -> usize {
         })
 }
 
-fn report(shape: &str, (g, hub, _): &(Graph<VecMemory>, NodeId, Vec<Halves>)) {
+fn report(shape: &str, (g, hub, _): &(TestGraph, NodeId, Vec<Halves>)) {
     let pages = u32::try_from(pages(g, *hub)).unwrap();
     let per_edge = f64::from(pages) * PAGE / f64::from(EDGES);
     println!(
@@ -57,7 +57,7 @@ fn report(shape: &str, (g, hub, _): &(Graph<VecMemory>, NodeId, Vec<Halves>)) {
 }
 
 /// Removes fifteen edges in sixteen, reporting the index's pages then and after compacting.
-fn thin(shape: &str, (mut g, hub, edges): (Graph<VecMemory>, NodeId, Vec<Halves>)) {
+fn thin(shape: &str, (mut g, hub, edges): (TestGraph, NodeId, Vec<Halves>)) {
     for (i, halves) in edges.iter().enumerate() {
         if i % 16 != 0 {
             g.remove_edge(halves.canonical()).unwrap();

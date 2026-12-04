@@ -6,7 +6,7 @@ use super::*;
 /// The edges between `a` and `b` found by `visit_edges_between`, each named by its half at `a`,
 /// in the visit's order.
 fn between_at_a(
-    g: &Graph<VecMemory>,
+    g: &TestGraph,
     a: NodeId,
     key: Adjacency,
     b: NodeId,
@@ -37,13 +37,7 @@ fn between_at_a(
 }
 
 /// The same, from a filter of `a`'s whole bucket.
-fn brute(
-    g: &Graph<VecMemory>,
-    a: NodeId,
-    key: Adjacency,
-    b: NodeId,
-    order: Order,
-) -> Vec<Position> {
+fn brute(g: &TestGraph, a: NodeId, key: Adjacency, b: NodeId, order: Order) -> Vec<Position> {
     let mut out = Vec::new();
     g.visit_neighbors(
         a,
@@ -62,7 +56,7 @@ fn brute(
 
 #[test]
 fn edges_between_two_nodes_match_a_filter_of_either_end() {
-    let mut g = Graph::format_with(Memories::from_fn(|_| VecMemory::new()), TEST_LAYOUT);
+    let mut g = TestGraph::format(Memories::from_fn(|_| VecMemory::new()));
     let nodes: Vec<NodeId> = (0..40).map(|_| g.add_node(&[]).unwrap()).collect();
     let (hub, rest) = nodes.split_first().unwrap();
     let hub = *hub;

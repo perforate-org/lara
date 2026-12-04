@@ -1,5 +1,5 @@
 //! A node's record: its label bucket list, or the entries it holds itself, and where the node is
-//! in its life. A graph's records all have one [`RecordLayout`], chosen when it is formatted.
+//! in its life. A graph's records all have one [`crate::Layout`], chosen when it is formatted.
 //!
 //! # Record layout
 //!
@@ -71,14 +71,15 @@ impl Record {
         bytes
     }
 
+    /// The record of a graph of `layout`.
     #[inline]
-    pub(crate) fn decode(bytes: [u8; RECORD_BYTES]) -> Self {
+    pub(crate) fn decode(bytes: [u8; RECORD_BYTES], layout: RecordLayout) -> Self {
         let state = Self::state_of(bytes);
         let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>() else {
             corrupt("node record");
         };
         Self {
-            list: label_bucket_list::decode_ref(list),
+            list: label_bucket_list::decode_ref(list, layout),
             state,
         }
     }
@@ -102,16 +103,15 @@ mod tests {
     fn records_round_trip_with_their_state() {
         for state in [NodeState::Live, NodeState::Deleting, NodeState::Deleted] {
             let record = Record { list: None, state };
-            assert_eq!(Record::decode(record.encode()), record);
+            for layout in RecordLayout::ALL {
+                assert_eq!(Record::decode(record.encode(), layout), record);
+            }
         }
     }
 
     #[test]
-    fn layouts_round_trip_through_their_codes() {
-        for layout in RecordLayout::ALL {
-            assert_eq!(RecordLayout::of_code(layout.code()), Some(layout));
-        }
-        assert_eq!(RecordLayout::of_code(2), None);
+    fn layouts_have_their_codes_and_widths() {
+        assert_eq!(RecordLayout::ALL.map(RecordLayout::code), [0, 1]);
         assert_eq!(RecordLayout::ALL.map(record_bytes), [8, 24]);
     }
 }
@@ -128,8 +128,9 @@ mod proofs {
         let bytes: [u8; RECORD_BYTES] = kani::any();
         let flags = bytes.first().copied().unwrap_or(0);
         kani::assume(flags & STATE_BITS != STATE_BITS);
-        kani::assume(label_bucket_list::known_shape(flags));
-        let record = Record::decode(bytes);
-        assert_eq!(Record::decode(record.encode()), record);
+        let layout = label_bucket_list::any_layout();
+        kani::assume(label_bucket_list::known_shape(layout, flags));
+        let record = Record::decode(bytes, layout);
+        assert_eq!(Record::decode(record.encode(), layout), record);
     }
 }

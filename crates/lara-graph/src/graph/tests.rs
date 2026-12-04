@@ -15,7 +15,6 @@ use crate::id::{
 use crate::input::{Cursor, Order, Placement};
 use crate::input::{Edge, EdgeValue};
 use crate::node::label_bucket_list;
-use crate::node::layout::RecordLayout;
 use crate::outcome::{BucketFill, Progress, Removal, RemovedEdge};
 use crate::store::memory::{Memory, PAGE_SIZE, VecMemory};
 use crate::store::page_store::{ByteClass, Extent, Pages};
@@ -27,11 +26,13 @@ use core::ops::ControlFlow;
 
 /// The record layout the graph tests run under: `--cfg lara_inline` runs them all with label bucket
 /// entries inline in the node records.
-const TEST_LAYOUT: RecordLayout = if cfg!(lara_inline) {
-    RecordLayout::Inline
-} else {
-    RecordLayout::Compact
-};
+#[cfg(not(lara_inline))]
+type TestLayout = Compact;
+#[cfg(lara_inline)]
+type TestLayout = crate::node::layout::Inline;
+
+/// The graph the tests make.
+type TestGraph = Graph<VecMemory, TestLayout>;
 
 /// The backing memories of a test graph; graphs borrow them so they can be reopened.
 #[derive(Default)]
@@ -44,19 +45,23 @@ impl Backing {
         Memories::from_fn(|role| self.memories[usize::from(role.index())].clone())
     }
 
-    fn create(&self, n: u32) -> Graph<VecMemory> {
-        self.create_with(n, TEST_LAYOUT)
+    fn create(&self, n: u32) -> TestGraph {
+        self.create_as(n)
     }
 
-    fn create_with(&self, n: u32, layout: RecordLayout) -> Graph<VecMemory> {
-        let mut g = Graph::format_with(self.memories(), layout);
+    fn create_as<L: Layout>(&self, n: u32) -> Graph<VecMemory, L> {
+        let mut g = Graph::format(self.memories());
         for _ in 0..n {
             g.add_node(&[]).unwrap();
         }
         g
     }
 
-    fn open(&self) -> Graph<VecMemory> {
+    fn open(&self) -> TestGraph {
+        self.open_as()
+    }
+
+    fn open_as<L: Layout>(&self) -> Graph<VecMemory, L> {
         Graph::load(self.memories())
     }
 }
@@ -78,8 +83,8 @@ fn p(i: u32) -> Position {
 }
 
 /// The live edges of `x`'s `(label, direction)` bucket as `(position, target)`.
-fn edges_on<M: Memory>(
-    g: &Graph<M>,
+fn edges_on<M: Memory, L: Layout>(
+    g: &Graph<M, L>,
     x: NodeId,
     label: EdgeLabel,
     direction: Direction,
@@ -93,7 +98,7 @@ fn edges_on<M: Memory>(
 }
 
 /// The live out-edges of `x` under `label`.
-fn edges<M: Memory>(g: &Graph<M>, x: NodeId, label: EdgeLabel) -> Vec<(u32, u32)> {
+fn edges<M: Memory, L: Layout>(g: &Graph<M, L>, x: NodeId, label: EdgeLabel) -> Vec<(u32, u32)> {
     edges_on(g, x, label, Direction::Outgoing)
 }
 
@@ -102,7 +107,12 @@ fn out_ref(x: NodeId, label: EdgeLabel, at: Position) -> EdgeRef {
 }
 
 /// Inserts `from -[label]-> to` and returns the out half's position.
-fn insert<M: Memory>(g: &mut Graph<M>, from: NodeId, label: EdgeLabel, to: NodeId) -> Position {
+fn insert<M: Memory, L: Layout>(
+    g: &mut Graph<M, L>,
+    from: NodeId,
+    label: EdgeLabel,
+    to: NodeId,
+) -> Position {
     g.add_edge(Edge::directed(from, label, to))
         .unwrap()
         .canonical()
@@ -118,8 +128,8 @@ fn removed(removal: Result<Removal, Error>) -> Option<Halves> {
 }
 
 /// Removes the directed edge whose out half is at `at`; returns its target if it was live.
-fn remove<M: Memory>(
-    g: &mut Graph<M>,
+fn remove<M: Memory, L: Layout>(
+    g: &mut Graph<M, L>,
     from: NodeId,
     label: EdgeLabel,
     at: Position,
@@ -130,7 +140,11 @@ fn remove<M: Memory>(
     }
 }
 
-fn out_bucket<M: Memory>(g: &Graph<M>, x: NodeId, label: EdgeLabel) -> Option<Descriptor> {
+fn out_bucket<M: Memory, L: Layout>(
+    g: &Graph<M, L>,
+    x: NodeId,
+    label: EdgeLabel,
+) -> Option<Descriptor> {
     g.bucket(
         x,
         LabelBucketKey {

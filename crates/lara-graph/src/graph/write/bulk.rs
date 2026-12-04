@@ -10,7 +10,7 @@ use crate::graph::GraphMemories;
 use crate::id::{Halves, NodeId, NodeState};
 use crate::input::Edge;
 use crate::node::label_bucket_list::{self, LabelBucketList, Lookup};
-use crate::node::layout::RecordLayout;
+use crate::node::layout::{Layout, RecordLayout};
 use crate::node::record::{RECORD_BYTES, Record};
 use crate::store::memory::Memory;
 use crate::store::page_store::PageStore;
@@ -23,7 +23,7 @@ const SINGLES_PER_BATCH: usize = 1024;
 /// Nodes with one label bucket, waiting for their lists to be built in a batch.
 type Singles = Vec<(NodeId, LabelBucketKey, Stored)>;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Builds the graph from `edges` in one pass. The graph must have its nodes and width
     /// declarations already, and no edges; otherwise this returns [`Error::NotEmpty`].
     ///
@@ -99,7 +99,7 @@ impl<S: GraphMemories> Graph<S> {
                 if singles.len() == SINGLES_PER_BATCH {
                     flush_singles(
                         &mut self.edges.lists_mut(),
-                        self.nodes.layout(),
+                        L::LAYOUT,
                         &mut singles,
                         &mut records,
                     )?;
@@ -111,7 +111,7 @@ impl<S: GraphMemories> Graph<S> {
         }
         flush_singles(
             &mut self.edges.lists_mut(),
-            self.nodes.layout(),
+            L::LAYOUT,
             &mut singles,
             &mut records,
         )?;
@@ -141,7 +141,7 @@ impl<S: GraphMemories> Graph<S> {
                 .reserve(label_bucket_list::PAGES_PER_ADD)?;
             list = Some(label_bucket_list::add(
                 &mut self.edges.lists_mut(),
-                self.nodes.layout(),
+                L::LAYOUT,
                 list,
                 gap,
                 (key, &stored),
@@ -186,7 +186,7 @@ fn set_record(records: &mut [[u8; RECORD_BYTES]], node: NodeId, list: Option<Lab
     }
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Writes the bucket of `halves`, one label's halves at one node, with their edges' values.
     #[expect(clippy::indexing_slicing, reason = "a bucket's group is non-empty")]
     fn build_bucket(&mut self, halves: &[Half], edges: &[Edge<'_>]) -> Result<Stored, Error> {

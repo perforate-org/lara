@@ -143,7 +143,9 @@ pub enum InitError {
     NotAGraph,
     /// The graph was written by an unsupported layout version.
     UnsupportedVersion(u8),
-    /// The graph's node records have a layout of an unknown code.
+    /// The graph's node records are not of the [`Layout`](crate::Layout) asked for: the code
+    /// of the layout they are of (0 [`Compact`](crate::Compact), 1 [`Inline`](crate::Inline)),
+    /// or one no version knows.
     UnsupportedLayout(u8),
 }
 
@@ -206,7 +208,9 @@ impl fmt::Display for InitError {
             Self::OutOfMemory(grow) => write!(f, "out of memory: {grow}"),
             Self::NotAGraph => f.write_str("the memories do not hold a graph"),
             Self::UnsupportedVersion(v) => write!(f, "unsupported layout version {v}"),
-            Self::UnsupportedLayout(code) => write!(f, "unsupported record layout {code}"),
+            Self::UnsupportedLayout(code) => {
+                write!(f, "node records of another layout (code {code})")
+            }
         }
     }
 }

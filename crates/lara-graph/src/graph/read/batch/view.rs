@@ -14,6 +14,7 @@ use crate::graph::GraphMemories;
 use crate::id::{EdgeLabel, Neighbor, NodeId, Position};
 use crate::input::Order;
 use crate::node::label_bucket_list::{self, LabelBucketList, Listed};
+use crate::node::layout::Layout;
 use crate::store::page_store::{PageId, Pages};
 use core::ops::ControlFlow;
 
@@ -24,7 +25,7 @@ pub(super) struct BatchView<'g, S: GraphMemories> {
     widths: &'g Widths,
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The view reads go through.
     #[inline]
     pub(super) fn view(&self) -> BatchView<'_, S> {

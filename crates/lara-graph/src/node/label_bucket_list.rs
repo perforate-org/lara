@@ -67,7 +67,7 @@ mod tiered;
 
 pub(crate) use inline::INLINE_ENTRIES;
 #[cfg(kani)]
-pub(crate) use inline::known_shape;
+pub(crate) use inline::{any_layout, known_shape};
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::{LISTED_BYTES, LISTED_FREE_BITS};
@@ -262,13 +262,17 @@ pub(crate) fn encode_ref(list: Option<LabelBucketList>) -> [u8; LABEL_BUCKET_LIS
     bytes
 }
 
-/// The list a reference names, ignoring the record bits. Inlined: every bucket lookup starts
-/// here, after the record read.
+/// The list a reference in a record of `layout` names, ignoring the record bits. Inlined: every
+/// bucket lookup starts here, after the record read, and a graph's `layout` is a constant, so a
+/// compact graph's lookups do not test for inline entries.
 #[inline]
-pub(crate) fn decode_ref(bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES]) -> Option<LabelBucketList> {
+pub(crate) fn decode_ref(
+    bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES],
+    layout: RecordLayout,
+) -> Option<LabelBucketList> {
     let (&shape, payload) = bytes.split_first()?;
     let count = shape & INLINE_COUNT_BITS;
-    if count != 0 {
+    if layout == RecordLayout::Inline && count != 0 {
         return Some(LabelBucketList(Shape::Inline(Inline::decode(
             count, payload,
         ))));
@@ -931,8 +935,9 @@ mod proofs {
     #[kani::proof]
     fn references_round_trip() {
         let bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES] = kani::any();
-        kani::assume(known_shape(bytes.first().copied().unwrap_or(0)));
-        let list = decode_ref(bytes);
-        assert_eq!(decode_ref(encode_ref(list)), list);
+        let layout = any_layout();
+        kani::assume(known_shape(layout, bytes.first().copied().unwrap_or(0)));
+        let list = decode_ref(bytes, layout);
+        assert_eq!(decode_ref(encode_ref(list), layout), list);
     }
 }

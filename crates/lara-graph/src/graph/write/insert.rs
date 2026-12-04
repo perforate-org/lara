@@ -16,9 +16,10 @@ use crate::graph::GraphMemories;
 use crate::id::{Adjacency, Halves, NodeId};
 use crate::input::{Edge, EdgeKind, Placement};
 use crate::node::label_bucket_list::EntryAt;
+use crate::node::layout::Layout;
 use crate::node::record::Record;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Adds one edge, with its value in both halves: a [`Edge::directed`] edge
     /// `from -[label]-> to`, or a [`Edge::undirected`] one, which is normalized by node id. A
     /// directed self-loop has two halves; an undirected self-loop has one. Each half goes into the
@@ -51,16 +52,16 @@ impl<S: GraphMemories> Graph<S> {
 }
 
 /// [`Graph::add_edge`]: [`add_edge`] by the default placement.
-fn add_edge_reusing_holes<S: GraphMemories>(
-    graph: &mut Graph<S>,
+fn add_edge_reusing_holes<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
     edge: Edge<'_>,
 ) -> Result<Halves, Error> {
     add_edge(graph, edge, Placement::ReuseHoles)
 }
 
 /// Inserts `edge`'s halves, every one or none.
-fn add_edge<S: GraphMemories>(
-    graph: &mut Graph<S>,
+fn add_edge<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
     edge: Edge<'_>,
     placement: Placement,
 ) -> Result<Halves, Error> {

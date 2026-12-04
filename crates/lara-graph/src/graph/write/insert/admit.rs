@@ -6,10 +6,11 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::NodeId;
 use crate::node::label_bucket_list::{self, LabelBucketList, Lookup};
+use crate::node::layout::Layout;
 use crate::node::record::Record;
 use crate::store::corrupt::corrupt;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Fails as an insert of `halves` would, before anything changes; otherwise returns where
     /// each half goes. A cached half skips its node and list read.
     pub(super) fn admit_with<const N: usize>(

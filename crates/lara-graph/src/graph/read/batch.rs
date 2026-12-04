@@ -19,6 +19,7 @@ use crate::graph::read::sorted::first_past;
 use crate::id::{Adjacency, Direction, EdgeLabel, Neighbor, NodeId, NodeState, Position};
 use crate::input::Order;
 use crate::node::labels::CellLines;
+use crate::node::layout::{Compact, Layout};
 use crate::node::store::RecordLines;
 use alloc::vec::Vec;
 use buffers::{ListPageCache, Mode, for_each_list, mode, record, state, stored};
@@ -32,8 +33,8 @@ use view::BatchView;
 /// As [`Graph`]'s reads, a batch read that gives a list replaces what `out` held, one entry per
 /// input in its order, and checks every input before it writes, so that an error leaves `out` as
 /// it was.
-pub struct ReadBatch<'g, S: GraphMemories> {
-    graph: &'g Graph<S>,
+pub struct ReadBatch<'g, S: GraphMemories, L: Layout = Compact> {
+    graph: &'g Graph<S, L>,
     records: RecordLines,
     label_cells: CellLines,
     list_page: ListPageCache,
@@ -42,8 +43,8 @@ pub struct ReadBatch<'g, S: GraphMemories> {
     last_theirs: LastBucket<Found>,
 }
 
-impl<'g, S: GraphMemories> ReadBatch<'g, S> {
-    fn new(graph: &'g Graph<S>) -> Self {
+impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
+    fn new(graph: &'g Graph<S, L>) -> Self {
         Self {
             graph,
             records: RecordLines::default(),
@@ -406,8 +407,8 @@ impl<'g, S: GraphMemories> ReadBatch<'g, S> {
 
 /// Checks every node of a batch before its first read.
 #[inline]
-fn check_all<S: GraphMemories>(
-    graph: &Graph<S>,
+fn check_all<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
     nodes: impl IntoIterator<Item = NodeId>,
 ) -> Result<(), Error> {
     for v in nodes {
@@ -416,11 +417,11 @@ fn check_all<S: GraphMemories>(
     Ok(())
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// A read-only batch that keeps its node-record and list-page buffers across calls. Drop it
     /// before mutating the graph.
     #[must_use]
-    pub fn read_batch(&self) -> ReadBatch<'_, S> {
+    pub fn read_batch(&self) -> ReadBatch<'_, S, L> {
         ReadBatch::new(self)
     }
 }

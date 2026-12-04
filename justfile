@@ -40,7 +40,7 @@ verus:
 
 # Includes the public API snapshot (`tests/public_api.rs`). The graph tests run again with
 # `--cfg lara_inline`, on graphs whose node records hold bucket entries inline
-# (`RecordLayout::Inline`), in a target directory of their own so the flag does not rebuild the
+# (`Inline`), in a target directory of their own so the flag does not rebuild the
 # first run's.
 test:
     cargo test -p {{crate}} --all-features

@@ -13,7 +13,7 @@ fn val(seed: u8, width: usize) -> Vec<u8> {
 }
 
 /// Inserts `0 → 1` edges under `label` with values `val(i)`; returns their canonical halves.
-fn valued_edges(g: &mut Graph<VecMemory>, label: EdgeLabel, n: u32, width: usize) -> Vec<EdgeRef> {
+fn valued_edges(g: &mut TestGraph, label: EdgeLabel, n: u32, width: usize) -> Vec<EdgeRef> {
     (0..n)
         .map(|i| {
             let value = val(u8::try_from(i % 251).unwrap(), width);
@@ -169,7 +169,7 @@ fn compaction_releases_the_value_pages_it_empties() {
     g.declare_width(l(0), w(64)).unwrap();
     // 64-byte values: 64 per value page, 16 value pages per slot page.
     let halves = valued_edges(&mut g, l(0), 3 * PAGE_SLOTS, 64);
-    let pages = |g: &Graph<VecMemory>| g.edges.store().allocated().len();
+    let pages = |g: &TestGraph| g.edges.store().allocated().len();
     // A dead middle page: compaction hollows it and its 16 value pages go with it.
     for half in
         &halves[usize::try_from(PAGE_SLOTS).unwrap()..usize::try_from(2 * PAGE_SLOTS).unwrap()]
@@ -394,7 +394,7 @@ fn widened(old: &[u8], new: &mut [u8]) {
 }
 
 /// Migrates `x`'s bucket to the end, counting steps; checks the graph every `check_every`.
-fn migrate_fully(g: &mut Graph<VecMemory>, x: NodeId, key: Adjacency) -> u32 {
+fn migrate_fully(g: &mut TestGraph, x: NodeId, key: Adjacency) -> u32 {
     let mut steps = 0;
     while g.migrate_values(x, key, widened).unwrap() == Progress::Remaining {
         steps += 1;

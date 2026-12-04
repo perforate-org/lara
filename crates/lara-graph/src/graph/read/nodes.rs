@@ -7,10 +7,11 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Direction, EdgeLabel, NodeId, NodeState};
 use crate::node::label_bucket_list;
+use crate::node::layout::Layout;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Number of local nodes; ids are `0..node_count`. Proxies are counted apart
     /// ([`Self::proxy_count`]).
     #[must_use]

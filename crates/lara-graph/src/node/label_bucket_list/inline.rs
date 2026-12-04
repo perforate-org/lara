@@ -133,8 +133,23 @@ pub(super) fn fits(layout: RecordLayout, all: &[[u8; ENTRY_BYTES]]) -> bool {
             .all(|w| matches!(w, [[a0, a1, ..], [b0, b1, ..]] if [a0, a1] == [b0, b1]))
 }
 
-/// Whether a reference's shape byte names a shape: an inline count a record can hold.
+/// Whether a reference's shape byte names a shape in a record of `layout`: no inline entries in
+/// a compact record, and in an inline one no more than it holds.
 #[cfg(kani)]
-pub(crate) fn known_shape(shape: u8) -> bool {
-    usize::from(shape & INLINE_COUNT_BITS) <= INLINE_ENTRIES
+pub(crate) fn known_shape(layout: RecordLayout, shape: u8) -> bool {
+    let count = usize::from(shape & INLINE_COUNT_BITS);
+    match layout {
+        RecordLayout::Compact => count == 0,
+        RecordLayout::Inline => count <= INLINE_ENTRIES,
+    }
+}
+
+/// Either layout.
+#[cfg(kani)]
+pub(crate) fn any_layout() -> RecordLayout {
+    if kani::any() {
+        RecordLayout::Compact
+    } else {
+        RecordLayout::Inline
+    }
 }

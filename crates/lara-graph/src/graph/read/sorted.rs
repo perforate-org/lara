@@ -24,6 +24,7 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Adjacency, NodeId};
 use crate::input::Order;
+use crate::node::layout::Layout;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
@@ -36,7 +37,7 @@ use target_set::Targets;
 /// (`common_65536_*` in canbench: 7.4M read against 13.9M looked up for 1024 candidates).
 const PROBE_RATIO: u32 = 128;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Replaces `out` with the targets of the live edges of `v`'s
     /// `adjacency` bucket in ascending node order, once per edge: parallel edges repeat.
     ///

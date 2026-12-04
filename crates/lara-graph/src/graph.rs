@@ -6,6 +6,7 @@ use crate::error::Error;
 use crate::id::{NodeId, NodeState};
 use crate::node::label_bucket_list::LabelBucketList;
 use crate::node::labels::LabelStore;
+use crate::node::layout::{Compact, Layout};
 use crate::node::record::{RECORD_BYTES, Record};
 use crate::node::store::{NodeStore, RecordLines};
 use crate::store::corrupt::corrupt;
@@ -31,7 +32,8 @@ const VERSION: u8 = 1;
 /// index.
 ///
 /// `S` is the memories' type: one [`Memory`](crate::Memory) type for all four, or a
-/// [`Memories`] naming one per role.
+/// [`Memories`] naming one per role. `L` is how its node records hold label buckets:
+/// [`Compact`] (the default) or [`Inline`](crate::Inline), fixed when the graph is formatted.
 ///
 /// A read that gives a list fills a `Vec` the caller passes last, `out`, so that a traversal
 /// reuses one buffer: it replaces what `out` held, and on error leaves it as it was. A read that
@@ -62,8 +64,8 @@ const VERSION: u8 = 1;
 /// [`Graph::holes`], [`Graph::compact`], [`Graph::deleting_set`] with [`Graph::sweep`], and the
 /// value width's evolution: [`Graph::declare_width`], [`Graph::change_width`],
 /// [`Graph::migrate_values`], [`Graph::needs_migration`].
-pub struct Graph<S: GraphMemories> {
-    nodes: NodeStore<S::Nodes, S::Proxies>,
+pub struct Graph<S: GraphMemories, L: Layout = Compact> {
+    nodes: NodeStore<S::Nodes, S::Proxies, L>,
     labels: LabelStore<S::NodeLabels>,
     /// The page store: label buckets, and the label bucket lists beside them.
     edges: EdgeStore<S::Pages>,
@@ -71,10 +73,10 @@ pub struct Graph<S: GraphMemories> {
     widths: Widths,
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// A graph over formatted memories, with its header mirrors loaded.
     fn assemble(
-        nodes: NodeStore<S::Nodes, S::Proxies>,
+        nodes: NodeStore<S::Nodes, S::Proxies, L>,
         labels: LabelStore<S::NodeLabels>,
         pages: PageStore<S::Pages>,
     ) -> Self {
@@ -107,7 +109,7 @@ impl<S: GraphMemories> Graph<S> {
     #[inline(always)]
     fn record(&self, v: NodeId) -> Result<Record, Error> {
         self.check(v)?;
-        Ok(Record::decode(self.nodes.record_bytes(v)))
+        Ok(Record::decode(self.nodes.record_bytes(v), L::LAYOUT))
     }
 
     /// `v`'s state alone, without decoding its record's list.

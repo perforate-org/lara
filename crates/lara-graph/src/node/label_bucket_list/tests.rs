@@ -131,7 +131,7 @@ impl Walk {
             Lookup::Absent { .. } => {}
         }
         assert_matches(&self.store, self.layout, self.list, &self.model);
-        assert_eq!(decode_ref(encode_ref(self.list)), self.list);
+        assert_eq!(decode_ref(encode_ref(self.list), self.layout), self.list);
     }
 }
 

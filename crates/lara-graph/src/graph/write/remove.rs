@@ -10,11 +10,12 @@ use crate::graph::locate::LastBucket;
 use crate::graph::locate::Pair;
 use crate::id::{Adjacency, EdgeRef, NodeId};
 use crate::input::Order;
+use crate::node::layout::Layout;
 use crate::outcome::Removal;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Removes the edge `half` belongs to: both its halves. Other edges keep their positions.
     ///
     /// # Errors

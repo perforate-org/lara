@@ -14,7 +14,7 @@
 //! ---------------------------------------- <- Address 8 (AT_WIDTHS)
 //! Width table root                ↕ 7 bytes   (a value plane root, see `edge::widths`)
 //! ---------------------------------------- <- Address 15 (AT_LAYOUT)
-//! Record layout                   ↕ 1 byte    (see `crate::RecordLayout`)
+//! Record layout code              ↕ 1 byte    (0 `Compact`, 1 `Inline`; see `crate::Layout`)
 //! ---------------------------------------- <- Address 16 (RECORDS_START)
 //! Record of node 0                ↕ the layout's record bytes (see `record`)
 //! ----------------------------------------
@@ -51,11 +51,12 @@
 
 use crate::bucket::values::{Plane, ROOT_BYTES};
 use crate::id::NodeId;
-use crate::node::layout::RecordLayout;
+use crate::node::layout::{Layout, RecordLayout};
 use crate::node::record::{COMPACT_BYTES, RECORD_BYTES, Record, record_bytes};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
 use crate::store::units::ByteOffset;
+use core::marker::PhantomData;
 
 /// The nodes memory's magic: "lara graph nodes".
 pub(crate) const MAGIC: [u8; 3] = *b"LGN";
@@ -76,7 +77,7 @@ const RECORDS_PER_LINE: u32 = 8;
 const LINE_BYTES: usize = RECORD_BYTES * 8;
 
 /// The nodes and proxies memories, with both counts mirrored.
-pub(crate) struct NodeStore<M: Memory, P: Memory = M> {
+pub(crate) struct NodeStore<M: Memory, P: Memory, L: Layout> {
     memory: M,
     count: u32,
     /// `None` for a graph given no proxies memory: it holds no proxy.
@@ -84,59 +85,49 @@ pub(crate) struct NodeStore<M: Memory, P: Memory = M> {
     proxy_count: u32,
     /// The layout version a first proxy's header is written with.
     version: u8,
-    layout: RecordLayout,
+    /// How the records hold their nodes' label buckets.
+    layout: PhantomData<L>,
 }
 
-impl<M: Memory, P: Memory> NodeStore<M, P> {
-    /// Formats `memory` as a store of records of `layout` with no nodes and no width table, and
+impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
+    /// Formats `memory` as a store of `L`'s records with no nodes and no width table, and
     /// `proxies` as holding no proxy, overwriting whatever they held. An empty proxies memory
     /// stays empty.
-    pub(crate) fn format(
-        memory: M,
-        proxies: Option<P>,
-        version: u8,
-        layout: RecordLayout,
-    ) -> Result<Self, WriteError> {
+    pub(crate) fn format(memory: M, proxies: Option<P>, version: u8) -> Result<Self, WriteError> {
         let region = Region::new(&memory);
         let [m0, m1, m2] = MAGIC;
         region.write(ByteOffset::new(0), &[m0, m1, m2, version])?;
         region.overwrite(ByteOffset::new(AT_COUNT), &0u32.to_le_bytes());
         region.overwrite(ByteOffset::new(AT_WIDTHS), &Plane::Empty.encode());
-        region.overwrite(ByteOffset::new(AT_LAYOUT), &[layout.code()]);
+        region.overwrite(ByteOffset::new(AT_LAYOUT), &[L::LAYOUT.code()]);
         if let Some(proxies) = proxies.as_ref().filter(|p| p.size() > 0) {
             write_proxies_header(proxies, version)?;
         }
-        Ok(Self::open(memory, proxies, version, layout))
+        Ok(Self::open(memory, proxies, version))
     }
 
-    /// The layout of the records `memory` holds, its header checked: `None` for a code no layout
-    /// has.
-    pub(crate) fn layout_in(memory: &M) -> Result<RecordLayout, u8> {
+    /// Checks that `memory`, its header checked, holds `L`'s records; else the layout code it
+    /// holds.
+    pub(crate) fn check_layout(memory: &M) -> Result<(), u8> {
         let [code] = Region::new(memory).read_array(ByteOffset::new(AT_LAYOUT));
-        RecordLayout::of_code(code).ok_or(code)
+        if code == L::LAYOUT.code() {
+            Ok(())
+        } else {
+            Err(code)
+        }
     }
 
-    /// The store `memory` and `proxies` hold, records of `layout`; their headers were checked
-    /// (an empty proxies memory holds no proxy).
-    pub(crate) fn open(memory: M, proxies: Option<P>, version: u8, layout: RecordLayout) -> Self {
+    /// The store `memory` and `proxies` hold, `L`'s records; their headers were checked (an
+    /// empty proxies memory holds no proxy).
+    pub(crate) fn open(memory: M, proxies: Option<P>, version: u8) -> Self {
         Self {
             count: count_in(&memory),
             proxy_count: proxies.as_ref().map_or(0, count_in),
             memory,
             proxies,
             version,
-            layout,
+            layout: PhantomData,
         }
-    }
-
-    /// How the records hold their nodes' label buckets.
-    pub(crate) const fn layout(&self) -> RecordLayout {
-        self.layout
-    }
-
-    /// Where record `index` starts, and so where the records before it end.
-    fn record_at(&self, index: u32) -> ByteOffset {
-        record_at(self.layout, index)
     }
 
     /// The nodes memory and the proxies memory back.
@@ -169,8 +160,8 @@ impl<M: Memory, P: Memory> NodeStore<M, P> {
     fn line(&self, base: u32) -> Option<[u8; LINE_BYTES]> {
         (self.count.saturating_sub(base) >= RECORDS_PER_LINE).then(|| {
             let mut line = [0; LINE_BYTES];
-            if let Some(front) = line.get_mut(..record_bytes(self.layout) * 8) {
-                Region::new(&self.memory).read(self.record_at(base), front);
+            if let Some(front) = line.get_mut(..record_bytes(L::LAYOUT) * 8) {
+                Region::new(&self.memory).read(record_at(L::LAYOUT, base), front);
             }
             line
         })
@@ -182,10 +173,10 @@ impl<M: Memory, P: Memory> NodeStore<M, P> {
     /// Each layout reads a fixed width, so the copy compiles inline: a read of the layout's width
     /// as a length called `memcpy` and cost the compact layout's lookups about 13 % more
     /// instructions.
-    fn read_record<R: Memory>(&self, memory: &R, index: u32) -> [u8; RECORD_BYTES] {
+    fn read_record<R: Memory>(memory: &R, index: u32) -> [u8; RECORD_BYTES] {
         let region = Region::new(memory);
-        let at = self.record_at(index);
-        match self.layout {
+        let at = record_at(L::LAYOUT, index);
+        match L::LAYOUT {
             RecordLayout::Compact => {
                 let mut bytes = [0; RECORD_BYTES];
                 if let Some(front) = bytes.first_chunk_mut::<COMPACT_BYTES>() {
@@ -210,7 +201,7 @@ impl<M: Memory, P: Memory> NodeStore<M, P> {
     pub(crate) fn record_bytes(&self, v: NodeId) -> [u8; RECORD_BYTES] {
         let index = v.index();
         if index < NodeId::FIRST_PROXY {
-            self.read_record(&self.memory, index)
+            Self::read_record(&self.memory, index)
         } else {
             self.proxy_record_bytes(index - NodeId::FIRST_PROXY)
         }
@@ -222,7 +213,7 @@ impl<M: Memory, P: Memory> NodeStore<M, P> {
     #[inline(never)]
     fn proxy_record_bytes(&self, ordinal: u32) -> [u8; RECORD_BYTES] {
         self.proxies.as_ref().map_or([0; RECORD_BYTES], |proxies| {
-            self.read_record(proxies, ordinal)
+            Self::read_record(proxies, ordinal)
         })
     }
 
@@ -231,14 +222,15 @@ impl<M: Memory, P: Memory> NodeStore<M, P> {
         let index = v.index();
         let encoded = record.encode();
         let bytes = encoded
-            .get(..record_bytes(self.layout))
+            .get(..record_bytes(L::LAYOUT))
             .unwrap_or_else(|| corrupt("record layout"));
         match &self.proxies {
             _ if index < NodeId::FIRST_PROXY => {
-                Region::new(&self.memory).overwrite(self.record_at(index), bytes);
+                Region::new(&self.memory).overwrite(record_at(L::LAYOUT, index), bytes);
             }
             Some(proxies) => {
-                Region::new(proxies).overwrite(self.record_at(index - NodeId::FIRST_PROXY), bytes);
+                Region::new(proxies)
+                    .overwrite(record_at(L::LAYOUT, index - NodeId::FIRST_PROXY), bytes);
             }
             // No proxy is known without a proxies memory.
             None => {}
@@ -254,14 +246,14 @@ impl<M: Memory, P: Memory> NodeStore<M, P> {
     /// load's. Cannot fail.
     pub(crate) fn write_all(&self, records: &[[u8; RECORD_BYTES]]) {
         let region = Region::new(&self.memory);
-        let width = record_bytes(self.layout);
+        let width = record_bytes(L::LAYOUT);
         for (line, at) in records.chunks(8).zip((0u32..).step_by(8)) {
             let mut bytes = [0u8; LINE_BYTES];
             for (to, record) in bytes.chunks_mut(width).zip(line) {
                 to.copy_from_slice(record.get(..width).unwrap_or(&[]));
             }
             region.overwrite(
-                self.record_at(at),
+                record_at(L::LAYOUT, at),
                 bytes.get(..line.len() * width).unwrap_or(&[]),
             );
         }
@@ -270,7 +262,7 @@ impl<M: Memory, P: Memory> NodeStore<M, P> {
     /// Adds new nodes until there are `next`, each with [`Record::NEW`]. On error none is visible.
     #[inline]
     pub(crate) fn extend(&mut self, next: u32) -> Result<(), WriteError> {
-        extend_records(&self.memory, self.layout, self.count, next)?;
+        extend_records(&self.memory, L::LAYOUT, self.count, next)?;
         self.set_count(next);
         Ok(())
     }
@@ -283,7 +275,7 @@ impl<M: Memory, P: Memory> NodeStore<M, P> {
         if proxies.size() == 0 {
             write_proxies_header(proxies, self.version)?;
         }
-        extend_records(proxies, self.layout, self.proxy_count, next)?;
+        extend_records(proxies, L::LAYOUT, self.proxy_count, next)?;
         Region::new(proxies).overwrite(ByteOffset::new(AT_COUNT), &next.to_le_bytes());
         self.proxy_count = next;
         Ok(())
@@ -375,9 +367,9 @@ impl RecordLines {
     /// little more than this, and left a call it cost those loops 8-13 %.
     #[expect(clippy::inline_always, reason = "measured: see the doc")]
     #[inline(always)]
-    pub(crate) fn bytes_of<M: Memory, P: Memory>(
+    pub(crate) fn bytes_of<M: Memory, P: Memory, L: Layout>(
         &mut self,
-        nodes: &NodeStore<M, P>,
+        nodes: &NodeStore<M, P, L>,
         v: NodeId,
     ) -> [u8; RECORD_BYTES] {
         let base = v.index() / RECORDS_PER_LINE * RECORDS_PER_LINE;
@@ -390,7 +382,7 @@ impl RecordLines {
             self.bytes = line;
             self.base = base;
         }
-        let width = record_bytes(nodes.layout());
+        let width = record_bytes(L::LAYOUT);
         let offset =
             usize::try_from(v.index() - base).unwrap_or_else(|_| corrupt("record offset")) * width;
         line_record(&self.bytes, offset, width)

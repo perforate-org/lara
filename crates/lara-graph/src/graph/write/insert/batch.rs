@@ -9,6 +9,7 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, Halves, NodeId};
 use crate::input::{Edge, EdgeKind, Placement};
+use crate::node::layout::Layout;
 use alloc::vec::Vec;
 
 /// Whether a target repeats near the start of the batch. The probe is capped so a long unique
@@ -49,7 +50,7 @@ fn seen_before(slots: &mut [u32], mask: usize, node: NodeId) -> bool {
     }
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Adds every edge in `edges`, in order, placed as [`Self::add_edge`] places one. Each edge is all-or-none like [`Self::add_edge`],
     /// but the batch is not atomic: an error leaves the edges before it inserted.
     ///
@@ -79,16 +80,16 @@ impl<S: GraphMemories> Graph<S> {
 }
 
 /// [`Graph::add_edges`]: [`add_edges`] by the default placement.
-fn add_edges_reusing_holes<S: GraphMemories>(
-    graph: &mut Graph<S>,
+fn add_edges_reusing_holes<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
     edges: &[Edge<'_>],
 ) -> Result<Vec<Halves>, BatchError> {
     add_edges(graph, edges, Placement::ReuseHoles)
 }
 
 /// [`Graph::add_edges`]: checks every edge, then takes the path that suits the batch.
-fn add_edges<S: GraphMemories>(
-    graph: &mut Graph<S>,
+fn add_edges<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
     edges: &[Edge<'_>],
     placement: Placement,
 ) -> Result<Vec<Halves>, BatchError> {
@@ -113,8 +114,8 @@ fn add_edges<S: GraphMemories>(
 }
 
 /// A directed batch with unique targets: the source's last place, and a cursor into its holes.
-fn add_directed<S: GraphMemories>(
-    graph: &mut Graph<S>,
+fn add_directed<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
     edges: &[Edge<'_>],
     placement: Placement,
 ) -> Result<Vec<Halves>, BatchError> {
@@ -147,8 +148,8 @@ fn add_directed<S: GraphMemories>(
 /// A batch with both edge kinds: every half is cached by its endpoint, independent of the
 /// half's role in a directed or undirected edge.
 #[inline(never)]
-fn add_mixed<S: GraphMemories>(
-    graph: &mut Graph<S>,
+fn add_mixed<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
     edges: &[Edge<'_>],
     placement: Placement,
 ) -> Result<Vec<Halves>, BatchError> {
@@ -178,8 +179,8 @@ fn add_mixed<S: GraphMemories>(
 }
 
 /// Inserts `halves` with the places `cache` remembers, then remembers their new places.
-fn insert_remembered<S: GraphMemories, const N: usize>(
-    graph: &mut Graph<S>,
+fn insert_remembered<S: GraphMemories, L: Layout, const N: usize>(
+    graph: &mut Graph<S, L>,
     halves: [Half; N],
     value: &[u8],
     cache: &mut PlaceCache<MIXED_CACHE>,
@@ -191,8 +192,8 @@ fn insert_remembered<S: GraphMemories, const N: usize>(
 }
 
 /// Undirected batches cache both endpoints by `(node, key)`.
-fn add_undirected<S: GraphMemories>(
-    graph: &mut Graph<S>,
+fn add_undirected<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
     edges: &[Edge<'_>],
     placement: Placement,
 ) -> Result<Vec<Halves>, BatchError> {
@@ -231,8 +232,8 @@ fn add_undirected<S: GraphMemories>(
 /// [`Graph::add_edges`] with both endpoint places cached. Targets that repeat within the batch
 /// make the target-side reads worth keeping.
 #[inline(never)]
-fn add_repeated<S: GraphMemories>(
-    graph: &mut Graph<S>,
+fn add_repeated<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
     edges: &[Edge<'_>],
     placement: Placement,
 ) -> Result<Vec<Halves>, BatchError> {
