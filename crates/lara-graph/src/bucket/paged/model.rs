@@ -23,14 +23,15 @@
 //! - A bucket owns its data pages (`pages_owned`) when each present page whole is an extent the
 //!   store holds, none a node of the index and no two the same; `index_held` is all of it, the
 //!   store well formed. Rewriting one page's entry, its page kept or dropped, keeps the pages
-//!   owned (`lemma_pages_rewritten`); a change that keeps the bytes of every node the store
-//!   still holds keeps the index, owned, sound and with the same pages (`lemma_nodes_kept`); and
+//!   owned (`lemma_pages_rewritten`); a change that keeps every node held, with its bytes
+//!   (`nodes_kept`), keeps the index, owned, sound and with the same pages (`lemma_nodes_kept`);
+//!   and
 //!   releasing a page whose entry was made hollow keeps all of `index_held` (`lemma_hollowed`).
 //!
 //! The code that makes the nodes leaves a bucket holding its index (`index_held`):
-//! `paged::start` and `growth::append_page` prove it, and the paged mutators (`removed`,
-//! `filled`, `hollow`, `set_holes`) keep it. That it stays so between their calls is assumed of
-//! the code in between: it is their precondition, not yet proved of their callers.
+//! `paged::start` and `growth::append_page` prove it, and the paged mutators (`hollow`,
+//! `set_holes`, `data::remove_at`, `data::fill_at`) keep it. That it stays so between their calls
+//! is assumed of the code in between: it is their precondition, not yet proved of their callers.
 
 use vstd::prelude::*;
 
@@ -555,14 +556,18 @@ pub(crate) proof fn lemma_pages_rewritten<M: Memory>(s0: &PageStore<M>, s1: &Pag
     }
 }
 
-/// A change that keeps the bytes of every node the store still holds finds each path's nodes
-/// where they were.
+/// `s2` still holds every node of the index `s1` holds, with its bytes.
+pub(crate) open spec fn nodes_kept<M: Memory>(s1: &PageStore<M>, s2: &PageStore<M>, paged: Paged) -> bool {
+    forall|i: int, l: nat| in_index(paged, i, l) ==> held(s2).contains(token(#[trigger] node_extent(bytes(s1), paged, i, l)))
+        && contents(s2, token(node_extent(bytes(s1), paged, i, l))) == contents(s1, token(node_extent(bytes(s1), paged, i, l)))
+}
+
+/// A change that keeps the bytes of every node finds each path's nodes where they were.
 proof fn lemma_node_kept<M: Memory>(s1: &PageStore<M>, s2: &PageStore<M>, paged: Paged, q: int, level: nat)
     requires
         owned(s1, paged),
         linked(bytes(s1), paged),
-        forall|i: int, l: nat| in_index(paged, i, l) ==> held(s2).contains(token(#[trigger] node_extent(bytes(s1), paged, i, l))),
-        keeps_contents(s1, s2, held(s2)),
+        nodes_kept(s1, s2, paged),
         in_index(paged, q, level),
     ensures
         node_spec(bytes(s2), paged, q, level) == node_spec(bytes(s1), paged, q, level),
@@ -575,18 +580,17 @@ proof fn lemma_node_kept<M: Memory>(s1: &PageStore<M>, s2: &PageStore<M>, paged:
     }
     lemma_entry_held(s1, paged, q, level);
     let e = node_extent(b1, paged, q, level);
-    assert(contents(s2, token(e)) == contents(s1, token(e)));
+    assert(in_index(paged, q, level));
     lemma_kept_within(s1, s2, e, entry_spec(b1, paged, q, level), 8);
 }
 
-/// A change that keeps the bytes of every node the store still holds keeps the index: owned,
-/// sound if it was, and with the same pages.
+/// A change that keeps every node held, with its bytes, keeps the index: owned, sound if it was,
+/// and with the same pages.
 pub(crate) proof fn lemma_nodes_kept<M: Memory>(s1: &PageStore<M>, s2: &PageStore<M>, paged: Paged)
     requires
         owned(s1, paged),
         linked(bytes(s1), paged),
-        forall|i: int, l: nat| in_index(paged, i, l) ==> held(s2).contains(token(#[trigger] node_extent(bytes(s1), paged, i, l))),
-        keeps_contents(s1, s2, held(s2)),
+        nodes_kept(s1, s2, paged),
     ensures
         owned(s2, paged),
         index_ok(bytes(s1), paged) ==> index_ok(bytes(s2), paged),
@@ -662,7 +666,8 @@ pub(crate) proof fn lemma_hollowed<M: Memory>(s0: &PageStore<M>, s1: &PageStore<
     let (b0, b1) = (bytes(s0), bytes(s1));
     let (l0, l1) = (leaves_spec(b0, paged), leaves_spec(b1, paged));
     let t = page_token(l0[p]);
-    assert forall|i: int, l: nat| in_index(paged, i, l) implies held(s2).contains(token(#[trigger] node_extent(b1, paged, i, l))) by {
+    assert forall|i: int, l: nat| in_index(paged, i, l) implies held(s2).contains(token(#[trigger] node_extent(b1, paged, i, l)))
+        && contents(s2, token(node_extent(b1, paged, i, l))) == contents(s1, token(node_extent(b1, paged, i, l))) by {
         assert(node_extent(b1, paged, i, l) == node_extent(b0, paged, i, l));
         assert(t != token(node_extent(b0, paged, i, l)));
     }

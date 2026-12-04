@@ -19,7 +19,7 @@ use crate::bucket::values::{self, Plane};
 use crate::id::{NodeId, Position};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
-use crate::store::page_store::{PageId, PageStore, Pages};
+use crate::store::page_store::{PageStore, Pages};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 
@@ -143,7 +143,7 @@ fn paged_hole_from<M: Memory>(view: &Pages<'_, M>, paged: &Paged, start: u32) ->
         let slot = if first >= low {
             Some(first)
         } else {
-            first_tombstone(view, leaf.present(), low..page_slots(paged, number))
+            paged::first_tombstone(view, leaf.present(), low, page_slots(paged, number))
         };
         if let Some(slot) = slot {
             return Some(Position::new(base + slot));
@@ -155,31 +155,6 @@ fn paged_hole_from<M: Memory>(view: &Pages<'_, M>, paged: &Paged, start: u32) ->
 /// The slots data page `number` stores: all of them but in the last page.
 pub(crate) fn page_slots(paged: &Paged, number: u32) -> u32 {
     (paged.stored - number * PAGE_SLOTS).min(PAGE_SLOTS)
-}
-
-/// Slots read at a time while looking for a hole: a short first window, as the next hole is
-/// usually near, then longer ones.
-const HOLE_WINDOWS: (u32, u32) = (32, 256);
-
-/// The first tombstone among `slots` of a data page, read a window at a time and compared as raw
-/// slot bytes.
-fn first_tombstone<M: Memory>(
-    view: &Pages<'_, M>,
-    page: PageId,
-    slots: core::ops::Range<u32>,
-) -> Option<u32> {
-    let mut low = slots.start;
-    let mut window = HOLE_WINDOWS.0;
-    while low < slots.end {
-        let high = (low + window).min(slots.end);
-        window = HOLE_WINDOWS.1;
-        let bytes = view.read(slot_offset(page.offset(), low), byte_len(high - low));
-        if let Some(i) = paged::first_hole_in(bytes.as_chunks::<4>().0) {
-            return Some(low + stored_u32(i));
-        }
-        low = high;
-    }
-    None
 }
 
 /// Writes `edge` into the hole at `at`, which [`hole`] found. Never fails.
@@ -202,14 +177,7 @@ fn fill<M: Memory>(
             })
         }
         Descriptor::Paged(paged) => {
-            let (number, slot) = (at.index() / PAGE_SLOTS, at.index() % PAGE_SLOTS);
-            let page = paged::data_page(&store.pages(), &paged, number).present();
-            store.write(slot_offset(page.offset(), slot), &edge.encode());
-            let next = |view: &Pages<'_, M>| {
-                let after = (slot + 1)..page_slots(&paged, number);
-                first_tombstone(view, page, after).map_or(paged::NO_HOLE, narrow)
-            };
-            paged::filled(store, &paged, number, narrow(slot), next);
+            paged::fill_at(store, &paged, at.index(), edge.encode());
             Descriptor::Paged(Paged {
                 live: paged.live + 1,
                 ..paged
@@ -251,14 +219,10 @@ pub(crate) fn remove<M: Memory>(
             ))
         }
         Descriptor::Paged(paged) => {
-            let (number, slot) = (at.index() / PAGE_SLOTS, at.index() % PAGE_SLOTS);
-            let page = paged::data_page(&store.pages(), &paged, number).page?;
-            let slot_at = slot_offset(page.offset(), slot);
-            let Slot::Live(target) = Slot::decode(store.pages().read_array(slot_at)) else {
-                return None;
+            let word = paged::remove_at(store, &paged, at.index())?;
+            let Slot::Live(target) = Slot::decode(word) else {
+                corrupt("a removed edge decodes as a tombstone")
             };
-            store.write(slot_at, &Slot::Tombstone.encode());
-            paged::removed(store, &paged, number, narrow(slot));
             Some((
                 Descriptor::Paged(Paged {
                     live: paged.live - 1,

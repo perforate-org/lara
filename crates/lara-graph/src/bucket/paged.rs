@@ -39,6 +39,7 @@ use core::ops::{ControlFlow, Range};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod data;
 mod growth;
 mod holes;
 #[cfg(verus_keep_ghost)]
@@ -46,9 +47,10 @@ mod model;
 mod shape;
 mod window;
 
+pub(crate) use data::{fill_at, first_tombstone, remove_at};
 pub(crate) use growth::append_page;
 use holes::fillable;
-pub(crate) use holes::{first_hole_in, merged_holes};
+pub(crate) use holes::merged_holes;
 pub(crate) use shape::data_pages;
 use shape::{MAX_DEPTH, depth, entry_index, span};
 use window::{node_entries, reach_entries, window};
@@ -660,6 +662,7 @@ fn leaf_path<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u32) -> (Pat
             ==> #[trigger] node_extent(bytes(final(store)), *paged, q, level) == node_extent(bytes(old(store)), *paged, q, level),
         pages_owned(old(store), *paged) && (entries.1.page is None || entries.1.page == entries.0.page)
             ==> pages_owned(final(store), *paged),
+        keeps_path(bytes(old(store)), bytes(final(store)), *paged, number as int),
 ))]
 #[cfg_attr(
     not(verus_keep_ghost),
@@ -808,70 +811,6 @@ fn page_number(first: u64) -> u32 {
 /// Data page `number` of a paged bucket.
 pub(crate) fn data_page<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u32) -> Leaf {
     read_entry(view, leaf_entry(view, paged, number))
-}
-
-/// Records that the edge at `slot` of data page `number` was removed.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires
-        index_held(old(store), *paged),
-        (number as int) < pages_of(*paged),
-        leaves_spec(bytes(old(store)), *paged)[number as int].tombstones < u16::MAX,
-    ensures
-        index_held(final(store), *paged),
-        held(final(store)) == held(old(store)),
-        leaves_spec(bytes(final(store)), *paged) == leaves_spec(bytes(old(store)), *paged)
-            .update(number as int, removed_spec(leaves_spec(bytes(old(store)), *paged)[number as int], slot)),
-))]
-pub(crate) fn removed<M: Memory>(store: &mut PageStore<M>, paged: &Paged, number: u32, slot: u16) {
-    let (path, leaf) = leaf_path(&store.pages(), paged, number);
-    let Some(new) = holes::removed_leaf(leaf, slot) else {
-        corrupt("tombstone count")
-    };
-    set_leaf(store, paged, number, &path, (leaf, new));
-}
-
-/// Records that the hole at `slot` of data page `number` was filled. When it was the page's
-/// first, `next_hole` finds the next one: the first after `slot`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires
-        index_held(old(store), *paged),
-        (number as int) < pages_of(*paged),
-        leaves_spec(bytes(old(store)), *paged)[number as int].tombstones > 0,
-    ensures
-        index_held(final(store), *paged),
-        held(final(store)) == held(old(store)),
-        exists|next: u16| leaves_spec(bytes(final(store)), *paged) == leaves_spec(bytes(old(store)), *paged)
-            .update(number as int, filled_spec(leaves_spec(bytes(old(store)), *paged)[number as int], slot, next)),
-))]
-pub(crate) fn filled<M: Memory>(
-    store: &mut PageStore<M>,
-    paged: &Paged,
-    number: u32,
-    slot: u16,
-    next_hole: impl FnOnce(&Pages<'_, M>) -> u16,
-) {
-    let (path, leaf) = leaf_path(&store.pages(), paged, number);
-    let next = if holes::needs_next(leaf, slot) {
-        next_hole_by(next_hole, &store.pages())
-    } else {
-        NO_HOLE
-    };
-    let Some(new) = holes::filled_leaf(leaf, slot, next) else {
-        corrupt("tombstone count")
-    };
-    set_leaf(store, paged, number, &path, (leaf, new));
-}
-
-/// Calls `next_hole` on `view`. Outside what Verus checks: it says nothing of the hole found, so
-/// nothing is trusted of it.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
-fn next_hole_by<M: Memory>(
-    next_hole: impl FnOnce(&Pages<'_, M>) -> u16,
-    view: &Pages<'_, M>,
-) -> u16 {
-    next_hole(view)
 }
 
 /// Releases data page `number` (all of its positions are dead) and leaves a hollow entry, so

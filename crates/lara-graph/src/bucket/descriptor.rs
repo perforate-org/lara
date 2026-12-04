@@ -597,6 +597,14 @@ mod proofs {
         assert_eq!(Slot::decode(bytes).encode(), bytes);
     }
 
+    /// A slot is a tombstone exactly when its four bytes are zero: what the paged bucket's hole
+    /// checks (`paged::fill_at`, `paged::remove_at`) take of an edge's bytes.
+    #[kani::proof]
+    fn tombstones_are_zero_bytes() {
+        let bytes: [u8; 4] = kani::any();
+        assert_eq!(Slot::decode(bytes) == Slot::Tombstone, bytes == [0; 4]);
+    }
+
     /// Any thirteen bytes but a header reference decode to a descriptor that encodes back to
     /// itself.
     #[kani::proof]

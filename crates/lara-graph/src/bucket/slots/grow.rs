@@ -1,7 +1,7 @@
 //! Appending at the end of a bucket: a tiny bucket becomes a run, a run grows a class or becomes
 //! the first data page, a paged bucket fills its last page or opens a new one.
 
-use super::{byte_len, first_tombstone, narrow, position, slot_offset, stored_u32};
+use super::{byte_len, narrow, position, slot_offset, stored_u32};
 use crate::bucket::descriptor::{
     Descriptor, PAGE_SLOTS, Paged, Run, Slot, TINY_SLOTS, Tiny, run_class,
 };
@@ -84,8 +84,8 @@ pub(super) fn run_append<M: Memory>(
     let first_hole = if tombstones == 0 {
         paged::NO_HOLE
     } else {
-        let all = 0..PAGE_SLOTS;
-        first_tombstone(&store.pages(), run.extent.page(), all).map_or(paged::NO_HOLE, narrow)
+        paged::first_tombstone(&store.pages(), run.extent.page(), 0, PAGE_SLOTS)
+            .map_or(paged::NO_HOLE, narrow)
     };
     let first = Leaf::data(run.extent.page(), tombstones, first_hole);
     let (index, page) = paged::start(store, first)?;

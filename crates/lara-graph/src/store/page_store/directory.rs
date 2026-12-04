@@ -550,6 +550,24 @@ pub(crate) proof fn lemma_kept_within<M: Memory>(s0: &PageStore<M>, s1: &PageSto
 {
     lemma_names(s0);
     lemma_names(s1);
+    lemma_key_of(e);
+    let k = key(e);
+    let (w0, w1) = (contents(s0, k), contents(s1, k));
+    assert forall|i: int| 0 <= i < n implies #[trigger] window(bytes(s1), at, n)[i] == window(bytes(s0), at, n)[i] by {
+        let j = at + i - extent_start(e);
+        assert(w1[j] == w0[j]);
+    }
+    assert(window(bytes(s1), at, n) =~= window(bytes(s0), at, n));
+}
+
+/// A placed extent's key starts where the extent does and spans its bytes.
+proof fn lemma_key_of(e: Extent)
+    requires
+        placed(e),
+    ensures
+        key_start(key(e)) == extent_start(e),
+        key_len(key(e)) == e.spec_len(),
+{
     let k = key(e);
     let len = e.spec_len() as int;
     let start = e.spec_start() as int;
@@ -566,20 +584,28 @@ pub(crate) proof fn lemma_kept_within<M: Memory>(s0: &PageStore<M>, s1: &PageSto
                 start >= 0,
         ;
     }
-    assert(key_start(k) == extent_start(e)) by {
-        assert(k.2 * len == start) by (nonlinear_arith)
-            requires
-                start == len * (start / len) + start % len,
-                start % len == 0,
-                k.2 == start / len,
-        ;
-    }
-    let (w0, w1) = (contents(s0, k), contents(s1, k));
-    assert forall|i: int| 0 <= i < n implies #[trigger] window(bytes(s1), at, n)[i] == window(bytes(s0), at, n)[i] by {
-        let j = at + i - extent_start(e);
-        assert(w1[j] == w0[j]);
-    }
-    assert(window(bytes(s1), at, n) =~= window(bytes(s0), at, n));
+    assert(k.2 * len == start) by (nonlinear_arith)
+        requires
+            start == len * (start / len) + start % len,
+            start % len == 0,
+            k.2 == start / len,
+    ;
+}
+
+/// A write that lies apart from a placed extent keeps that extent's contents.
+pub(crate) proof fn lemma_write_apart<M: Memory>(s0: &PageStore<M>, s1: &PageStore<M>, e: Extent, at: int, data: Seq<u8>)
+    requires
+        placed(e),
+        bytes(s1) == written(bytes(s0), at, data),
+        apart(at, data.len() as int, extent_start(e), e.spec_len() as int),
+    ensures
+        contents(s1, token(e)) == contents(s0, token(e)),
+{
+    lemma_names(s0);
+    lemma_names(s1);
+    lemma_key_of(e);
+    let k = key(e);
+    assert(contents(s1, k) =~= contents(s0, k));
 }
 
 /// `n` bytes from `at` lie inside extent `e`, which starts where its class says.

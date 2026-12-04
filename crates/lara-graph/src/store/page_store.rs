@@ -107,7 +107,7 @@ pub(crate) use class::{ByteClass, Slots};
 #[cfg(verus_keep_ghost)]
 pub(crate) use directory::{
     apart, bytes, lemma_held_apart, lemma_held_page, lemma_held_whole, lemma_kept_within,
-    lemma_write, window, within, written,
+    lemma_write, lemma_write_apart, window, within, written,
 };
 pub(crate) use layout::PAGE_BYTES;
 use layout::{GROUP_SLOTS, HEADER_BYTES, PAGES_PER_GROUP, RECORD_BYTES};

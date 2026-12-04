@@ -22,8 +22,8 @@
 //! - [`holed`], counting a full old top's entries as deepening does, gives the count the new
 //!   top's first entry calls for (`lemma_holed`), and appending a data page without a hole
 //!   changes no count (`lemma_push_unfillable`).
-//! - [`first_hole_in`] finds the first hole among stored slots, as `first_tombstone` searches
-//!   each window it reads for a filled hole's successor.
+//! - [`first_hole_in`] finds the first hole among stored slots, as `data::first_tombstone`
+//!   searches each window it reads.
 //!
 //! Which entries lie on a page's path, and that fresh nodes start at zero, is `shape`'s; which
 //! nodes appending a page makes is `growth`'s; that every entry a walk or a path names lies
@@ -33,19 +33,18 @@
 //! (`model`), `start` makes a two-page index the bucket holds, nodes and data pages
 //! (`model::index_held`), and `growth::append_page` adds a page to one; `path` returns a page's
 //! path entries, and `set_leaf`, writing a page's new entry and carrying the change up, leaves a
-//! sound index whose pages are the old ones with that one replaced. `removed`, `filled`,
-//! `hollow` and `set_holes` read a page's path and entry (`leaf_path`) and write the entry
-//! [`removed_leaf`], [`filled_leaf`], a hollow one or the holes given; each keeps the index held,
-//! `hollow` releasing the page it drops.
+//! sound index whose pages are the old ones with that one replaced. `hollow` and `set_holes`
+//! read a page's path and entry (`leaf_path`) and write a hollow entry or the holes given; each
+//! keeps the index held, `hollow` releasing the page it drops. `data::remove_at` and
+//! `data::fill_at` change one slot with the entry [`removed_leaf`] or [`filled_leaf`] gives and
+//! keep every page described as well.
 //!
 //! Trusted, not proved: that `decode` defines `leaf_of`, never yielding the hollow id, and
 //! `encode` inverts it for every page id but that one (checked by Kani:
 //! `index_entries_round_trip`, `decoded_entries_encode`); that the index is still held where
 //! `path`, `set_leaf`, `append_page` and the mutators are called (`model::index_held`, made by
 //! `start` and `append_page` and kept by the mutators, but not proved of the code between); and
-//! that a walk reads the entries the model holds (`walk`, the windows `first_tombstone` reads).
-//! `filled` takes the next hole from a caller's closure through `next_hole_by`, outside Verus;
-//! nothing is assumed of what it returns.
+//! that a walk reads the entries the model holds (`walk`).
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
