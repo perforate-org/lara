@@ -118,7 +118,7 @@ impl Stored {
     pub(crate) fn slots<M: Memory>(self, edges: &Pages<'_, M>) -> Descriptor {
         match self {
             Self::Plain(slots) => slots,
-            Self::Extended(header) => Descriptor::decode(edges.read_array(header.offset())),
+            Self::Extended(header) => header_slots(edges, header),
         }
     }
 
@@ -142,14 +142,26 @@ impl Stored {
     }
 }
 
+/// The descriptor in the header at `header`. Kept out of line: inlined into every caller of
+/// [`Stored::slots`], the header read made a plain bucket's path costlier too.
+#[inline(never)]
+fn header_slots<M: Memory>(edges: &Pages<'_, M>, header: Extent) -> Descriptor {
+    Descriptor::decode(edges.read_array(header.offset()))
+}
+
 /// The bucket as its list entry and header store it.
 impl LabelBucket {
     /// Reads an extended bucket's header (one read of its bytes); a plain one needs nothing.
     pub(crate) fn resolve<M: Memory>(view: &Pages<'_, M>, stored: Stored) -> Self {
-        let header = match stored {
-            Stored::Plain(slots) => return Self::plain(slots),
-            Stored::Extended(header) => header,
-        };
+        match stored {
+            Stored::Plain(slots) => Self::plain(slots),
+            Stored::Extended(header) => Self::read_header(view, header),
+        }
+    }
+
+    /// The extended bucket whose header is at `header`.
+    #[inline(never)]
+    fn read_header<M: Memory>(view: &Pages<'_, M>, header: Extent) -> Self {
         let bytes: [u8; HEADER_BYTES] = view.read_array(header.offset());
         let (d, rest) = bytes.split_at(DESCRIPTOR_BYTES);
         let (root, rest) = rest.split_at(ROOT_BYTES);
