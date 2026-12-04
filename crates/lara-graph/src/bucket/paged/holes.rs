@@ -33,11 +33,10 @@
 //! (`model`), `start` makes a two-page index the bucket holds, nodes and data pages
 //! (`model::index_held`), and `growth::append_page` adds a page to one; `path` returns a page's
 //! path entries, and `set_leaf`, writing a page's new entry and carrying the change up, leaves a
-//! sound index whose pages are the old ones with that one replaced. `hollow` and `set_holes`
-//! read a page's path and entry (`leaf_path`) and write a hollow entry or the holes given; each
-//! keeps the index held, `hollow` releasing the page it drops. `data::remove_at` and
-//! `data::fill_at` change one slot with the entry [`removed_leaf`] or [`filled_leaf`] gives and
-//! keep every page described as well; `data::start_from_run`, `data::append_page_of` and
+//! sound index whose pages are the old ones with that one replaced. `data::remove_at` and
+//! `data::fill_at` change one slot with the entry [`removed_leaf`] or [`filled_leaf`] gives,
+//! `data::merge_at` packs a page with the entry [`merged_holes`] gives and `data::hollow_at`
+//! releases one leaving a hollow entry; each keeps the index held and every page described; `data::start_from_run`, `data::append_page_of` and
 //! `data::append_at` make the pages described.
 //!
 //! Trusted, not proved: that `decode` defines `leaf_of`, never yielding the hollow id, and

@@ -27,7 +27,7 @@
 //! ----------------------------------------
 //! ```
 
-use crate::bucket::descriptor::{PAGE_SLOTS, Paged};
+use crate::bucket::descriptor::Paged;
 use crate::input::Order;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
@@ -48,11 +48,11 @@ mod shape;
 mod window;
 
 pub(crate) use data::{
-    append_at, append_page_of, fill_at, first_tombstone, remove_at, start_from_run,
+    append_at, append_page_of, fill_at, first_tombstone, hollow_at, merge_at, remove_at,
+    start_from_run,
 };
 pub(crate) use growth::append_page;
 use holes::fillable;
-pub(crate) use holes::merged_holes;
 pub(crate) use shape::data_pages;
 use shape::{MAX_DEPTH, depth, entry_index, span};
 use window::{node_entries, reach_entries, window};
@@ -72,9 +72,9 @@ use {
     },
     model::{
         counts_hold, depth_of, entry_in, entry_spec, in_index, index_held, index_ok, keeps_path,
-        leaf_at, leaves_spec, lemma_entry_held, lemma_hollowed, lemma_owned_kept,
-        lemma_owned_placed, lemma_pages_rewritten, lemma_rewritten, lemma_write_on_path, linked,
-        node_extent, node_spec, owned, page_token, pages_of, pages_owned,
+        leaf_at, leaves_spec, lemma_entry_held, lemma_owned_kept, lemma_owned_placed,
+        lemma_pages_rewritten, lemma_rewritten, lemma_write_on_path, linked, node_extent,
+        node_spec, owned, page_token, pages_of, pages_owned,
     },
     shape::{depth_spec, fan, lemma_fan_values, lemma_max_depth, top_entries},
 };
@@ -816,75 +816,6 @@ pub(crate) fn data_page<M: Memory>(view: &Pages<'_, M>, paged: &Paged, number: u
     read_entry(view, leaf_entry(view, paged, number))
 }
 
-/// Releases data page `number` (all of its positions are dead) and leaves a hollow entry, so
-/// no later position moves.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires
-        index_held(old(store), *paged),
-        (number as int) < pages_of(*paged),
-        leaves_spec(bytes(old(store)), *paged)[number as int].page is Some,
-    ensures
-        index_held(final(store), *paged),
-        held(final(store)) == held(old(store)).remove(page_token(leaves_spec(bytes(old(store)), *paged)[number as int])),
-        leaves_spec(bytes(final(store)), *paged) == leaves_spec(bytes(old(store)), *paged)
-            .update(number as int, Leaf { page: None, tombstones: PAGE_SLOTS as u16, first_hole: 0 }),
-))]
-pub(crate) fn hollow<M: Memory>(store: &mut PageStore<M>, paged: &Paged, number: u32) {
-    let (path, leaf) = leaf_path(&store.pages(), paged, number);
-    let new = Leaf {
-        page: None,
-        tombstones: narrow(PAGE_SLOTS),
-        first_hole: 0,
-    };
-    set_leaf(store, paged, number, &path, (leaf, new));
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost s1 = *store;
-    }
-    store.release(Extent::whole(leaf.present()));
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_hollowed(old(store), &s1, store, *paged, number as int);
-    }
-}
-
-/// Overwrites data page `number`'s tombstone count and first hole.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires
-        index_held(old(store), *paged),
-        (number as int) < pages_of(*paged),
-    ensures
-        index_held(final(store), *paged),
-        held(final(store)) == held(old(store)),
-        leaves_spec(bytes(final(store)), *paged) == leaves_spec(bytes(old(store)), *paged)
-            .update(number as int, Leaf { tombstones: holes.0, first_hole: holes.1, ..leaves_spec(bytes(old(store)), *paged)[number as int] }),
-))]
-pub(crate) fn set_holes<M: Memory>(
-    store: &mut PageStore<M>,
-    paged: &Paged,
-    number: u32,
-    holes: (u16, u16),
-) {
-    let (tombstones, first_hole) = holes;
-    let (path, leaf) = leaf_path(&store.pages(), paged, number);
-    set_leaf(
-        store,
-        paged,
-        number,
-        &path,
-        (
-            leaf,
-            Leaf {
-                tombstones,
-                first_hole,
-                ..leaf
-            },
-        ),
-    );
-}
-
 /// Every index node below the top (whole pages), for releasing a demoted bucket's index.
 pub(crate) fn index_nodes<M: Memory>(view: &Pages<'_, M>, paged: &Paged) -> Vec<PageId> {
     let mut out = Vec::new();
@@ -905,20 +836,6 @@ pub(crate) fn index_nodes<M: Memory>(view: &Pages<'_, M>, paged: &Paged) -> Vec<
 ))]
 fn byte_len_of(entries: u32) -> usize {
     usize::try_from(entries * ENTRY_BYTES).unwrap_or(usize::MAX)
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        count <= u16::MAX,
-    ensures
-        r == count,
-))]
-fn narrow(count: u32) -> u16 {
-    match u16::try_from(count) {
-        Ok(narrow) => narrow,
-        Err(_) => corrupt("page slot count"),
-    }
 }
 
 /// The index of a new paged bucket: the full run's page first (with its tombstones), then a new
@@ -1098,6 +1015,7 @@ mod tests {
 
     #[test]
     fn constants_agree() {
+        use crate::bucket::descriptor::PAGE_SLOTS;
         assert_eq!(u32::from(NO_HOLE), PAGE_SLOTS);
         assert_eq!(u32::try_from(ENTRY).unwrap(), ENTRY_BYTES);
     }

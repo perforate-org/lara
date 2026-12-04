@@ -8,8 +8,6 @@
 //!   the next page that has one, every page between them hollow, only when their live edges fit
 //!   one page: one step moves at most a page of edges. It absorbs the last page only while the
 //!   index is one level, and asks for a demotion instead of leaving a single page.
-//! - [`merged_stored`] shortens the bucket to the absorbing page's end only when the last page is
-//!   absorbed, and a merged bucket keeps more than one page.
 //! - [`packed_moves`] moves every edge not yet in place to the front of its range, in order, each
 //!   to a lower position, so a copy in that order never overwrites a source it still needs.
 //!
@@ -260,34 +258,6 @@ fn next_present(leaves: &[Leaf], from: usize, end: usize) -> usize {
         next += 1;
     }
     next
-}
-
-/// The positions a bucket of `stored` keeps after data page `first` absorbed data page `second`:
-/// up to `first`'s end when `second` was the last page (every page after `first` is then hollow),
-/// else all of them.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        0 < first < second,
-        second * PAGE_SLOTS < stored,
-    ensures
-        second == data_pages(stored) - 1 ==> r == (first + 1) * PAGE_SLOTS,
-        second != data_pages(stored) - 1 ==> r == stored,
-        r > PAGE_SLOTS,
-        r <= stored,
-))]
-pub(super) fn merged_stored(stored: u32, first: u32, second: u32) -> u32 {
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert((first + 1) * PAGE_SLOTS <= second * PAGE_SLOTS) by (nonlinear_arith)
-            requires first + 1 <= second, PAGE_SLOTS == 1024;
-        assert((stored - 1) as int / PAGE_SLOTS as int == data_pages(stored) - 1) by (nonlinear_arith)
-            requires stored > 0, PAGE_SLOTS == 1024;
-    }
-    if second == (stored - 1) / PAGE_SLOTS {
-        (first + 1) * PAGE_SLOTS
-    } else {
-        stored
-    }
 }
 
 /// The moves of packing `edges` (in ascending position order) to consecutive positions from

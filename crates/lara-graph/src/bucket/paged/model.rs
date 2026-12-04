@@ -27,18 +27,20 @@
 //!   (`nodes_kept`), keeps the index, owned, sound and with the same pages (`lemma_nodes_kept`);
 //!   and
 //!   releasing a page whose entry was made hollow keeps all of `index_held` (`lemma_hollowed`).
+//!   Shortening a one-level index, still at least one page, keeps it held with its first pages
+//!   (`lemma_shortened`).
 //!
 //! The code that makes the nodes leaves a bucket holding its index (`index_held`):
-//! `paged::start` and `growth::append_page` prove it, and the paged mutators (`hollow`,
-//! `set_holes`, `data::remove_at`, `data::fill_at`) keep it. That it stays so between their calls
+//! `paged::start` and `growth::append_page` prove it, and the paged mutators (`data::remove_at`,
+//! `data::fill_at`, `data::hollow_at`, `data::merge_at`) keep it. That it stays so between their calls
 //! is assumed of the code in between: it is their precondition, not yet proved of their callers.
 
 use vstd::prelude::*;
 
 use super::holes::{counted, lemma_off_path, on_path};
 use super::shape::{
-    depth_spec, fits, lemma_fan_values, lemma_in_parent, lemma_top_entries, lemma_top_index,
-    pages_spec,
+    depth_spec, fits, lemma_fan_values, lemma_fits_shorter, lemma_in_parent, lemma_top_entries,
+    lemma_top_index, pages_spec,
 };
 use super::{FANOUT, Leaf, leaf_of};
 use crate::bucket::descriptor::Paged;
@@ -524,6 +526,63 @@ pub(crate) open spec fn index_held<M: Memory>(s: &PageStore<M>, paged: Paged) ->
     &&& owned(s, paged)
     &&& index_ok(bytes(s), paged)
     &&& pages_owned(s, paged)
+}
+
+/// Shortening a one-level index to `stored` slots, still at least one page, keeps it held with
+/// its first pages: the top stays, holding fewer entries.
+pub(crate) proof fn lemma_shortened<M: Memory>(s: &PageStore<M>, paged: Paged, stored: u32)
+    requires
+        index_held(s, paged),
+        0 < pages_spec(stored) <= pages_spec(paged.stored) <= FANOUT,
+    ensures
+        index_held(s, Paged { stored, ..paged }),
+        forall|k: int| 0 <= k < pages_spec(stored)
+            ==> #[trigger] leaves_spec(bytes(s), Paged { stored, ..paged })[k] == leaves_spec(bytes(s), paged)[k],
+{
+    let next = Paged { stored, ..paged };
+    let b = bytes(s);
+    lemma_fan_values();
+    assert(depth_of(paged) == 1 && depth_of(next) == 1);
+    lemma_fits_shorter(paged, stored);
+    assert forall|q: int, l: nat| in_index(next, q, l)
+        implies #[trigger] entry_spec(b, next, q, l) == entry_spec(b, paged, q, l)
+            && node_extent(b, next, q, l) == node_extent(b, paged, q, l) && in_index(paged, q, l) by {
+        assert(node_spec(b, next, q, l) == node_spec(b, paged, q, l));
+    }
+    let (l0, l1) = (leaves_spec(b, paged), leaves_spec(b, next));
+    assert forall|k: int| 0 <= k < pages_spec(stored) implies #[trigger] l1[k] == l0[k] by {
+        assert(in_index(next, k, 1));
+    }
+    assert forall|q: int, l: nat| in_index(next, q, l)
+        implies held(s).contains(token(#[trigger] node_extent(b, next, q, l))) by {
+        assert(node_extent(b, next, q, l) == node_extent(b, paged, q, l) && in_index(paged, q, l));
+    }
+    assert forall|q1: int, l1: nat, q2: int, l2: nat| in_index(next, q1, l1) && in_index(next, q2, l2)
+        && node_id(next, q1, l1) != node_id(next, q2, l2)
+        implies token(#[trigger] node_extent(b, next, q1, l1)) != token(#[trigger] node_extent(b, next, q2, l2)) by {
+        assert(node_extent(b, next, q1, l1) == node_extent(b, paged, q1, l1) && in_index(paged, q1, l1));
+        assert(node_extent(b, next, q2, l2) == node_extent(b, paged, q2, l2) && in_index(paged, q2, l2));
+    }
+    assert(owned(s, next));
+    assert(linked(b, next));
+    assert(counts_hold(b, next));
+    assert forall|q1: int, l1: nat, q2: int, l2: nat| in_index(next, q1, l1) && in_index(next, q2, l2)
+        implies (l1 == l2 && on_path(q1, l1) == on_path(q2, l2))
+            || apart(#[trigger] entry_spec(b, next, q1, l1), 8, #[trigger] entry_spec(b, next, q2, l2), 8) by {
+        assert(in_index(paged, q1, l1) && in_index(paged, q2, l2));
+    }
+    assert(well_placed(b, next));
+    assert forall|k: int, q: int, l: nat| 0 <= k < l1.len() && (#[trigger] l1[k]).page is Some && in_index(next, q, l)
+        implies page_token(l1[k]) != token(#[trigger] node_extent(b, next, q, l)) by {
+        assert(l1[k] == l0[k]);
+        assert(node_extent(b, next, q, l) == node_extent(b, paged, q, l));
+    }
+    assert forall|k1: int, k2: int| 0 <= k1 < l1.len() && 0 <= k2 < l1.len() && k1 != k2
+        && (#[trigger] l1[k1]).page is Some && (#[trigger] l1[k2]).page is Some
+        implies page_token(l1[k1]) != page_token(l1[k2]) by {
+        assert(l1[k1] == l0[k1] && l1[k2] == l0[k2]);
+    }
+    assert(pages_owned(s, next));
 }
 
 /// Rewriting data page `p`'s entry, its page kept or dropped, keeps the data pages owned.

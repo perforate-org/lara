@@ -274,13 +274,16 @@ fn page_step<M: Memory>(
 ) -> Option<(Paged, u32)> {
     match action {
         PageAction::Hollow(number) => {
-            paged::hollow(store, &paged, number);
+            paged::hollow_at(store, &paged, number);
             Some((paged, number))
         }
         PageAction::Merge(first, second) => {
-            merge(store, &paged, (first, second), edges);
-            let stored = pick::merged_stored(paged.stored, first.0, second.0);
-            Some((Paged { stored, ..paged }, second.0))
+            let words: Vec<u8> = edges
+                .iter()
+                .flat_map(|e| Slot::Live(e.node()).encode())
+                .collect();
+            let merged = paged::merge_at(store, &paged, first.0, second.0, &words);
+            Some((merged, second.0))
         }
         PageAction::Nothing => None,
     }
@@ -304,26 +307,6 @@ fn merged_edges<M: Memory>(
             )
         })
         .collect()
-}
-
-/// Packs data page `second` into data page `first` (their live `edges` fit one page), then
-/// releases `second` and leaves its entry hollow. Pages between them are hollow, so order holds.
-fn merge<M: Memory>(
-    store: &mut PageStore<M>,
-    paged: &Paged,
-    (first, second): ((u32, Leaf), (u32, Leaf)),
-    edges: &[Neighbor],
-) {
-    let mut bytes: Vec<u8> = edges
-        .iter()
-        .flat_map(|e| Slot::Live(e.node()).encode())
-        .collect();
-    bytes.resize(byte_len(PAGE_SLOTS), 0);
-    store.write(first.1.present().offset(), &bytes);
-    // The live edges are packed at the front: the first hole follows them.
-    let live = narrow(stored_u32(edges.len()));
-    paged::set_holes(store, paged, first.0, paged::merged_holes(live));
-    paged::hollow(store, paged, second.0);
 }
 
 /// The live edges of data page `number`'s first `len` slots, with their bucket positions: a
