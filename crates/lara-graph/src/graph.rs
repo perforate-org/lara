@@ -124,6 +124,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         self.nodes.record_bytes(v)
     }
 
+    /// Hints that `v`'s record will be read soon: a batch's first stage.
+    fn prefetch_record(&self, v: NodeId) {
+        self.nodes.prefetch_record(v);
+    }
+
     /// [`Self::record_bytes`] through a batch's line of records.
     #[expect(clippy::inline_always, reason = "see RecordLines::bytes_of")]
     #[inline(always)]

@@ -309,6 +309,15 @@ pub(crate) fn lookup<M: Memory>(
 
 impl LabelBucketList {
     /// A flat list's extent and entry count; a tiered list needs its top and a leaf.
+    /// The extent a lookup reads first: a flat list's, or a tiered one's top; none for entries
+    /// in the record.
+    pub(crate) fn first_extent(self) -> Option<Extent> {
+        match self.0 {
+            Shape::Flat { extent, .. } | Shape::Tiered { top: extent } => Some(extent),
+            Shape::Inline(_) => None,
+        }
+    }
+
     pub(crate) fn flat(self) -> Option<(Extent, usize)> {
         match self.0 {
             Shape::Flat { extent, count } => Some((extent, usize::from(count))),

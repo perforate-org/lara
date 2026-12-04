@@ -46,6 +46,13 @@ pub trait Memory {
 
     /// Copies `buf` to `offset`. The range must lie within the current size.
     fn write(&self, offset: u64, buf: &[u8]);
+
+    /// Hints that the bytes at `offset` will be read soon, so that a batch read can start the
+    /// fetches of several nodes before it waits on the first. Reads nothing and checks nothing;
+    /// the default does nothing.
+    fn prefetch(&self, offset: u64) {
+        let _ = offset;
+    }
 }
 
 /// Every ic-stable-structures memory is a lara-graph memory: `DefaultMemoryImpl`, a
@@ -226,6 +233,26 @@ impl Memory for VecMemory {
         let target = target.unwrap_or_else(|| out_of_bounds(offset, buf.len()));
         target.copy_from_slice(buf);
     }
+
+    /// A cache-line prefetch on x86-64; nothing elsewhere. An offset past the end is no error:
+    /// a prefetch never faults.
+    fn prefetch(&self, offset: u64) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let bytes = self.0.bytes.borrow();
+            let at = usize::try_from(offset).unwrap_or(usize::MAX);
+            let line = bytes.as_ptr().wrapping_add(at).cast::<i8>();
+            #[expect(unsafe_code, reason = "a prefetch hint, which reads nothing")]
+            // SAFETY: a prefetch is a hint: it never faults and never reads into the program, so
+            // any address is sound.
+            unsafe {
+                _mm_prefetch::<_MM_HINT_T0>(line);
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = offset;
+    }
 }
 
 fn byte_window(offset: u64, len: usize) -> Option<core::ops::Range<usize>> {
@@ -280,6 +307,11 @@ impl<'m, M: Memory> Region<'m, M> {
         buf: &'b mut [MaybeUninit<u8>],
     ) -> &'b mut [u8] {
         self.memory.read_uninit(offset.get(), buf)
+    }
+
+    /// Hints that the bytes at `offset` will be read soon ([`Memory::prefetch`]).
+    pub(crate) fn prefetch(&self, offset: ByteOffset) {
+        self.memory.prefetch(offset.get());
     }
 
     /// Reads `N` bytes at `offset`.

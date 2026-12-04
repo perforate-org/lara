@@ -55,6 +55,54 @@ fn visiting_many_neighbors_matches_one_by_one_and_stops() {
 }
 
 #[test]
+fn reads_past_a_stage_match_one_by_one() {
+    let backing = Backing::default();
+    let mut g = backing.create(50);
+    // Every third node has no bucket; the others hold one to twelve edges, so tiny buckets, runs
+    // and missing ones fall in every stage.
+    for source in (0..50).filter(|source| source % 3 != 0) {
+        for k in 0..=(source % 12) {
+            insert(&mut g, v(source), l(0), v((source * 7 + k * 5) % 50));
+        }
+    }
+    // Scattered, repeated and longer than several stages.
+    let nodes: Vec<NodeId> = (0..90).map(|i| v((i * 17) % 50)).collect();
+    let mut one_by_one = Vec::new();
+    let mut degrees = Vec::new();
+    for &node in &nodes {
+        let mut out = Vec::new();
+        g.neighbors(node, l(0).outgoing(), &mut out).unwrap();
+        degrees.push(u32::try_from(out.len()).unwrap());
+        one_by_one.extend(out.iter().map(|e| (node.index(), e.node().index())));
+    }
+    let mut batch = g.read_batch();
+    let mut batched = Vec::new();
+    let none = batch.visit_neighbors_each(&nodes, l(0).outgoing(), Order::Ascending, |node, e| {
+        batched.push((node.index(), e.node().index()));
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(none, Ok(None));
+    assert_eq!(batched, one_by_one);
+    let mut batched_degrees = Vec::new();
+    batch
+        .degree_each(&nodes, l(0).outgoing(), &mut batched_degrees)
+        .unwrap();
+    assert_eq!(batched_degrees, degrees);
+    // A break in a later stage stops there, with the edges before it seen once each.
+    let stop = one_by_one.len() - 3;
+    let mut seen = 0;
+    let stopped = batch.visit_neighbors_each(&nodes, l(0).outgoing(), Order::Ascending, |_, _| {
+        seen += 1;
+        if seen == stop {
+            ControlFlow::Break(seen)
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    assert_eq!(stopped, Ok(Some(stop)));
+}
+
+#[test]
 fn visiting_many_reads_dense_ids_in_lines() {
     let backing = Backing::default();
     let mut g = backing.create(13);

@@ -38,6 +38,22 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 }
 
 impl<S: GraphMemories> BatchView<'_, S> {
+    /// Hints that `list` will be looked up soon.
+    #[inline]
+    pub(super) fn prefetch_list(&self, list: LabelBucketList) {
+        if let Some(extent) = list.first_extent() {
+            self.lists.prefetch(extent.offset());
+        }
+    }
+
+    /// Hints that the bucket `stored` stands for will be scanned soon.
+    #[inline]
+    pub(super) fn prefetch_bucket(&self, stored: Stored) {
+        if let Some(extent) = stored.first_extent() {
+            self.edges.prefetch(extent.offset());
+        }
+    }
+
     /// The list entry of `list`'s bucket `key`, if it has one.
     #[inline]
     pub(super) fn lookup(

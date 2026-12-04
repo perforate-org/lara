@@ -195,6 +195,14 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
             .unwrap_or_else(|| corrupt("a proxy without a proxies memory"))
     }
 
+    /// Hints that `v`'s record will be read soon; nothing for a proxy, whose record is rare.
+    pub(crate) fn prefetch_record(&self, v: NodeId) {
+        let index = v.index();
+        if index < NodeId::FIRST_PROXY {
+            Region::new(&self.memory).prefetch(record_at(L::LAYOUT, index));
+        }
+    }
+
     /// A known node's record, undecoded. A proxy's is read out of line, so that a local node's
     /// read stays small enough to inline: with both reads here, finding a bucket cost about 20
     /// instructions more (`degree_1024`).

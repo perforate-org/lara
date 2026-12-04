@@ -545,6 +545,10 @@ impl<M: Memory> PageStore<M> {
         Region::new(&self.memory).read_array(at)
     }
 
+    fn prefetch(&self, at: ByteOffset) {
+        Region::new(&self.memory).prefetch(at);
+    }
+
     fn read_uninit<'b>(
         &self,
         at: ByteOffset,
@@ -668,6 +672,11 @@ impl<M: Memory> Pages<'_, M> {
     /// Fills `buf` from `at`, with one memory read and no allocation.
     pub(crate) fn read_into(&self, at: ByteOffset, buf: &mut [u8]) {
         self.store.read_into(at, buf);
+    }
+
+    /// Hints that the bytes at `at` will be read soon ([`crate::Memory::prefetch`]).
+    pub(crate) fn prefetch(&self, at: ByteOffset) {
+        self.store.prefetch(at);
     }
 
     /// Fills `buf`, which need not be initialized, from `at`, and returns it.
