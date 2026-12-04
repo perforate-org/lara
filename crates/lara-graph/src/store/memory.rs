@@ -56,6 +56,7 @@ pub trait Memory {
     /// Hints that the bytes at `offset` will be read soon, so that a batch read can start the
     /// fetches of several nodes before it waits on the first. Reads nothing and checks nothing;
     /// the default does nothing.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     fn prefetch(&self, offset: u64) {
         let _ = offset;
     }
@@ -64,6 +65,7 @@ pub trait Memory {
 /// What a memory's [`Memory::prefetch`] does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum Prefetch {
     /// Nothing: reads take what they take, as on the IC, whose memory has no cache to warm.
     Ignored,
