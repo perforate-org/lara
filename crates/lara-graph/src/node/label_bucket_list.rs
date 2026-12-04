@@ -299,21 +299,7 @@ pub(crate) fn lookup<M: Memory>(
         None => Lookup::Absent {
             gap: EntryAt::inline(node, 0, key),
         },
-        Some(Shape::Inline(inline)) => {
-            let entries = inline.entries();
-            let want = key.rank();
-            match entries.binary_search_by(|e| rank_of(e).cmp(&want)) {
-                Ok(index) => Lookup::Present {
-                    entry: EntryAt::inline(node, index, key),
-                    stored: entries
-                        .get(index)
-                        .map_or_else(|| corrupt("inline entry"), |e| Stored::decode(listed_of(e))),
-                },
-                Err(index) => Lookup::Absent {
-                    gap: EntryAt::inline(node, index, key),
-                },
-            }
-        }
+        Some(Shape::Inline(inline)) => inline.lookup(node, key),
         Some(Shape::Flat { extent, count }) => {
             search(pages, extent.offset(), usize::from(count), key, 0)
         }
@@ -340,7 +326,7 @@ pub(crate) fn lookup_stored<M: Memory>(
 ) -> Option<Stored> {
     match list.map(|LabelBucketList(shape)| shape) {
         None => None,
-        Some(Shape::Inline(inline)) => find_stored(inline.entries(), key),
+        Some(Shape::Inline(inline)) => inline.find(key),
         Some(Shape::Flat { extent, count }) => {
             search_stored(pages, extent.offset(), usize::from(count), key)
         }
@@ -440,7 +426,7 @@ pub(crate) fn first<M: Memory>(
 ) -> (EntryAt, LabelBucketKey, Stored) {
     let (leaf_page, leaf) = match list.0 {
         Shape::Inline(inline) => {
-            let Some(&entry) = inline.entries().first() else {
+            let Some(entry) = inline.entries().next() else {
                 corrupt("an inline list without entries");
             };
             let (key, descriptor) = decode_entry(entry);
@@ -488,10 +474,7 @@ pub(crate) fn for_each<M: Memory, B>(
 ) -> Option<B> {
     match list.map(|LabelBucketList(shape)| shape) {
         None => None,
-        Some(Shape::Inline(inline)) => {
-            let entries = inline.entries();
-            for_each_bytes(entries.as_flattened(), 0, entries.len(), &mut f)
-        }
+        Some(Shape::Inline(inline)) => inline.for_each(&mut f),
         Some(Shape::Flat { extent, count }) => {
             for_each_in(pages, extent.offset(), usize::from(count), &mut f)
         }

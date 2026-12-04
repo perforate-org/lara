@@ -201,6 +201,25 @@ impl Memory for VecMemory {
         buf.copy_from_slice(source);
     }
 
+    /// Copies straight into `buf`: zeroing it first, as the default does, cost a one-hop read
+    /// about 16 instructions of 460 (a `memset` call per bucket read).
+    #[expect(unsafe_code, reason = "a copy that initializes every byte of `buf`")]
+    fn read_uninit<'b>(&self, offset: u64, buf: &'b mut [MaybeUninit<u8>]) -> &'b mut [u8] {
+        let bytes = self.0.bytes.borrow();
+        let source = byte_window(offset, buf.len()).and_then(|range| bytes.get(range));
+        let source = source.unwrap_or_else(|| out_of_bounds(offset, buf.len()));
+        // SAFETY: `source` and `buf` are `buf.len()` bytes and do not overlap (`buf` is not the
+        // memory's own storage, which is borrowed here); the copy writes every byte of `buf`.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                source.as_ptr(),
+                buf.as_mut_ptr().cast::<u8>(),
+                buf.len(),
+            );
+            assume_init(buf)
+        }
+    }
+
     fn write(&self, offset: u64, buf: &[u8]) {
         let mut bytes = self.0.bytes.borrow_mut();
         let target = byte_window(offset, buf.len()).and_then(|range| bytes.get_mut(range));
