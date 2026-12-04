@@ -60,6 +60,32 @@ pub trait Memory {
     fn prefetch(&self, offset: u64) {
         let _ = offset;
     }
+
+    /// Whether [`Self::lend`] lends the memory's own bytes. A scan reads a bucket's slots through
+    /// it only for a memory that does: one that copies is read into a reused buffer instead. The
+    /// default is [`Lend::Copied`].
+    const LEND: Lend = Lend::Copied;
+
+    /// Calls `f` with the `len` bytes at `offset`, which must lie within the current size, and
+    /// returns what it returns. A memory that holds its bytes lends them, saving the copy; the
+    /// default copies them into a new buffer.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    fn lend<R>(&self, offset: u64, len: usize, f: impl FnOnce(&[u8]) -> R) -> R {
+        let mut buf = alloc::vec![0; len];
+        self.read(offset, &mut buf);
+        f(&buf)
+    }
+}
+
+/// What a memory's [`Memory::lend`] gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub enum Lend {
+    /// A copy of the bytes, as from the IC's stable memory.
+    Copied,
+    /// The memory's own bytes, without a copy.
+    Borrowed,
 }
 
 /// What a memory's [`Memory::prefetch`] does.
@@ -252,6 +278,16 @@ impl Memory for VecMemory {
         target.copy_from_slice(buf);
     }
 
+    const LEND: Lend = Lend::Borrowed;
+
+    /// Lends the bytes in place: copying a bucket's slots out first cost a one-hop read about 30
+    /// instructions of 390 (the copy and the buffer it lands in).
+    fn lend<R>(&self, offset: u64, len: usize, f: impl FnOnce(&[u8]) -> R) -> R {
+        let bytes = self.0.bytes.borrow();
+        let source = byte_window(offset, len).and_then(|range| bytes.get(range));
+        f(source.unwrap_or_else(|| out_of_bounds(offset, len)))
+    }
+
     const PREFETCH: Prefetch = if cfg!(target_arch = "x86_64") {
         Prefetch::Hinted
     } else {
@@ -336,6 +372,11 @@ impl<'m, M: Memory> Region<'m, M> {
     /// Hints that the bytes at `offset` will be read soon ([`Memory::prefetch`]).
     pub(crate) fn prefetch(&self, offset: ByteOffset) {
         self.memory.prefetch(offset.get());
+    }
+
+    /// Calls `f` with the `len` bytes at `offset` ([`Memory::lend`]).
+    pub(crate) fn lend<R>(&self, offset: ByteOffset, len: usize, f: impl FnOnce(&[u8]) -> R) -> R {
+        self.memory.lend(offset.get(), len, f)
     }
 
     /// Reads `N` bytes at `offset`.
@@ -452,6 +493,9 @@ mod tests {
             let mut buf = vec![MaybeUninit::<u8>::uninit(); len];
             let got = memory.read_uninit(offset, &mut buf);
             assert_eq!(got, want.as_slice(), "{len} bytes at {offset}");
+            memory.lend(offset, len, |lent| {
+                assert_eq!(lent, want.as_slice(), "{len} bytes lent at {offset}");
+            });
         }
     }
 

@@ -66,4 +66,4 @@ pub use node::layout::{Compact, Inline, Layout};
 pub use outcome::{
     BucketFill, Compaction, Deletion, Move, Progress, Removal, RemovedEdge, Step, Sweep,
 };
-pub use store::memory::{GrowFailed, Memory, PAGE_SIZE, Prefetch, VecMemory};
+pub use store::memory::{GrowFailed, Lend, Memory, PAGE_SIZE, Prefetch, VecMemory};

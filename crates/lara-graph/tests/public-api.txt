@@ -65,6 +65,9 @@ impl core::fmt::Display for lara_graph::InitError
 pub fn lara_graph::InitError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum lara_graph::Inline
 impl lara_graph::Layout for lara_graph::Inline
+#[non_exhaustive] pub enum lara_graph::Lend
+pub lara_graph::Lend::Borrowed
+pub lara_graph::Lend::Copied
 pub enum lara_graph::MemoryRole
 pub lara_graph::MemoryRole::NodeLabels
 pub lara_graph::MemoryRole::Nodes
@@ -338,8 +341,10 @@ pub struct lara_graph::VecMemory(_)
 impl lara_graph::VecMemory
 pub fn lara_graph::VecMemory::new() -> Self
 impl lara_graph::Memory for lara_graph::VecMemory
+pub const lara_graph::VecMemory::LEND: lara_graph::Lend
 pub const lara_graph::VecMemory::PREFETCH: lara_graph::Prefetch
 pub fn lara_graph::VecMemory::grow(&self, u64) -> core::result::Result<u64, lara_graph::GrowFailed>
+pub fn lara_graph::VecMemory::lend<R>(&self, u64, usize, impl core::ops::function::FnOnce(&[u8]) -> R) -> R
 pub fn lara_graph::VecMemory::prefetch(&self, u64)
 pub fn lara_graph::VecMemory::read(&self, u64, &mut [u8])
 pub fn lara_graph::VecMemory::read_uninit<'b>(&self, u64, &'b mut [core::mem::maybe_uninit::MaybeUninit<u8>]) -> &'b mut [u8]
@@ -370,16 +375,20 @@ pub trait lara_graph::Layout: lara_graph::node::layout::sealed::Sealed + core::m
 impl lara_graph::Layout for lara_graph::Compact
 impl lara_graph::Layout for lara_graph::Inline
 pub trait lara_graph::Memory
+pub const lara_graph::Memory::LEND: lara_graph::Lend
 pub const lara_graph::Memory::PREFETCH: lara_graph::Prefetch
 pub fn lara_graph::Memory::grow(&self, u64) -> core::result::Result<u64, lara_graph::GrowFailed>
+pub fn lara_graph::Memory::lend<R>(&self, u64, usize, impl core::ops::function::FnOnce(&[u8]) -> R) -> R
 pub fn lara_graph::Memory::prefetch(&self, u64)
 pub fn lara_graph::Memory::read(&self, u64, &mut [u8])
 pub fn lara_graph::Memory::read_uninit<'b>(&self, u64, &'b mut [core::mem::maybe_uninit::MaybeUninit<u8>]) -> &'b mut [u8]
 pub fn lara_graph::Memory::size(&self) -> u64
 pub fn lara_graph::Memory::write(&self, u64, &[u8])
 impl lara_graph::Memory for lara_graph::VecMemory
+pub const lara_graph::VecMemory::LEND: lara_graph::Lend
 pub const lara_graph::VecMemory::PREFETCH: lara_graph::Prefetch
 pub fn lara_graph::VecMemory::grow(&self, u64) -> core::result::Result<u64, lara_graph::GrowFailed>
+pub fn lara_graph::VecMemory::lend<R>(&self, u64, usize, impl core::ops::function::FnOnce(&[u8]) -> R) -> R
 pub fn lara_graph::VecMemory::prefetch(&self, u64)
 pub fn lara_graph::VecMemory::read(&self, u64, &mut [u8])
 pub fn lara_graph::VecMemory::read_uninit<'b>(&self, u64, &'b mut [core::mem::maybe_uninit::MaybeUninit<u8>]) -> &'b mut [u8]

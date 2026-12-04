@@ -549,6 +549,10 @@ impl<M: Memory> PageStore<M> {
         Region::new(&self.memory).prefetch(at);
     }
 
+    fn lend<R>(&self, at: ByteOffset, len: usize, f: impl FnOnce(&[u8]) -> R) -> R {
+        Region::new(&self.memory).lend(at, len, f)
+    }
+
     fn read_uninit<'b>(
         &self,
         at: ByteOffset,
@@ -677,6 +681,11 @@ impl<M: Memory> Pages<'_, M> {
     /// Hints that the bytes at `at` will be read soon ([`crate::Memory::prefetch`]).
     pub(crate) fn prefetch(&self, at: ByteOffset) {
         self.store.prefetch(at);
+    }
+
+    /// Calls `f` with the `len` bytes at `at` ([`crate::Memory::lend`]).
+    pub(crate) fn lend<R>(&self, at: ByteOffset, len: usize, f: impl FnOnce(&[u8]) -> R) -> R {
+        self.store.lend(at, len, f)
     }
 
     /// Fills `buf`, which need not be initialized, from `at`, and returns it.
