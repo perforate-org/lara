@@ -18,7 +18,9 @@
 //! (`lemma_kept_grown`), a deepened top's first entry lies apart from them (`lemma_top_apart`)
 //! and reads a full old top's entries with their counts (`lemma_full_top`), and each path write
 //! lies apart from everything kept or written before it (`lemma_linked_write`); a shared node is
-//! the one its entry, kept, points to (`lemma_shared_step`).
+//! the one its entry, kept, points to (`lemma_shared_step`). Each write lands on a node of the
+//! index, the new page's path or a fresh node, so every extent held before that is no node of the
+//! old index keeps its bytes (`untouched`, `keeps_untouched`, `lemma_write_untouched`).
 
 use vstd::prelude::*;
 
@@ -37,7 +39,7 @@ use crate::bucket::descriptor::Paged;
 use crate::store::memory::Memory;
 use crate::store::page_store::{
     Extent, PageId, PageStore, apart, bytes, extent_start, lemma_held_apart, lemma_kept_within,
-    lemma_whole, page_start, placed, whole_spec, window, within, written,
+    lemma_whole, lemma_window_kept, page_start, placed, whole_spec, window, within, written,
 };
 use crate::store::txn::{Token, contents, held, keeps_contents, sound, token};
 
@@ -339,6 +341,90 @@ proof fn lemma_new_path(b0: spec_fn(int) -> u8, b: spec_fn(int) -> u8, p: Paged,
 
 /// Which node of the appended index data page `i`'s path crosses at `level`, and what holds it:
 /// a node of `p`, a fresh node, or the top.
+/// Extent `e` the store held in `s0`, none of `p`'s nodes: a data page, say.
+pub(crate) open spec fn untouched<M: Memory>(s0: &PageStore<M>, p: Paged, e: Extent) -> bool {
+    &&& placed(e)
+    &&& held(s0).contains(token(e))
+    &&& forall|i: int, l: nat| in_index(p, i, l) ==> token(e) != token(#[trigger] node_extent(bytes(s0), p, i, l))
+}
+
+/// `s1` keeps the bytes `s` has of every extent untouched since `s0`.
+pub(crate) open spec fn keeps_untouched<M: Memory>(s0: &PageStore<M>, s: &PageStore<M>, s1: &PageStore<M>, p: Paged) -> bool {
+    forall|e: Extent| untouched(s0, p, e) ==> #[trigger] contents(s1, token(e)) == contents(s, token(e))
+}
+
+/// A write inside a held extent new since `s0`, or a node of `p` (node `ni` at level `nl`),
+/// keeps every untouched extent.
+pub(crate) proof fn lemma_write_untouched<M: Memory>(
+    s0: &PageStore<M>,
+    s: &PageStore<M>,
+    s1: &PageStore<M>,
+    p: Paged,
+    w: Extent,
+    at: int,
+    len: nat,
+    ni: int,
+    nl: nat,
+)
+    requires
+        owned(s0, p) && 1 <= pages_of(p),
+        sound(s),
+        forall|t: Token| held(s0).contains(t) && t != token(p.index) ==> #[trigger] held(s).contains(t),
+        held(s).contains(token(w)) && within(w, at, len),
+        forall|c: int, n: nat| #[trigger] apart(at, len as int, c, n as int) ==> window(bytes(s1), c, n) == window(bytes(s), c, n),
+        !held(s0).contains(token(w)) || (in_index(p, ni, nl) && token(w) == token(node_extent(bytes(s0), p, ni, nl))),
+    ensures
+        keeps_untouched(s0, s, s1, p),
+{
+    let d = depth_of(p);
+    assert(in_index(p, 0, d));
+    assert(node_extent(bytes(s0), p, 0, d) == p.index);
+    assert forall|e: Extent| untouched(s0, p, e) implies #[trigger] contents(s1, token(e)) == contents(s, token(e)) by {
+        assert(token(e) != token(node_extent(bytes(s0), p, 0, d)));
+        assert(held(s).contains(token(e)));
+        if held(s0).contains(token(w)) {
+            assert(token(e) != token(node_extent(bytes(s0), p, ni, nl)));
+        }
+        lemma_held_apart(s, w, e);
+        assert(apart(at, len as int, extent_start(e), e.spec_len() as int));
+        lemma_window_kept(s, s1, e);
+    }
+}
+
+/// The node of `p` the new page's node at `level` is, where it is one: the old top, or the node
+/// it shares with the page before.
+pub(crate) open spec fn old_node_of(p: Paged, q: Paged, level: nat) -> (int, nat) {
+    if level >= depth_of(q) {
+        (0, depth_of(p))
+    } else {
+        (pages_of(p) - 1, level)
+    }
+}
+
+/// The new page's node at a level is new since `s0`, or a node of `p`.
+pub(crate) proof fn lemma_path_node_kind<M: Memory>(s0: &PageStore<M>, s: &PageStore<M>, p: Paged, q: Paged, fresh: Seq<(u32, PageId)>, level: nat)
+    requires
+        owned(s0, p),
+        index_ok(bytes(s0), p),
+        grows_to(p, q),
+        nodes_held(s0, s, p, q),
+        fresh_held(s0, s, p, q, fresh),
+        1 <= level <= depth_of(q),
+    ensures
+        !held(s0).contains(token(path_node(bytes(s0), p, q, fresh, level))) || ({
+            let w = old_node_of(p, q, level);
+            in_index(p, w.0, w.1) && token(path_node(bytes(s0), p, q, fresh, level)) == token(node_extent(bytes(s0), p, w.0, w.1))
+        }),
+{
+    lemma_path_node_held(s0, s, p, q, fresh, level);
+    lemma_shape(p, q);
+    let d = depth_of(p);
+    if level >= depth_of(q) {
+        assert(in_index(p, 0, d));
+        assert(node_extent(bytes(s0), p, 0, d) == p.index);
+    }
+}
+
 /// The bucket grown to `q` owns its data pages: the old ones, still held, none a node of `q`,
 /// and the new one, new since `s0`, neither the top nor a fresh node.
 pub(crate) proof fn lemma_pages_appended<M: Memory>(s0: &PageStore<M>, s: &PageStore<M>, p: Paged, q: Paged, fresh: Seq<(u32, PageId)>, data: PageId)

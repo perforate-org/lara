@@ -19,38 +19,51 @@
 //!   `holes::filled_leaf` gives, the next hole found by `first_tombstone`; the index stays held
 //!   and the pages described (`lemma_slot_changed`, from `holes::lemma_removed` and
 //!   `holes::lemma_filled`). `remove_at` changes nothing where no edge is.
+//! - [`start_from_run`] makes a two-page bucket from a full run and a page of edges, and
+//!   [`append_page_of`] appends a page of edges to a bucket of full pages; [`append_at`] appends
+//!   one edge, into the last page while it has room and onto a new page otherwise. Each leaves the
+//!   index held and the pages described: `paged::start` and `growth::append_page` keep the pages
+//!   they do not write (`growth::keeps_untouched`), and writing the new page's edges from its start
+//!   makes its slots the edges written, no hole among them (`lemma_page_written`,
+//!   `lemma_new_page_described`).
 //!
 //! Trusted, not proved: that `as_chunks` splits bytes into slots in order (`words_of`, checked by
 //! Kani: `words_split_in_order`); and of the callers, that the index is held and its pages
-//! described where they call (`model::index_held`, `described`: `start` and `append_page` do not
-//! yet make the second), that `fill_at`'s position is a hole, and that an edge's bytes are not
-//! all zero (checked by Kani for the slot codec: `descriptor::tombstones_are_zero_bytes`).
+//! described where they call the mutators (`model::index_held`, `described`: made by
+//! `start_from_run`, `append_page_of` and `append_at` and kept by `remove_at` and `fill_at`, but
+//! not proved of the code between), that `fill_at`'s position is a hole, that `start_from_run`'s
+//! run is a whole page the caller holds and its tombstone count the run's holes, and that an
+//! edge's bytes are not all zero (checked by Kani for the slot codec:
+//! `descriptor::tombstones_are_zero_bytes`).
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-use super::{NO_HOLE, holes, leaf_path, set_leaf};
+use super::{Leaf, NO_HOLE, append_page, data_pages, holes, leaf_path, set_leaf, start};
 use crate::bucket::descriptor::{PAGE_SLOTS, Paged};
 use crate::store::corrupt::corrupt;
-use crate::store::memory::Memory;
-use crate::store::page_store::{PageId, PageStore, Pages};
+use crate::store::memory::{Memory, WriteError};
+use crate::store::page_store::{Extent, PageId, PageStore, Pages};
 use crate::store::units::ByteOffset;
 #[cfg(verus_keep_ghost)]
 use {
-    super::Leaf,
+    super::encodes,
+    super::growth::{keeps_untouched, lemma_same_q, new_leaf, untouched},
     super::holes::{
-        describes, filled_spec, first_hole_after, is_hole, lemma_filled, lemma_removed,
-        needs_next_spec, removed_spec,
+        describes, filled_spec, first_hole_after, holes as holes_of, is_hole, lemma_appended,
+        lemma_filled, lemma_holes_bound, lemma_holes_update, lemma_removed, needs_next_spec,
+        removed_spec,
     },
     super::model::{
         depth_of, entry_spec, in_index, index_held, keeps_path, leaves_spec, lemma_entry_held,
-        lemma_nodes_kept, lemma_pages_rewritten, node_extent, nodes_kept, off_path, page_token,
-        pages_of,
+        lemma_nodes_kept, lemma_pages_rewritten, node_extent, nodes_kept, off_path, owned,
+        page_token, pages_of,
     },
-    super::shape::pages_spec,
+    super::shape::{MAX_PAGES, pages_spec},
     crate::store::page_store::{
-        apart, bytes, extent_start, lemma_held_apart, lemma_page_start_bound, lemma_whole,
-        lemma_write, lemma_write_apart, page_start, whole_spec, window, within, written,
+        apart, bytes, extent_start, lemma_held_apart, lemma_held_page, lemma_held_whole,
+        lemma_kept_within, lemma_page_start_bound, lemma_whole, lemma_write, lemma_write_apart,
+        page_start, placed, whole_spec, window, within, written,
     },
     crate::store::txn::{contents, held, sound, token},
 };
@@ -248,6 +261,206 @@ proof fn lemma_position(stored: u32, at: u32)
             a == n * q + r,
             a < t,
     ;
+}
+
+/// The data page count of `x` slots is the one `r` whose pages hold them, the last not empty.
+proof fn lemma_pages_are(x: u32, r: int)
+    requires
+        x >= 1,
+        r * PAGE_SLOTS >= x,
+        (r - 1) * PAGE_SLOTS < x,
+    ensures
+        pages_spec(x) == r,
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x as int, PAGE_SLOTS as int);
+}
+
+/// Appending after `stored` slots: into the last page while it has room, else into a new one,
+/// the slots each earlier page stores unchanged.
+proof fn lemma_append_shape(stored: u32, last: u32)
+    requires
+        1 <= stored < u32::MAX,
+        last == pages_spec(stored) - 1,
+        pages_spec(stored) * PAGE_SLOTS >= stored,
+        (pages_spec(stored) - 1) * PAGE_SLOTS < stored,
+    ensures
+        ({
+            let in_last = stored - last * PAGE_SLOTS;
+            let next = (stored + 1) as u32;
+            &&& 0 < in_last <= PAGE_SLOTS
+            &&& in_last == slots_of(stored as int, last as int)
+            &&& forall|k: int| 0 <= k < last ==> slots_of(next as int, k) == PAGE_SLOTS && #[trigger] slots_of(stored as int, k) == PAGE_SLOTS
+            &&& in_last < PAGE_SLOTS ==> pages_spec(next) == pages_spec(stored) && slots_of(next as int, last as int) == in_last + 1
+            &&& in_last == PAGE_SLOTS ==> {
+                &&& pages_spec(next) == pages_spec(stored) + 1
+                &&& pages_spec(stored) < MAX_PAGES
+                &&& slots_of(next as int, last + 1) == 1
+                &&& slots_of(next as int, last as int) == PAGE_SLOTS
+            }
+        }),
+{
+    let in_last = stored - last * PAGE_SLOTS;
+    let next = (stored + 1) as u32;
+    if in_last < PAGE_SLOTS {
+        lemma_pages_are(next, pages_spec(stored) as int);
+    } else {
+        lemma_pages_are(next, pages_spec(stored) + 1);
+    }
+}
+
+/// A page whose words have no hole counted has none.
+proof fn lemma_no_hole(w: Seq<u32>)
+    requires
+        holes_of(w) == 0,
+    ensures
+        forall|j: int| 0 <= j < w.len() ==> #[trigger] w[j] != 0,
+{
+    assert forall|j: int| 0 <= j < w.len() implies #[trigger] w[j] != 0 by {
+        if w[j] == 0 {
+            lemma_holes_update(w, j, 1);
+        }
+    }
+}
+
+/// An untouched data page keeps its slots.
+proof fn lemma_untouched_page<M: Memory>(s0: &PageStore<M>, s1: &PageStore<M>, paged: Paged, leaf: Leaf)
+    requires
+        leaf.page is Some ==> untouched(s0, paged, whole_spec(leaf.page->Some_0))
+            && contents(s1, token(whole_spec(leaf.page->Some_0))) == contents(s0, token(whole_spec(leaf.page->Some_0))),
+    ensures
+        forall|len: nat| len <= PAGE_SLOTS ==> #[trigger] page_words(bytes(s1), leaf, len) == page_words(bytes(s0), leaf, len),
+{
+    if let Some(p) = leaf.page {
+        lemma_whole(p);
+        lemma_kept_within(s0, s1, whole_spec(p), page_start(p), 4096);
+    }
+    lemma_page_kept(bytes(s0), bytes(s1), leaf);
+}
+
+/// `data` is whole slots, each an edge.
+pub(crate) open spec fn all_edges(data: Seq<u8>) -> bool {
+    &&& data.len() % 4 == 0
+    &&& forall|j: int| 0 <= j < data.len() / 4 ==> #[trigger] word_of(data.subrange(4 * j, 4 * j + 4)) == 1u32
+}
+
+/// Writing `data` from the start of data page `k` keeps the index held and every other page's
+/// slots, and makes the page's first slots the ones `data` holds.
+pub(crate) proof fn lemma_page_written<M: Memory>(s0: &PageStore<M>, s1: &PageStore<M>, paged: Paged, k: int, data: Seq<u8>)
+    requires
+        index_held(s0, paged),
+        0 <= k < pages_of(paged),
+        leaves_spec(bytes(s0), paged)[k].page is Some,
+        data.len() <= 4096,
+        sound(s1),
+        held(s1) == held(s0),
+        bytes(s1) == written(bytes(s0), page_start(leaves_spec(bytes(s0), paged)[k].page->Some_0), data),
+    ensures
+        index_held(s1, paged),
+        leaves_spec(bytes(s1), paged) == leaves_spec(bytes(s0), paged),
+        forall|i: int, len: nat| 0 <= i < pages_of(paged) && i != k && len <= PAGE_SLOTS
+            ==> #[trigger] page_words(bytes(s1), leaves_spec(bytes(s0), paged)[i], len)
+                == page_words(bytes(s0), leaves_spec(bytes(s0), paged)[i], len),
+        forall|j: int| 0 <= j < data.len() / 4 ==> (#[trigger] hole_at(bytes(s1), leaves_spec(bytes(s0), paged)[k].page->Some_0, j)
+            <==> word_of(data.subrange(4 * j, 4 * j + 4)) == 0u32),
+{
+    let b0 = bytes(s0);
+    let b1 = bytes(s1);
+    let leaves = leaves_spec(b0, paged);
+    let p = leaves[k].page->Some_0;
+    let at = page_start(p);
+    lemma_page_apart(s0, paged, k);
+    assert forall|i: int, l: nat| in_index(paged, i, l) implies held(s1).contains(token(#[trigger] node_extent(b0, paged, i, l)))
+        && contents(s1, token(node_extent(b0, paged, i, l))) == contents(s0, token(node_extent(b0, paged, i, l))) by {
+        let n = node_extent(b0, paged, i, l);
+        lemma_entry_held(s0, paged, i, l);
+        assert(apart(extent_start(n), n.spec_len() as int, page_start(p), 4096));
+        lemma_write_apart(s0, s1, n, at, data);
+    }
+    lemma_nodes_kept(s0, s1, paged);
+    assert(leaves.update(k, leaves[k]) =~= leaves);
+    lemma_pages_rewritten(s0, s1, paged, k, leaves[k]);
+    assert forall|i: int, len: nat| 0 <= i < pages_of(paged) && i != k && len <= PAGE_SLOTS
+        implies #[trigger] page_words(b1, leaves[i], len) == page_words(b0, leaves[i], len) by {
+        if let Some(pi) = leaves[i].page {
+            assert(window(b1, page_start(pi), 4096) =~= window(b0, page_start(pi), 4096));
+        }
+        lemma_page_kept(b0, b1, leaves[i]);
+    }
+    assert forall|j: int| 0 <= j < data.len() / 4 implies (#[trigger] hole_at(b1, p, j)
+        <==> word_of(data.subrange(4 * j, 4 * j + 4)) == 0u32) by {
+        let w = data.subrange(4 * j, 4 * j + 4);
+        assert(w[0] == data[4 * j] && w[1] == data[4 * j + 1] && w[2] == data[4 * j + 2] && w[3] == data[4 * j + 3]);
+    }
+}
+
+/// A page whose first `m` slots are edges, its entry with no hole, is described up to `m`.
+proof fn lemma_edges_only(leaf: Leaf, w: Seq<u32>)
+    requires
+        leaf.page is Some,
+        leaf.tombstones == 0,
+        leaf.first_hole == NO_HOLE,
+        w.len() <= PAGE_SLOTS,
+        forall|j: int| 0 <= j < w.len() ==> #[trigger] w[j] == 1u32,
+    ensures
+        describes(leaf, w),
+{
+    lemma_holes_bound(w);
+}
+
+/// Writing `words` as the slots of a new data page `k`, its entry with no hole, leaves every
+/// page described for `stored` slots, given the earlier pages were for `before`.
+proof fn lemma_new_page_described<M: Memory>(
+    s0: &PageStore<M>,
+    s1: &PageStore<M>,
+    s2: &PageStore<M>,
+    p: Paged,
+    q: Paged,
+    data: PageId,
+    words: Seq<u8>,
+)
+    requires
+        described(bytes(s0), p),
+        index_held(s0, p),
+        keeps_untouched(s0, s0, s1, p),
+        index_held(s1, q),
+        pages_of(q) == pages_of(p) + 1,
+        leaves_spec(bytes(s1), q) == leaves_spec(bytes(s0), p).push(new_leaf(data)),
+        forall|k: int| 0 <= k < pages_of(p) ==> slots_of(q.stored as int, k) == #[trigger] slots_of(p.stored as int, k) && slots_of(p.stored as int, k) == PAGE_SLOTS,
+        slots_of(q.stored as int, pages_of(p)) == words.len() / 4,
+        4 <= words.len() <= 4096 && all_edges(words),
+        sound(s2) && held(s2) == held(s1),
+        bytes(s2) == written(bytes(s1), page_start(data), words),
+    ensures
+        index_held(s2, q),
+        described(bytes(s2), q),
+{
+    let n = pages_of(p);
+    lemma_whole(data);
+    lemma_page_written(s1, s2, q, n, words);
+    let b = bytes(s2);
+    let leaves = leaves_spec(b, q);
+    let old_leaves = leaves_spec(bytes(s0), p);
+    assert forall|k: int| 0 <= k < leaves.len()
+        implies describes(#[trigger] leaves[k], page_words(b, leaves[k], slots_of(q.stored as int, k))) by {
+        if k < n {
+            let leaf = old_leaves[k];
+            assert(leaves[k] == leaf);
+            assert(slots_of(p.stored as int, k) == PAGE_SLOTS);
+            if let Some(pk) = leaf.page {
+                lemma_whole(pk);
+                assert(held(s0).contains(page_token(leaf)));
+                assert(untouched(s0, p, whole_spec(pk)));
+            }
+            lemma_untouched_page(s0, s1, p, leaf);
+        } else {
+            let w = page_words(b, new_leaf(data), slots_of(q.stored as int, k));
+            assert forall|j: int| 0 <= j < w.len() implies #[trigger] w[j] == 1u32 by {
+                assert(word_of(words.subrange(4 * j, 4 * j + 4)) == 1u32);
+                assert(!hole_at(b, data, j));
+            }
+            lemma_edges_only(new_leaf(data), w);
+        }
+    }
 }
 
 /// Rewriting data page `number`'s entry to `new`, its page kept, and then writing `data` at
@@ -675,4 +888,324 @@ mod proofs {
             ]
         );
     }
+}
+
+/// Appends edge `word` after the bucket's last slot: into its last data page while it has room,
+/// else into a new one. Returns the bucket holding it, with `live` live edges.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        index_held(old(store), *paged),
+        described(bytes(old(store)), *paged),
+        1 <= paged.stored < u32::MAX,
+        !is_hole(word),
+    ensures
+        r matches Ok(next) ==> {
+            &&& next.stored == paged.stored + 1
+            &&& next.live == live
+            &&& index_held(final(store), next)
+            &&& described(bytes(final(store)), next)
+        },
+))]
+pub(crate) fn append_at<M: Memory>(
+    store: &mut PageStore<M>,
+    paged: &Paged,
+    word: [u8; 4],
+    live: u32,
+) -> Result<Paged, WriteError> {
+    let last = data_pages(paged.stored) - 1;
+    let in_last = paged.stored - last * PAGE_SLOTS;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_append_shape(paged.stored, last);
+    }
+    if in_last < PAGE_SLOTS {
+        Ok(append_last(store, paged, last, word, live))
+    } else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(paged.stored as int, PAGE_SLOTS as int);
+            assert(word@.subrange(0, 4) =~= word@);
+        }
+        append_page_of(store, paged, word.as_slice(), live)
+    }
+}
+
+/// Appends edge `word` into the last data page, which has room.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        index_held(old(store), *paged),
+        described(bytes(old(store)), *paged),
+        1 <= paged.stored < u32::MAX,
+        last == pages_spec(paged.stored) - 1,
+        pages_spec(paged.stored) * PAGE_SLOTS >= paged.stored,
+        (pages_spec(paged.stored) - 1) * PAGE_SLOTS < paged.stored,
+        paged.stored - last * PAGE_SLOTS < PAGE_SLOTS,
+        !is_hole(word),
+    ensures
+        r.stored == paged.stored + 1,
+        r.live == live,
+        index_held(final(store), r),
+        described(bytes(final(store)), r),
+))]
+fn append_last<M: Memory>(
+    store: &mut PageStore<M>,
+    paged: &Paged,
+    last: u32,
+    word: [u8; 4],
+    live: u32,
+) -> Paged {
+    let in_last = paged.stored - last * PAGE_SLOTS;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_append_shape(paged.stored, last);
+    }
+    let (_, leaf) = leaf_path(&store.pages(), paged, last);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s0 = *store;
+        let ghost w = page_words(bytes(&s0), leaf, in_last as nat);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(leaves_spec(bytes(&s0), *paged)[last as int] == leaf);
+        assert(describes(leaf, w));
+    }
+    let page = leaf.present();
+    let place = slot_at(page, in_last);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_whole(page);
+        assert(held(store).contains(page_token(leaf)));
+        assert(within(whole_spec(page), place.spec_get() as int, 4));
+        lemma_write(bytes(store), place.spec_get() as int, word@);
+    }
+    store.write(place, word.as_slice());
+    let next = Paged {
+        stored: paged.stored + 1,
+        live,
+        ..*paged
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_slot_written(&s0, store, *paged, last as int, in_last as int, word@);
+        lemma_same_q(store, *paged, next);
+        let b = bytes(store);
+        let leaves = leaves_spec(b, next);
+        assert(word_of(word@) == 1u32);
+        assert(page_words(b, leaf, (in_last + 1) as nat) =~= w.push(1u32));
+        lemma_appended(leaf, w, 1u32);
+        assert forall|k: int| 0 <= k < leaves.len()
+            implies describes(#[trigger] leaves[k], page_words(b, leaves[k], slots_of(next.stored as int, k))) by {
+            assert(leaves[k] == leaves_spec(bytes(&s0), *paged)[k]);
+            if k < last {
+                assert(slots_of(paged.stored as int, k) == PAGE_SLOTS);
+            }
+        }
+    }
+    next
+}
+
+/// Appends `words`, whole slots of edges, as the slots of a new data page, the last one being
+/// full. Returns the bucket holding them, with `live` live edges.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        index_held(old(store), *paged),
+        described(bytes(old(store)), *paged),
+        1 <= paged.stored,
+        paged.stored + words@.len() / 4 <= u32::MAX,
+        paged.stored % PAGE_SLOTS == 0,
+        4 <= words@.len() <= 4096 && all_edges(words@),
+    ensures
+        r matches Ok(next) ==> {
+            &&& next.stored == paged.stored + words@.len() / 4
+            &&& next.live == live
+            &&& index_held(final(store), next)
+            &&& described(bytes(final(store)), next)
+        },
+))]
+pub(crate) fn append_page_of<M: Memory>(
+    store: &mut PageStore<M>,
+    paged: &Paged,
+    words: &[u8],
+    live: u32,
+) -> Result<Paged, WriteError> {
+    let count = slot_count(words);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s0 = *store;
+        let ghost n = pages_of(*paged);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(paged.stored as int, PAGE_SLOTS as int);
+        lemma_pages_are(paged.stored, paged.stored as int / PAGE_SLOTS as int);
+        lemma_pages_are((paged.stored + count) as u32, n + 1);
+    }
+    let (index, page) = append_page(store, paged)?;
+    let next = Paged {
+        index,
+        stored: paged.stored + count,
+        live,
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s1 = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(owned(store, next));
+        lemma_whole(page);
+        assert(leaves_spec(bytes(store), next)[n] == new_leaf(page));
+        assert(held(store).contains(page_token(new_leaf(page))));
+        assert(within(whole_spec(page), page_start(page), words@.len()));
+    }
+    store.write(page.offset(), words);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_new_page_described(&s0, &s1, store, *paged, next, page, words@);
+    }
+    Ok(next)
+}
+
+/// Slots `words` holds.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        words@.len() <= 4096,
+    ensures
+        r == words@.len() / 4,
+))]
+fn slot_count(words: &[u8]) -> u32 {
+    let Ok(bytes) = u32::try_from(words.len()) else {
+        corrupt("page bytes")
+    };
+    bytes / 4
+}
+
+/// Makes a full run's page the first data page of a new paged bucket, its `tombstones` holes
+/// counted, and `words`, whole slots of edges, the slots of a second one. Returns the bucket,
+/// with `live` live edges.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        sound(old(store)),
+        held(old(store)).contains(token(run)),
+        run.spec_class().spec_id() == 13,
+        placed(run),
+        tombstones as nat == holes_of(page_words(bytes(old(store)), Leaf { page: Some(run.spec_page()), tombstones: 0, first_hole: 0 }, PAGE_SLOTS as nat)),
+        4 <= words@.len() <= 4096 && all_edges(words@),
+    ensures
+        r matches Ok(next) ==> {
+            &&& next.stored == PAGE_SLOTS + words@.len() / 4
+            &&& next.live == live
+            &&& index_held(final(store), next)
+            &&& described(bytes(final(store)), next)
+        },
+))]
+pub(crate) fn start_from_run<M: Memory>(
+    store: &mut PageStore<M>,
+    run: Extent,
+    tombstones: u16,
+    words: &[u8],
+    live: u32,
+) -> Result<Paged, WriteError> {
+    let count = slot_count(words);
+    let first = run_leaf(store, run, tombstones);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s0 = *store;
+        let ghost page = run.spec_page();
+    }
+    let (index, data) = start(store, first)?;
+    let next = Paged {
+        index,
+        stored: PAGE_SLOTS + count,
+        live,
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s1 = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_pages_are((PAGE_SLOTS + count) as u32, 2);
+        assert(owned(store, next));
+        lemma_whole(data);
+        assert(leaves_spec(bytes(store), next)[1] == new_leaf(data));
+        assert(held(store).contains(page_token(new_leaf(data))));
+        assert(within(whole_spec(data), page_start(data), words@.len()));
+    }
+    store.write(data.offset(), words);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_page_written(&s1, store, next, 1, words@);
+        let b = bytes(store);
+        let leaves = leaves_spec(b, next);
+        lemma_whole(page);
+        lemma_kept_within(&s0, &s1, whole_spec(page), page_start(page), 4096);
+        lemma_page_kept(bytes(&s0), bytes(&s1), first);
+        assert forall|k: int| 0 <= k < leaves.len()
+            implies describes(#[trigger] leaves[k], page_words(b, leaves[k], slots_of(next.stored as int, k))) by {
+            if k == 0 {
+                assert(leaves[0] == first);
+            } else {
+                assert(leaves[1] == new_leaf(data));
+                let w = page_words(b, new_leaf(data), slots_of(next.stored as int, 1));
+                assert forall|j: int| 0 <= j < w.len() implies #[trigger] w[j] == 1u32 by {
+                    assert(word_of(words@.subrange(4 * j, 4 * j + 4)) == 1u32);
+                    assert(!hole_at(b, data, j));
+                }
+                lemma_edges_only(new_leaf(data), w);
+            }
+        }
+    }
+    Ok(next)
+}
+
+/// The entry of a full run's page that becomes a data page: `tombstones` holes, the first one
+/// found.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        sound(old(store)),
+        held(old(store)).contains(token(run)),
+        run.spec_class().spec_id() == 13,
+        placed(run),
+        tombstones as nat == holes_of(page_words(bytes(old(store)), Leaf { page: Some(run.spec_page()), tombstones: 0, first_hole: 0 }, PAGE_SLOTS as nat)),
+    ensures
+        *final(store) == *old(store),
+        r.page == Some(run.spec_page()),
+        encodes(r),
+        held(old(store)).contains(page_token(r)),
+        describes(r, page_words(bytes(old(store)), r, PAGE_SLOTS as nat)),
+))]
+fn run_leaf<M: Memory>(store: &mut PageStore<M>, run: Extent, tombstones: u16) -> Leaf {
+    let page = run.page();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_held_whole(store, run);
+        lemma_held_page(store, run);
+    }
+    let first_hole = if tombstones == 0 {
+        NO_HOLE
+    } else {
+        match first_tombstone(&store.pages(), page, 0, PAGE_SLOTS) {
+            Some(i) => narrow(i),
+            None => NO_HOLE,
+        }
+    };
+    let first = Leaf::data(page, tombstones, first_hole);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let w = page_words(bytes(store), first, PAGE_SLOTS as nat);
+        assert(w =~= page_words(bytes(store), Leaf { page: Some(page), tombstones: 0, first_hole: 0 }, PAGE_SLOTS as nat));
+        if tombstones == 0 {
+            lemma_no_hole(w);
+        }
+        assert forall|j: int| 0 <= j < w.len() implies (#[trigger] w[j] == 0) == hole_at(bytes(store), page, j) by {}
+    }
+    first
 }

@@ -37,7 +37,8 @@
 //! read a page's path and entry (`leaf_path`) and write a hollow entry or the holes given; each
 //! keeps the index held, `hollow` releasing the page it drops. `data::remove_at` and
 //! `data::fill_at` change one slot with the entry [`removed_leaf`] or [`filled_leaf`] gives and
-//! keep every page described as well.
+//! keep every page described as well; `data::start_from_run`, `data::append_page_of` and
+//! `data::append_at` make the pages described.
 //!
 //! Trusted, not proved: that `decode` defines `leaf_of`, never yielding the hollow id, and
 //! `encode` inverts it for every page id but that one (checked by Kani:
@@ -99,7 +100,7 @@ proof fn lemma_holes_add(a: Seq<u32>, b: Seq<u32>)
     }
 }
 
-proof fn lemma_holes_bound(w: Seq<u32>)
+pub(crate) proof fn lemma_holes_bound(w: Seq<u32>)
     ensures
         holes(w) <= w.len(),
         (forall|j: int| 0 <= j < w.len() ==> #[trigger] w[j] != 0) ==> holes(w) == 0,
@@ -120,7 +121,7 @@ proof fn lemma_holes_one(x: u32)
 }
 
 /// Writing `x` at `s` changes the holes by that one slot.
-proof fn lemma_holes_update(w: Seq<u32>, s: int, x: u32)
+pub(crate) proof fn lemma_holes_update(w: Seq<u32>, s: int, x: u32)
     requires
         0 <= s < w.len(),
     ensures

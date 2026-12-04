@@ -47,7 +47,9 @@ mod model;
 mod shape;
 mod window;
 
-pub(crate) use data::{fill_at, first_tombstone, remove_at};
+pub(crate) use data::{
+    append_at, append_page_of, fill_at, first_tombstone, remove_at, start_from_run,
+};
 pub(crate) use growth::append_page;
 use holes::fillable;
 pub(crate) use holes::merged_holes;
@@ -60,9 +62,10 @@ use {
         apart, bytes, lemma_page_start_bound, lemma_served, lemma_write, window as bytes_window,
     },
     crate::store::page_store::{
-        extent_start, lemma_held_page, lemma_held_whole, placed, whole_spec, within,
+        extent_start, lemma_held_apart, lemma_held_page, lemma_held_whole, lemma_whole,
+        lemma_window_kept, page_start, placed, whole_spec, within,
     },
-    crate::store::txn::{held, sound, token},
+    crate::store::txn::{Token, contents, held, keeps_contents, sound, token},
     holes::{
         change, counted, filled_spec, flip_to, leaf_fillable, lemma_carry_step,
         lemma_count_says_fillable, lemma_unchanged_above, on_path, removed_spec,
@@ -933,7 +936,7 @@ fn narrow(count: u32) -> u16 {
                 &&& index_ok(bytes(final(store)), paged)
                 &&& pages_owned(final(store), paged)
                 &&& leaves_spec(bytes(final(store)), paged) == seq![first, Leaf { page: Some(page), tombstones: 0, first_hole: NO_HOLE }]
-            },
+            } && (first.page is Some ==> contents(final(store), page_token(first)) == contents(old(store), page_token(first))),
 ))]
 pub(crate) fn start<M: Memory>(
     store: &mut PageStore<M>,
@@ -941,6 +944,10 @@ pub(crate) fn start<M: Memory>(
 ) -> Result<(Extent, PageId), WriteError> {
     let (page, index) = start_extents(store)?;
     let data = Leaf::data(page.page(), 0, NO_HOLE);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s1 = *store;
+    }
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_two_pages();
@@ -968,6 +975,16 @@ pub(crate) fn start<M: Memory>(
         assert(entry_in(b, at0.spec_get() as int) == first);
         assert(entry_in(b, at1.spec_get() as int) == data);
         assert(page_token(data) == token(page));
+        if let Some(f) = first.page {
+            let e = whole_spec(f);
+            lemma_whole(f);
+            lemma_held_apart(&s1, index, e);
+            let (c, n) = (page_start(f), 4096nat);
+            assert(apart(at0.spec_get() as int, ENTRY_BYTES as int, c, n as int));
+            assert(apart(at1.spec_get() as int, ENTRY_BYTES as int, c, n as int));
+            assert(bytes_window(b1, c, n) == bytes_window(bytes(&s1), c, n));
+            lemma_window_kept(&s1, store, e);
+        }
         assert(first.page is Some ==> held(store).contains(page_token(first)) && page_token(first) != token(index)
             && page_token(first) != token(page));
         assert forall|paged: Paged| paged.index == index && pages_of(paged) == 2 implies {
@@ -997,16 +1014,29 @@ pub(crate) fn start<M: Memory>(
             &&& !held(old(store)).contains(token(index))
             &&& token(page) != token(index)
             &&& token(page) == token(whole_spec(page.spec_page()))
+            &&& keeps_contents(old(store), final(store), held(old(store)))
         },
 ))]
 fn start_extents<M: Memory>(store: &mut PageStore<M>) -> Result<(Extent, Extent), WriteError> {
     let mut txn = SpanTxn::begin(store);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost l0 = *txn.lent();
+    }
     let whole = ByteClass::page();
     let page = txn.allocate(whole)?;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost l1 = *txn.lent();
+    }
     let class = index_class(2);
     let index = txn.allocate(class)?;
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert forall|t: Token| held(&l0).contains(t) implies #[trigger] contents(&*txn.lent(), t) == contents(&l0, t) by {
+            assert(held(&l1).contains(t));
+            assert(contents(&*txn.lent(), t) == contents(&l1, t));
+        }
         lemma_served(whole, page);
         lemma_served(class, index);
         lemma_fan_values();

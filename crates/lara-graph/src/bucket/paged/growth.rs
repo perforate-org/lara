@@ -29,7 +29,12 @@
 //! entry kept or written before it. Any bucket of one page more, its top the one returned, then
 //! owns its index, sound, its pages the old ones and the new page after them
 //! (`appended::lemma_appended`), and owns those pages too (`appended::lemma_pages_appended`): the
-//! new page is new to the store, neither the top nor a fresh node.
+//! new page is new to the store, neither the top nor a fresh node. Every extent held before that
+//! is not a node of the index keeps its bytes (`appended::keeps_untouched`): the old data pages
+//! stay as they were.
+//!
+//! `lemma_grown` runs in its own prover (`spinoff_prover`): the queries of this module alone are
+//! enough to make it time out.
 //!
 //! Trusted, not proved: that the store is well formed between calls (`txn::sound`), and that
 //! `append_page`'s caller holds a sound index of full pages (`model::index_held`) and grows the
@@ -39,12 +44,13 @@
 mod appended;
 
 #[cfg(verus_keep_ghost)]
-use self::appended::{
-    deepened, fresh_at, fresh_held, fresh_in, fresh_leaf, grows_to, lemma_appended,
-    lemma_counted_push, lemma_dropped, lemma_full_top, lemma_kept_before, lemma_kept_grown,
-    lemma_linked_write, lemma_pages_appended, lemma_path_node_held, lemma_same_q, lemma_shape,
-    lemma_shared_step, lemma_top_apart, new_leaf, nodes_held, nodes_written, old_at, old_kept,
-    path_node, path_written, whole_token,
+pub(super) use self::appended::{
+    deepened, fresh_at, fresh_held, fresh_in, fresh_leaf, grows_to, keeps_untouched,
+    lemma_appended, lemma_counted_push, lemma_dropped, lemma_full_top, lemma_kept_before,
+    lemma_kept_grown, lemma_linked_write, lemma_pages_appended, lemma_path_node_held,
+    lemma_path_node_kind, lemma_same_q, lemma_shape, lemma_shared_step, lemma_top_apart,
+    lemma_write_untouched, new_leaf, nodes_held, nodes_written, old_at, old_kept, old_node_of,
+    path_node, path_written, untouched, whole_token,
 };
 #[cfg(verus_keep_ghost)]
 use super::holes::lemma_holed;
@@ -74,9 +80,9 @@ use crate::store::txn::SpanTxn;
 use crate::store::{
     page_store::{
         apart, bytes, extent_start, lemma_held_page, lemma_held_whole, lemma_page_start_bound,
-        lemma_served, lemma_whole, placed, whole_spec, within,
+        lemma_served, lemma_whole, lemma_write, placed, whole_spec, window, within,
     },
-    txn::{Token, held, keeps_contents, sound, token},
+    txn::{Token, contents, held, keeps_contents, sound, token},
 };
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -401,7 +407,7 @@ proof fn lemma_top_change(number: u32)
                 &&& index_ok(bytes(final(store)), q)
                 &&& pages_owned(final(store), q)
                 &&& leaves_spec(bytes(final(store)), q) == leaves_spec(bytes(old(store)), *paged).push(new_leaf(data))
-            },
+            } && keeps_untouched(old(store), old(store), final(store), *paged),
 ))]
 pub(crate) fn append_page<M: Memory>(
     store: &mut PageStore<M>,
@@ -427,6 +433,11 @@ pub(crate) fn append_page<M: Memory>(
         lemma_fan_values();
         assert(q.index != p.index ==> token(q.index) != whole_token(grown.data));
         assert(forall|j: int| 0 <= j < fresh.len() ==> whole_token((#[trigger] fresh[j]).1) != whole_token(grown.data));
+        assert forall|e: Extent| untouched(&s0, p, e) implies #[trigger] contents(store, token(e)) == contents(&s0, token(e)) by {}
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost sa = *store;
     }
     // Everything below writes into existing or newly allocated space: nothing fails.
     match growth.top {
@@ -452,10 +463,18 @@ pub(crate) fn append_page<M: Memory>(
         }
     }
     #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost sl = *store;
+    }
+    #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(s0), Ghost(p), Ghost(q));
     link_path(store, &growth, &grown);
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert forall|e: Extent| untouched(&s0, p, e) implies #[trigger] contents(store, token(e)) == contents(&s0, token(e)) by {
+            assert(contents(store, token(e)) == contents(&sl, token(e)));
+            assert(contents(&sl, token(e)) == contents(&sa, token(e)));
+        }
         lemma_appended(&s0, store, p, q, fresh, grown.data);
         lemma_pages_appended(&s0, store, p, q, fresh, grown.data);
         assert forall|q2: Paged| q2.index == grown.top && pages_of(q2) == pages_of(p) + 1 implies {
@@ -591,6 +610,36 @@ spec fn grown_ok(h0: ISet<Token>, h1: ISet<Token>, growth: Growth, grown: Grown,
     }
 }
 
+/// A path write in the new page's node at `level`, at `at`, keeps every untouched extent as `s`
+/// had it.
+proof fn lemma_written_untouched<M: Memory>(
+    s0: &PageStore<M>,
+    s: &PageStore<M>,
+    s1: &PageStore<M>,
+    s2: &PageStore<M>,
+    p: Paged,
+    q: Paged,
+    fresh: Seq<(u32, PageId)>,
+    level: nat,
+    at: int,
+)
+    requires
+        owned(s0, p) && index_ok(bytes(s0), p) && grows_to(p, q),
+        sound(s1) && nodes_held(s0, s1, p, q) && fresh_held(s0, s1, p, q, fresh),
+        1 <= level <= depth_of(q),
+        within(path_node(bytes(s0), p, q, fresh, level), at, 8),
+        forall|c: int, n: nat| #[trigger] apart(at, ENTRY_BYTES as int, c, n as int) ==> window(bytes(s2), c, n) == window(bytes(s1), c, n),
+        keeps_untouched(s0, s, s1, p),
+    ensures
+        keeps_untouched(s0, s, s2, p),
+{
+    let w = path_node(bytes(s0), p, q, fresh, level);
+    let k = old_node_of(p, q, level);
+    lemma_path_node_held(s0, s1, p, q, fresh, level);
+    lemma_path_node_kind(s0, s1, p, q, fresh, level);
+    lemma_write_untouched(s0, s1, s2, p, w, at, 8, k.0, k.1);
+}
+
 /// A bucket of `n` full data pages and one more position holds `n + 1` pages.
 proof fn lemma_stored(n: u32)
     requires
@@ -606,7 +655,9 @@ proof fn lemma_stored(n: u32)
 }
 
 /// What `plan` and `allocate` leave, as the appended index `q` sees it: it grows the bucket by a
-/// page, its top and fresh nodes held and new, the old nodes still held.
+/// page, its top and fresh nodes held and new, the old nodes still held. Checked in a prover of
+/// its own: the module's other queries leave the shared one unable to close it.
+#[verifier::spinoff_prover]
 proof fn lemma_grown<M: Memory>(s0: &PageStore<M>, s: &PageStore<M>, p: Paged, q: Paged, growth: Growth, grown: Grown)
     requires
         owned(s0, p),
@@ -748,6 +799,7 @@ fn fresh_page(fresh: &[(u32, PageId)], level: u32) -> Option<PageId> {
         held(final(store)) == held(old(store)),
         old_kept(bytes(&s0), bytes(final(store)), *paged, q),
         deepened(bytes(&s0), bytes(final(store)), *paged, q, data),
+        keeps_untouched(&s0, old(store), final(store), *paged),
 ))]
 fn deepen<M: Memory>(store: &mut PageStore<M>, paged: &Paged, top: Extent, level: u32) {
     #[cfg(verus_keep_ghost)]
@@ -792,9 +844,15 @@ fn deepen<M: Memory>(store: &mut PageStore<M>, paged: &Paged, top: Extent, level
         lemma_page_start_bound(top.spec_page());
     }
     let at = entry_at(top.offset(), 0);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s1 = *store;
+    }
     write_entry(store, at, Leaf::node(paged.index.page(), holed));
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert(within(top, at.spec_get() as int, 8));
+        lemma_write_untouched(&s0, &s1, store, p, top, at.spec_get() as int, 8, 0, 0);
         assert forall|i: int, l: nat| in_index(p, i, l)
             implies #[trigger] entry_in(bytes(store), old_at(b0, p, q, i, l)) == entry_in(b0, entry_spec(b0, p, i, l)) by {
             assert(apart(at.spec_get() as int, ENTRY_BYTES as int, old_at(b0, p, q, i, l), 8));
@@ -831,6 +889,7 @@ fn deepen<M: Memory>(store: &mut PageStore<M>, paged: &Paged, top: Extent, level
         fresh_held(&s0, final(store), *paged, q, fresh),
         held(final(store)).contains(whole_token(data)),
         old_kept(bytes(&s0), bytes(final(store)), *paged, q),
+        keeps_untouched(&s0, old(store), final(store), *paged),
 ))]
 fn grow_top<M: Memory>(store: &mut PageStore<M>, paged: &Paged, top: Extent, kept: u32) {
     #[cfg(verus_keep_ghost)]
@@ -861,6 +920,14 @@ fn grow_top<M: Memory>(store: &mut PageStore<M>, paged: &Paged, top: Extent, kep
     proof! {
         lemma_kept_grown(&s0, &s1, &s2, store, *paged, q, kept as int);
         lemma_dropped(&s0, &s1, store, *paged, q, fresh, data);
+        lemma_write(bytes(&s1), extent_start(top), copied@);
+        lemma_write_untouched(&s0, &s1, &s2, *paged, top, extent_start(top), copied@.len(), 0, 0);
+        assert(in_index(*paged, 0, depth_of(*paged)));
+        assert forall|e: Extent| untouched(&s0, *paged, e) implies #[trigger] contents(store, token(e)) == contents(old(store), token(e)) by {
+            assert(token(e) != token(node_extent(bytes(&s0), *paged, 0, depth_of(*paged))));
+            assert(held(&s2).contains(token(e)));
+            assert(contents(&s2, token(e)) == contents(&s1, token(e)));
+        }
     }
 }
 
@@ -893,6 +960,7 @@ fn grow_top<M: Memory>(store: &mut PageStore<M>, paged: &Paged, top: Extent, kep
         old_kept(bytes(&s0), bytes(final(store)), p, q),
         deepened(bytes(&s0), bytes(final(store)), p, q, grown.data),
         path_written(bytes(&s0), bytes(final(store)), p, q, grown.fresh@, grown.data, 1),
+        keeps_untouched(&s0, old(store), final(store), p),
 ))]
 fn link_path<M: Memory>(store: &mut PageStore<M>, growth: &Growth, grown: &Grown) {
     #[cfg(verus_keep_ghost)]
@@ -924,6 +992,7 @@ fn link_path<M: Memory>(store: &mut PageStore<M>, growth: &Growth, grown: &Grown
             old_kept(b0, bytes(store), p, q),
             deepened(b0, bytes(store), p, q, grown.data),
             nodes_written(b0, bytes(store), p, q, fresh, level as nat),
+            keeps_untouched(&s0, old(store), store, p),
         decreases level,
     ))]
     while level > 1 {
@@ -950,6 +1019,7 @@ fn link_path<M: Memory>(store: &mut PageStore<M>, growth: &Growth, grown: &Grown
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_linked_write(&s0, &s1, bytes(store), p, q, fresh, grown.data, level as nat, fresh_leaf(page));
+                lemma_written_untouched(&s0, old(store), &s1, store, p, q, fresh, level as nat, at.spec_get() as int);
             }
             node = page.offset();
         } else {
@@ -986,6 +1056,7 @@ fn link_path<M: Memory>(store: &mut PageStore<M>, growth: &Growth, grown: &Grown
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_linked_write(&s0, &s1, bytes(store), p, q, fresh, grown.data, 1, new_leaf(grown.data));
+        lemma_written_untouched(&s0, old(store), &s1, store, p, q, fresh, 1, at.spec_get() as int);
     }
 }
 

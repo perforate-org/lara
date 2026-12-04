@@ -3,7 +3,7 @@
 use crate::bucket::descriptor::{
     self, Beside, Descriptor, PAGE_SLOTS, Paged, Run, Slot, TINY_SLOTS, Tiny,
 };
-use crate::bucket::paged::{self, Leaf};
+use crate::bucket::paged;
 use crate::bucket::slots;
 use crate::bucket::stored::Stored;
 use crate::bucket::target_index::{self, BLOCK, Change};
@@ -150,45 +150,27 @@ impl<M: Memory> EdgeStore<M> {
         Ok(())
     }
 
+    /// A paged bucket of more than a page of halves: the first page becomes data page 0 as a full
+    /// run would, and each further page of halves a data page after it.
     #[expect(
         clippy::indexing_slicing,
-        reason = "page ranges come from the slot count"
+        reason = "a paged bucket holds more than a page of halves"
     )]
     fn build_paged<H: BuiltHalf>(&mut self, halves: &[H]) -> Result<Paged, Error> {
         let count = u32::try_from(halves.len()).map_err(|_| Error::AddressSpaceExhausted)?;
         let page_slots = usize::try_from(PAGE_SLOTS).unwrap_or(1024);
-        let first = self.store.allocate(ByteClass::PAGE)?.page();
-        let (mut index, second) =
-            paged::start(&mut self.store, Leaf::data(first, 0, paged::NO_HOLE))?;
+        let first = self.store.allocate(ByteClass::PAGE)?;
         write_halves(&mut self.store, first.offset(), &halves[..page_slots]);
-        write_halves(
-            &mut self.store,
-            second.offset(),
-            &halves
-                [page_slots..usize::try_from(count.min(2 * PAGE_SLOTS)).unwrap_or(2 * page_slots)],
-        );
-        let page_count = paged::data_pages(count);
-        for page in 2..page_count {
-            let before = page * PAGE_SLOTS;
-            let paged = Paged {
-                index,
-                stored: before,
-                live: before,
-            };
-            let (next, data) = paged::append_page(&mut self.store, &paged)?;
-            write_halves(
-                &mut self.store,
-                data.offset(),
-                &halves[usize::try_from(before).unwrap_or(0)
-                    ..usize::try_from(count.min(before + PAGE_SLOTS)).unwrap_or(0)],
-            );
-            index = next;
+        let mut rest = halves[page_slots..].chunks(page_slots);
+        let mut bytes = [0u8; 4096];
+        let second = rest.next().unwrap_or_default();
+        let len = encode_halves(second, &mut bytes);
+        let mut paged = paged::start_from_run(&mut self.store, first, 0, &bytes[..len], count)?;
+        for page in rest {
+            let len = encode_halves(page, &mut bytes);
+            paged = paged::append_page_of(&mut self.store, &paged, &bytes[..len], count)?;
         }
-        Ok(Paged {
-            index,
-            stored: count,
-            live: count,
-        })
+        Ok(paged)
     }
 }
 
@@ -207,9 +189,19 @@ fn tiny_bucket<H: BuiltHalf>(halves: &[H]) -> Stored {
 )]
 fn write_halves<M: Memory, H: BuiltHalf>(store: &mut PageStore<M>, at: ByteOffset, halves: &[H]) {
     let mut bytes = [0u8; 4096];
+    let len = encode_halves(halves, &mut bytes);
+    store.write(at, &bytes[..len]);
+}
+
+/// Encodes at most a page of `halves` as live slots into `bytes`. Returns the bytes used.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "one page of slots bounds the slice"
+)]
+fn encode_halves<H: BuiltHalf>(halves: &[H], bytes: &mut [u8; 4096]) -> usize {
     let len = halves.len() * 4;
     for (dst, half) in bytes[..len].as_chunks_mut::<4>().0.iter_mut().zip(halves) {
         *dst = Slot::Live(half.target()).encode();
     }
-    store.write(at, &bytes[..len]);
+    len
 }

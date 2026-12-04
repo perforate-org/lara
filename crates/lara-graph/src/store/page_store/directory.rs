@@ -592,6 +592,19 @@ proof fn lemma_key_of(e: Extent)
     ;
 }
 
+/// A placed extent whose bytes stayed keeps its contents.
+pub(crate) proof fn lemma_window_kept<M: Memory>(s0: &PageStore<M>, s1: &PageStore<M>, e: Extent)
+    requires
+        placed(e),
+        window(bytes(s1), extent_start(e), e.spec_len() as nat) == window(bytes(s0), extent_start(e), e.spec_len() as nat),
+    ensures
+        contents(s1, token(e)) == contents(s0, token(e)),
+{
+    lemma_names(s0);
+    lemma_names(s1);
+    lemma_key_of(e);
+}
+
 /// A write that lies apart from a placed extent keeps that extent's contents.
 pub(crate) proof fn lemma_write_apart<M: Memory>(s0: &PageStore<M>, s1: &PageStore<M>, e: Extent, at: int, data: Seq<u8>)
     requires

@@ -2,10 +2,8 @@
 //! the first data page, a paged bucket fills its last page or opens a new one.
 
 use super::{byte_len, narrow, position, slot_offset, stored_u32};
-use crate::bucket::descriptor::{
-    Descriptor, PAGE_SLOTS, Paged, Run, Slot, TINY_SLOTS, Tiny, run_class,
-};
-use crate::bucket::paged::{self, Leaf};
+use crate::bucket::descriptor::{Descriptor, Paged, Run, Slot, TINY_SLOTS, Tiny, run_class};
+use crate::bucket::paged;
 use crate::id::{NodeId, Position, Width};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
@@ -81,20 +79,13 @@ pub(super) fn run_append<M: Memory>(
     }
     // A full page: it becomes data page 0 as it is, and the new edge opens page 1.
     let tombstones = narrow(stored - u32::from(run.live));
-    let first_hole = if tombstones == 0 {
-        paged::NO_HOLE
-    } else {
-        paged::first_tombstone(&store.pages(), run.extent.page(), 0, PAGE_SLOTS)
-            .map_or(paged::NO_HOLE, narrow)
-    };
-    let first = Leaf::data(run.extent.page(), tombstones, first_hole);
-    let (index, page) = paged::start(store, first)?;
-    store.write(page.offset(), &edge.encode());
-    let paged = Paged {
-        index,
-        stored: stored + 1,
-        live: u32::from(live),
-    };
+    let paged = paged::start_from_run(
+        store,
+        run.extent,
+        tombstones,
+        &edge.encode(),
+        u32::from(live),
+    )?;
     Ok((Descriptor::Paged(paged), Position::new(stored)))
 }
 
@@ -110,41 +101,15 @@ pub(super) fn paged_append<M: Memory>(
     target: NodeId,
     store: &mut PageStore<M>,
 ) -> Result<(Descriptor, Position), WriteError> {
-    let edge = Slot::Live(target);
     let live = paged
         .live
         .checked_add(1)
         .ok_or(WriteError::Overflow(Overflow))?;
-    let last = paged::data_pages(paged.stored) - 1;
-    let first = last * PAGE_SLOTS;
-    let in_last = paged.stored - first;
-    let leaf = paged::data_page(&store.pages(), &paged, last);
-    // The last data page is never hollow: compaction keeps it.
-    let last_page = leaf.present();
-    let stored = paged
+    paged
         .stored
         .checked_add(1)
         .ok_or(WriteError::Overflow(Overflow))?;
     let at = Position::new(paged.stored);
-    if in_last < PAGE_SLOTS {
-        store.write(slot_offset(last_page.offset(), in_last), &edge.encode());
-        return Ok((
-            Descriptor::Paged(Paged {
-                stored,
-                live,
-                ..paged
-            }),
-            at,
-        ));
-    }
-    let (index, page) = paged::append_page(store, &paged)?;
-    store.write(page.offset(), &edge.encode());
-    Ok((
-        Descriptor::Paged(Paged {
-            index,
-            stored,
-            live,
-        }),
-        at,
-    ))
+    let next = paged::append_at(store, &paged, Slot::Live(target).encode(), live)?;
+    Ok((Descriptor::Paged(next), at))
 }
