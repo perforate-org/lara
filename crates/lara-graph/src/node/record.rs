@@ -1,102 +1,119 @@
-//! A node's record: where its label bucket list is and where the node is in its life.
+//! A node's record: its label bucket list, or the entries it holds itself, and where the node is
+//! in its life. A graph's records all have one [`crate::Layout`], chosen when it is formatted.
 //!
 //! # Record layout
 //!
-//! An empty list leaves the extent and count bytes zero; the state bits are set either way.
-//!
 //! ```text
 //! ---------------------------------------- <- Offset 0
-//! Label bucket list extent        ↕ 6 bytes
-//!   (the extent's two spare bits, bits 6-7 of its last byte, carry the
-//!    state: 0 live, 1 deleting, 2 deleted)
+//! Label bucket list reference     ↕ 8 bytes (Compact) or 23 bytes (Inline)
+//!   (the top two bits of its first byte carry the state: 0 live,
+//!    1 deleting, 2 deleted)
 //! ----------------------------------------
-//! Entry count; 0xFF if tiered     ↕ 1 byte
-//! ----------------------------------------
-//! Reserved                        ↕ 1 byte
+//! Zeros                           ↕ 1 byte (Inline)
 //! ----------------------------------------
 //! ```
-
 use crate::id::NodeState;
-use crate::node::label_bucket_list::{self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList};
+use crate::node::label_bucket_list::{
+    self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, PAGED_LIST_REF_BYTES, RECORD_BITS,
+};
+use crate::node::layout::{Layout, RecordLayout};
 use crate::store::corrupt::corrupt;
-use crate::store::page_store::{EXTENT_BYTES, EXTENT_SPARE_BITS};
 
-/// Bytes per node record: the list reference, then a reserved byte, so that a record is eight
-/// bytes, a line of eight is 64, and a record decodes from one aligned word: with seven, reading
-/// a node's buckets cost 2-4 % more (`degree_1024`, `has_edges_1024`, `node_state_1024`).
-pub(crate) const RECORD_BYTES: usize = LABEL_BUCKET_LIST_REF_BYTES + 1;
-const _: () = assert!(RECORD_BYTES == 8);
+/// Bytes a record of `layout` takes.
+pub(crate) const fn record_bytes(layout: RecordLayout) -> usize {
+    match layout {
+        RecordLayout::Compact => COMPACT_BYTES,
+        RecordLayout::Inline => RECORD_BYTES,
+    }
+}
 
-/// The top two bits of the label bucket list extent's last byte hold the state: the extent leaves
-/// them spare ([`EXTENT_SPARE_BITS`]). An empty list leaves the extent bytes zero, so the bits are free
-/// there too.
+/// Bytes of the widest record, which every record decodes from: the list reference, rounded up
+/// to whole eight-byte words. A narrower record is read into its front, the rest left zero.
+pub(crate) const RECORD_BYTES: usize = LABEL_BUCKET_LIST_REF_BYTES.next_multiple_of(8);
+/// Bytes of a [`RecordLayout::Compact`] record: a reference to a list in the page store.
+pub(crate) const COMPACT_BYTES: usize = PAGED_LIST_REF_BYTES;
+const _: () = assert!(COMPACT_BYTES == 8 && RECORD_BYTES == 24);
+
+/// The state bits: the top two of the reference's first byte, which the list leaves to the record.
 const STATE_BITS: u8 = 0b1100_0000;
 const DETACHING: u8 = 0b0100_0000;
 const DELETED: u8 = 0b1000_0000;
-const FLAG_AT: usize = EXTENT_BYTES - 1;
-const _: () = assert!(STATE_BITS == EXTENT_SPARE_BITS);
+const _: () = assert!(STATE_BITS == RECORD_BITS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Record {
-    pub(crate) list: Option<LabelBucketList>,
+pub(crate) struct Record<L: Layout> {
+    pub(crate) list: Option<LabelBucketList<L>>,
     pub(crate) state: NodeState,
 }
 
-impl Record {
+impl<L: Layout> Record<L> {
     pub(crate) const NEW: Self = Self {
         list: None,
         state: NodeState::Live,
     };
 
-    /// As the module's Record layout diagram shows.
+    /// As the module's Record layout diagram shows, in the widest layout: a narrower record is
+    /// its front.
     pub(crate) fn encode(self) -> [u8; RECORD_BYTES] {
-        let [r0, r1, r2, r3, r4, r5, r6] = label_bucket_list::encode_ref(self.list);
-        let mut bytes = [r0, r1, r2, r3, r4, r5, r6, 0];
+        let list = label_bucket_list::encode_ref(self.list);
+        let mut bytes = [0; RECORD_BYTES];
+        if let Some(to) = bytes.get_mut(..LABEL_BUCKET_LIST_REF_BYTES) {
+            to.copy_from_slice(&list);
+        }
         let bits = match self.state {
             NodeState::Live => 0,
             NodeState::Deleting => DETACHING,
             NodeState::Deleted => DELETED,
         };
-        if let Some(flags) = bytes.get_mut(FLAG_AT) {
+        if let Some(flags) = bytes.first_mut() {
             *flags |= bits;
         }
         bytes
     }
 
+    /// The record of a graph of layout `L`.
+    #[inline]
     pub(crate) fn decode(bytes: [u8; RECORD_BYTES]) -> Self {
-        let state = Self::state_of(bytes);
-        let [r0, r1, r2, r3, r4, r5, r6, _] = bytes;
-        let mut list = [r0, r1, r2, r3, r4, r5, r6];
-        if let Some(flags) = list.get_mut(FLAG_AT) {
-            *flags &= !STATE_BITS;
-        }
+        let state = state_of(bytes);
+        let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>() else {
+            corrupt("node record");
+        };
         Self {
             list: label_bucket_list::decode_ref(list),
             state,
         }
     }
+}
 
-    /// The state alone, from the state bits: a read of a node's state decodes no extent.
-    pub(crate) fn state_of(bytes: [u8; RECORD_BYTES]) -> NodeState {
-        match bytes.get(FLAG_AT).map_or(0, |flags| flags & STATE_BITS) {
-            0 => NodeState::Live,
-            DETACHING => NodeState::Deleting,
-            DELETED => NodeState::Deleted,
-            _ => corrupt("node state"),
-        }
+/// A record's state alone, from the state bits: a read of a node's state decodes no list.
+pub(crate) fn state_of(bytes: [u8; RECORD_BYTES]) -> NodeState {
+    match bytes.first().map_or(0, |flags| flags & STATE_BITS) {
+        0 => NodeState::Live,
+        DETACHING => NodeState::Deleting,
+        DELETED => NodeState::Deleted,
+        _ => corrupt("node state"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::node::layout::{Compact, Inline};
 
     #[test]
     fn records_round_trip_with_their_state() {
         for state in [NodeState::Live, NodeState::Deleting, NodeState::Deleted] {
-            let record = Record { list: None, state };
-            assert_eq!(Record::decode(record.encode()), record);
+            let compact = Record::<Compact> { list: None, state };
+            assert_eq!(Record::decode(compact.encode()), compact);
+            let inline = Record::<Inline> { list: None, state };
+            assert_eq!(Record::decode(inline.encode()), inline);
         }
+    }
+
+    #[test]
+    fn layouts_have_their_codes_and_widths() {
+        assert_eq!(RecordLayout::ALL.map(RecordLayout::code), [0, 1]);
+        assert_eq!(RecordLayout::ALL.map(record_bytes), [8, 24]);
     }
 }
 
@@ -105,13 +122,24 @@ mod tests {
 mod proofs {
     use super::*;
 
-    /// Any seven bytes with a known state decode to a record that encodes back to itself.
-    #[kani::proof]
-    fn records_round_trip() {
+    /// Any record bytes of layout `L` with a known state and a known shape decode to a record
+    /// that encodes back to itself.
+    fn records_round_trip_in<L: Layout>() {
         let bytes: [u8; RECORD_BYTES] = kani::any();
-        let flags = bytes.get(FLAG_AT).copied().unwrap_or(0) & STATE_BITS;
-        kani::assume(flags != STATE_BITS);
-        let record = Record::decode(bytes);
-        assert_eq!(Record::decode(record.encode()), record);
+        let flags = bytes.first().copied().unwrap_or(0);
+        kani::assume(flags & STATE_BITS != STATE_BITS);
+        kani::assume(label_bucket_list::known_shape(L::LAYOUT, flags));
+        let record = Record::<L>::decode(bytes);
+        assert_eq!(Record::<L>::decode(record.encode()), record);
+    }
+
+    #[kani::proof]
+    fn compact_records_round_trip() {
+        records_round_trip_in::<crate::node::layout::Compact>();
+    }
+
+    #[kani::proof]
+    fn inline_records_round_trip() {
+        records_round_trip_in::<crate::node::layout::Inline>();
     }
 }

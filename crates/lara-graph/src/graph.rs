@@ -6,7 +6,8 @@ use crate::error::Error;
 use crate::id::{NodeId, NodeState};
 use crate::node::label_bucket_list::LabelBucketList;
 use crate::node::labels::LabelStore;
-use crate::node::record::{RECORD_BYTES, Record};
+use crate::node::layout::{Compact, Layout};
+use crate::node::record::{self, RECORD_BYTES, Record};
 use crate::node::store::{NodeStore, RecordLines};
 use crate::store::corrupt::corrupt;
 use crate::store::page_store::PageStore;
@@ -31,7 +32,8 @@ const VERSION: u8 = 1;
 /// index.
 ///
 /// `S` is the memories' type: one [`Memory`](crate::Memory) type for all four, or a
-/// [`Memories`] naming one per role.
+/// [`Memories`] naming one per role. `L` is how its node records hold label buckets:
+/// [`Compact`] (the default) or [`Inline`](crate::Inline), fixed when the graph is formatted.
 ///
 /// A read that gives a list fills a `Vec` the caller passes last, `out`, so that a traversal
 /// reuses one buffer: it replaces what `out` held, and on error leaves it as it was. A read that
@@ -62,8 +64,8 @@ const VERSION: u8 = 1;
 /// [`Graph::holes`], [`Graph::compact`], [`Graph::deleting_set`] with [`Graph::sweep`], and the
 /// value width's evolution: [`Graph::declare_width`], [`Graph::change_width`],
 /// [`Graph::migrate_values`], [`Graph::needs_migration`].
-pub struct Graph<S: GraphMemories> {
-    nodes: NodeStore<S::Nodes, S::Proxies>,
+pub struct Graph<S: GraphMemories, L: Layout = Compact> {
+    nodes: NodeStore<S::Nodes, S::Proxies, L>,
     labels: LabelStore<S::NodeLabels>,
     /// The page store: label buckets, and the label bucket lists beside them.
     edges: EdgeStore<S::Pages>,
@@ -71,10 +73,10 @@ pub struct Graph<S: GraphMemories> {
     widths: Widths,
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// A graph over formatted memories, with its header mirrors loaded.
     fn assemble(
-        nodes: NodeStore<S::Nodes, S::Proxies>,
+        nodes: NodeStore<S::Nodes, S::Proxies, L>,
         labels: LabelStore<S::NodeLabels>,
         pages: PageStore<S::Pages>,
     ) -> Self {
@@ -100,9 +102,12 @@ impl<S: GraphMemories> Graph<S> {
         }
     }
 
-    /// Inlined, as [`Self::state`] is: a node state read cost 7 % more as a call.
-    #[inline]
-    fn record(&self, v: NodeId) -> Result<Record, Error> {
+    /// Inlined, as [`Self::state`] is: a node state read cost 7 % more as a call, and since
+    /// records have a layout, left to the compiler it became a call and a compact graph's
+    /// one-hop reads cost about 15 % more instructions.
+    #[expect(clippy::inline_always, reason = "measured: see the doc")]
+    #[inline(always)]
+    fn record(&self, v: NodeId) -> Result<Record<L>, Error> {
         self.check(v)?;
         Ok(Record::decode(self.nodes.record_bytes(v)))
     }
@@ -111,12 +116,17 @@ impl<S: GraphMemories> Graph<S> {
     #[inline]
     fn state(&self, v: NodeId) -> Result<NodeState, Error> {
         self.check(v)?;
-        Ok(Record::state_of(self.nodes.record_bytes(v)))
+        Ok(record::state_of(self.nodes.record_bytes(v)))
     }
 
     /// A known node's record, undecoded: a whole record or the state alone decodes from it.
     fn record_bytes(&self, v: NodeId) -> [u8; RECORD_BYTES] {
         self.nodes.record_bytes(v)
+    }
+
+    /// Hints that `v`'s record will be read soon: a batch's first stage.
+    fn prefetch_record(&self, v: NodeId) {
+        self.nodes.prefetch_record(v);
     }
 
     /// [`Self::record_bytes`] through a batch's line of records.
@@ -130,17 +140,22 @@ impl<S: GraphMemories> Graph<S> {
     /// cost a node's degree about 50 instructions (`degree_1024`).
     #[expect(clippy::inline_always, reason = "measured: see the doc")]
     #[inline(always)]
-    fn label_bucket_list(&self, v: NodeId) -> Result<Option<LabelBucketList>, Error> {
+    fn label_bucket_list(&self, v: NodeId) -> Result<Option<LabelBucketList<L>>, Error> {
         Ok(self.record(v)?.list)
     }
 
     /// Rewrites an existing node's record. Cannot fail.
-    fn write_record(&self, v: NodeId, record: Record) {
+    fn write_record(&self, v: NodeId, record: Record<L>) {
         self.nodes.write(v, record);
     }
 
     /// Publishes `v`'s new label bucket list in `record`, the record `v` has.
-    fn set_label_bucket_list(&self, v: NodeId, record: Record, list: Option<LabelBucketList>) {
+    fn set_label_bucket_list(
+        &self,
+        v: NodeId,
+        record: Record<L>,
+        list: Option<LabelBucketList<L>>,
+    ) {
         self.write_record(v, Record { list, ..record });
     }
 }

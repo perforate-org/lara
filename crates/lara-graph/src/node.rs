@@ -3,5 +3,6 @@
 
 pub(crate) mod label_bucket_list;
 pub(crate) mod labels;
+pub(crate) mod layout;
 pub(crate) mod record;
 pub(crate) mod store;

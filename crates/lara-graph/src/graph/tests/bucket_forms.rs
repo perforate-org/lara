@@ -120,7 +120,7 @@ fn compacting_a_mostly_emptied_hub_shrinks_its_index() {
                 .unwrap(),
         );
     }
-    let index_pages = |g: &Graph<_>| {
+    let index_pages = |g: &TestGraph| {
         let found = g
             .find_label_bucket(
                 hub,

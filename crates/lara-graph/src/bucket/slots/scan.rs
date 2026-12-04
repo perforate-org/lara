@@ -171,13 +171,13 @@ fn visit_tiny<B>(
     let slots = tiny.slots();
     let high = usize::try_from(span.high).map_or(slots.len(), |h| h.min(slots.len()));
     let low = usize::try_from(span.low).map_or(high, |l| l.min(high));
+    let slots = slots.get(low..high).unwrap_or(&[]);
+    let first = stored_u32(low);
     let mut edges = slots
-        .get(low..high)
-        .unwrap_or(&[])
         .iter()
-        .enumerate()
-        .filter_map(|(i, slot)| match *slot {
-            Slot::Live(target) => Some(Neighbor::new(Position::new(stored_u32(low + i)), target)),
+        .zip(first..first + stored_u32(slots.len()))
+        .filter_map(|(slot, at)| match *slot {
+            Slot::Live(target) => Some(Neighbor::new(Position::new(at), target)),
             Slot::Tombstone => None,
         });
     match span.order {
@@ -192,12 +192,14 @@ fn emit_ascending<B>(
     bytes: &[u8],
     f: &mut impl FnMut(Neighbor) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
+    // Positions count alongside the slots: converting each slot's index, a checked conversion
+    // a slot, cost a one-hop read of ten slots about 37 instructions of 440.
     let slots = bytes.as_chunks::<4>().0;
     slots
         .iter()
-        .enumerate()
-        .try_for_each(|(i, &raw)| match Slot::decode(raw) {
-            Slot::Live(target) => f(Neighbor::new(Position::new(first + stored_u32(i)), target)),
+        .zip(first..)
+        .try_for_each(|(&raw, at)| match Slot::decode(raw) {
+            Slot::Live(target) => f(Neighbor::new(Position::new(at), target)),
             Slot::Tombstone => ControlFlow::Continue(()),
         })
 }

@@ -191,8 +191,9 @@ const CLASS_BITS: u32 = 4;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const MAX_PAGES: u32 = 1 << PAGE_BITS;
 /// The top bits of an encoded extent's last byte, which the extent leaves zero for its holder (a
-/// node record keeps the node's state there).
+/// listed descriptor keeps its kind there).
 pub(crate) const EXTENT_SPARE_BITS: u8 = 0b1100_0000;
+const _: () = assert!(EXTENT_SPARE_BITS & EXTENT_FREE_BITS == 0);
 /// Bits between the class code and the holder's: free, left zero.
 const FREE_BITS: u32 = 5;
 /// The free bits as they fall in an encoded extent's last byte: zero from [`Extent::encode`],
@@ -544,6 +545,10 @@ impl<M: Memory> PageStore<M> {
         Region::new(&self.memory).read_array(at)
     }
 
+    fn prefetch(&self, at: ByteOffset) {
+        Region::new(&self.memory).prefetch(at);
+    }
+
     fn read_uninit<'b>(
         &self,
         at: ByteOffset,
@@ -667,6 +672,11 @@ impl<M: Memory> Pages<'_, M> {
     /// Fills `buf` from `at`, with one memory read and no allocation.
     pub(crate) fn read_into(&self, at: ByteOffset, buf: &mut [u8]) {
         self.store.read_into(at, buf);
+    }
+
+    /// Hints that the bytes at `at` will be read soon ([`crate::Memory::prefetch`]).
+    pub(crate) fn prefetch(&self, at: ByteOffset) {
+        self.store.prefetch(at);
     }
 
     /// Fills `buf`, which need not be initialized, from `at`, and returns it.

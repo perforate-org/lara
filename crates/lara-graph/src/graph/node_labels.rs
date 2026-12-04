@@ -5,10 +5,11 @@ use crate::graph::GraphMemories;
 use crate::id::{NodeId, NodeLabel, NodeState};
 use crate::node::labels::CellLines;
 use crate::node::labels::set::LabelSet;
+use crate::node::layout::Layout;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Replaces `v`'s labels with `labels` (in any order; repeats count once), and updates each
     /// label's nodes for the labels gained and lost. Up to two are kept in the node's cell; more
     /// go to the pages, so any set of labels fits.

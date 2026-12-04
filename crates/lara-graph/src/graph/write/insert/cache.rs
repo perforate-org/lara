@@ -3,6 +3,7 @@
 use super::{Half, Place};
 use crate::bucket::LabelBucketKey;
 use crate::id::NodeId;
+use crate::node::layout::Layout;
 
 /// Target places an `add_edges` batch remembers. Eight covers the common fan-in/fan-out set.
 pub(super) const TARGET_CACHE: usize = 8;
@@ -11,14 +12,16 @@ pub(super) const MIXED_CACHE: usize = 16;
 
 /// Up to `N` places, each by its node and bucket key.
 #[derive(Clone, Copy)]
-pub(super) struct PlaceCache<const N: usize>([Option<(NodeId, LabelBucketKey, Place)>; N]);
+pub(super) struct PlaceCache<L: Layout, const N: usize>(
+    [Option<(NodeId, LabelBucketKey, Place<L>)>; N],
+);
 
-impl<const N: usize> PlaceCache<N> {
+impl<L: Layout, const N: usize> PlaceCache<L, N> {
     pub(super) const EMPTY: Self = Self([None; N]);
 
     /// The place of `node`'s bucket `key`, if remembered.
     #[inline]
-    pub(super) fn get(&self, node: NodeId, key: LabelBucketKey) -> Option<Place> {
+    pub(super) fn get(&self, node: NodeId, key: LabelBucketKey) -> Option<Place<L>> {
         self.0
             .iter()
             .flatten()
@@ -29,8 +32,8 @@ impl<const N: usize> PlaceCache<N> {
     /// Remembers `place` for `node`'s bucket `key`, in its entry, a free one or the first; `None`
     /// forgets the entry.
     #[inline]
-    pub(super) fn set(&mut self, node: NodeId, key: LabelBucketKey, place: Option<Place>) {
-        let matches = |(n, k, _): &(NodeId, LabelBucketKey, Place)| *n == node && *k == key;
+    pub(super) fn set(&mut self, node: NodeId, key: LabelBucketKey, place: Option<Place<L>>) {
+        let matches = |(n, k, _): &(NodeId, LabelBucketKey, Place<L>)| *n == node && *k == key;
         let Some(place) = place else {
             if let Some(slot) = self
                 .0
@@ -66,7 +69,7 @@ impl<const N: usize> PlaceCache<N> {
 
     /// The remembered place of each half.
     #[inline]
-    pub(super) fn places<const H: usize>(&self, halves: [Half; H]) -> [Option<Place>; H] {
+    pub(super) fn places<const H: usize>(&self, halves: [Half; H]) -> [Option<Place<L>>; H] {
         halves.map(|half| self.get(half.node, half.key))
     }
 
@@ -76,7 +79,7 @@ impl<const N: usize> PlaceCache<N> {
     pub(super) fn remember<const H: usize>(
         &mut self,
         halves: [Half; H],
-        updated: [Option<Place>; H],
+        updated: [Option<Place<L>>; H],
     ) {
         for (half, place) in halves.iter().zip(updated) {
             if place.is_none() {
@@ -93,12 +96,12 @@ impl<const N: usize> PlaceCache<N> {
 
 /// An undirected batch's places by end. A hub is usually the low or the high end of every edge,
 /// so one side stays hot while the other moves.
-pub(super) struct EndCache {
-    high: PlaceCache<TARGET_CACHE>,
-    low: PlaceCache<TARGET_CACHE>,
+pub(super) struct EndCache<L: Layout> {
+    high: PlaceCache<L, TARGET_CACHE>,
+    low: PlaceCache<L, TARGET_CACHE>,
 }
 
-impl EndCache {
+impl<L: Layout> EndCache<L> {
     pub(super) const EMPTY: Self = Self {
         high: PlaceCache::EMPTY,
         low: PlaceCache::EMPTY,
@@ -110,7 +113,7 @@ impl EndCache {
         &self,
         (high, low): (NodeId, NodeId),
         key: LabelBucketKey,
-    ) -> [Option<Place>; 2] {
+    ) -> [Option<Place<L>>; 2] {
         [self.high.get(high, key), self.low.get(low, key)]
     }
 
@@ -125,7 +128,7 @@ impl EndCache {
         &mut self,
         node: NodeId,
         key: LabelBucketKey,
-        updated: Option<Place>,
+        updated: Option<Place<L>>,
     ) {
         if let Some(place) = updated {
             self.high.set(node, key, Some(place));
@@ -140,7 +143,7 @@ impl EndCache {
         &mut self,
         (high, low): (NodeId, NodeId),
         key: LabelBucketKey,
-        [at_high, at_low]: [Option<Place>; 2],
+        [at_high, at_low]: [Option<Place<L>>; 2],
     ) {
         if at_high.is_none() {
             self.forget_node(high);
@@ -158,12 +161,12 @@ impl EndCache {
 }
 
 /// A directed batch with repeated targets: the source's last place, and the targets' places.
-pub(super) struct EdgeCache {
-    from: Option<(LabelBucketKey, Place)>,
-    to: PlaceCache<TARGET_CACHE>,
+pub(super) struct EdgeCache<L: Layout> {
+    from: Option<(LabelBucketKey, Place<L>)>,
+    to: PlaceCache<L, TARGET_CACHE>,
 }
 
-impl EdgeCache {
+impl<L: Layout> EdgeCache<L> {
     pub(super) const EMPTY: Self = Self {
         from: None,
         to: PlaceCache::EMPTY,
@@ -171,7 +174,7 @@ impl EdgeCache {
 
     /// The remembered places of a directed edge's halves; none for a self-loop.
     #[inline]
-    pub(super) fn places(&self, [from, to]: [Half; 2]) -> [Option<Place>; 2] {
+    pub(super) fn places(&self, [from, to]: [Half; 2]) -> [Option<Place<L>>; 2] {
         if from.node == from.target {
             return [None, None];
         }
@@ -185,7 +188,7 @@ impl EdgeCache {
     /// Remembers both halves' new places, after forgetting each node whose list moved. A
     /// self-loop forgets everything.
     #[inline]
-    pub(super) fn remember(&mut self, halves: [Half; 2], updated: [Option<Place>; 2]) {
+    pub(super) fn remember(&mut self, halves: [Half; 2], updated: [Option<Place<L>>; 2]) {
         let [from, to] = halves;
         if from.node == from.target {
             *self = Self::EMPTY;

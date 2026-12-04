@@ -52,7 +52,7 @@ fn windows_count_holes_and_hand_back_the_next_cursor() {
         remove(&mut g, v(0), l(0), p(at));
     }
     let span = NonZeroU32::new(4).unwrap();
-    let window = |g: &Graph<VecMemory>, cursor| {
+    let window = |g: &TestGraph, cursor| {
         let mut seen = Vec::new();
         let next = g
             .visit_window(v(0), l(0).outgoing(), cursor, |e| {
@@ -123,7 +123,7 @@ fn nth_position_skips_live_edges_in_order() {
     let backing = Backing::default();
     let mut g = backing.create(2);
     let key = l(0).outgoing();
-    let check_all = |g: &Graph<VecMemory>| {
+    let check_all = |g: &TestGraph| {
         let live = edges(g, v(0), l(0));
         for order in [Order::Ascending, Order::Descending] {
             let listed: Vec<u32> = match order {
@@ -171,7 +171,7 @@ const LABELED_NODES: u32 = 64;
 const LABELS: u16 = 6;
 
 /// Edges of many labels in all three directions, a paged hub, and holes.
-fn labeled_graph(backing: &Backing) -> Graph<VecMemory> {
+fn labeled_graph(backing: &Backing) -> TestGraph {
     let mut g = backing.create(LABELED_NODES);
     let mut rng = Rng(0xA11);
     let mut placed = Vec::new();
@@ -212,7 +212,7 @@ const DIRECTIONS: [Direction; 3] = [
 
 /// `x`'s edges on `direction` label by label, through one bucket read each.
 fn by_label(
-    g: &Graph<VecMemory>,
+    g: &TestGraph,
     x: u32,
     direction: Direction,
     order: Order,

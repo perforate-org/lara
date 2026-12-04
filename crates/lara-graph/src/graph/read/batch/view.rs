@@ -14,6 +14,7 @@ use crate::graph::GraphMemories;
 use crate::id::{EdgeLabel, Neighbor, NodeId, Position};
 use crate::input::Order;
 use crate::node::label_bucket_list::{self, LabelBucketList, Listed};
+use crate::node::layout::Layout;
 use crate::store::page_store::{PageId, Pages};
 use core::ops::ControlFlow;
 
@@ -24,7 +25,7 @@ pub(super) struct BatchView<'g, S: GraphMemories> {
     widths: &'g Widths,
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The view reads go through.
     #[inline]
     pub(super) fn view(&self) -> BatchView<'_, S> {
@@ -37,11 +38,27 @@ impl<S: GraphMemories> Graph<S> {
 }
 
 impl<S: GraphMemories> BatchView<'_, S> {
+    /// Hints that `list` will be looked up soon.
+    #[inline]
+    pub(super) fn prefetch_list<L: Layout>(&self, list: LabelBucketList<L>) {
+        if let Some(extent) = list.first_extent() {
+            self.lists.prefetch(extent.offset());
+        }
+    }
+
+    /// Hints that the bucket `stored` stands for will be scanned soon.
+    #[inline]
+    pub(super) fn prefetch_bucket(&self, stored: Stored) {
+        if let Some(extent) = stored.first_extent() {
+            self.edges.prefetch(extent.offset());
+        }
+    }
+
     /// The list entry of `list`'s bucket `key`, if it has one.
     #[inline]
-    pub(super) fn lookup(
+    pub(super) fn lookup<L: Layout>(
         &self,
-        list: Option<LabelBucketList>,
+        list: Option<LabelBucketList<L>>,
         key: LabelBucketKey,
     ) -> Option<Stored> {
         label_bucket_list::lookup_stored(&self.lists, list, key)
@@ -49,9 +66,9 @@ impl<S: GraphMemories> BatchView<'_, S> {
 
     /// Every entry of `list`, in order, until `f` breaks.
     #[inline]
-    pub(super) fn walk<B>(
+    pub(super) fn walk<L: Layout, B>(
         &self,
-        list: LabelBucketList,
+        list: LabelBucketList<L>,
         f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
     ) -> Option<B> {
         label_bucket_list::for_each(&self.lists, Some(list), f)

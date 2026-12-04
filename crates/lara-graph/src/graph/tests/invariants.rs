@@ -6,7 +6,7 @@ use crate::node::labels::set::LabelSet;
 /// Every structural invariant: sorted bucket keys, consistent counts, per-page tombstone counts,
 /// paired halves, and exactly the extents the label buckets and label bucket lists own are
 /// allocated in the pages they share, each once.
-pub(super) fn check<M: Memory>(g: &Graph<M>) {
+pub(super) fn check<M: Memory, L: Layout>(g: &Graph<M, L>) {
     let mut seen = Seen::default();
     for i in 0..g.node_count() {
         check_node(g, i, &mut seen);
@@ -29,7 +29,7 @@ pub(super) fn check<M: Memory>(g: &Graph<M>) {
 
 /// A node's labels are sorted and distinct, kept inline when two or fewer, own their extent
 /// once when spilled, and are gone once the node is deleted.
-fn check_node_labels<M: Memory>(g: &Graph<M>, i: u32, seen: &mut Seen) {
+fn check_node_labels<M: Memory, L: Layout>(g: &Graph<M, L>, i: u32, seen: &mut Seen) {
     let cell = g.labels.cell(v(i));
     let mut labels = Vec::new();
     g.node_labels(v(i), &mut labels).unwrap();
@@ -50,7 +50,7 @@ fn check_node_labels<M: Memory>(g: &Graph<M>, i: u32, seen: &mut Seen) {
 
 /// The label postings are exactly the inverse of the nodes' label sets, and own their extents
 /// once.
-fn check_postings<M: Memory>(g: &Graph<M>, seen: &mut Seen) {
+fn check_postings<M: Memory, L: Layout>(g: &Graph<M, L>, seen: &mut Seen) {
     let mut want: BTreeMap<NodeLabel, Vec<NodeId>> = BTreeMap::new();
     for i in 0..g.node_count() {
         let mut labels = Vec::new();
@@ -93,7 +93,7 @@ struct Seen {
     halves: BTreeMap<(u32, EdgeLabel, Direction, u32), usize>,
 }
 
-fn check_node<M: Memory>(g: &Graph<M>, i: u32, seen: &mut Seen) {
+fn check_node<M: Memory, L: Layout>(g: &Graph<M, L>, i: u32, seen: &mut Seen) {
     let list = g.label_bucket_list(v(i)).unwrap();
     if let Some(list) = list {
         label_bucket_list::check_shape(&g.edges.store().pages(), list);
@@ -124,8 +124,8 @@ fn check_node<M: Memory>(g: &Graph<M>, i: u32, seen: &mut Seen) {
 /// never tiny; a paged bucket's index holds exactly the live edges of its complete blocks (and
 /// is empty when there are none), unless it was dropped while its node detaches; the header,
 /// value plane and index are owned once.
-fn check_values<M: Memory>(
-    g: &Graph<M>,
+fn check_values<M: Memory, L: Layout>(
+    g: &Graph<M, L>,
     bucket: &LabelBucket,
     state: NodeState,
     owned: &mut BTreeSet<(u32, u64, u8)>,
@@ -200,8 +200,8 @@ fn check_values<M: Memory>(
 }
 
 /// Checks one bucket; returns its live targets.
-fn check_bucket<M: Memory>(
-    g: &Graph<M>,
+fn check_bucket<M: Memory, L: Layout>(
+    g: &Graph<M, L>,
     d: &Descriptor,
     owned: &mut BTreeSet<(u32, u64, u8)>,
 ) -> Vec<u32> {

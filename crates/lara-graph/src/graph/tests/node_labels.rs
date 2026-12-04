@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn labels_of<M: Memory>(g: &Graph<M>, x: NodeId) -> Vec<u16> {
+fn labels_of<M: Memory, L: Layout>(g: &Graph<M, L>, x: NodeId) -> Vec<u16> {
     let mut out = Vec::new();
     g.node_labels(x, &mut out).unwrap();
     out.into_iter().map(NodeLabel::get).collect()
@@ -136,7 +136,7 @@ fn nodes_with_a_label_come_back_in_id_order() {
     let backing = Backing::default();
     let mut g = backing.create(0);
     g.add_nodes(NonZeroU32::new(70_000).unwrap(), &[]).unwrap();
-    let nodes_with = |g: &Graph<VecMemory>, label: u16, after: Option<NodeId>| {
+    let nodes_with = |g: &TestGraph, label: u16, after: Option<NodeId>| {
         let mut out = Vec::new();
         g.visit_nodes_with_label(nl(label), after, |x| {
             out.push(x.index());

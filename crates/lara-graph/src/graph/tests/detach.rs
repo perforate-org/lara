@@ -8,7 +8,7 @@ fn budget(n: u32) -> NonZeroU32 {
 
 /// Detaches `x` with steps of `n` edges, checking the graph after each; returns every edge the
 /// steps reported.
-fn detach_fully<M: Memory>(g: &mut Graph<M>, x: NodeId, n: u32) -> Vec<Halves> {
+fn detach_fully<M: Memory, L: Layout>(g: &mut Graph<M, L>, x: NodeId, n: u32) -> Vec<Halves> {
     g.begin_delete(x).unwrap();
     let mut removed = Vec::new();
     for _ in 0..100_000 {

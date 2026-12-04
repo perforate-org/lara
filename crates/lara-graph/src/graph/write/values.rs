@@ -13,6 +13,7 @@ use crate::graph::{Graph, corrupt};
 use crate::id::{Adjacency, EdgeRef, Halves, NodeId};
 use crate::id::{EdgeLabel, Position, ValueVersion, Width};
 use crate::input::EdgeValue;
+use crate::node::layout::Layout;
 use crate::outcome::Progress;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -33,7 +34,7 @@ struct LastPair {
     theirs: LastBucket<Found>,
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Replaces the value of the edge `half` belongs to, in both halves; whether `half` is live,
     /// and so had a value to replace. A bucket created before its label's width was declared gets
     /// its value plane here.
@@ -196,7 +197,7 @@ impl<S: GraphMemories> Graph<S> {
     }
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// [`Self::ensure_current`] for both buckets of `half`'s edge, or its one bucket for a loop.
     /// Kept out of line and called only for a changed label: checked over the array of targets
     /// instead, the value write built that array early, 340 bytes of copies per write (batched
@@ -264,7 +265,7 @@ impl<S: GraphMemories> Graph<S> {
     }
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Declares that `label`'s edges carry a value of `width` bytes, on every side. Constant
     /// time: existing edges read as zeros until a value is written to them. Declaring the same
     /// width again changes nothing.

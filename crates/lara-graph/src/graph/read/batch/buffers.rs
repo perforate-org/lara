@@ -10,7 +10,8 @@ use crate::id::{NodeId, NodeState};
 use crate::node::label_bucket_list::{self, LabelBucketList, Listed};
 use crate::node::labels::CellLines;
 use crate::node::labels::set::LabelSet;
-use crate::node::record::{RECORD_BYTES, Record};
+use crate::node::layout::Layout;
+use crate::node::record::{self, RECORD_BYTES, Record};
 use crate::node::store::RecordLines;
 use crate::store::corrupt::corrupt;
 use crate::store::page_store::{Extent, PAGE_BYTES};
@@ -70,10 +71,10 @@ impl ListPageCache {
     }
 
     #[inline]
-    fn stored<S: GraphMemories>(
+    fn stored<S: GraphMemories, L: Layout>(
         &mut self,
         view: &BatchView<'_, S>,
-        list: LabelBucketList,
+        list: LabelBucketList<L>,
         key: LabelBucketKey,
         extent: Extent,
         count: usize,
@@ -99,10 +100,10 @@ impl ListPageCache {
     }
 
     #[inline]
-    fn for_each<S: GraphMemories, B>(
+    fn for_each<S: GraphMemories, L: Layout, B>(
         &mut self,
         view: &BatchView<'_, S>,
-        list: LabelBucketList,
+        list: LabelBucketList<L>,
         f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
     ) -> Option<B> {
         if let Some((extent, count)) = list.flat()
@@ -143,31 +144,31 @@ pub(super) fn mode(nodes: &[NodeId]) -> Mode {
 /// a batch of node states 15 %.
 #[expect(clippy::inline_always, reason = "measured: see the doc")]
 #[inline(always)]
-pub(super) fn record<S: GraphMemories>(
-    graph: &Graph<S>,
+pub(super) fn record<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
     records: &mut RecordLines,
     v: NodeId,
     mode: Mode,
-) -> Record {
+) -> Record<L> {
     Record::decode(record_bytes(graph, records, v, mode))
 }
 
-/// `v`'s state alone, as [`record`] reads the record: no extent decoded.
+/// `v`'s state alone, as [`record()`] reads the record: no extent decoded.
 #[expect(clippy::inline_always, reason = "as record")]
 #[inline(always)]
-pub(super) fn state<S: GraphMemories>(
-    graph: &Graph<S>,
+pub(super) fn state<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
     records: &mut RecordLines,
     v: NodeId,
     mode: Mode,
 ) -> NodeState {
-    Record::state_of(record_bytes(graph, records, v, mode))
+    record::state_of(record_bytes(graph, records, v, mode))
 }
 
 #[expect(clippy::inline_always, reason = "as record")]
 #[inline(always)]
-fn record_bytes<S: GraphMemories>(
-    graph: &Graph<S>,
+fn record_bytes<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
     records: &mut RecordLines,
     v: NodeId,
     mode: Mode,
@@ -179,10 +180,10 @@ fn record_bytes<S: GraphMemories>(
 }
 
 #[inline]
-pub(super) fn stored<S: GraphMemories>(
+pub(super) fn stored<S: GraphMemories, L: Layout>(
     view: &BatchView<'_, S>,
     list_page: &mut ListPageCache,
-    list: LabelBucketList,
+    list: LabelBucketList<L>,
     key: LabelBucketKey,
     mode: Mode,
 ) -> Option<Stored> {
@@ -196,10 +197,10 @@ pub(super) fn stored<S: GraphMemories>(
 }
 
 #[inline]
-pub(super) fn for_each_list<S: GraphMemories, B>(
+pub(super) fn for_each_list<S: GraphMemories, L: Layout, B>(
     view: &BatchView<'_, S>,
     list_page: &mut ListPageCache,
-    list: LabelBucketList,
+    list: LabelBucketList<L>,
     mode: Mode,
     f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
 ) -> Option<B> {
@@ -211,8 +212,8 @@ pub(super) fn for_each_list<S: GraphMemories, B>(
 
 /// `v`'s label cell, through the batch's line in `Dense` mode.
 #[inline]
-pub(super) fn label_cell<S: GraphMemories>(
-    graph: &Graph<S>,
+pub(super) fn label_cell<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
     lines: &mut CellLines,
     v: NodeId,
     mode: Mode,

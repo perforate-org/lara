@@ -39,7 +39,7 @@ fn the_proxies_memory_stays_empty_until_the_first_proxy() {
     assert_eq!(reopened.degree(NodeId::proxy(4), l(1).incoming()), Ok(1));
     check(&reopened);
     drop((g, reopened));
-    let fresh = Graph::<VecMemory>::format(backing.memories());
+    let fresh = TestGraph::format(backing.memories());
     assert_eq!(
         (fresh.node_count(), fresh.proxy_count()),
         (0, 0),
@@ -204,14 +204,14 @@ fn a_graph_without_a_proxies_memory_takes_no_proxy() {
         proxies: None,
         ..backing.memories()
     };
-    let mut g = Graph::<VecMemory>::format(memories);
+    let mut g = TestGraph::format(memories);
     let a = g.add_node(&[]).unwrap();
     assert_eq!(g.add_proxy(), Err(Error::NoProxiesMemory));
     assert_eq!(g.proxy_count(), 0);
     g.add_edge(Edge::directed(a, l(0), a)).unwrap();
     let memories = g.into_memories();
     assert!(memories.proxies.is_none());
-    let g = Graph::<VecMemory>::load(memories);
+    let g = TestGraph::load(memories);
     assert_eq!(edges(&g, a, l(0)), [(0, 0)]);
     check(&g);
 }

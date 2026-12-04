@@ -14,6 +14,7 @@ use crate::graph::locate::Found;
 use crate::id::{Adjacency, EdgeRef, NodeId, NodeState, Position};
 use crate::input::Order;
 use crate::node::label_bucket_list;
+use crate::node::layout::Layout;
 use crate::node::record::Record;
 use crate::outcome::{Deletion, Step, Sweep};
 use crate::outcome::{Progress, RemovedEdge};
@@ -22,7 +23,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroU32;
 use core::ops::ControlFlow;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Starts deleting `v` (DETACH DELETE): from now on it takes no new edges, and
     /// [`Self::delete_step`] removes its edges, then marks it deleted. Constant time; calling it
     /// again while it is deleting changes nothing.
@@ -112,7 +113,7 @@ impl<S: GraphMemories> Graph<S> {
             } else {
                 let list = self.label_bucket_list(v)?;
                 let Some((entry, key, stored)) =
-                    list.map(|list| label_bucket_list::first(&self.edges.store().pages(), list))
+                    list.map(|list| label_bucket_list::first(&self.edges.store().pages(), v, list))
                 else {
                     break;
                 };

@@ -6,10 +6,11 @@ use super::{ReadBatch, check_all};
 use crate::error::Error;
 use crate::graph::GraphMemories;
 use crate::id::{NodeId, NodeLabel};
+use crate::node::layout::Layout;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-impl<S: GraphMemories> ReadBatch<'_, S> {
+impl<S: GraphMemories, L: Layout> ReadBatch<'_, S, L> {
     /// Calls `f` with `(node, label)` for each label of each node, in `nodes` order and ascending
     /// within a node, until `f` breaks: [`Graph::node_labels`] over many nodes.
     ///

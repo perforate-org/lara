@@ -7,7 +7,7 @@ const NODES: u32 = 400;
 const LABEL: EdgeLabel = EdgeLabel::new(3);
 
 /// Two paged hubs, nodes of every small size, parallel edges, then a fifth of the edges removed.
-fn graph(backing: &Backing) -> Graph<VecMemory> {
+fn graph(backing: &Backing) -> TestGraph {
     let mut g = backing.create(NODES);
     let mut rng = Rng(0x5EED);
     let mut placed = Vec::new();
@@ -28,13 +28,13 @@ fn graph(backing: &Backing) -> Graph<VecMemory> {
     g
 }
 
-fn sorted_model(g: &Graph<VecMemory>, x: u32) -> Vec<u32> {
+fn sorted_model(g: &TestGraph, x: u32) -> Vec<u32> {
     let mut targets: Vec<u32> = edges(g, v(x), LABEL).into_iter().map(|(_, t)| t).collect();
     targets.sort_unstable();
     targets
 }
 
-fn sorted(g: &Graph<VecMemory>, x: u32) -> Vec<u32> {
+fn sorted(g: &TestGraph, x: u32) -> Vec<u32> {
     let mut out = Vec::new();
     g.sorted_neighbors(v(x), LABEL.outgoing(), &mut out)
         .unwrap();

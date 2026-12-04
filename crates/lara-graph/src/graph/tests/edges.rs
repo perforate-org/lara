@@ -197,7 +197,7 @@ fn labels_are_separate_sorted_buckets() {
 fn too_many_buckets_is_an_error_and_changes_nothing() {
     let backing = Backing::default();
     let mut g = backing.create(4);
-    let room = |g: &Graph<VecMemory>, x: u32, adding| {
+    let room = |g: &TestGraph, x: u32, adding| {
         label_bucket_list::has_room(
             &g.edges.store().pages(),
             g.label_bucket_list(v(x)).unwrap(),
@@ -278,7 +278,7 @@ fn a_node_holds_both_sides_of_every_15_bit_label() {
         crate::store::scale::Scale::Full,
         "build with RUSTFLAGS=\"--cfg lara_full_size\""
     );
-    let mut g = Graph::<VecMemory>::format(Memories::from_fn(|_| VecMemory::new()));
+    let mut g = TestGraph::format(Memories::from_fn(|_| VecMemory::new()));
     let (a, b) = (g.add_node(&[]).unwrap(), g.add_node(&[]).unwrap());
     let edges: Vec<Edge<'_>> = (0..1u16 << 15)
         .flat_map(|label| {

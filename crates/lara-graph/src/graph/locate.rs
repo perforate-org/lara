@@ -11,16 +11,27 @@ use crate::graph::GraphMemories;
 use crate::id::EdgeRef;
 use crate::id::NodeId;
 use crate::node::label_bucket_list::{self, EntryAt, Lookup};
+use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Publishes a bucket's new state: its header, and its list entry when it is plain or just
     /// changed form. Returns the bucket as published. Within reserved memory.
     pub(in crate::graph) fn publish(&mut self, entry: EntryAt, bucket: LabelBucket) -> LabelBucket {
         let had_header = bucket.header.is_some();
         let bucket = self.edges.seal(bucket);
         if !had_header || bucket.header.is_none() {
-            label_bucket_list::set(self.edges.store_mut(), entry, &bucket.stored());
+            match entry.in_record() {
+                None => label_bucket_list::set(self.edges.store_mut(), entry, &bucket.stored()),
+                Some(v) => {
+                    // The record as it stands: an earlier publish may have rewritten it.
+                    let record = self
+                        .record(v)
+                        .unwrap_or_else(|_| corrupt("an inline entry of an unknown node"));
+                    let list = label_bucket_list::set_inline(record.list, entry, &bucket.stored());
+                    self.set_label_bucket_list(v, record, Some(list));
+                }
+            }
         }
         bucket
     }
@@ -40,7 +51,7 @@ impl<S: GraphMemories> Graph<S> {
     ) -> Result<Option<Found>, Error> {
         let list = self.label_bucket_list(v)?;
         Ok(
-            match label_bucket_list::lookup(&self.edges.store().pages(), list, key) {
+            match label_bucket_list::lookup(&self.edges.store().pages(), v, list, key) {
                 Lookup::Present { entry, stored } => Some(Found {
                     entry,
                     bucket: LabelBucket::resolve(&self.edge_view().pages(), stored),
@@ -142,7 +153,7 @@ impl<T: Copy> LastBucket<T> {
     }
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Both halves of the edge `half` belongs to, with their buckets; `None` when `half` is not
     /// live.
     pub(in crate::graph) fn pair(&self, half: EdgeRef) -> Result<Option<Pair>, Error> {
@@ -176,7 +187,7 @@ pub(in crate::graph) struct Pair {
     pub(in crate::graph) theirs: Found,
 }
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// [`Self::pair_from`] with the target and its bucket already found.
     pub(in crate::graph) fn pair_with_theirs(
         &self,

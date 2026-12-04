@@ -3,11 +3,7 @@
 use super::*;
 
 /// A bucket of `n` edges to node 0, with the positions in `holes` removed.
-fn bucket_with_holes(
-    backing: &Backing,
-    n: u32,
-    holes: impl IntoIterator<Item = u32>,
-) -> Graph<VecMemory> {
+fn bucket_with_holes(backing: &Backing, n: u32, holes: impl IntoIterator<Item = u32>) -> TestGraph {
     let mut g = backing.create(2);
     for _ in 0..n {
         insert(&mut g, v(0), l(0), v(1));
@@ -182,7 +178,7 @@ fn valued_hub_with_holes(
     backing: &Backing,
     n: u32,
     holes: impl IntoIterator<Item = u32>,
-) -> Graph<VecMemory> {
+) -> TestGraph {
     let mut g = backing.create(n + 1);
     g.declare_width(l(0), Width::new(8).unwrap()).unwrap();
     for i in 0..n {
@@ -199,7 +195,7 @@ fn valued_hub_with_holes(
 }
 
 /// Compacts `g`'s hub bucket until done; returns every move.
-fn compact_all(g: &mut Graph<VecMemory>) -> Vec<crate::Move> {
+fn compact_all(g: &mut TestGraph) -> Vec<crate::Move> {
     let mut moves = Vec::new();
     loop {
         let step = g.compact(v(0), l(0).outgoing()).unwrap();
@@ -212,7 +208,7 @@ fn compact_all(g: &mut Graph<VecMemory>) -> Vec<crate::Move> {
 }
 
 /// Each live edge of the hub carries the value it was given: its target's position at insert.
-fn assert_values_follow(g: &Graph<VecMemory>) {
+fn assert_values_follow(g: &TestGraph) {
     let mut seen = 0;
     g.visit_neighbors_with_values(v(0), l(0).outgoing(), Order::Ascending, |n, value| {
         let given = u64::from(n.node().index() - 1).to_le_bytes();

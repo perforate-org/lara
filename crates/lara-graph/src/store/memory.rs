@@ -46,6 +46,31 @@ pub trait Memory {
 
     /// Copies `buf` to `offset`. The range must lie within the current size.
     fn write(&self, offset: u64, buf: &[u8]);
+
+    /// Whether [`Self::prefetch`] does anything. A batch read takes its nodes in stages, each
+    /// hinting the next one's reads, only for a memory whose prefetch does: without the hints,
+    /// staging only costs instructions (10-20 % on the IC). The default is
+    /// [`Prefetch::Ignored`].
+    const PREFETCH: Prefetch = Prefetch::Ignored;
+
+    /// Hints that the bytes at `offset` will be read soon, so that a batch read can start the
+    /// fetches of several nodes before it waits on the first. Reads nothing and checks nothing;
+    /// the default does nothing.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    fn prefetch(&self, offset: u64) {
+        let _ = offset;
+    }
+}
+
+/// What a memory's [`Memory::prefetch`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub enum Prefetch {
+    /// Nothing: reads take what they take, as on the IC, whose memory has no cache to warm.
+    Ignored,
+    /// Starts fetching the bytes into the CPU's cache.
+    Hinted,
 }
 
 /// Every ic-stable-structures memory is a lara-graph memory: `DefaultMemoryImpl`, a
@@ -201,11 +226,56 @@ impl Memory for VecMemory {
         buf.copy_from_slice(source);
     }
 
+    /// Copies straight into `buf`: zeroing it first, as the default does, cost a one-hop read
+    /// about 16 instructions of 460 (a `memset` call per bucket read).
+    #[expect(unsafe_code, reason = "a copy that initializes every byte of `buf`")]
+    fn read_uninit<'b>(&self, offset: u64, buf: &'b mut [MaybeUninit<u8>]) -> &'b mut [u8] {
+        let bytes = self.0.bytes.borrow();
+        let source = byte_window(offset, buf.len()).and_then(|range| bytes.get(range));
+        let source = source.unwrap_or_else(|| out_of_bounds(offset, buf.len()));
+        // SAFETY: `source` and `buf` are `buf.len()` bytes and do not overlap (`buf` is not the
+        // memory's own storage, which is borrowed here); the copy writes every byte of `buf`.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                source.as_ptr(),
+                buf.as_mut_ptr().cast::<u8>(),
+                buf.len(),
+            );
+            assume_init(buf)
+        }
+    }
+
     fn write(&self, offset: u64, buf: &[u8]) {
         let mut bytes = self.0.bytes.borrow_mut();
         let target = byte_window(offset, buf.len()).and_then(|range| bytes.get_mut(range));
         let target = target.unwrap_or_else(|| out_of_bounds(offset, buf.len()));
         target.copy_from_slice(buf);
+    }
+
+    const PREFETCH: Prefetch = if cfg!(target_arch = "x86_64") {
+        Prefetch::Hinted
+    } else {
+        Prefetch::Ignored
+    };
+
+    /// A cache-line prefetch on x86-64; nothing elsewhere. An offset past the end is no error:
+    /// a prefetch never faults.
+    fn prefetch(&self, offset: u64) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let bytes = self.0.bytes.borrow();
+            let at = usize::try_from(offset).unwrap_or(usize::MAX);
+            let line = bytes.as_ptr().wrapping_add(at).cast::<i8>();
+            #[expect(unsafe_code, reason = "a prefetch hint, which reads nothing")]
+            // SAFETY: a prefetch is a hint: it never faults and never reads into the program, so
+            // any address is sound.
+            unsafe {
+                _mm_prefetch::<_MM_HINT_T0>(line);
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = offset;
     }
 }
 
@@ -261,6 +331,11 @@ impl<'m, M: Memory> Region<'m, M> {
         buf: &'b mut [MaybeUninit<u8>],
     ) -> &'b mut [u8] {
         self.memory.read_uninit(offset.get(), buf)
+    }
+
+    /// Hints that the bytes at `offset` will be read soon ([`Memory::prefetch`]).
+    pub(crate) fn prefetch(&self, offset: ByteOffset) {
+        self.memory.prefetch(offset.get());
     }
 
     /// Reads `N` bytes at `offset`.

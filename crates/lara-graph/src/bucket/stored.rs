@@ -122,6 +122,16 @@ impl Stored {
         }
     }
 
+    /// The extent a scan reads first: the header, or a run's slots; none for a tiny bucket, whose
+    /// slots are in the entry.
+    pub(crate) fn first_extent(self) -> Option<Extent> {
+        match self {
+            Self::Extended(header) => Some(header),
+            Self::Plain(Descriptor::Run(run)) => Some(run.extent),
+            Self::Plain(Descriptor::Tiny(_) | Descriptor::Paged(_)) => None,
+        }
+    }
+
     pub(crate) fn decode(bytes: [u8; LISTED_BYTES]) -> Self {
         if listed_kind(&bytes) == KIND_HEADER {
             let [.., e0, e1, e2, e3, e4, e5] = bytes;

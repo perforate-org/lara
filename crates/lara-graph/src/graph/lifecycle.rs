@@ -7,13 +7,15 @@ use super::{Graph, VERSION};
 use crate::error::InitError;
 use crate::graph::memories::{GraphMemories, Memories, MemoriesOf};
 use crate::node::labels::{LabelStore, MAGIC as LABELS_MAGIC};
+use crate::node::layout::Layout;
 use crate::node::store::{MAGIC as NODES_MAGIC, NodeStore, PROXIES_MAGIC};
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{self, PageStore, header};
 use crate::store::units::Overflow;
 
-impl<S: GraphMemories> Graph<S> {
-    /// Formats `memories` as an empty graph, overwriting whatever they held.
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
+    /// Formats `memories` as an empty graph whose node records are `L`'s, overwriting whatever
+    /// they held. The layout is the graph's for life: [`Self::load`] checks it.
     ///
     /// # Panics
     ///
@@ -28,8 +30,8 @@ impl<S: GraphMemories> Graph<S> {
     ///
     /// # Panics
     ///
-    /// When they hold no graph, or one of another layout version; [`Self::try_load`] returns
-    /// the error instead.
+    /// When they hold no graph, one of another layout version, or one whose records are not
+    /// `L`'s; [`Self::try_load`] returns the error instead.
     #[must_use]
     pub fn load(memories: MemoriesOf<S>) -> Self {
         Self::try_load(memories).unwrap_or_else(|e| panic!("lara-graph: cannot load a graph: {e}"))
@@ -41,8 +43,8 @@ impl<S: GraphMemories> Graph<S> {
     ///
     /// # Panics
     ///
-    /// When the graph is of another layout version, or a memory cannot grow; [`Self::try_init`]
-    /// returns the error instead.
+    /// When the graph is of another layout version or record layout, or a memory cannot grow;
+    /// [`Self::try_init`] returns the error instead.
     #[must_use]
     pub fn init(memories: MemoriesOf<S>) -> Self {
         Self::try_init(memories).unwrap_or_else(|e| panic!("lara-graph: cannot init a graph: {e}"))
@@ -70,7 +72,8 @@ impl<S: GraphMemories> Graph<S> {
     ///
     /// # Errors
     ///
-    /// [`InitError::NotAGraph`] or [`InitError::UnsupportedVersion`].
+    /// [`InitError::NotAGraph`], [`InitError::UnsupportedVersion`] or
+    /// [`InitError::UnsupportedLayout`].
     pub fn try_load(memories: MemoriesOf<S>) -> Result<Self, InitError> {
         let Memories {
             nodes,
@@ -84,6 +87,8 @@ impl<S: GraphMemories> Graph<S> {
         }
         expect_header(&nodes, NODES_MAGIC)?;
         expect_header(&node_labels, LABELS_MAGIC)?;
+        NodeStore::<S::Nodes, S::Proxies, L>::check_layout(&nodes)
+            .map_err(InitError::UnsupportedLayout)?;
         let pages = PageStore::open(pages).map_err(open_error)?;
         Ok(Self::assemble(
             NodeStore::open(nodes, proxies, VERSION),
@@ -96,8 +101,9 @@ impl<S: GraphMemories> Graph<S> {
     ///
     /// # Errors
     ///
-    /// [`InitError::UnsupportedVersion`], [`InitError::OutOfMemory`], or
-    /// [`InitError::NotAGraph`] when the nodes memory holds a graph and the others do not.
+    /// [`InitError::UnsupportedVersion`], [`InitError::UnsupportedLayout`],
+    /// [`InitError::OutOfMemory`], or [`InitError::NotAGraph`] when the nodes memory holds a
+    /// graph and the others do not.
     pub fn try_init(memories: MemoriesOf<S>) -> Result<Self, InitError> {
         if header(&memories.nodes, NODES_MAGIC).is_some() {
             Self::try_load(memories)

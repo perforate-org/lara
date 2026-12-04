@@ -10,10 +10,11 @@ use crate::graph::GraphMemories;
 use crate::id::{Adjacency, EdgeLabel, EdgeRef, Neighbor, NodeId, Position};
 use crate::id::{ValueVersion, Width};
 use crate::input::Order;
+use crate::node::layout::Layout;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The width of `label`'s values, if it has been declared.
     #[must_use]
     pub fn width(&self, label: EdgeLabel) -> Option<Width> {

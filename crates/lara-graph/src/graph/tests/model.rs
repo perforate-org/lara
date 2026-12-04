@@ -261,7 +261,12 @@ fn proxy(k: u32) -> u32 {
     NodeId::proxy(k).index()
 }
 
-fn random_step<M: Memory>(g: &mut Graph<M>, model: &mut Model, rng: &mut Rng, n: u32) {
+fn random_step<M: Memory, L: Layout>(
+    g: &mut Graph<M, L>,
+    model: &mut Model,
+    rng: &mut Rng,
+    n: u32,
+) {
     let roll = rng.below(100);
     let phase = if model.next_id < 4_000 {
         Phase::Grow
@@ -313,7 +318,12 @@ fn random_step<M: Memory>(g: &mut Graph<M>, model: &mut Model, rng: &mut Rng, n:
     }
 }
 
-fn model_insert<M: Memory>(g: &mut Graph<M>, model: &mut Model, rng: &mut Rng, n: u32) {
+fn model_insert<M: Memory, L: Layout>(
+    g: &mut Graph<M, L>,
+    model: &mut Model,
+    rng: &mut Rng,
+    n: u32,
+) {
     // Half the inserts leave the hub, which crosses into pages.
     let (from, label) = if rng.below(2) == 0 {
         (0, HUB.1)
@@ -402,7 +412,12 @@ fn model_insert<M: Memory>(g: &mut Graph<M>, model: &mut Model, rng: &mut Rng, n
 }
 
 /// One detach step: every reported edge must be one of the model's, with its true halves.
-fn model_detach_step<M: Memory>(g: &mut Graph<M>, model: &mut Model, x: u32, rng: &mut Rng) {
+fn model_detach_step<M: Memory, L: Layout>(
+    g: &mut Graph<M, L>,
+    model: &mut Model,
+    x: u32,
+    rng: &mut Rng,
+) {
     let budget = NonZeroU32::new(1 + rng.below(40)).unwrap();
     let step = g.delete_step(v(x), budget).unwrap();
     assert!(step.changes().len() <= usize::try_from(budget.get()).unwrap());
@@ -440,7 +455,7 @@ fn at(half: EdgeRef) -> usize {
     usize::try_from(half.position().index()).unwrap()
 }
 
-fn model_remove<M: Memory>(g: &mut Graph<M>, model: &mut Model, half: EdgeRef) {
+fn model_remove<M: Memory, L: Layout>(g: &mut Graph<M, L>, model: &mut Model, half: EdgeRef) {
     let other = model.counterpart(half);
     let expected = Halves::of(half, other);
     let id = model.slot(half).unwrap().id;
@@ -465,7 +480,12 @@ fn model_remove<M: Memory>(g: &mut Graph<M>, model: &mut Model, half: EdgeRef) {
 }
 
 /// Gives the edge `half` belongs to a new value, after checking the old one.
-fn model_set_value<M: Memory>(g: &mut Graph<M>, model: &mut Model, half: EdgeRef, rng: &mut Rng) {
+fn model_set_value<M: Memory, L: Layout>(
+    g: &mut Graph<M, L>,
+    model: &mut Model,
+    half: EdgeRef,
+    rng: &mut Rng,
+) {
     let id = model.slot(half).unwrap().id;
     let value = model.fresh_value(half.label(), rng);
     let old = model.expected(id, half.label());
@@ -477,7 +497,7 @@ fn model_set_value<M: Memory>(g: &mut Graph<M>, model: &mut Model, half: EdgeRef
 }
 
 /// One compaction step, applied to the model through its reported moves.
-fn model_compact<M: Memory>(g: &mut Graph<M>, model: &mut Model, key: Key) {
+fn model_compact<M: Memory, L: Layout>(g: &mut Graph<M, L>, model: &mut Model, key: Key) {
     let (x, label, direction) = key;
     let bucket = model.buckets.entry(key).or_default();
     let before: Vec<Slot> = bucket.iter().flatten().copied().collect();
@@ -512,7 +532,7 @@ fn model_compact<M: Memory>(g: &mut Graph<M>, model: &mut Model, key: Key) {
     assert_eq!(now, before, "compaction keeps live edges in order");
 }
 
-fn assert_matches_model<M: Memory>(g: &Graph<M>, model: &Model, n: u32) {
+fn assert_matches_model<M: Memory, L: Layout>(g: &Graph<M, L>, model: &Model, n: u32) {
     for x in (0..n).chain((0..PROXIES).map(proxy)) {
         for label in (0..3).map(l) {
             for direction in SIDES {
@@ -539,8 +559,8 @@ fn assert_matches_model<M: Memory>(g: &Graph<M>, model: &Model, n: u32) {
 
 /// Descending visits, windows of 7 positions both ways, and positional reads agree with the
 /// ascending scan `expected`.
-fn assert_other_reads<M: Memory>(
-    g: &Graph<M>,
+fn assert_other_reads<M: Memory, L: Layout>(
+    g: &Graph<M, L>,
     (x, label, direction): (NodeId, EdgeLabel, Direction),
     expected: &[(u32, u32)],
 ) {
@@ -596,8 +616,8 @@ fn assert_other_reads<M: Memory>(
 
 /// Every live edge reads its model value through the combined scan, positional reads and the
 /// values-first scan.
-fn assert_values<M: Memory>(
-    g: &Graph<M>,
+fn assert_values<M: Memory, L: Layout>(
+    g: &Graph<M, L>,
     model: &Model,
     (x, label, direction): (NodeId, EdgeLabel, Direction),
 ) {
@@ -668,7 +688,7 @@ fn assert_values<M: Memory>(
 }
 
 /// Compacts a bucket until done; a bounded number of steps must get there.
-fn compact_fully<M: Memory>(g: &mut Graph<M>, model: &mut Model, key: Key) {
+fn compact_fully<M: Memory, L: Layout>(g: &mut Graph<M, L>, model: &mut Model, key: Key) {
     let (x, label, direction) = key;
     for _ in 0..10_000 {
         let before = g.holes(v(x), Adjacency::new(label, direction)).unwrap();
@@ -687,47 +707,53 @@ fn compact_fully<M: Memory>(g: &mut Graph<M>, model: &mut Model, key: Key) {
 
 #[test]
 fn random_operations_match_a_model_across_reopens() {
-    const N: u32 = 12;
     for seed in 1u64..=3 {
-        let backing = Backing::default();
-        let mut g = backing.create(N);
-        g.add_proxies(NonZeroU32::new(PROXIES).unwrap()).unwrap();
-        let mut model = Model::default();
-        for (label, width) in WIDTHS_AT_START {
-            g.declare_width(l(label), Width::new(width).unwrap())
-                .unwrap();
-            model.widths.insert(l(label), width);
-        }
-        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut peak = 0;
-        for step in 1..=8_000 {
-            random_step(&mut g, &mut model, &mut rng, N);
-            peak = peak.max(model.buckets.get(&HUB).map_or(0, Vec::len));
-            if step % 1_000 == 0 {
-                check(&g);
-                assert_matches_model(&g, &model, N);
-                g = backing.open();
-            }
-        }
-        compact_fully(&mut g, &mut model, HUB);
-        check(&g);
-        assert_matches_model(&g, &model, N);
-        // Every live half still finds its own edge's other half.
-        let halves: Vec<EdgeRef> = model
-            .buckets
-            .iter()
-            .flat_map(|(&key, slots)| {
-                (0..slots.len())
-                    .filter(|&i| slots[i].is_some())
-                    .map(move |i| Model::half(key, i))
-            })
-            .collect();
-        for half in halves {
-            assert_eq!(g.counterpart(half), Ok(Some(model.counterpart(half))));
-        }
-        assert!(
-            peak > usize::try_from(PAGE_SLOTS).unwrap(),
-            "the hub reached pages (peak {peak})"
-        );
+        random_operations_in::<Compact>(seed);
+        random_operations_in::<crate::node::layout::Inline>(seed);
     }
+}
+
+/// Random operations from `seed` on a graph of layout `L`, checked against a model.
+fn random_operations_in<L: Layout>(seed: u64) {
+    const N: u32 = 12;
+    let backing = Backing::default();
+    let mut g = backing.create_as::<L>(N);
+    g.add_proxies(NonZeroU32::new(PROXIES).unwrap()).unwrap();
+    let mut model = Model::default();
+    for (label, width) in WIDTHS_AT_START {
+        g.declare_width(l(label), Width::new(width).unwrap())
+            .unwrap();
+        model.widths.insert(l(label), width);
+    }
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let mut peak = 0;
+    for step in 1..=8_000 {
+        random_step(&mut g, &mut model, &mut rng, N);
+        peak = peak.max(model.buckets.get(&HUB).map_or(0, Vec::len));
+        if step % 1_000 == 0 {
+            check(&g);
+            assert_matches_model(&g, &model, N);
+            g = backing.open_as();
+        }
+    }
+    compact_fully(&mut g, &mut model, HUB);
+    check(&g);
+    assert_matches_model(&g, &model, N);
+    // Every live half still finds its own edge's other half.
+    let halves: Vec<EdgeRef> = model
+        .buckets
+        .iter()
+        .flat_map(|(&key, slots)| {
+            (0..slots.len())
+                .filter(|&i| slots[i].is_some())
+                .map(move |i| Model::half(key, i))
+        })
+        .collect();
+    for half in halves {
+        assert_eq!(g.counterpart(half), Ok(Some(model.counterpart(half))));
+    }
+    assert!(
+        peak > usize::try_from(PAGE_SLOTS).unwrap(),
+        "the hub reached pages (peak {peak})"
+    );
 }

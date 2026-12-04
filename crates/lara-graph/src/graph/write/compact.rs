@@ -8,12 +8,13 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Adjacency, NodeId};
 use crate::node::label_bucket_list;
+use crate::node::layout::Layout;
 use crate::outcome::Progress;
 use crate::outcome::{Compaction, Step};
 use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
 
-impl<S: GraphMemories> Graph<S> {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Reclaims removed edges' positions in `v`'s `adjacency` bucket, one bounded step at
     /// a time: at most one page of edges moves. Live edges keep their relative order, so the halves
     /// stay paired; each one that moves is reported. Once the slots need nothing, a paged bucket's

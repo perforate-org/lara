@@ -61,8 +61,9 @@ pub use id::{
     NodeState, Position, ValueVersion, Width,
 };
 pub use input::{Cursor, Edge, EdgeKind, EdgeValue, Order, Placement};
+pub use node::layout::{Compact, Inline, Layout};
 
 pub use outcome::{
     BucketFill, Compaction, Deletion, Move, Progress, Removal, RemovedEdge, Step, Sweep,
 };
-pub use store::memory::{GrowFailed, Memory, PAGE_SIZE, VecMemory};
+pub use store::memory::{GrowFailed, Memory, PAGE_SIZE, Prefetch, VecMemory};
