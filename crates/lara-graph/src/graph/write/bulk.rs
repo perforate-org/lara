@@ -10,6 +10,7 @@ use crate::graph::GraphMemories;
 use crate::id::{Halves, NodeId, NodeState};
 use crate::input::Edge;
 use crate::node::label_bucket_list::{self, LabelBucketList, Lookup};
+use crate::node::layout::RecordLayout;
 use crate::node::record::{RECORD_BYTES, Record};
 use crate::store::memory::Memory;
 use crate::store::page_store::PageStore;
@@ -96,14 +97,24 @@ impl<S: GraphMemories> Graph<S> {
                 let stored = self.build_bucket(node_halves, edges)?;
                 singles.push((head.node, head.key, stored));
                 if singles.len() == SINGLES_PER_BATCH {
-                    flush_singles(&mut self.edges.lists_mut(), &mut singles, &mut records)?;
+                    flush_singles(
+                        &mut self.edges.lists_mut(),
+                        self.nodes.layout(),
+                        &mut singles,
+                        &mut records,
+                    )?;
                 }
             } else {
                 let list = self.build_list(head.node, node_halves, edges)?;
                 set_record(&mut records, head.node, list);
             }
         }
-        flush_singles(&mut self.edges.lists_mut(), &mut singles, &mut records)?;
+        flush_singles(
+            &mut self.edges.lists_mut(),
+            self.nodes.layout(),
+            &mut singles,
+            &mut records,
+        )?;
         Ok(records)
     }
 
@@ -130,10 +141,10 @@ impl<S: GraphMemories> Graph<S> {
                 .reserve(label_bucket_list::PAGES_PER_ADD)?;
             list = Some(label_bucket_list::add(
                 &mut self.edges.lists_mut(),
+                self.nodes.layout(),
                 list,
                 gap,
-                key,
-                &stored,
+                (key, &stored),
             )?);
         }
         Ok(list)
@@ -142,6 +153,7 @@ impl<S: GraphMemories> Graph<S> {
 
 fn flush_singles<M: Memory>(
     store: &mut PageStore<M>,
+    layout: RecordLayout,
     singles: &mut Singles,
     records: &mut [[u8; RECORD_BYTES]],
 ) -> Result<(), Error> {
@@ -152,7 +164,7 @@ fn flush_singles<M: Memory>(
         .iter()
         .map(|&(_, key, stored)| (key, stored))
         .collect();
-    let built = label_bucket_list::one_batch(store, &entries)?;
+    let built = label_bucket_list::one_batch(store, layout, &entries)?;
     for (&(node, _, _), list) in singles.iter().zip(built) {
         set_record(records, node, Some(list));
     }

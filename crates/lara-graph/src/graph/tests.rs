@@ -15,6 +15,7 @@ use crate::id::{
 use crate::input::{Cursor, Order, Placement};
 use crate::input::{Edge, EdgeValue};
 use crate::node::label_bucket_list;
+use crate::node::layout::RecordLayout;
 use crate::outcome::{BucketFill, Progress, Removal, RemovedEdge};
 use crate::store::memory::{Memory, PAGE_SIZE, VecMemory};
 use crate::store::page_store::{ByteClass, Extent, Pages};
@@ -23,6 +24,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 use core::ops::ControlFlow;
+
+/// The record layout the graph tests run under: `--cfg lara_inline` runs them all with label bucket
+/// entries inline in the node records.
+const TEST_LAYOUT: RecordLayout = if cfg!(lara_inline) {
+    RecordLayout::Inline
+} else {
+    RecordLayout::Compact
+};
 
 /// The backing memories of a test graph; graphs borrow them so they can be reopened.
 #[derive(Default)]
@@ -36,7 +45,11 @@ impl Backing {
     }
 
     fn create(&self, n: u32) -> Graph<VecMemory> {
-        let mut g = Graph::format(self.memories());
+        self.create_with(n, TEST_LAYOUT)
+    }
+
+    fn create_with(&self, n: u32, layout: RecordLayout) -> Graph<VecMemory> {
+        let mut g = Graph::format_with(self.memories(), layout);
         for _ in 0..n {
             g.add_node(&[]).unwrap();
         }

@@ -56,6 +56,7 @@ pub const fn lara_graph::Halves::other(&self) -> lara_graph::EdgeRef
 pub enum lara_graph::InitError
 pub lara_graph::InitError::NotAGraph
 pub lara_graph::InitError::OutOfMemory(lara_graph::GrowFailed)
+pub lara_graph::InitError::UnsupportedLayout(u8)
 pub lara_graph::InitError::UnsupportedVersion(u8)
 impl core::error::Error for lara_graph::InitError
 impl core::fmt::Display for lara_graph::InitError
@@ -81,6 +82,9 @@ pub lara_graph::Placement::ReuseHoles
 pub enum lara_graph::Progress
 pub lara_graph::Progress::Done
 pub lara_graph::Progress::Remaining
+#[non_exhaustive] pub enum lara_graph::RecordLayout
+pub lara_graph::RecordLayout::Compact
+pub lara_graph::RecordLayout::Inline
 pub enum lara_graph::Removal
 pub lara_graph::Removal::Absent
 pub lara_graph::Removal::Removed(lara_graph::RemovedEdge)
@@ -201,11 +205,15 @@ pub fn lara_graph::Graph<S>::node_state(&self, lara_graph::NodeId) -> core::resu
 pub fn lara_graph::Graph<S>::proxy_count(&self) -> u32
 impl<S: lara_graph::GraphMemories> lara_graph::Graph<S>
 pub fn lara_graph::Graph<S>::format(lara_graph::MemoriesOf<S>) -> Self
+pub fn lara_graph::Graph<S>::format_with(lara_graph::MemoriesOf<S>, lara_graph::RecordLayout) -> Self
 pub fn lara_graph::Graph<S>::init(lara_graph::MemoriesOf<S>) -> Self
+pub fn lara_graph::Graph<S>::init_with(lara_graph::MemoriesOf<S>, lara_graph::RecordLayout) -> Self
 pub fn lara_graph::Graph<S>::into_memories(self) -> lara_graph::MemoriesOf<S>
 pub fn lara_graph::Graph<S>::load(lara_graph::MemoriesOf<S>) -> Self
 pub fn lara_graph::Graph<S>::try_format(lara_graph::MemoriesOf<S>) -> core::result::Result<Self, lara_graph::InitError>
+pub fn lara_graph::Graph<S>::try_format_with(lara_graph::MemoriesOf<S>, lara_graph::RecordLayout) -> core::result::Result<Self, lara_graph::InitError>
 pub fn lara_graph::Graph<S>::try_init(lara_graph::MemoriesOf<S>) -> core::result::Result<Self, lara_graph::InitError>
+pub fn lara_graph::Graph<S>::try_init_with(lara_graph::MemoriesOf<S>, lara_graph::RecordLayout) -> core::result::Result<Self, lara_graph::InitError>
 pub fn lara_graph::Graph<S>::try_load(lara_graph::MemoriesOf<S>) -> core::result::Result<Self, lara_graph::InitError>
 impl<S: lara_graph::GraphMemories> lara_graph::Graph<S>
 pub fn lara_graph::Graph<S>::read_batch(&self) -> lara_graph::ReadBatch<'_, S>

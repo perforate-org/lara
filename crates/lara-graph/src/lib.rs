@@ -61,6 +61,7 @@ pub use id::{
     NodeState, Position, ValueVersion, Width,
 };
 pub use input::{Cursor, Edge, EdgeKind, EdgeValue, Order, Placement};
+pub use node::layout::RecordLayout;
 
 pub use outcome::{
     BucketFill, Compaction, Deletion, Move, Progress, Removal, RemovedEdge, Step, Sweep,

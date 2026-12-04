@@ -143,6 +143,8 @@ pub enum InitError {
     NotAGraph,
     /// The graph was written by an unsupported layout version.
     UnsupportedVersion(u8),
+    /// The graph's node records have a layout of an unknown code.
+    UnsupportedLayout(u8),
 }
 
 impl From<WriteError> for Error {
@@ -204,6 +206,7 @@ impl fmt::Display for InitError {
             Self::OutOfMemory(grow) => write!(f, "out of memory: {grow}"),
             Self::NotAGraph => f.write_str("the memories do not hold a graph"),
             Self::UnsupportedVersion(v) => write!(f, "unsupported layout version {v}"),
+            Self::UnsupportedLayout(code) => write!(f, "unsupported record layout {code}"),
         }
     }
 }

@@ -1,31 +1,43 @@
-//! A node's record: where its label bucket list is and where the node is in its life.
+//! A node's record: its label bucket list, or the entries it holds itself, and where the node is
+//! in its life. A graph's records all have one [`RecordLayout`], chosen when it is formatted.
 //!
 //! # Record layout
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0
-//! Label bucket list reference     ↕ LABEL_BUCKET_LIST_REF_BYTES
-//!   (the top two bits of its last byte carry the state: 0 live,
+//! Label bucket list reference     ↕ 8 bytes (Compact) or 23 bytes (Inline)
+//!   (the top two bits of its first byte carry the state: 0 live,
 //!    1 deleting, 2 deleted)
 //! ----------------------------------------
-//! Zeros                           ↕ to a multiple of eight bytes
+//! Zeros                           ↕ 1 byte (Inline)
 //! ----------------------------------------
 //! ```
 use crate::id::NodeState;
 use crate::node::label_bucket_list::{
-    self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, RECORD_BITS,
+    self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, PAGED_LIST_REF_BYTES, RECORD_BITS,
 };
+use crate::node::layout::RecordLayout;
 use crate::store::corrupt::corrupt;
 
-/// Bytes per node record: the list reference, rounded up to whole eight-byte words, so that a
-/// record decodes from aligned words.
-pub(crate) const RECORD_BYTES: usize = LABEL_BUCKET_LIST_REF_BYTES.next_multiple_of(8);
+/// Bytes a record of `layout` takes.
+pub(crate) const fn record_bytes(layout: RecordLayout) -> usize {
+    match layout {
+        RecordLayout::Compact => COMPACT_BYTES,
+        RecordLayout::Inline => RECORD_BYTES,
+    }
+}
 
-/// The state bits: the top two of the reference's last byte, which the list leaves to the record.
+/// Bytes of the widest record, which every record decodes from: the list reference, rounded up
+/// to whole eight-byte words. A narrower record is read into its front, the rest left zero.
+pub(crate) const RECORD_BYTES: usize = LABEL_BUCKET_LIST_REF_BYTES.next_multiple_of(8);
+/// Bytes of a [`RecordLayout::Compact`] record: a reference to a list in the page store.
+const COMPACT_BYTES: usize = PAGED_LIST_REF_BYTES;
+const _: () = assert!(COMPACT_BYTES == 8 && RECORD_BYTES == 24);
+
+/// The state bits: the top two of the reference's first byte, which the list leaves to the record.
 const STATE_BITS: u8 = 0b1100_0000;
 const DETACHING: u8 = 0b0100_0000;
 const DELETED: u8 = 0b1000_0000;
-const FLAG_AT: usize = LABEL_BUCKET_LIST_REF_BYTES - 1;
 const _: () = assert!(STATE_BITS == RECORD_BITS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +52,8 @@ impl Record {
         state: NodeState::Live,
     };
 
-    /// As the module's Record layout diagram shows.
+    /// As the module's Record layout diagram shows, in the widest layout: a narrower record is
+    /// its front.
     pub(crate) fn encode(self) -> [u8; RECORD_BYTES] {
         let list = label_bucket_list::encode_ref(self.list);
         let mut bytes = [0; RECORD_BYTES];
@@ -52,7 +65,7 @@ impl Record {
             NodeState::Deleting => DETACHING,
             NodeState::Deleted => DELETED,
         };
-        if let Some(flags) = bytes.get_mut(FLAG_AT) {
+        if let Some(flags) = bytes.first_mut() {
             *flags |= bits;
         }
         bytes
@@ -72,7 +85,7 @@ impl Record {
 
     /// The state alone, from the state bits: a read of a node's state decodes no list.
     pub(crate) fn state_of(bytes: [u8; RECORD_BYTES]) -> NodeState {
-        match bytes.get(FLAG_AT).map_or(0, |flags| flags & STATE_BITS) {
+        match bytes.first().map_or(0, |flags| flags & STATE_BITS) {
             0 => NodeState::Live,
             DETACHING => NodeState::Deleting,
             DELETED => NodeState::Deleted,
@@ -92,6 +105,15 @@ mod tests {
             assert_eq!(Record::decode(record.encode()), record);
         }
     }
+
+    #[test]
+    fn layouts_round_trip_through_their_codes() {
+        for layout in RecordLayout::ALL {
+            assert_eq!(RecordLayout::of_code(layout.code()), Some(layout));
+        }
+        assert_eq!(RecordLayout::of_code(2), None);
+        assert_eq!(RecordLayout::ALL.map(record_bytes), [8, 24]);
+    }
 }
 
 /// Proofs over every input, checked by Kani (`cargo kani -p lara-graph`).
@@ -104,7 +126,7 @@ mod proofs {
     #[kani::proof]
     fn records_round_trip() {
         let bytes: [u8; RECORD_BYTES] = kani::any();
-        let flags = bytes.get(FLAG_AT).copied().unwrap_or(0);
+        let flags = bytes.first().copied().unwrap_or(0);
         kani::assume(flags & STATE_BITS != STATE_BITS);
         kani::assume(label_bucket_list::known_shape(flags));
         let record = Record::decode(bytes);

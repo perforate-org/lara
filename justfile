@@ -38,9 +38,13 @@ kani:
 verus:
     sh scripts/verus-0.2026.10.18 cargo verus verify -p {{crate}} --features verus -- --triggers-mode silent
 
-# Includes the public API snapshot (`tests/public_api.rs`).
+# Includes the public API snapshot (`tests/public_api.rs`). The graph tests run again with
+# `--cfg lara_inline`, on graphs whose node records hold bucket entries inline
+# (`RecordLayout::Inline`), in a target directory of their own so the flag does not rebuild the
+# first run's.
 test:
     cargo test -p {{crate}} --all-features
+    RUSTFLAGS="--cfg lara_inline" CARGO_TARGET_DIR=target/lara-inline cargo test -p {{crate}} --all-features --lib
 
 # Duplication and complexity (thresholds in `.qlty/qlty.toml`). `qlty smells` exits 0 even with
 # findings, so the gate counts the SARIF results and prints them before failing.

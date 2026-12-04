@@ -159,8 +159,15 @@ impl<S: GraphMemories> Graph<S> {
         match slot {
             Ok(entry) => {
                 let bucket = self.publish(entry, bucket);
+                // An entry inline in the record changed the record itself.
+                let record = match entry.in_record() {
+                    Some(v) => self
+                        .record(v)
+                        .unwrap_or_else(|_| corrupt("an admitted node")),
+                    None => place.record,
+                };
                 Some(Place {
-                    record: place.record,
+                    record,
                     target: Target::Present(entry, bucket.stored()),
                 })
             }
@@ -168,10 +175,10 @@ impl<S: GraphMemories> Graph<S> {
                 let bucket = self.edges.seal(bucket);
                 let list = reserved(label_bucket_list::add(
                     &mut self.edges.lists_mut(),
+                    self.nodes.layout(),
                     place.record.list,
                     gap,
-                    half.key,
-                    &bucket.stored(),
+                    (half.key, &bucket.stored()),
                 ));
                 self.set_label_bucket_list(half.node, place.record, Some(list));
                 None

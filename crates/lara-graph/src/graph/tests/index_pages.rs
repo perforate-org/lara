@@ -21,7 +21,7 @@ const PAGE: f64 = 4096.0;
 /// A hub with an edge to each of `targets` (by index into a pool of `pool` nodes), in order, with
 /// each edge's halves.
 fn hub(pool: u32, targets: impl Iterator<Item = u32>) -> (Graph<VecMemory>, NodeId, Vec<Halves>) {
-    let mut g = Graph::format(Memories::from_fn(|_| VecMemory::new()));
+    let mut g = Graph::format_with(Memories::from_fn(|_| VecMemory::new()), TEST_LAYOUT);
     let hub = g.add_node(&[]).unwrap();
     let leaves: Vec<NodeId> = (0..pool).map(|_| g.add_node(&[]).unwrap()).collect();
     let edges = targets

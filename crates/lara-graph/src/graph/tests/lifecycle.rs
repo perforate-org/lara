@@ -165,3 +165,32 @@ fn ic_stable_structures_memories_hold_a_graph() {
     let nodes = manager.get(MemoryId::new(MemoryRole::Nodes.index()));
     assert!(ic_stable_structures::Memory::size(&nodes) > 0);
 }
+
+/// A graph keeps the record layout it was formatted with across a reopen, `init` keeps it too, and
+/// a layout code no version knows is refused.
+#[test]
+fn a_graph_keeps_its_record_layout_and_refuses_an_unknown_one() {
+    for layout in RecordLayout::ALL {
+        let backing = Backing::default();
+        let before = {
+            let mut g = backing.create_with(4, layout);
+            for i in 0..40 {
+                insert(&mut g, v(i % 4), l(u16::try_from(i % 3).unwrap()), v(1));
+            }
+            snapshot(&g)
+        };
+        let g = backing.open();
+        assert_eq!(g.nodes.layout(), layout);
+        assert_eq!(snapshot(&g), before);
+        check(&g);
+        let g = Graph::<VecMemory>::init(g.into_memories());
+        assert_eq!(g.nodes.layout(), layout);
+        backing.memories[0].write(15, &[7]);
+        for result in [
+            Graph::<VecMemory>::try_load(backing.memories()),
+            Graph::<VecMemory>::try_init(backing.memories()),
+        ] {
+            assert!(matches!(result, Err(InitError::UnsupportedLayout(7))));
+        }
+    }
+}

@@ -62,7 +62,7 @@ fn brute(
 
 #[test]
 fn edges_between_two_nodes_match_a_filter_of_either_end() {
-    let mut g = Graph::format(Memories::from_fn(|_| VecMemory::new()));
+    let mut g = Graph::format_with(Memories::from_fn(|_| VecMemory::new()), TEST_LAYOUT);
     let nodes: Vec<NodeId> = (0..40).map(|_| g.add_node(&[]).unwrap()).collect();
     let (hub, rest) = nodes.split_first().unwrap();
     let hub = *hub;

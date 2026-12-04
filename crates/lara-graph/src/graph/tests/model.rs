@@ -688,9 +688,10 @@ fn compact_fully<M: Memory>(g: &mut Graph<M>, model: &mut Model, key: Key) {
 #[test]
 fn random_operations_match_a_model_across_reopens() {
     const N: u32 = 12;
-    for seed in 1u64..=3 {
+    for (seed, layout) in (1u64..=3).flat_map(|seed| RecordLayout::ALL.map(|layout| (seed, layout)))
+    {
         let backing = Backing::default();
-        let mut g = backing.create(N);
+        let mut g = backing.create_with(N, layout);
         g.add_proxies(NonZeroU32::new(PROXIES).unwrap()).unwrap();
         let mut model = Model::default();
         for (label, width) in WIDTHS_AT_START {
