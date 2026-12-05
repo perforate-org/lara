@@ -90,6 +90,7 @@ mod entry;
 mod filter;
 mod in_record;
 mod inline;
+mod listed;
 mod tiered;
 
 pub(crate) use filter::{admit_all, admitted, decode_filter, filter_after, filter_of_labels};
@@ -116,6 +117,7 @@ use core::ops::ControlFlow;
 pub(crate) use entry::EntryAt;
 use entry::Holder;
 use inline::{INLINE_BYTES, INLINE_COUNT_BITS, InlineEntries};
+pub(crate) use listed::Listed;
 
 /// Bytes per list entry.
 const ENTRY_BYTES: usize = 2 + LISTED_BYTES;
@@ -207,8 +209,8 @@ enum Shape<L: Layout> {
 /// The result of looking a key up in a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lookup {
-    /// The bucket exists.
-    Present { entry: EntryAt, stored: Stored },
+    /// The bucket exists: its entry, and its descriptor as the entry holds it.
+    Present { entry: EntryAt, listed: Listed },
     /// No bucket; a new entry belongs at `gap`.
     Absent { gap: EntryAt },
 }
@@ -324,7 +326,7 @@ pub(crate) fn lookup_stored<M: Memory, L: Layout>(
             search_stored(pages, extent.offset(), usize::from(count), key)
         }
         Some(Shape::Tiered { top }) => match tiered::lookup(pages, top, key) {
-            Lookup::Present { stored, .. } => Some(stored),
+            Lookup::Present { listed, .. } => Some(listed.stored()),
             Lookup::Absent { .. } => None,
         },
     }
@@ -401,9 +403,9 @@ fn search<M: Memory>(
         match found {
             Ok(index) => Lookup::Present {
                 entry: place(index),
-                stored: entries
+                listed: entries
                     .get(index)
-                    .map_or_else(|| corrupt("list entry"), |e| Stored::decode(listed_of(e))),
+                    .map_or_else(|| corrupt("list entry"), |e| Listed::bytes(listed_of(e))),
             },
             Err(index) => Lookup::Absent { gap: place(index) },
         }
@@ -440,36 +442,6 @@ pub(crate) fn has_room<M: Memory, L: Layout>(
     match list.map(|LabelBucketList(shape)| shape) {
         None | Some(Shape::Inline(_) | Shape::Flat { .. }) => true,
         Some(Shape::Tiered { top }) => tiered::has_room(pages, top, adding),
-    }
-}
-
-/// A listed bucket's stored form, decoded only when asked for: a walk that wants only the keys
-/// does not decode descriptors.
-#[derive(Clone, Copy)]
-pub(crate) struct Listed(Held);
-
-/// What [`Listed`] holds: a listed descriptor's bytes, or a packed bucket already decoded.
-#[derive(Clone, Copy)]
-enum Held {
-    Bytes([u8; LISTED_BYTES]),
-    Stored(Stored),
-}
-
-impl Listed {
-    const fn bytes(bytes: [u8; LISTED_BYTES]) -> Self {
-        Self(Held::Bytes(bytes))
-    }
-
-    const fn held(stored: Stored) -> Self {
-        Self(Held::Stored(stored))
-    }
-
-    #[inline]
-    pub(crate) fn stored(self) -> Stored {
-        match self.0 {
-            Held::Bytes(bytes) => Stored::decode(bytes),
-            Held::Stored(stored) => stored,
-        }
     }
 }
 
@@ -664,6 +636,26 @@ fn decode_entry(entry: [u8; ENTRY_BYTES]) -> (LabelBucketKey, Stored) {
 fn with_direction(d: &Stored, direction: u8) -> [u8; LISTED_BYTES] {
     let [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9] = d.encode();
     [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9 | direction]
+}
+
+/// Where a list entry's listed descriptor lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ListedAt {
+    /// At this byte of the node's record.
+    Record(NodeId, usize),
+    /// In the page store.
+    Pages(ByteOffset),
+}
+
+impl ListedAt {
+    /// Where `entry`'s listed descriptor lies, for an entry whose lookup gave its bytes
+    /// ([`Listed::listed_bytes`]).
+    pub(crate) fn of(entry: EntryAt) -> Self {
+        match entry.in_record() {
+            None => Self::Pages(ByteOffset::new(entry.at().get() + 2)),
+            Some(v) => Self::Record(v, inline::listed_at_index(entry.index())),
+        }
+    }
 }
 
 /// Laid out by hand, as are the other hot encoders: chaining parts as iterators compiles to

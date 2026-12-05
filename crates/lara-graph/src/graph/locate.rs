@@ -86,9 +86,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let list = self.label_bucket_list(v)?;
         Ok(
             match label_bucket_list::lookup(&self.edges.store().pages(), v, list, key) {
-                Lookup::Present { entry, stored } => Some(Found {
+                Lookup::Present { entry, listed } => Some(Found {
                     entry,
-                    bucket: LabelBucket::resolve(&self.edge_view().pages(), stored),
+                    bucket: LabelBucket::resolve(&self.edge_view().pages(), listed.stored()),
                 }),
                 Lookup::Absent { .. } => None,
             },

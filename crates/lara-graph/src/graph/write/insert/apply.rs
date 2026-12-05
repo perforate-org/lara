@@ -13,6 +13,7 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId, Position, ValueVersion, Width};
 use crate::node::label_bucket_list;
+use crate::node::label_bucket_list::Listed;
 use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
@@ -158,8 +159,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Option<Place<L>> {
         match place {
             Place::Present(state, entry, before) => {
-                let bucket = self.publish_known(entry, bucket, Some(before));
-                Some(Place::Present(state, entry, bucket.stored()))
+                let bucket = self.publish_known(entry, bucket, Some(before.stored()));
+                Some(Place::Present(state, entry, Listed::held(bucket.stored())))
             }
             Place::Absent(gap, record) => {
                 let bucket = self.edges.seal(bucket);

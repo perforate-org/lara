@@ -65,7 +65,7 @@
 //! ```
 
 use crate::bucket::target_index::BLOCK;
-use crate::id::{NodeId, Width};
+use crate::id::{NodeId, Position, Width};
 use crate::store::corrupt::corrupt;
 use crate::store::page_store::{ByteClass, EXTENT_BYTES, EXTENT_FREE_BITS, Extent, PAGE_BYTES};
 use crate::store::units::ByteOffset;
@@ -355,7 +355,7 @@ impl Tiny {
     }
 }
 
-const KIND_TINY: u8 = 0;
+pub(crate) const KIND_TINY: u8 = 0;
 const KIND_RUN: u8 = 1;
 const KIND_PAGED: u8 = 2;
 /// A list entry's reference to a header (`stored`): never a descriptor's kind.
@@ -596,6 +596,88 @@ const _: () = assert!(4 + 4 + EXTENT_BYTES == DESCRIPTOR_BYTES);
 // Every bucket read copies and matches descriptors: a tiny bucket stays within a run's size.
 const _: () = assert!(size_of::<Tiny>() <= size_of::<Run>() && size_of::<Descriptor>() == 20);
 
+// Appending an edge to a listed descriptor's bucket by the descriptor's bytes alone: the cheap
+// case of an insert, where nothing is allocated and no hole is looked for. Decoding a listed
+// descriptor, building the bucket and encoding it again cost an append about a third of its
+// instructions (`add_edge`, callgrind). The bytes this changes are the ones the layouts above
+// name: a tiny bucket's slot and count, a run's two counts.
+
+/// An append to the bucket a listed descriptor names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ListedAppend {
+    /// The listed descriptor after it; the bits it leaves to its entry kept as they were.
+    pub(crate) listed: [u8; LISTED_BYTES],
+    /// The new edge's position.
+    pub(crate) position: Position,
+}
+
+// Moved whole through an insert's places: small enough to copy inline on wasm.
+const _: () = assert!(size_of::<ListedAppend>() <= 16);
+
+impl ListedAppend {
+    /// Where the new slot goes in the page store: a run's position in its extent; none for a
+    /// tiny bucket, whose descriptor holds it.
+    #[inline]
+    pub(crate) fn slot(&self) -> Option<ByteOffset> {
+        let [.., e0, e1, e2, e3, e4, e5] = self.listed;
+        (e5 >> KIND_SHIFT == KIND_RUN).then(|| {
+            let first = Extent::decode([e0, e1, e2, e3, e4, e5]).offset().get();
+            ByteOffset::new(first + u64::from(self.position.index() * SLOT_BYTES))
+        })
+    }
+}
+
+/// Where a tiny descriptor's count of slots in use sits in its last byte.
+const TINY_LEN_SHIFT: u32 = 4;
+/// One more of a run's stored and of its live positions, as its packed counts add them.
+const ONE_MORE: u32 = 1 | (1 << RUN_COUNT_BITS);
+const COUNT_MASK: u32 = (1 << RUN_COUNT_BITS) - 1;
+const WIDTH_MASK: u32 = (1 << LISTED_WIDTH_BITS) - 1;
+// A tiny descriptor's slots: bytes 0..4 and 4..8, as the append writes them.
+const _: () = assert!(TINY_SLOTS == 2 && SLOT_BYTES == 4);
+
+/// Appends an edge to `target` at the end of the bucket `listed` names, when that needs neither
+/// memory nor a hole search: a tiny bucket with a free slot, or a run without values with room,
+/// neither holding a tombstone (which an insert may reuse). `None` otherwise: the general path
+/// decides.
+#[inline]
+pub(crate) fn append_listed(listed: [u8; LISTED_BYTES], target: NodeId) -> Option<ListedAppend> {
+    let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9] = listed;
+    let [s0, s1, s2, s3] = Slot::Live(target).encode();
+    match b9 >> KIND_SHIFT {
+        KIND_TINY => {
+            let one = 1 << TINY_LEN_SHIFT;
+            let (listed, at) = match (b9 >> TINY_LEN_SHIFT) & 0b11 {
+                0 => ([s0, s1, s2, s3, b4, b5, b6, b7, b8, b9 + one], 0),
+                1 if u32::from_le_bytes([b0, b1, b2, b3]) != TOMBSTONE => {
+                    ([b0, b1, b2, b3, s0, s1, s2, s3, b8, b9 + one], 1)
+                }
+                _ => return None,
+            };
+            Some(ListedAppend {
+                listed,
+                position: Position::new(at),
+            })
+        }
+        KIND_RUN => {
+            let counts = u32::from_le_bytes([b0, b1, b2, b3]);
+            let stored = counts & COUNT_MASK;
+            let live = (counts >> RUN_COUNT_BITS) & COUNT_MASK;
+            let width = (counts >> (2 * RUN_COUNT_BITS)) & WIDTH_MASK;
+            let extent = Extent::decode([b4, b5, b6, b7, b8, b9]);
+            if width != 0 || stored != live || stored * SLOT_BYTES >= extent.len() {
+                return None;
+            }
+            let [c0, c1, c2, c3] = (counts + ONE_MORE).to_le_bytes();
+            Some(ListedAppend {
+                listed: [c0, c1, c2, c3, b4, b5, b6, b7, b8, b9],
+                position: Position::new(stored),
+            })
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,6 +753,85 @@ mod tests {
         }
     }
 
+    /// Listed descriptor bytes drawn from two random words: a run's counts drawn small, mostly
+    /// equal and mostly without values, so that appends are often admitted and the refusals sit
+    /// at their edges; the rest raw tiny or run bytes.
+    fn drawn_listed(
+        [w0, w1, w2, w3, w4, w5, w6, w7]: [u8; 8],
+        [w8, w9, pick]: [u8; 3],
+    ) -> [u8; LISTED_BYTES] {
+        if pick & 1 == 0 {
+            let kind = if pick & 2 == 0 { 0x3f } else { 0x7f };
+            return [w0, w1, w2, w3, w4, w5, w6, w7, w8, w9 & kind];
+        }
+        let stored = u32::from(w4 % 40);
+        let live = if pick & 2 == 0 {
+            stored
+        } else {
+            u32::from(w5 % 40)
+        };
+        let width = if pick & 4 == 0 {
+            0
+        } else {
+            u32::from(w6 & 0x7f)
+        };
+        let counts = stored | live << RUN_COUNT_BITS | width << (2 * RUN_COUNT_BITS);
+        let [c0, c1, c2, c3] = (counts | u32::from(w7) << 29).to_le_bytes();
+        let last = (w9 & 0x3f) | 1 << KIND_SHIFT;
+        [c0, c1, c2, c3, w4, w5, w6, w7, w8, last]
+    }
+
+    /// Checks [`append_listed`] on `bytes` against the general append; the kind it took, if any.
+    fn check_append(bytes: [u8; LISTED_BYTES], target: NodeId) -> Option<u8> {
+        let before = Descriptor::decode_listed(bytes);
+        let append = append_listed(bytes, target)?;
+        let free = |b: [u8; LISTED_BYTES]| b[LISTED_BYTES - 1] & LISTED_FREE_BITS;
+        assert_eq!(free(append.listed), free(bytes));
+        assert_eq!(append.position.index(), before.stored());
+        let after = Descriptor::decode_listed(append.listed);
+        match before {
+            Descriptor::Tiny(tiny) => {
+                assert_eq!(after, Descriptor::Tiny(tiny.push(Slot::Live(target))));
+                assert_eq!(append.slot(), None);
+            }
+            Descriptor::Run(run) => {
+                let grown = Run {
+                    stored: run.stored + 1,
+                    live: run.live + 1,
+                    ..run
+                };
+                assert_eq!(after, Descriptor::Run(grown));
+                let at = run.extent.offset().get() + u64::from(run.stored) * 4;
+                assert_eq!(append.slot(), Some(ByteOffset::new(at)));
+            }
+            Descriptor::Paged(_) => panic!("a listed paged bucket"),
+        }
+        Some(bytes[LISTED_BYTES - 1] >> KIND_SHIFT)
+    }
+
+    /// [`append_listed`] against the general append on many byte patterns (Kani checks all).
+    #[test]
+    fn listed_appends_match_the_general_append() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()
+        };
+        let mut taken = [0_u32; 2];
+        for _ in 0..200_000 {
+            let word = next();
+            let [w8, w9, pick, ..] = next();
+            let [w0, w1, w2, w3, ..] = word;
+            let target = NodeId::new(u32::from_le_bytes([w0, w1, w2, w3]) >> 1);
+            if let Some(kind) = check_append(drawn_listed(word, [w8, w9, pick]), target) {
+                taken[usize::from(kind)] += 1;
+            }
+        }
+        assert!(taken.iter().all(|&n| n > 100), "{taken:?}");
+    }
+
     #[test]
     fn an_unwritten_descriptor_is_an_empty_tiny_bucket() {
         assert_eq!(Descriptor::decode([0; DESCRIPTOR_BYTES]), Descriptor::EMPTY);
@@ -710,6 +871,84 @@ mod proofs {
         kani::assume(bytes[DESCRIPTOR_BYTES - 1] >> KIND_SHIFT != KIND_HEADER);
         let descriptor = Descriptor::decode(bytes);
         assert_eq!(Descriptor::decode(descriptor.encode()), descriptor);
+    }
+
+    /// The bytes and target an append proof starts from: a listed descriptor of `kind`.
+    fn any_listed(kind: u8) -> ([u8; LISTED_BYTES], NodeId, Descriptor) {
+        let bytes: [u8; LISTED_BYTES] = kani::any();
+        kani::assume(listed_kind(&bytes) == kind);
+        (
+            bytes,
+            NodeId::new(kani::any_where(|index| *index != u32::MAX)),
+            Descriptor::decode_listed(bytes),
+        )
+    }
+
+    /// The bits a listed descriptor leaves to its entry.
+    fn free(bytes: &[u8; LISTED_BYTES]) -> Option<u8> {
+        bytes.last().map(|last| last & LISTED_FREE_BITS)
+    }
+
+    /// An append by a tiny descriptor's bytes ([`append_listed`]) lists what the general append
+    /// makes of the decoded bucket, keeps the bits left to the entry, and is taken only where the
+    /// general append finds a free slot and no hole.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn tiny_listed_appends_match_the_general_append() {
+        let (bytes, target, before) = any_listed(KIND_TINY);
+        let Descriptor::Tiny(tiny) = before else {
+            unreachable!("a tiny kind decodes to a tiny bucket")
+        };
+        let Some(append) = append_listed(bytes, target) else {
+            assert!(tiny.is_full() || before.live() != before.stored());
+            return;
+        };
+        assert_eq!(before.live(), before.stored());
+        assert_eq!(append.position.index(), before.stored());
+        assert_eq!(free(&append.listed), free(&bytes));
+        assert_eq!(append.slot(), None);
+        assert_eq!(
+            Descriptor::decode_listed(append.listed),
+            Descriptor::Tiny(tiny.push(Slot::Live(target)))
+        );
+    }
+
+    /// An append by a run descriptor's bytes ([`append_listed`]) counts one more stored and live
+    /// position, keeps the bits left to the entry, names the slot after the last, and is taken
+    /// only for a run without values, holes, or a full extent.
+    #[kani::proof]
+    fn run_listed_appends_match_the_general_append() {
+        let (bytes, target, before) = any_listed(KIND_RUN);
+        let Descriptor::Run(run) = before else {
+            unreachable!("a run kind decodes to a run")
+        };
+        let Some(append) = append_listed(bytes, target) else {
+            assert!(
+                run.values.is_some()
+                    || run.live != run.stored
+                    || u32::from(run.stored) * SLOT_BYTES >= run.extent.len()
+            );
+            return;
+        };
+        assert!(run.values.is_none() && run.live == run.stored);
+        assert_eq!(append.position.index(), u32::from(run.stored));
+        assert_eq!(free(&append.listed), free(&bytes));
+        let grown = Run {
+            stored: run.stored + 1,
+            live: run.live + 1,
+            ..run
+        };
+        assert_eq!(
+            Descriptor::decode_listed(append.listed),
+            Descriptor::Run(grown)
+        );
+        let first = run.extent.offset().get();
+        assert_eq!(
+            append.slot(),
+            Some(ByteOffset::new(
+                first + u64::from(run.stored) * u64::from(SLOT_BYTES)
+            ))
+        );
     }
 
     /// Any nine bytes of a tiny or run kind decode to a descriptor that lists back to itself.
