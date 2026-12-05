@@ -13,10 +13,10 @@ use crate::bucket::stored::Stored;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
-use crate::id::{Adjacency, Halves, NodeId};
+use crate::id::{Adjacency, Halves, NodeId, NodeState};
 use crate::input::{Edge, EdgeKind, Placement};
 use crate::node::label_bucket_list::EntryAt;
-use crate::node::layout::Layout;
+use crate::node::layout::{Inline, Layout};
 use crate::node::record::Record;
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
@@ -90,20 +90,37 @@ fn add_edge<S: GraphMemories, L: Layout>(
     }
 }
 
-/// Where a half goes: its node's record and its bucket, or where the bucket belongs.
+/// Where a half goes: its bucket, or where the bucket belongs in its node's list. Kept within
+/// 64 bytes, which a move copies inline on wasm: a larger one is a `memory.copy`, and an 80-byte
+/// place (a whole inline record beside a present bucket) cost a batch of hub inserts about a
+/// third more instructions on the IC.
 #[derive(Clone, Copy)]
-struct Place<L: Layout> {
-    /// The node's record when the half was admitted. Only its state is read once the bucket is
-    /// present: inserts into the node's buckets may since have changed its list.
-    record: Record<L>,
-    target: Target,
+enum Place<L: Layout> {
+    /// The bucket's list entry, resolved only where its header matters, and the node's state
+    /// when the half was admitted, which inserts leave.
+    Present(NodeState, EntryAt, Stored),
+    /// Where the bucket belongs, and the node's record, whose list it joins.
+    Absent(EntryAt, Record<L>),
 }
 
-#[derive(Clone, Copy)]
-enum Target {
-    /// The bucket's list entry, resolved only where its header matters.
-    Present(EntryAt, Stored),
-    Absent(EntryAt),
+const _: () = assert!(size_of::<Option<Place<Inline>>>() <= 64);
+
+impl<L: Layout> Place<L> {
+    /// The node's state when the half was admitted.
+    const fn state(&self) -> NodeState {
+        match self {
+            Self::Present(state, _, _) => *state,
+            Self::Absent(_, record) => record.state,
+        }
+    }
+
+    /// The bucket's descriptor, when it exists.
+    const fn stored(&self) -> Option<Stored> {
+        match self {
+            Self::Present(_, _, stored) => Some(*stored),
+            Self::Absent(_, _) => None,
+        }
+    }
 }
 
 /// One half to insert: an entry to `target` in `node`'s bucket `key`.
