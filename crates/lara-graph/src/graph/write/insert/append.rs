@@ -1,5 +1,5 @@
-//! The short path of a directed insert without values: both halves appended to the ends of
-//! buckets that already exist, with no hole to look for, no list entry to add and no index to
+//! The short path of a directed insert without values: each half appended to the end of a bucket
+//! that already exists, or the first of a new bucket, with no hole to look for and no index to
 //! update.
 
 use super::{Half, Place};
@@ -12,10 +12,32 @@ use crate::edge::Writes;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeState};
-use crate::node::label_bucket_list::EntryAt;
+use crate::node::label_bucket_list::{self, EntryAt};
 use crate::node::layout::Layout;
 
-/// A half the short path can take: its bucket's list entry, and its slots.
+/// How the short path places a half.
+#[derive(Clone, Copy)]
+enum Way {
+    /// At the end of its bucket.
+    Append(Room),
+    /// As the first edge of a new bucket, whose list entry it adds.
+    Fresh,
+}
+
+impl Way {
+    /// Extents placing the half can take: one for a new bucket or one that grows.
+    const fn extents(self) -> u32 {
+        match self {
+            Self::Fresh
+            | Self::Append(Room {
+                grows: Grows::Yes, ..
+            }) => 1,
+            Self::Append(_) => 0,
+        }
+    }
+}
+
+/// A bucket the short path appends to: its list entry, and its slots.
 #[derive(Clone, Copy)]
 struct Room {
     entry: EntryAt,
@@ -33,12 +55,12 @@ enum Grows {
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Appends both `halves` of a directed edge of a label without values when each bucket
-    /// already exists as a tiny bucket or a run below a page, without holes. Otherwise changes
-    /// nothing and declines, and the general path decides and reports any error.
+    /// is new, or exists as a tiny bucket or a run below a page, without holes. Otherwise
+    /// changes nothing and declines, and the general path decides and reports any error.
     ///
-    /// Such an insert needs no new list entry, no hole search and no index update, and memory
-    /// only when a bucket grows, which the general path pays for in planning (most of an
-    /// insert's instructions).
+    /// Such an insert needs no hole search and no index update, which the general path pays
+    /// for in planning (most of an insert's instructions); memory only when a bucket grows or
+    /// is new.
     ///
     /// Declining, it leaves in `places` each half's place where it found one, so that admitting
     /// the insert reads no record or list again (on the IC, the second read cost inserts off the
@@ -54,24 +76,49 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return None;
         }
         *places = [self.place(*first).ok(), self.place(*second).ok()];
-        let [Some(r0), Some(r1)] = places.map(|p| p.and_then(room)) else {
+        let [Some(w0), Some(w1)] = places.map(|p| p.and_then(|p| self.way(p))) else {
             return None;
         };
-        let grows = u32::from(r0.grows == Grows::Yes) + u32::from(r1.grows == Grows::Yes);
-        if grows > 0
+        let fresh = u32::from(matches!(w0, Way::Fresh)) + u32::from(matches!(w1, Way::Fresh));
+        let count = w0.extents() + w1.extents();
+        if count > 0
             && self
                 .edges
                 .reserve(Writes::Halves {
                     width: None,
-                    count: grows,
+                    count,
                     batches: 0,
-                    lists: 0,
+                    lists: label_bucket_list::PAGES_PER_ADD * fresh,
                 })
                 .is_err()
         {
             return None;
         }
-        Some([self.append_at(first, r0), self.append_at(second, r1)])
+        let [Some(p0), Some(p1)] = *places else {
+            return None;
+        };
+        Some([self.place_at(first, p0, w0), self.place_at(second, p1, w1)])
+    }
+
+    /// How the short path places a half at `place`, if it can.
+    fn way(&self, place: Place<L>) -> Option<Way> {
+        match place {
+            Place::Present(..) => room(place).map(Way::Append),
+            Place::Absent(_, record) => (record.state == NodeState::Live
+                && label_bucket_list::has_room(&self.edges.store().pages(), record.list, 1))
+            .then_some(Way::Fresh),
+        }
+    }
+
+    /// Places `half` the short way.
+    fn place_at(&mut self, half: &Half, place: Place<L>, way: Way) -> EdgeRef {
+        match way {
+            Way::Append(room) => self.append_at(half, room),
+            Way::Fresh => {
+                let (edge, _) = self.insert_half_place(*half, place, (Spot::End, None), None);
+                edge
+            }
+        }
     }
 
     /// Appends `half` at the end of its bucket, which has room, and publishes the bucket.

@@ -133,7 +133,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 
     /// Applies one admitted half within reserved memory. Cannot fail.
-    fn insert_half_place(
+    pub(super) fn insert_half_place(
         &mut self,
         half: Half,
         place: Place<L>,
