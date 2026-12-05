@@ -261,10 +261,9 @@ impl EntryAt {
         if self.place & IN_RECORD == 0 {
             return Holder::Pages;
         }
-        u32::try_from(self.place & !IN_RECORD).map_or_else(
-            |_| corrupt("a record entry's node"),
-            |v| Holder::Record(NodeId::new(v)),
-        )
+        // The node's index is the low four bytes, as `inline` keeps it.
+        let [v0, v1, v2, v3, ..] = self.place.to_le_bytes();
+        Holder::Record(NodeId::new(u32::from_le_bytes([v0, v1, v2, v3])))
     }
 
     /// The entry's byte offset in the page store.

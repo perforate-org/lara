@@ -55,6 +55,11 @@ pub(in crate::bucket::target_index::leaf) fn raise_each(
 
 /// [`raise`] by `by` on `code` (padded).
 fn raise_in(e: &Entry, code: Vec<u8>, key: (u32, u32), by: u32) -> Option<Patched> {
+    // A block wider than the segment codes is in no posting of it, and cannot be added: known
+    // before scanning the code.
+    if bits_of(block_code(key.1, e.first.1)) > e.w {
+        return None;
+    }
     let spot = spot_of(e, &code, key)?;
     let total = e.total.checked_add(by)?;
     match spot {
@@ -107,7 +112,8 @@ fn inserted(
     } else {
         count_bits(count) <= e.c
     };
-    if e.n >= SEGMENT_MAX || bits_of(block) > e.w || !counted {
+    // The block's width was checked by `raise_in`.
+    if e.n >= SEGMENT_MAX || !counted {
         return None;
     }
     let rest = next.map_or(e.bits, |(_, gap_end)| gap_end);
