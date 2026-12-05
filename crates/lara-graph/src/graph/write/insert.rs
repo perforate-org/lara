@@ -1,11 +1,13 @@
 //! Inserting edges: every half or none, each with its value when the label has a width.
 //!
-//! [`admit`] checks an insert before anything changes, [`apply`] plans, reserves and writes its
-//! halves, [`batch`] runs [`Graph::add_edges`] over the caches in [`cache`].
+//! [`append`] takes the common directed insert on a short path; otherwise [`admit`] checks an
+//! insert before anything changes, [`apply`] plans, reserves and writes its halves, [`batch`] runs [`Graph::add_edges`] over the caches in [`cache`].
 
 mod admit;
+mod append;
 mod apply;
 mod batch;
+
 mod cache;
 
 use crate::bucket::LabelBucketKey;
@@ -67,12 +69,16 @@ fn add_edge<S: GraphMemories, L: Layout>(
 ) -> Result<Halves, Error> {
     match edge.kind() {
         EdgeKind::Directed => {
-            let ([first, second], _) = graph.insert_halves_with(
-                Half::directed(&edge, placement),
-                edge.bytes(),
-                &[None; 2],
-                None,
-            )?;
+            let halves = Half::directed(&edge, placement);
+            let mut cached = [None; 2];
+            if edge.bytes().is_empty()
+                && graph.value_schema(edge.label(), edge.bytes()) == Ok(None)
+                && let Some([first, second]) = graph.append_short(&halves, &mut cached)
+            {
+                return Ok(Halves::of(first, second));
+            }
+            let ([first, second], _) =
+                graph.insert_halves_with(halves, edge.bytes(), &cached, None)?;
             Ok(Halves::of(first, second))
         }
         EdgeKind::Undirected => match Half::undirected(&edge, placement) {
