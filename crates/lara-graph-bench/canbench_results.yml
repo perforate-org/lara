@@ -121,15 +121,15 @@ benches:
   bulk_hub_4096:
     total:
       calls: 1
-      instructions: 14790911
-      heap_increase: 8
+      instructions: 10297997
+      heap_increase: 7
       stable_memory_increase: 0
     scopes: {}
   bulk_hub_65536:
     total:
       calls: 1
-      instructions: 254493843
-      heap_increase: 133
+      instructions: 162734713
+      heap_increase: 118
       stable_memory_increase: 0
     scopes: {}
   churn_fresh_1024:
@@ -156,7 +156,7 @@ benches:
   churn_turned_compacting_1024:
     total:
       calls: 1
-      instructions: 19931788
+      instructions: 19931786
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -569,14 +569,14 @@ benches:
   hub_insert_mixed_4096:
     total:
       calls: 1
-      instructions: 28393474
+      instructions: 28393472
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   hub_insert_mixed_4096_batched:
     total:
       calls: 1
-      instructions: 29828430
+      instructions: 29828428
       heap_increase: 2
       stable_memory_increase: 0
     scopes: {}

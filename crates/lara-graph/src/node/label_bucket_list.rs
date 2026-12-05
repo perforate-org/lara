@@ -700,6 +700,25 @@ pub(crate) fn set_inline<L: Layout>(
         .unwrap_or_else(|| corrupt("an inline list of a layout without one"))
 }
 
+/// Most entries [`whole`] builds a list of: one leaf's.
+pub(crate) const MOST_WHOLE: usize = LEAF_ENTRIES;
+
+/// A list of `entries`, sorted by key and at most [`MOST_WHOLE`], built whole rather than one
+/// [`add`] at a time: inline when a record of `layout` holds them, else flat.
+pub(crate) fn whole<M: Memory, L: Layout>(
+    store: &mut PageStore<M>,
+    entries: &[(LabelBucketKey, Stored)],
+) -> Result<LabelBucketList<L>, WriteError> {
+    if entries.is_empty() || entries.len() > MOST_WHOLE {
+        corrupt("a whole list of no entries or more than a leaf");
+    }
+    let all: Vec<[u8; ENTRY_BYTES]> = entries
+        .iter()
+        .map(|(key, stored)| encode_entry(*key, stored))
+        .collect();
+    held(&all).map_or_else(|| flat_of(store, &all), Ok)
+}
+
 /// Adds a bucket for `key` at `gap` to a list in a record of `layout`. Returns the list's new
 /// reference; on error the old list is unchanged. The caller checks [`has_room`] first.
 pub(crate) fn add<M: Memory, L: Layout>(

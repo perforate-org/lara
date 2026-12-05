@@ -30,13 +30,14 @@ impl Side {
     }
 }
 
-/// One half of an input edge before positions are assigned.
+/// One half of an input edge before positions are assigned: 16 bytes, since bulk load sorts
+/// two per edge.
+#[derive(Clone, Copy)]
 pub(super) struct Half {
     pub(super) node: NodeId,
     pub(super) key: LabelBucketKey,
     pub(super) target: NodeId,
     pub(super) edge: u32,
-    side: Side,
 }
 
 impl BuiltHalf for Half {
@@ -46,25 +47,39 @@ impl BuiltHalf for Half {
 }
 
 impl Half {
-    /// The `side` half of input edge `edge`, held by `node` and pointing at `target`.
-    const fn new(
-        edge: u32,
-        side: Side,
-        key: LabelBucketKey,
-        (node, target): (NodeId, NodeId),
-    ) -> Self {
+    /// The half of input edge `edge` held by `node` and pointing at `target`.
+    const fn new(edge: u32, key: LabelBucketKey, (node, target): (NodeId, NodeId)) -> Self {
         Self {
             node,
             key,
             target,
             edge,
-            side,
+        }
+    }
+
+    /// Which half of its edge this is: a directed edge's outgoing half and an undirected
+    /// edge's half at its higher end are canonical.
+    fn side(&self) -> Side {
+        match self.key.direction {
+            Direction::Outgoing => Side::Canonical,
+            Direction::Undirected if self.node >= self.target => Side::Canonical,
+            Direction::Incoming | Direction::Undirected => Side::Other,
         }
     }
 
     /// The column of the half's position in the positions table.
-    const fn column(&self) -> usize {
-        self.side.column()
+    fn column(&self) -> usize {
+        self.side().column()
+    }
+
+    /// Whether two halves belong to the same node.
+    fn same_node(&self, other: &Self) -> bool {
+        self.node == other.node
+    }
+
+    /// The node's index, as a slot in a table of nodes.
+    fn node_slot(&self) -> Option<usize> {
+        usize::try_from(self.node.index()).ok()
     }
 
     /// Whether two halves belong to the same label bucket of the same node.
@@ -73,75 +88,194 @@ impl Half {
     }
 }
 
-/// Splits `edges` into halves sorted by node and label bucket key.
-pub(super) fn split(edges: &[Edge<'_>]) -> Vec<Half> {
-    let mut halves: Vec<Half> = Vec::with_capacity(edges.len() * 2);
-    for (edge_index, edge) in edges.iter().enumerate() {
-        push_halves(
-            &mut halves,
-            edge,
-            u32::try_from(edge_index).unwrap_or(u32::MAX),
-        );
+/// Splits `edges` into halves sorted by node and label bucket key, keeping input order within a
+/// bucket, with each half's position in its bucket as a table of `[canonical, other]` per edge.
+/// Every edge's ends are nodes below `node_count`.
+///
+/// Node ids are dense, so this is a counting sort by node, label and direction: one pass counts
+/// each group's halves, a second writes each half straight to its place and its position to its
+/// edge's row. A group is then a bucket. Past [`DENSE_LABELS`] distinct labels, groups are by
+/// node and direction only, and a node with several labels is sorted by key afterwards.
+pub(super) fn split(edges: &[Edge<'_>], node_count: u32) -> (Vec<Half>, Vec<[u32; 2]>) {
+    let Some(first) = edges.first() else {
+        return (Vec::new(), Vec::new());
+    };
+    let grouping = Grouping::of(edges);
+    let (mut groups, total) = grouping.counted(edges, node_count);
+    let mut placeholder = None;
+    each_half(first, 0, |half| placeholder = placeholder.or(Some(half)));
+    let placeholder = placeholder.unwrap_or_else(|| corrupt("an edge without halves"));
+    // Scattered writes rather than gathered reads: a write that misses the cache does not
+    // stall the next one.
+    let mut halves = alloc::vec![placeholder; total];
+    let mut positions = alloc::vec![[UNASSIGNED; 2]; edges.len()];
+    for ((edge_index, edge), row) in edges.iter().enumerate().zip(&mut positions) {
+        let index = u32::try_from(edge_index).unwrap_or(u32::MAX);
+        each_half(edge, index, |half| {
+            let group = grouping.group(&mut groups, &half);
+            let [start, placed] = *group;
+            group[1] = placed.saturating_add(1);
+            let at = usize::try_from(start.saturating_add(placed)).unwrap_or(usize::MAX);
+            if let Some(dst) = halves.get_mut(at) {
+                *dst = half;
+            }
+            if let Some(cell) = row.get_mut(half.column()) {
+                *cell = placed;
+            }
+        });
     }
-    halves.sort_by_key(|half| (half.node, half.key));
-    halves
+    grouping.settle(&mut halves, &mut positions);
+    (halves, positions)
 }
 
-/// Pushes the halves of one edge; an undirected self-loop has one.
-fn push_halves(halves: &mut Vec<Half>, edge: &Edge<'_>, index: u32) {
+/// Sorts by key each node whose groups mix labels, giving its halves their positions again.
+fn sort_mixed_nodes(halves: &mut [Half], positions: &mut [[u32; 2]]) {
+    for node in halves.chunk_by_mut(Half::same_node) {
+        if !node.is_sorted_by_key(|half| half.key) {
+            node.sort_by_key(|half| half.key);
+            give_positions(node, positions);
+        }
+    }
+}
+
+/// Distinct labels up to which bulk load groups halves by label as well.
+const DENSE_LABELS: usize = 16;
+
+/// The directions a node's halves are grouped by.
+const DIRECTIONS: usize = 3;
+
+/// How [`split`] numbers a half's group.
+struct Grouping {
+    /// Each label's rank among the input's labels, when there are few enough to group by.
+    ranks: Option<Vec<u8>>,
+    /// Groups per node.
+    per_node: usize,
+}
+
+impl Grouping {
+    /// The grouping for `edges`: by label as well when they have few distinct labels.
+    fn of(edges: &[Edge<'_>]) -> Self {
+        let mut seen: Vec<u16> = Vec::new();
+        for edge in edges {
+            let label = edge.label().get();
+            if seen.last() != Some(&label) && !seen.contains(&label) {
+                if seen.len() == DENSE_LABELS {
+                    return Self {
+                        ranks: None,
+                        per_node: DIRECTIONS,
+                    };
+                }
+                seen.push(label);
+            }
+        }
+        seen.sort_unstable();
+        let mut ranks = alloc::vec![0u8; usize::from(u16::MAX) + 1];
+        for (rank, &label) in seen.iter().enumerate() {
+            if let Some(cell) = ranks.get_mut(usize::from(label)) {
+                *cell = u8::try_from(rank).unwrap_or(u8::MAX);
+            }
+        }
+        Self {
+            ranks: Some(ranks),
+            per_node: seen.len().saturating_mul(DIRECTIONS),
+        }
+    }
+
+    /// Puts placed halves in key order: groups by label already are, while without them a
+    /// node whose labels mix is sorted by key and its halves given their positions again.
+    fn settle(&self, halves: &mut [Half], positions: &mut [[u32; 2]]) {
+        if self.ranks.is_none() {
+            sort_mixed_nodes(halves, positions);
+        }
+    }
+
+    /// Each group's counters for `edges` over `node_count` nodes, `[start, 0]` with groups laid
+    /// end to end, and the number of halves.
+    fn counted(&self, edges: &[Edge<'_>], node_count: u32) -> (Vec<[u32; 2]>, usize) {
+        let groups = usize::try_from(node_count)
+            .unwrap_or(0)
+            .saturating_mul(self.per_node);
+        // Per group: where its halves start, then how many are placed.
+        let mut groups: Vec<[u32; 2]> = alloc::vec![[0; 2]; groups];
+        let mut total = 0usize;
+        for edge in edges {
+            each_half(edge, 0, |half| {
+                let group = self.group(&mut groups, &half);
+                group[0] = group[0].saturating_add(1);
+                total += 1;
+            });
+        }
+        let mut start = 0u32;
+        for group in &mut groups {
+            let count = group[0];
+            *group = [start, 0];
+            start = start.saturating_add(count);
+        }
+        (groups, total)
+    }
+
+    /// The counters of `half`'s group: its node, then its label's rank, then its direction, so
+    /// that groups run in key order.
+    fn group<'g>(&self, groups: &'g mut [[u32; 2]], half: &Half) -> &'g mut [u32; 2] {
+        let direction = match half.key.direction {
+            Direction::Outgoing => 0,
+            Direction::Incoming => 1,
+            Direction::Undirected => 2,
+        };
+        let rank = self.ranks.as_ref().map_or(0, |ranks| {
+            ranks
+                .get(usize::from(half.key.label.get()))
+                .map_or(0, |&rank| usize::from(rank))
+        });
+        half.node_slot()
+            .and_then(|node| node.checked_mul(self.per_node))
+            .map(|base| base + rank * DIRECTIONS + direction)
+            .and_then(|at| groups.get_mut(at))
+            .unwrap_or_else(|| corrupt("a bulk half beyond the node count"))
+    }
+}
+
+/// Gives each of a node's halves, sorted by key, its position within its bucket in `positions`.
+fn give_positions(node: &[Half], positions: &mut [[u32; 2]]) {
+    for bucket in node.chunk_by(Half::same_bucket) {
+        for (offset, half) in bucket.iter().enumerate() {
+            if let Some(cell) = positions
+                .get_mut(usize::try_from(half.edge).unwrap_or(usize::MAX))
+                .and_then(|row| row.get_mut(half.column()))
+            {
+                *cell = u32::try_from(offset).unwrap_or(u32::MAX);
+            }
+        }
+    }
+}
+
+/// Calls `f` with each half of `edge`, input edge `index`; an undirected self-loop has one.
+fn each_half(edge: &Edge<'_>, index: u32, mut f: impl FnMut(Half)) {
     let key = |direction| LabelBucketKey {
         label: edge.label(),
         direction,
     };
     match edge.kind() {
         EdgeKind::Directed => {
-            let out = Half::new(
+            f(Half::new(
                 index,
-                Side::Canonical,
                 key(Direction::Outgoing),
                 (edge.from(), edge.to()),
-            );
-            let into = Half::new(
+            ));
+            f(Half::new(
                 index,
-                Side::Other,
                 key(Direction::Incoming),
                 (edge.to(), edge.from()),
-            );
-            halves.push(out);
-            halves.push(into);
+            ));
         }
         EdgeKind::Undirected => {
             let (low, high) = (edge.from().min(edge.to()), edge.from().max(edge.to()));
-            halves.push(Half::new(
-                index,
-                Side::Canonical,
-                key(Direction::Undirected),
-                (high, low),
-            ));
+            f(Half::new(index, key(Direction::Undirected), (high, low)));
             if low != high {
-                halves.push(Half::new(
-                    index,
-                    Side::Other,
-                    key(Direction::Undirected),
-                    (low, high),
-                ));
+                f(Half::new(index, key(Direction::Undirected), (low, high)));
             }
         }
     }
-}
-
-/// Gives each half its position within its bucket, in input order, as a table of
-/// `[canonical, other]` per edge.
-#[expect(clippy::indexing_slicing, reason = "every half names an input edge")]
-pub(super) fn positions(halves: &[Half], edge_count: usize) -> Vec<[u32; 2]> {
-    let mut positions = alloc::vec![[UNASSIGNED; 2]; edge_count];
-    for bucket in halves.chunk_by(Half::same_bucket) {
-        for (offset, half) in bucket.iter().enumerate() {
-            let at = u32::try_from(offset).unwrap_or(u32::MAX);
-            positions[usize::try_from(half.edge).unwrap_or(0)][half.column()] = at;
-        }
-    }
-    positions
 }
 
 /// The [`Halves`] of every edge, from the positions table.
