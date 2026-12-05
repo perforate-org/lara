@@ -1072,13 +1072,16 @@ mod proofs {
         assert_eq!(Stored::decode(listed_of(&entry)), stored);
     }
 
-    /// Any reference bytes of a known shape in layout `L` decode to a list reference that
-    /// encodes back to itself.
+    /// Any reference bytes of a known shape in layout `L` decode to a list reference and a
+    /// filter that encode back to themselves.
     fn references_round_trip_in<L: Layout>() {
         let bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES] = kani::any();
         kani::assume(known_shape(L::LAYOUT, bytes.first().copied().unwrap_or(0)));
         let list = decode_ref::<L>(bytes);
-        assert_eq!(decode_ref::<L>(encode_ref(list)), list);
+        let filter = decode_filter::<L>(bytes);
+        let again = encode_ref(list, filter);
+        assert_eq!(decode_ref::<L>(again), list);
+        assert_eq!(decode_filter::<L>(again), filter);
     }
 
     #[kani::proof]
