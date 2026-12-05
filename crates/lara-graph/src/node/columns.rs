@@ -88,6 +88,23 @@ fn cell_of<M: Memory>(view: &Pages<'_, M>, blocks: Plane, b: u32) -> Option<Cell
     Cell::decode(bytes)
 }
 
+/// Calls `f` with each block in `span` that has values, and its cell, ascending, until it breaks.
+fn visit_cells<M: Memory, B>(
+    view: &Pages<'_, M>,
+    blocks: Plane,
+    span: (u32, u32),
+    mut f: impl FnMut(u32, Cell) -> ControlFlow<B>,
+) -> Option<B> {
+    values::visit_stored(view, blocks, CELL, span, |at, bytes| {
+        for (b, cell) in (at..).zip(bytes.as_chunks::<CELL_BYTES>().0) {
+            if let Some(cell) = Cell::decode(*cell) {
+                f(b, cell)?;
+            }
+        }
+        ControlFlow::Continue(())
+    })
+}
+
 /// The declared columns, in column order, and the directory that stores them.
 pub(crate) struct Columns {
     sorted: Vec<(Column, Declared)>,
@@ -334,29 +351,19 @@ impl Columns {
         let declared = self.find(column)?;
         let width = declared.width;
         let span = (from / BLOCK_NODES, end.div_ceil(BLOCK_NODES));
-        let mut cells = Vec::new();
-        values::visit_stored(view, declared.blocks, CELL, span, |at, bytes| {
-            for (b, cell) in (at..).zip(bytes.as_chunks::<CELL_BYTES>().0) {
-                if let Some(cell) = Cell::decode(*cell) {
-                    cells.push((b, cell));
-                }
-            }
-            ControlFlow::<()>::Continue(())
-        });
-        for (b, cell) in cells {
+        let wanted = from..end;
+        Ok(visit_cells(view, declared.blocks, span, |b, cell| {
             let base = b * BLOCK_NODES;
             let found = block::visit(view, cell, width, &mut |offset, value| {
                 let index = base + u32::from(offset);
-                if index < from || index >= end {
-                    return ControlFlow::Continue(());
+                if wanted.contains(&index) {
+                    f(NodeId::new(index), value)
+                } else {
+                    ControlFlow::Continue(())
                 }
-                f(NodeId::new(index), value)
             });
-            if found.is_some() {
-                return Ok(found);
-            }
-        }
-        Ok(None)
+            found.map_or(ControlFlow::Continue(()), ControlFlow::Break)
+        }))
     }
 
     /// Releases up to `budget` of `column`'s blocks, lowest first; once none is left, the column
@@ -370,21 +377,17 @@ impl Columns {
         let declared = self.find(column)?;
         let mut found = Vec::new();
         let limit = usize::try_from(budget.get()).unwrap_or(usize::MAX);
-        values::visit_stored(
+        visit_cells(
             &lists.pages(),
             declared.blocks,
-            CELL,
             (0, MAX_BLOCKS),
-            |at, bytes| {
-                for (b, cell) in (at..).zip(bytes.as_chunks::<CELL_BYTES>().0) {
-                    if let Some(cell) = Cell::decode(*cell) {
-                        found.push((b, cell));
-                        if found.len() >= limit {
-                            return ControlFlow::Break(());
-                        }
-                    }
+            |b, cell| {
+                found.push((b, cell));
+                if found.len() >= limit {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
                 }
-                ControlFlow::Continue(())
             },
         );
         let Some(&(last, _)) = found.last() else {
@@ -421,12 +424,8 @@ impl Columns {
         let mut out = values::extents(view, self.directory);
         for &(_, declared) in &self.sorted {
             out.extend(values::extents(view, declared.blocks));
-            values::visit_stored(view, declared.blocks, CELL, (0, MAX_BLOCKS), |_, bytes| {
-                for cell in bytes.as_chunks::<CELL_BYTES>().0 {
-                    if let Some(cell) = Cell::decode(*cell) {
-                        out.extend(block::checked_extents(view, cell, declared.width));
-                    }
-                }
+            visit_cells(view, declared.blocks, (0, MAX_BLOCKS), |_, cell| {
+                out.extend(block::checked_extents(view, cell, declared.width));
                 ControlFlow::<()>::Continue(())
             });
         }

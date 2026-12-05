@@ -49,12 +49,14 @@ use crate::id::Width;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{ByteClass, EXTENT_BYTES, Extent, PageStore, Pages};
-use alloc::vec;
 use alloc::vec::Vec;
 use bits::Bits;
+pub(crate) use coding::int;
+use coding::{Coding, numeric, put_int};
 use core::ops::ControlFlow;
 
 mod bits;
+mod coding;
 mod edit;
 
 pub(crate) use edit::{Cleared, Written, clear, set};
@@ -71,8 +73,6 @@ pub(crate) const CELL: Width = match Width::new(40) {
     Some(width) => width,
     None => panic!("a cell is forty bytes"),
 };
-/// The widest value compared as an integer.
-const NUMERIC_BYTES: u16 = 8;
 /// Pages one block's values can take, apart from its plane's nodes: a page for values up to
 /// eight bytes, else a page per `⌊4096 / width⌋` of them.
 fn value_pages(width: Width) -> u32 {
@@ -88,11 +88,6 @@ const _: () = assert!(ROOT_BYTES == 7 && EXTENT_BYTES == 6);
 
 const KIND_EVERY: u8 = 1;
 const KIND_MARKED: u8 = 2;
-const CODING_SAME: u8 = 0;
-const CODING_BIT: u8 = 1;
-const CODING_BYTES: u8 = 2;
-const CODING_WHOLE: u8 = 10;
-
 /// Which of a block's ids hold a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Presence {
@@ -100,75 +95,6 @@ pub(crate) enum Presence {
     Every,
     /// Those whose bit is set in the bitmap at the extent.
     Marked(Extent),
-}
-
-/// How a block stores its values.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Coding {
-    /// All equal the smallest: nothing stored.
-    Same,
-    /// The smallest or one more: a bit each.
-    Bit,
-    /// The value less the smallest in this many bytes, 1 to 8.
-    Bytes(u8),
-    /// The value itself, for values wider than eight bytes.
-    Whole,
-}
-
-impl Coding {
-    /// The values plane's cell width, if values are stored.
-    fn cell(self, width: Width) -> Option<Width> {
-        match self {
-            Self::Same => None,
-            Self::Bit => Width::new(1),
-            Self::Bytes(n) => Width::new(u16::from(n)),
-            Self::Whole => Some(width),
-        }
-    }
-
-    fn code(self) -> u8 {
-        match self {
-            Self::Same => CODING_SAME,
-            Self::Bit => CODING_BIT,
-            Self::Bytes(n) => CODING_BYTES + n - 1,
-            Self::Whole => CODING_WHOLE,
-        }
-    }
-
-    fn decode(code: u8) -> Self {
-        match code {
-            CODING_SAME => Self::Same,
-            CODING_BIT => Self::Bit,
-            CODING_WHOLE => Self::Whole,
-            n if (CODING_BYTES..CODING_BYTES + 8).contains(&n) => Self::Bytes(n - CODING_BYTES + 1),
-            _ => corrupt("column block coding"),
-        }
-    }
-
-    /// Whether `n` (a value as an integer) is stored in this coding beside the smallest `low`.
-    fn holds(self, low: u64, n: u64) -> bool {
-        let Some(spread) = n.checked_sub(low) else {
-            return false;
-        };
-        match self {
-            Self::Same => spread == 0,
-            Self::Bit => spread <= 1,
-            Self::Bytes(bytes) => bytes >= 8 || spread >> (8 * u32::from(bytes)) == 0,
-            Self::Whole => true,
-        }
-    }
-
-    /// The narrowest coding of values from `low` to `high`.
-    fn of_spread(low: u64, high: u64) -> Self {
-        match high - low {
-            0 => Self::Same,
-            1 => Self::Bit,
-            spread => {
-                let bits = u64::BITS - spread.leading_zeros();
-                Self::Bytes(u8::try_from(bits.div_ceil(8)).unwrap_or(8))
-            }
-        }
-    }
 }
 
 /// A block with values, as its cell tells.
@@ -249,28 +175,6 @@ impl Cell {
     }
 }
 
-/// A value up to eight bytes as a big-endian unsigned integer.
-pub(crate) fn int(value: &[u8]) -> u64 {
-    let mut be = [0u8; 8];
-    if let Some(dst) = be.get_mut(8usize.saturating_sub(value.len())..) {
-        dst.copy_from_slice(value.get(..dst.len()).unwrap_or(&[]));
-    }
-    u64::from_be_bytes(be)
-}
-
-/// Writes `n` big-endian into `out`, whose length is the value's width.
-fn put_int(n: u64, out: &mut [u8]) {
-    let be = n.to_be_bytes();
-    if let Some(src) = be.get(8usize.saturating_sub(out.len())..) {
-        out.copy_from_slice(src);
-    }
-}
-
-/// Whether values of `width` are compared as integers.
-fn numeric(width: Width) -> bool {
-    width.get() <= NUMERIC_BYTES
-}
-
 /// A block's present values, decoded: offsets in the block, ascending, and the values back to
 /// back, `width` bytes each.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -286,7 +190,7 @@ impl Entries {
     }
 
     /// Each offset and its value.
-    pub(crate) fn iter(&self, width: Width) -> impl Iterator<Item = (u16, &[u8])> {
+    pub(crate) fn iter(&self, width: Width) -> impl ExactSizeIterator<Item = (u16, &[u8])> {
         let w = usize::from(width.get());
         self.offsets
             .iter()
@@ -549,24 +453,9 @@ fn store_values<M: Memory>(
 ) -> Result<Plane, WriteError> {
     match coding {
         Coding::Same => Ok(Plane::Empty),
-        Coding::Bit => {
-            let mut bits = vec![0u8; entries.len().div_ceil(8)];
-            for (k, (_, v)) in entries.iter(width).enumerate() {
-                if int(v) > low
-                    && let Some(b) = bits.get_mut(k / 8)
-                {
-                    *b |= 1 << (k % 8);
-                }
-            }
-            values::run_of(store, &bits)
-        }
-        Coding::Bytes(n) => {
-            let mut cells = Vec::with_capacity(entries.len() * usize::from(n));
-            for (_, v) in entries.iter(width) {
-                let delta = (int(v) - low).to_le_bytes();
-                cells.extend_from_slice(delta.get(..usize::from(n)).unwrap_or(&[]));
-            }
-            values::run_of(store, &cells)
+        Coding::Bit | Coding::Bytes(_) => {
+            let ints = entries.iter(width).map(|(_, v)| int(v));
+            values::run_of(store, &coding.pack(ints, low))
         }
         Coding::Whole => {
             let w = usize::from(width.get());
@@ -654,14 +543,5 @@ mod proofs {
             high: kani::any(),
         };
         assert_eq!(Cell::decode(Cell::encode(Some(cell))), Some(cell));
-    }
-
-    /// The narrowest coding of a spread holds both its ends.
-    #[kani::proof]
-    fn a_spread_coding_holds_its_ends() {
-        let (low, high): (u64, u64) = (kani::any(), kani::any());
-        kani::assume(low <= high);
-        let coding = Coding::of_spread(low, high);
-        assert!(coding.holds(low, low) && coding.holds(low, high));
     }
 }
