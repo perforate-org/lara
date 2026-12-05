@@ -255,10 +255,10 @@ pub(super) fn add<M: Memory, L: Layout>(
             store,
             target.page.offset(),
             target.entries(),
-            gap.index,
+            gap.index(),
             (key, d),
         );
-        let first = if gap.index == 0 { key } else { target.first };
+        let first = if gap.index() == 0 { key } else { target.first };
         let next = Leaf {
             first,
             count: target.count + 1,
@@ -278,7 +278,7 @@ pub(super) fn add<M: Memory, L: Layout>(
     };
     txn.commit();
     let mut all = read_entries(&store.pages(), target.page.offset(), target.entries());
-    all.insert(gap.index.min(all.len()), (key, *d));
+    all.insert(gap.index().min(all.len()), (key, *d));
     let (left, right) = all.split_at(all.len() / 2);
     write_entries(store, target.page, left);
     write_entries(store, page, right);
@@ -305,8 +305,8 @@ pub(super) fn remove<M: Memory, L: Layout>(
     let l = usize::from(entry.leaf());
     let target = leaf(&leaves, l);
     if target.count > 1 {
-        shift_out(store, target.page.offset(), target.entries(), entry.index);
-        let first = if entry.index == 0 {
+        shift_out(store, target.page.offset(), target.entries(), entry.index());
+        let first = if entry.index() == 0 {
             let (key, _) = read_entries(&store.pages(), target.page.offset(), 1)
                 .first()
                 .copied()

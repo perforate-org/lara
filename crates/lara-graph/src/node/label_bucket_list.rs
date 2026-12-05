@@ -202,16 +202,25 @@ enum Shape<L: Layout> {
 }
 
 /// Where an entry is, or where a new one belongs: in the page store, leaf `leaf` (0 for a flat
-/// list), entry `index` in it, at byte offset `at`; or entry `index` of a node's record.
+/// list), entry `index` in it, at byte offset `at`; or entry `index` of a node's record. Sixteen
+/// bytes, so that a found bucket with its entry stays small to copy: on wasm a copy past 64 bytes
+/// is a `memory.copy`, which the IC charges several times an inline one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EntryAt {
+    /// The entry's byte offset in the page store; or, with [`IN_RECORD`] set, the node whose
+    /// record holds it.
+    place: u64,
     /// The leaf, and in the top two bits the key's direction, which [`set`] keeps beside the
     /// descriptor it writes: a field of its own made every lookup's copies of this larger.
     leaf_and_direction: u16,
-    holder: Holder,
-    index: usize,
-    at: ByteOffset,
+    index: u16,
 }
+
+const _: () = assert!(size_of::<EntryAt>() == 16);
+
+/// The bit of [`EntryAt`]'s place that marks an entry in a node's record: above any byte offset
+/// a memory holds.
+const IN_RECORD: u64 = 1 << 63;
 
 /// What holds an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,26 +238,49 @@ const _: () = assert!(tiered::TOP_ENTRIES < 1 << LEAF_DIRECTION_SHIFT);
 impl EntryAt {
     fn new(leaf: u16, index: usize, at: ByteOffset, key: LabelBucketKey) -> Self {
         let [_, _, direction] = key.encode();
+        if at.get() & IN_RECORD != 0 {
+            corrupt("a list entry past the address space");
+        }
         Self {
+            place: at.get(),
             leaf_and_direction: leaf | (u16::from(direction) << LEAF_DIRECTION_SHIFT),
-            holder: Holder::Pages,
-            index,
-            at,
+            index: u16::try_from(index).unwrap_or_else(|_| corrupt("a list entry's index")),
         }
     }
 
     /// Entry `index` of `node`'s record.
     fn inline(node: NodeId, index: usize, key: LabelBucketKey) -> Self {
         Self {
-            holder: Holder::Record(node),
+            place: IN_RECORD | u64::from(node.index()),
             ..Self::new(0, index, ByteOffset::new(0), key)
         }
     }
 
+    /// What holds the entry.
+    fn holder(self) -> Holder {
+        if self.place & IN_RECORD == 0 {
+            return Holder::Pages;
+        }
+        u32::try_from(self.place & !IN_RECORD).map_or_else(
+            |_| corrupt("a record entry's node"),
+            |v| Holder::Record(NodeId::new(v)),
+        )
+    }
+
+    /// The entry's byte offset in the page store.
+    const fn at(self) -> ByteOffset {
+        ByteOffset::new(self.place)
+    }
+
+    /// The entry's index in its leaf or record.
+    fn index(self) -> usize {
+        usize::from(self.index)
+    }
+
     /// The node whose record holds the entry, if a record does: publishing it rewrites that
     /// record ([`set_inline`]) rather than the page store ([`set`]).
-    pub(crate) const fn in_record(self) -> Option<NodeId> {
-        match self.holder {
+    pub(crate) fn in_record(self) -> Option<NodeId> {
+        match self.holder() {
             Holder::Pages => None,
             Holder::Record(node) => Some(node),
         }
@@ -742,7 +774,7 @@ pub(crate) fn set<M: Memory>(store: &mut PageStore<M>, entry: EntryAt, d: &Store
         corrupt("an inline entry set in the page store");
     }
     store.write(
-        ByteOffset::new(entry.at.get() + 2),
+        ByteOffset::new(entry.at().get() + 2),
         &with_direction(d, entry.direction_bits()),
     );
 }
@@ -757,7 +789,7 @@ pub(crate) fn set_inline<L: Layout>(
     let Some(LabelBucketList(Shape::Inline(inline))) = list else {
         corrupt("an inline entry outside an inline list");
     };
-    inline_list(unpack::<L>(inline).set(entry.index, d, entry.direction_bits()))
+    inline_list(unpack::<L>(inline).set(entry.index(), d, entry.direction_bits()))
         .unwrap_or_else(|| corrupt("an inline list of a layout without one"))
 }
 
@@ -771,17 +803,17 @@ pub(crate) fn add<M: Memory, L: Layout>(
 ) -> Result<LabelBucketList<L>, WriteError> {
     let new = encode_entry(key, d);
     match list.map(|LabelBucketList(shape)| shape) {
-        None => held(&[new]).map_or_else(|| add_flat(store, None, gap.index, key, d), Ok),
+        None => held(&[new]).map_or_else(|| add_flat(store, None, gap.index(), key, d), Ok),
         Some(Shape::Inline(inline)) => {
-            let all = listable::<_, L>(store, inline)?.with(gap.index, new);
+            let all = listable::<_, L>(store, inline)?.with(gap.index(), new);
             held(&all).map_or_else(|| flat_of(store, &all), Ok)
         }
         Some(Shape::Flat { extent, count }) if usize::from(count) < LEAF_ENTRIES => {
-            add_flat(store, Some((extent, count)), gap.index, key, d)
+            add_flat(store, Some((extent, count)), gap.index(), key, d)
         }
         Some(Shape::Flat { extent, count }) => {
             let mut all = read_entries(&store.pages(), extent.offset(), usize::from(count));
-            all.insert(gap.index.min(all.len()), (key, *d));
+            all.insert(gap.index().min(all.len()), (key, *d));
             let list = tiered::from_entries(store, &all)?;
             store.release(extent);
             Ok(list)
@@ -868,14 +900,14 @@ pub(crate) fn remove<M: Memory, L: Layout>(
 ) -> Option<LabelBucketList<L>> {
     match list.0 {
         Shape::Inline(inline) => unpack::<L>(inline)
-            .without(entry.index)
+            .without(entry.index())
             .and_then(inline_list),
         Shape::Flat { extent, count } => {
             if count <= 1 {
                 store.release(extent);
                 return None;
             }
-            shift_out(store, extent.offset(), usize::from(count), entry.index);
+            shift_out(store, extent.offset(), usize::from(count), entry.index());
             Some(settle(store, flat(extent, count - 1)))
         }
         Shape::Tiered { top } => {
