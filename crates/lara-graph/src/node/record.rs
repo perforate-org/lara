@@ -100,7 +100,7 @@ impl<L: Layout> Record<L> {
     /// The record of a graph of layout `L`.
     #[inline]
     pub(crate) fn decode(bytes: [u8; RECORD_BYTES]) -> Self {
-        let state = state_of(bytes.first().copied().unwrap_or(0));
+        let state = state_of(bytes);
         let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>() else {
             corrupt("node record");
         };
@@ -112,10 +112,9 @@ impl<L: Layout> Record<L> {
     }
 }
 
-/// A record's state alone, from the state bits of its first byte, `flags`: a read of a node's
-/// state reads that byte alone and decodes no list.
-pub(crate) fn state_of(flags: u8) -> NodeState {
-    match flags & STATE_BITS {
+/// A record's state alone, from the state bits: a read of a node's state decodes no list.
+pub(crate) fn state_of(bytes: [u8; RECORD_BYTES]) -> NodeState {
+    match bytes.first().map_or(0, |flags| flags & STATE_BITS) {
         0 => NodeState::Live,
         DETACHING => NodeState::Deleting,
         DELETED => NodeState::Deleted,

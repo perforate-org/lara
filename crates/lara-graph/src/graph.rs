@@ -116,12 +116,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     #[inline]
     fn state(&self, v: NodeId) -> Result<NodeState, Error> {
         self.check(v)?;
-        Ok(record::state_of(self.record_first_byte(v)))
-    }
-
-    /// A known node's record's first byte: its state and its list's shape.
-    fn record_first_byte(&self, v: NodeId) -> u8 {
-        self.nodes.first_byte(v)
+        Ok(record::state_of(self.nodes.record_bytes(v)))
     }
 
     /// A known node's record, undecoded: a whole record or the state alone decodes from it.
