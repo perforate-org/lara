@@ -36,11 +36,15 @@ use core::ops::ControlFlow;
 /// Blocks a column can have: local node ids are below 2^31.
 const MAX_BLOCKS: u32 = (1 << 31) / BLOCK_NODES;
 
-/// A directory cell: the width, the block plane's root and three reserved bytes.
+/// Bytes in a directory cell: the width, the block plane's root and three reserved bytes.
+const ENTRY_LEN: usize = 12;
+
+/// The directory plane's cell width.
 const ENTRY: Width = match Width::new(12) {
     Some(width) => width,
     None => panic!("a directory cell is twelve bytes"),
 };
+const _: () = assert!(ENTRY.get() == 12 && ENTRY_LEN == 12);
 
 /// A declared column: its width and its block plane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,8 +54,8 @@ struct Declared {
 }
 
 impl Declared {
-    fn encode(self) -> [u8; 12] {
-        let mut out = [0u8; 12];
+    fn encode(self) -> [u8; ENTRY_LEN] {
+        let mut out = [0u8; ENTRY_LEN];
         let [w0, w1] = self.width.get().to_le_bytes();
         let root = self.blocks.encode();
         for (dst, src) in out.iter_mut().zip([w0, w1].iter().chain(root.iter())) {
@@ -98,7 +102,7 @@ impl Columns {
             return Self { sorted, directory };
         }
         values::visit_stored(view, directory, ENTRY, (0, 1 << 16), |at, bytes| {
-            for (column, cell) in (at..).zip(bytes.chunks_exact(12)) {
+            for (column, cell) in (at..).zip(bytes.as_chunks::<ENTRY_LEN>().0) {
                 if let Some(declared) = Declared::decode(cell) {
                     let column = u16::try_from(column).unwrap_or_else(|_| corrupt("column"));
                     sorted.push((Column::new(column), declared));
@@ -385,7 +389,7 @@ impl Columns {
         );
         let Some(&(last, _)) = found.last() else {
             values::release(lists, declared.blocks);
-            self.write_entry(lists, column, &[0; 12]);
+            self.write_entry(lists, column, &[0; ENTRY_LEN]);
             self.sorted.retain(|&(c, _)| c != column);
             return Ok(Progress::Done);
         };

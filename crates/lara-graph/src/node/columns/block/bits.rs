@@ -25,8 +25,8 @@ impl Bits {
     /// The first `len` bytes of the bits, little-endian.
     pub(crate) fn to_bytes(self, len: usize) -> [u8; BYTES] {
         let mut out = [0u8; BYTES];
-        for (chunk, word) in out.chunks_exact_mut(8).zip(self.0) {
-            chunk.copy_from_slice(&word.to_le_bytes());
+        for (chunk, word) in out.as_chunks_mut::<8>().0.iter_mut().zip(self.0) {
+            *chunk = word.to_le_bytes();
         }
         if let Some(rest) = out.get_mut(len..) {
             rest.fill(0);
