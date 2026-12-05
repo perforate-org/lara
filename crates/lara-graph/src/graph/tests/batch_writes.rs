@@ -282,6 +282,47 @@ fn bulk_load_matches_add_edges() {
     }
 }
 
+/// Labels spread over more than bulk load groups by, and over fewer, in mixed input order: the
+/// buckets and each edge's halves match edge-at-a-time adds either way.
+#[test]
+fn bulk_load_matches_add_edges_across_many_labels() {
+    for labels in [3u16, 20] {
+        let edges: Vec<Edge<'_>> = (0..600u32)
+            .map(|i| {
+                let label = l(u16::try_from(i * 7 % u32::from(labels)).unwrap_or(0));
+                let (from, to) = (v(i * 13 % 40), v(i * 29 % 40));
+                if i % 5 == 0 {
+                    Edge::undirected(from, label, to)
+                } else {
+                    Edge::directed(from, label, to)
+                }
+            })
+            .collect();
+        let mut one = Backing::default().create(40);
+        let mut bulk = Backing::default().create(40);
+        let added = one.add_edges_with(&edges, Placement::Append).unwrap();
+        let loaded = bulk.bulk_load(&edges).unwrap();
+        check(&one);
+        check(&bulk);
+        assert_eq!(added, loaded, "{labels} labels");
+        for node in 0..40 {
+            for label in 0..labels {
+                for direction in [
+                    Direction::Outgoing,
+                    Direction::Incoming,
+                    Direction::Undirected,
+                ] {
+                    assert_eq!(
+                        edges_on(&one, v(node), l(label), direction),
+                        edges_on(&bulk, v(node), l(label), direction),
+                        "{labels} labels: node {node} label {label} {direction:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn bulk_load_refuses_a_graph_with_edges() {
     let backing = Backing::default();

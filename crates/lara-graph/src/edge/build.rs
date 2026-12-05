@@ -182,14 +182,14 @@ fn tiny_bucket<H: BuiltHalf>(halves: &[H], room: Room) -> Stored {
     LabelBucket::plain(Descriptor::Tiny(tiny)).stored()
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "one page of slots bounds the slice"
-)]
+/// Writes `halves` as live slots at `at`, encoding only the bytes they take: a short run does
+/// not pay for a page-sized buffer.
 fn write_halves<M: Memory, H: BuiltHalf>(store: &mut PageStore<M>, at: ByteOffset, halves: &[H]) {
-    let mut bytes = [0u8; 4096];
-    let len = encode_halves(halves, &mut bytes);
-    store.write(at, &bytes[..len]);
+    let mut bytes = Vec::with_capacity(halves.len() * 4);
+    for half in halves {
+        bytes.extend_from_slice(&Slot::Live(half.target()).encode());
+    }
+    store.write(at, &bytes);
 }
 
 /// Encodes at most a page of `halves` as live slots into `bytes`. Returns the bytes used.
