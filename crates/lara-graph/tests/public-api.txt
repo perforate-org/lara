@@ -24,6 +24,9 @@ pub lara_graph::EdgeKind::Directed
 pub lara_graph::EdgeKind::Undirected
 pub enum lara_graph::Error
 pub lara_graph::Error::AddressSpaceExhausted
+pub lara_graph::Error::ColumnWidthConflict
+pub lara_graph::Error::ColumnWidthConflict::column: lara_graph::Column
+pub lara_graph::Error::ColumnWidthConflict::declared: lara_graph::Width
 pub lara_graph::Error::Deleted(lara_graph::NodeId)
 pub lara_graph::Error::Deleting(lara_graph::NodeId)
 pub lara_graph::Error::NoProxiesMemory
@@ -36,10 +39,15 @@ pub lara_graph::Error::StaleValues::direction: lara_graph::Direction
 pub lara_graph::Error::StaleValues::label: lara_graph::EdgeLabel
 pub lara_graph::Error::StaleValues::node: lara_graph::NodeId
 pub lara_graph::Error::TooManyLabelBuckets(lara_graph::NodeId)
+pub lara_graph::Error::UndeclaredColumn(lara_graph::Column)
 pub lara_graph::Error::UnknownNode(lara_graph::NodeId)
 pub lara_graph::Error::WidthConflict
 pub lara_graph::Error::WidthConflict::declared: lara_graph::Width
 pub lara_graph::Error::WidthConflict::label: lara_graph::EdgeLabel
+pub lara_graph::Error::WrongColumnValueLength
+pub lara_graph::Error::WrongColumnValueLength::actual: usize
+pub lara_graph::Error::WrongColumnValueLength::column: lara_graph::Column
+pub lara_graph::Error::WrongColumnValueLength::expected: u16
 pub lara_graph::Error::WrongValueLength
 pub lara_graph::Error::WrongValueLength::actual: usize
 pub lara_graph::Error::WrongValueLength::expected: u16
@@ -104,6 +112,10 @@ pub struct lara_graph::BucketFill
 impl lara_graph::BucketFill
 pub const fn lara_graph::BucketFill::holes(self) -> u32
 pub const fn lara_graph::BucketFill::live(self) -> u32
+pub struct lara_graph::Column(_)
+impl lara_graph::Column
+pub const fn lara_graph::Column::get(self) -> u16
+pub const fn lara_graph::Column::new(u16) -> Self
 pub struct lara_graph::Cursor
 impl lara_graph::Cursor
 pub const fn lara_graph::Cursor::at(lara_graph::Order, lara_graph::Position, core::num::nonzero::NonZeroU32) -> Self
@@ -181,6 +193,15 @@ impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L
 pub fn lara_graph::Graph<S, L>::change_width(&mut self, lara_graph::EdgeLabel, lara_graph::Width) -> core::result::Result<lara_graph::ValueVersion, lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::declare_width(&mut self, lara_graph::EdgeLabel, lara_graph::Width) -> core::result::Result<(), lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::migrate_values(&mut self, lara_graph::NodeId, lara_graph::Adjacency, impl core::ops::function::FnMut(&[u8], &mut [u8])) -> core::result::Result<lara_graph::Progress, lara_graph::Error>
+impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
+pub fn lara_graph::Graph<S, L>::clear_node_value(&mut self, lara_graph::NodeId, lara_graph::Column) -> core::result::Result<bool, lara_graph::Error>
+pub fn lara_graph::Graph<S, L>::column_width(&self, lara_graph::Column) -> core::option::Option<lara_graph::Width>
+pub fn lara_graph::Graph<S, L>::declare_column(&mut self, lara_graph::Column, lara_graph::Width) -> core::result::Result<(), lara_graph::Error>
+pub fn lara_graph::Graph<S, L>::drop_column(&mut self, lara_graph::Column, core::num::nonzero::NonZeroU32) -> core::result::Result<lara_graph::Progress, lara_graph::Error>
+pub fn lara_graph::Graph<S, L>::fill_node_values(&mut self, lara_graph::Column, &[lara_graph::NodeId], &[u8]) -> core::result::Result<(), lara_graph::Error>
+pub fn lara_graph::Graph<S, L>::node_value(&self, lara_graph::NodeId, lara_graph::Column, &mut [u8]) -> core::result::Result<bool, lara_graph::Error>
+pub fn lara_graph::Graph<S, L>::set_node_value(&mut self, lara_graph::NodeId, lara_graph::Column, &[u8]) -> core::result::Result<(), lara_graph::Error>
+pub fn lara_graph::Graph<S, L>::visit_node_values<B>(&self, lara_graph::Column, core::option::Option<lara_graph::NodeId>, impl core::ops::function::FnMut(lara_graph::NodeId, &[u8]) -> core::ops::control_flow::ControlFlow<B>) -> core::result::Result<core::option::Option<B>, lara_graph::Error>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
 pub fn lara_graph::Graph<S, L>::common_neighbors(&self, &[lara_graph::NodeId], lara_graph::Adjacency, &mut alloc::vec::Vec<lara_graph::NodeId>) -> core::result::Result<(), lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::common_with(&self, &mut lara_graph::NeighborSet, lara_graph::NodeId, core::option::Option<lara_graph::NodeId>, lara_graph::Adjacency, &mut alloc::vec::Vec<lara_graph::NodeId>) -> core::result::Result<(), lara_graph::Error>

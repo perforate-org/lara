@@ -156,18 +156,17 @@ fn out_bucket<M: Memory, L: Layout>(
     .unwrap()
 }
 
+mod attributes;
 mod batch_writes;
 mod bucket_forms;
 mod compaction;
 mod detach;
-mod edge_values;
 mod edges;
 mod index_pages;
 mod inline_record;
 mod invariants;
 mod lifecycle;
 mod model;
-mod node_labels;
 mod proxies;
 mod reads;
 

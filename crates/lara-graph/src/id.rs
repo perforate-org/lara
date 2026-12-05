@@ -135,6 +135,26 @@ impl NodeLabel {
     }
 }
 
+/// A node column: one value of a fixed width per node, for the nodes given one
+/// ([`Graph::declare_column`](crate::Graph::declare_column)). Its raw value names it apart from
+/// labels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Column(u16);
+
+impl Column {
+    /// The column with raw value `raw`.
+    #[must_use]
+    pub const fn new(raw: u16) -> Self {
+        Self(raw)
+    }
+
+    /// The raw value.
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
 /// Which layout of a label's values a bucket's values follow: [`Self::FIRST`] when the label's
 /// width is declared, one more at each `Graph::change_width`. A bucket keeps the version its
 /// values were written in until `Graph::migrate_values` rewrites them in the label's current one,

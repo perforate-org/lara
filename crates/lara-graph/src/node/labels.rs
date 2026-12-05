@@ -13,10 +13,12 @@
 //! ----------------------------------------
 //! Layout version                  ↕ 1 byte
 //! ---------------------------------------- <- Address 4 (AT_POSTINGS)
-//! Label postings directory root   ↕ 6 bytes       (a value plane root, see `postings`)
+//! Label postings directory root   ↕ 7 bytes       (a value plane root, see `postings`)
+//! ---------------------------------------- <- Address 11 (AT_COLUMNS)
+//! Node column directory root      ↕ 7 bytes       (a value plane root, see `super::columns`)
 //! ----------------------------------------
 //! Reserved space                  ↕ 6 bytes
-//! ---------------------------------------- <- Address 16 (CELLS_START)
+//! ---------------------------------------- <- Address 24 (CELLS_START)
 //! Labels of node 0                ↕ 6 bytes       (see `set`)
 //! ----------------------------------------
 //! ...
@@ -43,7 +45,9 @@ use set::{CELL_BYTES, LabelSet};
 /// The node labels memory's magic: "lara graph labels".
 pub(crate) const MAGIC: [u8; 3] = *b"LGL";
 const AT_POSTINGS: u64 = 4;
-const CELLS_START: u64 = 16;
+const AT_COLUMNS: u64 = 11;
+const CELLS_START: u64 = 24;
+const _: () = assert!(AT_POSTINGS + 7 == AT_COLUMNS && AT_COLUMNS + 7 + 6 == CELLS_START);
 
 /// The node labels memory, with its header mirrored.
 pub(crate) struct LabelStore<M: Memory> {
@@ -62,6 +66,7 @@ impl<M: Memory> LabelStore<M> {
         let region = Region::new(&memory);
         region.write(ByteOffset::new(0), &[m0, m1, m2, version])?;
         region.overwrite(ByteOffset::new(AT_POSTINGS), &Plane::Empty.encode());
+        region.overwrite(ByteOffset::new(AT_COLUMNS), &Plane::Empty.encode());
         Ok(Self::open(memory))
     }
 
@@ -179,6 +184,16 @@ impl<M: Memory> LabelStore<M> {
 
     fn write_cell(&self, v: NodeId, cell: LabelSet) {
         Region::new(&self.memory).overwrite(cell_at(v.index()), &cell.encode());
+    }
+
+    /// The node column directory's root.
+    pub(crate) fn columns_root(&self) -> Plane {
+        Plane::decode(Region::new(&self.memory).read_array(ByteOffset::new(AT_COLUMNS)))
+    }
+
+    /// Records the node column directory's new root.
+    pub(crate) fn set_columns_root(&self, root: Plane) {
+        Region::new(&self.memory).overwrite(ByteOffset::new(AT_COLUMNS), &root.encode());
     }
 
     fn write_postings_root(&self) {

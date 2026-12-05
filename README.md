@@ -89,6 +89,23 @@ during a traversal stays cheap. `visit_nodes_with_label` gives a label's nodes i
 order, resuming after any node and stopping when the callback breaks, and `node_label_count`
 their number. A deleted node loses its labels.
 
+## Node columns
+
+A `Column` holds one fixed-width value per node, for the nodes given one: a node property kept
+beside the graph. `declare_column` names its width; `set_node_value`, `clear_node_value` and
+`node_value` write, clear and read one node's value, `fill_node_values` gives many nodes one
+value (a default), `visit_node_values` scans the values in id order, and `drop_column` releases
+a column a bounded number of blocks per call.
+
+A column is cut into blocks of 512 node ids. A block keeps only the values present, the ids
+holding them (a run, or a 64-byte bitmap), and its smallest value: values up to eight bytes,
+read as big-endian unsigned integers, are stored as their difference from it in as few whole
+bytes as the block's spread needs (a bit each when they differ by at most one, nothing when all
+are equal). Timestamps a few seconds apart take two bytes; a flag, a bit. A point read is three
+or four page reads, and a write goes in place unless the value falls outside what its block's
+coding holds, when the block (at most a page) is stored anew. A deleted node keeps its values
+until they are cleared.
+
 ## Deleting nodes
 
 `begin_delete` marks a node: it takes no new edges, and `delete_step` removes a bounded number of
@@ -139,8 +156,8 @@ Each memory starts, as ic-stable-structures' do, with a 3-byte magic and a versi
 | Role | Holds |
 | --- | --- |
 | `Nodes` | one 8-byte record per node |
-| `Pages` | label buckets (edges, their values and target indexes), each node's label bucket list, the width table, larger node label sets and each label's nodes; before every 128 of them, a page of 32-byte allocation records |
-| `NodeLabels` | one 6-byte label cell per node, and the root of the label postings |
+| `Pages` | label buckets (edges, their values and target indexes), each node's label bucket list, the width table, larger node label sets, each label's nodes and the node columns; before every 128 of them, a page of 32-byte allocation records |
+| `NodeLabels` | one 6-byte label cell per node, and the roots of the label postings and the node column directory |
 | `Proxies` | one 8-byte record per proxy; optional, and empty until the first proxy |
 
 ## Where things are written down

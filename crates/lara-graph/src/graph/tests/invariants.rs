@@ -19,6 +19,9 @@ pub(super) fn check<M: Memory, L: Layout>(g: &Graph<M, L>) {
     for extent in values::extents(&g.edges.store().pages(), g.widths.plane()) {
         assert!(seen.extents.insert(key(extent)), "width table shared");
     }
+    for extent in g.columns.checked_extents(&g.edges.store().pages()) {
+        assert!(seen.extents.insert(key(extent)), "column extent shared");
+    }
     check_postings(g, &mut seen);
     check_pairs(&seen.halves);
     let allocated: BTreeSet<_> = g.edges.store().allocated().into_iter().map(key).collect();

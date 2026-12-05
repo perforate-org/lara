@@ -57,7 +57,7 @@ pub use graph::{
     DeletingSet, Graph, GraphMemories, Memories, MemoriesOf, MemoryRole, NeighborSet, ReadBatch,
 };
 pub use id::{
-    Adjacency, Direction, EdgeLabel, EdgeRef, Halves, Neighbor, NodeId, NodeIds, NodeLabel,
+    Adjacency, Column, Direction, EdgeLabel, EdgeRef, Halves, Neighbor, NodeId, NodeIds, NodeLabel,
     NodeState, Position, ValueVersion, Width,
 };
 pub use input::{Cursor, Edge, EdgeKind, EdgeValue, Order, Placement};

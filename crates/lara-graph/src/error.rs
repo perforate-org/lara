@@ -2,7 +2,7 @@
 
 #[cfg(doc)]
 use crate::graph::Graph;
-use crate::id::{EdgeLabel, NodeId, NodeState, Width};
+use crate::id::{Column, EdgeLabel, NodeId, NodeState, Width};
 use crate::store::memory::{GrowFailed, WriteError};
 use crate::store::units::Overflow;
 use core::fmt;
@@ -55,6 +55,24 @@ pub enum Error {
         /// The label.
         label: EdgeLabel,
         /// The label's width in bytes.
+        expected: u16,
+        /// The value's length.
+        actual: usize,
+    },
+    /// The column was never declared ([`Graph::declare_column`]), or was dropped.
+    UndeclaredColumn(Column),
+    /// The column already has a different width ([`Graph::declare_column`]).
+    ColumnWidthConflict {
+        /// The column.
+        column: Column,
+        /// Its width.
+        declared: Width,
+    },
+    /// A value's length is not its column's width.
+    WrongColumnValueLength {
+        /// The column.
+        column: Column,
+        /// The column's width in bytes.
         expected: u16,
         /// The value's length.
         actual: usize,
@@ -197,6 +215,24 @@ impl fmt::Display for Error {
                 f,
                 "label {} takes {expected}-byte values, not {actual}",
                 label.get()
+            ),
+            Self::UndeclaredColumn(column) => {
+                write!(f, "column {} is not declared", column.get())
+            }
+            Self::ColumnWidthConflict { column, declared } => write!(
+                f,
+                "column {} already has width {}",
+                column.get(),
+                declared.get()
+            ),
+            Self::WrongColumnValueLength {
+                column,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "column {} takes {expected}-byte values, not {actual}",
+                column.get()
             ),
         }
     }
