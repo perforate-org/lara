@@ -72,6 +72,16 @@ impl Half {
         self.side().column()
     }
 
+    /// Whether two halves belong to the same node.
+    fn same_node(&self, other: &Self) -> bool {
+        self.node == other.node
+    }
+
+    /// The node's index, as a slot in a table of nodes.
+    fn node_slot(&self) -> Option<usize> {
+        usize::try_from(self.node.index()).ok()
+    }
+
     /// Whether two halves belong to the same label bucket of the same node.
     pub(super) fn same_bucket(&self, other: &Self) -> bool {
         self.node == other.node && self.key == other.key
@@ -120,7 +130,7 @@ pub(super) fn split(edges: &[Edge<'_>], node_count: u32) -> (Vec<Half>, Vec<[u32
 
 /// Sorts by key each node whose groups mix labels, giving its halves their positions again.
 fn sort_mixed_nodes(halves: &mut [Half], positions: &mut [[u32; 2]]) {
-    for node in halves.chunk_by_mut(|a, b| a.node == b.node) {
+    for node in halves.chunk_by_mut(Half::same_node) {
         if !node.is_sorted_by_key(|half| half.key) {
             node.sort_by_key(|half| half.key);
             give_positions(node, positions);
@@ -217,8 +227,7 @@ impl Grouping {
                 .get(usize::from(half.key.label.get()))
                 .map_or(0, |&rank| usize::from(rank))
         });
-        usize::try_from(half.node.index())
-            .ok()
+        half.node_slot()
             .and_then(|node| node.checked_mul(self.per_node))
             .map(|base| base + rank * DIRECTIONS + direction)
             .and_then(|at| groups.get_mut(at))
