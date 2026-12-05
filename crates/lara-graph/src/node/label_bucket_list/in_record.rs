@@ -2,10 +2,13 @@
 //! the record's bytes alone.
 
 use super::inline::{INLINE_COUNT_BITS, InlineEntries};
-use super::{EntryAt, Holder, LABEL_BUCKET_LIST_REF_BYTES, RECORD_BITS, inline, with_direction};
+use super::{
+    EntryAt, Holder, LABEL_BUCKET_LIST_REF_BYTES, Listed, RECORD_BITS, inline, with_direction,
+};
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::{Descriptor, LISTED_BYTES};
 use crate::bucket::stored::Stored;
+use crate::id::NodeId;
 use crate::node::layout::{InlineRef, Layout, RecordLayout};
 
 /// The bytes of `entry`'s listed descriptor in its node's record once the bucket's descriptor is
@@ -38,6 +41,25 @@ pub(crate) enum RecordHolds {
     Shape(u8),
     /// The bucket's descriptor as last published: packed if it is a packed one, else listed.
     Bucket(Stored),
+}
+
+/// `key`'s entry in `node`'s record and its listed bytes, read from the record reference `bytes`
+/// in place, when the record lists it: an insert's lookup then decodes neither the record nor
+/// the descriptor. `None` otherwise, for the whole lookup to decide.
+#[inline]
+pub(crate) fn listed_entry_in_record<L: Layout>(
+    node: NodeId,
+    bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES],
+    key: LabelBucketKey,
+) -> Option<(EntryAt, Listed)> {
+    let mut held = bytes;
+    let shape = held.first_mut()?;
+    if L::LAYOUT != RecordLayout::Inline || *shape & INLINE_COUNT_BITS == 0 {
+        return None;
+    }
+    *shape &= !RECORD_BITS;
+    let (index, listed) = InlineEntries::find_listed_in(InlineRef::new(held), key)?;
+    Some((EntryAt::inline(node, index, key), Listed::bytes(listed)))
 }
 
 /// What a record's reference alone tells of a bucket.
