@@ -1,7 +1,7 @@
 //! Changing a segment in its own slot: lowering or raising one posting's count, or adding a
 //! posting, without re-coding the rest of the segment.
 
-use super::{Entry, Head, Read, SEGMENT_MAX, bits_of, block_code, block_of, count_bits};
+use super::{Coded, Entry, Head, Read, SEGMENT_MAX, bits_of, block_code, block_of, count_bits};
 use crate::bucket::target_index::Change;
 use crate::bucket::target_index::bits::PADDING;
 use crate::bucket::target_index::bits::{Reader, Writer};
@@ -21,17 +21,54 @@ pub(in crate::bucket::target_index::leaf) fn raise(
     read: Read<'_>,
     key: (u32, u32),
 ) -> Option<Patched> {
-    let code = e.padded(read);
+    raise_in(e, e.padded(read), key, 1).filter(|patched| patched.entry.len() <= e.cap)
+}
+
+/// Changes [`raise_each`] makes one at a time: each scans the code up to its posting and moves
+/// the bits after it, so more of them cost more than coding the segment afresh.
+const RAISED_AT_MOST: usize = 4;
+
+/// Raises the counts of the postings at `changes`' keys (sorted, each a rise) one after another
+/// as [`raise`] does, and returns the segment as it then is, which may have outgrown its slot.
+/// `None` when one does not fit the segment's widths or length: it is then coded afresh.
+pub(in crate::bucket::target_index::leaf) fn raise_each(
+    e: &Entry,
+    read: Read<'_>,
+    changes: &[Change],
+) -> Option<Coded> {
+    if changes.len() > RAISED_AT_MOST || changes.iter().any(|c| c.delta <= 0) {
+        return None;
+    }
+    let mut entry = *e;
+    let mut code = e.padded(read);
+    for c in changes {
+        let by = u32::try_from(c.delta).ok()?;
+        let patched = raise_in(&entry, code, c.key, by)?;
+        entry = patched.entry;
+        code = patched.code;
+        // A reader loads whole words past the code's end.
+        code.resize(entry.len() + PADDING, 0);
+    }
+    code.truncate(entry.len());
+    Some(entry.coded(code))
+}
+
+/// [`raise`] by `by` on `code` (padded).
+fn raise_in(e: &Entry, code: Vec<u8>, key: (u32, u32), by: u32) -> Option<Patched> {
     let spot = spot_of(e, &code, key)?;
-    let total = e.total.checked_add(1)?;
+    let total = e.total.checked_add(by)?;
     match spot {
-        // Without count bits, only a first posting at zero can go up, by its mark.
-        Spot::Held { count: 0, .. } if e.c == 0 => Some(head_marked(e, code, total, Head::Counted)),
+        // Without count bits, only a first posting at zero can go up, to one, by its mark.
+        Spot::Held { count: 0, .. } if e.c == 0 && by == 1 => {
+            Some(head_marked(e, code, total, Head::Counted))
+        }
         Spot::Held { .. } if e.c == 0 => None,
         Spot::Held { count_at, count } => {
-            recounted(e, code, total, (count_at, count.checked_add(1)?))
+            recounted(e, code, total, (count_at, count.checked_add(by)?))
         }
-        Spot::Before { at, previous, next } => inserted(e, code, total, key, (at, previous, next)),
+        Spot::Before { at, previous, next } => {
+            inserted(e, code, total, (key, by), (at, previous, next))
+        }
     }
 }
 
@@ -55,31 +92,33 @@ fn recounted(
     })
 }
 
-/// The patch that codes a posting for `key` at bit `at`, after one to `previous`, then the
-/// gap of the posting to `next`'s target, and moves the bits after that gap along.
+/// The patch that codes a posting for `key` with `count` at bit `at`, after one to `previous`,
+/// then the gap of the posting to `next`'s target, and moves the bits after that gap along.
 fn inserted(
     e: &Entry,
     code: Vec<u8>,
     total: u32,
-    key: (u32, u32),
+    (key, count): ((u32, u32), u32),
     (at, previous, next): (usize, u32, Option<(u32, usize)>),
 ) -> Option<Patched> {
     let block = block_code(key.1, e.first.1);
-    if e.n >= SEGMENT_MAX || bits_of(block) > e.w {
+    let counted = if e.c == 0 {
+        count == 1
+    } else {
+        count_bits(count) <= e.c
+    };
+    if e.n >= SEGMENT_MAX || bits_of(block) > e.w || !counted {
         return None;
     }
     let rest = next.map_or(e.bits, |(_, gap_end)| gap_end);
     let (code, bits, byte) = spliced(e, code, at, rest, |out| {
         out.rice(key.0 - previous, e.k);
-        out.fixed(1, e.c);
+        out.fixed(count, e.c);
         out.fixed(block, e.w);
         if let Some((target, _)) = next {
             out.rice(target - key.0, e.k);
         }
     })?;
-    if bits.div_ceil(8) > e.cap {
-        return None;
-    }
     Some(Patched {
         changed: byte..code.len(),
         code,

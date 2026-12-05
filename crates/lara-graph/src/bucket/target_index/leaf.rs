@@ -79,7 +79,7 @@ use super::Posting;
 use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
 use core::ops::Range;
-use segment::{Entry, Lowered, Patched, merge, rebuild};
+use segment::{Entry, Lowered, Patched, merge, raise_each, rebuild};
 use write::{Split, Touched, gather, in_place, pack};
 
 pub(super) const LEAF_BYTES: usize = 4096;
@@ -444,10 +444,15 @@ fn patched(leaf: &Leaf<'_>, groups: &[(usize, &[Change])]) -> Option<Vec<(usize,
     Some(writes)
 }
 
-/// Segment `index` re-coded with `changes`; a single replacement that still fits keeps its slot.
+/// Segment `index` with `changes`: raised in its code when it can be, else re-coded; a single
+/// replacement that still fits keeps its slot.
 fn touch(leaf: &Leaf<'_>, index: usize, changes: &[Change]) -> Touched {
     let old = leaf.entry(index).unwrap_or_else(|| corrupt("index leaf"));
-    let by = rebuild(&merge(&old.decode(leaf.read), changes));
+    // Rises the segment's widths hold are coded into it, leaving the rest of its code as it is.
+    let by = raise_each(&old, leaf.read, changes).map_or_else(
+        || rebuild(&merge(&old.decode(leaf.read), changes)),
+        |raised| alloc::vec![raised],
+    );
     let keep = match by.as_slice() {
         [one] => Some(old.slot()).filter(|&(_, cap)| one.bytes.len() <= cap),
         _ => None,
