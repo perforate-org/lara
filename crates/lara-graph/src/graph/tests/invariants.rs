@@ -163,7 +163,7 @@ fn check_values<M: Memory, L: Layout>(
     // What the index must cover, worked out here rather than through the code under test: a
     // paged bucket's complete blocks, unless its index was dropped.
     let end = match (&bucket.slots, bucket.index) {
-        (Descriptor::Paged(_), Index::Empty | Index::Tree(_)) => {
+        (Descriptor::Paged(_), Index::Empty | Index::Tree { .. }) => {
             bucket.slots.stored() / target_index::BLOCK * target_index::BLOCK
         }
         (Descriptor::Paged(_), Index::Dropped) | (Descriptor::Tiny(_) | Descriptor::Run(_), _) => 0,
@@ -175,22 +175,37 @@ fn check_values<M: Memory, L: Layout>(
         let key = (e.node().index(), e.position().index() / target_index::BLOCK);
         *expected.entry(key).or_default() += 1;
     }
-    let postings: BTreeMap<(u32, u32), u32> = target_index::postings(&view, bucket.index.tree())
-        .into_iter()
-        .map(|p| (p.key(), p.count))
-        .collect();
+    let mut postings: BTreeMap<(u32, u32), u32> =
+        target_index::postings(&view, bucket.index.tree())
+            .into_iter()
+            .map(|p| (p.key(), p.count))
+            .collect();
+    if let Some(young) = bucket.index.young() {
+        let from = target_index::young::from(&view, young);
+        assert!(
+            postings.keys().all(|&(_, block)| block < from),
+            "a tree posting in the young part's blocks"
+        );
+        for p in target_index::young::postings(&view, young) {
+            assert!(p.block >= from, "a young key below the young part's blocks");
+            *postings.entry(p.key()).or_default() += p.count;
+        }
+    }
     assert_eq!(postings, expected, "target index matches the slots");
     // Removals leave zero counts in place, so a tree may outlive its last indexed edge.
     if !expected.is_empty() {
         assert!(
-            matches!(bucket.index, Index::Tree(_)),
+            matches!(bucket.index, Index::Tree { .. }),
             "indexed live edges without an index tree"
         );
     }
     let plane = bucket
         .values
         .map_or_else(Vec::new, |cells| values::extents(&view, cells.plane));
-    let index = target_index::extents(&view, bucket.index.tree());
+    let mut index = target_index::extents(&view, bucket.index.tree());
+    if let Some(young) = bucket.index.young() {
+        index.extend(target_index::young::extents(&view, young));
+    }
     let migration = crate::edge::migration_extents(&view, bucket);
     for extent in bucket
         .header

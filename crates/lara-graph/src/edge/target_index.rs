@@ -10,6 +10,7 @@ use crate::bucket::descriptor::{Descriptor, Slot};
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
 use crate::bucket::stored::Stored;
+use crate::bucket::target_index::young::{self, Removed};
 use crate::bucket::target_index::{self, BLOCK, Change, InPlace, Nth, Root};
 use crate::bucket::{Index, LabelBucket};
 use crate::edge::{EdgeStore, EdgeView};
@@ -48,14 +49,25 @@ impl Between {
 /// appends at `at`.
 pub(crate) struct Batch {
     /// Boxed: the insert path passes batches by value and is usually without one.
-    plan: alloc::boxed::Box<target_index::Plan>,
+    work: alloc::boxed::Box<Work>,
     at: Position,
+}
+
+/// Where a completed block's entries go.
+enum Work {
+    /// Into the tree, with the young part's, if any: planned, its pages counted.
+    Fold(target_index::Plan),
+    /// Into the young part, sorted, taking `pages`.
+    Young { keys: Vec<u64>, pages: u32 },
 }
 
 impl Batch {
     /// The pages committing it takes.
     pub(crate) fn pages(&self) -> u32 {
-        self.plan.pages()
+        match &*self.work {
+            Work::Fold(plan) => plan.pages(),
+            Work::Young { pages, .. } => *pages,
+        }
     }
 }
 
@@ -85,24 +97,66 @@ impl<M: Memory> EdgeStore<M> {
                 let b = batch
                     .filter(|b| b.at == at)
                     .unwrap_or_else(|| corrupt("a completed block without its planned batch"));
-                Index::of(reserved(target_index::commit(&mut self.store, *b.plan)))
+                self.complete_block(&bucket, before / BLOCK, *b.work)
             }
-            // A filled hole: in place when its posting's segment can take it.
-            Some(_) if at.index() < end => match root {
-                Some(root)
-                    if target_index::raise(
-                        &mut self.store,
-                        root,
-                        target_index::key_at(target, at),
-                    ) == InPlace::Done =>
-                {
-                    bucket.index
+            // A filled hole: in the young part when its block is there, else in the tree, in place
+            // when its posting's segment can take it.
+            Some(_) if at.index() < end => {
+                let key = target_index::key_at(target, at);
+                match (root, bucket.index.young()) {
+                    (Some(root), Some(young))
+                        if key.1 >= young::from(&self.store.pages(), young) =>
+                    {
+                        let added = reserved(young::add(
+                            &mut self.store,
+                            Some(young),
+                            0,
+                            &[young::key(key.0, key.1)],
+                        ));
+                        Index::with_young(root, Some(added))
+                    }
+                    (Some(root), _)
+                        if target_index::raise(&mut self.store, root, key) == InPlace::Done =>
+                    {
+                        bucket.index
+                    }
+                    (_, young) => match self.index_apply(root, &[Change::at(target, at, 1)]) {
+                        Index::Tree { page, depth, .. } => {
+                            Index::with_young(Root { page, depth }, young)
+                        }
+                        other @ (Index::Empty | Index::Dropped) => other,
+                    },
                 }
-                Some(_) | None => self.index_apply(root, &[Change::at(target, at, 1)]),
-            },
+            }
             Some(_) => bucket.index,
         };
         LabelBucket { index, ..bucket }
+    }
+
+    /// The index after block `block` completed, with `work` planned for it. Within reserved
+    /// memory.
+    fn complete_block(&mut self, bucket: &LabelBucket, block: u32, work: Work) -> Index {
+        match work {
+            Work::Fold(plan) => {
+                let root = reserved(target_index::commit(&mut self.store, plan));
+                if let Some(young) = bucket.index.young() {
+                    young::release(&mut self.store, young);
+                }
+                Index::of(root)
+            }
+            Work::Young { keys, .. } => {
+                let Some(root) = bucket.index.tree() else {
+                    corrupt("a young index without a tree");
+                };
+                let young = reserved(young::add(
+                    &mut self.store,
+                    bucket.index.young(),
+                    block,
+                    &keys,
+                ));
+                Index::with_young(root, Some(young))
+            }
+        }
     }
 
     /// The block batch an insert of an edge to `target` into `bucket` brings into its index when
@@ -116,12 +170,32 @@ impl<M: Memory> EdgeStore<M> {
         }
         let mut changes = self.block_changes(&bucket.slots, end..next);
         changes.push(Change::at(target, Position::new(next), 1));
+        let view = self.store.pages();
+        let block = end / BLOCK;
+        let young = bucket.index.young();
+        // The young part takes the block while it stays small beside the tree; a bucket with no
+        // tree yet, or a young part grown past its share, goes into the tree at once.
+        let kept = bucket.index.tree().and_then(|_| {
+            let from = young.map_or(block, |y| young::from(&view, y));
+            if young::due(from, block + 1) {
+                return None;
+            }
+            let mut keys: Vec<u64> = changes
+                .iter()
+                .map(|c| young::key(c.key.0, c.key.1))
+                .collect();
+            keys.sort_unstable();
+            let pages = young::pages_to_add(&view, young, &keys)?;
+            Some(Work::Young { keys, pages })
+        });
+        let work = kept.unwrap_or_else(|| {
+            if let Some(young) = young {
+                changes.extend(young::changes(&view, young));
+            }
+            Work::Fold(target_index::plan(&view, bucket.index.tree(), &changes))
+        });
         Some(Batch {
-            plan: alloc::boxed::Box::new(target_index::plan(
-                &self.store.pages(),
-                bucket.index.tree(),
-                &changes,
-            )),
+            work: alloc::boxed::Box::new(work),
             at: Position::new(next),
         })
     }
@@ -164,7 +238,11 @@ impl<M: Memory> EdgeStore<M> {
         };
         let end = b.indexed().unwrap_or(0);
         last_in((end, b.slots.stored())).or_else(|| {
-            let block = target_index::last_block(&view, b.index.tree()?, t.index())?;
+            let block = b
+                .index
+                .young()
+                .and_then(|young| young::last_block(&view, young, t.index()))
+                .or_else(|| target_index::last_block(&view, b.index.tree()?, t.index()))?;
             last_in((block * BLOCK, (block + 1) * BLOCK))
         })
     }
@@ -184,7 +262,15 @@ impl<M: Memory> EdgeStore<M> {
     pub(crate) fn index_removed(&mut self, bucket: &LabelBucket, target: NodeId, at: Position) {
         match (bucket.indexed(), bucket.index.tree()) {
             (Some(end), Some(root)) if at.index() < end => {
-                target_index::lower(&mut self.store, root, target_index::key_at(target, at));
+                let key = target_index::key_at(target, at);
+                let removed = bucket.index.young().map_or(Removed::Below, |young| {
+                    young::remove(&mut self.store, young, key)
+                });
+                match removed {
+                    Removed::Taken => {}
+                    Removed::Below => target_index::lower(&mut self.store, root, key),
+                    Removed::Missing => corrupt("a young index without a removed edge"),
+                }
             }
             (Some(end), None) if at.index() < end => corrupt("an indexed edge without an index"),
             (Some(_) | None, _) => {}
@@ -209,10 +295,15 @@ impl<M: Memory> EdgeStore<M> {
                 // indexed end (`p` is below the bucket's end, so its block is at most the last);
                 // the rest of `p`'s block is scanned.
                 let block = p.index() / BLOCK;
-                let before = b
+                let in_tree = b
                     .index
                     .tree()
                     .map_or(0, |root| target_index::rank(&view, root, t.index(), block));
+                let in_young = b
+                    .index
+                    .young()
+                    .map_or(0, |young| young::rank(&view, young, t.index(), block));
+                let before = in_tree + in_young;
                 (block * BLOCK, before)
             }
             None => (0, 0),
@@ -235,8 +326,22 @@ impl<M: Memory> EdgeStore<M> {
                     let low = posting.block * BLOCK;
                     ((low, low + BLOCK), within)
                 }
-                // Past the target's indexed entries: the rest are in the last block.
-                Nth::Past(indexed) => ((end, stored), k - indexed),
+                // Past the tree's entries to the target: the young part's, then the last block.
+                Nth::Past(indexed) => {
+                    let left = k - indexed;
+                    match b
+                        .index
+                        .young()
+                        .map(|y| young::nth(&view, y, t.index(), left))
+                    {
+                        Some(Ok((block, within))) => {
+                            let low = block * BLOCK;
+                            ((low, low + BLOCK), within)
+                        }
+                        Some(Err(young)) => ((end, stored), left - young),
+                        None => ((end, stored), left),
+                    }
+                }
             },
             (Some(end), None) => ((end, stored), k),
             (None, _) => ((0, stored), k),
@@ -255,6 +360,9 @@ impl<M: Memory> EdgeStore<M> {
     pub(crate) fn drop_index(&mut self, bucket: LabelBucket, to: Index) -> LabelBucket {
         if let Some(root) = bucket.index.tree() {
             target_index::release(&mut self.store, root);
+        }
+        if let Some(young) = bucket.index.young() {
+            young::release(&mut self.store, young);
         }
         LabelBucket {
             index: to,
@@ -284,6 +392,11 @@ impl<M: Memory> EdgeView<'_, M> {
         target_index::visit_blocks(&self.pages(), root, t.index(), |block| {
             add(block * BLOCK, (block + 1) * BLOCK);
         });
+        if let Some(young) = bucket.index.young() {
+            young::visit_blocks(&self.pages(), young, t.index(), |block| {
+                add(block * BLOCK, (block + 1) * BLOCK);
+            });
+        }
         if end < stored {
             add(end, stored);
         }

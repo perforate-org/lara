@@ -12,10 +12,10 @@ pub(crate) mod target_index;
 pub(crate) mod values;
 
 use crate::bucket::descriptor::Descriptor;
-use crate::bucket::target_index::Root;
+use crate::bucket::target_index::{Root, Young};
 use crate::bucket::values::Plane;
 use crate::id::{Direction, EdgeLabel, EdgeRef, ValueVersion, Width};
-use crate::store::page_store::Extent;
+use crate::store::page_store::{Extent, PageId};
 
 /// Which label bucket of a node: a label in one direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -95,8 +95,14 @@ pub(crate) enum Index {
     /// No postings: a bucket too small for an index, or a paged one whose complete blocks hold
     /// no live edges.
     Empty,
-    /// The tree of postings.
-    Tree(Root),
+    /// The tree of postings, and the young part holding the latest blocks' entries apart from it
+    /// (`target_index::young`).
+    /// Its fields are the root's, held apart so that the index fits 12 bytes.
+    Tree {
+        page: PageId,
+        depth: u8,
+        young: Option<Young>,
+    },
     /// Released while its node is being deleted, as all its edges are going: lookups scan the bucket.
     Dropped,
 }
@@ -105,16 +111,33 @@ impl Index {
     /// The tree, if there is one.
     pub(crate) const fn tree(self) -> Option<Root> {
         match self {
-            Self::Tree(root) => Some(root),
+            Self::Tree { page, depth, .. } => Some(Root { page, depth }),
             Self::Empty | Self::Dropped => None,
         }
     }
 
-    /// The index holding `root`.
+    /// The young part, if there is one.
+    pub(crate) const fn young(self) -> Option<Young> {
+        match self {
+            Self::Tree { young, .. } => young,
+            Self::Empty | Self::Dropped => None,
+        }
+    }
+
+    /// The index holding `root` and no young part.
     pub(crate) const fn of(root: Option<Root>) -> Self {
         match root {
-            Some(root) => Self::Tree(root),
+            Some(root) => Self::with_young(root, None),
             None => Self::Empty,
+        }
+    }
+
+    /// The index holding `root` and `young`.
+    pub(crate) const fn with_young(root: Root, young: Option<Young>) -> Self {
+        Self::Tree {
+            page: root.page,
+            depth: root.depth,
+            young,
         }
     }
 }
@@ -136,7 +159,7 @@ impl LabelBucket {
     pub(crate) fn indexed(&self) -> Option<u32> {
         match self.index {
             Index::Dropped => None,
-            Index::Empty | Index::Tree(_) => self.slots.indexed_end(),
+            Index::Empty | Index::Tree { .. } => self.slots.indexed_end(),
         }
     }
 
@@ -195,3 +218,8 @@ pub(crate) fn pages_per_half(width: Option<Width>) -> u32 {
 pub(crate) fn reserved<T, E>(result: Result<T, E>) -> T {
     result.unwrap_or_else(|_| crate::store::corrupt::reservation_exceeded())
 }
+
+// A bucket is passed by value along the read and insert paths: past 64 bytes, wasm moves it with
+// `memory.copy`, several times dearer on the IC.
+const _: () = assert!(size_of::<Index>() <= 12);
+const _: () = assert!(size_of::<LabelBucket>() <= 60);

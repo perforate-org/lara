@@ -23,7 +23,7 @@
 //!
 //! # Header
 //!
-//! A 32-byte extent in the edge store.
+//! A 48-byte extent in the edge store.
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0
@@ -39,6 +39,8 @@
 //! ----------------------------------------
 //! Value version                   ↕ 1 byte        (see `crate::ValueVersion`)
 //! ----------------------------------------
+//! Young index directory page      ↕ 4 bytes       (0 for none; see `target_index::young`)
+//! ----------------------------------------
 //! Migration record extent         ↕ 6 bytes       (top bit set while a `migrate_values` runs;
 //!                                                  zeros for none)
 //! ----------------------------------------
@@ -47,7 +49,7 @@
 use crate::bucket::descriptor::{
     DESCRIPTOR_BYTES, Descriptor, KIND_HEADER, KIND_SHIFT, LISTED_BYTES, listed_kind,
 };
-use crate::bucket::target_index::Root;
+use crate::bucket::target_index::Young;
 use crate::bucket::values::{Plane, ROOT_BYTES};
 use crate::bucket::{Index, LabelBucket, Migration, Values};
 use crate::id::{ValueVersion, Width};
@@ -58,7 +60,7 @@ use crate::store::units::ByteOffset;
 
 /// Bytes of a header: descriptor, plane root, width (0 for none), index root page (`u32::MAX`
 /// for none) and depth.
-const HEADER_BYTES: usize = DESCRIPTOR_BYTES + ROOT_BYTES + 2 + 4 + 1 + 1 + EXTENT_BYTES;
+const HEADER_BYTES: usize = DESCRIPTOR_BYTES + ROOT_BYTES + 2 + 4 + 1 + 1 + 4 + EXTENT_BYTES;
 /// The bit of a migration record's last byte that marks it present.
 const MIGRATING: u8 = 0b1000_0000;
 /// Where in a header the migration record's extent is.
@@ -89,6 +91,8 @@ fn migration_at(header: Extent) -> ByteOffset {
     ByteOffset::new(header.offset().get() + within)
 }
 const NO_INDEX: u32 = u32::MAX;
+/// No young part (see `Young::raw`).
+const NO_YOUNG: u32 = 0;
 const DROPPED_INDEX: u32 = u32::MAX - 1;
 /// The class headers are allocated in.
 pub(crate) const HEADER_CLASS: ByteClass = ByteClass::B48;
@@ -174,13 +178,17 @@ impl LabelBucket {
             i3,
             depth,
             version,
+            y0,
+            y1,
+            y2,
+            y3,
             m0,
             m1,
             m2,
             m3,
             m4,
             m5,
-        ] = <[u8; 8 + EXTENT_BYTES]>::try_from(rest).unwrap_or_else(|_| corrupt("header"));
+        ] = <[u8; 12 + EXTENT_BYTES]>::try_from(rest).unwrap_or_else(|_| corrupt("header"));
         let slots = Descriptor::decode(d.try_into().unwrap_or_else(|_| corrupt("header")));
         let plane = Plane::decode(root.try_into().unwrap_or_else(|_| corrupt("header")));
         // The record's extent stays in the header (see `migration_record`).
@@ -199,10 +207,11 @@ impl LabelBucket {
         let index = match u32::from_le_bytes([i0, i1, i2, i3]) {
             NO_INDEX => Index::Empty,
             DROPPED_INDEX => Index::Dropped,
-            page => Index::Tree(Root {
+            page => Index::Tree {
                 page: PageId::new(page),
                 depth,
-            }),
+                young: Young::from_raw(u32::from_le_bytes([y0, y1, y2, y3])),
+            },
         };
         Self {
             slots,
@@ -226,10 +235,12 @@ impl LabelBucket {
         let (plane, width, version) = self.values.map_or((Plane::Empty, 0, 0), |v| {
             (v.plane, v.width.get(), v.version.get())
         });
-        let (page, depth) = match self.index {
-            Index::Empty => (NO_INDEX, 0),
-            Index::Dropped => (DROPPED_INDEX, 0),
-            Index::Tree(r) => (r.page.get(), r.depth),
+        let (page, depth, young) = match self.index {
+            Index::Empty => (NO_INDEX, 0, NO_YOUNG),
+            Index::Dropped => (DROPPED_INDEX, 0, NO_YOUNG),
+            Index::Tree { page, depth, young } => {
+                (page.get(), depth, young.map_or(NO_YOUNG, Young::raw))
+            }
         };
         let mut bytes = [0u8; HEADER_BYTES];
         let (d, rest) = bytes.split_at_mut(DESCRIPTOR_BYTES);
@@ -238,8 +249,9 @@ impl LabelBucket {
         root.copy_from_slice(&plane.encode());
         let [w0, w1] = width.to_le_bytes();
         let [i0, i1, i2, i3] = page.to_le_bytes();
-        let (fields, _) = rest.split_at_mut(8);
-        fields.copy_from_slice(&[w0, w1, i0, i1, i2, i3, depth, version]);
+        let [y0, y1, y2, y3] = young.to_le_bytes();
+        let (fields, _) = rest.split_at_mut(12);
+        fields.copy_from_slice(&[w0, w1, i0, i1, i2, i3, depth, version, y0, y1, y2, y3]);
         // The migration record's place is written apart (see `set_migration_record`).
         store.write(header.offset(), bytes.get(..AT_MIGRATION).unwrap_or(&[]));
     }

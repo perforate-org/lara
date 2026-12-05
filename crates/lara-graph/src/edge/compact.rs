@@ -4,7 +4,7 @@
 use crate::bucket::compact::{self, Inline, Outcome};
 use crate::bucket::descriptor::{Descriptor, PAGE_SLOTS};
 use crate::bucket::reserved;
-use crate::bucket::target_index::{self, Change, Merged, Plan};
+use crate::bucket::target_index::{self, Change, Merged, Plan, Young};
 use crate::bucket::values;
 use crate::bucket::{Index, LabelBucket, Migration, Values};
 use crate::edge::EdgeStore;
@@ -39,6 +39,40 @@ impl<M: Memory> EdgeStore<M> {
             let bucket = LabelBucket { values, ..bucket };
             return Ok((Compacted::Kept(bucket), Vec::new(), Progress::Remaining));
         }
+        // Compaction moves edges between blocks: a young part folds into the tree first. The
+        // fold is written before the step plans, so the step that follows reports any error of
+        // its own as work remaining: the folded bucket must be published either way.
+        if let Some(young) = bucket.index.young() {
+            let folded = self.fold_young(bucket, young)?;
+            return Ok(match self.compact_slots(folded) {
+                Ok((Compacted::Unchanged, moves, progress)) => {
+                    (Compacted::Kept(folded), moves, progress)
+                }
+                Ok(done) => done,
+                Err(_) => (Compacted::Kept(folded), Vec::new(), Progress::Remaining),
+            });
+        }
+        self.compact_slots(bucket)
+    }
+
+    /// `bucket` with its young part folded into its tree. On error nothing changed.
+    fn fold_young(&mut self, bucket: LabelBucket, young: Young) -> Result<LabelBucket, Error> {
+        let changes = target_index::young::changes(&self.store.pages(), young);
+        let plan = target_index::plan(&self.store.pages(), bucket.index.tree(), &changes);
+        self.store.reserve(plan.pages())?;
+        let root = reserved(target_index::commit(&mut self.store, plan));
+        target_index::young::release(&mut self.store, young);
+        Ok(LabelBucket {
+            index: Index::of(root),
+            ..bucket
+        })
+    }
+
+    /// [`Self::compact`] of a bucket without a young part.
+    fn compact_slots(
+        &mut self,
+        bucket: LabelBucket,
+    ) -> Result<(Compacted, Vec<Move>, Progress), Error> {
         let planned = compact::plan(bucket.slots, &self.store);
         // With nothing to do in the slots, a paged bucket's index gives back sparse leaves.
         if planned.is_idle()
@@ -47,7 +81,7 @@ impl<M: Memory> EdgeStore<M> {
             && let Merged::Into(root) = target_index::merge_step(&mut self.store, root)
         {
             let bucket = LabelBucket {
-                index: Index::Tree(root),
+                index: Index::of(Some(root)),
                 ..bucket
             };
             return Ok((Compacted::Kept(bucket), Vec::new(), Progress::Remaining));
