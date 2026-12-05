@@ -270,11 +270,11 @@ fn a_range_on_a_block_edge_takes_exactly_its_values() {
         out
     };
     assert_eq!(take(Included(20), Included(30)), [20, 30]);
-    assert!(take(Excluded(20), Excluded(30)).is_empty());
+    assert_eq!(take(Excluded(20), Excluded(30)), Vec::<u16>::new());
     assert_eq!(take(Included(10), Included(10)), [10]);
     assert_eq!(take(Included(40), Unbounded), [40]);
     assert_eq!(take(Unbounded, Excluded(11)), [10]);
     assert_eq!(take(Included(10), Included(40)).len(), 22);
     assert_eq!(take(Included(11), Included(39)).len(), 20);
-    assert!(take(Included(21), Included(29)).is_empty());
+    assert_eq!(take(Included(21), Included(29)), Vec::<u16>::new());
 }
