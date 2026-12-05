@@ -365,7 +365,7 @@ pub(crate) fn lookup_stored<M: Memory, L: Layout>(
 ) -> Option<Stored> {
     match list.map(|LabelBucketList(shape)| shape) {
         None => None,
-        Some(Shape::Inline(inline)) => unpack::<L>(inline).find(key),
+        Some(Shape::Inline(inline)) => InlineEntries::find_in(held_entries::<L>(inline), key),
         Some(Shape::Flat { extent, count }) => {
             search_stored(pages, extent.offset(), usize::from(count), key)
         }

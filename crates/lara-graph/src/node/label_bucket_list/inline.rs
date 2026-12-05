@@ -158,13 +158,34 @@ impl InlineEntries {
         }
     }
 
-    /// The stored form of `key`'s bucket, if the list has it: a read compares the label, then
-    /// each entry's direction bits.
+    /// The stored form of `key`'s bucket, if the list `held` names has it: a read compares the
+    /// label in place, which every shape keeps first, and only then tells the shapes apart by
+    /// their direction bits. The entries are never put together.
     #[inline]
-    pub(super) fn find(&self, key: LabelBucketKey) -> Option<Stored> {
-        match self {
-            Self::Listed(listed) => listed.find(key),
-            Self::Packed(packed) => (packed.key() == key).then(|| packed.stored()),
+    pub(super) fn find_in(held: InlineRef, key: LabelBucketKey) -> Option<Stored> {
+        let bytes = held.bytes();
+        let Some((&shape, payload)) = bytes.split_first() else {
+            corrupt("inline entries");
+        };
+        let Some((&label, rest)) = payload.split_first_chunk::<2>() else {
+            corrupt("inline entries");
+        };
+        if label != key.label.get().to_le_bytes() {
+            return None;
+        }
+        let want = key.direction_bits();
+        match shape & INLINE_COUNT_BITS {
+            PACKED => {
+                let packed = Packed::decode(shape, payload);
+                (packed.direction == want).then(|| packed.stored())
+            }
+            count => rest
+                .as_chunks::<LISTED_BYTES>()
+                .0
+                .iter()
+                .take(usize::from(count))
+                .find(|[.., last]| last & LISTED_FREE_BITS == want)
+                .map(|&listed| Stored::decode(listed)),
         }
     }
 
@@ -368,19 +389,6 @@ impl ListedEntries {
         self.listed()
             .get(index)
             .map(|&listed| self.widened(Stored::decode(listed)))
-    }
-
-    #[inline]
-    fn find(&self, key: LabelBucketKey) -> Option<Stored> {
-        if key.label.get().to_le_bytes() != self.label {
-            return None;
-        }
-        let want = key.direction_bits();
-        // A read has no use for a lone bucket's room: only `lookup`, for an update, widens it.
-        self.listed()
-            .iter()
-            .find(|[.., last]| last & LISTED_FREE_BITS == want)
-            .map(|&listed| Stored::decode(listed))
     }
 
     fn set(mut self, index: usize, d: &Stored, direction: u8) -> Self {
