@@ -4,10 +4,11 @@ use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Column, NodeId, Width};
+use crate::node::columns::Within;
 use crate::node::layout::Layout;
 use crate::outcome::Progress;
 use core::num::NonZeroU32;
-use core::ops::ControlFlow;
+use core::ops::{Bound, ControlFlow};
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Declares `column`, whose values are `width` bytes. Constant time: no node has a value
@@ -148,6 +149,41 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         self.columns.visit(
             &self.edges.store().pages(),
             (column, from, self.nodes.count()),
+            &Within::ALL,
+            &mut f,
+        )
+    }
+
+    /// As [`Self::visit_node_values`], for the values in `range` only, compared as big-endian
+    /// unsigned integers (byte by byte for values wider than eight bytes). For values up to eight
+    /// bytes, a block of 512 ids whose smallest and largest value leave it out of `range` is not
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UndeclaredColumn`], or [`Error::WrongColumnValueLength`] when a bound is not the
+    /// column's width.
+    pub fn visit_node_values_in<B>(
+        &self,
+        column: Column,
+        after: Option<NodeId>,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+        mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Result<Option<B>, Error> {
+        let width = self
+            .columns
+            .width(column)
+            .ok_or(Error::UndeclaredColumn(column))?;
+        for bound in [range.0, range.1] {
+            if let Bound::Included(bytes) | Bound::Excluded(bytes) = bound {
+                self.columns.check(column, bytes)?;
+            }
+        }
+        let from = after.map_or(0, |v| v.index().saturating_add(1));
+        self.columns.visit(
+            &self.edges.store().pages(),
+            (column, from, self.nodes.count()),
+            &Within::new(width, range),
             &mut f,
         )
     }

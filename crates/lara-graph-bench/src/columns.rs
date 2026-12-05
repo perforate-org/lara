@@ -1,10 +1,11 @@
 //! Node columns: 8-byte values (big-endian, close together, as timestamps are) written in id
-//! order or scattered, overwritten in place, filled, read one at a time and visited.
+//! order or scattered, overwritten in place, filled, read one at a time, visited, and visited by
+//! a range of values.
 
 use crate::{Bench, graph, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use core::ops::ControlFlow;
+use core::ops::{Bound, ControlFlow};
 use lara_graph::{Column, NodeId, Width};
 
 const COLUMN: Column = Column::new(0);
@@ -114,5 +115,29 @@ fn column_visit_65536() -> BenchResult {
         })
         .unwrap_or_else(|e| panic!("visit: {e}"));
         black_box(sum);
+    })
+}
+
+/// The values of 655 of 65,536 nodes visited by their range: the blocks whose smallest and
+/// largest value leave them out are skipped.
+#[bench(raw)]
+fn column_visit_range_65536() -> BenchResult {
+    let (mut g, ids) = columned(65_536);
+    set_all(&mut g, &ids);
+    let low = stamp(NodeId::new(30_000));
+    let high = stamp(NodeId::new(30_654));
+    bench_fn(|| {
+        let mut count = 0u32;
+        g.visit_node_values_in(
+            COLUMN,
+            None,
+            (Bound::Included(&low), Bound::Included(&high)),
+            |_, _| {
+                count += 1;
+                ControlFlow::<()>::Continue(())
+            },
+        )
+        .unwrap_or_else(|e| panic!("visit: {e}"));
+        assert_eq!(black_box(count), 655);
     })
 }

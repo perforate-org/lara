@@ -147,6 +147,12 @@ impl Cell {
         out
     }
 
+    /// The smallest value and a bound at least the largest, as integers; zeros for values wider
+    /// than eight bytes.
+    pub(crate) const fn bounds(&self) -> (u64, u64) {
+        (self.low, self.high)
+    }
+
     /// The block `bytes` describe: `None` when it has no values.
     pub(crate) fn decode(bytes: [u8; CELL_BYTES]) -> Option<Self> {
         let (head, rest) = bytes.split_first_chunk::<2>()?;

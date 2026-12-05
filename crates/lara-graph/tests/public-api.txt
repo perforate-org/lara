@@ -202,6 +202,7 @@ pub fn lara_graph::Graph<S, L>::fill_node_values(&mut self, lara_graph::Column, 
 pub fn lara_graph::Graph<S, L>::node_value(&self, lara_graph::NodeId, lara_graph::Column, &mut [u8]) -> core::result::Result<bool, lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::set_node_value(&mut self, lara_graph::NodeId, lara_graph::Column, &[u8]) -> core::result::Result<(), lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::visit_node_values<B>(&self, lara_graph::Column, core::option::Option<lara_graph::NodeId>, impl core::ops::function::FnMut(lara_graph::NodeId, &[u8]) -> core::ops::control_flow::ControlFlow<B>) -> core::result::Result<core::option::Option<B>, lara_graph::Error>
+pub fn lara_graph::Graph<S, L>::visit_node_values_in<B>(&self, lara_graph::Column, core::option::Option<lara_graph::NodeId>, (core::ops::range::Bound<&[u8]>, core::ops::range::Bound<&[u8]>), impl core::ops::function::FnMut(lara_graph::NodeId, &[u8]) -> core::ops::control_flow::ControlFlow<B>) -> core::result::Result<core::option::Option<B>, lara_graph::Error>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
 pub fn lara_graph::Graph<S, L>::common_neighbors(&self, &[lara_graph::NodeId], lara_graph::Adjacency, &mut alloc::vec::Vec<lara_graph::NodeId>) -> core::result::Result<(), lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::common_with(&self, &mut lara_graph::NeighborSet, lara_graph::NodeId, core::option::Option<lara_graph::NodeId>, lara_graph::Adjacency, &mut alloc::vec::Vec<lara_graph::NodeId>) -> core::result::Result<(), lara_graph::Error>

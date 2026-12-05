@@ -19,6 +19,7 @@
 //! the heap, sorted.
 
 pub(crate) mod block;
+mod within;
 
 use crate::bucket::reserved;
 use crate::bucket::values::{self, PAGES_PER_WRITE, Plane, ROOT_BYTES};
@@ -32,6 +33,8 @@ use alloc::vec::Vec;
 use block::{BLOCK_NODES, CELL, CELL_BYTES, Cell, Cleared, Written};
 use core::num::NonZeroU32;
 use core::ops::ControlFlow;
+use within::Overlap;
+pub(crate) use within::Within;
 
 /// Blocks a column can have: local node ids are below 2^31.
 const MAX_BLOCKS: u32 = (1 << 31) / BLOCK_NODES;
@@ -340,23 +343,32 @@ impl Columns {
         self.set_blocks(lists, column, blocks);
     }
 
-    /// Calls `f` with each node from `from` below `end` that has a value in `column`, and the
-    /// value, ascending, until it breaks.
+    /// Calls `f` with each node from `from` below `end` that has a value in `column` within
+    /// `within`, and the value, ascending, until it breaks. Skips the blocks whose smallest and
+    /// largest value leave them out.
     pub(crate) fn visit<M: Memory, B>(
         &self,
         view: &Pages<'_, M>,
         (column, from, end): (Column, u32, u32),
+        within: &Within<'_>,
         f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Result<Option<B>, Error> {
         let declared = self.find(column)?;
+        if within.is_empty() {
+            return Ok(None);
+        }
         let width = declared.width;
         let span = (from / BLOCK_NODES, end.div_ceil(BLOCK_NODES));
         let wanted = from..end;
         Ok(visit_cells(view, declared.blocks, span, |b, cell| {
+            let overlap = within.overlap(&cell);
+            if overlap == Overlap::Nothing {
+                return ControlFlow::Continue(());
+            }
             let base = b * BLOCK_NODES;
             let found = block::visit(view, cell, width, &mut |offset, value| {
                 let index = base + u32::from(offset);
-                if wanted.contains(&index) {
+                if wanted.contains(&index) && (overlap == Overlap::All || within.holds(value)) {
                     f(NodeId::new(index), value)
                 } else {
                     ControlFlow::Continue(())
