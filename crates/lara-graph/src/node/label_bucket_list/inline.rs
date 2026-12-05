@@ -26,6 +26,8 @@ use core::ops::ControlFlow;
 pub(crate) const INLINE_ENTRIES: usize = 2;
 /// Bytes of the inline entries: their label once, then each listed descriptor.
 pub(super) const INLINE_BYTES: usize = 2 + INLINE_ENTRIES * LISTED_BYTES;
+/// Where a record's first listed descriptor starts: after the shape byte and the label.
+const INLINE_LISTED_AT: usize = 1 + 2;
 /// The bits of the reference's first byte that count inline entries; [`PACKED`] for a packed
 /// bucket.
 pub(super) const INLINE_COUNT_BITS: u8 = 0b0000_0011;
@@ -514,6 +516,15 @@ impl Packed {
             direction: direction << super::DIRECTION_SHIFT,
             tiny: Tiny::decode_packed(PACKED_MIN + past, slots),
         }
+    }
+}
+
+/// Where in a record whose first byte is `shape` its listed entry `index` lies, when the record
+/// lists that many entries; `None` for a packed bucket or a shorter list.
+pub(super) fn listed_at(shape: u8, index: usize) -> Option<usize> {
+    match shape & INLINE_COUNT_BITS {
+        PACKED => None,
+        count => (index < usize::from(count)).then_some(INLINE_LISTED_AT + index * LISTED_BYTES),
     }
 }
 

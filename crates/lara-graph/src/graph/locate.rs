@@ -21,14 +21,24 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let had_header = bucket.header.is_some();
         let bucket = self.edges.seal(bucket);
         if !had_header || bucket.header.is_none() {
+            let stored = bucket.stored();
             match entry.in_record() {
-                None => label_bucket_list::set(self.edges.store_mut(), entry, &bucket.stored()),
+                None => label_bucket_list::set(self.edges.store_mut(), entry, &stored),
+                Some(v)
+                    if let Some((at, bytes)) = label_bucket_list::listed_in_record(
+                        entry,
+                        self.nodes.first_byte(v),
+                        &stored,
+                    ) =>
+                {
+                    self.nodes.write_part(v, at, &bytes);
+                }
                 Some(v) => {
                     // The record as it stands: an earlier publish may have rewritten it.
                     let record = self
                         .record(v)
                         .unwrap_or_else(|_| corrupt("an inline entry of an unknown node"));
-                    let list = label_bucket_list::set_inline(record.list, entry, &bucket.stored());
+                    let list = label_bucket_list::set_inline(record.list, entry, &stored);
                     self.set_label_bucket_list(v, record, (Some(list), None));
                 }
             }

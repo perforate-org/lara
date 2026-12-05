@@ -97,7 +97,7 @@ pub(crate) use inline::INLINE_ENTRIES;
 pub(crate) use inline::known_shape;
 
 use crate::bucket::LabelBucketKey;
-use crate::bucket::descriptor::{LISTED_BYTES, LISTED_FREE_BITS};
+use crate::bucket::descriptor::{Descriptor, LISTED_BYTES, LISTED_FREE_BITS};
 use crate::bucket::stored::Stored;
 use crate::id::{Direction, EdgeLabel, NodeId};
 use crate::node::layout::{
@@ -743,6 +743,24 @@ pub(crate) fn set<M: Memory>(store: &mut PageStore<M>, entry: EntryAt, d: &Store
         ByteOffset::new(entry.at.get() + 2),
         &with_direction(d, entry.direction_bits()),
     );
+}
+
+/// Where in its node's record `entry`'s listed descriptor lies, and its bytes once the bucket's
+/// descriptor is `d`, when the record, whose first byte is `shape`, lists it and `d` stays listed:
+/// publishing it then writes those bytes alone, as [`set`] does in the page store. Rewriting the
+/// whole record, decoded and encoded again, cost an insert into a node with an inline entry
+/// about 1,000 instructions on the IC.
+pub(crate) fn listed_in_record(
+    entry: EntryAt,
+    shape: u8,
+    d: &Stored,
+) -> Option<(usize, [u8; LISTED_BYTES])> {
+    match (entry.holder, d) {
+        (Holder::Pages, _) => None,
+        (Holder::Record(_), Stored::Plain(Descriptor::Tiny(tiny))) if !tiny.listable() => None,
+        (Holder::Record(_), _) => inline::listed_at(shape, entry.index)
+            .map(|at| (at, with_direction(d, entry.direction_bits()))),
+    }
 }
 
 /// `list`, the inline list that holds `entry`, with the bucket's new descriptor, keeping the

@@ -255,6 +255,39 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
         }
     }
 
+    /// The first byte of an existing node's record: its list's shape and its state.
+    pub(crate) fn first_byte(&self, v: NodeId) -> u8 {
+        let index = v.index();
+        let [byte] = if index < NodeId::FIRST_PROXY {
+            Region::new(&self.memory).read_array(record_at(L::LAYOUT, index))
+        } else {
+            Region::new(self.proxies())
+                .read_array(record_at(L::LAYOUT, index - NodeId::FIRST_PROXY))
+        };
+        byte
+    }
+
+    /// Rewrites `bytes` of an existing node's record, `at` bytes into it: a listed descriptor the
+    /// record holds ([`crate::node::label_bucket_list::listed_in_record`]). Cannot fail.
+    pub(crate) fn write_part(&self, v: NodeId, at: usize, bytes: &[u8]) {
+        if at + bytes.len() > record_bytes(L::LAYOUT) {
+            corrupt("a write past a record");
+        }
+        let index = v.index();
+        let step = u64::try_from(at).unwrap_or_else(|_| corrupt("a record's part"));
+        let within = |index| ByteOffset::new(record_at(L::LAYOUT, index).get() + step);
+        match &self.proxies {
+            _ if index < NodeId::FIRST_PROXY => {
+                Region::new(&self.memory).overwrite(within(index), bytes);
+            }
+            Some(proxies) => {
+                Region::new(proxies).overwrite(within(index - NodeId::FIRST_PROXY), bytes);
+            }
+            // No proxy is known without a proxies memory.
+            None => {}
+        }
+    }
+
     /// Whether the store was given a proxies memory, so that proxies can be added.
     pub(crate) const fn has_proxies_memory(&self) -> bool {
         self.proxies.is_some()
