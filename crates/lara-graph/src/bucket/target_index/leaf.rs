@@ -369,8 +369,8 @@ pub(super) fn update(old: Option<Read<'_>>, changes: &[Change]) -> Update {
         [only] if only.index + 1 == leaf.len() => Split::Fill,
         _ => Split::Even,
     };
-    in_place(&leaf, &touched)
-        .unwrap_or_else(|| Update::Replace(pack(&gather(&leaf, touched), split)))
+    in_place(&leaf, touched)
+        .unwrap_or_else(|touched| Update::Replace(pack(&gather(&leaf, touched), split)))
 }
 
 /// A change written over a leaf in place.
