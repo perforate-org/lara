@@ -2,6 +2,7 @@
 //! that already exists, or the first of a new bucket, with no hole to look for and no index to
 //! update.
 
+use super::apply::Also;
 use super::{Half, Place};
 use crate::bucket::LabelBucket;
 use crate::bucket::descriptor::{
@@ -11,7 +12,7 @@ use crate::bucket::descriptor::{
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
 use crate::bucket::stored::Stored;
-use crate::edge::Writes;
+use crate::edge::{Between, Writes};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId, NodeState};
@@ -43,6 +44,14 @@ impl Way {
                 grows: Grows::Yes, ..
             }) => 1,
             Self::Listed(..) | Self::Append(_) => 0,
+        }
+    }
+
+    /// List pages placing the half can take: those of a new bucket's list entry.
+    const fn lists(self) -> u32 {
+        match self {
+            Self::Fresh => label_bucket_list::PAGES_PER_ADD,
+            Self::Listed(..) | Self::Grown(..) | Self::Append(_) => 0,
         }
     }
 }
@@ -89,9 +98,21 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let [Some(p0), Some(p1)] = *places else {
             return None;
         };
-        let w0 = self.way(first.target, p0)?;
-        let w1 = self.way(second.target, p1)?;
-        let fresh = u32::from(matches!(w0, Way::Fresh)) + u32::from(matches!(w1, Way::Fresh));
+        match (self.way(first.target, p0), self.way(second.target, p1)) {
+            (Some(w0), Some(w1)) => self.append_both([(first, p0, w0), (second, p1, w1)]),
+            (Some(w0), None) => self.append_beside((first, p0, w0), (second, p1)),
+            (None, Some(w1)) => self
+                .append_beside((second, p1, w1), (first, p0))
+                .map(|[e1, e0]| [e0, e1]),
+            (None, None) => None,
+        }
+    }
+
+    /// Places both halves the short way, once memory for both is reserved.
+    fn append_both(
+        &mut self,
+        [(first, p0, w0), (second, p1, w1)]: [(&Half, Place<L>, Way); 2],
+    ) -> Option<[EdgeRef; 2]> {
         let count = w0.extents() + w1.extents();
         if count > 0
             && self
@@ -100,13 +121,39 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                     width: None,
                     count,
                     batches: 0,
-                    lists: label_bucket_list::PAGES_PER_ADD * fresh,
+                    lists: w0.lists() + w1.lists(),
                 })
                 .is_err()
         {
             return None;
         }
         Some([self.place_at(first, p0, w0), self.place_at(second, p1, w1)])
+    }
+
+    /// Places one half the short way and the other, which the short path cannot place (a hub's,
+    /// say), the general way: the general half admitted and planned first, with memory reserved
+    /// for both, so that a failure changes nothing. Returns the short half's edge, then the
+    /// general one's; declines on any error, which the general path then reports.
+    ///
+    /// Without it, an edge to a hub took the general path for both halves: on a power-law graph,
+    /// nearly half of all halves.
+    fn append_beside(
+        &mut self,
+        (short, at, way): (&Half, Place<L>, Way),
+        (general, there): (&Half, Place<L>),
+    ) -> Option<[EdgeRef; 2]> {
+        let ([edge], _) = self
+            .insert_halves_reserving(
+                [*general],
+                (&[], &[Some(there)]),
+                None,
+                Also::new(
+                    (way.extents(), way.lists()),
+                    Between::of(at.stored(), short.target),
+                ),
+            )
+            .ok()?;
+        Some([self.place_at(short, at, way), edge])
     }
 
     /// How the short path places a half to `target` at `place`, if it can.
