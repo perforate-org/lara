@@ -3,7 +3,8 @@
 use super::*;
 use crate::node::labels::set::LabelSet;
 
-/// Every structural invariant: sorted bucket keys, consistent counts, per-page tombstone counts,
+/// Every structural invariant: sorted bucket keys a record's filter admits, consistent counts,
+/// per-page tombstone counts,
 /// paired halves, and exactly the extents the label buckets and label bucket lists own are
 /// allocated in the pages they share, each once.
 pub(super) fn check<M: Memory, L: Layout>(g: &Graph<M, L>) {
@@ -110,6 +111,12 @@ fn check_node<M: Memory, L: Layout>(g: &Graph<M, L>, i: u32, seen: &mut Seen) {
         "bucket keys sorted and unique"
     );
     for (bucket_key, stored) in buckets {
+        assert!(
+            g.label_bucket_list_for(v(i), bucket_key.label)
+                .unwrap()
+                .is_some(),
+            "node {i}'s filter rules out {bucket_key:?}, a bucket it has"
+        );
         let bucket = LabelBucket::resolve(&g.edges.store().pages(), stored);
         let state = g.record(v(i)).unwrap().state;
         check_values(g, &bucket, state, &mut seen.extents);

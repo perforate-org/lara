@@ -56,6 +56,26 @@ mod sealed {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum NoEntries {}
 
+    /// Which labels a node's list in the page store may hold, a bit a label (its id modulo 32),
+    /// kept in the room an [`super::Inline`] record's reference leaves beside the list's: a
+    /// lookup of a label whose bit is clear reads no list.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct LabelFilter(u32);
+
+    impl LabelFilter {
+        pub(crate) const fn new(bits: u32) -> Self {
+            Self(bits)
+        }
+
+        pub(crate) const fn bits(self) -> u32 {
+            self.0
+        }
+    }
+
+    /// No filter: a compact record has no room for one, and admits every label.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct NoFilter;
+
     /// Only this crate's layouts: the record code knows each.
     pub trait Sealed {
         /// What a record of the layout holds of its node's buckets: [`InlineRef`], or
@@ -69,6 +89,16 @@ mod sealed {
 
         /// `entries`, when the layout's records hold entries.
         fn entries(entries: InlineRef) -> Option<Self::Entries>;
+
+        /// What a record of the layout keeps of the labels its list in the page store holds:
+        /// [`LabelFilter`], or [`NoFilter`] for [`super::Compact`].
+        type Filter: Copy + Eq + core::fmt::Debug + 'static;
+
+        /// The filter of `bits`, as far as the layout keeps one.
+        fn filter(bits: u32) -> Self::Filter;
+
+        /// The labels' bits `filter` admits: all of them for a layout without a filter.
+        fn filter_bits(filter: Self::Filter) -> u32;
     }
 
     impl Sealed for super::Compact {
@@ -80,6 +110,16 @@ mod sealed {
 
         fn entries(_: InlineRef) -> Option<NoEntries> {
             None
+        }
+
+        type Filter = NoFilter;
+
+        fn filter(_: u32) -> NoFilter {
+            NoFilter
+        }
+
+        fn filter_bits(_: NoFilter) -> u32 {
+            u32::MAX
         }
     }
 
@@ -93,10 +133,33 @@ mod sealed {
         fn entries(entries: InlineRef) -> Option<InlineRef> {
             Some(entries)
         }
+
+        type Filter = LabelFilter;
+
+        fn filter(bits: u32) -> LabelFilter {
+            LabelFilter::new(bits)
+        }
+
+        fn filter_bits(filter: LabelFilter) -> u32 {
+            filter.bits()
+        }
     }
 }
 
 pub(crate) use sealed::{INLINE_REF_BYTES, InlineRef};
+
+/// What a record of layout `L` keeps of the labels its list in the page store holds.
+pub(crate) type FilterOf<L> = <L as sealed::Sealed>::Filter;
+
+/// The filter of `bits` in layout `L`.
+pub(crate) fn filter_of<L: Layout>(bits: u32) -> FilterOf<L> {
+    <L as sealed::Sealed>::filter(bits)
+}
+
+/// The label bits `filter` admits, every one in a layout without a filter.
+pub(crate) fn filter_bits<L: Layout>(filter: FilterOf<L>) -> u32 {
+    <L as sealed::Sealed>::filter_bits(filter)
+}
 
 /// The inline entries `entries`, a record of layout `L`'s.
 pub(crate) fn held_entries<L: Layout>(entries: EntriesOf<L>) -> InlineRef {

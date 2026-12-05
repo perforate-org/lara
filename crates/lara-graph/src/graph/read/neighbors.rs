@@ -10,7 +10,7 @@ use crate::graph::GraphMemories;
 use crate::id::{Adjacency, Direction, EdgeLabel, EdgeRef, Neighbor, NodeId, Position};
 use crate::input::{Cursor, Order};
 use crate::node::label_bucket_list;
-use crate::node::layout::Layout;
+use crate::node::layout::{Layout, RecordLayout};
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
@@ -305,7 +305,13 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         v: NodeId,
         key: LabelBucketKey,
     ) -> Result<Option<Descriptor>, Error> {
-        let list = self.label_bucket_list(v)?;
+        // A compact graph's record has no filter; asked for its list as before, its reads compile as
+        // they did (canbench: through the filter's call, degree and visits cost 2-7 % more).
+        let list = if L::LAYOUT == RecordLayout::Inline {
+            self.label_bucket_list_for(v, key.label)?
+        } else {
+            self.label_bucket_list(v)?
+        };
         let lists = self.edges.store().pages();
         Ok(label_bucket_list::lookup_stored(&lists, list, key)
             .map(|stored| stored.slots(&self.edge_view().pages())))

@@ -277,7 +277,7 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
         }
     }
 
-    /// Adds new nodes until there are `next`, each with [`Record::NEW`]. On error none is visible.
+    /// Adds new nodes until there are `next`, each with [`Record::new`]. On error none is visible.
     #[inline]
     pub(crate) fn extend(&mut self, next: u32) -> Result<(), WriteError> {
         extend_records::<M, L>(&self.memory, self.count, next)?;
@@ -285,7 +285,7 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
         Ok(())
     }
 
-    /// Adds new proxies until there are `next`, each with [`Record::NEW`], writing the proxies
+    /// Adds new proxies until there are `next`, each with [`Record::new`], writing the proxies
     /// memory's header first if this is the first. On error none is visible.
     /// The store has a proxies memory ([`Self::has_proxies_memory`]).
     pub(crate) fn extend_proxies(&mut self, next: u32) -> Result<(), WriteError> {
@@ -331,7 +331,7 @@ fn write_proxies_header<M: Memory>(proxies: &M, version: u8) -> Result<(), Write
     region.write(ByteOffset::new(AT_COUNT), &0u32.to_le_bytes())
 }
 
-/// Writes [`Record::NEW`] for records `first..next` of `memory`, records of layout `L`, a line
+/// Writes [`Record::new`] for records `first..next` of `memory`, records of layout `L`, a line
 /// of eight at a time.
 #[inline]
 fn extend_records<M: Memory, L: Layout>(
@@ -342,7 +342,7 @@ fn extend_records<M: Memory, L: Layout>(
     let region = Region::new(memory);
     let layout = L::LAYOUT;
     let width = record_bytes(layout);
-    let new = Record::<L>::NEW.encode();
+    let new = Record::<L>::new().encode();
     if next == first + 1 {
         return region.write(record_at(layout, first), new.get(..width).unwrap_or(&[]));
     }

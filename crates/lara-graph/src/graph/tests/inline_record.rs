@@ -1,5 +1,7 @@
-//! A node's only bucket packed into its record of the inline layout: up to three slots, moved
-//! into a run when it outgrows them or another bucket joins it.
+//! What a node's record of the inline layout keeps of its buckets beyond listed entries: its only
+//! bucket packed in, up to three slots, moved into a run when it outgrows them or another bucket
+//! joins it; and beside a list in the page store, a filter of its labels, so that a lookup of a
+//! label the node has no bucket of reads no list.
 
 use super::*;
 use crate::node::layout::Inline;
@@ -118,4 +120,75 @@ fn bulk_load_packs_a_lone_bucket() {
             }
         }
     }
+}
+
+/// Whether `x`'s record's filter admits a lookup of `label` into its list.
+fn admits(g: &InlineGraph, x: NodeId, label: EdgeLabel) -> bool {
+    g.label_bucket_list_for(x, label).unwrap().is_some()
+}
+
+#[test]
+fn a_list_in_the_page_store_admits_only_its_labels() {
+    let backing = Backing::default();
+    let mut g: InlineGraph = backing.create_as(4);
+    for label in [1, 2, 3] {
+        insert(&mut g, v(0), l(label), v(1));
+    }
+    check(&g);
+    assert!(
+        g.label_bucket_list(v(0))
+            .unwrap()
+            .unwrap()
+            .first_extent()
+            .is_some()
+    );
+    for label in [1, 2, 3] {
+        assert!(admits(&g, v(0), l(label)));
+    }
+    assert!(!admits(&g, v(0), l(4)));
+    assert_eq!(out_bucket(&g, v(0), l(4)), None);
+    // A label of the same bit, 33 for 1, passes the filter and is looked up in the list.
+    assert!(admits(&g, v(0), l(33)));
+    assert_eq!(out_bucket(&g, v(0), l(33)), None);
+    // The filter survives a reopen.
+    let reopened: InlineGraph = backing.open_as();
+    assert!(!admits(&reopened, v(0), l(4)));
+    assert!(admits(&reopened, v(0), l(2)));
+}
+
+#[test]
+fn a_removed_label_may_stay_in_the_filter_and_a_new_one_joins_it() {
+    let backing = Backing::default();
+    let mut g: InlineGraph = backing.create_as(4);
+    let at: Vec<Position> = [1, 2, 3]
+        .map(|label| insert(&mut g, v(0), l(label), v(1)))
+        .to_vec();
+    assert_eq!(remove(&mut g, v(0), l(2), at[1]), Some(1));
+    check(&g);
+    insert(&mut g, v(0), l(40), v(2));
+    check(&g);
+    assert!(admits(&g, v(0), l(40)));
+    assert!(out_bucket(&g, v(0), l(40)).is_some());
+    assert!(!admits(&g, v(0), l(5)));
+}
+
+#[test]
+fn batched_reads_skip_labels_the_filter_rules_out() {
+    let backing = Backing::default();
+    let mut g: InlineGraph = backing.create_as(8);
+    for x in 0..4 {
+        for label in [1, 2, 3] {
+            insert(&mut g, v(x), l(label), v(x + 4));
+        }
+    }
+    insert(&mut g, v(1), l(7), v(6));
+    let nodes: Vec<NodeId> = (0..4).map(v).collect();
+    let mut seen = Vec::new();
+    let mut batch = g.read_batch();
+    let none = batch.visit_neighbors_each(&nodes, l(7).outgoing(), Order::Ascending, |x, e| {
+        seen.push((x.index(), e.node().index()));
+        ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(none, Ok(None));
+    assert_eq!(seen, vec![(1, 6)]);
 }

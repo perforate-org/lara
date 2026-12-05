@@ -3,7 +3,7 @@
 //! The nodes memory is laid out in `node::store`, the node labels memory in `node::labels`.
 
 use crate::error::Error;
-use crate::id::{NodeId, NodeState};
+use crate::id::{EdgeLabel, NodeId, NodeState};
 use crate::node::label_bucket_list::LabelBucketList;
 use crate::node::labels::LabelStore;
 use crate::node::layout::{Compact, Layout};
@@ -149,14 +149,25 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         self.nodes.write(v, record);
     }
 
-    /// Publishes `v`'s new label bucket list in `record`, the record `v` has.
+    /// Publishes `v`'s new label bucket list in `record`, the record `v` has, after a bucket of
+    /// `added` joined it, or none did.
     fn set_label_bucket_list(
         &self,
         v: NodeId,
         record: Record<L>,
-        list: Option<LabelBucketList<L>>,
+        (list, added): (Option<LabelBucketList<L>>, Option<EdgeLabel>),
     ) {
-        self.write_record(v, Record { list, ..record });
+        self.write_record(v, record.with_list(list, added));
+    }
+
+    /// `v`'s label bucket list for a lookup of `label`: none when its record's filter rules the
+    /// label out.
+    fn label_bucket_list_for(
+        &self,
+        v: NodeId,
+        label: EdgeLabel,
+    ) -> Result<Option<LabelBucketList<L>>, Error> {
+        Ok(self.record(v)?.list_for(label))
     }
 }
 

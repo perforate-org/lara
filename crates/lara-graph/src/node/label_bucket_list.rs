@@ -18,7 +18,9 @@
 //! A node's record holds it ([`LABEL_BUCKET_LIST_REF_BYTES`], of which a record of the
 //! [`RecordLayout::Compact`] layout keeps the first [`PAGED_LIST_REF_BYTES`]); an empty list is
 //! all zeros. Its first byte says which shape it is: the count of inline entries in its low bits,
-//! 0 for a list in the page store. Its top two bits are left to the record.
+//! 0 for a list in the page store. Its top two bits are left to the record. An inline record
+//! keeps beside a list in the page store a filter of its labels: a lookup of a label whose bit is
+//! clear reads no list, at the cost of one test.
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0
@@ -29,6 +31,10 @@
 //! Extent: the flat list or the top↕ 6 bytes
 //! ----------------------------------------
 //! Entry count; 0xFF if tiered     ↕ 1 byte
+//! ---------------------------------------- <- Offset 8, inline layout only
+//! Label filter: bit `label % 32`  ↕ 4 bytes, little-endian (every label the
+//!   for each label it may hold                        list holds; a removed
+//!                                                     one's may stay)
 //! ---------------------------------------- <- Offset 1, inline entries
 //! Their label                     ↕ 2 bytes
 //! ----------------------------------------
@@ -80,8 +86,11 @@
 //! ----------------------------------------
 //! ```
 
+mod filter;
 mod inline;
 mod tiered;
+
+pub(crate) use filter::{admit_all, admitted, decode_filter, filter_after, filter_of_labels};
 
 pub(crate) use inline::INLINE_ENTRIES;
 #[cfg(kani)]
@@ -92,7 +101,8 @@ use crate::bucket::descriptor::{LISTED_BYTES, LISTED_FREE_BITS};
 use crate::bucket::stored::Stored;
 use crate::id::{Direction, EdgeLabel, NodeId};
 use crate::node::layout::{
-    EntriesOf, INLINE_REF_BYTES, InlineRef, Layout, RecordLayout, entries_of, held_entries,
+    EntriesOf, FilterOf, INLINE_REF_BYTES, InlineRef, Layout, RecordLayout, entries_of,
+    held_entries,
 };
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
@@ -262,9 +272,11 @@ pub(crate) enum Lookup {
     Absent { gap: EntryAt },
 }
 
-/// As the module's Reference diagram shows; the record bits are left zero.
+/// As the module's Reference diagram shows, `filter` beside a list in the page store; the record
+/// bits are left zero.
 pub(crate) fn encode_ref<L: Layout>(
     list: Option<LabelBucketList<L>>,
+    filter: FilterOf<L>,
 ) -> [u8; LABEL_BUCKET_LIST_REF_BYTES] {
     let mut bytes = [0; LABEL_BUCKET_LIST_REF_BYTES];
     let (extent, count) = match list.map(|LabelBucketList(shape)| shape) {
@@ -277,6 +289,7 @@ pub(crate) fn encode_ref<L: Layout>(
     if let Some(to) = bytes.get_mut(1..=PAGED_REF_BYTES) {
         to.copy_from_slice(&[e0, e1, e2, e3, e4, e5, count]);
     }
+    filter::encode::<L>(filter, &mut bytes);
     bytes
 }
 
@@ -973,13 +986,16 @@ mod proofs {
         assert_eq!(Stored::decode(listed_of(&entry)), stored);
     }
 
-    /// Any reference bytes of a known shape in layout `L` decode to a list reference that
-    /// encodes back to itself.
+    /// Any reference bytes of a known shape in layout `L` decode to a list reference and a
+    /// filter that encode back to themselves.
     fn references_round_trip_in<L: Layout>() {
         let bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES] = kani::any();
         kani::assume(known_shape(L::LAYOUT, bytes.first().copied().unwrap_or(0)));
         let list = decode_ref::<L>(bytes);
-        assert_eq!(decode_ref::<L>(encode_ref(list)), list);
+        let filter = decode_filter::<L>(bytes);
+        let again = encode_ref(list, filter);
+        assert_eq!(decode_ref::<L>(again), list);
+        assert_eq!(decode_filter::<L>(again), filter);
     }
 
     #[kani::proof]
