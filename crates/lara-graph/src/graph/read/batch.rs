@@ -20,7 +20,7 @@ use crate::id::{Adjacency, Direction, EdgeLabel, Neighbor, NodeId, NodeState, Po
 use crate::input::Order;
 use crate::node::label_bucket_list::LabelBucketList;
 use crate::node::labels::CellLines;
-use crate::node::layout::{Compact, Layout};
+use crate::node::layout::{Inline, Layout};
 use crate::node::store::RecordLines;
 use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
@@ -39,7 +39,7 @@ const STAGE: usize = 16;
 /// As [`Graph`]'s reads, a batch read that gives a list replaces what `out` held, one entry per
 /// input in its order, and checks every input before it writes, so that an error leaves `out` as
 /// it was.
-pub struct ReadBatch<'g, S: GraphMemories, L: Layout = Compact> {
+pub struct ReadBatch<'g, S: GraphMemories, L: Layout = Inline> {
     graph: &'g Graph<S, L>,
     records: RecordLines,
     label_cells: CellLines,

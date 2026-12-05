@@ -4,7 +4,6 @@
 //! label the node has no bucket of reads no list.
 
 use super::*;
-use crate::node::layout::Inline;
 
 type InlineGraph = Graph<VecMemory, Inline>;
 
