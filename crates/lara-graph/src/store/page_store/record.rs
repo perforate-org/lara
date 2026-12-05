@@ -136,9 +136,39 @@ pub(in crate::store::page_store) uninterp spec fn link_of(bytes: Seq<u8>) -> Opt
 /// What a record's 32 bytes decode to ([`PageRecord::decode`] defines it).
 pub(in crate::store::page_store) uninterp spec fn record_of(bytes: Seq<u8>) -> PageRecord;
 
+/// A chunk record's link set in place: its 32 bytes with the four at `at` ([`PREV_AT`] or
+/// [`NEXT_AT`]) replaced by `data` read back as the record with that link alone set to what
+/// `data` decodes to. Trusted, checked by Kani (`links_set_in_place`).
+#[verifier::external_body]
+pub(in crate::store::page_store) proof fn lemma_link_in_place(bytes: Seq<u8>, at: int, data: Seq<u8>)
+    requires
+        bytes.len() == 32,
+        data.len() == 4,
+        at == PREV_AT || at == NEXT_AT,
+        record_of(bytes) is Chunk,
+    ensures
+        record_of(Seq::new(32, |i: int| if at <= i < at + 4 { data[i - at] } else { bytes[i] }))
+            == match record_of(bytes) {
+                PageRecord::Chunk { class, pool, used, prev, next, slots } => if at == PREV_AT {
+                    PageRecord::Chunk { class, pool, used, prev: link_of(data), next, slots }
+                } else {
+                    PageRecord::Chunk { class, pool, used, prev, next: link_of(data), slots }
+                },
+                r => r,
+            },
+{
+}
+
 } // verus!
 
 const NONE: u32 = u32::MAX;
+
+/// Where a record's previous page link starts.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(super) const PREV_AT: u64 = 4;
+/// Where a record's next page link starts.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(super) const NEXT_AT: u64 = 8;
 const KIND_FREE: u8 = 1;
 const KIND_CHUNK: u8 = 2;
 const KIND_WHOLE: u8 = 3;
@@ -199,33 +229,22 @@ impl PageRecord {
             ),
             Self::Whole => (KIND_WHOLE, 0, 0, 0, None, None, 0),
         };
-        // Laid out by hand: chaining the parts as iterators cost about 1,500 instructions a record
-        // on the IC, a fifth of an insert into a hub (`hub_insert_1024`).
-        let [u0, u1] = used.to_le_bytes();
-        let [p0, p1, p2, p3] = encode_link(prev);
-        let [n0, n1, n2, n3] = encode_link(next);
-        let [
-            b0,
-            b1,
-            b2,
-            b3,
-            b4,
-            b5,
-            b6,
-            b7,
-            b8,
-            b9,
-            b10,
-            b11,
-            b12,
-            b13,
-            b14,
-            b15,
-        ] = bitmap.to_le_bytes();
-        [
-            kind, class, u0, u1, p0, p1, p2, p3, n0, n1, n2, n3, b0, b1, b2, b3, b4, b5, b6, b7,
-            b8, b9, b10, b11, b12, b13, b14, b15, pool, 0, 0, 0,
-        ]
+        // Laid out as four little-endian words: chaining the parts as iterators cost about 1,500
+        // instructions a record on the IC, and byte by byte about 100 natively.
+        let bitmap = u128::to_le_bytes(bitmap);
+        let low = u64::from(kind)
+            | u64::from(class) << 8
+            | u64::from(used) << 16
+            | u64::from(u32::from_le_bytes(encode_link(prev))) << 32;
+        let mut out = [0; 32];
+        let (head, rest) = out.split_at_mut(8);
+        head.copy_from_slice(&low.to_le_bytes());
+        let (links, rest) = rest.split_at_mut(4);
+        links.copy_from_slice(&encode_link(next));
+        let (slots, tail) = rest.split_at_mut(16);
+        slots.copy_from_slice(&bitmap);
+        tail.copy_from_slice(&u32::from(pool).to_le_bytes());
+        out
     }
 
     /// Trusted, checked by Kani (`records_decode_canonically`).
@@ -364,6 +383,53 @@ mod proofs {
         };
         kani::assume(canonical(record));
         assert_eq!(PageRecord::decode(record.encode()), record);
+    }
+
+    /// A chunk record's link written in place, its other bytes kept, reads back as the record
+    /// with that link alone changed (`lemma_link_in_place`).
+    #[kani::proof]
+    fn links_set_in_place() {
+        let bytes: [u8; 32] = kani::any();
+        let [kind, class, .., pool, _, _, _] = bytes;
+        kani::assume(kind == KIND_CHUNK && class < ByteClass::PAGE_ID && pool <= 1);
+        let data: [u8; 4] = kani::any();
+        let prev_link = kani::any::<bool>();
+        let at = if prev_link { PREV_AT } else { NEXT_AT };
+        let mut set = bytes;
+        for (i, byte) in set.iter_mut().enumerate() {
+            let i = i as u64;
+            if (at..at + 4).contains(&i) {
+                *byte = data[(i - at) as usize];
+            }
+        }
+        let PageRecord::Chunk {
+            class,
+            pool,
+            used,
+            prev,
+            next,
+            slots,
+        } = PageRecord::decode(bytes)
+        else {
+            panic!("a chunk record");
+        };
+        let link = decode_link(data);
+        let (prev, next) = if prev_link {
+            (link, next)
+        } else {
+            (prev, link)
+        };
+        assert_eq!(
+            PageRecord::decode(set),
+            PageRecord::Chunk {
+                class,
+                pool,
+                used,
+                prev,
+                next,
+                slots,
+            }
+        );
     }
 
     /// Bytes that decode at all decode to a record an encoding can hold.

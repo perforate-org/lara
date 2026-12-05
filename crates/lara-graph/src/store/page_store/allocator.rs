@@ -81,7 +81,8 @@ pub assume_specification[ u128::trailing_ones ](bits: u128) -> (r: u32)
 } // verus!
 
 /// The directory as the allocator sees it: page records, the list heads and the slab links, each
-/// read or written whole. [`super::PageStore`] keeps them in its memory.
+/// read or written whole but for a chunk page's list links, which can be set alone.
+/// [`super::PageStore`] keeps them in its memory.
 ///
 /// What each call does to the directory model (`model::DirView`): proved for the page store in
 /// `directory`.
@@ -105,6 +106,18 @@ pub(super) trait Directory {
             view(final(self)) == with_record(view(old(self)), page.0, record),
     ))]
     fn set_record(&mut self, page: PageId, record: PageRecord);
+
+    /// Sets one link of chunk page `page`, its record's other fields kept: on a partial list
+    /// only the neighbours' links change, so writing them alone saves reading the records.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            page.0 < view(old(self)).minted,
+            is_chunk((view(old(self)).records)(page.0)),
+            link_canon(link_target(link)),
+        ensures
+            view(final(self)) == with_record(view(old(self)), page.0, relinked((view(old(self)).records)(page.0), link)),
+    ))]
+    fn set_link(&mut self, page: PageId, link: Link);
 
     /// The free list's first page.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -987,7 +1000,7 @@ fn store_chunk<D: Directory>(dir: &mut D, class: ByteClass, chunk: &OpenChunk) {
 fn push_partial<D: Directory>(dir: &mut D, lane: u64, chunk: &mut OpenChunk) {
     let head = dir.partial_head(lane);
     if let Some(head) = head {
-        relink(dir, head, Link::Prev(Some(chunk.page)));
+        dir.set_link(head, Link::Prev(Some(chunk.page)));
     }
     chunk.prev = None;
     chunk.next = head;
@@ -1024,58 +1037,20 @@ fn unlink_partial<D: Directory>(
         lemma_cells_relinked(view(dir));
     }
     match prev {
-        Some(prev) => relink(dir, prev, Link::Next(next)),
+        Some(prev) => dir.set_link(prev, Link::Next(next)),
         None => dir.set_partial_head(lane, next),
     }
     if let Some(next) = next {
-        relink(dir, next, Link::Prev(prev));
+        dir.set_link(next, Link::Prev(prev));
     }
 }
 
 /// One of a partial list page's links, set anew.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
-enum Link {
+pub(super) enum Link {
     Prev(Option<PageId>),
     Next(Option<PageId>),
-}
-
-/// Sets one link of partial list page `page`.
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires
-        page.0 < view(old(dir)).minted,
-        is_chunk((view(old(dir)).records)(page.0)),
-        link_canon(link_target(link)),
-    ensures
-        view(final(dir)) == with_record(view(old(dir)), page.0, relinked((view(old(dir)).records)(page.0), link)),
-))]
-fn relink<D: Directory>(dir: &mut D, page: PageId, link: Link) {
-    let PageRecord::Chunk {
-        class,
-        pool,
-        used,
-        mut prev,
-        mut next,
-        slots,
-    } = dir.record(page)
-    else {
-        corrupt("partial list links a page that is not a chunk")
-    };
-    match link {
-        Link::Prev(to) => prev = to,
-        Link::Next(to) => next = to,
-    }
-    dir.set_record(
-        page,
-        PageRecord::Chunk {
-            class,
-            pool,
-            used,
-            prev,
-            next,
-            slots,
-        },
-    );
 }
 
 /// Whether `len` extents are fewer than `count`.

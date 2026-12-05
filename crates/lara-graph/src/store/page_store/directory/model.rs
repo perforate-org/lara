@@ -3,13 +3,14 @@
 use vstd::prelude::*;
 
 use super::super::PageStore;
+use super::super::allocator::Link;
 use super::super::allocator::model::*;
 use super::super::class::{CLASS_BYTES, slab_of};
 use super::super::layout::{
     data_slot, directory_slot, lemma_data_apart, lemma_data_not_directory, lemma_records_apart,
     lemma_slots_apart, record_spec, slot_start,
 };
-use super::super::record::{link_of, record_of};
+use super::super::record::{lemma_link_in_place, link_of, record_of};
 use crate::store::memory::Memory;
 
 verus! {
@@ -180,6 +181,18 @@ proof fn lemma_link_slot(p: u32, i: u16)
         128 + 4096 <= link_spec(p, i),
 {
     lemma_data_not_directory(p, 0);
+}
+
+/// A record's links lie within the reach of a `u64` offset.
+pub(super) proof fn lemma_record_start_bound(p: u32)
+    ensures
+        record_spec(p) + 8 <= u64::MAX,
+{
+    let g = (p / 128) as int;
+    assert(g * 528384 <= 33554432 * 528384) by (nonlinear_arith)
+        requires
+            0 <= g <= 33554432,
+    ;
 }
 
 /// Different records do not meet.
@@ -382,6 +395,26 @@ pub(super) proof fn lemma_write_record(b: spec_fn(int) -> u8, page: u32, data: S
     assert(f.cells =~= o.cells);
     assert(f.records =~= put(o.records, page, record_of(data)));
     assert(f.links =~= o.links);
+}
+
+/// Writing one link of chunk page `page`'s record, at `at` in it, changes that link alone.
+pub(super) proof fn lemma_write_record_link(b: spec_fn(int) -> u8, page: u32, at: int, data: Seq<u8>, m: nat)
+    requires
+        data.len() == 4,
+        at == 4 || at == 8,
+        (decoded(b, m).records)(page) is Chunk,
+    ensures
+        decoded(written(b, record_spec(page) + at, data), m) == with_record(decoded(b, m), page, relinked(
+            (decoded(b, m).records)(page),
+            if at == 4 { Link::Prev(link_of(data)) } else { Link::Next(link_of(data)) },
+        )),
+{
+    let start = record_spec(page);
+    let old = window(b, start, 32);
+    let new = Seq::new(32, |i: int| if at <= i < at + 4 { data[i - at] } else { old[i] });
+    assert(written(b, start + at, data) =~= written(b, start, new));
+    lemma_write_record(b, page, new, m);
+    lemma_link_in_place(old, at, data);
 }
 
 /// Writing a slab link changes that alone.

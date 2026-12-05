@@ -78,7 +78,7 @@ pub(in crate::store::page_store) open spec fn next_free(r: PageRecord) -> Option
 }
 
 /// A chunk page's record with one link set anew.
-pub(super) open spec fn relinked(r: PageRecord, link: Link) -> PageRecord {
+pub(in crate::store::page_store) open spec fn relinked(r: PageRecord, link: Link) -> PageRecord {
     match r {
         PageRecord::Chunk { class, pool, used, prev, next, slots } => match link {
             Link::Prev(to) => PageRecord::Chunk { class, pool, used, prev: to, next, slots },
@@ -679,7 +679,7 @@ pub(super) open spec fn chunk_canon(c: OpenChunk, class: ByteClass) -> bool {
 }
 
 /// The page a link names.
-pub(super) open spec fn link_target(link: Link) -> Option<PageId> {
+pub(in crate::store::page_store) open spec fn link_target(link: Link) -> Option<PageId> {
     match link {
         Link::Prev(to) => to,
         Link::Next(to) => to,
