@@ -55,9 +55,10 @@ fn assert_matches<L: Layout>(
     let allocated: BTreeSet<_> = store.allocated().into_iter().map(ext_key).collect();
     assert_eq!(owned, allocated, "extents: none leaked or shared");
     for &i in model {
-        let Lookup::Present { entry, stored: d } = lookup(&view, node(), list, key(i)) else {
+        let Lookup::Present { entry, listed } = lookup(&view, node(), list, key(i)) else {
             panic!("{i} present")
         };
+        let d = listed.stored();
         assert_eq!(d, descriptor(i));
         if model.iter().next() == Some(&i) {
             let list = list.unwrap();

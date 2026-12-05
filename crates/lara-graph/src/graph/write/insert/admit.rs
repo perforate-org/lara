@@ -54,7 +54,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }
         if let Some(place) = cached {
             Error::unless_live(place.state(), half.node)?;
-            Ok(place)
+            Ok(place.decoded())
         } else {
             self.place_checked(records, half)
         }
@@ -63,7 +63,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     fn place_checked(&self, records: &mut Records<L>, half: Half) -> Result<Place<L>, Error> {
         let own = self.record_once(records, half.node)?;
         self.record_once(records, half.target)?;
-        Ok(self.place_in(own, half))
+        Ok(self.place_in(own, half).decoded())
     }
 
     pub(super) fn place(&self, half: Half) -> Result<Place<L>, Error> {
@@ -77,7 +77,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             record.list,
             half.key,
         ) {
-            Lookup::Present { entry, stored } => Place::Present(record.state, entry, stored),
+            Lookup::Present { entry, listed } => Place::Present(record.state, entry, listed),
             Lookup::Absent { gap } => Place::Absent(gap, record),
         }
     }

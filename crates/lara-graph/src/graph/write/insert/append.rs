@@ -4,20 +4,25 @@
 
 use super::{Half, Place};
 use crate::bucket::LabelBucket;
-use crate::bucket::descriptor::Descriptor;
+use crate::bucket::descriptor::{
+    Descriptor, KIND_HEADER, ListedAppend, Slot, append_listed, listed_kind,
+};
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
 use crate::bucket::stored::Stored;
 use crate::edge::Writes;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
-use crate::id::{EdgeRef, NodeState};
-use crate::node::label_bucket_list::{self, EntryAt};
+use crate::id::{EdgeRef, NodeId, NodeState};
+use crate::node::label_bucket_list::{self, EntryAt, Listed, ListedAt};
 use crate::node::layout::Layout;
 
 /// How the short path places a half.
 #[derive(Clone, Copy)]
 enum Way {
+    /// At the end of its bucket, by the bytes of its listed descriptor alone: written back with
+    /// the new slot, nothing decoded.
+    Listed(EntryAt, ListedAppend),
     /// At the end of its bucket.
     Append(Room),
     /// As the first edge of a new bucket, whose list entry it adds.
@@ -32,7 +37,7 @@ impl Way {
             | Self::Append(Room {
                 grows: Grows::Yes, ..
             }) => 1,
-            Self::Append(_) => 0,
+            Self::Listed(..) | Self::Append(_) => 0,
         }
     }
 }
@@ -76,9 +81,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return None;
         }
         *places = [self.place(*first).ok(), self.place(*second).ok()];
-        let [Some(w0), Some(w1)] = places.map(|p| p.and_then(|p| self.way(p))) else {
+        let [Some(p0), Some(p1)] = *places else {
             return None;
         };
+        let w0 = self.way(first.target, p0)?;
+        let w1 = self.way(second.target, p1)?;
         let fresh = u32::from(matches!(w0, Way::Fresh)) + u32::from(matches!(w1, Way::Fresh));
         let count = w0.extents() + w1.extents();
         if count > 0
@@ -94,16 +101,22 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         {
             return None;
         }
-        let [Some(p0), Some(p1)] = *places else {
-            return None;
-        };
         Some([self.place_at(first, p0, w0), self.place_at(second, p1, w1)])
     }
 
-    /// How the short path places a half at `place`, if it can.
-    fn way(&self, place: Place<L>) -> Option<Way> {
+    /// How the short path places a half to `target` at `place`, if it can.
+    fn way(&self, target: NodeId, place: Place<L>) -> Option<Way> {
         match place {
-            Place::Present(..) => room(place).map(Way::Append),
+            Place::Present(NodeState::Live, entry, listed) => match listed.listed_bytes() {
+                Some(bytes) => match append_listed(bytes, target) {
+                    Some(append) => Some(Way::Listed(entry, append)),
+                    // An extended bucket's header is never the short path's: not decoded here.
+                    None if listed_kind(&bytes) == KIND_HEADER => None,
+                    None => room(entry, listed).map(Way::Append),
+                },
+                None => room(entry, listed).map(Way::Append),
+            },
+            Place::Present(..) => None,
             Place::Absent(_, record) => (record.state == NodeState::Live
                 && label_bucket_list::has_room(&self.edges.store().pages(), record.list, 1))
             .then_some(Way::Fresh),
@@ -113,6 +126,15 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Places `half` the short way.
     fn place_at(&mut self, half: &Half, place: Place<L>, way: Way) -> EdgeRef {
         match way {
+            Way::Listed(entry, append) => {
+                self.write_listed(entry, half.target, append);
+                EdgeRef::of(
+                    half.node,
+                    half.key.label,
+                    half.key.direction,
+                    append.position,
+                )
+            }
             Way::Append(room) => self.append_at(half, room),
             Way::Fresh => {
                 let (edge, _) = self.insert_half_place(*half, place, (Spot::End, None), None);
@@ -138,9 +160,24 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 }
 
-/// Where a half placed at `place` goes on the short path, if it can.
-fn room<L: Layout>(place: Place<L>) -> Option<Room> {
-    let Place::Present(NodeState::Live, entry, Stored::Plain(slots)) = place else {
+impl<S: GraphMemories, L: Layout> Graph<S, L> {
+    /// Writes `append`, of an edge to `target`, to the bucket at `entry`: the new slot where
+    /// the page store holds it, and the listed descriptor in place.
+    fn write_listed(&mut self, entry: EntryAt, target: NodeId, append: ListedAppend) {
+        let store = self.edges.store_mut();
+        if let Some(slot) = append.slot() {
+            store.write(slot, &Slot::Live(target).encode());
+        }
+        match ListedAt::of(entry) {
+            ListedAt::Pages(at) => store.write(at, &append.listed),
+            ListedAt::Record(v, at) => self.nodes.write_part(v, at, &append.listed),
+        }
+    }
+}
+
+/// Where a half goes on the short path in the bucket at `entry`, if it can.
+fn room(entry: EntryAt, listed: Listed) -> Option<Room> {
+    let Stored::Plain(slots) = listed.stored() else {
         return None;
     };
     let grows = match slots {

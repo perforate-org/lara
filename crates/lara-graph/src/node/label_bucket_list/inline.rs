@@ -12,7 +12,9 @@ use super::{
     with_direction,
 };
 use crate::bucket::LabelBucketKey;
-use crate::bucket::descriptor::{Descriptor, PACKED_BYTES, PACKED_SLOTS, Room, TINY_SLOTS, Tiny};
+use crate::bucket::descriptor::{
+    Descriptor, KIND_TINY, PACKED_BYTES, PACKED_SLOTS, Room, TINY_SLOTS, Tiny, listed_kind,
+};
 use crate::bucket::stored::Stored;
 use crate::id::NodeId;
 use crate::node::layout::{INLINE_REF_BYTES, InlineRef, RecordLayout};
@@ -100,8 +102,8 @@ impl InlineEntries {
         match self.search(key) {
             Ok(index) => Lookup::Present {
                 entry: EntryAt::inline(node, index, key),
-                stored: self
-                    .stored(index)
+                listed: self
+                    .listed(index)
                     .unwrap_or_else(|| corrupt("inline entry")),
             },
             Err(index) => Lookup::Absent {
@@ -152,11 +154,11 @@ impl InlineEntries {
         }
     }
 
-    /// Entry `index`'s stored form.
-    fn stored(&self, index: usize) -> Option<Stored> {
+    /// Entry `index`'s descriptor, as the record holds it.
+    fn listed(&self, index: usize) -> Option<Listed> {
         match self {
-            Self::Listed(listed) => listed.stored(index),
-            Self::Packed(packed) => (index == 0).then(|| packed.stored()),
+            Self::Listed(listed) => listed.entry(index),
+            Self::Packed(packed) => (index == 0).then(|| Listed::held(packed.stored())),
         }
     }
 
@@ -387,10 +389,16 @@ impl ListedEntries {
         Err(self.listed().len())
     }
 
-    fn stored(&self, index: usize) -> Option<Stored> {
-        self.listed()
-            .get(index)
-            .map(|&listed| self.widened(Stored::decode(listed)))
+    /// Entry `index`'s descriptor: the bytes, which decode with the room a lone tiny bucket
+    /// has in the record (it may grow packed).
+    fn entry(&self, index: usize) -> Option<Listed> {
+        let &bytes = self.listed().get(index)?;
+        // A lone tiny bucket decodes with the room it has in the record: it may grow packed.
+        Some(if self.count == 1 && listed_kind(&bytes) == KIND_TINY {
+            Listed::held(self.widened(Stored::decode(bytes)))
+        } else {
+            Listed::bytes(bytes)
+        })
     }
 
     fn set(mut self, index: usize, d: &Stored, direction: u8) -> Self {

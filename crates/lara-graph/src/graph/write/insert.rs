@@ -17,7 +17,7 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Adjacency, Halves, NodeId, NodeState};
 use crate::input::{Edge, EdgeKind, Placement};
-use crate::node::label_bucket_list::EntryAt;
+use crate::node::label_bucket_list::{EntryAt, Listed};
 use crate::node::layout::{Inline, Layout};
 use crate::node::record::Record;
 
@@ -103,8 +103,9 @@ fn add_edge<S: GraphMemories, L: Layout>(
 #[derive(Clone, Copy)]
 enum Place<L: Layout> {
     /// The bucket's list entry, resolved only where its header matters, and the node's state
-    /// when the half was admitted, which inserts leave.
-    Present(NodeState, EntryAt, Stored),
+    /// when the half was admitted, which inserts leave. The descriptor stays as the entry
+    /// holds it: an append that needs only its bytes decodes nothing.
+    Present(NodeState, EntryAt, Listed),
     /// Where the bucket belongs, and the node's record, whose list it joins.
     Absent(EntryAt, Record<L>),
 }
@@ -120,10 +121,23 @@ impl<L: Layout> Place<L> {
         }
     }
 
-    /// The bucket's descriptor, when it exists.
-    const fn stored(&self) -> Option<Stored> {
+    /// The place with its descriptor decoded once, for the general path, which reads it
+    /// several times.
+    #[inline]
+    fn decoded(self) -> Self {
         match self {
-            Self::Present(_, _, stored) => Some(*stored),
+            Self::Present(state, entry, listed) => {
+                Self::Present(state, entry, Listed::held(listed.stored()))
+            }
+            Self::Absent(..) => self,
+        }
+    }
+
+    /// The bucket's descriptor, when it exists.
+    #[inline]
+    fn stored(&self) -> Option<Stored> {
+        match self {
+            Self::Present(_, _, listed) => Some(listed.stored()),
             Self::Absent(_, _) => None,
         }
     }
