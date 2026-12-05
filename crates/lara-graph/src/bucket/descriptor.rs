@@ -31,10 +31,24 @@
 //! Their value version, low bits   ↕ 3 bits        (see `crate::ValueVersion`)
 //! ----------------------------------------
 //! Extent, kind in its spare bits  ↕ 6 bytes       (bits 1-2 of its last byte the entry's)
+//! ---------------------------------------- <- Block run (kind 2): a run in its node's block
+//! Stored positions                ↕ 7 bits        (at most `BLOCK_RUN_BYTES` / 4)
+//! Live positions                  ↕ 7 bits
+//! Value width beside the slots    ↕ 7 bits
+//! Their value version, low bits   ↕ 3 bits
+//! Start in its page, in 16 bytes  ↕ 8 bits
+//! ----------------------------------------
+//! Page id                         ↕ 30 bits
+//! Length in 16 bytes, less one    ↕ 4 bits
+//! Reserved; bits 41-42 the        ↕ 12 bits
+//!   entry's
+//! Kind                            ↕ 2 bits
 //! ----------------------------------------
 //! ```
 //!
-//! Kind 3 refers to a header instead (see `stored`); kind 2 is never listed.
+//! A paged bucket is never listed, so a listed descriptor's kind 2 is a run in a block (see
+//! `label_bucket_list::block`), which reads its bytes as a run reads its extent's. Kind 3 refers
+//! to a header instead (see `stored`).
 //!
 //! # Full layouts
 //!
@@ -67,7 +81,10 @@
 use crate::bucket::target_index::BLOCK;
 use crate::id::{NodeId, Width};
 use crate::store::corrupt::corrupt;
-use crate::store::page_store::{ByteClass, EXTENT_BYTES, EXTENT_FREE_BITS, Extent, PAGE_BYTES};
+use crate::store::page_store::{
+    ByteClass, EXTENT_BYTES, EXTENT_FREE_BITS, Extent, Home, PAGE_BITS, PAGE_BYTES, PageId,
+    SPACE_UNIT, Space,
+};
 use crate::store::units::ByteOffset;
 use core::num::NonZeroU32;
 #[cfg(verus_keep_ghost)]
@@ -200,11 +217,12 @@ impl PartialEq for Tiny {
 
 impl Eq for Tiny {}
 
-/// Slots at the front of one extent, and when `values` is set, a value of its width per slot
-/// after them: positions `0..capacity` are slots, then `capacity` cells.
+/// Slots at the front of one space, and when `values` is set, a value of its width per slot
+/// after them: positions `0..capacity` are slots, then `capacity` cells. The space is an extent
+/// of its own or a part of its node's block (see `Space`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
-    pub(crate) extent: Extent,
+    pub(crate) space: Space,
     pub(crate) stored: u16,
     pub(crate) live: u16,
     pub(crate) values: Option<Beside>,
@@ -238,9 +256,9 @@ pub(crate) struct Paged {
 }
 
 impl Run {
-    /// Slots the run's extent holds.
+    /// Slots the run's space holds.
     pub(crate) fn capacity(&self) -> u32 {
-        self.extent.len() / slot_and_cell(self.width())
+        self.space.len() / slot_and_cell(self.width())
     }
 
     /// The width of the values beside the slots, if any.
@@ -250,12 +268,20 @@ impl Run {
 
     /// Where the cells beside the slots start.
     pub(crate) fn cells_offset(&self) -> ByteOffset {
-        ByteOffset::new(self.extent.offset().get() + u64::from(self.capacity() * SLOT_BYTES))
+        ByteOffset::new(self.space.offset().get() + u64::from(self.capacity() * SLOT_BYTES))
     }
 
     /// Whether the run can grow into a larger class.
     pub(crate) fn can_grow(&self) -> bool {
-        self.extent.class() != ByteClass::PAGE
+        self.space.len() < PAGE_BYTES
+    }
+
+    /// The extent the run's slots own: corrupt for a run in a block, which only a page-sized
+    /// run (never in a block) is asked for.
+    pub(crate) fn owned_extent(&self) -> Extent {
+        self.space
+            .owned()
+            .unwrap_or_else(|| corrupt("a run in a block where its own extent belongs"))
     }
 }
 
@@ -358,6 +384,9 @@ impl Tiny {
 const KIND_TINY: u8 = 0;
 const KIND_RUN: u8 = 1;
 const KIND_PAGED: u8 = 2;
+/// A listed run inside its node's block: a paged bucket is never listed, so a listed
+/// descriptor gives its kind to these.
+const KIND_BLOCK_RUN: u8 = 2;
 /// A list entry's reference to a header (`stored`): never a descriptor's kind.
 pub(crate) const KIND_HEADER: u8 = 3;
 /// Where a descriptor's kind sits: the top two bits of its last byte.
@@ -415,15 +444,90 @@ fn run_counts(run: &Run, width_bits: u32) -> u64 {
         | (u64::from(version) << (2 * RUN_COUNT_BITS + width_bits))
 }
 
-/// The run of packed `counts` (with a width field of `width_bits`) over `extent`.
-fn run_of(counts: u64, width_bits: u32, extent: Extent) -> Run {
+/// The run of packed `counts` (with a width field of `width_bits`) over `space`.
+fn run_of(counts: u64, width_bits: u32, space: Space) -> Run {
     let field = |shift: u32, width: u32| (counts >> shift) & ((1 << width) - 1);
     let width = Width::stored(u16::try_from(field(2 * RUN_COUNT_BITS, width_bits)).unwrap_or(0));
     let version = u8::try_from(field(2 * RUN_COUNT_BITS + width_bits, RUN_VERSION_BITS));
     Run {
         stored: u16::try_from(field(0, RUN_COUNT_BITS)).unwrap_or(0),
         live: u16::try_from(field(RUN_COUNT_BITS, RUN_COUNT_BITS)).unwrap_or(0),
-        extent,
+        space,
+        values: width.map(|width| Beside {
+            width,
+            version: version.unwrap_or(0),
+        }),
+    }
+}
+
+/// Bytes a run inside a block holds at most: its space's length takes four bits of units.
+pub(crate) const BLOCK_RUN_BYTES: u32 = 16 * SPACE_UNIT;
+/// Bits of a block run's counts: it holds at most [`BLOCK_RUN_BYTES`] / 4 slots.
+const BLOCK_COUNT_BITS: u32 = 7;
+/// Bits of a block run's space length, in units less one.
+const BLOCK_UNIT_BITS: u32 = 4;
+/// Where a block run's start (in units) sits in its first word, past its counts, width and
+/// version.
+const BLOCK_START_SHIFT: u32 = 2 * BLOCK_COUNT_BITS + LISTED_WIDTH_BITS + RUN_VERSION_BITS;
+const _: () = assert!(
+    BLOCK_RUN_BYTES / SLOT_BYTES < 1 << BLOCK_COUNT_BITS
+        && BLOCK_START_SHIFT + 8 == 32
+        && PAGE_BYTES / SPACE_UNIT <= 1 << 8
+        && BLOCK_RUN_BYTES / SPACE_UNIT == 1 << BLOCK_UNIT_BITS
+        && PAGE_BITS + BLOCK_UNIT_BITS <= 41
+);
+
+/// As the module's Block run layout shows. Corrupt past [`BLOCK_RUN_BYTES`].
+fn encode_block_run(run: &Run) -> [u8; LISTED_BYTES] {
+    let units = run.space.len() / SPACE_UNIT - 1;
+    if units >= 1 << BLOCK_UNIT_BITS {
+        corrupt("a run in a block past its largest");
+    }
+    let (width, version) = run
+        .values
+        .map_or((0, 0), |b| (b.width.get(), b.version & 0b111));
+    let word = u32::from(run.stored)
+        | (u32::from(run.live) << BLOCK_COUNT_BITS)
+        | (u32::from(width) << (2 * BLOCK_COUNT_BITS))
+        | (u32::from(version) << (2 * BLOCK_COUNT_BITS + LISTED_WIDTH_BITS))
+        | (u32::from(run.space.start()) / SPACE_UNIT) << BLOCK_START_SHIFT;
+    let place = u64::from(run.space.page().get()) | (u64::from(units) << PAGE_BITS);
+    let [c0, c1, c2, c3] = word.to_le_bytes();
+    let [p0, p1, p2, p3, p4, p5, ..] = place.to_le_bytes();
+    [
+        c0,
+        c1,
+        c2,
+        c3,
+        p0,
+        p1,
+        p2,
+        p3,
+        p4,
+        p5 | (KIND_BLOCK_RUN << KIND_SHIFT),
+    ]
+}
+
+/// The run inside a block that `bytes` list. Shifts and masks only.
+fn decode_block_run(bytes: [u8; LISTED_BYTES]) -> Run {
+    let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9] = bytes;
+    let word = u32::from_le_bytes([b0, b1, b2, b3]);
+    let place = u64::from_le_bytes([b4, b5, b6, b7, b8, b9, 0, 0]);
+    let field = |shift: u32, bits: u32| (word >> shift) & ((1 << bits) - 1);
+    let count = |shift| u16::try_from(field(shift, BLOCK_COUNT_BITS)).unwrap_or(0);
+    let width =
+        Width::stored(u16::try_from(field(2 * BLOCK_COUNT_BITS, LISTED_WIDTH_BITS)).unwrap_or(0));
+    let version = u8::try_from(field(
+        2 * BLOCK_COUNT_BITS + LISTED_WIDTH_BITS,
+        RUN_VERSION_BITS,
+    ));
+    let page = PageId::new(u32::try_from(place & ((1 << PAGE_BITS) - 1)).unwrap_or(0));
+    let units = u8::try_from((place >> PAGE_BITS) & ((1 << BLOCK_UNIT_BITS) - 1)).unwrap_or(0);
+    let start = u8::try_from(word >> BLOCK_START_SHIFT).unwrap_or(0);
+    Run {
+        space: Space::from_units(page, start, units),
+        stored: count(0),
+        live: count(BLOCK_COUNT_BITS),
         values: width.map(|width| Beside {
             width,
             version: version.unwrap_or(0),
@@ -478,7 +582,7 @@ impl Descriptor {
             }
             Self::Run(run) => {
                 let [c0, c1, c2, c3, c4, ..] = run_counts(run, RUN_WIDTH_BITS).to_le_bytes();
-                let [e0, e1, e2, e3, e4, e5] = run.extent.encode();
+                let [e0, e1, e2, e3, e4, e5] = run.owned_extent().encode();
                 [
                     c0,
                     c1,
@@ -528,7 +632,7 @@ impl Descriptor {
             KIND_RUN => Self::Run(run_of(
                 u64::from_le_bytes([b0, b1, b2, b3, b4, 0, 0, 0]),
                 RUN_WIDTH_BITS,
-                Extent::decode([b8, b9, b10, b11, b12, b13]),
+                Space::own(Extent::decode([b8, b9, b10, b11, b12, b13])),
             )),
             KIND_PAGED => Self::Paged(Paged {
                 stored: u32::from_le_bytes([b0, b1, b2, b3]),
@@ -557,9 +661,10 @@ impl Descriptor {
                     (tiny.len << 4) | (KIND_TINY << KIND_SHIFT),
                 ]
             }
+            Self::Run(run) if run.space.home() == Home::Block => encode_block_run(run),
             Self::Run(run) => {
                 let [c0, c1, c2, c3, ..] = run_counts(run, LISTED_WIDTH_BITS).to_le_bytes();
-                let [e0, e1, e2, e3, e4, e5] = run.extent.encode();
+                let [e0, e1, e2, e3, e4, e5] = run.owned_extent().encode();
                 [
                     c0,
                     c1,
@@ -585,9 +690,10 @@ impl Descriptor {
             KIND_RUN => Self::Run(run_of(
                 u64::from(u32::from_le_bytes([b0, b1, b2, b3])),
                 LISTED_WIDTH_BITS,
-                Extent::decode([b4, b5, b6, b7, b8, b9]),
+                Space::own(Extent::decode([b4, b5, b6, b7, b8, b9])),
             )),
-            _ => corrupt("a listed descriptor of a paged bucket or a header"),
+            KIND_BLOCK_RUN => Self::Run(decode_block_run(bytes)),
+            _ => corrupt("a listed descriptor of a header"),
         }
     }
 }
@@ -599,7 +705,7 @@ const _: () = assert!(size_of::<Tiny>() <= size_of::<Run>() && size_of::<Descrip
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::page_store::{ByteClass, PageId};
+    use crate::store::page_store::{ByteClass, PageId, Space};
 
     #[test]
     fn descriptors_round_trip() {
@@ -611,13 +717,13 @@ mod tests {
             Descriptor::EMPTY,
             Descriptor::Tiny(tiny),
             Descriptor::Run(Run {
-                extent,
+                space: Space::own(extent),
                 stored: 9,
                 live: 4,
                 values: None,
             }),
             Descriptor::Run(Run {
-                extent,
+                space: Space::own(extent),
                 stored: 3,
                 live: 2,
                 values: Width::new(8).map(|width| Beside { width, version: 5 }),
@@ -647,7 +753,7 @@ mod tests {
         for d in [
             Descriptor::Tiny(full),
             Descriptor::Run(Run {
-                extent,
+                space: Space::own(extent),
                 stored: 1024,
                 live: 1024,
                 values: Width::new(Width::MAX).map(|width| Beside { width, version: 7 }),
@@ -661,13 +767,35 @@ mod tests {
             assert_eq!(Descriptor::decode(d.encode()), d);
         }
         let widest = Descriptor::Run(Run {
-            extent,
+            space: Space::own(extent),
             stored: 1024,
             live: 1024,
             values: Width::new(124).map(|width| Beside { width, version: 7 }),
         });
         for d in [Descriptor::Tiny(full), widest] {
             assert_eq!(Descriptor::decode_listed(d.encode_listed()), d);
+        }
+    }
+
+    /// A run inside a block lists with its place, at the largest values a block run takes.
+    #[test]
+    fn block_runs_round_trip() {
+        let last = PageId::new(crate::store::page_store::MAX_PAGES - 1);
+        for (page, start, len, stored, values) in [
+            (PageId::new(3), 0, 16, 1, None),
+            (last, 4080, BLOCK_RUN_BYTES, 64, Width::new(124)),
+            (last, 2048, 96, 20, Width::new(1)),
+        ] {
+            let d = Descriptor::Run(Run {
+                space: Space::in_block(page, start, len),
+                stored,
+                live: stored,
+                values: values.map(|width| Beside { width, version: 7 }),
+            });
+            let bytes = d.encode_listed();
+            assert_eq!(listed_kind(&bytes), KIND_BLOCK_RUN);
+            assert_eq!(bytes[LISTED_BYTES - 1] & LISTED_FREE_BITS, 0);
+            assert_eq!(Descriptor::decode_listed(bytes), d);
         }
     }
 
@@ -712,11 +840,12 @@ mod proofs {
         assert_eq!(Descriptor::decode(descriptor.encode()), descriptor);
     }
 
-    /// Any nine bytes of a tiny or run kind decode to a descriptor that lists back to itself.
+    /// Any ten bytes of a tiny, run or block run kind decode to a descriptor that lists back to
+    /// itself.
     #[kani::proof]
     fn listed_descriptors_round_trip() {
         let bytes: [u8; LISTED_BYTES] = kani::any();
-        kani::assume(listed_kind(&bytes) <= KIND_RUN);
+        kani::assume(listed_kind(&bytes) <= KIND_BLOCK_RUN);
         let descriptor = Descriptor::decode_listed(bytes);
         assert_eq!(
             Descriptor::decode_listed(descriptor.encode_listed()),

@@ -122,12 +122,12 @@ impl Stored {
         }
     }
 
-    /// The extent a scan reads first: the header, or a run's slots; none for a tiny bucket, whose
+    /// Where a scan reads first: the header, or a run's slots; nowhere for a tiny bucket, whose
     /// slots are in the entry.
-    pub(crate) fn first_extent(self) -> Option<Extent> {
+    pub(crate) fn first_offset(self) -> Option<ByteOffset> {
         match self {
-            Self::Extended(header) => Some(header),
-            Self::Plain(Descriptor::Run(run)) => Some(run.extent),
+            Self::Extended(header) => Some(header.offset()),
+            Self::Plain(Descriptor::Run(run)) => Some(run.space.offset()),
             Self::Plain(Descriptor::Tiny(_) | Descriptor::Paged(_)) => None,
         }
     }

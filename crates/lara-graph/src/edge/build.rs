@@ -13,7 +13,7 @@ use crate::edge::EdgeStore;
 use crate::error::Error;
 use crate::id::{NodeId, Width};
 use crate::store::memory::Memory;
-use crate::store::page_store::{ByteClass, PageStore};
+use crate::store::page_store::{ByteClass, PageStore, Space};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 
@@ -88,7 +88,7 @@ impl<M: Memory> EdgeStore<M> {
                 .allocate(descriptor::run_class(count, beside.map(|b| b.width)))?;
             write_halves(&mut self.store, extent.offset(), halves);
             Ok(LabelBucket::plain(Descriptor::Run(Run {
-                extent,
+                space: Space::own(extent),
                 stored: slots::narrow(count),
                 live: slots::narrow(count),
                 values: beside,

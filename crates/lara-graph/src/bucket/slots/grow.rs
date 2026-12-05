@@ -7,7 +7,7 @@ use crate::bucket::paged;
 use crate::id::{NodeId, Position, Width};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
-use crate::store::page_store::PageStore;
+use crate::store::page_store::{PageStore, Space};
 use crate::store::units::Overflow;
 
 // --- runs --------------------------------------------------------------------------------------
@@ -53,7 +53,7 @@ fn run_of_tiny<M: Memory>(
     store.write(extent.offset(), bytes.get(..stored * 4).unwrap_or(&bytes));
     let live = Descriptor::Tiny(tiny).live() + u32::from(edge.is_some());
     Ok(Run {
-        extent,
+        space: Space::own(extent),
         stored: narrow(stored_u32(stored)),
         live: narrow(live),
         values: None,
@@ -75,14 +75,17 @@ pub(super) fn run_append<M: Memory>(
         ..run
     };
     if stored < run.capacity() {
-        store.write(slot_offset(run.extent.offset(), stored), &edge.encode());
+        store.write(slot_offset(run.space.offset(), stored), &edge.encode());
         return Ok((Descriptor::Run(next), Position::new(stored)));
     }
     if run.can_grow() {
         // Move to the next class. One allocation: a failure leaves nothing behind.
         let extent = store.allocate(run_class(stored + 1, run.width()))?;
-        let grown = Run { extent, ..next };
-        let bytes = store.pages().read(run.extent.offset(), byte_len(stored));
+        let grown = Run {
+            space: Space::own(extent),
+            ..next
+        };
+        let bytes = store.pages().read(run.space.offset(), byte_len(stored));
         store.write(extent.offset(), &bytes);
         store.write(slot_offset(extent.offset(), stored), &edge.encode());
         if let Some(width) = run.width() {
@@ -91,7 +94,7 @@ pub(super) fn run_append<M: Memory>(
                 .read(run.cells_offset(), cells_len(stored, width));
             store.write(grown.cells_offset(), &cells);
         }
-        store.release(run.extent);
+        store.release_space(run.space);
         return Ok((Descriptor::Run(grown), Position::new(stored)));
     }
     if run.values.is_some() {
@@ -101,7 +104,7 @@ pub(super) fn run_append<M: Memory>(
     let tombstones = narrow(stored - u32::from(run.live));
     let paged = paged::start_from_run(
         store,
-        run.extent,
+        run.owned_extent(),
         tombstones,
         &edge.encode(),
         u32::from(live),

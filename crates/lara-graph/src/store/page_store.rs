@@ -93,6 +93,7 @@ mod class;
 mod directory;
 mod layout;
 mod record;
+mod space;
 
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
@@ -115,6 +116,7 @@ use record::PageRecord;
 pub(crate) use record::Pool;
 #[cfg(test)]
 use record::decode_link;
+pub(crate) use space::{Home, SPACE_UNIT, Space};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

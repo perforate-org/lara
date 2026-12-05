@@ -16,11 +16,12 @@ use crate::bucket::descriptor::{
 };
 use crate::bucket::paged;
 use crate::bucket::rank;
+use crate::bucket::relocate;
 use crate::bucket::values::{self, Plane};
 use crate::id::{NodeId, Position};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
-use crate::store::page_store::{PageStore, Pages};
+use crate::store::page_store::{PageStore, Pages, Space};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 
@@ -96,7 +97,7 @@ pub(crate) fn hole<M: Memory>(
             rank::reusable_hole(stored, Slot::Live(target).word()).map(position)
         }
         Descriptor::Run(run) => {
-            let bytes = view.read(run.extent.offset(), byte_len(u32::from(run.stored)));
+            let bytes = view.read(run.space.offset(), byte_len(u32::from(run.stored)));
             let words: Vec<u32> = bytes
                 .as_chunks::<4>()
                 .0
@@ -172,7 +173,7 @@ fn fill<M: Memory>(
             Descriptor::Tiny(tiny.set(i, edge))
         }
         Descriptor::Run(run) => {
-            store.write(slot_offset(run.extent.offset(), at.index()), &edge.encode());
+            store.write(slot_offset(run.space.offset(), at.index()), &edge.encode());
             Descriptor::Run(Run {
                 live: run.live + 1,
                 ..run
@@ -207,7 +208,7 @@ pub(crate) fn remove<M: Memory>(
             Some((Descriptor::Tiny(tiny.set(i, Slot::Tombstone)), target))
         }
         Descriptor::Run(run) => {
-            let slot_at = slot_offset(run.extent.offset(), at.index());
+            let slot_at = slot_offset(run.space.offset(), at.index());
             let Slot::Live(target) = Slot::decode(store.pages().read_array(slot_at)) else {
                 return None;
             };
@@ -246,7 +247,7 @@ pub(crate) fn get<M: Memory>(d: &Descriptor, at: Position, view: &Pages<'_, M>) 
             Slot::Live(target) => Some(target),
             Slot::Tombstone => None,
         },
-        Descriptor::Run(run) => target_at(view, slot_offset(run.extent.offset(), at.index())),
+        Descriptor::Run(run) => target_at(view, slot_offset(run.space.offset(), at.index())),
         Descriptor::Paged(paged) => {
             let page = paged::data_page(view, paged, at.index() / PAGE_SLOTS).page?;
             target_at(view, slot_offset(page.offset(), at.index() % PAGE_SLOTS))
@@ -262,20 +263,24 @@ pub(crate) fn target_at<M: Memory>(view: &Pages<'_, M>, at: ByteOffset) -> Optio
     }
 }
 
-/// The same slots, never tiny: a tiny bucket becomes a run of the smallest class (a bucket with
-/// values in a plane needs one); a run or paged bucket is unchanged.
+/// The same slots, never tiny and in extents of their own: a tiny bucket becomes a run of the
+/// smallest class (a bucket with values in a plane needs one), a run in a block moves out; an
+/// owned run or paged bucket is unchanged.
 pub(crate) fn without_tiny<M: Memory>(
     d: Descriptor,
     store: &mut PageStore<M>,
 ) -> Result<Descriptor, WriteError> {
-    let Descriptor::Tiny(tiny) = d else {
-        return Ok(d);
+    let tiny = match d {
+        Descriptor::Tiny(tiny) => tiny,
+        // A header holds a run's extent: a run in a block moves out to one of its own.
+        Descriptor::Run(run) => return Ok(Descriptor::Run(relocate::owned(run, store)?)),
+        Descriptor::Paged(_) => return Ok(d),
     };
     let stored = stored_u32(tiny.slots().len());
     let extent = store.allocate(run_class(stored.max(1), None))?;
     store.write(extent.offset(), &tiny_bytes(tiny.slots()));
     Ok(Descriptor::Run(Run {
-        extent,
+        space: Space::own(extent),
         stored: narrow(stored),
         live: narrow(d.live()),
         values: None,
@@ -295,15 +300,15 @@ pub(crate) fn with_values_beside<M: Memory>(
         Descriptor::Run(run) if run.values.is_none() => (
             store
                 .pages()
-                .read(run.extent.offset(), byte_len(u32::from(run.stored))),
-            Some(run.extent),
+                .read(run.space.offset(), byte_len(u32::from(run.stored))),
+            Some(run.space),
         ),
         Descriptor::Run(_) | Descriptor::Paged(_) => corrupt("values beside a run or pages"),
     };
     let stored = d.stored();
     let extent = store.allocate(run_class(stored + 1, Some(width)))?;
     let run = Run {
-        extent,
+        space: Space::own(extent),
         stored: narrow(stored),
         live: narrow(d.live()),
         values: Some(beside),
@@ -314,7 +319,7 @@ pub(crate) fn with_values_beside<M: Memory>(
         &alloc::vec![0u8; cells_len(run.capacity(), width)],
     );
     if let Some(old) = old {
-        store.release(old);
+        store.release_space(old);
     }
     Ok(Descriptor::Run(run))
 }
@@ -337,7 +342,7 @@ pub(crate) fn values_out<M: Memory>(
         .unwrap_or_else(|| corrupt("a run without values beside its slots"));
     let stored = u32::from(run.stored);
     let view = store.pages();
-    let slots = view.read(run.extent.offset(), byte_len(stored));
+    let slots = view.read(run.space.offset(), byte_len(stored));
     let cells = view.read(run.cells_offset(), cells_len(stored, width));
     let extent = store.allocate(run_class(stored + 1, None))?;
     let plane = match values::run_of(store, &cells) {
@@ -348,10 +353,10 @@ pub(crate) fn values_out<M: Memory>(
         }
     };
     store.write(extent.offset(), &slots);
-    store.release(run.extent);
+    store.release_space(run.space);
     Ok((
         Descriptor::Run(Run {
-            extent,
+            space: Space::own(extent),
             values: None,
             ..run
         }),
@@ -400,7 +405,7 @@ pub(crate) fn owned_extents<M: Memory>(
 ) -> Vec<crate::store::page_store::Extent> {
     match d {
         Descriptor::Tiny(_) => Vec::new(),
-        Descriptor::Run(run) => alloc::vec![run.extent],
+        Descriptor::Run(run) => run.space.owned().into_iter().collect(),
         Descriptor::Paged(paged) => {
             let whole = crate::store::page_store::Extent::whole;
             let mut out: Vec<_> = paged::leaves(view, paged)

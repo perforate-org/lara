@@ -49,8 +49,8 @@ impl<S: GraphMemories> BatchView<'_, S> {
     /// Hints that the bucket `stored` stands for will be scanned soon.
     #[inline]
     pub(super) fn prefetch_bucket(&self, stored: Stored) {
-        if let Some(extent) = stored.first_extent() {
-            self.edges.prefetch(extent.offset());
+        if let Some(at) = stored.first_offset() {
+            self.edges.prefetch(at);
         }
     }
 

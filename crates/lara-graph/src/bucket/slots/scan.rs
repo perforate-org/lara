@@ -143,7 +143,7 @@ pub(crate) fn visit_beside<M: Memory, B>(
     let w = usize::from(width.get());
     let cells_at = usize::try_from(run.capacity() * SLOT_BYTES).unwrap_or(usize::MAX);
     let mut buf = ReadBuf::new();
-    let bytes = buf.fill(view, run.extent.offset(), cells_at + stored * w);
+    let bytes = buf.fill(view, run.space.offset(), cells_at + stored * w);
     let (slots, rest) = bytes.split_at(cells_at.min(bytes.len()));
     let slots = slots.as_chunks::<4>().0.iter().take(stored);
     let mut emit = |(i, &raw): (usize, &[u8; 4])| match Slot::decode(raw) {

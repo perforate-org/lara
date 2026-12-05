@@ -25,7 +25,7 @@ use crate::id::Width;
 use crate::id::{Neighbor, Position};
 use crate::outcome::{Move, Progress};
 use crate::store::memory::{Memory, WriteError};
-use crate::store::page_store::{Extent, PageId, PageStore};
+use crate::store::page_store::{Extent, PageId, PageStore, Space};
 use alloc::vec::Vec;
 use pick::Pick;
 
@@ -198,13 +198,13 @@ fn pack_small<M: Memory>(
     let stays_run = edges.len() > TINY_SLOTS || (inline == Inline::Forbidden && !edges.is_empty());
     let count = stored_u32(edges.len());
     let reuse =
-        Some(run.extent).filter(|e| stays_run && e.class() == run_class(count, run.width()));
+        (run.space.owned()).filter(|e| stays_run && e.class() == run_class(count, run.width()));
     let outcome = rebuild(edges, (reuse, run.values), store, inline)?;
     if let (Outcome::LabelBucket(Descriptor::Run(packed)), Some((_, cells))) = (&outcome, &cells) {
         store.write(packed.cells_offset(), cells);
     }
-    if Some(run.extent) != reuse {
-        store.release(run.extent);
+    if reuse.is_none() {
+        store.release_space(run.space);
     }
     Ok(outcome)
 }
@@ -357,7 +357,7 @@ fn rebuild<M: Memory>(
     store.write(extent.offset(), &bytes);
     let packed = narrow(count);
     Ok(Outcome::LabelBucket(Descriptor::Run(Run {
-        extent,
+        space: Space::own(extent),
         stored: packed,
         live: packed,
         values,
