@@ -234,6 +234,32 @@ pub(crate) fn encode_ref<L: Layout>(
     bytes
 }
 
+/// What a record's reference alone tells of a bucket.
+pub(crate) enum InRecord {
+    /// The record holds its node's entries: the bucket's stored form, if it has the bucket.
+    Held(Option<Stored>),
+    /// The node's list is in the page store, or it has none.
+    Elsewhere,
+}
+
+/// `key`'s bucket as the record reference `bytes` tells it: read from the entries in place when
+/// it holds them inline, without decoding the reference or the record's filter (a third fewer
+/// instructions a degree).
+#[inline]
+pub(crate) fn find_in_record<L: Layout>(
+    bytes: [u8; LABEL_BUCKET_LIST_REF_BYTES],
+    key: LabelBucketKey,
+) -> InRecord {
+    let mut held = bytes;
+    match held.first_mut() {
+        Some(shape) if L::LAYOUT == RecordLayout::Inline && *shape & INLINE_COUNT_BITS != 0 => {
+            *shape &= !RECORD_BITS;
+            InRecord::Held(InlineEntries::find_in(InlineRef::new(held), key))
+        }
+        _ => InRecord::Elsewhere,
+    }
+}
+
 /// The list a reference in a record of `layout` names, ignoring the record bits. Inlined: every
 /// bucket lookup starts here, after the record read, and a graph's `layout` is a constant, so a
 /// compact graph's lookups do not test for inline entries.
