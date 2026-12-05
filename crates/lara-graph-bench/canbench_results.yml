@@ -23,7 +23,7 @@ benches:
   all_labels_batched_8:
     total:
       calls: 1
-      instructions: 5981432
+      instructions: 5910827
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -37,7 +37,7 @@ benches:
   all_labels_by_label_8:
     total:
       calls: 1
-      instructions: 19302223
+      instructions: 13895495
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -51,7 +51,7 @@ benches:
   all_labels_visit_8:
     total:
       calls: 1
-      instructions: 6906148
+      instructions: 6317348
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
