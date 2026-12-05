@@ -8,10 +8,12 @@ pub enum MemoryRole {
     /// One 8-byte record per node.
     Nodes,
     /// The pages: label buckets (edges, their values and target indexes), each node's label
-    /// bucket list, the width table, larger node label sets and each label's nodes; and before
+    /// bucket list, the width table, larger node label sets, each label's nodes and the node
+    /// columns; and before
     /// every 128 of them, a page of their allocation records.
     Pages,
-    /// One 6-byte label cell per node.
+    /// One 6-byte label cell per node, and the roots of the label postings and the node column
+    /// directory.
     NodeLabels,
     /// One 8-byte record per proxy ([`crate::NodeId::proxy`]). Nothing is written to it until
     /// the first proxy is added, so a graph without proxies leaves it empty.

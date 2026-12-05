@@ -19,6 +19,7 @@ mod all_labels;
 mod between;
 mod btree;
 mod churn;
+mod columns;
 mod detach;
 mod insert;
 mod locality;

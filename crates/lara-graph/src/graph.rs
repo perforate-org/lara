@@ -4,6 +4,7 @@
 
 use crate::error::Error;
 use crate::id::{EdgeLabel, NodeId, NodeState};
+use crate::node::columns::Columns;
 use crate::node::label_bucket_list::LabelBucketList;
 use crate::node::labels::LabelStore;
 use crate::node::layout::{Inline, Layout};
@@ -53,6 +54,9 @@ const VERSION: u8 = 1;
 ///   [`Graph::visit_neighbors_with_values`], [`Graph::visit_all_neighbors`], [`Graph::degree`],
 ///   [`Graph::contains_edge`], [`Graph::visit_edges_between`], and [`Graph::read_batch`] for many
 ///   nodes at once.
+/// - Node columns: [`Graph::declare_column`], [`Graph::set_node_value`],
+///   [`Graph::fill_node_values`], [`Graph::clear_node_value`], [`Graph::node_value`],
+///   [`Graph::visit_node_values`], [`Graph::drop_column`].
 /// - Shared neighbours: [`Graph::sorted_neighbors`], [`Graph::common_neighbors`],
 ///   [`Graph::neighbor_set`] with [`Graph::common_with`].
 ///
@@ -71,6 +75,8 @@ pub struct Graph<S: GraphMemories, L: Layout = Inline> {
     edges: EdgeStore<S::Pages>,
     /// Mirrors the label width table, which the label bucket lists' pages hold.
     widths: Widths,
+    /// Mirrors the node column directory, which the page store holds.
+    columns: Columns,
 }
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
@@ -81,11 +87,13 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         pages: PageStore<S::Pages>,
     ) -> Self {
         let widths = Widths::load(nodes.widths_root(), &pages);
+        let columns = Columns::load(labels.columns_root(), &pages.pages());
         Self {
             nodes,
             labels,
             edges: EdgeStore::new(pages),
             widths,
+            columns,
         }
     }
 
@@ -171,6 +179,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 }
 
+mod columns;
 mod lifecycle;
 mod locate;
 mod memories;
