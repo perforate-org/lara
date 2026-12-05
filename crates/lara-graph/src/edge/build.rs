@@ -1,7 +1,7 @@
 //! Building one label bucket whole from its halves in position order: a bulk load's.
 
 use crate::bucket::descriptor::{
-    self, Beside, Descriptor, PAGE_SLOTS, Paged, Run, Slot, TINY_SLOTS, Tiny,
+    self, Beside, Descriptor, PAGE_SLOTS, Paged, Room, Run, Slot, Tiny,
 };
 use crate::bucket::paged;
 use crate::bucket::slots;
@@ -24,18 +24,17 @@ pub(crate) trait BuiltHalf {
 
 impl<M: Memory> EdgeStore<M> {
     /// Writes a bucket of `halves`, with `value` of each when the label has a `width`, and
-    /// returns its list entry.
+    /// returns its list entry: tiny when `room`, where it will be held, has room for its slots.
     pub(crate) fn build_bucket<'e, H: BuiltHalf>(
         &mut self,
         halves: &[H],
-        schema: Option<Schema>,
+        (schema, room): (Option<Schema>, Room),
         value: impl Fn(&H) -> &'e [u8],
     ) -> Result<Stored, Error> {
         let width = schema.map(|s| s.width);
         let count = u32::try_from(halves.len()).map_err(|_| Error::AddressSpaceExhausted)?;
-        let tiny_slots = u32::try_from(TINY_SLOTS).unwrap_or(2);
-        if width.is_none() && count <= tiny_slots {
-            return Ok(tiny_bucket(halves));
+        if width.is_none() && halves.len() <= room.slots() {
+            return Ok(tiny_bucket(halves, room));
         }
         // A small enough bucket keeps its values beside its slots; others in a value plane.
         let beside = schema
@@ -174,9 +173,9 @@ impl<M: Memory> EdgeStore<M> {
     }
 }
 
-/// A bucket of at most [`TINY_SLOTS`] halves without values, held inline.
-fn tiny_bucket<H: BuiltHalf>(halves: &[H]) -> Stored {
-    let mut tiny = Tiny::EMPTY;
+/// A bucket of halves without values that `room` holds, held inline.
+fn tiny_bucket<H: BuiltHalf>(halves: &[H], room: Room) -> Stored {
+    let mut tiny = Tiny::EMPTY.in_room(room);
     for half in halves {
         tiny = tiny.push(Slot::Live(half.target()));
     }

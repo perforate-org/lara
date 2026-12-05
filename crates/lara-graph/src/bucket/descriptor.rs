@@ -87,6 +87,14 @@ const _: () = assert!(LISTED_FREE_BITS & !EXTENT_FREE_BITS == 0 && LISTED_FREE_B
 /// once (about 3.5K instructions), while a third inline slot would widen every list entry by four
 /// bytes.
 pub(crate) const TINY_SLOTS: usize = 2;
+/// Slots a tiny bucket holds when it is the only bucket of a node whose record holds its buckets
+/// (`label_bucket_list::inline`): its slots then take the room of two listed descriptors. The
+/// record has room for five, but a tiny bucket of more than three no longer fits the 16 bytes of
+/// a run's descriptor: four made every [`Descriptor`] find its kind through a niche, and the IC's
+/// reads cost 2-15 % more instructions (`canbench`), compact graphs' too.
+pub(crate) const PACKED_SLOTS: usize = 3;
+/// Bytes of a packed tiny bucket's slots.
+pub(crate) const PACKED_BYTES: usize = PACKED_SLOTS * 4;
 /// Slots in a page, and in the largest run.
 #[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) const PAGE_SLOTS: u32 = 1024;
@@ -155,11 +163,42 @@ pub(crate) enum Descriptor {
     Paged(Paged),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Up to [`PACKED_SLOTS`] slots held where the bucket is listed: as many as its [`Room`] has.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Tiny {
     len: u8,
-    slots: [Slot; TINY_SLOTS],
+    room: Room,
+    slots: [Slot; PACKED_SLOTS],
 }
+
+/// Where a tiny bucket is held, which bounds its slots: a listed descriptor's two, or
+/// [`PACKED_SLOTS`] in a node record when it is the node's only bucket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    Listed,
+    Packed,
+}
+
+impl Room {
+    /// The slots it holds.
+    pub(crate) const fn slots(self) -> usize {
+        match self {
+            Self::Listed => TINY_SLOTS,
+            Self::Packed => PACKED_SLOTS,
+        }
+    }
+}
+
+/// Buckets compare by their slots, wherever they are held. All of them, as fixed arrays: a
+/// slice of the slots in use, of a symbolic length, kept Kani's round trip proofs from
+/// finishing.
+impl PartialEq for Tiny {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.slots == other.slots
+    }
+}
+
+impl Eq for Tiny {}
 
 /// Slots at the front of one extent, and when `values` is set, a value of its width per slot
 /// after them: positions `0..capacity` are slots, then `capacity` cells.
@@ -234,7 +273,8 @@ pub(crate) fn run_class(slots: u32, values: Option<Width>) -> ByteClass {
 impl Tiny {
     pub(crate) const EMPTY: Self = Self {
         len: 0,
-        slots: [Slot::Tombstone; TINY_SLOTS],
+        room: Room::Listed,
+        slots: [Slot::Tombstone; PACKED_SLOTS],
     };
 
     pub(crate) fn slots(&self) -> &[Slot] {
@@ -242,7 +282,53 @@ impl Tiny {
     }
 
     pub(crate) fn is_full(&self) -> bool {
-        usize::from(self.len) >= TINY_SLOTS
+        usize::from(self.len) >= self.room.slots()
+    }
+
+    /// The bucket held in `room`. The caller checks that its slots fit.
+    pub(crate) const fn in_room(self, room: Room) -> Self {
+        Self { room, ..self }
+    }
+
+    /// Whether a listed descriptor holds the bucket's slots.
+    pub(crate) fn listable(&self) -> bool {
+        usize::from(self.len) <= TINY_SLOTS
+    }
+
+    /// The first two slots, as a listed or full descriptor holds them; corrupt past them.
+    fn listed_words(&self) -> [[u8; 4]; TINY_SLOTS] {
+        if !self.listable() {
+            corrupt("a packed tiny bucket outside its record");
+        }
+        let [s0, s1, ..] = self.slots;
+        [s0.encode(), s1.encode()]
+    }
+
+    /// The slots as a record holds a packed bucket: every slot, zeros past the count.
+    pub(crate) fn encode_packed(&self) -> [u8; PACKED_BYTES] {
+        let mut bytes = [0; PACKED_BYTES];
+        for (to, slot) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(self.slots()) {
+            *to = slot.encode();
+        }
+        bytes
+    }
+
+    /// The packed bucket of `len` (at most [`PACKED_SLOTS`]) slots in `bytes`.
+    pub(crate) fn decode_packed(len: u8, bytes: &[u8; PACKED_BYTES]) -> Self {
+        let mut slots = [Slot::Tombstone; PACKED_SLOTS];
+        for (to, &word) in slots.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *to = Slot::decode(word);
+        }
+        Self {
+            len: len.min(u8::try_from(PACKED_SLOTS).unwrap_or(u8::MAX)),
+            room: Room::Packed,
+            slots,
+        }
+    }
+
+    /// Positions in use, tombstones included.
+    pub(crate) const fn len(&self) -> u8 {
+        self.len
     }
 
     /// Appends a slot. The caller checks [`Self::is_full`] first.
@@ -294,6 +380,21 @@ const _: () = assert!(
 /// The kind of a listed descriptor or list entry.
 pub(crate) const fn listed_kind(bytes: &[u8; LISTED_BYTES]) -> u8 {
     bytes[LISTED_BYTES - 1] >> KIND_SHIFT
+}
+
+impl Tiny {
+    /// A listed or full descriptor's tiny bucket: its last byte and its two slots.
+    #[inline]
+    fn listed(last: u8, s0: [u8; 4], s1: [u8; 4]) -> Self {
+        let mut slots = [Slot::Tombstone; PACKED_SLOTS];
+        let [a, b, ..] = &mut slots;
+        (*a, *b) = (Slot::decode(s0), Slot::decode(s1));
+        Self {
+            len: tiny_len(last),
+            room: Room::Listed,
+            slots,
+        }
+    }
 }
 
 /// Slots in use of a tiny descriptor's last byte: a count past [`TINY_SLOTS`] is no
@@ -371,7 +472,7 @@ impl Descriptor {
     pub(crate) fn encode(&self) -> [u8; DESCRIPTOR_BYTES] {
         match self {
             Self::Tiny(tiny) => {
-                let [[s0, s1, s2, s3], [s4, s5, s6, s7]] = tiny.slots.map(Slot::encode);
+                let [[s0, s1, s2, s3], [s4, s5, s6, s7]] = tiny.listed_words();
                 let last = (tiny.len << 4) | (KIND_TINY << KIND_SHIFT);
                 [s0, s1, s2, s3, s4, s5, s6, s7, 0, 0, 0, 0, 0, last]
             }
@@ -423,10 +524,7 @@ impl Descriptor {
     pub(crate) fn decode(bytes: [u8; DESCRIPTOR_BYTES]) -> Self {
         let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13] = bytes;
         match b13 >> KIND_SHIFT {
-            KIND_TINY => Self::Tiny(Tiny {
-                len: tiny_len(b13),
-                slots: [[b0, b1, b2, b3], [b4, b5, b6, b7]].map(Slot::decode),
-            }),
+            KIND_TINY => Self::Tiny(Tiny::listed(b13, [b0, b1, b2, b3], [b4, b5, b6, b7])),
             KIND_RUN => Self::Run(run_of(
                 u64::from_le_bytes([b0, b1, b2, b3, b4, 0, 0, 0]),
                 RUN_WIDTH_BITS,
@@ -445,7 +543,7 @@ impl Descriptor {
     pub(crate) fn encode_listed(&self) -> [u8; LISTED_BYTES] {
         match self {
             Self::Tiny(tiny) => {
-                let [[s0, s1, s2, s3], [s4, s5, s6, s7]] = tiny.slots.map(Slot::encode);
+                let [[s0, s1, s2, s3], [s4, s5, s6, s7]] = tiny.listed_words();
                 [
                     s0,
                     s1,
@@ -483,10 +581,7 @@ impl Descriptor {
     pub(crate) fn decode_listed(bytes: [u8; LISTED_BYTES]) -> Self {
         let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9] = bytes;
         match b9 >> KIND_SHIFT {
-            KIND_TINY => Self::Tiny(Tiny {
-                len: tiny_len(b9),
-                slots: [[b0, b1, b2, b3], [b4, b5, b6, b7]].map(Slot::decode),
-            }),
+            KIND_TINY => Self::Tiny(Tiny::listed(b9, [b0, b1, b2, b3], [b4, b5, b6, b7])),
             KIND_RUN => Self::Run(run_of(
                 u64::from(u32::from_le_bytes([b0, b1, b2, b3])),
                 LISTED_WIDTH_BITS,
@@ -498,6 +593,8 @@ impl Descriptor {
 }
 
 const _: () = assert!(4 + 4 + EXTENT_BYTES == DESCRIPTOR_BYTES);
+// Every bucket read copies and matches descriptors: a tiny bucket stays within a run's size.
+const _: () = assert!(size_of::<Tiny>() <= size_of::<Run>() && size_of::<Descriptor>() == 20);
 
 #[cfg(test)]
 mod tests {

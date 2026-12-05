@@ -11,7 +11,8 @@
 //!   entries; a full one-page run becomes the first data page without copying.
 
 use crate::bucket::descriptor::{
-    Beside, Descriptor, PAGE_SLOTS, Paged, Run, SLOT_BYTES, Slot, TINY_SLOTS, TOMBSTONE, run_class,
+    Beside, Descriptor, PACKED_SLOTS, PAGE_SLOTS, Paged, Run, SLOT_BYTES, Slot, TOMBSTONE,
+    run_class,
 };
 use crate::bucket::paged;
 use crate::bucket::rank;
@@ -27,6 +28,7 @@ mod grow;
 mod positions;
 mod scan;
 
+pub(crate) use grow::moved_out;
 use grow::{cells_len, paged_append, run_append, tiny_to_run};
 pub(crate) use positions::read_positions;
 pub(crate) use scan::{Span, Window, find, find_in, nth_live, read, visit, visit_beside};
@@ -86,7 +88,7 @@ pub(crate) fn hole<M: Memory>(
     }
     match d {
         Descriptor::Tiny(tiny) => {
-            let mut words = [TOMBSTONE; TINY_SLOTS];
+            let mut words = [TOMBSTONE; PACKED_SLOTS];
             for (word, slot) in words.iter_mut().zip(tiny.slots()) {
                 *word = slot.word();
             }

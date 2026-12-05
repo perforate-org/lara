@@ -2,7 +2,7 @@
 //! the first data page, a paged bucket fills its last page or opens a new one.
 
 use super::{byte_len, narrow, position, slot_offset, stored_u32};
-use crate::bucket::descriptor::{Descriptor, Paged, Run, Slot, TINY_SLOTS, Tiny, run_class};
+use crate::bucket::descriptor::{Descriptor, PACKED_SLOTS, Paged, Run, Slot, Tiny, run_class};
 use crate::bucket::paged;
 use crate::id::{NodeId, Position, Width};
 use crate::store::corrupt::corrupt;
@@ -18,26 +18,46 @@ pub(super) fn tiny_to_run<M: Memory>(
     edge: Slot,
     store: &mut PageStore<M>,
 ) -> Result<(Descriptor, Position), WriteError> {
-    let stored = TINY_SLOTS + 1;
+    let held = tiny.slots().len();
+    let run = run_of_tiny(tiny, Some(edge), store)?;
+    Ok((Descriptor::Run(run), position(held)))
+}
+
+/// A run of a packed bucket's slots, as another bucket joins it in its node's record and the
+/// record no longer has room for them.
+pub(crate) fn moved_out<M: Memory>(
+    tiny: Tiny,
+    store: &mut PageStore<M>,
+) -> Result<Descriptor, WriteError> {
+    run_of_tiny(tiny, None, store).map(Descriptor::Run)
+}
+
+/// A new run of `tiny`'s slots, then `edge`.
+fn run_of_tiny<M: Memory>(
+    tiny: Tiny,
+    edge: Option<Slot>,
+    store: &mut PageStore<M>,
+) -> Result<Run, WriteError> {
+    let held = tiny.slots().len();
+    let stored = held + usize::from(edge.is_some());
     let extent = store.allocate(run_class(stored_u32(stored), None))?;
-    let mut bytes = [0u8; (TINY_SLOTS + 1) * 4];
+    let mut bytes = [0u8; (PACKED_SLOTS + 1) * 4];
     for (dst, slot) in bytes
         .as_chunks_mut::<4>()
         .0
         .iter_mut()
-        .zip(tiny.slots().iter().chain([&edge]))
+        .zip(tiny.slots().iter().chain(edge.as_ref()))
     {
         *dst = slot.encode();
     }
-    store.write(extent.offset(), &bytes);
-    let live = Descriptor::Tiny(tiny).live() + 1;
-    let run = Run {
+    store.write(extent.offset(), bytes.get(..stored * 4).unwrap_or(&bytes));
+    let live = Descriptor::Tiny(tiny).live() + u32::from(edge.is_some());
+    Ok(Run {
         extent,
         stored: narrow(stored_u32(stored)),
         live: narrow(live),
         values: None,
-    };
-    Ok((Descriptor::Run(run), position(TINY_SLOTS)))
+    })
 }
 
 #[inline]

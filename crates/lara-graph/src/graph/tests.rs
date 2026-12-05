@@ -1,6 +1,6 @@
 use super::*;
 use crate::bucket::LabelBucketKey;
-use crate::bucket::descriptor::{Descriptor, PAGE_SLOTS, Paged, Slot, TINY_SLOTS};
+use crate::bucket::descriptor::{Descriptor, PACKED_SLOTS, PAGE_SLOTS, Paged, Slot};
 use crate::bucket::paged;
 use crate::bucket::slots;
 use crate::bucket::target_index;
@@ -166,6 +166,7 @@ mod invariants;
 mod lifecycle;
 mod model;
 mod node_labels;
+mod packed;
 mod proxies;
 mod reads;
 
