@@ -36,29 +36,38 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             let stored = bucket.stored();
             match entry.in_record() {
                 None => label_bucket_list::set(self.edges.store_mut(), entry, &stored),
-                Some(v)
-                    if let Some(bytes) = label_bucket_list::listed_bytes(entry, &stored)
-                        && let Some(at) = label_bucket_list::listed_in_record(
-                            entry,
-                            before.map_or_else(
-                                || RecordHolds::Shape(self.nodes.first_byte(v)),
-                                RecordHolds::Bucket,
-                            ),
-                        ) =>
-                {
-                    self.nodes.write_part(v, at, &bytes);
-                }
-                Some(v) => {
-                    // The record as it stands: an earlier publish may have rewritten it.
-                    let record = self
-                        .record(v)
-                        .unwrap_or_else(|_| corrupt("an inline entry of an unknown node"));
-                    let list = label_bucket_list::set_inline(record.list, entry, &stored);
-                    self.set_label_bucket_list(v, record, (Some(list), None));
-                }
+                Some(v) => self.publish_in_record(v, entry, &stored, before),
             }
         }
         bucket
+    }
+
+    /// Publishes `stored`, the descriptor of `v`'s bucket at `entry`, which `v`'s record holds:
+    /// its listed bytes alone when the record lists it and still will, else the whole record.
+    fn publish_in_record(
+        &self,
+        v: NodeId,
+        entry: EntryAt,
+        stored: &Stored,
+        before: Option<Stored>,
+    ) {
+        let listed = label_bucket_list::listed_bytes(entry, stored).and_then(|bytes| {
+            let holds = before.map_or_else(
+                || RecordHolds::Shape(self.nodes.first_byte(v)),
+                RecordHolds::Bucket,
+            );
+            label_bucket_list::listed_in_record(entry, holds).map(|at| (at, bytes))
+        });
+        if let Some((at, bytes)) = listed {
+            self.nodes.write_part(v, at, &bytes);
+            return;
+        }
+        // The record as it stands: an earlier publish may have rewritten it.
+        let record = self
+            .record(v)
+            .unwrap_or_else(|_| corrupt("an inline entry of an unknown node"));
+        let list = label_bucket_list::set_inline(record.list, entry, stored);
+        self.set_label_bucket_list(v, record, (Some(list), None));
     }
 
     /// The bucket a live half proves exists.
