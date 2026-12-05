@@ -143,13 +143,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 (key, &stored),
             )?);
         }
-        let Some(list) = list else {
-            return Ok(None);
-        };
-        // The list and its small runs, laid out as one block where it costs little more.
-        let mut lists = self.edges.lists_mut();
-        lists.reserve(1)?;
-        Ok(Some(label_bucket_list::pack(&mut lists, list)?))
+        Ok(list)
     }
 }
 

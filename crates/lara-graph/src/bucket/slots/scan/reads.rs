@@ -34,7 +34,7 @@ pub(in crate::bucket::slots) fn scan<M: Memory, T>(
         Descriptor::Run(run) => reads.span(
             &mut ReadBuf::new(),
             &mut visit,
-            run.space.offset(),
+            run.extent.offset(),
             0,
             u32::from(run.stored),
         ),

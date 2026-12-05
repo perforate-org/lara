@@ -48,7 +48,7 @@ fn a_full_run_becomes_the_first_page_without_moving() {
     };
     assert_eq!(
         paged::leaves(&g.edges.store().pages(), &paged)[0].page,
-        Some(run.space.page())
+        Some(run.extent.page())
     );
     check(&g);
 }

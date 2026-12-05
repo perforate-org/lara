@@ -708,69 +708,13 @@ fn compact_fully<M: Memory, L: Layout>(g: &mut Graph<M, L>, model: &mut Model, k
 #[test]
 fn random_operations_match_a_model_across_reopens() {
     for seed in 1u64..=3 {
-        random_operations_in::<Compact>(seed, Start::Empty);
-        random_operations_in::<crate::node::layout::Inline>(seed, Start::Empty);
+        random_operations_in::<Compact>(seed);
+        random_operations_in::<crate::node::layout::Inline>(seed);
     }
-}
-
-/// The same from a bulk load whose nodes have several labels: their lists start as node blocks,
-/// which later inserts, removals, compactions and detaches change.
-#[test]
-fn random_operations_after_a_bulk_load_match_a_model() {
-    for seed in 1u64..=2 {
-        random_operations_in::<Compact>(seed, Start::BulkLoaded);
-        random_operations_in::<crate::node::layout::Inline>(seed, Start::BulkLoaded);
-    }
-}
-
-/// What a random test starts from.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Start {
-    Empty,
-    BulkLoaded,
-}
-
-/// Labels a bulk load gives every node, without values; the random steps use labels 0 to 2.
-const BULK_LABELS: core::ops::RangeInclusive<u16> = 3..=6;
-
-/// Bulk loads 2 to 12 edges of each of [`BULK_LABELS`] from every node, and records them.
-fn bulk_load_into<M: Memory, L: Layout>(
-    g: &mut Graph<M, L>,
-    model: &mut Model,
-    rng: &mut Rng,
-    n: u32,
-) {
-    let mut ends = Vec::new();
-    for from in 0..n {
-        for label in BULK_LABELS {
-            for _ in 0..2 + rng.below(11) {
-                ends.push((from, l(label), rng.below(n)));
-            }
-        }
-    }
-    let edges: Vec<Edge<'_>> = ends
-        .iter()
-        .map(|&(from, label, to)| Edge::directed(v(from), label, v(to)))
-        .collect();
-    let all = g.bulk_load(&edges).unwrap();
-    for (halves, &(from, _, to)) in all.iter().zip(&ends) {
-        let id = model.next_id;
-        model.next_id += 1;
-        model.place(halves.canonical(), Slot { other: to, id });
-        model.place(halves.other(), Slot { other: from, id });
-    }
-    let blocks = (0..n)
-        .filter(|&x| {
-            g.label_bucket_list(v(x))
-                .unwrap()
-                .is_some_and(label_bucket_list::is_block)
-        })
-        .count();
-    assert!(blocks > 0, "the bulk load made node blocks");
 }
 
 /// Random operations from `seed` on a graph of layout `L`, checked against a model.
-fn random_operations_in<L: Layout>(seed: u64, start: Start) {
+fn random_operations_in<L: Layout>(seed: u64) {
     const N: u32 = 12;
     let backing = Backing::default();
     let mut g = backing.create_as::<L>(N);
@@ -782,11 +726,6 @@ fn random_operations_in<L: Layout>(seed: u64, start: Start) {
         model.widths.insert(l(label), width);
     }
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
-    if start == Start::BulkLoaded {
-        bulk_load_into(&mut g, &mut model, &mut rng, N);
-        check(&g);
-        assert_matches_model(&g, &model, N);
-    }
     let mut peak = 0;
     for step in 1..=8_000 {
         random_step(&mut g, &mut model, &mut rng, N);

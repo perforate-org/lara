@@ -6,7 +6,6 @@ pub(crate) mod compact;
 pub(crate) mod descriptor;
 pub(crate) mod paged;
 pub(crate) mod rank;
-pub(crate) mod relocate;
 pub(crate) mod slots;
 pub(crate) mod stored;
 pub(crate) mod target_index;
@@ -156,7 +155,7 @@ impl LabelBucket {
         match self.slots {
             Descriptor::Run(run) => run.values.map_or(self.values, |beside| {
                 Some(Values {
-                    plane: Plane::beside(run.space.page(), run.cells_offset(), run.stored),
+                    plane: Plane::beside(run.extent.page(), run.cells_offset(), run.stored),
                     width: beside.width,
                     version: ValueVersion::new(beside.version),
                     migration: Migration::Idle,
