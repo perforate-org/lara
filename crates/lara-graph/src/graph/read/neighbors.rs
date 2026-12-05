@@ -10,9 +10,18 @@ use crate::graph::GraphMemories;
 use crate::id::{Adjacency, Direction, EdgeLabel, EdgeRef, Neighbor, NodeId, Position};
 use crate::input::{Cursor, Order};
 use crate::node::label_bucket_list;
+use crate::node::label_bucket_list::LabelBucketList;
 use crate::node::layout::{Layout, RecordLayout};
+use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
+
+/// Cache lines a single lookup hints from the start of a list in the page store, before it
+/// searches the list, on a memory whose hints do something. Four lines cover a list of up to 21
+/// entries, so that a search's later lines arrive with its first. Measured (first labelled
+/// neighbour, FB15k-237 and Hetionet, both layouts, bulk and edge-by-edge builds, best of 7
+/// interleaved runs): 2-10 % faster than no hint in every case; two or eight lines gain less.
+const LIST_PREFETCH_LINES: u32 = 4;
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The other half of the edge `half` belongs to, or `None` when `half` is not live.
@@ -313,6 +322,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             self.label_bucket_list(v)?
         };
         let lists = self.edges.store().pages();
+        if <S::Pages as Memory>::PREFETCH == Prefetch::Hinted
+            && let Some(extent) = list.and_then(LabelBucketList::first_extent)
+        {
+            lists.prefetch_lines(extent.offset(), LIST_PREFETCH_LINES);
+        }
         Ok(label_bucket_list::lookup_stored(&lists, list, key)
             .map(|stored| stored.slots(&self.edge_view().pages())))
     }
