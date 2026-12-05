@@ -5,7 +5,8 @@
 use super::{Half, Place};
 use crate::bucket::LabelBucket;
 use crate::bucket::descriptor::{
-    Descriptor, KIND_HEADER, ListedAppend, Slot, append_listed, listed_kind,
+    Descriptor, KIND_HEADER, LISTED_BYTES, ListedAppend, ListedGrowth, Slot, append_listed,
+    grow_listed, listed_kind,
 };
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
@@ -23,6 +24,9 @@ enum Way {
     /// At the end of its bucket, by the bytes of its listed descriptor alone: written back with
     /// the new slot, nothing decoded.
     Listed(EntryAt, ListedAppend),
+    /// At the end of its bucket, moved to a larger extent, by the bytes of its listed descriptor
+    /// alone.
+    Grown(EntryAt, ListedGrowth),
     /// At the end of its bucket.
     Append(Room),
     /// As the first edge of a new bucket, whose list entry it adds.
@@ -34,6 +38,7 @@ impl Way {
     const fn extents(self) -> u32 {
         match self {
             Self::Fresh
+            | Self::Grown(..)
             | Self::Append(Room {
                 grows: Grows::Yes, ..
             }) => 1,
@@ -107,15 +112,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// How the short path places a half to `target` at `place`, if it can.
     fn way(&self, target: NodeId, place: Place<L>) -> Option<Way> {
         match place {
-            Place::Present(NodeState::Live, entry, listed) => match listed.listed_bytes() {
-                Some(bytes) => match append_listed(bytes, target) {
-                    Some(append) => Some(Way::Listed(entry, append)),
-                    // An extended bucket's header is never the short path's: not decoded here.
-                    None if listed_kind(&bytes) == KIND_HEADER => None,
-                    None => room(entry, listed).map(Way::Append),
-                },
-                None => room(entry, listed).map(Way::Append),
-            },
+            Place::Present(NodeState::Live, entry, listed) => present_way(entry, listed, target),
             Place::Present(..) => None,
             Place::Absent(_, record) => (record.state == NodeState::Live
                 && label_bucket_list::has_room(&self.edges.store().pages(), record.list, 1))
@@ -133,6 +130,20 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                     half.key.label,
                     half.key.direction,
                     append.position,
+                )
+            }
+            Way::Grown(entry, growth) => {
+                let listed = reserved(slots::move_listed(
+                    growth,
+                    half.target,
+                    self.edges.store_mut(),
+                ));
+                self.write_listed_bytes(entry, &listed);
+                EdgeRef::of(
+                    half.node,
+                    half.key.label,
+                    half.key.direction,
+                    growth.position(),
                 )
             }
             Way::Append(room) => self.append_at(half, room),
@@ -168,11 +179,37 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         if let Some(slot) = append.slot() {
             store.write(slot, &Slot::Live(target).encode());
         }
+        self.write_listed_bytes(entry, &append.listed);
+    }
+
+    /// Writes `listed`, the bucket at `entry`'s listed descriptor, in place.
+    #[inline]
+    fn write_listed_bytes(&mut self, entry: EntryAt, listed: &[u8; LISTED_BYTES]) {
         match ListedAt::of(entry) {
-            ListedAt::Pages(at) => store.write(at, &append.listed),
-            ListedAt::Record(v, at) => self.nodes.write_part(v, at, &append.listed),
+            ListedAt::Pages(at) => self.edges.store_mut().write(at, listed),
+            ListedAt::Record(v, at) => self.nodes.write_part(v, at, listed),
         }
     }
+}
+
+/// How the short path places a half to `target` in the bucket at `entry`, if it can: by the
+/// bytes of its listed descriptor where they suffice, else decoded.
+#[inline]
+fn present_way(entry: EntryAt, listed: Listed, target: NodeId) -> Option<Way> {
+    let Some(bytes) = listed.listed_bytes() else {
+        return room(entry, listed).map(Way::Append);
+    };
+    if let Some(append) = append_listed(bytes, target) {
+        return Some(Way::Listed(entry, append));
+    }
+    if let Some(growth) = grow_listed(bytes) {
+        return Some(Way::Grown(entry, growth));
+    }
+    // An extended bucket's header is never the short path's: not decoded here.
+    if listed_kind(&bytes) == KIND_HEADER {
+        return None;
+    }
+    room(entry, listed).map(Way::Append)
 }
 
 /// Where a half goes on the short path in the bucket at `entry`, if it can.

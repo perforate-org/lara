@@ -678,6 +678,126 @@ pub(crate) fn append_listed(listed: [u8; LISTED_BYTES], target: NodeId) -> Optio
     }
 }
 
+/// An append that moves the bucket a listed descriptor names to a larger extent: a full tiny
+/// bucket becoming a run, or a full run below a page growing a class. Neither holds a
+/// tombstone, nor the run values. The move itself is the page store's (`slots::grow_listed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ListedGrowth {
+    /// The listed descriptor before it.
+    from: [u8; LISTED_BYTES],
+    /// The class of the extent the bucket moves to.
+    class: ByteClass,
+    /// Slots the bucket holds before it.
+    stored: u16,
+}
+
+// Moved whole through an insert's places, as `ListedAppend` is.
+const _: () = assert!(size_of::<ListedGrowth>() <= 16);
+
+/// Where a moving bucket's slots are before the move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Moving {
+    /// A tiny bucket's two slots, from its descriptor.
+    Tiny([u8; TINY_SLOTS * 4]),
+    /// A run's extent, which the move releases.
+    Run(Extent),
+}
+
+impl ListedGrowth {
+    /// The class of the extent the bucket moves to.
+    pub(crate) const fn class(&self) -> ByteClass {
+        self.class
+    }
+
+    /// Where the bucket's slots are before the move.
+    #[inline]
+    pub(crate) fn moving(&self) -> Moving {
+        let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9] = self.from;
+        if b9 >> KIND_SHIFT == KIND_TINY {
+            Moving::Tiny([b0, b1, b2, b3, b4, b5, b6, b7])
+        } else {
+            Moving::Run(Extent::decode([b4, b5, b6, b7, b8, b9]))
+        }
+    }
+
+    /// The new edge's position: after every slot the bucket holds.
+    #[inline]
+    pub(crate) fn position(&self) -> Position {
+        Position::new(u32::from(self.stored))
+    }
+
+    /// The listed descriptor after the move to `extent`, with the new edge; the bits it leaves to
+    /// its entry kept as they were.
+    #[inline]
+    pub(crate) fn listed(&self, extent: Extent) -> [u8; LISTED_BYTES] {
+        let stored = u32::from(self.stored) + 1;
+        let [c0, c1, c2, c3] = (stored | (stored << RUN_COUNT_BITS)).to_le_bytes();
+        let [e0, e1, e2, e3, e4, e5] = extent.encode();
+        let kept = self.from[LISTED_BYTES - 1] & LISTED_FREE_BITS;
+        [
+            c0,
+            c1,
+            c2,
+            c3,
+            e0,
+            e1,
+            e2,
+            e3,
+            e4,
+            e5 | (KIND_RUN << KIND_SHIFT) | kept,
+        ]
+    }
+}
+
+/// The move an append to the bucket `listed` names takes, when the bucket is full and the
+/// append needs a larger extent and no hole search: a tiny bucket of two edges, or a run
+/// without values or tombstones that fills an extent below a page. `None` otherwise.
+#[inline]
+pub(crate) fn grow_listed(listed: [u8; LISTED_BYTES]) -> Option<ListedGrowth> {
+    let [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9] = listed;
+    let stored = match b9 >> KIND_SHIFT {
+        KIND_TINY => {
+            let full = usize::from(tiny_len(b9)) == TINY_SLOTS
+                && u32::from_le_bytes([b0, b1, b2, b3]) != TOMBSTONE
+                && u32::from_le_bytes([b4, b5, b6, b7]) != TOMBSTONE;
+            full.then_some(2)?
+        }
+        KIND_RUN => {
+            let counts = u32::from_le_bytes([b0, b1, b2, b3]);
+            let stored = counts & COUNT_MASK;
+            let live = (counts >> RUN_COUNT_BITS) & COUNT_MASK;
+            let width = (counts >> (2 * RUN_COUNT_BITS)) & WIDTH_MASK;
+            let extent = Extent::decode([b4, b5, b6, b7, b8, b9]);
+            // A run that fills a page has no class to grow to.
+            let full = width == 0 && stored == live && stored * SLOT_BYTES >= extent.len();
+            full.then_some(stored)?
+        }
+        _ => return None,
+    };
+    Some(ListedGrowth {
+        from: listed,
+        class: ByteClass::for_bytes((stored + 1) * SLOT_BYTES)?,
+        stored: u16::try_from(stored).ok()?,
+    })
+}
+
+/// Whether the general append moves the bucket `d` to a larger extent with no hole to fill and
+/// no values to move: a full tiny bucket, or a full run below a page (whose counts a page holds:
+/// past that, the general append finds the run corrupt). What [`grow_listed`] is checked against.
+#[cfg(any(test, kani))]
+fn grows(d: Descriptor) -> bool {
+    let plain = d.live() == d.stored();
+    match d {
+        Descriptor::Tiny(tiny) => plain && tiny.is_full(),
+        Descriptor::Run(run) => {
+            let next = ByteClass::for_bytes((u32::from(run.stored) + 1) * SLOT_BYTES);
+            let full = u32::from(run.stored) >= run.capacity() && run.can_grow();
+            plain && run.values.is_none() && full && next.is_some()
+        }
+        Descriptor::Paged(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,6 +929,61 @@ mod tests {
         Some(bytes[LISTED_BYTES - 1] >> KIND_SHIFT)
     }
 
+    /// Checks [`grow_listed`] on `bytes` against the general append; the kind it took, if any.
+    fn check_growth(bytes: [u8; LISTED_BYTES], page: u32) -> Option<u8> {
+        let before = Descriptor::decode_listed(bytes);
+        let Some(growth) = grow_listed(bytes) else {
+            assert!(!grows(before));
+            return None;
+        };
+        assert!(grows(before));
+        let stored = before.stored();
+        assert_eq!(growth.position().index(), stored);
+        assert_eq!(growth.class(), run_class(stored + 1, None));
+        let extent = Extent::new(PageId::new(page), 0, growth.class());
+        let listed = growth.listed(extent);
+        let free = |b: [u8; LISTED_BYTES]| b[LISTED_BYTES - 1] & LISTED_FREE_BITS;
+        assert_eq!(free(listed), free(bytes));
+        let grown = Run {
+            extent,
+            stored: u16::try_from(stored + 1).unwrap(),
+            live: u16::try_from(stored + 1).unwrap(),
+            values: None,
+        };
+        assert_eq!(Descriptor::decode_listed(listed), Descriptor::Run(grown));
+        match (before, growth.moving()) {
+            (Descriptor::Tiny(tiny), Moving::Tiny(words)) => {
+                let [a, b] = tiny.listed_words();
+                assert_eq!(words, *[a, b].as_flattened().as_array().unwrap());
+            }
+            (Descriptor::Run(run), Moving::Run(from)) => assert_eq!(from, run.extent),
+            other => panic!("moving {other:?}"),
+        }
+        Some(bytes[LISTED_BYTES - 1] >> KIND_SHIFT)
+    }
+
+    /// [`grow_listed`] against the general append on many byte patterns (Kani checks all).
+    #[test]
+    fn listed_growths_match_the_general_append() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()
+        };
+        let mut taken = [0_u32; 2];
+        for _ in 0..200_000 {
+            let word = next();
+            let [w8, w9, pick, p0, p1, ..] = next();
+            let page = u32::from(u16::from_le_bytes([p0, p1]));
+            if let Some(kind) = check_growth(drawn_listed(word, [w8, w9, pick]), page) {
+                taken[usize::from(kind)] += 1;
+            }
+        }
+        assert!(taken.iter().all(|&n| n > 100), "{taken:?}");
+    }
+
     /// [`append_listed`] against the general append on many byte patterns (Kani checks all).
     #[test]
     fn listed_appends_match_the_general_append() {
@@ -847,6 +1022,7 @@ mod tests {
 #[cfg(kani)]
 mod proofs {
     use super::*;
+    use crate::store::page_store::PageId;
 
     /// Slot encoding is a bijection on four bytes: every word is an edge or a tombstone.
     #[kani::proof]
@@ -949,6 +1125,51 @@ mod proofs {
                 first + u64::from(run.stored) * u64::from(SLOT_BYTES)
             ))
         );
+    }
+
+    /// A move by a listed descriptor's bytes ([`grow_listed`]) is taken exactly where the
+    /// general append moves the bucket without a hole or values: into a run of the class one
+    /// more slot needs, after the slots it held, listing that run in the new extent and keeping
+    /// the bits left to the entry.
+    #[kani::proof]
+    #[kani::unwind(12)]
+    fn listed_growths_match_the_general_append() {
+        let kind: u8 = kani::any_where(|k| *k <= KIND_RUN);
+        let (bytes, _, before) = any_listed(kind);
+        let grows = grows(before);
+        let Some(growth) = grow_listed(bytes) else {
+            assert!(!grows);
+            return;
+        };
+        assert!(grows);
+        let stored = before.stored();
+        assert_eq!(growth.position().index(), stored);
+        assert_eq!(growth.class(), run_class(stored + 1, None));
+        let extent = Extent::new(
+            PageId::new(kani::any_where(|p| *p < 1 << 20)),
+            0,
+            growth.class(),
+        );
+        let listed = growth.listed(extent);
+        assert_eq!(free(&listed), free(&bytes));
+        let count = u16::try_from(stored + 1).unwrap_or(0);
+        assert_eq!(
+            Descriptor::decode_listed(listed),
+            Descriptor::Run(Run {
+                extent,
+                stored: count,
+                live: count,
+                values: None,
+            })
+        );
+        match (before, growth.moving()) {
+            (Descriptor::Tiny(tiny), Moving::Tiny(words)) => {
+                let [a, b] = tiny.listed_words();
+                assert_eq!(Some(&words), [a, b].as_flattened().as_array());
+            }
+            (Descriptor::Run(run), Moving::Run(from)) => assert_eq!(from, run.extent),
+            _ => unreachable!("a move of a tiny bucket or a run"),
+        }
     }
 
     /// Any nine bytes of a tiny or run kind decode to a descriptor that lists back to itself.

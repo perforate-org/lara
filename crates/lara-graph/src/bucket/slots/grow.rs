@@ -2,7 +2,9 @@
 //! the first data page, a paged bucket fills its last page or opens a new one.
 
 use super::{byte_len, narrow, position, slot_offset, stored_u32};
-use crate::bucket::descriptor::{Descriptor, PACKED_SLOTS, Paged, Run, Slot, Tiny, run_class};
+use crate::bucket::descriptor::{
+    Descriptor, LISTED_BYTES, ListedGrowth, Moving, PACKED_SLOTS, Paged, Run, Slot, Tiny, run_class,
+};
 use crate::bucket::paged;
 use crate::id::{NodeId, Position, Width};
 use crate::store::corrupt::corrupt;
@@ -58,6 +60,32 @@ fn run_of_tiny<M: Memory>(
         live: narrow(live),
         values: None,
     })
+}
+
+/// Moves the bucket `growth` names to a new extent of its class with an edge to `target` after
+/// its slots, as the listed descriptor's bytes describe it; returns the listed descriptor after.
+/// One allocation, before anything changes: a failure leaves nothing behind.
+#[inline]
+pub(crate) fn move_listed<M: Memory>(
+    growth: ListedGrowth,
+    target: NodeId,
+    store: &mut PageStore<M>,
+) -> Result<[u8; LISTED_BYTES], WriteError> {
+    let extent = store.allocate(growth.class())?;
+    let [s0, s1, s2, s3] = Slot::Live(target).encode();
+    match growth.moving() {
+        Moving::Tiny([w0, w1, w2, w3, w4, w5, w6, w7]) => store.write(
+            extent.offset(),
+            &[w0, w1, w2, w3, w4, w5, w6, w7, s0, s1, s2, s3],
+        ),
+        Moving::Run(from) => {
+            let stored = growth.position().index();
+            store.copy(from.offset(), extent.offset(), byte_len(stored));
+            store.write(slot_offset(extent.offset(), stored), &[s0, s1, s2, s3]);
+            store.release(from);
+        }
+    }
+    Ok(growth.listed(extent))
 }
 
 #[inline]
