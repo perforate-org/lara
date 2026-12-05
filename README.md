@@ -8,12 +8,14 @@ keeps two promises, in this order:
 1. **CSR-speed scans.** A node's edges with one label and direction are read as contiguous slots:
    a node read, a label bucket list read and one data read.
 2. **Bounded updates.** An insert or removal copies at most one run below a page or one page of
-   index entries, however large the node.
+   index entries, however large the node, apart from the one-time build of a hub's target index.
 
 Edges are directed or undirected, carry an `EdgeLabel` and, if the label declares a width, a
 fixed-width value. Positions are stable: removing an edge leaves a hole that a later insert may
-fill, and only an explicit `compact` moves edges. Large nodes keep a target index, so pairing
-an edge's two halves and refilling holes never scan them. Nodes carry any set of `NodeLabel`s,
+fill, and only an explicit `compact` moves edges. Hubs keep a target index, so pairing an edge's
+two halves and refilling holes do not scan them: a bucket of 8192 edges or more builds one as it
+grows, and a smaller paged one (over 1024) on its first removal, so that hubs only ever added to
+skip the cost. Nodes carry any set of `NodeLabel`s,
 and each label lists its nodes. The crate is `no_std` + `alloc`.
 
 ## Use in a canister

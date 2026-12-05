@@ -164,12 +164,17 @@ fn check_values<M: Memory, L: Layout>(
         );
     }
     // What the index must cover, worked out here rather than through the code under test: a
-    // paged bucket's complete blocks, unless its index was dropped.
+    // paged bucket's complete blocks from the threshold on, or below it once a tree was built for
+    // lookups, unless its index was dropped.
+    let blocks = bucket.slots.stored() / target_index::BLOCK * target_index::BLOCK;
     let end = match (&bucket.slots, bucket.index) {
-        (Descriptor::Paged(_), Index::Empty | Index::Tree { .. }) => {
-            bucket.slots.stored() / target_index::BLOCK * target_index::BLOCK
+        (Descriptor::Paged(_), Index::Tree { .. }) => blocks,
+        (Descriptor::Paged(_), Index::Empty)
+            if bucket.slots.stored() >= target_index::INDEXED_FROM =>
+        {
+            blocks
         }
-        (Descriptor::Paged(_), Index::Dropped) | (Descriptor::Tiny(_) | Descriptor::Run(_), _) => 0,
+        (Descriptor::Paged(_) | Descriptor::Tiny(_) | Descriptor::Run(_), _) => 0,
     };
     let mut expected: BTreeMap<(u32, u32), u32> = BTreeMap::new();
     let mut live = Vec::new();

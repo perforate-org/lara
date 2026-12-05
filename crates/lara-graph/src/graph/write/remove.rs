@@ -20,11 +20,29 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownNode`]. A removal takes no memory.
+    /// [`Error::UnknownNode`]. A removal never fails for want of memory: the target index it
+    /// may build for a hub is built only when memory allows.
     pub fn remove_edge(&mut self, half: EdgeRef) -> Result<Removal, Error> {
-        let Some(pair) = self.pair(half)? else {
+        let key = LabelBucketKey::of(half);
+        let Some(mut own) = self.find_label_bucket(half.node(), key)? else {
             return Ok(Removal::Absent);
         };
+        let other = {
+            let view = self.edge_view().pages();
+            slots::get(&own.bucket.slots, half.position(), &view)
+        };
+        let Some(other) = other else {
+            return Ok(Removal::Absent);
+        };
+        let their_key = key.opposite();
+        self.ready_for_lookups(&mut own);
+        let mut theirs = if (other, their_key) == (half.node(), key) {
+            own
+        } else {
+            self.present(other, their_key)
+        };
+        self.ready_for_lookups(&mut theirs);
+        let pair = self.pair_with_theirs(half, own, other, their_key, theirs);
         let (removal, own_after, theirs_after) = self.take_removal(half, pair);
         self.publish(own_after.entry, own_after.bucket);
         if let Some(theirs) = theirs_after {
@@ -39,8 +57,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownNode`] for `u` or `v`, before anything is removed. A removal takes no
-    /// memory.
+    /// [`Error::UnknownNode`] for `u` or `v`, before anything is removed. A removal never fails
+    /// for want of memory.
     pub fn remove_edges_between(
         &mut self,
         u: NodeId,
@@ -117,6 +135,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let theirs = pending
             .theirs
             .get_or_else(other, their_key, || self.present(other, their_key));
+        let (mut own, mut theirs) = (own, theirs);
+        if (other, their_key) != (node, key) {
+            self.ready_for_lookups(&mut own);
+            self.ready_for_lookups(&mut theirs);
+        }
         let pair = self.pair_with_theirs(half, own, other, their_key, theirs);
         let (removal, own_after, theirs_after) = self.take_removal(half, pair);
         pending.own.set(node, key, own_after);

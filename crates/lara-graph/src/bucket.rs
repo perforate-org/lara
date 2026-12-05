@@ -157,9 +157,29 @@ impl LabelBucket {
     /// The end of the positions the index covers; `None` when lookups scan the whole bucket (too
     /// small for an index, or its index dropped).
     pub(crate) fn indexed(&self) -> Option<u32> {
+        self.indexed_with(&self.slots)
+    }
+
+    /// [`Self::indexed`] with `slots` for the bucket's: a tree, built at the threshold or for
+    /// lookups below it, covers the complete blocks; with none, the bucket is indexed from the
+    /// threshold on.
+    pub(crate) fn indexed_with(&self, slots: &Descriptor) -> Option<u32> {
         match self.index {
             Index::Dropped => None,
-            Index::Empty | Index::Tree { .. } => self.slots.indexed_end(),
+            Index::Tree { .. } => slots.blocks_end(),
+            Index::Empty => slots.indexed_end(),
+        }
+    }
+
+    /// The end of the complete blocks of a paged bucket below the threshold that has no index
+    /// and has not dropped one: one that an index built for lookups would cover.
+    #[inline]
+    pub(crate) fn unindexed_blocks(&self) -> Option<u32> {
+        match (self.index, self.slots) {
+            (Index::Empty, Descriptor::Paged(_)) if self.slots.indexed_end().is_none() => {
+                self.slots.blocks_end()
+            }
+            _ => None,
         }
     }
 

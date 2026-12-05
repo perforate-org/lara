@@ -64,7 +64,7 @@
 //! ----------------------------------------
 //! ```
 
-use crate::bucket::target_index::BLOCK;
+use crate::bucket::target_index::{BLOCK, INDEXED_FROM};
 use crate::id::{NodeId, Position, Width};
 use crate::store::corrupt::corrupt;
 use crate::store::page_store::{ByteClass, EXTENT_BYTES, EXTENT_FREE_BITS, Extent, PAGE_BYTES};
@@ -431,12 +431,24 @@ fn run_of(counts: u64, width_bits: u32, extent: Extent) -> Run {
     }
 }
 
+/// The end of the positions the index of a paged bucket of `stored` positions covers, if it has
+/// one.
+pub(crate) fn indexed_end(stored: u32) -> Option<u32> {
+    (stored >= INDEXED_FROM).then_some(stored / BLOCK * BLOCK)
+}
+
 impl Descriptor {
     pub(crate) const EMPTY: Self = Self::Tiny(Tiny::EMPTY);
 
     /// The end of the positions a bucket's index covers, its complete blocks; `None` for a bucket
     /// too small to have an index.
     pub(crate) fn indexed_end(&self) -> Option<u32> {
+        indexed_end(self.stored()).filter(|_| matches!(self, Self::Paged(_)))
+    }
+
+    /// The end of a paged bucket's complete blocks, which an index built for lookups covers below
+    /// the threshold too; `None` for a bucket that is not paged.
+    pub(crate) fn blocks_end(&self) -> Option<u32> {
         match self {
             Self::Paged(_) => Some(self.stored() / BLOCK * BLOCK),
             Self::Tiny(_) | Self::Run(_) => None,

@@ -62,7 +62,7 @@ impl<M: Memory> EdgeStore<M> {
             }
             (None, None) => {}
         }
-        if matches!(bucket.slots, Descriptor::Paged(_)) {
+        if bucket.slots.indexed_end().is_some() {
             self.build_target_index(&mut bucket, halves, count)?;
         }
         if bucket.extended() {

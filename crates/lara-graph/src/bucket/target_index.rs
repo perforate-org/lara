@@ -38,9 +38,14 @@ pub(crate) use young::Young;
 /// (about 2.6K instructions); 256 made that 40 %.
 pub(crate) const BLOCK: u32 = 128;
 
-/// Pages one edge's change to an index can take: a split per level and a new root, or building
-/// the index of a bucket that just became paged (1025 postings at most). Tests use small leaves
-/// and nodes, so their trees are deeper.
+/// Positions a paged bucket holds before it has a target index: below it, a lookup scans the
+/// bucket. Tests index from two pages, so that their hubs stay small.
+pub(crate) const INDEXED_FROM: u32 = crate::store::scale::Scale::pick(2048, 8192);
+const _: () = assert!(INDEXED_FROM.is_multiple_of(BLOCK) && INDEXED_FROM > 1024);
+
+/// Pages one edge's change to an index can take: a split per level and a new root. Building an
+/// index, at [`INDEXED_FROM`] or for lookups, reserves its own plan's pages. Tests use small
+/// leaves and nodes, so their trees are deeper.
 pub(crate) const PAGES_PER_CHANGE: u32 = crate::store::scale::Scale::pick(64, 8);
 
 /// `count` live entries to `target` among the positions of `block`.
