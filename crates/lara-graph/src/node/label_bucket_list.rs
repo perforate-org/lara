@@ -87,17 +87,19 @@
 //! ```
 
 mod filter;
+mod in_record;
 mod inline;
 mod tiered;
 
 pub(crate) use filter::{admit_all, admitted, decode_filter, filter_after, filter_of_labels};
 
+pub(crate) use in_record::{RecordHolds, listed_bytes, listed_in_record};
 pub(crate) use inline::INLINE_ENTRIES;
 #[cfg(kani)]
 pub(crate) use inline::known_shape;
 
 use crate::bucket::LabelBucketKey;
-use crate::bucket::descriptor::{Descriptor, LISTED_BYTES, LISTED_FREE_BITS};
+use crate::bucket::descriptor::{LISTED_BYTES, LISTED_FREE_BITS};
 use crate::bucket::stored::Stored;
 use crate::id::{Direction, EdgeLabel, NodeId};
 use crate::node::layout::{
@@ -743,38 +745,6 @@ pub(crate) fn set<M: Memory>(store: &mut PageStore<M>, entry: EntryAt, d: &Store
         ByteOffset::new(entry.at.get() + 2),
         &with_direction(d, entry.direction_bits()),
     );
-}
-
-/// The bytes of `entry`'s listed descriptor in its node's record once the bucket's descriptor is
-/// `d`, when `d` stays listed there: publishing it then writes those bytes alone, at
-/// [`listed_in_record`], as [`set`] does in the page store. Rewriting the whole record, decoded
-/// and encoded again, cost an insert into a node with an inline entry about 1,000 instructions
-/// on the IC.
-pub(crate) fn listed_bytes(entry: EntryAt, d: &Stored) -> Option<[u8; LISTED_BYTES]> {
-    match (entry.holder, d) {
-        (Holder::Pages, _) => None,
-        (Holder::Record(_), Stored::Plain(Descriptor::Tiny(tiny))) if !tiny.listable() => None,
-        (Holder::Record(_), _) => Some(with_direction(d, entry.direction_bits())),
-    }
-}
-
-/// Where in its node's record `entry`'s listed descriptor lies, when the record lists it, as the
-/// record's first byte, or the bucket's descriptor as last published, tells.
-pub(crate) fn listed_in_record(entry: EntryAt, record: RecordHolds) -> Option<usize> {
-    match record {
-        RecordHolds::Shape(shape) => inline::listed_at(shape, entry.index),
-        RecordHolds::Bucket(Stored::Plain(Descriptor::Tiny(tiny))) if !tiny.listable() => None,
-        RecordHolds::Bucket(_) => Some(inline::listed_at_index(entry.index)),
-    }
-}
-
-/// What tells how a node's record holds an inline entry.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum RecordHolds {
-    /// The record's first byte.
-    Shape(u8),
-    /// The bucket's descriptor as last published: packed if it is a packed one, else listed.
-    Bucket(Stored),
 }
 
 /// `list`, the inline list that holds `entry`, with the bucket's new descriptor, keeping the
