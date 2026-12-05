@@ -121,42 +121,42 @@ benches:
   bulk_hub_4096:
     total:
       calls: 1
-      instructions: 10296676
+      instructions: 10280280
       heap_increase: 7
       stable_memory_increase: 0
     scopes: {}
   bulk_hub_65536:
     total:
       calls: 1
-      instructions: 162722334
+      instructions: 162460178
       heap_increase: 118
       stable_memory_increase: 0
     scopes: {}
   churn_fresh_1024:
     total:
       calls: 1
-      instructions: 13822879
+      instructions: 13822767
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   churn_fresh_compacting_1024:
     total:
       calls: 1
-      instructions: 13897972
+      instructions: 13897861
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   churn_turned_1024:
     total:
       calls: 1
-      instructions: 18441264
+      instructions: 18439582
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   churn_turned_compacting_1024:
     total:
       calls: 1
-      instructions: 18696324
+      instructions: 18694971
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -597,105 +597,105 @@ benches:
   hub_insert_4096:
     total:
       calls: 1
-      instructions: 27132104
+      instructions: 26406366
       heap_increase: 1
       stable_memory_increase: 0
     scopes: {}
   hub_insert_4096_batched:
     total:
       calls: 1
-      instructions: 30421640
+      instructions: 29731725
       heap_increase: 2
       stable_memory_increase: 0
     scopes: {}
   hub_insert_65536:
     total:
       calls: 1
-      instructions: 494148955
+      instructions: 471662158
       heap_increase: 9
       stable_memory_increase: 0
     scopes: {}
   hub_insert_mixed_4096:
     total:
       calls: 1
-      instructions: 25405684
+      instructions: 25014093
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   hub_insert_mixed_4096_batched:
     total:
       calls: 1
-      instructions: 29335648
+      instructions: 28943030
       heap_increase: 2
       stable_memory_increase: 0
     scopes: {}
   hub_insert_parallel_4096:
     total:
       calls: 1
-      instructions: 25493298
+      instructions: 25091381
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   hub_insert_parallel_4096_batched:
     total:
       calls: 1
-      instructions: 30228149
+      instructions: 29821067
       heap_increase: 1
       stable_memory_increase: 0
     scopes: {}
   hub_insert_scattered_65536:
     total:
       calls: 1
-      instructions: 909830927
+      instructions: 889394181
       heap_increase: 6
       stable_memory_increase: 0
     scopes: {}
   hub_insert_undirected_4096:
     total:
       calls: 1
-      instructions: 29986767
+      instructions: 29260000
       heap_increase: 1
       stable_memory_increase: 0
     scopes: {}
   hub_insert_undirected_4096_batched:
     total:
       calls: 1
-      instructions: 31464513
+      instructions: 30737746
       heap_increase: 2
       stable_memory_increase: 0
     scopes: {}
   hub_insert_valued_4096:
     total:
       calls: 1
-      instructions: 46734797
+      instructions: 45996775
       heap_increase: 1
       stable_memory_increase: 0
     scopes: {}
   hub_refill_holes_65536:
     total:
       calls: 1
-      instructions: 757682622
+      instructions: 757717052
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   hub_refill_holes_65536_batched:
     total:
       calls: 1
-      instructions: 710946833
+      instructions: 711243407
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   hub_refill_holes_parallel_65536:
     total:
       calls: 1
-      instructions: 966866337
+      instructions: 966999975
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   hub_refill_holes_parallel_65536_batched:
     total:
       calls: 1
-      instructions: 984794630
+      instructions: 984829964
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -730,13 +730,13 @@ benches:
   hub_remove_half_compact_4096:
     total:
       calls: 1
-      instructions: 35892653
+      instructions: 35891947
       heap_increase: 1
       stable_memory_increase: 0
     scopes:
       compaction:
         calls: 1
-        instructions: 5893218
+        instructions: 5892512
         heap_increase: 1
         stable_memory_increase: 0
       removals:
@@ -747,13 +747,13 @@ benches:
   hub_remove_half_compact_65536:
     total:
       calls: 1
-      instructions: 587495958
+      instructions: 587482026
       heap_increase: 0
       stable_memory_increase: 0
     scopes:
       compaction:
         calls: 1
-        instructions: 94525048
+        instructions: 94511116
         heap_increase: 0
         stable_memory_increase: 0
       removals:
@@ -764,13 +764,13 @@ benches:
   hub_remove_half_compact_65536_batched:
     total:
       calls: 1
-      instructions: 520521039
+      instructions: 520507107
       heap_increase: 29
       stable_memory_increase: 0
     scopes:
       compaction:
         calls: 1
-        instructions: 94525048
+        instructions: 94511116
         heap_increase: 0
         stable_memory_increase: 0
       removals:
