@@ -59,6 +59,7 @@ const TOP_ENTRY_BYTES: usize = 7;
 /// Leaves one list can have: one page of top entries. Tests use a handful.
 pub(super) const TOP_ENTRIES: usize =
     crate::store::scale::Scale::pick(6, (4096 - TOP_HEADER_BYTES) / TOP_ENTRY_BYTES);
+const _: () = assert!(TOP_ENTRIES < super::entry::LEAVES);
 
 /// One leaf page as the top lists it.
 #[derive(Clone, Copy)]

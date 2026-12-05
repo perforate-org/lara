@@ -86,6 +86,7 @@
 //! ----------------------------------------
 //! ```
 
+mod entry;
 mod filter;
 mod in_record;
 mod inline;
@@ -112,6 +113,8 @@ use crate::store::page_store::{ByteClass, EXTENT_BYTES, Extent, PageStore, Pages
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
+pub(crate) use entry::EntryAt;
+use entry::Holder;
 use inline::{INLINE_BYTES, INLINE_COUNT_BITS, InlineEntries};
 
 /// Bytes per list entry.
@@ -199,101 +202,6 @@ enum Shape<L: Layout> {
     Flat { extent: Extent, count: u8 },
     /// A top extent listing leaf pages.
     Tiered { top: Extent },
-}
-
-/// Where an entry is, or where a new one belongs: in the page store, leaf `leaf` (0 for a flat
-/// list), entry `index` in it, at byte offset `at`; or entry `index` of a node's record. Sixteen
-/// bytes, so that a found bucket with its entry stays small to copy: on wasm a copy past 64 bytes
-/// is a `memory.copy`, which the IC charges several times an inline one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct EntryAt {
-    /// The entry's byte offset in the page store; or, with [`IN_RECORD`] set, the node whose
-    /// record holds it.
-    place: u64,
-    /// The leaf, and in the top two bits the key's direction, which [`set`] keeps beside the
-    /// descriptor it writes: a field of its own made every lookup's copies of this larger.
-    leaf_and_direction: u16,
-    index: u16,
-}
-
-const _: () = assert!(size_of::<EntryAt>() == 16);
-
-/// The bit of [`EntryAt`]'s place that marks an entry in a node's record: above any byte offset
-/// a memory holds.
-const IN_RECORD: u64 = 1 << 63;
-
-/// What holds an entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Holder {
-    /// A list in the page store.
-    Pages,
-    /// The node's record.
-    Record(NodeId),
-}
-
-/// Where [`EntryAt`] keeps the direction: above any leaf's index.
-const LEAF_DIRECTION_SHIFT: u32 = 14;
-const _: () = assert!(tiered::TOP_ENTRIES < 1 << LEAF_DIRECTION_SHIFT);
-
-impl EntryAt {
-    fn new(leaf: u16, index: usize, at: ByteOffset, key: LabelBucketKey) -> Self {
-        let [_, _, direction] = key.encode();
-        if at.get() & IN_RECORD != 0 {
-            corrupt("a list entry past the address space");
-        }
-        Self {
-            place: at.get(),
-            leaf_and_direction: leaf | (u16::from(direction) << LEAF_DIRECTION_SHIFT),
-            index: u16::try_from(index).unwrap_or_else(|_| corrupt("a list entry's index")),
-        }
-    }
-
-    /// Entry `index` of `node`'s record.
-    fn inline(node: NodeId, index: usize, key: LabelBucketKey) -> Self {
-        Self {
-            place: IN_RECORD | u64::from(node.index()),
-            ..Self::new(0, index, ByteOffset::new(0), key)
-        }
-    }
-
-    /// What holds the entry.
-    fn holder(self) -> Holder {
-        if self.place & IN_RECORD == 0 {
-            return Holder::Pages;
-        }
-        // The node's index is the low four bytes, as `inline` keeps it.
-        let [v0, v1, v2, v3, ..] = self.place.to_le_bytes();
-        Holder::Record(NodeId::new(u32::from_le_bytes([v0, v1, v2, v3])))
-    }
-
-    /// The entry's byte offset in the page store.
-    const fn at(self) -> ByteOffset {
-        ByteOffset::new(self.place)
-    }
-
-    /// The entry's index in its leaf or record.
-    fn index(self) -> usize {
-        usize::from(self.index)
-    }
-
-    /// The node whose record holds the entry, if a record does: publishing it rewrites that
-    /// record ([`set_inline`]) rather than the page store ([`set`]).
-    pub(crate) fn in_record(self) -> Option<NodeId> {
-        match self.holder() {
-            Holder::Pages => None,
-            Holder::Record(node) => Some(node),
-        }
-    }
-
-    const fn leaf(self) -> u16 {
-        self.leaf_and_direction & ((1 << LEAF_DIRECTION_SHIFT) - 1)
-    }
-
-    /// The direction as the entry's last byte holds it.
-    fn direction_bits(self) -> u8 {
-        let direction = u8::try_from(self.leaf_and_direction >> LEAF_DIRECTION_SHIFT).unwrap_or(0);
-        direction << DIRECTION_SHIFT
-    }
 }
 
 /// The result of looking a key up in a list.
