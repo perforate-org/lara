@@ -313,7 +313,7 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
     /// Adds new nodes until there are `next`, each with [`Record::new`]. On error none is visible.
     #[inline]
     pub(crate) fn extend(&mut self, next: u32) -> Result<(), WriteError> {
-        extend_records::<M, L>(&self.memory, self.count, next)?;
+        extend_records::<M, L>(&self.memory, next)?;
         self.set_count(next);
         Ok(())
     }
@@ -326,7 +326,7 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
         if proxies.size() == 0 {
             write_proxies_header(proxies, self.version)?;
         }
-        extend_records::<P, L>(proxies, self.proxy_count, next)?;
+        extend_records::<P, L>(proxies, next)?;
         Region::new(proxies).overwrite(ByteOffset::new(AT_COUNT), &next.to_le_bytes());
         self.proxy_count = next;
         Ok(())
@@ -364,40 +364,13 @@ fn write_proxies_header<M: Memory>(proxies: &M, version: u8) -> Result<(), Write
     region.write(ByteOffset::new(AT_COUNT), &0u32.to_le_bytes())
 }
 
-/// Writes [`Record::new`] for records `first..next` of `memory`, records of layout `L`, a line
-/// of eight at a time.
+/// Makes the records of `memory` up to `next`, records of layout `L`, each new one
+/// [`Record::new`]: room for them alone. A new record is zeros, and so are the bytes past the last record: memory grows
+/// zeroed (as a new node's label cell does) and no record past the count is ever written. Writing
+/// the zeros cost a batch of new `Inline` nodes 74 % more instructions on the IC than `Compact`.
 #[inline]
-fn extend_records<M: Memory, L: Layout>(
-    memory: &M,
-    first: u32,
-    next: u32,
-) -> Result<(), WriteError> {
-    let region = Region::new(memory);
-    let layout = L::LAYOUT;
-    let width = record_bytes(layout);
-    let new = Record::<L>::new().encode();
-    if next == first + 1 {
-        return region.write(record_at(layout, first), new.get(..width).unwrap_or(&[]));
-    }
-    region.reserve(record_at(layout, next))?;
-    // A line of this layout's width only: filling the widest layout's line cost a batch of new
-    // `Compact` nodes about 8 % of its instructions on the IC.
-    let mut line = [0u8; LINE_BYTES];
-    let record = new.get(..width).unwrap_or(&[]);
-    for slot in line
-        .chunks_exact_mut(width.max(1))
-        .take(LINE_BYTES / RECORD_BYTES)
-    {
-        slot.copy_from_slice(record);
-    }
-    let mut index = first;
-    while index < next {
-        let count = (next - index).min(RECORDS_PER_LINE);
-        let len = usize::try_from(count).unwrap_or(0) * width;
-        region.overwrite(record_at(layout, index), line.get(..len).unwrap_or(&[]));
-        index += count;
-    }
-    Ok(())
+fn extend_records<M: Memory, L: Layout>(memory: &M, next: u32) -> Result<(), WriteError> {
+    Region::new(memory).reserve(record_at(L::LAYOUT, next))
 }
 
 /// Where record `index` of `layout` starts, and so where the records before it end.

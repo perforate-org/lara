@@ -5,6 +5,7 @@ use crate::bucket::LabelBucket;
 use crate::bucket::Schema;
 use crate::bucket::reserved;
 use crate::bucket::slots::Spot;
+use crate::bucket::stored::Stored;
 use crate::edge::EdgeView;
 use crate::edge::Writes;
 use crate::edge::{Batch, Between, HoleCursor};
@@ -145,7 +146,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             Target::Absent(gap) => (Err(gap), None),
         };
         let (at, bucket) = self.edges.insert(stored, half.target, spot, value);
-        let updated = self.finish_place(half, place, entry, bucket);
+        let updated = self.finish_place(half, place, entry.map(|e| (e, stored)), bucket);
         (
             EdgeRef::of(half.node, half.key.label, half.key.direction, at),
             updated,
@@ -157,22 +158,18 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         &mut self,
         half: Half,
         place: Place<L>,
-        slot: Result<EntryAt, EntryAt>,
+        slot: Result<(EntryAt, Option<Stored>), EntryAt>,
         bucket: LabelBucket,
     ) -> Option<Place<L>> {
         match slot {
-            Ok(entry) => {
-                let bucket = self.publish(entry, bucket);
-                // An entry inline in the record changed the record itself.
-                let record = match entry.in_record() {
-                    Some(v) => self
-                        .record(v)
-                        .unwrap_or_else(|_| corrupt("an admitted node")),
-                    None => place.record,
-                };
+            Ok((entry, before)) => {
+                let bucket = self.publish_known(entry, bucket, before);
+                // A present bucket's place reads its record's state alone, which an insert
+                // leaves: an entry inline in the record changed the list, which is not read
+                // again (publishing reads the record itself).
                 Some(Place {
-                    record,
                     target: Target::Present(entry, bucket.stored()),
+                    ..place
                 })
             }
             Err(gap) => {

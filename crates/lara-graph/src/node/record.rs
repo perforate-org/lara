@@ -100,7 +100,7 @@ impl<L: Layout> Record<L> {
     /// The record of a graph of layout `L`.
     #[inline]
     pub(crate) fn decode(bytes: [u8; RECORD_BYTES]) -> Self {
-        let state = state_of(bytes);
+        let state = state_of(bytes.first().copied().unwrap_or(0));
         let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>() else {
             corrupt("node record");
         };
@@ -112,9 +112,10 @@ impl<L: Layout> Record<L> {
     }
 }
 
-/// A record's state alone, from the state bits: a read of a node's state decodes no list.
-pub(crate) fn state_of(bytes: [u8; RECORD_BYTES]) -> NodeState {
-    match bytes.first().map_or(0, |flags| flags & STATE_BITS) {
+/// A record's state alone, from the state bits of its first byte, `flags`: a read of a node's
+/// state reads that byte alone and decodes no list.
+pub(crate) fn state_of(flags: u8) -> NodeState {
+    match flags & STATE_BITS {
         0 => NodeState::Live,
         DETACHING => NodeState::Deleting,
         DELETED => NodeState::Deleted,
@@ -141,6 +142,13 @@ mod tests {
             };
             assert_eq!(Record::decode(inline.encode()), inline);
         }
+    }
+
+    /// A new node's record is the zeros memory grows with, which adding nodes leaves in place.
+    #[test]
+    fn new_records_are_zeros() {
+        assert_eq!(Record::<Compact>::new().encode(), [0; RECORD_BYTES]);
+        assert_eq!(Record::<Inline>::new().encode(), [0; RECORD_BYTES]);
     }
 
     #[test]

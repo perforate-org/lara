@@ -5,12 +5,13 @@
 use crate::bucket::LabelBucket;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots;
+use crate::bucket::stored::Stored;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::EdgeRef;
 use crate::id::NodeId;
-use crate::node::label_bucket_list::{self, EntryAt, Lookup};
+use crate::node::label_bucket_list::{self, EntryAt, Lookup, RecordHolds};
 use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 
@@ -18,6 +19,17 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Publishes a bucket's new state: its header, and its list entry when it is plain or just
     /// changed form. Returns the bucket as published. Within reserved memory.
     pub(in crate::graph) fn publish(&mut self, entry: EntryAt, bucket: LabelBucket) -> LabelBucket {
+        self.publish_known(entry, bucket, None)
+    }
+
+    /// [`Self::publish`], given the bucket's descriptor as last published when the caller knows
+    /// it: an entry inline in the record then needs no read of the record.
+    pub(in crate::graph) fn publish_known(
+        &mut self,
+        entry: EntryAt,
+        bucket: LabelBucket,
+        before: Option<Stored>,
+    ) -> LabelBucket {
         let had_header = bucket.header.is_some();
         let bucket = self.edges.seal(bucket);
         if !had_header || bucket.header.is_none() {
@@ -25,11 +37,14 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             match entry.in_record() {
                 None => label_bucket_list::set(self.edges.store_mut(), entry, &stored),
                 Some(v)
-                    if let Some((at, bytes)) = label_bucket_list::listed_in_record(
-                        entry,
-                        self.nodes.first_byte(v),
-                        &stored,
-                    ) =>
+                    if let Some(bytes) = label_bucket_list::listed_bytes(entry, &stored)
+                        && let Some(at) = label_bucket_list::listed_in_record(
+                            entry,
+                            before.map_or_else(
+                                || RecordHolds::Shape(self.nodes.first_byte(v)),
+                                RecordHolds::Bucket,
+                            ),
+                        ) =>
                 {
                     self.nodes.write_part(v, at, &bytes);
                 }

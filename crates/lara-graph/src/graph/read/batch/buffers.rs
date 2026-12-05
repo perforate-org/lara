@@ -162,7 +162,15 @@ pub(super) fn state<S: GraphMemories, L: Layout>(
     v: NodeId,
     mode: Mode,
 ) -> NodeState {
-    record::state_of(record_bytes(graph, records, v, mode))
+    let flags = match mode {
+        Mode::Dense => graph
+            .line_record_bytes(records, v)
+            .first()
+            .copied()
+            .unwrap_or(0),
+        Mode::Sparse => graph.record_first_byte(v),
+    };
+    record::state_of(flags)
 }
 
 #[expect(clippy::inline_always, reason = "as record")]

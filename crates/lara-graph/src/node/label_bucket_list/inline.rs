@@ -524,8 +524,13 @@ impl Packed {
 pub(super) fn listed_at(shape: u8, index: usize) -> Option<usize> {
     match shape & INLINE_COUNT_BITS {
         PACKED => None,
-        count => (index < usize::from(count)).then_some(INLINE_LISTED_AT + index * LISTED_BYTES),
+        count => (index < usize::from(count)).then_some(listed_at_index(index)),
     }
+}
+
+/// Where a record that lists entry `index` keeps it.
+pub(super) const fn listed_at_index(index: usize) -> usize {
+    INLINE_LISTED_AT + index * LISTED_BYTES
 }
 
 /// Whether a record of `layout` can hold `all` itself as listed entries: at most

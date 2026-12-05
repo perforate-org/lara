@@ -93,7 +93,8 @@ fn add_edge<S: GraphMemories, L: Layout>(
 /// Where a half goes: its node's record and its bucket, or where the bucket belongs.
 #[derive(Clone, Copy)]
 struct Place<L: Layout> {
-    /// The node's record when the half was admitted.
+    /// The node's record when the half was admitted. Only its state is read once the bucket is
+    /// present: inserts into the node's buckets may since have changed its list.
     record: Record<L>,
     target: Target,
 }
