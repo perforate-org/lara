@@ -3,14 +3,14 @@
 
 use super::Span;
 use crate::bucket::descriptor::{Descriptor, PACKED_SLOTS, PAGE_SLOTS, Paged, Tiny};
-use crate::bucket::paged::{self, Leaf};
+use crate::bucket::paged;
 use crate::bucket::slots::{byte_len, slot_offset};
 use crate::input::Order;
 use crate::store::memory::{Lend, Memory};
 use crate::store::page_store::Pages;
 use crate::store::read_buf::ReadBuf;
 use crate::store::units::ByteOffset;
-use core::ops::ControlFlow;
+use core::ops::{ControlFlow, Range};
 
 /// Feeds the bucket's stored slots in `span`, as bytes with the position of the first, to
 /// `visit` until it breaks: the tiny slots, or reads of the run and of each data page that is
@@ -38,7 +38,7 @@ pub(in crate::bucket::slots) fn scan<M: Memory, T>(
             0,
             u32::from(run.stored),
         ),
-        Descriptor::Paged(paged) => reads.paged(paged, &mut ReadBuf::new(), &mut visit),
+        Descriptor::Paged(paged) => reads.pages(paged, &mut ReadBuf::new(), &mut visit),
     };
     match flow {
         ControlFlow::Break(found) => Some(found),
@@ -63,6 +63,54 @@ fn scan_tiny<T>(
     visit(span.low, bytes.get(low..high).unwrap_or(&[]))
 }
 
+/// One read of a scan: `count` slots at `at`, the first at position `first`.
+#[derive(Clone, Copy)]
+struct Part {
+    at: ByteOffset,
+    first: u32,
+    count: u32,
+}
+
+/// Data pages whose leaves one index walk of a paged scan collects.
+const LEAVES_PER_WALK: usize = 16;
+
+/// Data page numbers in runs, taken in an order: one index walk each. The first run is one
+/// page and each next one twice as long, up to [`LEAVES_PER_WALK`], so that a scan that stops
+/// early looks up few leaves it does not read.
+struct Walks {
+    pages: Range<u32>,
+    order: Order,
+    step: u32,
+}
+
+impl Walks {
+    fn new(pages: Range<u32>, order: Order) -> Self {
+        Self {
+            pages,
+            order,
+            step: 1,
+        }
+    }
+
+    fn next(&mut self) -> Option<Range<u32>> {
+        let Range { start, end } = self.pages;
+        if start >= end {
+            return None;
+        }
+        let step = self.step;
+        self.step = (step * 2).min(u32::try_from(LEAVES_PER_WALK).unwrap_or(1));
+        let numbers = match self.order {
+            Order::Ascending => start..start.saturating_add(step).min(end),
+            Order::Descending => end.saturating_sub(step).max(start)..end,
+        };
+        self.pages = match self.order {
+            Order::Ascending => numbers.end..end,
+            Order::Descending => start..numbers.start,
+        };
+        Some(numbers)
+    }
+}
+
 /// Where one [`scan`] reads from.
 struct Reads<'v, 'm, M: Memory> {
     view: &'v Pages<'m, M>,
@@ -75,23 +123,54 @@ struct Reads<'v, 'm, M: Memory> {
 
 impl<M: Memory> Reads<'_, '_, M> {
     /// The span's part of a paged bucket: its data pages in the span's order, each read only
-    /// where the span covers it.
-    fn paged<T>(
+    /// where the span covers it, a few pages' leaves looked up per index walk.
+    ///
+    /// Fed from inside the recursive walk, `visit`'s state went through memory on every slot
+    /// (a hub's scan cost about four times a plain loop's).
+    fn pages<T>(
         &self,
         paged: &Paged,
         buf: &mut ReadBuf,
         visit: &mut impl FnMut(u32, &[u8]) -> ControlFlow<T>,
     ) -> ControlFlow<T> {
-        let page = |number: u32, leaf: Leaf| {
-            let first = number * PAGE_SLOTS;
-            let count = (paged.stored - first).min(PAGE_SLOTS);
-            match leaf.page.filter(|_| u32::from(leaf.tombstones) < count) {
-                Some(page) => self.span(buf, visit, page.offset(), first, count),
-                None => ControlFlow::Continue(()),
+        let mut walks = Walks::new(
+            self.span.low / PAGE_SLOTS..self.span.high.div_ceil(PAGE_SLOTS),
+            self.span.order,
+        );
+        let mut found = [None; LEAVES_PER_WALK];
+        while let Some(numbers) = walks.next() {
+            self.leaves(paged, numbers, &mut found);
+            for part in found.iter_mut().map_while(Option::take) {
+                self.span(buf, visit, part.at, part.first, part.count)?;
             }
-        };
-        let pages_in = self.span.low / PAGE_SLOTS..self.span.high.div_ceil(PAGE_SLOTS);
-        paged::visit_leaves(self.view, paged, (pages_in, self.span.order), page)
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// The reads of data pages `numbers` into `found`, in the span's order, leaving out pages
+    /// that are all tombstones.
+    fn leaves(&self, paged: &Paged, numbers: Range<u32>, found: &mut [Option<Part>]) {
+        let mut slots = found.iter_mut();
+        let _ = paged::visit_leaves(
+            self.view,
+            paged,
+            (numbers, self.span.order),
+            |number, leaf| {
+                let first = number * PAGE_SLOTS;
+                let count = (paged.stored - first).min(PAGE_SLOTS);
+                let page = leaf.page.filter(|_| u32::from(leaf.tombstones) < count);
+                if let Some(page) = page
+                    && let Some(slot) = slots.next()
+                {
+                    *slot = Some(Part {
+                        at: page.offset(),
+                        first,
+                        count,
+                    });
+                }
+                ControlFlow::<()>::Continue(())
+            },
+        );
     }
 
     /// Feeds the part of the span among `count` slots at `at` (the first of them at position
