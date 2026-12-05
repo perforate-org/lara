@@ -3,6 +3,7 @@
 mod halves;
 
 use crate::bucket::LabelBucketKey;
+use crate::bucket::descriptor::Room;
 use crate::bucket::stored::Stored;
 use crate::error::Error;
 use crate::graph::Graph;
@@ -10,7 +11,7 @@ use crate::graph::GraphMemories;
 use crate::id::{Halves, NodeId, NodeState};
 use crate::input::Edge;
 use crate::node::label_bucket_list::{self, LabelBucketList, Lookup};
-use crate::node::layout::Layout;
+use crate::node::layout::{Layout, RecordLayout};
 use crate::node::record::{RECORD_BYTES, Record};
 use crate::store::memory::Memory;
 use crate::store::page_store::PageStore;
@@ -94,7 +95,12 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             };
             // Halves are sorted by key within a node, so equal ends mean one bucket.
             if head.key == tail.key {
-                let stored = self.build_bucket(node_halves, edges)?;
+                // A node's only bucket: a record that holds buckets has room for it packed.
+                let room = match L::LAYOUT {
+                    RecordLayout::Inline => Room::Packed,
+                    RecordLayout::Compact => Room::Listed,
+                };
+                let stored = self.build_bucket(node_halves, edges, room)?;
                 singles.push((head.node, head.key, stored));
                 if singles.len() == SINGLES_PER_BATCH {
                     flush_singles::<_, L>(&mut self.edges.lists_mut(), &mut singles, &mut records)?;
@@ -120,7 +126,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             let Some(key) = bucket.first().map(|half| half.key) else {
                 continue;
             };
-            let stored = self.build_bucket(bucket, edges)?;
+            let stored = self.build_bucket(bucket, edges, Room::Listed)?;
             let pages = self.edges.store().pages();
             let gap = match label_bucket_list::lookup(&pages, node, list, key) {
                 Lookup::Present { .. } => return Err(Error::TooManyLabelBuckets(node)),
@@ -181,12 +187,18 @@ fn set_record<L: Layout>(
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Writes the bucket of `halves`, one label's halves at one node, with their edges' values.
     #[expect(clippy::indexing_slicing, reason = "a bucket's group is non-empty")]
-    fn build_bucket(&mut self, halves: &[Half], edges: &[Edge<'_>]) -> Result<Stored, Error> {
+    fn build_bucket(
+        &mut self,
+        halves: &[Half],
+        edges: &[Edge<'_>],
+        room: Room,
+    ) -> Result<Stored, Error> {
         let schema = self.widths.schema(halves[0].key.label);
-        self.edges.build_bucket(halves, schema, |half: &Half| {
-            edges
-                .get(usize::try_from(half.edge).unwrap_or(usize::MAX))
-                .map_or(&[], Edge::bytes)
-        })
+        self.edges
+            .build_bucket(halves, (schema, room), |half: &Half| {
+                edges
+                    .get(usize::try_from(half.edge).unwrap_or(usize::MAX))
+                    .map_or(&[], Edge::bytes)
+            })
     }
 }

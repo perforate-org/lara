@@ -211,7 +211,7 @@ fn check_bucket<M: Memory, L: Layout>(
     assert_eq!(u32::try_from(out.len()).unwrap(), d.live(), "live count");
     assert!(d.live() <= d.stored());
     match d {
-        Descriptor::Tiny(_) => assert!(d.stored() <= u32::try_from(TINY_SLOTS).unwrap()),
+        Descriptor::Tiny(_) => assert!(d.stored() <= u32::try_from(PACKED_SLOTS).unwrap()),
         Descriptor::Run(run) => assert!(u32::from(run.stored) <= run.capacity()),
         Descriptor::Paged(paged) => check_page_tombstones(&view, paged),
     }

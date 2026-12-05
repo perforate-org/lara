@@ -4,13 +4,14 @@
 //! Entries are 12 bytes (label and a 10-byte listed descriptor, the direction in its free bits),
 //! sorted by key. In a graph of the [`RecordLayout::Inline`] layout, a node whose buckets are at
 //! most [`INLINE_ENTRIES`] of one label keeps their entries **inline**, in its record: finding a
-//! bucket then reads nothing but the record. Otherwise its entries are in a **flat** list: one
-//! extent in the page store, read whole and searched in memory; adding a bucket shifts entries in
-//! place or moves the list to the next class. A flat list whose entries a record can hold again
-//! moves them back into it. A flat list that would outgrow a page becomes **tiered** (`tiered`):
-//! a small top extent lists leaf pages with their first key and count, and each leaf holds a page
-//! of entries. Every update copies at most one page. Lists are independent: changing one never
-//! touches another node.
+//! bucket then reads nothing but the record. A node's only bucket, when tiny, may grow past a
+//! listed descriptor's slots there, **packed** (see `inline`). Otherwise its entries are in a
+//! **flat** list: one extent in the page store, read whole and searched in memory; adding a
+//! bucket shifts entries in place or moves the list to the next class. A flat list whose entries
+//! a record can hold again moves them back into it. A flat list that would outgrow a page becomes
+//! **tiered** (`tiered`): a small top extent lists leaf pages with their first key and count, and
+//! each leaf holds a page of entries. Every update copies at most one page. Lists are
+//! independent: changing one never touches another node.
 //!
 //! # Reference
 //!
@@ -22,7 +23,7 @@
 //! ```text
 //! ---------------------------------------- <- Offset 0
 //! Record bits                     ↕ 2 bits
-//! Reserved                        ↕ 4 bits
+//! Reserved (packed: see below)    ↕ 4 bits
 //! Inline entry count              ↕ 2 bits
 //! ---------------------------------------- <- Offset 1, a list in the page store
 //! Extent: the flat list or the top↕ 6 bytes
@@ -33,6 +34,23 @@
 //! ----------------------------------------
 //! Listed descriptor of entry 0,   ↕ 10 bytes each (zeros past the count; the
 //!   then 1                                         direction in its free bits)
+//! ----------------------------------------
+//! ```
+//!
+//! A packed bucket's count bits are 3, and its first byte keeps more:
+//!
+//! ```text
+//! ---------------------------------------- <- Offset 0
+//! Record bits                     ↕ 2 bits
+//! Direction (0 out, 1 in,         ↕ 2 bits
+//!   2 undirected)
+//! Slots in use past three         ↕ 2 bits
+//! Inline entry count: 3           ↕ 2 bits
+//! ---------------------------------------- <- Offset 1
+//! Label                           ↕ 2 bytes
+//! ----------------------------------------
+//! Slots                           ↕ 4 bytes each, `PACKED_SLOTS` of them (zeros past the
+//!                                                  count)
 //! ----------------------------------------
 //! ```
 //!
@@ -274,7 +292,7 @@ pub(crate) fn decode_ref<L: Layout>(
     if L::LAYOUT == RecordLayout::Inline && count != 0 {
         let mut held = *bytes.first_chunk::<INLINE_REF_BYTES>()?;
         if let Some(held_shape) = held.first_mut() {
-            *held_shape = count;
+            *held_shape = shape & !RECORD_BITS;
         }
         return entries_of::<L>(InlineRef::new(held))
             .map(|held| LabelBucketList(Shape::Inline(held)));
@@ -447,10 +465,7 @@ pub(crate) fn first<M: Memory, L: Layout>(
 ) -> (EntryAt, LabelBucketKey, Stored) {
     let (leaf_page, leaf) = match list.0 {
         Shape::Inline(inline) => {
-            let Some(entry) = unpack::<L>(inline).entries().next() else {
-                corrupt("an inline list without entries");
-            };
-            let (key, descriptor) = decode_entry(entry);
+            let (key, descriptor) = unpack::<L>(inline).first();
             return (EntryAt::inline(node, 0, key), key, descriptor);
         }
         Shape::Flat { extent, .. } => (extent.offset(), 0),
@@ -477,12 +492,30 @@ pub(crate) fn has_room<M: Memory, L: Layout>(
 /// A listed bucket's stored form, decoded only when asked for: a walk that wants only the keys
 /// does not decode descriptors.
 #[derive(Clone, Copy)]
-pub(crate) struct Listed([u8; LISTED_BYTES]);
+pub(crate) struct Listed(Held);
+
+/// What [`Listed`] holds: a listed descriptor's bytes, or a packed bucket already decoded.
+#[derive(Clone, Copy)]
+enum Held {
+    Bytes([u8; LISTED_BYTES]),
+    Stored(Stored),
+}
 
 impl Listed {
+    const fn bytes(bytes: [u8; LISTED_BYTES]) -> Self {
+        Self(Held::Bytes(bytes))
+    }
+
+    const fn held(stored: Stored) -> Self {
+        Self(Held::Stored(stored))
+    }
+
     #[inline]
     pub(crate) fn stored(self) -> Stored {
-        Stored::decode(self.0)
+        match self.0 {
+            Held::Bytes(bytes) => Stored::decode(bytes),
+            Held::Stored(stored) => stored,
+        }
     }
 }
 
@@ -525,7 +558,7 @@ pub(crate) fn for_each_bytes<B>(
     let entries = bytes.get(at..)?.get(..count * ENTRY_BYTES)?;
     let (entries, _) = entries.as_chunks::<ENTRY_BYTES>();
     for entry in entries {
-        if let ControlFlow::Break(value) = f(key_of(entry), Listed(listed_of(entry))) {
+        if let ControlFlow::Break(value) = f(key_of(entry), Listed::bytes(listed_of(entry))) {
             return Some(value);
         }
     }
@@ -559,7 +592,7 @@ pub(crate) fn one_batch<M: Memory, L: Layout>(
     if L::LAYOUT == RecordLayout::Inline {
         return Ok(entries
             .iter()
-            .filter_map(|(key, stored)| InlineEntries::of(&[encode_entry(*key, stored)]))
+            .filter_map(|(key, stored)| InlineEntries::one(*key, stored))
             .filter_map(inline_list)
             .collect());
     }
@@ -725,7 +758,7 @@ pub(crate) fn add<M: Memory, L: Layout>(
     match list.map(|LabelBucketList(shape)| shape) {
         None => held(&[new]).map_or_else(|| add_flat(store, None, gap.index, key, d), Ok),
         Some(Shape::Inline(inline)) => {
-            let all = unpack::<L>(inline).with(gap.index, new);
+            let all = listable::<_, L>(store, inline)?.with(gap.index, new);
             held(&all).map_or_else(|| flat_of(store, &all), Ok)
         }
         Some(Shape::Flat { extent, count }) if usize::from(count) < LEAF_ENTRIES => {
@@ -740,6 +773,20 @@ pub(crate) fn add<M: Memory, L: Layout>(
         }
         Some(Shape::Tiered { top }) => tiered::add(store, top, gap, key, d),
     }
+}
+
+/// The entries of an inline list as list entries hold them: a packed bucket's slots moved into a
+/// run of their own, as another bucket joins it.
+fn listable<M: Memory, L: Layout>(
+    store: &mut PageStore<M>,
+    inline: EntriesOf<L>,
+) -> Result<InlineEntries, WriteError> {
+    let entries = unpack::<L>(inline);
+    let Some(tiny) = entries.packed() else {
+        return Ok(entries);
+    };
+    let run = crate::bucket::slots::moved_out(tiny, store)?;
+    Ok(entries.set(0, &Stored::Plain(run), entries.direction_bits(0)))
 }
 
 /// The inline list of `all`, when a record of `layout` holds them.

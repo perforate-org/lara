@@ -2,7 +2,7 @@
 //! window at a time.
 
 use super::Span;
-use crate::bucket::descriptor::{Descriptor, PAGE_SLOTS, Paged, TINY_SLOTS, Tiny};
+use crate::bucket::descriptor::{Descriptor, PACKED_SLOTS, PAGE_SLOTS, Paged, Tiny};
 use crate::bucket::paged::{self, Leaf};
 use crate::bucket::slots::{byte_len, slot_offset};
 use crate::input::Order;
@@ -52,7 +52,7 @@ fn scan_tiny<T>(
     visit: &mut impl FnMut(u32, &[u8]) -> ControlFlow<T>,
 ) -> ControlFlow<T> {
     // Slot by slot into fixed chunks, not through an iterator chain over bytes (slow on the IC).
-    let mut bytes = [0u8; TINY_SLOTS * 4];
+    let mut bytes = [0u8; PACKED_SLOTS * 4];
     let slots = tiny.slots();
     for (dst, slot) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(slots) {
         *dst = slot.encode();

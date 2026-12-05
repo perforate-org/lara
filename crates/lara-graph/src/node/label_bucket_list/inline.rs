@@ -1,11 +1,18 @@
-//! Inline label bucket lists: up to [`INLINE_ENTRIES`] entries of one label, kept in the node's
-//! record of the [`RecordLayout::Inline`] layout (see the parent module's Reference diagram).
+//! Inline label bucket lists, kept in the node's record of the [`RecordLayout::Inline`] layout
+//! (see the parent module's Reference diagram): up to [`INLINE_ENTRIES`] listed entries of one
+//! label, or one tiny bucket **packed** with more slots than a listed descriptor holds.
+//!
+//! A node's only bucket, when tiny, may hold [`PACKED_SLOTS`] slots: the record's room for two
+//! listed descriptors takes them. While it holds at most [`TINY_SLOTS`] it stays a listed entry,
+//! so that every shape has one encoding; it is packed from its third slot on. A second bucket
+//! moves a packed one's slots into a run first (the parent's `add`).
 
 use super::{
     ENTRY_BYTES, EntryAt, LISTED_BYTES, LISTED_FREE_BITS, Listed, Lookup, key_of, listed_of,
     with_direction,
 };
 use crate::bucket::LabelBucketKey;
+use crate::bucket::descriptor::{Descriptor, PACKED_BYTES, PACKED_SLOTS, Room, TINY_SLOTS, Tiny};
 use crate::bucket::stored::Stored;
 use crate::id::NodeId;
 use crate::node::layout::{INLINE_REF_BYTES, InlineRef, RecordLayout};
@@ -19,51 +26,71 @@ use core::ops::ControlFlow;
 pub(crate) const INLINE_ENTRIES: usize = 2;
 /// Bytes of the inline entries: their label once, then each listed descriptor.
 pub(super) const INLINE_BYTES: usize = 2 + INLINE_ENTRIES * LISTED_BYTES;
-/// The bits of the reference's first byte that count inline entries.
+/// The bits of the reference's first byte that count inline entries; [`PACKED`] for a packed
+/// bucket.
 pub(super) const INLINE_COUNT_BITS: u8 = 0b0000_0011;
-const _: () = assert!(INLINE_ENTRIES < 1 << INLINE_COUNT_BITS.count_ones());
-// `Inline::decode` names each byte of two entries.
+/// The count bits of a packed bucket.
+const PACKED: u8 = INLINE_COUNT_BITS;
+const _: () = assert!(INLINE_ENTRIES < 3 && PACKED == 3);
+/// Where a packed bucket's shape byte keeps its slots in use past [`TINY_SLOTS`] + 1, and its
+/// direction (as [`LabelBucketKey::direction_bits`] shifts them down).
+const PACKED_LEN_SHIFT: u32 = 2;
+const PACKED_DIRECTION_SHIFT: u32 = 4;
+/// The lowest count a packed bucket holds: fewer stay listed.
+const PACKED_MIN: u8 = 3;
+const _: () = assert!(PACKED_MIN == 3 && TINY_SLOTS == 2);
+// Its count past the lowest fits two bits; its label and slots fit the reference.
+const _: () = assert!(PACKED_SLOTS - TINY_SLOTS - 1 < 4);
+const _: () = assert!(1 + 2 + PACKED_BYTES <= INLINE_REF_BYTES);
+// `Listed::decode` names each byte of two entries.
 const _: () = assert!(INLINE_ENTRIES == 2);
 
-/// `count` entries in a node's record, 1 to [`INLINE_ENTRIES`], sorted by key, held as the
-/// record holds them: their label once and each listed descriptor. A lookup compares the label
-/// and the direction bits in place; whole entries are put together only for updates and walks.
+/// What a node's record holds of its buckets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct InlineEntries {
+pub(super) enum InlineEntries {
+    /// One or two listed entries of one label.
+    Listed(ListedEntries),
+    /// One tiny bucket of more slots than a listed descriptor holds.
+    Packed(Packed),
+}
+
+/// `count` entries, 1 to [`INLINE_ENTRIES`], sorted by key, held as the record holds them: their
+/// label once and each listed descriptor. A lookup compares the label and the direction bits in
+/// place; whole entries are put together only for updates and walks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ListedEntries {
     label: [u8; 2],
     listed: [[u8; LISTED_BYTES]; INLINE_ENTRIES],
     count: u8,
 }
 
+/// A node's only bucket, tiny with [`PACKED_MIN`] to [`PACKED_SLOTS`] slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Packed {
+    label: [u8; 2],
+    /// The key's direction as an entry's last byte holds it.
+    direction: u8,
+    tiny: Tiny,
+}
+
 impl InlineEntries {
     /// The list of `all`, which [`fits`]; `None` when `all` is empty.
     pub(super) fn of(all: &[[u8; ENTRY_BYTES]]) -> Option<Self> {
-        let &[l0, l1, ..] = all.first()?;
-        let mut listed = [[0; LISTED_BYTES]; INLINE_ENTRIES];
-        for (to, from) in listed.iter_mut().zip(all) {
-            *to = listed_of(from);
+        ListedEntries::of(all).map(Self::Listed)
+    }
+
+    /// The list of one bucket: packed when its slots outgrow a listed descriptor.
+    pub(super) fn one(key: LabelBucketKey, stored: &Stored) -> Option<Self> {
+        match stored {
+            Stored::Plain(Descriptor::Tiny(tiny)) if !tiny.listable() => {
+                Some(Self::Packed(Packed {
+                    label: key.label.get().to_le_bytes(),
+                    direction: key.direction_bits(),
+                    tiny: *tiny,
+                }))
+            }
+            Stored::Plain(_) | Stored::Extended(_) => Self::of(&[super::encode_entry(key, stored)]),
         }
-        let count = u8::try_from(all.len().min(INLINE_ENTRIES)).unwrap_or(0);
-        Some(Self {
-            label: [l0, l1],
-            listed,
-            count,
-        })
-    }
-
-    /// The listed descriptors in use.
-    fn listed(&self) -> &[[u8; LISTED_BYTES]] {
-        self.listed.get(..usize::from(self.count)).unwrap_or(&[])
-    }
-
-    /// The entries in use, put together.
-    pub(super) fn entries(&self) -> impl Iterator<Item = [u8; ENTRY_BYTES]> + '_ {
-        let [l0, l1] = self.label;
-        self.listed()
-            .iter()
-            .map(move |&[s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]| {
-                [l0, l1, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]
-            })
     }
 
     /// Finds `key`'s entry in `node`'s record.
@@ -86,15 +113,240 @@ impl InlineEntries {
         &self,
         f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
     ) -> Option<B> {
+        match self {
+            Self::Listed(listed) => listed.for_each(f),
+            Self::Packed(packed) => match f(packed.key(), Listed::held(packed.stored())) {
+                ControlFlow::Break(value) => Some(value),
+                ControlFlow::Continue(()) => None,
+            },
+        }
+    }
+
+    /// The first entry in key order.
+    pub(super) fn first(&self) -> (LabelBucketKey, Stored) {
+        match self {
+            Self::Listed(listed) => {
+                let Some(entry) = listed.entries().next() else {
+                    corrupt("an inline list without entries");
+                };
+                (
+                    key_of(&entry),
+                    listed.widened(Stored::decode(listed_of(&entry))),
+                )
+            }
+            Self::Packed(packed) => (packed.key(), packed.stored()),
+        }
+    }
+
+    /// Where `key`'s entry is (`Ok`) or belongs (`Err`), in key order.
+    fn search(&self, key: LabelBucketKey) -> Result<usize, usize> {
+        match self {
+            Self::Listed(listed) => listed.search(key),
+            Self::Packed(packed) => match key.rank().cmp(&packed.key().rank()) {
+                Ordering::Less => Err(0),
+                Ordering::Equal => Ok(0),
+                Ordering::Greater => Err(1),
+            },
+        }
+    }
+
+    /// Entry `index`'s stored form.
+    fn stored(&self, index: usize) -> Option<Stored> {
+        match self {
+            Self::Listed(listed) => listed.stored(index),
+            Self::Packed(packed) => (index == 0).then(|| packed.stored()),
+        }
+    }
+
+    /// The stored form of `key`'s bucket, if the list has it: a read compares the label, then
+    /// each entry's direction bits.
+    #[inline]
+    pub(super) fn find(&self, key: LabelBucketKey) -> Option<Stored> {
+        match self {
+            Self::Listed(listed) => listed.find(key),
+            Self::Packed(packed) => (packed.key() == key).then(|| packed.stored()),
+        }
+    }
+
+    /// A packed bucket's slots, which must move out of the record before another bucket joins.
+    pub(super) const fn packed(&self) -> Option<Tiny> {
+        match self {
+            Self::Listed(_) => None,
+            Self::Packed(packed) => Some(packed.tiny),
+        }
+    }
+
+    /// The entries as a list holds them, with `new` inserted at `index`. A packed bucket's slots
+    /// have moved out first ([`Self::packed`]).
+    pub(super) fn with(&self, index: usize, new: [u8; ENTRY_BYTES]) -> Vec<[u8; ENTRY_BYTES]> {
+        let Self::Listed(listed) = self else {
+            corrupt("a packed bucket beside another");
+        };
+        let mut all: Vec<_> = listed.entries().collect();
+        all.insert(index.min(all.len()), new);
+        all
+    }
+
+    /// The direction bits of entry `index`, for [`Self::set`] in place.
+    pub(super) fn direction_bits(&self, index: usize) -> u8 {
+        match self {
+            Self::Listed(listed) => listed
+                .listed()
+                .get(index)
+                .map_or(0, |[.., last]| last & LISTED_FREE_BITS),
+            Self::Packed(packed) => packed.direction,
+        }
+    }
+
+    /// The list without entry `index`; `None` when it was the last.
+    pub(super) fn without(&self, index: usize) -> Option<Self> {
+        match self {
+            Self::Listed(listed) => {
+                let mut all: Vec<_> = listed.entries().collect();
+                if index < all.len() {
+                    all.remove(index);
+                }
+                Self::of(&all)
+            }
+            Self::Packed(_) => None,
+        }
+    }
+
+    /// The list with entry `index`'s stored form replaced by `d`, its direction bits
+    /// `direction`: packed when it is the only entry and `d` outgrew a listed descriptor.
+    pub(super) fn set(self, index: usize, d: &Stored, direction: u8) -> Self {
+        let listed = match self {
+            Self::Listed(listed) => listed,
+            Self::Packed(packed) => ListedEntries {
+                label: packed.label,
+                listed: [[0; LISTED_BYTES]; INLINE_ENTRIES],
+                count: 1,
+            },
+        };
+        match d {
+            Stored::Plain(Descriptor::Tiny(tiny)) if !tiny.listable() => {
+                if listed.count != 1 || index != 0 {
+                    corrupt("a packed bucket beside another");
+                }
+                Self::Packed(Packed {
+                    label: listed.label,
+                    direction,
+                    tiny: *tiny,
+                })
+            }
+            Stored::Plain(_) | Stored::Extended(_) => Self::Listed(listed.set(index, d, direction)),
+        }
+    }
+
+    /// The entries `held` names.
+    #[inline]
+    pub(super) fn of_ref(held: InlineRef) -> Self {
+        let bytes = held.bytes();
+        let Some((&shape, payload)) = bytes.split_first() else {
+            corrupt("inline entries");
+        };
+        Self::decode(shape, payload)
+    }
+
+    /// The reference bytes that name these entries.
+    pub(super) fn into_ref(self) -> InlineRef {
+        let mut bytes = [0; INLINE_REF_BYTES];
+        if let Some((shape, payload)) = bytes.split_first_mut() {
+            self.encode(shape, payload);
+        }
+        InlineRef::new(bytes)
+    }
+
+    /// Writes the reference's shape byte and the label and descriptors or slots after it.
+    pub(super) fn encode(&self, shape: &mut u8, payload: &mut [u8]) {
+        match self {
+            Self::Listed(listed) => listed.encode(shape, payload),
+            Self::Packed(packed) => packed.encode(shape, payload),
+        }
+    }
+
+    /// The list a reference holds, `shape` its shape byte without the record bits (whose count
+    /// is non-zero): the bytes as they are, decoded only when an entry is asked for.
+    #[inline]
+    pub(super) fn decode(shape: u8, payload: &[u8]) -> Self {
+        match shape & INLINE_COUNT_BITS {
+            PACKED => Self::Packed(Packed::decode(shape, payload)),
+            count => Self::Listed(ListedEntries::decode(count, payload)),
+        }
+    }
+
+    /// Panics unless a record of `layout` holds these entries and the rest are zeros (test
+    /// checks).
+    #[cfg(test)]
+    pub(super) fn check(&self, layout: RecordLayout) {
+        assert_eq!(
+            layout,
+            RecordLayout::Inline,
+            "inline entries in a compact record"
+        );
+        match self {
+            Self::Listed(listed) => listed.check(layout),
+            Self::Packed(packed) => assert!(
+                !packed.tiny.listable(),
+                "a packed bucket a listed descriptor holds"
+            ),
+        }
+    }
+}
+
+impl ListedEntries {
+    fn of(all: &[[u8; ENTRY_BYTES]]) -> Option<Self> {
+        let &[l0, l1, ..] = all.first()?;
+        let mut listed = [[0; LISTED_BYTES]; INLINE_ENTRIES];
+        for (to, from) in listed.iter_mut().zip(all) {
+            *to = listed_of(from);
+        }
+        let count = u8::try_from(all.len().min(INLINE_ENTRIES)).unwrap_or(0);
+        Some(Self {
+            label: [l0, l1],
+            listed,
+            count,
+        })
+    }
+
+    /// The listed descriptors in use.
+    fn listed(&self) -> &[[u8; LISTED_BYTES]] {
+        self.listed.get(..usize::from(self.count)).unwrap_or(&[])
+    }
+
+    /// The entries in use, put together.
+    fn entries(&self) -> impl Iterator<Item = [u8; ENTRY_BYTES]> + '_ {
+        let [l0, l1] = self.label;
+        self.listed()
+            .iter()
+            .map(move |&[s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]| {
+                [l0, l1, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]
+            })
+    }
+
+    /// `stored`, with the room a lone tiny bucket has in the record: it may grow packed.
+    #[inline]
+    fn widened(&self, stored: Stored) -> Stored {
+        match stored {
+            Stored::Plain(Descriptor::Tiny(tiny)) if self.count == 1 => {
+                Stored::Plain(Descriptor::Tiny(tiny.in_room(Room::Packed)))
+            }
+            Stored::Plain(_) | Stored::Extended(_) => stored,
+        }
+    }
+
+    fn for_each<B>(
+        &self,
+        f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
+    ) -> Option<B> {
         for entry in self.entries() {
-            if let ControlFlow::Break(value) = f(key_of(&entry), Listed(listed_of(&entry))) {
+            if let ControlFlow::Break(value) = f(key_of(&entry), Listed::bytes(listed_of(&entry))) {
                 return Some(value);
             }
         }
         None
     }
 
-    /// Where `key`'s entry is (`Ok`) or belongs (`Err`), in key order.
     fn search(&self, key: LabelBucketKey) -> Result<usize, usize> {
         let label = key.label.get();
         let held = u16::from_le_bytes(self.label);
@@ -112,45 +364,26 @@ impl InlineEntries {
         Err(self.listed().len())
     }
 
-    /// Entry `index`'s stored form.
     fn stored(&self, index: usize) -> Option<Stored> {
         self.listed()
             .get(index)
-            .map(|&listed| Stored::decode(listed))
+            .map(|&listed| self.widened(Stored::decode(listed)))
     }
 
-    /// The stored form of `key`'s bucket, if the list has it: a read compares the label, then
-    /// each entry's direction bits.
     #[inline]
-    pub(super) fn find(&self, key: LabelBucketKey) -> Option<Stored> {
+    fn find(&self, key: LabelBucketKey) -> Option<Stored> {
         if key.label.get().to_le_bytes() != self.label {
             return None;
         }
         let want = key.direction_bits();
+        // A read has no use for a lone bucket's room: only `lookup`, for an update, widens it.
         self.listed()
             .iter()
             .find(|[.., last]| last & LISTED_FREE_BITS == want)
             .map(|&listed| Stored::decode(listed))
     }
 
-    /// The entries in use, with `new` inserted at `index`.
-    pub(super) fn with(&self, index: usize, new: [u8; ENTRY_BYTES]) -> Vec<[u8; ENTRY_BYTES]> {
-        let mut all: Vec<_> = self.entries().collect();
-        all.insert(index.min(all.len()), new);
-        all
-    }
-
-    /// The list without entry `index`; `None` when it was the last.
-    pub(super) fn without(&self, index: usize) -> Option<Self> {
-        let mut all: Vec<_> = self.entries().collect();
-        if index < all.len() {
-            all.remove(index);
-        }
-        Self::of(&all)
-    }
-
-    /// The list with entry `index`'s descriptor replaced by `d`, its direction bits `direction`.
-    pub(super) fn set(mut self, index: usize, d: &Stored, direction: u8) -> Self {
+    fn set(mut self, index: usize, d: &Stored, direction: u8) -> Self {
         let count = usize::from(self.count);
         match self.listed.get_mut(index).filter(|_| index < count) {
             Some(listed) => *listed = with_direction(d, direction),
@@ -159,27 +392,7 @@ impl InlineEntries {
         self
     }
 
-    /// The entries `held` names.
-    #[inline]
-    pub(super) fn of_ref(held: InlineRef) -> Self {
-        let bytes = held.bytes();
-        let Some((&count, payload)) = bytes.split_first() else {
-            corrupt("inline entries");
-        };
-        Self::decode(count & INLINE_COUNT_BITS, payload)
-    }
-
-    /// The reference bytes that name these entries.
-    pub(super) fn into_ref(self) -> InlineRef {
-        let mut bytes = [0; INLINE_REF_BYTES];
-        if let Some((shape, payload)) = bytes.split_first_mut() {
-            self.encode(shape, payload);
-        }
-        InlineRef::new(bytes)
-    }
-
-    /// Writes the reference's shape byte and the label and descriptors after it.
-    pub(super) fn encode(&self, shape: &mut u8, payload: &mut [u8]) {
+    fn encode(&self, shape: &mut u8, payload: &mut [u8]) {
         *shape = self.count;
         let Some((label, listed)) = payload.split_first_chunk_mut::<2>() else {
             return;
@@ -191,10 +404,8 @@ impl InlineEntries {
         }
     }
 
-    /// The list a reference holds, `count` (non-zero) its shape byte's inline count: the bytes
-    /// as they are, decoded only when an entry is asked for.
     #[inline]
-    pub(super) fn decode(count: u8, payload: &[u8]) -> Self {
+    fn decode(count: u8, payload: &[u8]) -> Self {
         if usize::from(count) > INLINE_ENTRIES {
             corrupt("inline entry count");
         }
@@ -237,10 +448,8 @@ impl InlineEntries {
         }
     }
 
-    /// Panics unless a record of `layout` holds these entries and the rest are zeros (test
-    /// checks).
     #[cfg(test)]
-    pub(super) fn check(&self, layout: RecordLayout) {
+    fn check(&self, layout: RecordLayout) {
         assert!(self.count != 0, "an empty inline list");
         let all: Vec<_> = self.entries().collect();
         assert!(
@@ -257,8 +466,51 @@ impl InlineEntries {
     }
 }
 
-/// Whether a record of `layout` can hold `all` itself: at most [`INLINE_ENTRIES`] entries, of one
-/// label.
+impl Packed {
+    fn key(&self) -> LabelBucketKey {
+        let [l0, l1] = self.label;
+        key_of(&[l0, l1, 0, 0, 0, 0, 0, 0, 0, 0, 0, self.direction])
+    }
+
+    fn stored(&self) -> Stored {
+        Stored::Plain(Descriptor::Tiny(self.tiny))
+    }
+
+    /// As the parent module's Reference diagram shows.
+    fn encode(&self, shape: &mut u8, payload: &mut [u8]) {
+        let past = self.tiny.len().saturating_sub(PACKED_MIN);
+        *shape = PACKED
+            | (past << PACKED_LEN_SHIFT)
+            | ((self.direction >> super::DIRECTION_SHIFT) << PACKED_DIRECTION_SHIFT);
+        let Some((label, rest)) = payload.split_first_chunk_mut::<2>() else {
+            return;
+        };
+        *label = self.label;
+        if let Some(slots) = rest.first_chunk_mut::<PACKED_BYTES>() {
+            *slots = self.tiny.encode_packed();
+        }
+    }
+
+    #[inline]
+    fn decode(shape: u8, payload: &[u8]) -> Self {
+        let Some((&label, rest)) = payload.split_first_chunk::<2>() else {
+            corrupt("a packed bucket");
+        };
+        let Some(slots) = rest.first_chunk::<PACKED_BYTES>() else {
+            corrupt("a packed bucket");
+        };
+        let past = (shape >> PACKED_LEN_SHIFT) & 0b11;
+        let direction = (shape >> PACKED_DIRECTION_SHIFT) & 0b11;
+        Self {
+            label,
+            direction: direction << super::DIRECTION_SHIFT,
+            tiny: Tiny::decode_packed(PACKED_MIN + past, slots),
+        }
+    }
+}
+
+/// Whether a record of `layout` can hold `all` itself as listed entries: at most
+/// [`INLINE_ENTRIES`] entries, of one label.
 pub(super) fn fits(layout: RecordLayout, all: &[[u8; ENTRY_BYTES]]) -> bool {
     layout == RecordLayout::Inline
         && all.len() <= INLINE_ENTRIES
@@ -268,12 +520,19 @@ pub(super) fn fits(layout: RecordLayout, all: &[[u8; ENTRY_BYTES]]) -> bool {
 }
 
 /// Whether a reference's shape byte names a shape in a record of `layout`: no inline entries in
-/// a compact record, and in an inline one no more than it holds.
+/// a compact record; in an inline one no more than it holds, and a packed bucket's count and
+/// direction in range.
 #[cfg(kani)]
 pub(crate) fn known_shape(layout: RecordLayout, shape: u8) -> bool {
-    let count = usize::from(shape & INLINE_COUNT_BITS);
+    let count = shape & INLINE_COUNT_BITS;
     match layout {
         RecordLayout::Compact => count == 0,
-        RecordLayout::Inline => count <= INLINE_ENTRIES,
+        RecordLayout::Inline if count == PACKED => {
+            let past = (shape >> PACKED_LEN_SHIFT) & 0b11;
+            let direction = (shape >> PACKED_DIRECTION_SHIFT) & 0b11;
+            usize::from(PACKED_MIN + past) <= PACKED_SLOTS
+                && direction <= super::DIRECTION_UNDIRECTED
+        }
+        RecordLayout::Inline => usize::from(count) <= INLINE_ENTRIES,
     }
 }
