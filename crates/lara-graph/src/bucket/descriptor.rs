@@ -189,10 +189,12 @@ impl Room {
     }
 }
 
-/// Buckets compare by their slots in use, wherever they are held.
+/// Buckets compare by their slots, wherever they are held. All of them, as fixed arrays: a
+/// slice of the slots in use, of a symbolic length, kept Kani's round trip proofs from
+/// finishing.
 impl PartialEq for Tiny {
     fn eq(&self, other: &Self) -> bool {
-        self.slots() == other.slots()
+        self.len == other.len && self.slots == other.slots
     }
 }
 
