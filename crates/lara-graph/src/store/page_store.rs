@@ -549,6 +549,10 @@ impl<M: Memory> PageStore<M> {
         Region::new(&self.memory).prefetch(at);
     }
 
+    fn prefetch_lines(&self, at: ByteOffset, lines: u32) {
+        Region::new(&self.memory).prefetch_lines(at, lines);
+    }
+
     fn lend<R>(&self, at: ByteOffset, len: usize, f: impl FnOnce(&[u8]) -> R) -> R {
         Region::new(&self.memory).lend(at, len, f)
     }
@@ -681,6 +685,11 @@ impl<M: Memory> Pages<'_, M> {
     /// Hints that the bytes at `at` will be read soon ([`crate::Memory::prefetch`]).
     pub(crate) fn prefetch(&self, at: ByteOffset) {
         self.store.prefetch(at);
+    }
+
+    /// Hints that the `lines` cache lines from `at` will be read soon ([`crate::Memory::prefetch_lines`]).
+    pub(crate) fn prefetch_lines(&self, at: ByteOffset, lines: u32) {
+        self.store.prefetch_lines(at, lines);
     }
 
     /// Calls `f` with the `len` bytes at `at` ([`crate::Memory::lend`]).

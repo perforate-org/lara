@@ -61,6 +61,15 @@ pub trait Memory {
         let _ = offset;
     }
 
+    /// Hints that the `lines` cache lines of [`LINE_BYTES`] from `offset` will be read soon, as
+    /// [`Self::prefetch`] of each does; the default calls it for each.
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    fn prefetch_lines(&self, offset: u64, lines: u32) {
+        for line in 0..u64::from(lines) {
+            self.prefetch(offset.wrapping_add(line * LINE_BYTES));
+        }
+    }
+
     /// Whether [`Self::lend`] lends the memory's own bytes. A scan reads a bucket's slots through
     /// it only for a memory that does: one that copies is read into a reused buffer instead. The
     /// default is [`Lend::Copied`].
@@ -87,6 +96,9 @@ pub enum Lend {
     /// The memory's own bytes, without a copy.
     Borrowed,
 }
+
+/// The bytes of a cache line, the unit of [`Memory::prefetch_lines`].
+pub const LINE_BYTES: u64 = 64;
 
 /// What a memory's [`Memory::prefetch`] does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,6 +325,28 @@ impl Memory for VecMemory {
         #[cfg(not(target_arch = "x86_64"))]
         let _ = offset;
     }
+
+    /// Cache-line prefetches on x86-64, under one borrow; nothing elsewhere.
+    fn prefetch_lines(&self, offset: u64, lines: u32) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let bytes = self.0.bytes.borrow();
+            let at = usize::try_from(offset).unwrap_or(usize::MAX);
+            let first = bytes.as_ptr().wrapping_add(at);
+            for line in 0..lines {
+                let step = usize::try_from(u64::from(line) * LINE_BYTES).unwrap_or(usize::MAX);
+                let line = first.wrapping_add(step).cast::<i8>();
+                #[expect(unsafe_code, reason = "a prefetch hint, which reads nothing")]
+                // SAFETY: as `prefetch`'s: a hint never faults, so any address is sound.
+                unsafe {
+                    _mm_prefetch::<_MM_HINT_T0>(line);
+                }
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (offset, lines);
+    }
 }
 
 fn byte_window(offset: u64, len: usize) -> Option<core::ops::Range<usize>> {
@@ -372,6 +406,11 @@ impl<'m, M: Memory> Region<'m, M> {
     /// Hints that the bytes at `offset` will be read soon ([`Memory::prefetch`]).
     pub(crate) fn prefetch(&self, offset: ByteOffset) {
         self.memory.prefetch(offset.get());
+    }
+
+    /// Hints that the `lines` cache lines from `offset` will be read soon ([`Memory::prefetch_lines`]).
+    pub(crate) fn prefetch_lines(&self, offset: ByteOffset, lines: u32) {
+        self.memory.prefetch_lines(offset.get(), lines);
     }
 
     /// Calls `f` with the `len` bytes at `offset` ([`Memory::lend`]).
