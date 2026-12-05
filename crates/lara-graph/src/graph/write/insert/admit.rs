@@ -5,9 +5,9 @@ use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::NodeId;
-use crate::node::label_bucket_list::{self, LabelBucketList, Lookup};
+use crate::node::label_bucket_list::{self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, Lookup};
 use crate::node::layout::Layout;
-use crate::node::record::Record;
+use crate::node::record::{self, Record};
 use crate::store::corrupt::corrupt;
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
@@ -67,7 +67,15 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 
     pub(super) fn place(&self, half: Half) -> Result<Place<L>, Error> {
-        Ok(self.place_in(self.record(half.node)?, half))
+        self.check(half.node)?;
+        let bytes = self.nodes.record_bytes(half.node);
+        if let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>()
+            && let Some((entry, listed)) =
+                label_bucket_list::listed_entry_in_record::<L>(half.node, list, half.key)
+        {
+            return Ok(Place::Present(record::state_of(bytes), entry, listed));
+        }
+        Ok(self.place_in(Record::decode(bytes), half))
     }
 
     fn place_in(&self, record: Record<L>, half: Half) -> Place<L> {

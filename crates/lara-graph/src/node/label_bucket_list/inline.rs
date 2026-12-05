@@ -68,6 +68,19 @@ pub(super) struct ListedEntries {
     count: u8,
 }
 
+/// An inline list's entries with one more: on the stack, as an add builds it on every new bucket
+/// (a `Vec` was a heap allocation per new bucket).
+pub(super) struct Grown {
+    entries: [[u8; ENTRY_BYTES]; INLINE_ENTRIES + 1],
+    len: usize,
+}
+
+impl Grown {
+    pub(super) fn entries(&self) -> &[[u8; ENTRY_BYTES]] {
+        self.entries.get(..self.len).unwrap_or(&self.entries)
+    }
+}
+
 /// A node's only bucket, tiny with [`PACKED_MIN`] to [`PACKED_SLOTS`] slots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Packed {
@@ -193,6 +206,31 @@ impl InlineEntries {
         }
     }
 
+    /// The index and listed bytes of `key`'s entry, when the entries `held` names list it, read in
+    /// place as [`Self::find_in`] reads them. `None` for a packed bucket and for a lone tiny one,
+    /// whose room in the record its bytes do not tell. Apart from [`Self::find_in`]: sharing
+    /// its search cost reads 2-9 % on the IC.
+    #[inline]
+    pub(super) fn find_listed_in(
+        held: InlineRef,
+        key: LabelBucketKey,
+    ) -> Option<(usize, [u8; LISTED_BYTES])> {
+        let [shape, l0, l1, rest @ ..] = held.bytes();
+        let count = match shape & INLINE_COUNT_BITS {
+            PACKED => 0,
+            count => usize::from(count),
+        };
+        let listed = rest.as_chunks::<LISTED_BYTES>().0;
+        let want = key.direction_bits();
+        let (index, &bytes) = listed
+            .iter()
+            .take(count)
+            .enumerate()
+            .find(|(_, [.., last])| last & LISTED_FREE_BITS == want)
+            .filter(|_| [l0, l1] == key.label.get().to_le_bytes())?;
+        (count > 1 || listed_kind(&bytes) != KIND_TINY).then_some((index, bytes))
+    }
+
     /// A packed bucket's slots, which must move out of the record before another bucket joins.
     pub(super) const fn packed(&self) -> Option<Tiny> {
         match self {
@@ -203,13 +241,24 @@ impl InlineEntries {
 
     /// The entries as a list holds them, with `new` inserted at `index`. A packed bucket's slots
     /// have moved out first ([`Self::packed`]).
-    pub(super) fn with(&self, index: usize, new: [u8; ENTRY_BYTES]) -> Vec<[u8; ENTRY_BYTES]> {
+    pub(super) fn with(&self, index: usize, new: [u8; ENTRY_BYTES]) -> Grown {
         let Self::Listed(listed) = self else {
             corrupt("a packed bucket beside another");
         };
-        let mut all: Vec<_> = listed.entries().collect();
-        all.insert(index.min(all.len()), new);
-        all
+        let at = index.min(usize::from(listed.count));
+        let mut grown = Grown {
+            entries: [[0; ENTRY_BYTES]; INLINE_ENTRIES + 1],
+            len: usize::from(listed.count) + 1,
+        };
+        let all = listed
+            .entries()
+            .take(at)
+            .chain(core::iter::once(new))
+            .chain(listed.entries().skip(at));
+        for (slot, entry) in grown.entries.iter_mut().zip(all) {
+            *slot = entry;
+        }
+        grown
     }
 
     /// The direction bits of entry `index`, for [`Self::set`] in place.

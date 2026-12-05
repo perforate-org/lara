@@ -95,7 +95,9 @@ mod tiered;
 
 pub(crate) use filter::{admit_all, admitted, decode_filter, filter_after, filter_of_labels};
 
-pub(crate) use in_record::{InRecord, RecordHolds, find_in_record, listed_bytes, listed_in_record};
+pub(crate) use in_record::{
+    InRecord, RecordHolds, find_in_record, listed_bytes, listed_entry_in_record, listed_in_record,
+};
 pub(crate) use inline::INLINE_ENTRIES;
 #[cfg(kani)]
 pub(crate) use inline::known_shape;
@@ -723,8 +725,9 @@ pub(crate) fn add<M: Memory, L: Layout>(
     match list.map(|LabelBucketList(shape)| shape) {
         None => held(&[new]).map_or_else(|| add_flat(store, None, gap.index(), key, d), Ok),
         Some(Shape::Inline(inline)) => {
-            let all = listable::<_, L>(store, inline)?.with(gap.index(), new);
-            held(&all).map_or_else(|| flat_of(store, &all), Ok)
+            let grown = listable::<_, L>(store, inline)?.with(gap.index(), new);
+            let all = grown.entries();
+            held(all).map_or_else(|| flat_of(store, all), Ok)
         }
         Some(Shape::Flat { extent, count }) if usize::from(count) < LEAF_ENTRIES => {
             add_flat(store, Some((extent, count)), gap.index(), key, d)

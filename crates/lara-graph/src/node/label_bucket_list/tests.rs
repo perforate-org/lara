@@ -60,6 +60,17 @@ fn assert_matches<L: Layout>(
         };
         let d = listed.stored();
         assert_eq!(d, descriptor(i));
+        // An insert's lookup by the record's bytes agrees where it answers, and answers for
+        // every listed entry but a lone tiny one.
+        let held = encode_ref(list, admit_all::<L>());
+        match listed_entry_in_record::<L>(node(), held, key(i)) {
+            Some((at, bytes)) => assert_eq!((at, bytes.stored()), (entry, d)),
+            None => assert!(
+                entry.in_record().is_none()
+                    || listed.listed_bytes().is_none()
+                    || model.len() == 1 && matches!(d, Stored::Plain(Descriptor::Tiny(_)))
+            ),
+        }
         if model.iter().next() == Some(&i) {
             let list = list.unwrap();
             assert_eq!(first(&view, node(), list), (entry, key(i), d));

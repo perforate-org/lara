@@ -311,7 +311,7 @@ impl Extent {
 
 impl Extent {
     /// The `index`-th extent of `class` in `page`.
-    #[cfg(test)]
+    #[cfg(any(test, kani))]
     pub(crate) fn new(page: PageId, index: u16, class: ByteClass) -> Self {
         if index >= class.per_page() {
             corrupt("extent index");

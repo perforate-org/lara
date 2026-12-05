@@ -28,8 +28,8 @@ mod grow;
 mod positions;
 mod scan;
 
-pub(crate) use grow::moved_out;
 use grow::{cells_len, paged_append, run_append, tiny_to_run};
+pub(crate) use grow::{move_listed, moved_out};
 pub(crate) use positions::read_positions;
 pub(crate) use scan::{Span, Window, find, find_in, nth_live, read, visit, visit_beside};
 
