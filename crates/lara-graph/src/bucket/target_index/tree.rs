@@ -61,10 +61,13 @@ pub(crate) struct Root {
     pub(crate) depth: u8,
 }
 
-/// Sorts changes and sums those to one key.
+/// Sorts changes and sums those to one key. A young part's fold comes sorted already: checking
+/// costs one pass; sorting it again cost hub inserts 2-5 % on the IC (`hub_insert_65536`).
 fn combine(changes: &[Change]) -> Vec<Change> {
     let mut sorted = changes.to_vec();
-    sorted.sort_unstable_by_key(|c| c.key);
+    if !sorted.is_sorted_by_key(|c| c.key) {
+        sorted.sort_unstable_by_key(|c| c.key);
+    }
     let mut out: Vec<Change> = Vec::with_capacity(sorted.len());
     for c in sorted {
         match out.last_mut() {

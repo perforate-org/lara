@@ -190,7 +190,10 @@ impl<M: Memory> EdgeStore<M> {
         });
         let work = kept.unwrap_or_else(|| {
             if let Some(young) = young {
-                changes.extend(young::changes(&view, young));
+                // The young part's keys come sorted: merged with the block's, sorted alone, the
+                // plan finds them all in order and sorts nothing again.
+                changes.sort_unstable_by_key(|c| c.key);
+                changes = merge_sorted(changes, young::changes(&view, young));
             }
             Work::Fold(target_index::plan(&view, bucket.index.tree(), &changes))
         });
@@ -402,4 +405,17 @@ impl<M: Memory> EdgeView<'_, M> {
         }
         Some(spans)
     }
+}
+
+/// `a` and `b`, each sorted by key, as one list sorted by key.
+fn merge_sorted(a: Vec<Change>, b: Vec<Change>) -> Vec<Change> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
+    while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
+        let next = if x.key <= y.key { a.next() } else { b.next() };
+        out.extend(next);
+    }
+    out.extend(a);
+    out.extend(b);
+    out
 }
