@@ -82,14 +82,14 @@ pub(super) fn run_append<M: Memory>(
         // Move to the next class. One allocation: a failure leaves nothing behind.
         let extent = store.allocate(run_class(stored + 1, run.width()))?;
         let grown = Run { extent, ..next };
-        let bytes = store.pages().read(run.extent.offset(), byte_len(stored));
-        store.write(extent.offset(), &bytes);
+        store.copy(run.extent.offset(), extent.offset(), byte_len(stored));
         store.write(slot_offset(extent.offset(), stored), &edge.encode());
         if let Some(width) = run.width() {
-            let cells = store
-                .pages()
-                .read(run.cells_offset(), cells_len(stored, width));
-            store.write(grown.cells_offset(), &cells);
+            store.copy(
+                run.cells_offset(),
+                grown.cells_offset(),
+                cells_len(stored, width),
+            );
         }
         store.release(run.extent);
         return Ok((Descriptor::Run(grown), Position::new(stored)));
