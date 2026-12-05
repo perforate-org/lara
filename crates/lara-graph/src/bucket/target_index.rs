@@ -19,6 +19,7 @@
 mod bits;
 mod leaf;
 mod tree;
+pub(crate) mod young;
 
 use crate::id::{NodeId, Position};
 
@@ -30,6 +31,7 @@ pub(crate) use tree::{
 };
 #[cfg(test)]
 pub(crate) use tree::{count_before, postings, select, zeros_per_segment};
+pub(crate) use young::Young;
 
 /// Positions per block. Against 64, inserts cost 2-10 % less and the index takes 6 % fewer pages
 /// for distinct targets (49 % for parallel edges), while pairing through a hub costs 15 % more

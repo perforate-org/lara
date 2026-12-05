@@ -275,7 +275,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// keeping the index in step would only cost. Lookups into it scan instead. Within reserved
     /// memory (releasing allocates nothing).
     fn draining(&mut self, found: Found) -> Found {
-        let Index::Tree(_) = found.bucket.index else {
+        let Index::Tree { .. } = found.bucket.index else {
             return found;
         };
         let bucket = self.edges.drop_index(found.bucket, Index::Dropped);
