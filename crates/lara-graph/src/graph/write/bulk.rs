@@ -10,8 +10,8 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Halves, NodeId, NodeState};
 use crate::input::Edge;
-use crate::node::label_bucket_list::{self, LabelBucketList, Lookup};
-use crate::node::layout::{Layout, RecordLayout};
+use crate::node::label_bucket_list::{self, LabelBucketList, Lookup, filter_of_labels};
+use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::node::record::{RECORD_BYTES, Record};
 use crate::store::memory::Memory;
 use crate::store::page_store::PageStore;
@@ -107,7 +107,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 }
             } else {
                 let list = self.build_list(head.node, node_halves, edges)?;
-                set_record(&mut records, head.node, list);
+                let labels = node_halves.iter().map(|half| half.key.label);
+                set_record(&mut records, head.node, list, filter_of_labels::<L>(labels));
             }
         }
         flush_singles::<_, L>(&mut self.edges.lists_mut(), &mut singles, &mut records)?;
@@ -159,8 +160,13 @@ fn flush_singles<M: Memory, L: Layout>(
         .map(|&(_, key, stored)| (key, stored))
         .collect();
     let built = label_bucket_list::one_batch::<M, L>(store, &entries)?;
-    for (&(node, _, _), list) in singles.iter().zip(built) {
-        set_record::<L>(records, node, Some(list));
+    for (&(node, key, _), list) in singles.iter().zip(built) {
+        set_record::<L>(
+            records,
+            node,
+            Some(list),
+            filter_of_labels::<L>([key.label]),
+        );
     }
     singles.clear();
     Ok(())
@@ -172,13 +178,15 @@ fn set_record<L: Layout>(
     records: &mut [[u8; RECORD_BYTES]],
     node: NodeId,
     list: Option<LabelBucketList<L>>,
+    filter: FilterOf<L>,
 ) {
     if let Some(list) = list
         && let Some(record) = records.get_mut(usize::try_from(node.index()).unwrap_or(0))
     {
         *record = Record {
             list: Some(list),
-            ..Record::NEW
+            filter,
+            ..Record::new()
         }
         .encode();
     }

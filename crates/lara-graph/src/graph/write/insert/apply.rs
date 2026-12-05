@@ -183,7 +183,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                     gap,
                     (half.key, &bucket.stored()),
                 ));
-                self.set_label_bucket_list(half.node, place.record, Some(list));
+                self.set_label_bucket_list(
+                    half.node,
+                    place.record,
+                    (Some(list), Some(half.key.label)),
+                );
                 None
             }
         }

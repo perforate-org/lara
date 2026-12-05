@@ -122,7 +122,10 @@ impl<L: Layout> Walk<L> {
             Lookup::Absent { .. } => {}
         }
         assert_matches(&self.store, self.list, &self.model);
-        assert_eq!(decode_ref(encode_ref(self.list)), self.list);
+        assert_eq!(
+            decode_ref(encode_ref(self.list, admit_all::<L>())),
+            self.list
+        );
     }
 }
 

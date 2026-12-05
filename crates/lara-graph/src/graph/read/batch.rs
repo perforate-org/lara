@@ -124,7 +124,7 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
                 .find_map(|&v| f(v, self.stored_at(view, v, key, mode)));
         }
         for chunk in nodes.chunks(STAGE) {
-            let lists = self.lists_of(view, chunk, mode);
+            let lists = self.lists_of(view, chunk, key, mode);
             let buckets = lists.map(|list| {
                 list.and_then(|list| stored(view, &mut self.list_page, list, key, mode))
                     .inspect(|&stored| view.prefetch_bucket(stored))
@@ -138,13 +138,15 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         None
     }
 
-    /// The bucket lists of a stage of nodes, the first two steps of [`Self::each_stored`]: every
-    /// record hinted, then each read, with its list hinted.
+    /// The bucket lists of a stage of nodes for a lookup of `key`, the first two steps of
+    /// [`Self::each_stored`]: every record hinted, then each read, with its list hinted unless
+    /// the record's filter rules `key` out.
     #[inline]
     fn lists_of(
         &mut self,
         view: &BatchView<'g, S>,
         chunk: &[NodeId],
+        key: LabelBucketKey,
         mode: Mode,
     ) -> [Option<LabelBucketList<L>>; STAGE] {
         let graph = self.graph;
@@ -154,7 +156,7 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         let mut lists = [None; STAGE];
         for (list, &v) in lists.iter_mut().zip(chunk) {
             *list = record(graph, &mut self.records, v, mode)
-                .list
+                .list_for(key.label)
                 .inspect(|&list| view.prefetch_list(list));
         }
         lists
@@ -449,7 +451,7 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         key: LabelBucketKey,
         mode: Mode,
     ) -> Option<Stored> {
-        let list = record(self.graph, &mut self.records, v, mode).list?;
+        let list = record(self.graph, &mut self.records, v, mode).list_for(key.label)?;
         stored(view, &mut self.list_page, list, key, mode)
     }
 }

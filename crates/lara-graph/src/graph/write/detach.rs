@@ -159,8 +159,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             self.write_record(
                 v,
                 Record {
-                    list: None,
                     state: NodeState::Deleted,
+                    ..Record::new()
                 },
             );
             Progress::Done

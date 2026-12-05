@@ -162,11 +162,11 @@ mod detach;
 mod edge_values;
 mod edges;
 mod index_pages;
+mod inline_record;
 mod invariants;
 mod lifecycle;
 mod model;
 mod node_labels;
-mod packed;
 mod proxies;
 mod reads;
 

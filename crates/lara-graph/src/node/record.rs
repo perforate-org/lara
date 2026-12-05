@@ -12,11 +12,11 @@
 //! Zeros                           ↕ 1 byte (Inline)
 //! ----------------------------------------
 //! ```
-use crate::id::NodeState;
+use crate::id::{EdgeLabel, NodeState};
 use crate::node::label_bucket_list::{
     self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, PAGED_LIST_REF_BYTES, RECORD_BITS,
 };
-use crate::node::layout::{Layout, RecordLayout};
+use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::store::corrupt::corrupt;
 
 /// Bytes a record of `layout` takes.
@@ -44,18 +44,44 @@ const _: () = assert!(STATE_BITS == RECORD_BITS);
 pub(crate) struct Record<L: Layout> {
     pub(crate) list: Option<LabelBucketList<L>>,
     pub(crate) state: NodeState,
+    /// Which labels a list in the page store may hold (`label_bucket_list::admitted`).
+    pub(crate) filter: FilterOf<L>,
 }
 
 impl<L: Layout> Record<L> {
-    pub(crate) const NEW: Self = Self {
-        list: None,
-        state: NodeState::Live,
-    };
+    /// A new node's: no list, live.
+    pub(crate) fn new() -> Self {
+        Self {
+            list: None,
+            state: NodeState::Live,
+            filter: label_bucket_list::admit_all::<L>(),
+        }
+    }
+
+    /// The record with `list`, which replaced its list after a bucket of `added` joined it or
+    /// one left it (`None`): its filter keeps every label its list may hold.
+    pub(crate) fn with_list(
+        self,
+        list: Option<LabelBucketList<L>>,
+        added: Option<EdgeLabel>,
+    ) -> Self {
+        Self {
+            list,
+            filter: label_bucket_list::filter_after((self.list, list), self.filter, added),
+            ..self
+        }
+    }
+
+    /// The node's list for a lookup of `label`: none when its filter rules the label out.
+    #[inline]
+    pub(crate) fn list_for(self, label: EdgeLabel) -> Option<LabelBucketList<L>> {
+        label_bucket_list::admitted(self.list, self.filter, label)
+    }
 
     /// As the module's Record layout diagram shows, in the widest layout: a narrower record is
     /// its front.
     pub(crate) fn encode(self) -> [u8; RECORD_BYTES] {
-        let list = label_bucket_list::encode_ref(self.list);
+        let list = label_bucket_list::encode_ref(self.list, self.filter);
         let mut bytes = [0; RECORD_BYTES];
         if let Some(to) = bytes.get_mut(..LABEL_BUCKET_LIST_REF_BYTES) {
             to.copy_from_slice(&list);
@@ -81,6 +107,7 @@ impl<L: Layout> Record<L> {
         Self {
             list: label_bucket_list::decode_ref(list),
             state,
+            filter: label_bucket_list::decode_filter::<L>(list),
         }
     }
 }
@@ -103,9 +130,15 @@ mod tests {
     #[test]
     fn records_round_trip_with_their_state() {
         for state in [NodeState::Live, NodeState::Deleting, NodeState::Deleted] {
-            let compact = Record::<Compact> { list: None, state };
+            let compact = Record::<Compact> {
+                state,
+                ..Record::new()
+            };
             assert_eq!(Record::decode(compact.encode()), compact);
-            let inline = Record::<Inline> { list: None, state };
+            let inline = Record::<Inline> {
+                state,
+                ..Record::new()
+            };
             assert_eq!(Record::decode(inline.encode()), inline);
         }
     }
