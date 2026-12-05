@@ -1,7 +1,7 @@
 //! Changing a segment in its own slot: lowering or raising one posting's count, or adding a
 //! posting, without re-coding the rest of the segment.
 
-use super::{Entry, Head, Read, SEGMENT_MAX, bits_of, block_code, block_of, count_bits};
+use super::{Entry, Head, Read, block_of, count_bits};
 use crate::bucket::target_index::Change;
 use crate::bucket::target_index::bits::PADDING;
 use crate::bucket::target_index::bits::{Reader, Writer};
@@ -10,30 +10,9 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::ops::Range;
 
-/// Raises the count of the posting at `key` by one in its own slot, without re-coding the
-/// segment: a posting it holds gets its count bits rewritten; a new one is coded after the
-/// postings before it, the next posting's gap is coded again, and the bits after that move
-/// along unchanged. `None` when that does not fit: a count or block past its width, a full
-/// segment, a slot too small, or a new first posting (the table and the parent list the old
-/// one).
-pub(in crate::bucket::target_index::leaf) fn raise(
-    e: &Entry,
-    read: Read<'_>,
-    key: (u32, u32),
-) -> Option<Patched> {
-    let code = e.padded(read);
-    let spot = spot_of(e, &code, key)?;
-    let total = e.total.checked_add(1)?;
-    match spot {
-        // Without count bits, only a first posting at zero can go up, by its mark.
-        Spot::Held { count: 0, .. } if e.c == 0 => Some(head_marked(e, code, total, Head::Counted)),
-        Spot::Held { .. } if e.c == 0 => None,
-        Spot::Held { count_at, count } => {
-            recounted(e, code, total, (count_at, count.checked_add(1)?))
-        }
-        Spot::Before { at, previous, next } => inserted(e, code, total, key, (at, previous, next)),
-    }
-}
+mod raise;
+
+pub(in crate::bucket::target_index::leaf) use raise::{raise, raise_each};
 
 /// The patch that rewrites the count at bit `count_at` as `count`, or `None` when it does
 /// not fit the count width.
@@ -52,43 +31,6 @@ fn recounted(
         code,
         changed: count_at / 8..end,
         entry: Entry { total, ..*e },
-    })
-}
-
-/// The patch that codes a posting for `key` at bit `at`, after one to `previous`, then the
-/// gap of the posting to `next`'s target, and moves the bits after that gap along.
-fn inserted(
-    e: &Entry,
-    code: Vec<u8>,
-    total: u32,
-    key: (u32, u32),
-    (at, previous, next): (usize, u32, Option<(u32, usize)>),
-) -> Option<Patched> {
-    let block = block_code(key.1, e.first.1);
-    if e.n >= SEGMENT_MAX || bits_of(block) > e.w {
-        return None;
-    }
-    let rest = next.map_or(e.bits, |(_, gap_end)| gap_end);
-    let (code, bits, byte) = spliced(e, code, at, rest, |out| {
-        out.rice(key.0 - previous, e.k);
-        out.fixed(1, e.c);
-        out.fixed(block, e.w);
-        if let Some((target, _)) = next {
-            out.rice(target - key.0, e.k);
-        }
-    })?;
-    if bits.div_ceil(8) > e.cap {
-        return None;
-    }
-    Some(Patched {
-        changed: byte..code.len(),
-        code,
-        entry: Entry {
-            total,
-            bits,
-            n: e.n + 1,
-            ..*e
-        },
     })
 }
 
@@ -270,44 +212,6 @@ fn held(e: &Entry, code: &[u8], key: (u32, u32)) -> Option<Held> {
     None
 }
 
-/// Where `key` is in `code`: the posting that holds it, or where a new posting for it goes.
-/// `None` for a key before the first posting.
-fn spot_of(e: &Entry, code: &[u8], key: (u32, u32)) -> Option<Spot> {
-    let mut reader = Reader::new(code);
-    let mut target = e.first.0;
-    let mut previous = None;
-    for i in 0..e.n {
-        let start = reader.position();
-        if i > 0 {
-            target += reader.rice(e.k);
-        }
-        let gap_end = reader.position();
-        let count = e.count(i, reader.fixed(e.c));
-        let block = block_of(reader.fixed(e.w), e.first.1);
-        match (target, block).cmp(&key) {
-            Ordering::Less => previous = Some(target),
-            Ordering::Equal => {
-                return Some(Spot::Held {
-                    count_at: gap_end,
-                    count,
-                });
-            }
-            Ordering::Greater => {
-                return Some(Spot::Before {
-                    at: start,
-                    previous: previous?,
-                    next: Some((target, gap_end)),
-                });
-            }
-        }
-    }
-    Some(Spot::Before {
-        at: e.bits,
-        previous: previous?,
-        next: None,
-    })
-}
-
 /// Lowers the counts of postings it holds by `changes` (sorted, all decrements) in place, or
 /// `None` when a change names a posting it lacks. A lower count always fits its field; one
 /// that reaches zero stays until the segment is rewritten.
@@ -385,19 +289,6 @@ pub(in crate::bucket::target_index::leaf) enum Lowered {
     Patched(Patched),
     /// Its only posting reached zero: the segment would be empty.
     Emptied,
-}
-
-/// Where a key is in a segment's code.
-enum Spot {
-    /// In the posting whose count field starts at bit `count_at`.
-    Held { count_at: usize, count: u32 },
-    /// Not there: a posting for it goes at bit `at`, after a posting to `previous`, and before
-    /// the one to `next`'s target, whose gap ends at its bit (none at the end).
-    Before {
-        at: usize,
-        previous: u32,
-        next: Option<(u32, usize)>,
-    },
 }
 
 /// A segment changed in its own slot.

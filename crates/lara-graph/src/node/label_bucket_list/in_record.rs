@@ -10,7 +10,7 @@ use crate::bucket::stored::Stored;
 /// and encoded again, cost an insert into a node with an inline entry about 1,000 instructions
 /// on the IC.
 pub(crate) fn listed_bytes(entry: EntryAt, d: &Stored) -> Option<[u8; LISTED_BYTES]> {
-    match (entry.holder, d) {
+    match (entry.holder(), d) {
         (Holder::Pages, _) => None,
         (Holder::Record(_), Stored::Plain(Descriptor::Tiny(tiny))) if !tiny.listable() => None,
         (Holder::Record(_), _) => Some(with_direction(d, entry.direction_bits())),
@@ -21,9 +21,9 @@ pub(crate) fn listed_bytes(entry: EntryAt, d: &Stored) -> Option<[u8; LISTED_BYT
 /// record's first byte, or the bucket's descriptor as last published, tells.
 pub(crate) fn listed_in_record(entry: EntryAt, record: RecordHolds) -> Option<usize> {
     match record {
-        RecordHolds::Shape(shape) => inline::listed_at(shape, entry.index),
+        RecordHolds::Shape(shape) => inline::listed_at(shape, entry.index()),
         RecordHolds::Bucket(Stored::Plain(Descriptor::Tiny(tiny))) if !tiny.listable() => None,
-        RecordHolds::Bucket(_) => Some(inline::listed_at_index(entry.index)),
+        RecordHolds::Bucket(_) => Some(inline::listed_at_index(entry.index())),
     }
 }
 

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 mod patch;
 
-pub(super) use patch::{Lowered, Patched, lower, lower_one, raise};
+pub(super) use patch::{Lowered, Patched, lower, lower_one, raise, raise_each};
 
 /// Postings a segment is cut to when it is rebuilt. Against 16, the index takes 16 % fewer pages
 /// for distinct targets and 8 % fewer for random ones, for a removal from the leaf's side 7 %
@@ -169,6 +169,11 @@ impl Entry {
     pub(super) fn kept(&self, read: Read<'_>) -> Coded {
         let mut bytes = alloc::vec![0u8; self.len()];
         read(self.offset, &mut bytes);
+        self.coded(bytes)
+    }
+
+    /// The segment this entry describes, with its code `bytes`.
+    fn coded(&self, bytes: Vec<u8>) -> Coded {
         Coded {
             first: self.first,
             total: self.total,

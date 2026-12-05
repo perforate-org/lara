@@ -86,6 +86,7 @@
 //! ----------------------------------------
 //! ```
 
+mod entry;
 mod filter;
 mod in_record;
 mod inline;
@@ -112,6 +113,8 @@ use crate::store::page_store::{ByteClass, EXTENT_BYTES, Extent, PageStore, Pages
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
+pub(crate) use entry::EntryAt;
+use entry::Holder;
 use inline::{INLINE_BYTES, INLINE_COUNT_BITS, InlineEntries};
 
 /// Bytes per list entry.
@@ -199,70 +202,6 @@ enum Shape<L: Layout> {
     Flat { extent: Extent, count: u8 },
     /// A top extent listing leaf pages.
     Tiered { top: Extent },
-}
-
-/// Where an entry is, or where a new one belongs: in the page store, leaf `leaf` (0 for a flat
-/// list), entry `index` in it, at byte offset `at`; or entry `index` of a node's record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct EntryAt {
-    /// The leaf, and in the top two bits the key's direction, which [`set`] keeps beside the
-    /// descriptor it writes: a field of its own made every lookup's copies of this larger.
-    leaf_and_direction: u16,
-    holder: Holder,
-    index: usize,
-    at: ByteOffset,
-}
-
-/// What holds an entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Holder {
-    /// A list in the page store.
-    Pages,
-    /// The node's record.
-    Record(NodeId),
-}
-
-/// Where [`EntryAt`] keeps the direction: above any leaf's index.
-const LEAF_DIRECTION_SHIFT: u32 = 14;
-const _: () = assert!(tiered::TOP_ENTRIES < 1 << LEAF_DIRECTION_SHIFT);
-
-impl EntryAt {
-    fn new(leaf: u16, index: usize, at: ByteOffset, key: LabelBucketKey) -> Self {
-        let [_, _, direction] = key.encode();
-        Self {
-            leaf_and_direction: leaf | (u16::from(direction) << LEAF_DIRECTION_SHIFT),
-            holder: Holder::Pages,
-            index,
-            at,
-        }
-    }
-
-    /// Entry `index` of `node`'s record.
-    fn inline(node: NodeId, index: usize, key: LabelBucketKey) -> Self {
-        Self {
-            holder: Holder::Record(node),
-            ..Self::new(0, index, ByteOffset::new(0), key)
-        }
-    }
-
-    /// The node whose record holds the entry, if a record does: publishing it rewrites that
-    /// record ([`set_inline`]) rather than the page store ([`set`]).
-    pub(crate) const fn in_record(self) -> Option<NodeId> {
-        match self.holder {
-            Holder::Pages => None,
-            Holder::Record(node) => Some(node),
-        }
-    }
-
-    const fn leaf(self) -> u16 {
-        self.leaf_and_direction & ((1 << LEAF_DIRECTION_SHIFT) - 1)
-    }
-
-    /// The direction as the entry's last byte holds it.
-    fn direction_bits(self) -> u8 {
-        let direction = u8::try_from(self.leaf_and_direction >> LEAF_DIRECTION_SHIFT).unwrap_or(0);
-        direction << DIRECTION_SHIFT
-    }
 }
 
 /// The result of looking a key up in a list.
@@ -742,7 +681,7 @@ pub(crate) fn set<M: Memory>(store: &mut PageStore<M>, entry: EntryAt, d: &Store
         corrupt("an inline entry set in the page store");
     }
     store.write(
-        ByteOffset::new(entry.at.get() + 2),
+        ByteOffset::new(entry.at().get() + 2),
         &with_direction(d, entry.direction_bits()),
     );
 }
@@ -757,7 +696,7 @@ pub(crate) fn set_inline<L: Layout>(
     let Some(LabelBucketList(Shape::Inline(inline))) = list else {
         corrupt("an inline entry outside an inline list");
     };
-    inline_list(unpack::<L>(inline).set(entry.index, d, entry.direction_bits()))
+    inline_list(unpack::<L>(inline).set(entry.index(), d, entry.direction_bits()))
         .unwrap_or_else(|| corrupt("an inline list of a layout without one"))
 }
 
@@ -771,17 +710,17 @@ pub(crate) fn add<M: Memory, L: Layout>(
 ) -> Result<LabelBucketList<L>, WriteError> {
     let new = encode_entry(key, d);
     match list.map(|LabelBucketList(shape)| shape) {
-        None => held(&[new]).map_or_else(|| add_flat(store, None, gap.index, key, d), Ok),
+        None => held(&[new]).map_or_else(|| add_flat(store, None, gap.index(), key, d), Ok),
         Some(Shape::Inline(inline)) => {
-            let all = listable::<_, L>(store, inline)?.with(gap.index, new);
+            let all = listable::<_, L>(store, inline)?.with(gap.index(), new);
             held(&all).map_or_else(|| flat_of(store, &all), Ok)
         }
         Some(Shape::Flat { extent, count }) if usize::from(count) < LEAF_ENTRIES => {
-            add_flat(store, Some((extent, count)), gap.index, key, d)
+            add_flat(store, Some((extent, count)), gap.index(), key, d)
         }
         Some(Shape::Flat { extent, count }) => {
             let mut all = read_entries(&store.pages(), extent.offset(), usize::from(count));
-            all.insert(gap.index.min(all.len()), (key, *d));
+            all.insert(gap.index().min(all.len()), (key, *d));
             let list = tiered::from_entries(store, &all)?;
             store.release(extent);
             Ok(list)
@@ -868,14 +807,14 @@ pub(crate) fn remove<M: Memory, L: Layout>(
 ) -> Option<LabelBucketList<L>> {
     match list.0 {
         Shape::Inline(inline) => unpack::<L>(inline)
-            .without(entry.index)
+            .without(entry.index())
             .and_then(inline_list),
         Shape::Flat { extent, count } => {
             if count <= 1 {
                 store.release(extent);
                 return None;
             }
-            shift_out(store, extent.offset(), usize::from(count), entry.index);
+            shift_out(store, extent.offset(), usize::from(count), entry.index());
             Some(settle(store, flat(extent, count - 1)))
         }
         Shape::Tiered { top } => {

@@ -77,6 +77,24 @@ fn hub_insert_65536() -> BenchResult {
     grow_hub(graph(), 65536)
 }
 
+/// A hub gaining edges to its leaves in a scattered order, as a popular node does: each block
+/// of its bucket indexes targets spread over the whole index, not appended to its end.
+#[bench(raw)]
+fn hub_insert_scattered_65536() -> BenchResult {
+    let mut g = graph();
+    let hub = node(&mut g);
+    let leaves = nodes(&mut g, 65536);
+    // An odd multiplier permutes the indices modulo a power of two.
+    let scattered: Vec<_> = (0..leaves.len())
+        .filter_map(|i| leaves.get(i.wrapping_mul(40_503) % leaves.len()).copied())
+        .collect();
+    bench_fn(|| {
+        for &leaf in &scattered {
+            black_box(directed(&mut g, hub, black_box(leaf)));
+        }
+    })
+}
+
 fn grow_hub_batched(mut g: Graph<impl Memory>, degree: u32) -> BenchResult {
     let hub = node(&mut g);
     let leaves = nodes(&mut g, degree);

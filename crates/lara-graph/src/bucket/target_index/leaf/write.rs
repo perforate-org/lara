@@ -5,6 +5,7 @@ use super::segment::{Coded, Entry};
 use super::{CAPACITY, ENTRY_BYTES, HEAD_BYTES, Image, Leaf, Update, header, table_end};
 use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 /// A segment the changes touched: its index and entry, what replaces it, and the slot a single
 /// replacement may stay in.
@@ -18,46 +19,49 @@ pub(super) struct Touched {
 /// A write of `bytes` at an offset into the leaf.
 type Write = (usize, Vec<u8>);
 
-/// Replacement segments placed in the leaf: each replaced index with the new entries, the slot
-/// writes, and the slots' new low end.
+/// Replacement segments placed in the leaf: each replaced index with the new entries, and the
+/// slots' new low end.
 struct Placed {
     entries: Vec<(usize, Vec<Entry>)>,
-    writes: Vec<Write>,
     low: usize,
 }
 
-/// The writes that apply `touched` to `leaf` on its own page, or `None` when they do not fit in
-/// its free space (or the leaf empties).
-pub(super) fn in_place(leaf: &Leaf<'_>, touched: &[Touched]) -> Option<Update> {
+/// The writes that apply `touched` to `leaf` on its own page, or `touched` back when they do not
+/// fit in its free space (or the leaf empties).
+pub(super) fn in_place(leaf: &Leaf<'_>, touched: Vec<Touched>) -> Result<Update, Vec<Touched>> {
     let segments = leaf.len() + touched.iter().map(|t| t.by.len()).sum::<usize>() - touched.len();
-    if segments == 0 {
-        return None;
-    }
-    let Placed {
+    let Some(Placed {
         entries: placed,
-        mut writes,
         low,
-    } = place(leaf.low, touched)?;
-    if low < table_end(segments) {
-        return None;
-    }
-    if low != leaf.low || segments != leaf.len() {
-        writes.push((0, header(segments, low).to_vec()));
-    }
-    writes.extend(table_writes(leaf, &placed, segments));
+    }) = place(leaf.low, &touched).filter(|p| segments > 0 && p.low >= table_end(segments))
+    else {
+        return Err(touched);
+    };
     let delta = placed
         .iter()
         .flat_map(|p| &p.1)
         .map(|e| i64::from(e.total))
         .sum::<i64>()
         - touched.iter().map(|t| i64::from(t.old.total)).sum::<i64>();
-    Some(Update::InPlace { writes, delta })
+    let mut writes = Vec::with_capacity(touched.len() * 2 + 1);
+    for (t, (_, entries)) in touched.into_iter().zip(&placed) {
+        writes.extend(
+            entries
+                .iter()
+                .map(|e| e.offset)
+                .zip(t.by.into_iter().map(|c| c.bytes)),
+        );
+    }
+    if low != leaf.low || segments != leaf.len() {
+        writes.push((0, header(segments, low).to_vec()));
+    }
+    writes.extend(table_writes(leaf, &placed, segments));
+    Ok(Update::InPlace { writes, delta })
 }
 
 /// Each replacement's table entries after placing its slots (its own slot when it may keep it,
-/// else new ones taken from the free space below `low`), the slot writes, and the new low end.
+/// else new ones taken from the free space below `low`), and the new low end.
 fn place(mut low: usize, touched: &[Touched]) -> Option<Placed> {
-    let mut writes = Vec::with_capacity(touched.len() * 2 + 1);
     let mut placed = Vec::with_capacity(touched.len());
     for t in touched {
         let mut entries = Vec::with_capacity(t.by.len());
@@ -69,14 +73,12 @@ fn place(mut low: usize, touched: &[Touched]) -> Option<Placed> {
                 low = low.checked_sub(cap)?;
                 (low, cap)
             };
-            writes.push((slot.0, c.bytes.clone()));
             entries.push(Entry::placed(c, slot));
         }
         placed.push((t.index, entries));
     }
     Some(Placed {
         entries: placed,
-        writes,
         low,
     })
 }
@@ -96,18 +98,21 @@ fn table_writes(leaf: &Leaf<'_>, placed: &[(usize, Vec<Entry>)], segments: usize
     }
     let from = placed.first().map_or(0, |p| p.0);
     let old = leaf.raw(from..leaf.len());
-    let raw = |i: usize| {
-        old.get((i - from) * ENTRY_BYTES..(i - from + 1) * ENTRY_BYTES)
+    // The old entries `range`, as bytes.
+    let raw = |range: Range<usize>| {
+        old.get((range.start - from) * ENTRY_BYTES..(range.end - from) * ENTRY_BYTES)
             .unwrap_or_default()
     };
     let mut table = Vec::with_capacity((segments - from) * ENTRY_BYTES);
     let mut next = from;
     for (index, entries) in placed {
-        table.extend((next..*index).flat_map(raw));
-        table.extend(entries.iter().flat_map(|e| e.to_bytes()));
+        table.extend_from_slice(raw(next..*index));
+        for e in entries {
+            table.extend_from_slice(&e.to_bytes());
+        }
         next = index + 1;
     }
-    table.extend((next..leaf.len()).flat_map(raw));
+    table.extend_from_slice(raw(next..leaf.len()));
     alloc::vec![(table_end(from), table)]
 }
 
