@@ -21,6 +21,35 @@ use crate::store::memory::Memory;
 /// Each half's spot, and the block batch of an append that completes a block of a hub's bucket.
 type Spots<const N: usize> = [(Spot, Option<Batch>); N];
 
+/// What an insert reserves besides its own halves: the extents and list pages of a half the
+/// short path places beside it.
+#[derive(Clone, Copy)]
+pub(super) struct Also {
+    extents: u32,
+    lists: u32,
+    /// Whether the edge's two ends have edges between them already, as the other half's bucket
+    /// tells: unknown without one.
+    between: Between,
+}
+
+impl Also {
+    const NOTHING: Self = Self {
+        extents: 0,
+        lists: 0,
+        between: Between::Unknown,
+    };
+
+    /// `extents` extents and `lists` list pages, of the other half of an edge, whose bucket tells
+    /// `between`.
+    pub(super) const fn new((extents, lists): (u32, u32), between: Between) -> Self {
+        Self {
+            extents,
+            lists,
+            between,
+        }
+    }
+}
+
 /// An insert's edges and the places its halves leave, for the batch to remember.
 type Inserted<L, const N: usize> = ([EdgeRef; N], [Option<Place<L>>; N]);
 
@@ -32,7 +61,19 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         halves: [Half; N],
         value: &[u8],
         cached: &[Option<Place<L>>; N],
+        cursor: Option<(usize, &mut HoleCursor)>,
+    ) -> Result<Inserted<L, N>, Error> {
+        self.insert_halves_reserving(halves, (value, cached), cursor, Also::NOTHING)
+    }
+
+    /// [`Self::insert_halves_with`], reserving besides what `also` takes: the other half of an
+    /// edge, which the short path places once this returns.
+    pub(super) fn insert_halves_reserving<const N: usize>(
+        &mut self,
+        halves: [Half; N],
+        (value, cached): (&[u8], &[Option<Place<L>>; N]),
         mut cursor: Option<(usize, &mut HoleCursor)>,
+        also: Also,
     ) -> Result<Inserted<L, N>, Error> {
         let label = halves
             .first()
@@ -48,13 +89,19 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let n = u32::try_from(N).map_err(|_| Error::AddressSpaceExhausted)?;
         // Each half's spot, and the block batch of an append that completes a block of a hub's
         // bucket: planned now, so that its pages are reserved with the rest.
-        let planned: [Result<(Spot, Option<Batch>), Error>; N] =
-            core::array::from_fn(|i| plan(&self.edge_view(), &halves, &places, i, &mut cursor));
+        let planned: [Result<(Spot, Option<Batch>), Error>; N] = core::array::from_fn(|i| {
+            plan(
+                &self.edge_view(),
+                (&halves, &places, i),
+                also.between,
+                &mut cursor,
+            )
+        });
         if let Some(Err(error)) = planned.iter().find(|p| p.is_err()) {
             return Err(*error);
         }
         let spots: Spots<N> = planned.map(|p| p.unwrap_or_else(|_| corrupt("a planned half")));
-        self.reserve_halves(width, n, &spots)?;
+        self.reserve_halves(width, n, &spots, also)?;
         let mut places = places.into_iter();
         let mut spots = spots.into_iter();
         let mut touched: Option<NodeId> = None;
@@ -118,6 +165,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         width: Option<Width>,
         n: u32,
         spots: &Spots<N>,
+        also: Also,
     ) -> Result<(), Error> {
         let batch_pages: u32 = spots
             .iter()
@@ -126,9 +174,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .sum();
         self.edges.reserve(Writes::Halves {
             width,
-            count: n,
+            count: n + also.extents,
             batches: batch_pages,
-            lists: label_bucket_list::PAGES_PER_ADD * n,
+            lists: label_bucket_list::PAGES_PER_ADD * n + also.lists,
         })?;
         Ok(())
     }
@@ -182,9 +230,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 #[inline]
 fn plan<M: Memory, L: Layout, const N: usize>(
     edges: &EdgeView<'_, M>,
-    halves: &[Half; N],
-    places: &[Place<L>; N],
-    i: usize,
+    (halves, places, i): (&[Half; N], &[Place<L>; N], usize),
+    beside: Between,
     cursor: &mut Option<(usize, &mut HoleCursor)>,
 ) -> Result<(Spot, Option<Batch>), Error> {
     let (Some(half), Some(place)) = (halves.get(i), places.get(i)) else {
@@ -194,11 +241,11 @@ fn plan<M: Memory, L: Layout, const N: usize>(
         return Ok((Spot::End, None));
     };
     // The other half's bucket, as it stands, tells whether the two ends have edges between them
-    // already.
+    // already; `beside` tells it for an edge whose other half the short path places.
     let partner = (N == 2)
         .then(|| halves.get(1 - i).zip(places.get(1 - i)))
         .flatten();
-    let between = partner.map_or(Between::Unknown, |(h, p)| Between::of(p.stored(), h.target));
+    let between = partner.map_or(beside, |(h, p)| Between::of(p.stored(), h.target));
     let cursor = match cursor.as_mut() {
         Some((at, cursor)) if *at == i => Some(&mut **cursor),
         _ => None,
