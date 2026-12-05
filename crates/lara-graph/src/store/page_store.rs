@@ -118,8 +118,10 @@ use record::decode_link;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// Bytes a stack buffer covers in [`Pages::with_read`]: three label bucket list entries.
-const SMALL_READ: usize = 64;
+/// Bytes a stack buffer covers in [`Pages::with_read`]: 21 label bucket list entries. It is never
+/// zeroed, so its size costs nothing; at 64 bytes (five entries) a node with four labels in both
+/// directions searched a heap copy of its list on every insert, about 9 % of adding its edges.
+const SMALL_READ: usize = 256;
 
 /// Bytes [`PageStore::copy`] moves at a time, through a stack buffer.
 const COPY_CHUNK: usize = 512;
