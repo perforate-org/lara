@@ -1,6 +1,6 @@
 //! Applying an admitted insert: plan each half's spot, reserve once, then write every half.
 
-use super::{Half, Place, Target};
+use super::{Half, Place};
 use crate::bucket::LabelBucket;
 use crate::bucket::Schema;
 use crate::bucket::reserved;
@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId, Position, ValueVersion, Width};
-use crate::node::label_bucket_list::{self, EntryAt};
+use crate::node::label_bucket_list;
 use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
@@ -96,7 +96,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Result<(), Error> {
         let view = self.edge_view().pages();
         for (half, place) in halves.iter().zip(places) {
-            if let Target::Present(_, stored) = place.target {
+            if let Some(stored) = place.stored() {
                 let bucket = LabelBucket::resolve(&view, stored);
                 let at = EdgeRef::of(
                     half.node,
@@ -140,12 +140,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         spot: (Spot, Option<Batch>),
         value: Option<(Schema, &[u8])>,
     ) -> (EdgeRef, Option<Place<L>>) {
-        let (entry, stored) = match place.target {
-            Target::Present(entry, stored) => (Ok(entry), Some(stored)),
-            Target::Absent(gap) => (Err(gap), None),
-        };
+        let stored = place.stored();
         let (at, bucket) = self.edges.insert(stored, half.target, spot, value);
-        let updated = self.finish_place(half, place, entry, bucket);
+        let updated = self.finish_place(half, place, bucket);
         (
             EdgeRef::of(half.node, half.key.label, half.key.direction, at),
             updated,
@@ -157,37 +154,22 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         &mut self,
         half: Half,
         place: Place<L>,
-        slot: Result<EntryAt, EntryAt>,
         bucket: LabelBucket,
     ) -> Option<Place<L>> {
-        match slot {
-            Ok(entry) => {
-                let bucket = self.publish(entry, bucket);
-                // An entry inline in the record changed the record itself.
-                let record = match entry.in_record() {
-                    Some(v) => self
-                        .record(v)
-                        .unwrap_or_else(|_| corrupt("an admitted node")),
-                    None => place.record,
-                };
-                Some(Place {
-                    record,
-                    target: Target::Present(entry, bucket.stored()),
-                })
+        match place {
+            Place::Present(state, entry, before) => {
+                let bucket = self.publish_known(entry, bucket, Some(before));
+                Some(Place::Present(state, entry, bucket.stored()))
             }
-            Err(gap) => {
+            Place::Absent(gap, record) => {
                 let bucket = self.edges.seal(bucket);
                 let list = reserved(label_bucket_list::add(
                     &mut self.edges.lists_mut(),
-                    place.record.list,
+                    record.list,
                     gap,
                     (half.key, &bucket.stored()),
                 ));
-                self.set_label_bucket_list(
-                    half.node,
-                    place.record,
-                    (Some(list), Some(half.key.label)),
-                );
+                self.set_label_bucket_list(half.node, record, (Some(list), Some(half.key.label)));
                 None
             }
         }
@@ -207,7 +189,7 @@ fn plan<M: Memory, L: Layout, const N: usize>(
     let (Some(half), Some(place)) = (halves.get(i), places.get(i)) else {
         corrupt("an admitted half");
     };
-    let Target::Present(_, stored) = place.target else {
+    let Some(stored) = place.stored() else {
         return Ok((Spot::End, None));
     };
     // The other half's bucket, as it stands, tells whether the two ends have edges between them
@@ -215,15 +197,7 @@ fn plan<M: Memory, L: Layout, const N: usize>(
     let partner = (N == 2)
         .then(|| halves.get(1 - i).zip(places.get(1 - i)))
         .flatten();
-    let between = partner.map_or(Between::Unknown, |(h, p)| {
-        Between::of(
-            match p.target {
-                Target::Present(_, stored) => Some(stored),
-                Target::Absent(_) => None,
-            },
-            h.target,
-        )
-    });
+    let between = partner.map_or(Between::Unknown, |(h, p)| Between::of(p.stored(), h.target));
     let cursor = match cursor.as_mut() {
         Some((at, cursor)) if *at == i => Some(&mut **cursor),
         _ => None,

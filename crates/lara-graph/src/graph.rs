@@ -6,7 +6,7 @@ use crate::error::Error;
 use crate::id::{EdgeLabel, NodeId, NodeState};
 use crate::node::label_bucket_list::LabelBucketList;
 use crate::node::labels::LabelStore;
-use crate::node::layout::{Compact, Layout};
+use crate::node::layout::{Inline, Layout};
 use crate::node::record::{self, RECORD_BYTES, Record};
 use crate::node::store::{NodeStore, RecordLines};
 use crate::store::corrupt::corrupt;
@@ -33,7 +33,7 @@ const VERSION: u8 = 1;
 ///
 /// `S` is the memories' type: one [`Memory`](crate::Memory) type for all four, or a
 /// [`Memories`] naming one per role. `L` is how its node records hold label buckets:
-/// [`Compact`] (the default) or [`Inline`](crate::Inline), fixed when the graph is formatted.
+/// [`Inline`] (the default) or [`Compact`](crate::Compact), fixed when the graph is formatted.
 ///
 /// A read that gives a list fills a `Vec` the caller passes last, `out`, so that a traversal
 /// reuses one buffer: it replaces what `out` held, and on error leaves it as it was. A read that
@@ -64,7 +64,7 @@ const VERSION: u8 = 1;
 /// [`Graph::holes`], [`Graph::compact`], [`Graph::deleting_set`] with [`Graph::sweep`], and the
 /// value width's evolution: [`Graph::declare_width`], [`Graph::change_width`],
 /// [`Graph::migrate_values`], [`Graph::needs_migration`].
-pub struct Graph<S: GraphMemories, L: Layout = Compact> {
+pub struct Graph<S: GraphMemories, L: Layout = Inline> {
     nodes: NodeStore<S::Nodes, S::Proxies, L>,
     labels: LabelStore<S::NodeLabels>,
     /// The page store: label buckets, and the label bucket lists beside them.

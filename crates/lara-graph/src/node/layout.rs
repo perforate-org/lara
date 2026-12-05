@@ -14,14 +14,14 @@ pub trait Layout: sealed::Sealed + Copy + Eq + core::fmt::Debug + 'static {
 
 /// Eight bytes a node; every node's buckets are listed in the page store, so finding one reads
 /// the record, then the list. The least memory for a graph whose nodes have buckets of several
-/// labels; the default.
+/// labels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Compact {}
 
 /// 24 bytes a node; a node whose buckets are at most two of one label, out and in say, keeps them
 /// in its record, so finding one reads the record alone, and the list they would take is not
 /// allocated. Less memory and fewer reads for a graph of few edge labels; for one whose nodes
-/// have several, the wider records only add memory.
+/// have several, the wider records only add memory. The default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Inline {}
 

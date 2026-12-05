@@ -5,12 +5,13 @@
 use crate::bucket::LabelBucket;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots;
+use crate::bucket::stored::Stored;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::EdgeRef;
 use crate::id::NodeId;
-use crate::node::label_bucket_list::{self, EntryAt, Lookup};
+use crate::node::label_bucket_list::{self, EntryAt, Lookup, RecordHolds};
 use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 
@@ -18,22 +19,55 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Publishes a bucket's new state: its header, and its list entry when it is plain or just
     /// changed form. Returns the bucket as published. Within reserved memory.
     pub(in crate::graph) fn publish(&mut self, entry: EntryAt, bucket: LabelBucket) -> LabelBucket {
+        self.publish_known(entry, bucket, None)
+    }
+
+    /// [`Self::publish`], given the bucket's descriptor as last published when the caller knows
+    /// it: an entry inline in the record then needs no read of the record.
+    pub(in crate::graph) fn publish_known(
+        &mut self,
+        entry: EntryAt,
+        bucket: LabelBucket,
+        before: Option<Stored>,
+    ) -> LabelBucket {
         let had_header = bucket.header.is_some();
         let bucket = self.edges.seal(bucket);
         if !had_header || bucket.header.is_none() {
+            let stored = bucket.stored();
             match entry.in_record() {
-                None => label_bucket_list::set(self.edges.store_mut(), entry, &bucket.stored()),
-                Some(v) => {
-                    // The record as it stands: an earlier publish may have rewritten it.
-                    let record = self
-                        .record(v)
-                        .unwrap_or_else(|_| corrupt("an inline entry of an unknown node"));
-                    let list = label_bucket_list::set_inline(record.list, entry, &bucket.stored());
-                    self.set_label_bucket_list(v, record, (Some(list), None));
-                }
+                None => label_bucket_list::set(self.edges.store_mut(), entry, &stored),
+                Some(v) => self.publish_in_record(v, entry, &stored, before),
             }
         }
         bucket
+    }
+
+    /// Publishes `stored`, the descriptor of `v`'s bucket at `entry`, which `v`'s record holds:
+    /// its listed bytes alone when the record lists it and still will, else the whole record.
+    fn publish_in_record(
+        &self,
+        v: NodeId,
+        entry: EntryAt,
+        stored: &Stored,
+        before: Option<Stored>,
+    ) {
+        let listed = label_bucket_list::listed_bytes(entry, stored).and_then(|bytes| {
+            let holds = before.map_or_else(
+                || RecordHolds::Shape(self.nodes.first_byte(v)),
+                RecordHolds::Bucket,
+            );
+            label_bucket_list::listed_in_record(entry, holds).map(|at| (at, bytes))
+        });
+        if let Some((at, bytes)) = listed {
+            self.nodes.write_part(v, at, &bytes);
+            return;
+        }
+        // The record as it stands: an earlier publish may have rewritten it.
+        let record = self
+            .record(v)
+            .unwrap_or_else(|_| corrupt("an inline entry of an unknown node"));
+        let list = label_bucket_list::set_inline(record.list, entry, stored);
+        self.set_label_bucket_list(v, record, (Some(list), None));
     }
 
     /// The bucket a live half proves exists.

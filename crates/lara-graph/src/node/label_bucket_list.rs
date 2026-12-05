@@ -87,11 +87,13 @@
 //! ```
 
 mod filter;
+mod in_record;
 mod inline;
 mod tiered;
 
 pub(crate) use filter::{admit_all, admitted, decode_filter, filter_after, filter_of_labels};
 
+pub(crate) use in_record::{RecordHolds, listed_bytes, listed_in_record};
 pub(crate) use inline::INLINE_ENTRIES;
 #[cfg(kani)]
 pub(crate) use inline::known_shape;

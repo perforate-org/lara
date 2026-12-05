@@ -15,6 +15,7 @@ use crate::id::{
 use crate::input::{Cursor, Order, Placement};
 use crate::input::{Edge, EdgeValue};
 use crate::node::label_bucket_list;
+use crate::node::layout::{Compact, Inline};
 use crate::outcome::{BucketFill, Progress, Removal, RemovedEdge};
 use crate::store::memory::{Memory, PAGE_SIZE, VecMemory};
 use crate::store::page_store::{ByteClass, Extent, Pages};
@@ -24,12 +25,12 @@ use alloc::vec::Vec;
 use core::num::NonZeroU32;
 use core::ops::ControlFlow;
 
-/// The record layout the graph tests run under: `--cfg lara_inline` runs them all with label bucket
-/// entries inline in the node records.
-#[cfg(not(lara_inline))]
+/// The record layout the graph tests run under: the default, [`Inline`](crate::Inline);
+/// `--cfg lara_compact` runs them all with every label bucket listed in the page store.
+#[cfg(lara_compact)]
 type TestLayout = Compact;
-#[cfg(lara_inline)]
-type TestLayout = crate::node::layout::Inline;
+#[cfg(not(lara_compact))]
+type TestLayout = Inline;
 
 /// The graph the tests make.
 type TestGraph = Graph<VecMemory, TestLayout>;

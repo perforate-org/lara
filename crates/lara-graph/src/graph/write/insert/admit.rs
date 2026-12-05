@@ -1,6 +1,6 @@
 //! Admitting an insert: every check that can fail, before anything changes.
 
-use super::{Half, Place, Target};
+use super::{Half, Place};
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -27,10 +27,10 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 .copied()
                 .unwrap_or_else(|| corrupt("an admitted half"));
             let planned = self.admit_half(&mut records, half, cached.get(i).copied().flatten())?;
-            if let Target::Absent(_) = planned.target
+            if let Place::Absent(_, record) = planned
                 && let Some(slot) = fresh.get_mut(i)
             {
-                *slot = Some((half.node, planned.record.list));
+                *slot = Some((half.node, record.list));
             }
             if let Some(slot) = places.get_mut(i) {
                 *slot = Some(planned);
@@ -53,7 +53,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return Err(Error::Proxy(half.node));
         }
         if let Some(place) = cached {
-            Error::unless_live(place.record.state, half.node)?;
+            Error::unless_live(place.state(), half.node)?;
             Ok(place)
         } else {
             self.place_checked(records, half)
@@ -71,16 +71,15 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 
     fn place_in(&self, record: Record<L>, half: Half) -> Place<L> {
-        let target = match label_bucket_list::lookup(
+        match label_bucket_list::lookup(
             &self.edges.store().pages(),
             half.node,
             record.list,
             half.key,
         ) {
-            Lookup::Present { entry, stored } => Target::Present(entry, stored),
-            Lookup::Absent { gap } => Target::Absent(gap),
-        };
-        Place { record, target }
+            Lookup::Present { entry, stored } => Place::Present(record.state, entry, stored),
+            Lookup::Absent { gap } => Place::Absent(gap, record),
+        }
     }
 
     /// `v`'s record, read once per insert; a deleting or deleted node fails the insert.

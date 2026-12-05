@@ -709,7 +709,7 @@ fn compact_fully<M: Memory, L: Layout>(g: &mut Graph<M, L>, model: &mut Model, k
 fn random_operations_match_a_model_across_reopens() {
     for seed in 1u64..=3 {
         random_operations_in::<Compact>(seed);
-        random_operations_in::<crate::node::layout::Inline>(seed);
+        random_operations_in::<Inline>(seed);
     }
 }
 

@@ -121,6 +121,9 @@ use vstd::prelude::*;
 /// Bytes a stack buffer covers in [`Pages::with_read`]: three label bucket list entries.
 const SMALL_READ: usize = 64;
 
+/// Bytes [`PageStore::copy`] moves at a time, through a stack buffer.
+const COPY_CHUNK: usize = 512;
+
 /// The memory's magic: "lara page store".
 const MAGIC: [u8; 3] = *b"LPS";
 const VERSION: u8 = 1;
@@ -580,6 +583,24 @@ impl<M: Memory> PageStore<M> {
         }
         let bytes = self.pages().read(at, len);
         f(self, &bytes)
+    }
+
+    /// Copies `len` bytes from `from` to `to`, a range that does not overlap them, through a
+    /// stack buffer that is never zeroed: a run growing into its next class copies its slots so.
+    /// A heap buffer, zeroed, cost about 300 instructions a growth.
+    pub(crate) fn copy(&mut self, from: ByteOffset, to: ByteOffset, len: usize) {
+        let mut buf = [core::mem::MaybeUninit::<u8>::uninit(); COPY_CHUNK];
+        let mut done = 0;
+        while done < len {
+            let n = (len - done).min(COPY_CHUNK);
+            let step = u64::try_from(done).unwrap_or_else(|_| corrupt("a copy's length"));
+            let bytes = self.read_uninit(
+                ByteOffset::new(from.get() + step),
+                buf.get_mut(..n).unwrap_or(&mut []),
+            );
+            self.write(ByteOffset::new(to.get() + step), bytes);
+            done += n;
+        }
     }
 
     /// Allocates an extent of `class`.

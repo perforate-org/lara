@@ -170,8 +170,8 @@ fn ic_stable_structures_memories_hold_a_graph() {
 /// refused as a graph of the other layout or of a layout code no version knows.
 #[test]
 fn a_graph_keeps_its_record_layout_and_refuses_another() {
-    keeps_layout::<Compact, crate::node::layout::Inline>();
-    keeps_layout::<crate::node::layout::Inline, Compact>();
+    keeps_layout::<Compact, Inline>();
+    keeps_layout::<Inline, Compact>();
 }
 
 fn keeps_layout<L: Layout, Other: Layout>() {

@@ -143,6 +143,13 @@ mod tests {
         }
     }
 
+    /// A new node's record is the zeros memory grows with, which adding nodes leaves in place.
+    #[test]
+    fn new_records_are_zeros() {
+        assert_eq!(Record::<Compact>::new().encode(), [0; RECORD_BYTES]);
+        assert_eq!(Record::<Inline>::new().encode(), [0; RECORD_BYTES]);
+    }
+
     #[test]
     fn layouts_have_their_codes_and_widths() {
         assert_eq!(RecordLayout::ALL.map(RecordLayout::code), [0, 1]);
