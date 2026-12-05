@@ -10,8 +10,9 @@ use crate::graph::GraphMemories;
 use crate::id::{Adjacency, Direction, EdgeLabel, EdgeRef, Neighbor, NodeId, Position};
 use crate::input::{Cursor, Order};
 use crate::node::label_bucket_list;
-use crate::node::label_bucket_list::LabelBucketList;
+use crate::node::label_bucket_list::{InRecord, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList};
 use crate::node::layout::{Layout, RecordLayout};
+use crate::node::record::Record;
 use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
@@ -315,9 +316,17 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         key: LabelBucketKey,
     ) -> Result<Option<Descriptor>, Error> {
         // A compact graph's record has no filter; asked for its list as before, its reads compile as
-        // they did (canbench: through the filter's call, degree and visits cost 2-7 % more).
+        // they did (canbench: through the filter's call, degree and visits cost 2-7 % more). An
+        // inline record's entries are read in place, before the rest of the record is decoded.
         let list = if L::LAYOUT == RecordLayout::Inline {
-            self.label_bucket_list_for(v, key.label)?
+            self.check(v)?;
+            let bytes = self.record_bytes(v);
+            if let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>()
+                && let InRecord::Held(found) = label_bucket_list::find_in_record::<L>(list, key)
+            {
+                return Ok(found.map(|stored| stored.slots(&self.edge_view().pages())));
+            }
+            Record::<L>::decode(bytes).list_for(key.label)
         } else {
             self.label_bucket_list(v)?
         };

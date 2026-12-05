@@ -94,7 +94,7 @@ mod tiered;
 
 pub(crate) use filter::{admit_all, admitted, decode_filter, filter_after, filter_of_labels};
 
-pub(crate) use in_record::{RecordHolds, listed_bytes, listed_in_record};
+pub(crate) use in_record::{InRecord, RecordHolds, find_in_record, listed_bytes, listed_in_record};
 pub(crate) use inline::INLINE_ENTRIES;
 #[cfg(kani)]
 pub(crate) use inline::known_shape;
