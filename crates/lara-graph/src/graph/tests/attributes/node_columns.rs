@@ -4,6 +4,7 @@ use super::super::model::Rng;
 use super::*;
 use crate::id::Column;
 use core::num::NonZeroU32;
+use core::ops::{Bound, RangeBounds};
 
 fn c(i: u16) -> Column {
     Column::new(i)
@@ -38,6 +39,54 @@ fn check_column<M: Memory, L: Layout>(
     })
     .unwrap();
     assert_eq!(&visited, model, "visit of {column:?}");
+    check_ranges(g, column, model);
+}
+
+/// Visits of ranges between values the column holds, each bound included and excluded, agree
+/// with `model`.
+fn check_ranges<M: Memory, L: Layout>(
+    g: &Graph<M, L>,
+    column: Column,
+    model: &BTreeMap<u32, Vec<u8>>,
+) {
+    let values: Vec<&Vec<u8>> = model.values().collect();
+    let picks = [
+        0,
+        values.len() / 3,
+        values.len() / 2,
+        values.len().saturating_sub(1),
+    ];
+    for (a, b) in picks.iter().zip(picks.iter().rev()) {
+        let (Some(a), Some(b)) = (values.get(*a), values.get(*b)) else {
+            continue;
+        };
+        let (low, high) = if a <= b { (a, b) } else { (b, a) };
+        for range in [
+            (
+                Bound::Included(low.as_slice()),
+                Bound::Included(high.as_slice()),
+            ),
+            (
+                Bound::Excluded(low.as_slice()),
+                Bound::Excluded(high.as_slice()),
+            ),
+            (Bound::Unbounded, Bound::Excluded(high.as_slice())),
+            (Bound::Included(low.as_slice()), Bound::Unbounded),
+        ] {
+            let expected: BTreeMap<u32, Vec<u8>> = model
+                .iter()
+                .filter(|(_, value)| range.contains(&value.as_slice()))
+                .map(|(i, value)| (*i, value.clone()))
+                .collect();
+            let mut visited = BTreeMap::new();
+            g.visit_node_values_in(column, None, range, |x, value| {
+                assert!(visited.insert(x.index(), value.to_vec()).is_none());
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap();
+            assert_eq!(visited, expected, "visit of {column:?} in {range:?}");
+        }
+    }
 }
 
 /// A value of `width` bytes: mostly close to a base, sometimes far, sometimes the same.
@@ -183,4 +232,49 @@ fn column_writes_are_checked() {
         Err(Error::UndeclaredColumn(c(4)))
     );
     assert_eq!(g.clear_node_value(v(0), c(3)), Ok(false));
+}
+
+/// Ranges that start or end on a block's smallest or largest value take exactly the values in
+/// them: a block is skipped only when no value can be in range, and taken whole only when every
+/// value is.
+#[test]
+fn a_range_on_a_block_edge_takes_exactly_its_values() {
+    use Bound::{Excluded, Included, Unbounded};
+    let backing = Backing::default();
+    let mut g = backing.create(2000);
+    g.declare_column(c(0), w(2)).unwrap();
+    // Block 0 holds 10..=20, block 1 holds 30..=40.
+    for (i, n) in (0..=10u16)
+        .map(|k| (k, 10 + k))
+        .chain((0..=10).map(|k| (512 + k, 30 + k)))
+    {
+        g.set_node_value(v(u32::from(i)), c(0), &n.to_be_bytes())
+            .unwrap();
+    }
+    let take = |low: Bound<u16>, high: Bound<u16>| {
+        let (low, high) = (low.map(u16::to_be_bytes), high.map(u16::to_be_bytes));
+        let mut out = Vec::new();
+        g.visit_node_values_in(
+            c(0),
+            None,
+            (
+                low.as_ref().map(<[u8; 2]>::as_slice),
+                high.as_ref().map(<[u8; 2]>::as_slice),
+            ),
+            |_, value| {
+                out.push(u16::from_be_bytes([value[0], value[1]]));
+                ControlFlow::<()>::Continue(())
+            },
+        )
+        .unwrap();
+        out
+    };
+    assert_eq!(take(Included(20), Included(30)), [20, 30]);
+    assert_eq!(take(Excluded(20), Excluded(30)), Vec::<u16>::new());
+    assert_eq!(take(Included(10), Included(10)), [10]);
+    assert_eq!(take(Included(40), Unbounded), [40]);
+    assert_eq!(take(Unbounded, Excluded(11)), [10]);
+    assert_eq!(take(Included(10), Included(40)).len(), 22);
+    assert_eq!(take(Included(11), Included(39)).len(), 20);
+    assert_eq!(take(Included(21), Included(29)), Vec::<u16>::new());
 }

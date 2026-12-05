@@ -202,6 +202,13 @@ benches:
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
+  column_visit_range_65536:
+    total:
+      calls: 1
+      instructions: 518980
+      heap_increase: 0
+      stable_memory_increase: 0
+    scopes: {}
   common3_1024:
     total:
       calls: 1
