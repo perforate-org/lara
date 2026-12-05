@@ -21,8 +21,9 @@
 //! grows (`load`, `store`, `grow_for`, `begin`, `measure`, and for page data `overwrite`,
 //! `Pages::read` and `Pages::read_array`), with nothing else writing it during an
 //! allocator call; that a link, a record and a slab link read back as written and decode only to
-//! values an encoding can hold (checked by Kani: `links_round_trip`, `records_round_trip`,
-//! `records_decode_canonically`, `slab_links_round_trip`); `lemma_view`, which names the
+//! values an encoding can hold, and that a chunk record's link written in place changes that link
+//! alone (`lemma_link_in_place`) (checked by Kani: `links_round_trip`, `records_round_trip`,
+//! `records_decode_canonically`, `links_set_in_place`, `slab_links_round_trip`); `lemma_view`, which names the
 //! directory a store holds; `lemma_names`, which names what a transaction sees of it and the
 //! bytes of each extent it holds; and
 //! `lemma_serves`, which names the extents it hands out for a class.
@@ -30,14 +31,14 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-use super::allocator::Directory;
 #[cfg(verus_keep_ghost)]
 use super::allocator::model::*;
+use super::allocator::{Directory, Link};
 use super::class::{read_slab_link, slab_link_bytes};
 use super::layout::HEADER_BYTES;
 use super::layout::{data_start, record_start};
 use super::record::Pool;
-use super::record::{PageRecord, decode_link, encode_link};
+use super::record::{NEXT_AT, PREV_AT, PageRecord, decode_link, encode_link};
 use super::{
     AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, ByteClass, Extent, MAGIC, MAX_PAGES, PageId,
     PageStore, VERSION,
@@ -772,6 +773,27 @@ impl<M: Memory> Directory for PageStore<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_write_record(b, page.0, data@, self.minted as nat);
+        }
+    }
+
+    fn set_link(&mut self, page: PageId, link: Link) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(self);
+        }
+        let (at, to) = match link {
+            Link::Prev(to) => (PREV_AT, to),
+            Link::Next(to) => (NEXT_AT, to),
+        };
+        let data = encode_link(to);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_record_start_bound(page.0);
+        }
+        self.store(record_start(page.0) + at, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_record_link(b, page.0, at as int, data@, self.minted as nat);
         }
     }
 
