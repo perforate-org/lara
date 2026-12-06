@@ -6,7 +6,7 @@
 //! live entries, and a lookup scans at most one block beside the index. A deleting node's
 //! buckets drop their indexes, as all their edges are going: their lookups scan.
 
-use crate::bucket::descriptor::{Descriptor, Slot};
+use crate::bucket::descriptor::{self, Descriptor, Slot};
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
 use crate::bucket::stored::Stored;
@@ -86,10 +86,14 @@ impl<M: Memory> EdgeStore<M> {
             return bucket;
         };
         let root = bucket.index.tree();
-        let index = match was.indexed_end() {
+        let index = match bucket.indexed_with(was) {
+            // The append that brings the bucket to the threshold indexes its blocks so far, as
+            // planned with its pages reserved.
             None => {
-                let changes = self.block_changes(&bucket.slots, 0..end);
-                self.index_apply(None, &changes)
+                let b = batch
+                    .filter(|b| b.at == at)
+                    .unwrap_or_else(|| corrupt("a bucket indexed without its planned batch"));
+                self.complete_block(&bucket, 0, *b.work)
             }
             Some(before) if before < end => {
                 // Only an append completes a block, and its batch was planned before the insert
@@ -163,11 +167,21 @@ impl<M: Memory> EdgeStore<M> {
     /// it appends and so completes a block, planned before the insert: its pages are reserved
     /// with the insert's, and it is committed after.
     pub(crate) fn batch_for(&self, bucket: &LabelBucket, target: NodeId) -> Option<Batch> {
-        let end = bucket.indexed()?;
         let next = bucket.slots.stored();
         if !(next + 1).is_multiple_of(BLOCK) {
             return None;
         }
+        // An append that brings a paged bucket to the threshold builds its index.
+        let end = match bucket.indexed() {
+            Some(end) => end,
+            None if matches!(bucket.slots, Descriptor::Paged(_))
+                && descriptor::indexed_end(next + 1).is_some()
+                && matches!(bucket.index, Index::Empty) =>
+            {
+                0
+            }
+            None => return None,
+        };
         let mut changes = self.block_changes(&bucket.slots, end..next);
         changes.push(Change::at(target, Position::new(next), 1));
         let view = self.store.pages();
@@ -311,19 +325,14 @@ impl<M: Memory> EdgeStore<M> {
             }
             None => (0, 0),
         };
-        let mut rank = before;
-        slots::find_in(&b.slots, &view, (low, p.index()), |e| {
-            rank += u32::from(e.node() == t);
-            false
-        });
-        rank
+        before + slots::count_to(&b.slots, &view, (low, p.index()), t)
     }
 
     /// The position of the `k`-th (0-based) live entry to `t`, if there is one.
     pub(crate) fn select_to(&self, b: &LabelBucket, t: NodeId, k: u32) -> Option<Position> {
         let view = self.store.pages();
         let stored = b.slots.stored();
-        let (span, mut skip) = match (b.indexed(), b.index.tree()) {
+        let (span, skip) = match (b.indexed(), b.index.tree()) {
             (Some(end), Some(root)) => match target_index::nth(&view, root, t.index(), k) {
                 Nth::At(posting, within) => {
                     let low = posting.block * BLOCK;
@@ -349,13 +358,24 @@ impl<M: Memory> EdgeStore<M> {
             (Some(end), None) => ((end, stored), k),
             (None, _) => ((0, stored), k),
         };
-        slots::find_in(&b.slots, &view, span, |e| {
-            if e.node() != t {
-                return false;
-            }
-            skip.checked_sub(1).map(|left| skip = left).is_none()
-        })
-        .map(|e| e.position())
+        slots::nth_to(&b.slots, &view, span, t, skip)
+    }
+
+    /// `bucket` with a target index built over its complete blocks, for lookups by target that
+    /// would otherwise scan it: a paged bucket below the threshold, when memory allows; `None`
+    /// when it keeps its form.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn index_for_lookups(&mut self, bucket: &LabelBucket) -> Option<LabelBucket> {
+        let end = bucket.unindexed_blocks()?;
+        let changes = self.block_changes(&bucket.slots, 0..end);
+        if changes.is_empty() {
+            return None;
+        }
+        let plan = target_index::plan(&self.store.pages(), None, &changes);
+        self.store.reserve(plan.pages()).ok()?;
+        let index = Index::of(reserved(target_index::commit(&mut self.store, plan)));
+        Some(LabelBucket { index, ..*bucket })
     }
 
     /// Releases a bucket's index, leaving `to` in its place: [`Index::Empty`] when it stops being

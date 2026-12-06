@@ -222,6 +222,18 @@ pub(in crate::graph) struct Pair {
 }
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
+    /// `found`, published with a target index built for lookups by target when it is a paged
+    /// bucket below the threshold without one: the first removal from a hub pays one scan,
+    /// and the later ones look up instead of scanning.
+    #[inline]
+    pub(in crate::graph) fn ready_for_lookups(&mut self, found: &mut Found) {
+        if found.bucket.unindexed_blocks().is_some()
+            && let Some(bucket) = self.edges.index_for_lookups(&found.bucket)
+        {
+            found.bucket = self.publish(found.entry, bucket);
+        }
+    }
+
     /// [`Self::pair_from`] with the target and its bucket already found.
     pub(in crate::graph) fn pair_with_theirs(
         &self,
