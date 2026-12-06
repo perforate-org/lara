@@ -51,7 +51,7 @@ impl Also {
 }
 
 /// An insert's edges and the places its halves leave, for the batch to remember.
-type Inserted<L, const N: usize> = ([EdgeRef; N], [Option<Place<L>>; N]);
+pub(super) type Inserted<L, const N: usize> = ([EdgeRef; N], [Option<Place<L>>; N]);
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The one insert path: a cache supplies any half already admitted, then the batch plans

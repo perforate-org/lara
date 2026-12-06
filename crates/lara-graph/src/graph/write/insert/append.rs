@@ -12,6 +12,7 @@ use crate::bucket::descriptor::{
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
 use crate::bucket::stored::Stored;
+use crate::edge::HoleCursor;
 use crate::edge::{Between, Writes};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -89,6 +90,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         &mut self,
         halves: &[Half; 2],
         places: &mut [Option<Place<L>>; 2],
+        holes: Option<&mut HoleCursor>,
     ) -> Option<[EdgeRef; 2]> {
         let [first, second] = halves;
         if first.node == second.node || first.node.is_proxy() || second.node.is_proxy() {
@@ -100,9 +102,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         };
         match (self.way(first.target, p0), self.way(second.target, p1)) {
             (Some(w0), Some(w1)) => self.append_both(halves, [&p0, &p1], [w0, w1]),
-            (Some(w0), None) => self.append_beside((first, p0, w0), (second, p1)),
+            (Some(w0), None) => self.append_beside((first, p0, w0), (second, p1), holes),
             (None, Some(w1)) => self
-                .append_beside((second, p1, w1), (first, p0))
+                .append_beside((second, p1, w1), (first, p0), holes)
                 .map(|[e1, e0]| [e0, e1]),
             (None, None) => None,
         }
@@ -135,7 +137,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Places one half the short way and the other, which the short path cannot place (a hub's,
     /// say), the general way: the general half admitted and planned first, with memory reserved
     /// for both, so that a failure changes nothing. Returns the short half's edge, then the
-    /// general one's; declines on any error, which the general path then reports.
+    /// general one's; declines on any error, which the general path then reports. `holes` finds
+    /// the general half's holes for a batch that refills one bucket.
     ///
     /// Without it, an edge to a hub took the general path for both halves: on a power-law graph,
     /// nearly half of all halves.
@@ -143,12 +146,13 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         &mut self,
         (short, at, way): (&Half, Place<L>, Way),
         (general, there): (&Half, Place<L>),
+        holes: Option<&mut HoleCursor>,
     ) -> Option<[EdgeRef; 2]> {
         let ([edge], _) = self
             .insert_halves_reserving(
                 [*general],
                 (&[], &[Some(there)]),
-                None,
+                holes.map(|cursor| (0, cursor)),
                 Also::new(
                     (way.extents(), way.lists()),
                     Between::of(at.stored(), short.target),
