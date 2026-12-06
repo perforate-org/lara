@@ -9,7 +9,11 @@ keeps two promises, in this order:
    a node read, a label bucket list read and one data read.
 2. **Bounded updates.** An insert or removal copies at most one run below a page or one page of
    index entries, however large the node. Building a hub's target index, once, takes a bounded
-   step too: it covers at most 8192 edges.
+   step too: it covers at most 8192 edges. Keeping that index sorted is spread over inserts:
+   every 16th insert into a hub moves at most 128 keys into its tree, and every 128th adds one block of
+   128 keys, so no insert pays for the hub's whole index. Bounded is not free of tails: on 1M
+   nodes and 10M edges the slowest insert took about 0.4 ms whatever the hub's degree, and one
+   insert in 10,000 took 27-43 us or more.
 
 Edges are directed or undirected, carry an `EdgeLabel` and, if the label declares a width, a
 fixed-width value. Positions are stable: removing an edge leaves a hole that a later insert may
