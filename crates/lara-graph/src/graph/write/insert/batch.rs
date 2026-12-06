@@ -1,5 +1,6 @@
 //! [`Graph::add_edges`]: one path per kind of batch, each with the cache that suits it.
 
+use super::apply::Inserted;
 use super::cache::{EdgeCache, EndCache, MIXED_CACHE, PlaceCache};
 use super::{Half, Place};
 use crate::bucket::LabelBucketKey;
@@ -101,6 +102,9 @@ fn add_edges<S: GraphMemories, L: Layout>(
             .map_err(|error| BatchError::unchanged(index, error))?;
     }
     let all_directed = edges.iter().all(|edge| edge.kind() == EdgeKind::Directed);
+    if all_directed && edges.iter().all(|edge| edge.bytes().is_empty()) {
+        return add_plain(graph, edges, placement);
+    }
     if all_directed && repeated_targets(edges) {
         return add_repeated(graph, edges, placement);
     }
@@ -111,6 +115,29 @@ fn add_edges<S: GraphMemories, L: Layout>(
         return add_mixed(graph, edges, placement);
     }
     add_directed(graph, edges, placement)
+}
+
+/// A directed batch without values: each edge as [`Graph::add_edge`] inserts it, the short path
+/// first. The short path reads each half's place afresh, so the caches the other paths keep
+/// would only cost it: with them, a batch cost each edge a fifth more than `add_edge`.
+fn add_plain<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
+    edges: &[Edge<'_>],
+    placement: Placement,
+) -> Result<Vec<Halves>, BatchError> {
+    let mut out = Vec::with_capacity(edges.len());
+    let mut holes = HoleCursor::default();
+    for (index, edge) in edges.iter().enumerate() {
+        let ([first, second], _) = insert_directed(
+            graph,
+            (Half::directed(edge, placement), edge),
+            [None; 2],
+            Some((0, &mut holes)),
+        )
+        .map_err(|error| BatchError::after_prefix(index, error))?;
+        out.push(Halves::of(first, second));
+    }
+    Ok(out)
 }
 
 /// A directed batch with unique targets: the source's last place, and a cursor into its holes.
@@ -127,14 +154,13 @@ fn add_directed<S: GraphMemories, L: Layout>(
         let cached = cache
             .filter(|(last_node, last_key, _)| *last_node == edge.from() && *last_key == from.key)
             .map(|(_, _, place)| place);
-        let (halves, updated) = graph
-            .insert_halves_with(
-                [from, to],
-                edge.bytes(),
-                &[cached, None],
-                Some((0, &mut holes)),
-            )
-            .map_err(|error| BatchError::after_prefix(index, error))?;
+        let (halves, updated) = insert_directed(
+            graph,
+            ([from, to], edge),
+            [cached, None],
+            Some((0, &mut holes)),
+        )
+        .map_err(|error| BatchError::after_prefix(index, error))?;
         let [first, second] = halves;
         out.push(Halves::of(first, second));
         cache = updated
@@ -242,12 +268,36 @@ fn add_repeated<S: GraphMemories, L: Layout>(
     for (index, edge) in edges.iter().enumerate() {
         let halves = Half::directed(edge, placement);
         let cached = cache.places(halves);
-        let (inserted, updated) = graph
-            .insert_halves_with(halves, edge.bytes(), &cached, None)
+        let (inserted, updated) = insert_directed(graph, (halves, edge), cached, None)
             .map_err(|error| BatchError::after_prefix(index, error))?;
         let [first, second] = inserted;
         out.push(Halves::of(first, second));
         cache.remember(halves, updated);
     }
     Ok(out)
+}
+
+/// Inserts a directed edge's `halves` as [`Graph::add_edge`] does: by the short path when it
+/// takes them (a label without values, each half appended at its bucket's end), else the
+/// general one, from the places the short path read or, failing those, `cached`. Without the
+/// short path a batch cost each edge about two and a half times what `add_edge` does.
+fn insert_directed<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
+    (halves, edge): ([Half; 2], &Edge<'_>),
+    cached: [Option<Place<L>>; 2],
+    mut cursor: Option<(usize, &mut HoleCursor)>,
+) -> Result<Inserted<L, 2>, Error> {
+    let mut places = cached;
+    if edge.bytes().is_empty() && graph.value_schema(edge.label(), edge.bytes()) == Ok(None) {
+        let mut read = [None; 2];
+        if let Some(edges) =
+            graph.append_short(&halves, &mut read, cursor.as_mut().map(|(_, c)| &mut **c))
+        {
+            return Ok((edges, [None; 2]));
+        }
+        let [r0, r1] = read;
+        let [c0, c1] = cached;
+        places = [r0.or(c0), r1.or(c1)];
+    }
+    graph.insert_halves_with(halves, edge.bytes(), &places, cursor)
 }

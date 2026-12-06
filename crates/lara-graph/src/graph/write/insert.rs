@@ -73,7 +73,7 @@ fn add_edge<S: GraphMemories, L: Layout>(
             let mut cached = [None; 2];
             if edge.bytes().is_empty()
                 && graph.value_schema(edge.label(), edge.bytes()) == Ok(None)
-                && let Some([first, second]) = graph.append_short(&halves, &mut cached)
+                && let Some([first, second]) = graph.append_short(&halves, &mut cached, None)
             {
                 return Ok(Halves::of(first, second));
             }
