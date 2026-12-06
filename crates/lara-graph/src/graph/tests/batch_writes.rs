@@ -441,3 +441,63 @@ fn add_edges_failing_beside_indexed_hubs_keeps_the_prefix() {
     }
     check(&g);
 }
+
+/// A batch whose targets repeat keeps the last source's bucket: the next source, another node,
+/// must not take it for its own.
+#[test]
+fn add_edges_with_a_repeated_target_keeps_each_source_apart() {
+    let backing = Backing::default();
+    let mut g = backing.create(4);
+    g.declare_width(l(0), Width::new(4).unwrap()).unwrap();
+    let (a, b, hub, c) = (v(0), v(1), v(2), v(3));
+    g.add_edge(Edge::directed(a, l(0), c).value(&[9; 4]))
+        .unwrap();
+    g.add_edges(&[
+        Edge::directed(a, l(0), hub).value(&[1; 4]),
+        Edge::directed(b, l(0), hub).value(&[2; 4]),
+    ])
+    .unwrap();
+    check(&g);
+    assert_eq!(g.degree(a, l(0).outgoing()).unwrap(), 2);
+    assert_eq!(g.degree(b, l(0).outgoing()).unwrap(), 1);
+}
+
+/// A directed self-loop's in-half can add a bucket and move its node's list after the out-half
+/// kept its place: the batch must not reuse that place for the next edge.
+#[test]
+fn add_edges_forgets_a_place_a_directed_self_loop_moved() {
+    let backing = Backing::default();
+    let mut g = backing.create(4);
+    g.declare_width(l(0), Width::new(4).unwrap()).unwrap();
+    let u = v(0);
+    g.add_edge(Edge::directed(u, l(0), v(1)).value(&[9; 4]))
+        .unwrap();
+    g.add_edges(&[
+        Edge::directed(u, l(0), u).value(&[1; 4]),
+        Edge::directed(u, l(0), v(2)).value(&[2; 4]),
+        Edge::directed(u, l(0), v(3)).value(&[3; 4]),
+    ])
+    .unwrap();
+    check(&g);
+    assert_eq!(g.degree(u, l(0).outgoing()).unwrap(), 4);
+    assert_eq!(g.degree(u, l(0).incoming()).unwrap(), 1);
+}
+
+/// The same in a batch of both kinds.
+#[test]
+fn add_edges_of_both_kinds_forgets_a_place_a_directed_self_loop_moved() {
+    let backing = Backing::default();
+    let mut g = backing.create(4);
+    let u = v(0);
+    g.add_edge(Edge::directed(u, l(0), v(1))).unwrap();
+    g.add_edges(&[
+        Edge::directed(u, l(0), u),
+        Edge::undirected(v(2), l(1), v(3)),
+        Edge::directed(u, l(0), v(2)),
+        Edge::directed(u, l(0), v(3)),
+    ])
+    .unwrap();
+    check(&g);
+    assert_eq!(g.degree(u, l(0).outgoing()).unwrap(), 4);
+    assert_eq!(g.degree(u, l(0).incoming()).unwrap(), 1);
+}
