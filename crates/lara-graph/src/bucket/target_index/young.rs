@@ -301,6 +301,12 @@ impl Head {
         out
     }
 
+    /// The sweep under way, as its `until` and cursor (test checks).
+    #[cfg(test)]
+    fn sweep_bounds(self) -> Option<(u32, u64)> {
+        self.sweep.map(|s| (s.until, s.at))
+    }
+
     /// Which part holds `key`: the tree its blocks below `from`, and a sweep's moved keys.
     fn side(self, key: u64) -> Side {
         let block = parts(key).1;
@@ -520,7 +526,7 @@ fn moving<M: Memory>(
 /// The sweep under way, as its `until` and cursor (test checks).
 #[cfg(test)]
 pub(crate) fn sweep<M: Memory>(view: &Pages<'_, M>, young: Young) -> Option<(u32, u64)> {
-    head(view, young).sweep.map(|s| (s.until, s.at))
+    head(view, young).sweep_bounds()
 }
 
 /// Every key as a change of one, for folding into the tree.
