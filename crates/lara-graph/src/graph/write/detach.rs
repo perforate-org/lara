@@ -10,7 +10,7 @@ use crate::bucket::{Index, LabelBucket};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
-use crate::graph::locate::Found;
+use crate::graph::locate::{Found, Pair};
 use crate::id::{Adjacency, EdgeRef, NodeId, NodeState, Position};
 use crate::input::Order;
 use crate::node::label_bucket_list;
@@ -241,7 +241,19 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let mut found = found;
         for edge in doomed {
             let half = EdgeRef::of(v, label, direction, edge.position());
-            let (theirs, other) = self.first_half_from(v, half, (edge.node(), Position::new(0)));
+            let (theirs, other) = if from == Position::new(0) {
+                // Every earlier entry to the node was removed in this pass: the half is its
+                // first live one, and so is its counterpart.
+                self.first_half_from(v, half, (edge.node(), Position::new(0)))
+            } else {
+                // Positions before `from` may still hold entries to the node (another set
+                // swept them, or none did): pair by rank.
+                let key = LabelBucketKey::of(half).opposite();
+                let theirs = self.present(edge.node(), key);
+                let Pair { other, theirs, .. } =
+                    self.pair_with_theirs(half, found, edge.node(), key, theirs);
+                (theirs, other)
+            };
             let (pair, next, _) = self.take_pair((found, half), (theirs, other));
             removed.push(pair);
             found = next;
