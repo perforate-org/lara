@@ -53,10 +53,11 @@ impl<M: Memory> EdgeStore<M> {
 
     /// Puts an edge to `target` at its planned spot in the bucket `stored` (a new one for
     /// `None`), with `value` for a label with a width, and returns its position and the bucket,
-    /// not yet published. Within reserved memory.
+    /// not yet published. `read` is the bucket as planning read it through its header, if it did.
+    /// Within reserved memory.
     pub(crate) fn insert(
         &mut self,
-        stored: Option<Stored>,
+        (stored, read): (Option<Stored>, Option<&LabelBucket>),
         target: NodeId,
         (spot, batch): (Spot, Option<Batch>),
         value: Option<(Schema, &[u8])>,
@@ -65,7 +66,7 @@ impl<M: Memory> EdgeStore<M> {
             // A plain bucket of a label without values takes the slot alone.
             (Some(Stored::Plain(slots)), None) => self.insert_plain(slots, target, (spot, batch)),
             (None, None) => self.insert_plain(Descriptor::EMPTY, target, (spot, batch)),
-            (stored, value) => self.insert_resolved(stored, target, (spot, batch), value),
+            (stored, value) => self.insert_resolved((stored, read), target, (spot, batch), value),
         }
     }
 
@@ -75,14 +76,15 @@ impl<M: Memory> EdgeStore<M> {
     #[inline(never)]
     fn insert_resolved(
         &mut self,
-        stored: Option<Stored>,
+        (stored, read): (Option<Stored>, Option<&LabelBucket>),
         target: NodeId,
         (spot, batch): (Spot, Option<Batch>),
         value: Option<(Schema, &[u8])>,
     ) -> (Position, LabelBucket) {
-        let mut bucket = match stored {
-            Some(stored) => LabelBucket::resolve(&self.store.pages(), stored),
-            None => LabelBucket::plain(Descriptor::EMPTY),
+        let mut bucket = match (read, stored) {
+            (Some(bucket), _) => *bucket,
+            (None, Some(stored)) => LabelBucket::resolve(&self.store.pages(), stored),
+            (None, None) => LabelBucket::plain(Descriptor::EMPTY),
         };
         bucket = match value {
             // A bucket of a label with values but no value plane yet (new, or made before the
@@ -144,7 +146,10 @@ impl<M: Memory> EdgeStore<M> {
 impl<M: Memory> EdgeView<'_, M> {
     /// Where an edge to `target` goes in the bucket `stored`, and the block batch its append
     /// completes, if any; fails for a bucket without a free position. `bucket` names the bucket
-    /// for `cursor`, which a run of fresh targets into one bucket shares.
+    /// for `cursor`, which a run of fresh targets into one bucket shares. Leaves the bucket in
+    /// `read` when that took reading its header, so that the insert reads it no more (a hub's
+    /// half read it twice, about 150 instructions each). Left in place: carried in the result,
+    /// the bucket made the planned halves a `memory.copy` on wasm, and hub inserts 40% costlier.
     #[inline]
     pub(crate) fn plan(
         &self,
@@ -152,9 +157,12 @@ impl<M: Memory> EdgeView<'_, M> {
         bucket: (NodeId, LabelBucketKey),
         (target, placement): (NodeId, Placement),
         between: Between,
-        cursor: Option<&mut HoleCursor>,
+        (cursor, read): (Option<&mut HoleCursor>, &mut Option<LabelBucket>),
     ) -> Result<(Spot, Option<Batch>), Error> {
         let b = LabelBucket::resolve(&self.pages(), stored);
+        if let Stored::Extended(_) = stored {
+            *read = Some(b);
+        }
         if b.slots.stored() == u32::MAX {
             return Err(Error::AddressSpaceExhausted);
         }

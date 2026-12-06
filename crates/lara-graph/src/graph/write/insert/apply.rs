@@ -89,12 +89,13 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let n = u32::try_from(N).map_err(|_| Error::AddressSpaceExhausted)?;
         // Each half's spot, and the block batch of an append that completes a block of a hub's
         // bucket: planned now, so that its pages are reserved with the rest.
+        let mut reads: [Option<LabelBucket>; N] = [None; N];
         let planned: [Result<(Spot, Option<Batch>), Error>; N] = core::array::from_fn(|i| {
             plan(
                 &self.edge_view(),
                 (&halves, &places, i),
                 also.between,
-                &mut cursor,
+                (&mut cursor, reads.get_mut(i)),
             )
         });
         if let Some(Err(error)) = planned.iter().find(|p| p.is_err()) {
@@ -121,8 +122,13 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             };
             touched = Some(half.node);
             let (spot, batch) = spots.next().unwrap_or_else(|| corrupt("an admitted half"));
-            let (edge, place) =
-                self.insert_half_place(half, place, (spot, batch), schema.map(|s| (s, value)));
+            // The bucket as planned holds still: an earlier half's insert touches only its own
+            // bucket, never this one's header.
+            let (edge, place) = self.insert_half_place(
+                (half, place, reads.get(i).and_then(Option::as_ref)),
+                (spot, batch),
+                schema.map(|s| (s, value)),
+            );
             if let Some(slot) = updated.get_mut(i) {
                 *slot = place;
             }
@@ -184,13 +190,12 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Applies one admitted half within reserved memory. Cannot fail.
     pub(super) fn insert_half_place(
         &mut self,
-        half: Half,
-        place: Place<L>,
+        (half, place, read): (Half, Place<L>, Option<&LabelBucket>),
         spot: (Spot, Option<Batch>),
         value: Option<(Schema, &[u8])>,
     ) -> (EdgeRef, Option<Place<L>>) {
         let stored = place.stored();
-        let (at, bucket) = self.edges.insert(stored, half.target, spot, value);
+        let (at, bucket) = self.edges.insert((stored, read), half.target, spot, value);
         let updated = self.finish_place(half, place, bucket);
         (
             EdgeRef::of(half.node, half.key.label, half.key.direction, at),
@@ -232,7 +237,10 @@ fn plan<M: Memory, L: Layout, const N: usize>(
     edges: &EdgeView<'_, M>,
     (halves, places, i): (&[Half; N], &[Place<L>; N], usize),
     beside: Between,
-    cursor: &mut Option<(usize, &mut HoleCursor)>,
+    (cursor, read): (
+        &mut Option<(usize, &mut HoleCursor)>,
+        Option<&mut Option<LabelBucket>>,
+    ),
 ) -> Result<(Spot, Option<Batch>), Error> {
     let (Some(half), Some(place)) = (halves.get(i), places.get(i)) else {
         corrupt("an admitted half");
@@ -250,11 +258,14 @@ fn plan<M: Memory, L: Layout, const N: usize>(
         Some((at, cursor)) if *at == i => Some(&mut **cursor),
         _ => None,
     };
+    let Some(read) = read else {
+        corrupt("an admitted half");
+    };
     edges.plan(
         stored,
         (half.node, half.key),
         (half.target, half.placement),
         between,
-        cursor,
+        (cursor, read),
     )
 }
