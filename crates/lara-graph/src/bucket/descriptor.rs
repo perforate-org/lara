@@ -443,7 +443,8 @@ impl Descriptor {
     /// The end of the positions a bucket's index covers, its complete blocks; `None` for a bucket
     /// too small to have an index.
     pub(crate) fn indexed_end(&self) -> Option<u32> {
-        indexed_end(self.stored()).filter(|_| matches!(self, Self::Paged(_)))
+        // The complete blocks reach the threshold with the stored count: it is a whole block.
+        self.blocks_end().filter(|&end| end >= INDEXED_FROM)
     }
 
     /// The end of a paged bucket's complete blocks, which an index built for lookups covers below
