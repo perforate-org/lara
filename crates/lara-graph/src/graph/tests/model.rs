@@ -5,6 +5,7 @@
 //! of the same edge, through holes, reused holes and compaction moves.
 
 use super::*;
+use crate::input::EdgeKind;
 
 /// xorshift64*: deterministic, dependency-free randomness.
 pub(super) struct Rng(pub(super) u64);
@@ -189,6 +190,27 @@ impl Model {
     }
 
     /// The value edge `id` of `label` reads as.
+    /// Places both halves of the edge `id`.
+    fn add(&mut self, halves: Halves, id: u64) {
+        let (source, target) = (halves.canonical(), halves.other());
+        self.place(
+            source,
+            Slot {
+                other: target.node().index(),
+                id,
+            },
+        );
+        if target != source {
+            self.place(
+                target,
+                Slot {
+                    other: source.node().index(),
+                    id,
+                },
+            );
+        }
+    }
+
     fn expected(&self, id: u64, label: EdgeLabel) -> Vec<u8> {
         let width = usize::from(self.widths.get(&label).copied().unwrap_or(0));
         self.values
@@ -314,6 +336,7 @@ fn random_step<M: Memory, L: Layout>(
                 model_remove(g, model, half);
             }
         }
+        Some(_) | None if rng.below(8) == 0 => model_insert_batch(g, model, rng, n),
         Some(_) | None => model_insert(g, model, rng, n),
     }
 }
@@ -392,22 +415,60 @@ fn model_insert<M: Memory, L: Layout>(
         assert_eq!(halves.canonical().direction(), Direction::Undirected);
         halves
     };
-    let (source, target) = (halves.canonical(), halves.other());
-    model.place(
-        source,
-        Slot {
-            other: target.node().index(),
-            id,
-        },
-    );
-    if target != source {
-        model.place(
-            target,
-            Slot {
-                other: source.node().index(),
-                id,
-            },
-        );
+    model.add(halves, id);
+}
+
+/// A few edges under one label in one [`Graph::add_edges_with`]: directed and undirected ones,
+/// self-loops and repeated ends among them, each placed as [`Graph::add_edge_with`] places it.
+fn model_insert_batch<M: Memory, L: Layout>(
+    g: &mut Graph<M, L>,
+    model: &mut Model,
+    rng: &mut Rng,
+    n: u32,
+) {
+    let label = l(u16::try_from(rng.below(3)).unwrap());
+    let count = 2 + rng.below(5);
+    let ends: Vec<(u32, u32, EdgeKind)> = (0..count)
+        .map(|_| {
+            let from = if rng.below(8) == 0 {
+                proxy(rng.below(PROXIES))
+            } else {
+                rng.below(n)
+            };
+            let kind = if rng.below(3) == 0 {
+                EdgeKind::Undirected
+            } else {
+                EdgeKind::Directed
+            };
+            (from, rng.below(3), kind)
+        })
+        .collect();
+    if ends
+        .iter()
+        .any(|&(from, to, _)| model.blocked(from).or(model.blocked(to)).is_some())
+    {
+        return;
+    }
+    let values: Vec<Vec<u8>> = ends.iter().map(|_| model.fresh_value(label, rng)).collect();
+    let edges: Vec<Edge<'_>> = ends
+        .iter()
+        .zip(&values)
+        .map(|(&(from, to, kind), value)| {
+            match kind {
+                EdgeKind::Directed => Edge::directed(v(from), label, v(to)),
+                EdgeKind::Undirected => Edge::undirected(v(from), label, v(to)),
+            }
+            .value(value)
+        })
+        .collect();
+    let added = g.add_edges_with(&edges, placement_of(label)).unwrap();
+    for (halves, value) in added.into_iter().zip(values) {
+        let id = model.next_id;
+        model.next_id += 1;
+        if !value.is_empty() {
+            model.values.insert(id, value);
+        }
+        model.add(halves, id);
     }
 }
 
