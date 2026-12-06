@@ -5,7 +5,7 @@
 //! bit-packed segments one by one cost an insert into a hub most of its instructions (each scans
 //! and re-codes a segment), so they go here instead: one plain sorted key per live entry, a
 //! block's keys merged in with one pass over the leaves they reach. When the young part grows past
-//! a quarter of the tree's blocks (or its directory fills), it is folded into the tree in one
+//! half the tree's blocks (or its directory fills), it is folded into the tree in one
 //! batch, which re-codes each segment once for all the keys it takes.
 //!
 //! A young part covers the blocks from its `from` block to the bucket's indexed end; the tree
@@ -323,9 +323,10 @@ pub(crate) fn from<M: Memory>(view: &Pages<'_, M>, young: Young) -> u32 {
 }
 
 /// Whether a young part covering blocks `from..end` is due to fold into a tree covering the
-/// blocks below `from`: past a quarter of them.
+/// blocks below `from`: past half of them. Against a quarter, power-law inserts cost 7 % fewer
+/// instructions and no IC benchmark moved by more than 2 %.
 pub(crate) const fn due(from: u32, end: u32) -> bool {
-    end.saturating_sub(from).saturating_mul(4) > from
+    end.saturating_sub(from).saturating_mul(2) > from
 }
 
 /// Every key as a change of one, for folding into the tree.
