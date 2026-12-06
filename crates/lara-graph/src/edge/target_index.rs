@@ -57,8 +57,13 @@ pub(crate) struct Batch {
 enum Work {
     /// Into the tree, with the young part's, if any: planned, its pages counted.
     Fold(target_index::Plan),
-    /// Into the young part, sorted, taking `pages`.
-    Young { keys: Vec<u64>, pages: u32 },
+    /// Into the young part, sorted, taking `pages` with the sweep step, if any, that comes with
+    /// it: the step's keys go from the young part into the tree, planned.
+    Young {
+        keys: Vec<u64>,
+        pages: u32,
+        step: Option<(young::Step, target_index::Plan)>,
+    },
 }
 
 impl Batch {
@@ -109,7 +114,7 @@ impl<M: Memory> EdgeStore<M> {
                 let key = target_index::key_at(target, at);
                 match (root, bucket.index.young()) {
                     (Some(root), Some(young))
-                        if key.1 >= young::from(&self.store.pages(), young) =>
+                        if young::side(&self.store.pages(), young, key) == young::Side::Young =>
                     {
                         let added = reserved(young::add(
                             &mut self.store,
@@ -148,7 +153,7 @@ impl<M: Memory> EdgeStore<M> {
                 }
                 Index::of(root)
             }
-            Work::Young { keys, .. } => {
+            Work::Young { keys, step, .. } => {
                 let Some(root) = bucket.index.tree() else {
                     corrupt("a young index without a tree");
                 };
@@ -158,6 +163,17 @@ impl<M: Memory> EdgeStore<M> {
                     block,
                     &keys,
                 ));
+                let root = match step {
+                    Some((step, plan)) => {
+                        let Some(root) = reserved(target_index::commit(&mut self.store, plan))
+                        else {
+                            corrupt("a sweep step that emptied the tree");
+                        };
+                        young::swept(&mut self.store, young, &step);
+                        root
+                    }
+                    None => root,
+                };
                 Index::with_young(root, Some(young))
             }
         }
@@ -187,11 +203,11 @@ impl<M: Memory> EdgeStore<M> {
         let view = self.store.pages();
         let block = end / BLOCK;
         let young = bucket.index.young();
-        // The young part takes the block while it stays small beside the tree; a bucket with no
-        // tree yet, or a young part grown past its share, goes into the tree at once.
-        let kept = bucket.index.tree().and_then(|_| {
-            let from = young.map_or(block, |y| young::from(&view, y));
-            if young::due(from, block + 1) {
+        // The young part takes the block, and a sweep moves its keys on into the tree a leaf at a
+        // time; a bucket with no tree yet, or with no room left in the young part's directory,
+        // goes into the tree at once, as does a first block that would outgrow the tree.
+        let kept = bucket.index.tree().and_then(|root| {
+            if young.is_none() && young::due(block, block + 1) {
                 return None;
             }
             let mut keys: Vec<u64> = changes
@@ -200,7 +216,14 @@ impl<M: Memory> EdgeStore<M> {
                 .collect();
             keys.sort_unstable();
             let pages = young::pages_to_add(&view, young, &keys)?;
-            Some(Work::Young { keys, pages })
+            let step = young
+                .and_then(|y| young::step(&view, y, block))
+                .map(|step| {
+                    let plan = target_index::plan(&view, Some(root), step.changes());
+                    (step, plan)
+                });
+            let pages = pages + step.as_ref().map_or(0, |(_, plan)| plan.pages());
+            Some(Work::Young { keys, pages, step })
         });
         let work = kept.unwrap_or_else(|| {
             if let Some(young) = young {

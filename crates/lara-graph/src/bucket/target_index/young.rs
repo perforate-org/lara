@@ -5,11 +5,18 @@
 //! bit-packed segments one by one cost an insert into a hub most of its instructions (each scans
 //! and re-codes a segment), so they go here instead: one plain sorted key per live entry, a
 //! block's keys merged in with one pass over the leaves they reach. When the young part grows past
-//! half the tree's blocks (or its directory fills), it is folded into the tree in one
-//! batch, which re-codes each segment once for all the keys it takes.
+//! half the tree's blocks (or past half its directory), a sweep moves its keys into the tree, one
+//! leaf's worth with each block that completes after: in key order, from a cursor in the head.
+//! Folding them all at once re-coded the whole tree within one insert, a pause in proportion to
+//! the hub's degree (15 ms at 300k edges); a step re-codes only the segments one leaf's keys reach.
+//! Should the directory fill all the same, the young part is folded at once.
 //!
 //! A young part covers the blocks from its `from` block to the bucket's indexed end; the tree
-//! covers the blocks below `from`.
+//! covers the blocks below `from`. A sweep moves the keys of the blocks below its `until`, the
+//! blocks there when it began: the tree also holds those of them below its cursor. For each
+//! target, the tree's blocks thus stay below the young part's, which lookups that go through the
+//! tree first and then the young part rely on ([`Side`]). A finished sweep leaves `from` at its
+//! `until`.
 //!
 //! On the IC a read costs far more than searching what it read, so a lookup reads the head with
 //! the first leaf entries at once, and searches a long run by probing until a window of it is
@@ -23,15 +30,23 @@
 //! ----------------------------------------
 //! Leaf count                      ↕ 2 bytes
 //! ----------------------------------------
-//! Reserved space                  ↕ 2 bytes
+//! Sweeping (0 or 1)               ↕ 1 byte
+//! ----------------------------------------
+//! Reserved space                  ↕ 1 byte
 //! ----------------------------------------
 //! Lowest target held              ↕ 4 bytes
 //! ----------------------------------------
 //! Highest target held             ↕ 4 bytes
-//! ---------------------------------------- <- Offset 16
+//! ----------------------------------------
+//! Sweep: blocks it moves (`until`) ↕ 4 bytes
+//! ----------------------------------------
+//! Sweep: cursor key               ↕ 8 bytes
+//! ----------------------------------------
+//! Reserved space                  ↕ 4 bytes
+//! ---------------------------------------- <- Offset 32
 //! Leaf entry 0: first key (8 bytes), page (4), key count (2), reserved (2)
 //! ...
-//! Leaf entry 254
+//! Leaf entry 253
 //! ----------------------------------------
 //! ```
 //!
@@ -51,7 +66,7 @@ mod lookup;
 mod write;
 
 pub(crate) use lookup::{last_block, nth, rank, visit_blocks};
-pub(crate) use write::{add, pages_to_add, remove};
+pub(crate) use write::{add, pages_to_add, remove, swept};
 
 use super::Change;
 #[cfg(test)]
@@ -64,7 +79,7 @@ use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 use core::num::NonZeroU32;
 
-const HEAD_BYTES: usize = 16;
+const HEAD_BYTES: usize = 32;
 const ENTRY_BYTES: usize = 16;
 const KEY_BYTES: usize = 8;
 /// Leaves a directory page lists.
@@ -73,6 +88,8 @@ const MOST_LEAVES: usize = (PAGE_BYTES - HEAD_BYTES) / ENTRY_BYTES;
 const PAGE_BYTES: usize = super::leaf::LEAF_BYTES;
 /// Keys a leaf page holds.
 const LEAF_KEYS: usize = crate::store::scale::Scale::pick(16, PAGE_BYTES / KEY_BYTES);
+/// Leaves a sweep step moves.
+const LEAVES_PER_STEP: usize = 2;
 /// Keys a leaf is cut to when it overflows, leaving room for the blocks that follow.
 const SPLIT_KEYS: usize = LEAF_KEYS * 3 / 4;
 
@@ -186,6 +203,13 @@ impl Directory<'_> {
         self.leaf(i).first
     }
 
+    /// The first leaf that can hold a key: the last whose first key is below it, or the first.
+    fn route_before(&self, key: u64) -> usize {
+        self.entries
+            .partition_point(|&e| Leaf::decode(e).first < key)
+            .saturating_sub(1)
+    }
+
     /// The leaf a key is routed to: the last whose first key is at or below it, or the first.
     fn route(&self, key: u64) -> usize {
         self.entries
@@ -204,6 +228,24 @@ struct Head {
     /// The lowest and highest targets ever added: `low > high` while none were.
     low: u32,
     high: u32,
+    /// The sweep under way, if any.
+    sweep: Option<Sweep>,
+}
+
+/// A sweep moving a young part's keys into the tree a leaf at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Sweep {
+    /// The keys of the blocks below this, there when the sweep began, are the ones it moves.
+    until: u32,
+    /// Those of them below this key have moved.
+    at: u64,
+}
+
+/// Which part of an index holds an entry's key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Tree,
+    Young,
 }
 
 impl Head {
@@ -213,27 +255,60 @@ impl Head {
             leaves,
             low: u32::MAX,
             high: 0,
+            sweep: None,
         }
     }
 
     fn decode(bytes: [u8; HEAD_BYTES]) -> Self {
-        let [f0, f1, f2, f3, n0, n1, _, _, l0, l1, l2, l3, h0, h1, h2, h3] = bytes;
+        let words = bytes.as_chunks::<4>().0;
+        let word = |i: usize| words.get(i).copied().map_or(0, u32::from_le_bytes);
+        let [from, count, low, high, until, at_low, at_high] = core::array::from_fn(word);
+        let [n0, n1, sweeping, _] = count.to_le_bytes();
         Self {
-            from: u32::from_le_bytes([f0, f1, f2, f3]),
+            from,
             leaves: usize::from(u16::from_le_bytes([n0, n1])),
-            low: u32::from_le_bytes([l0, l1, l2, l3]),
-            high: u32::from_le_bytes([h0, h1, h2, h3]),
+            low,
+            high,
+            sweep: (sweeping != 0).then(|| Sweep {
+                until,
+                at: (u64::from(at_high) << 32) | u64::from(at_low),
+            }),
         }
     }
 
     fn encode(self) -> [u8; HEAD_BYTES] {
-        let [f0, f1, f2, f3] = self.from.to_le_bytes();
         let [n0, n1] = u16::try_from(self.leaves)
             .unwrap_or_else(|_| corrupt("young leaves"))
             .to_le_bytes();
-        let [l0, l1, l2, l3] = self.low.to_le_bytes();
-        let [h0, h1, h2, h3] = self.high.to_le_bytes();
-        [f0, f1, f2, f3, n0, n1, 0, 0, l0, l1, l2, l3, h0, h1, h2, h3]
+        let (sweeping, Sweep { until, at }) = match self.sweep {
+            Some(sweep) => (1, sweep),
+            None => (0, Sweep { until: 0, at: 0 }),
+        };
+        let [a0, a1, a2, a3, a4, a5, a6, a7] = at.to_le_bytes();
+        let words = [
+            self.from,
+            u32::from_le_bytes([n0, n1, sweeping, 0]),
+            self.low,
+            self.high,
+            until,
+            u32::from_le_bytes([a0, a1, a2, a3]),
+            u32::from_le_bytes([a4, a5, a6, a7]),
+        ];
+        let mut out = [0; HEAD_BYTES];
+        for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *chunk = word.to_le_bytes();
+        }
+        out
+    }
+
+    /// Which part holds `key`: the tree its blocks below `from`, and a sweep's moved keys.
+    fn side(self, key: u64) -> Side {
+        let block = parts(key).1;
+        match self.sweep {
+            _ if block < self.from => Side::Tree,
+            Some(s) if block < s.until && key < s.at => Side::Tree,
+            Some(_) | None => Side::Young,
+        }
     }
 
     /// Whether keys to `target` can be here.
@@ -317,7 +392,8 @@ fn write_keys<M: Memory>(store: &mut PageStore<M>, page: PageId, from: usize, ke
     store.write(offset(page, from * KEY_BYTES), &bytes);
 }
 
-/// The first block a young part covers.
+/// The first block a young part covers (test checks).
+#[cfg(test)]
 pub(crate) fn from<M: Memory>(view: &Pages<'_, M>, young: Young) -> u32 {
     head(view, young).from
 }
@@ -327,6 +403,124 @@ pub(crate) fn from<M: Memory>(view: &Pages<'_, M>, young: Young) -> u32 {
 /// instructions and no IC benchmark moved by more than 2 %.
 pub(crate) const fn due(from: u32, end: u32) -> bool {
     end.saturating_sub(from).saturating_mul(2) > from
+}
+
+/// Which part of an index with this young part holds the entry to `target` in `block`.
+pub(crate) fn side<M: Memory>(
+    view: &Pages<'_, M>,
+    young: Young,
+    (target, block): (u32, u32),
+) -> Side {
+    head(view, young).side(key_of(target, block))
+}
+
+/// One step of a sweep: its keys from the cursor up to `stop` (the end when `None`), those of one
+/// leaf when planned and any copies of its last key in the leaves after, as changes for the tree.
+pub(crate) struct Step {
+    sweep: Sweep,
+    stop: Option<u64>,
+    changes: Vec<Change>,
+}
+
+impl Step {
+    /// What the step brings into the tree, sorted.
+    pub(crate) fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// Whether a key moves in this step.
+    fn moves(&self, key: u64) -> bool {
+        key >= self.sweep.at
+            && self.stop.is_none_or(|stop| key < stop)
+            && parts(key).1 < self.sweep.until
+    }
+}
+
+/// The step of a sweep that completing `block` brings: the next of the sweep under way, or the
+/// first of one the young part is due for; `None` when there is none.
+pub(crate) fn step<M: Memory>(view: &Pages<'_, M>, young: Young, block: u32) -> Option<Step> {
+    with_directory(view, young, |dir| {
+        let sweep = match dir.head.sweep {
+            Some(sweep) => sweep,
+            None if due(dir.head.from, block.saturating_add(1))
+                || dir.leaves() > MOST_LEAVES / 2 =>
+            {
+                Sweep {
+                    until: block,
+                    at: 0,
+                }
+            }
+            None => return None,
+        };
+        // The first leaf that can hold the cursor's key: copies of a key can run over leaves.
+        let i = dir.route_before(sweep.at);
+        let mut step = Step {
+            sweep,
+            stop: stop_after(
+                view,
+                dir,
+                (i + LEAVES_PER_STEP - 1).min(dir.leaves().saturating_sub(1)),
+                sweep.at,
+            ),
+            changes: Vec::new(),
+        };
+        step.changes = moving(view, dir, i, &step);
+        Some(step)
+    })
+}
+
+/// Where a step from `at`, starting in leaf `i`, ends: where the next leaf begins, past all
+/// copies of a key that runs on into it (or that it begins with, at the cursor), so that an
+/// entry's key is moved whole, never split between the tree and the young part.
+fn stop_after<M: Memory>(
+    view: &Pages<'_, M>,
+    dir: &Directory<'_>,
+    i: usize,
+    at: u64,
+) -> Option<u64> {
+    let next = (i + 1 < dir.leaves()).then(|| dir.first(i + 1))?;
+    let last = with_keys(view, dir.leaf(i), |keys| {
+        keys.last().copied().map(u64::from_le_bytes)
+    });
+    if next == at || last.is_some_and(|last| last >= next) {
+        next.checked_add(1)
+    } else {
+        Some(next)
+    }
+}
+
+/// The keys `step` moves, from leaf `i` on, as changes of one.
+fn moving<M: Memory>(
+    view: &Pages<'_, M>,
+    dir: &Directory<'_>,
+    i: usize,
+    step: &Step,
+) -> Vec<Change> {
+    let mut changes = Vec::new();
+    for j in i..dir.leaves() {
+        let l = dir.leaf(j);
+        if j > i && step.stop.is_some_and(|b| l.first >= b) {
+            break;
+        }
+        with_keys(view, l, |keys| {
+            changes.extend(
+                keys.iter()
+                    .map(|&k| u64::from_le_bytes(k))
+                    .filter(|&k| step.moves(k))
+                    .map(|k| Change {
+                        key: parts(k),
+                        delta: 1,
+                    }),
+            );
+        });
+    }
+    changes
+}
+
+/// The sweep under way, as its `until` and cursor (test checks).
+#[cfg(test)]
+pub(crate) fn sweep<M: Memory>(view: &Pages<'_, M>, young: Young) -> Option<(u32, u64)> {
+    head(view, young).sweep.map(|s| (s.until, s.at))
 }
 
 /// Every key as a change of one, for folding into the tree.

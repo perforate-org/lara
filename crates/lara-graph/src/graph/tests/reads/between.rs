@@ -122,6 +122,7 @@ fn edges_between_two_nodes_match_a_filter_of_either_end() {
                 .unwrap(),
         );
     }
+    check(&g);
     // Holes: every fifth edge goes.
     for h in halves.iter().step_by(5) {
         g.remove_edge(h.canonical()).unwrap();
