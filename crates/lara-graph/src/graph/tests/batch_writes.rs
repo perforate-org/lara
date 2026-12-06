@@ -367,3 +367,77 @@ fn bulk_load_writes_values() {
         );
     }
 }
+
+/// Hubs with an index, three of them, one with holes; every edge in and out of a hub.
+fn indexed_hubs() -> TestGraph {
+    let mut g = Backing::default().create(2400);
+    let mut setup = Vec::new();
+    for hub in 0..3 {
+        for small in 3..2300 {
+            setup.push(Edge::directed(v(hub), l(0), v(small)));
+            setup.push(Edge::directed(v(small), l(0), v(hub)));
+        }
+    }
+    g.add_edges_with(&setup, Placement::Append).unwrap();
+    for position in (0..600).step_by(3) {
+        g.remove_edge(EdgeRef::new(v(0), l(0).outgoing(), Position::new(position)))
+            .unwrap();
+    }
+    g
+}
+
+/// A batch through hubs with an index, between them and beside small buckets: each edge where
+/// one by one puts it, the hubs' headers written once the batch is done.
+#[test]
+fn add_edges_through_indexed_hubs_matches_one_by_one() {
+    let edges: Vec<Edge<'_>> = (0..900u32)
+        .map(|i| {
+            let hub = v(i % 3);
+            let small = v(2300 + i % 97);
+            match i % 7 {
+                0 => Edge::directed(hub, l(0), v((i + 1) % 3)),
+                1 | 2 => Edge::directed(small, l(0), hub),
+                3 => Edge::directed(small, l(0), v(2300 + (i * 5) % 97)),
+                _ => Edge::directed(hub, l(0), small),
+            }
+        })
+        .collect();
+    let mut batch = indexed_hubs();
+    let mut one = indexed_hubs();
+    let batched = batch.add_edges(&edges).unwrap();
+    let one_by_one: Vec<Halves> = edges.iter().map(|&e| one.add_edge(e).unwrap()).collect();
+    assert_eq!(batched, one_by_one);
+    check(&batch);
+    for node in 0..2400 {
+        for direction in [Direction::Outgoing, Direction::Incoming] {
+            assert_eq!(
+                edges_on(&batch, v(node), l(0), direction),
+                edges_on(&one, v(node), l(0), direction),
+                "node {node} {direction:?}"
+            );
+        }
+    }
+}
+
+/// A batch that fails partway through hubs with an index leaves the edges before the failure
+/// in, the hubs' headers written.
+#[test]
+fn add_edges_failing_beside_indexed_hubs_keeps_the_prefix() {
+    let mut g = indexed_hubs();
+    let gone = v(2399);
+    g.begin_delete(gone).unwrap();
+    let edges: Vec<Edge<'_>> = (0..40u32)
+        .map(|i| Edge::directed(v(2300 + i), l(0), v(i % 3)))
+        .chain([Edge::directed(gone, l(0), v(0))])
+        .collect();
+    let error = g.add_edges(&edges).unwrap_err();
+    assert_eq!(error.index(), 40);
+    assert_eq!(*error.error(), Error::Deleting(gone));
+    for hub in 0..3 {
+        assert_eq!(
+            g.degree(v(hub), l(0).incoming()).unwrap(),
+            2297 + 14 - u32::from(hub > 0)
+        );
+    }
+    check(&g);
+}

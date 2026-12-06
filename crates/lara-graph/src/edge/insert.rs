@@ -163,6 +163,19 @@ impl<M: Memory> EdgeView<'_, M> {
         if let Stored::Extended(_) = stored {
             *read = Some(b);
         }
+        self.plan_in(&b, bucket, (target, placement), between, cursor)
+    }
+
+    /// [`Self::plan`] in `b`, the bucket as it stands.
+    #[inline]
+    pub(crate) fn plan_in(
+        &self,
+        b: &LabelBucket,
+        bucket: (NodeId, LabelBucketKey),
+        (target, placement): (NodeId, Placement),
+        between: Between,
+        cursor: Option<&mut HoleCursor>,
+    ) -> Result<(Spot, Option<Batch>), Error> {
         if b.slots.stored() == u32::MAX {
             return Err(Error::AddressSpaceExhausted);
         }
@@ -172,12 +185,12 @@ impl<M: Memory> EdgeView<'_, M> {
                     && between == Between::Nothing
                     && matches!(b.slots, Descriptor::Paged(_)) =>
             {
-                self.edges.next_hole(&b, bucket, cursor)
+                self.edges.next_hole(b, bucket, cursor)
             }
-            _ => self.edges.spot_for(&b, target, placement, between),
+            _ => self.edges.spot_for(b, target, placement, between),
         };
         let batch = match spot {
-            Spot::End => self.edges.batch_for(&b, target),
+            Spot::End => self.edges.batch_for(b, target),
             Spot::Hole(_) => None,
         };
         Ok((spot, batch))

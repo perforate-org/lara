@@ -1,14 +1,17 @@
 //! Inserting edges: every half or none, each with its value when the label has a width.
 //!
 //! [`append`] takes the common directed insert on a short path; otherwise [`admit`] checks an
-//! insert before anything changes, [`apply`] plans, reserves and writes its halves, [`batch`] runs [`Graph::add_edges`] over the caches in [`cache`].
+//! insert before anything changes, [`apply`] plans, reserves and writes its halves, [`batch`] runs
+//! [`Graph::add_edges`] over the caches in [`cache`] and the hub buckets [`held`] keeps.
 
 mod admit;
 mod append;
 mod apply;
 mod batch;
-
 mod cache;
+mod held;
+
+use held::GeneralPath;
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::stored::Stored;
@@ -73,7 +76,8 @@ fn add_edge<S: GraphMemories, L: Layout>(
             let mut cached = [None; 2];
             if edge.bytes().is_empty()
                 && graph.value_schema(edge.label(), edge.bytes()) == Ok(None)
-                && let Some([first, second]) = graph.append_short(&halves, &mut cached, None)
+                && let Some([first, second]) =
+                    graph.append_short(&halves, &mut cached, GeneralPath::new(None))
             {
                 return Ok(Halves::of(first, second));
             }

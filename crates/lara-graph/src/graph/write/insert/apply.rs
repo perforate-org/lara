@@ -19,7 +19,7 @@ use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
 
 /// Each half's spot, and the block batch of an append that completes a block of a hub's bucket.
-type Spots<const N: usize> = [(Spot, Option<Batch>); N];
+pub(super) type Spots<const N: usize> = [(Spot, Option<Batch>); N];
 
 /// What an insert reserves besides its own halves: the extents and list pages of a half the
 /// short path places beside it.
@@ -33,11 +33,16 @@ pub(super) struct Also {
 }
 
 impl Also {
-    const NOTHING: Self = Self {
+    pub(super) const NOTHING: Self = Self {
         extents: 0,
         lists: 0,
         between: Between::Unknown,
     };
+
+    /// What the other half's bucket tells of the edges between the two ends.
+    pub(super) const fn between(self) -> Between {
+        self.between
+    }
 
     /// `extents` extents and `lists` list pages, of the other half of an edge, whose bucket tells
     /// `between`.
@@ -137,6 +142,25 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         Ok((out, updated))
     }
 
+    /// Inserts `general` at `there` the general way, finding holes with `holes` if any and
+    /// reserving besides it what `also` takes; fails, changing nothing, on any error.
+    pub(super) fn insert_general(
+        &mut self,
+        (general, there): (&Half, Place<L>),
+        holes: Option<&mut HoleCursor>,
+        also: Also,
+    ) -> Option<EdgeRef> {
+        let ([edge], _) = self
+            .insert_halves_reserving(
+                [*general],
+                (&[], &[Some(there)]),
+                holes.map(|cursor| (0, cursor)),
+                also,
+            )
+            .ok()?;
+        Some(edge)
+    }
+
     /// Fails with [`Error::StaleValues`] when a half's bucket holds values in an older version
     /// than `schema`'s: a label never changed has none, so only changed labels pay the header read.
     /// Kept out of line, so that the insert path it sits on compiles as before.
@@ -166,7 +190,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 
     /// Reserves the pages every half and its planned block batches can take.
     #[inline]
-    fn reserve_halves<const N: usize>(
+    pub(super) fn reserve_halves<const N: usize>(
         &mut self,
         width: Option<Width>,
         n: u32,
