@@ -18,6 +18,8 @@ const SEGMENT_TARGET: usize = 24;
 /// Postings a segment may grow to before it is cut.
 const SEGMENT_MAX: usize = 2 * SEGMENT_TARGET;
 const MAX_K: u32 = 24;
+/// Bytes of code up to which a walk reads a segment onto the stack.
+const STACK_CODE: usize = 248;
 
 /// A coded segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,7 +139,9 @@ fn best_k(postings: &[Posting]) -> u32 {
         _ => 0,
     };
     let mean = span / u64::try_from(postings.len().saturating_sub(1).max(1)).unwrap_or(1);
-    let guess = mean.max(1).ilog2();
+    // Gaps past 2^MAX_K on average take MAX_K: the range must not start above its end, which
+    // would leave k at zero and code each gap in as many bits as it is large.
+    let guess = mean.max(1).ilog2().min(MAX_K);
     (guess.saturating_sub(1)..=(guess + 1).min(MAX_K))
         .min_by_key(|&k| bits(k))
         .unwrap_or(0)
@@ -311,7 +315,9 @@ impl Entry {
                 target += reader.rice(self.k);
             }
             let at = reader.position();
-            let count = self.count(i, reader.fixed(self.c));
+            // Counts of one, the usual case, have no bits to read.
+            let bits = if self.c == 0 { 0 } else { reader.fixed(self.c) };
+            let count = self.count(i, bits);
             let block = block_of(reader.fixed(self.w), self.first.1);
             if f(
                 Posting {
@@ -340,7 +346,18 @@ impl Entry {
     /// Calls `f` with the segment's postings in order, until it returns true.
     #[inline]
     pub(super) fn walk(&self, read: Read<'_>, mut f: impl FnMut(Posting) -> bool) {
-        self.scan(&self.padded(read), |p, _| f(p));
+        // A segment's code is short: read onto the stack, zero-padded, unless it is long.
+        let mut stack = [0u8; STACK_CODE + PADDING];
+        match stack
+            .get_mut(..self.len())
+            .filter(|_| self.len() <= STACK_CODE)
+        {
+            Some(code) => {
+                read(self.offset, code);
+                self.scan(&stack, |p, _| f(p));
+            }
+            None => self.scan(&self.padded(read), |p, _| f(p)),
+        }
     }
 
     /// Checks that the recorded length is where the last posting ends (test checks).

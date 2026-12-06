@@ -288,4 +288,29 @@ fn nth_and_rank_follow_targets_across_leaves() {
     check_target(&store.pages(), root, &model, 7);
 }
 
+/// Postings with wide gaps, blocks and counts code segments longer than a walk reads onto the
+/// stack; they are walked from the heap alike.
+#[test]
+fn long_segment_codes_are_walked() {
+    let mut store = PageStore::format(VecMemory::new()).unwrap();
+    let mut model: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    let changes: Vec<Change> = (0..30u32)
+        .map(|i| {
+            let key = (i * 130_000_000, if i % 2 == 0 { 0 } else { 30_000_000 });
+            let delta = 100_000_000 + i;
+            model.insert(key, delta);
+            Change {
+                key,
+                delta: i64::from(delta),
+            }
+        })
+        .collect();
+    let root = commit_planned(&mut store, None, &changes);
+    check(&store, root, &model);
+    let view = store.pages();
+    for target in [0, 130_000_000, 29 * 130_000_000, 1] {
+        check_target(&view, root.unwrap(), &model, target);
+    }
+}
+
 mod in_place;

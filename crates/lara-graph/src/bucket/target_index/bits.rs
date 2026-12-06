@@ -26,8 +26,13 @@ impl Writer {
 
     /// The low `width` bits of `value` (`width` at most 32).
     pub(super) fn fixed(&mut self, value: u32, width: u32) {
-        let masked = u64::from(value) & ((1u64 << width) - 1);
-        self.word |= masked << self.used;
+        self.put(u64::from(value) & ((1u64 << width) - 1), width);
+    }
+
+    /// `width` bits (at most 32) that `field` holds, none above them.
+    #[inline]
+    fn put(&mut self, field: u64, width: u32) {
+        self.word |= field << self.used;
         self.used += width;
         if self.used >= 32 {
             let [b0, b1, b2, b3, ..] = self.word.to_le_bytes();
@@ -39,8 +44,20 @@ impl Writer {
 
     /// Rice code with parameter `k`: the quotient in unary (ones, then a zero), the remainder in
     /// `k` bits.
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: as a call, a fold's coding paid a sixth of its instructions in calls"
+    )]
+    #[inline(always)]
     pub(super) fn rice(&mut self, value: u32, k: u32) {
         let mut q = value >> k;
+        // The usual code fits one field: the ones, the zero, then the remainder above them.
+        if q + 1 + k <= 32 {
+            let low = u64::from(value) & ((1u64 << k) - 1);
+            let field = ((1u64 << q) - 1) | (low << (q + 1));
+            self.put(field, q + 1 + k);
+            return;
+        }
         while q >= 31 {
             self.fixed(u32::MAX >> 1, 31);
             q -= 31;
@@ -86,6 +103,7 @@ impl<'a> Reader<'a> {
     }
 
     /// At least 57 bits from the current position.
+    #[inline]
     fn window(&self) -> u64 {
         let word = self
             .bytes
@@ -111,7 +129,20 @@ impl<'a> Reader<'a> {
         self.at
     }
 
+    #[expect(
+        clippy::inline_always,
+        reason = "measured: as a call, decoding a segment paid a fifth of its instructions in calls"
+    )]
+    #[inline(always)]
     pub(super) fn rice(&mut self, k: u32) -> u32 {
+        // The usual code lies in one window: the ones, the zero and the remainder read at once.
+        let window = self.window();
+        let ones = window.trailing_ones();
+        if ones + 1 + k <= 57 && ones < 32 {
+            let low = (window >> (ones + 1)) & ((1u64 << k) - 1);
+            self.skip(ones + 1 + k);
+            return ones << k | u32::try_from(low).unwrap_or(0);
+        }
         let mut q = 0u32;
         loop {
             let ones = self.window().trailing_ones().min(32);
