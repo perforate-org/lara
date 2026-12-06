@@ -99,7 +99,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return None;
         };
         match (self.way(first.target, p0), self.way(second.target, p1)) {
-            (Some(w0), Some(w1)) => self.append_both([(first, p0, w0), (second, p1, w1)]),
+            (Some(w0), Some(w1)) => self.append_both(halves, [&p0, &p1], [w0, w1]),
             (Some(w0), None) => self.append_beside((first, p0, w0), (second, p1)),
             (None, Some(w1)) => self
                 .append_beside((second, p1, w1), (first, p0))
@@ -111,7 +111,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Places both halves the short way, once memory for both is reserved.
     fn append_both(
         &mut self,
-        [(first, p0, w0), (second, p1, w1)]: [(&Half, Place<L>, Way); 2],
+        [first, second]: &[Half; 2],
+        [p0, p1]: [&Place<L>; 2],
+        [w0, w1]: [Way; 2],
     ) -> Option<[EdgeRef; 2]> {
         let count = w0.extents() + w1.extents();
         if count > 0
@@ -153,7 +155,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 ),
             )
             .ok()?;
-        Some([self.place_at(short, at, way), edge])
+        Some([self.place_at(short, &at, way), edge])
     }
 
     /// How the short path places a half to `target` at `place`, if it can.
@@ -168,7 +170,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 
     /// Places `half` the short way.
-    fn place_at(&mut self, half: &Half, place: Place<L>, way: Way) -> EdgeRef {
+    fn place_at(&mut self, half: &Half, place: &Place<L>, way: Way) -> EdgeRef {
         match way {
             Way::Listed(entry, append) => {
                 self.write_listed(entry, half.target, append);
@@ -195,7 +197,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             }
             Way::Append(room) => self.append_at(half, room),
             Way::Fresh => {
-                let (edge, _) = self.insert_half_place(*half, place, (Spot::End, None), None);
+                let (edge, _) =
+                    self.insert_half_place((*half, *place, None), (Spot::End, None), None);
                 edge
             }
         }
