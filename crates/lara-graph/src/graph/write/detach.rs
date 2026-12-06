@@ -265,7 +265,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             self.edges
                 .remove_pair((&mut own.bucket, half), (&mut theirs.bucket, other), schema);
         let theirs = (other != half).then(|| {
-            // The first edge found by scanning a hub readies it for the next ones.
+            // A hub that detaches keep scanning gets an index (see `ready_for_lookups`).
             self.ready_for_lookups(&mut theirs);
             Found {
                 bucket: self.publish(theirs.entry, theirs.bucket),

@@ -21,7 +21,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// # Errors
     ///
     /// [`Error::UnknownNode`]. A removal never fails for want of memory: the target index it
-    /// may build for a hub is built only when memory allows.
+    /// may build for a hub (see `Graph::ready_for_lookups`) is built only when memory allows.
     pub fn remove_edge(&mut self, half: EdgeRef) -> Result<Removal, Error> {
         let key = LabelBucketKey::of(half);
         let Some(mut own) = self.find_label_bucket(half.node(), key)? else {

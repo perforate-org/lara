@@ -15,9 +15,9 @@ Edges are directed or undirected, carry an `EdgeLabel` and, if the label declare
 fixed-width value. Positions are stable: removing an edge leaves a hole that a later insert may
 fill, and only an explicit `compact` moves edges. Hubs keep a target index, so pairing an edge's
 two halves and refilling holes do not scan them: a bucket of 8192 edges or more builds one as it
-grows, and a smaller paged one (over 1024) on its first removal, so that hubs only ever added to
-skip the cost. Nodes carry any set of `NodeLabel`s,
-and each label lists its nodes. The crate is `no_std` + `alloc`.
+grows, and a smaller paged one (over 1024) once removals have scanned it 32 times, about what
+building costs, so that hubs only ever added to, or rarely removed from, skip the cost. Nodes
+carry any set of `NodeLabel`s, and each label lists its nodes. The crate is `no_std` + `alloc`.
 
 ## Use in a canister
 

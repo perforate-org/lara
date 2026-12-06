@@ -128,7 +128,7 @@ impl<M: Memory> EdgeStore<M> {
                         Index::Tree { page, depth, .. } => {
                             Index::with_young(Root { page, depth }, young)
                         }
-                        other @ (Index::Empty | Index::Dropped) => other,
+                        other @ (Index::Empty | Index::Dropped | Index::Scanned(_)) => other,
                     },
                 }
             }
@@ -176,7 +176,7 @@ impl<M: Memory> EdgeStore<M> {
             Some(end) => end,
             None if matches!(bucket.slots, Descriptor::Paged(_))
                 && descriptor::indexed_end(next + 1).is_some()
-                && matches!(bucket.index, Index::Empty) =>
+                && matches!(bucket.index, Index::Empty | Index::Scanned(_)) =>
             {
                 0
             }
