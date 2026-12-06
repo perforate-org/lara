@@ -64,8 +64,9 @@
 //! ----------------------------------------
 //! ```
 
+use crate::bucket::LabelBucketKey;
 use crate::bucket::target_index::{BLOCK, INDEXED_FROM};
-use crate::id::{NodeId, Position, Width};
+use crate::id::{Direction, EdgeLabel, NodeId, Position, Width};
 use crate::store::corrupt::corrupt;
 use crate::store::page_store::{ByteClass, EXTENT_BYTES, EXTENT_FREE_BITS, Extent, PAGE_BYTES};
 use crate::store::units::ByteOffset;
@@ -161,6 +162,8 @@ pub(crate) enum Descriptor {
     Run(Run),
     /// More than one page of slots: full pages listed by an index (see `paged`).
     Paged(Paged),
+    /// One key's slots among other keys' in a node's mixed bucket (see `mixed`).
+    Mixed(Mixed),
 }
 
 /// Up to [`PACKED_SLOTS`] slots held where the bucket is listed: as many as its [`Room`] has.
@@ -235,6 +238,41 @@ pub(crate) struct Paged {
     pub(crate) index: Extent,
     pub(crate) stored: u32,
     pub(crate) live: u32,
+}
+
+/// One key's view of a mixed bucket (see `bucket::mixed`): the extent, the key, and the key's slots in use
+/// (tombstones included) and live edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Mixed {
+    pub(crate) extent: Extent,
+    /// The key, kept as its label and direction: a [`LabelBucketKey`]'s padding would make the
+    /// view, and so every descriptor, larger.
+    pub(crate) label: EdgeLabel,
+    pub(crate) direction: Direction,
+    pub(crate) stored: u8,
+    pub(crate) live: u8,
+    /// Where the key's slots were when the view was read: a view lasts one operation, since an
+    /// append to another key can move them.
+    pub(crate) group: Group,
+}
+
+impl Mixed {
+    /// The key whose view it is.
+    pub(crate) const fn key(&self) -> LabelBucketKey {
+        LabelBucketKey {
+            label: self.label,
+            direction: self.direction,
+        }
+    }
+}
+
+/// Where a key's slots are in a mixed bucket: its table entry, the slots of the groups before
+/// it, and the keys in the table, which the slots follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Group {
+    pub(crate) index: u8,
+    pub(crate) start: u8,
+    pub(crate) keys: u8,
 }
 
 impl Run {
@@ -358,8 +396,14 @@ impl Tiny {
 pub(crate) const KIND_TINY: u8 = 0;
 const KIND_RUN: u8 = 1;
 const KIND_PAGED: u8 = 2;
+/// A list entry's reference to a mixed bucket (see `mixed`): listed only, where no paged
+/// bucket's kind is.
+pub(crate) const KIND_MIXED: u8 = KIND_PAGED;
 /// A list entry's reference to a header (`stored`): never a descriptor's kind.
 pub(crate) const KIND_HEADER: u8 = 3;
+/// A list entry's kinds below [`KIND_MIXED`] are those of a descriptor it holds itself, which
+/// `Stored::decode` tests first.
+const _: () = assert!(KIND_TINY < KIND_MIXED && KIND_RUN < KIND_MIXED && KIND_MIXED < KIND_HEADER);
 /// Where a descriptor's kind sits: the top two bits of its last byte.
 pub(crate) const KIND_SHIFT: u32 = 6;
 /// Bits of a run's stored and live counts (at most a page of slots, 1024) and of its width.
@@ -452,7 +496,7 @@ impl Descriptor {
     pub(crate) fn blocks_end(&self) -> Option<u32> {
         match self {
             Self::Paged(_) => Some(self.stored() / BLOCK * BLOCK),
-            Self::Tiny(_) | Self::Run(_) => None,
+            Self::Tiny(_) | Self::Run(_) | Self::Mixed(_) => None,
         }
     }
 
@@ -462,6 +506,7 @@ impl Descriptor {
             Self::Tiny(tiny) => u32::from(tiny.len),
             Self::Run(run) => u32::from(run.stored),
             Self::Paged(paged) => paged.stored,
+            Self::Mixed(mixed) => u32::from(mixed.stored),
         }
     }
 
@@ -478,6 +523,7 @@ impl Descriptor {
             }
             Self::Run(run) => u32::from(run.live),
             Self::Paged(paged) => paged.live,
+            Self::Mixed(mixed) => u32::from(mixed.live),
         }
     }
 
@@ -530,6 +576,7 @@ impl Descriptor {
                     e5 | (KIND_PAGED << KIND_SHIFT),
                 ]
             }
+            Self::Mixed(_) => corrupt("a mixed bucket's key in a header"),
         }
     }
 
@@ -587,6 +634,21 @@ impl Descriptor {
                 ]
             }
             Self::Paged(_) => corrupt("a paged bucket listed without its header"),
+            Self::Mixed(mixed) => {
+                let [e0, e1, e2, e3, e4, e5] = mixed.extent.encode();
+                [
+                    0,
+                    0,
+                    0,
+                    0,
+                    e0,
+                    e1,
+                    e2,
+                    e3,
+                    e4,
+                    e5 | (KIND_MIXED << KIND_SHIFT),
+                ]
+            }
         }
     }
 
@@ -608,6 +670,7 @@ impl Descriptor {
 const _: () = assert!(4 + 4 + EXTENT_BYTES == DESCRIPTOR_BYTES);
 // Every bucket read copies and matches descriptors: a tiny bucket stays within a run's size.
 const _: () = assert!(size_of::<Tiny>() <= size_of::<Run>() && size_of::<Descriptor>() == 20);
+const _: () = assert!(size_of::<Mixed>() <= 16);
 
 // Appending an edge to a listed descriptor's bucket by the descriptor's bytes alone: the cheap
 // case of an insert, where nothing is allocated and no hole is looked for. Decoding a listed
@@ -807,7 +870,7 @@ fn grows(d: Descriptor) -> bool {
             let full = u32::from(run.stored) >= run.capacity() && run.can_grow();
             plain && run.values.is_none() && full && next.is_some()
         }
-        Descriptor::Paged(_) => false,
+        Descriptor::Paged(_) | Descriptor::Mixed(_) => false,
     }
 }
 
@@ -937,7 +1000,7 @@ mod tests {
                 let at = run.extent.offset().get() + u64::from(run.stored) * 4;
                 assert_eq!(append.slot(), Some(ByteOffset::new(at)));
             }
-            Descriptor::Paged(_) => panic!("a listed paged bucket"),
+            Descriptor::Paged(_) | Descriptor::Mixed(_) => panic!("a listed paged or mixed bucket"),
         }
         Some(bytes[LISTED_BYTES - 1] >> KIND_SHIFT)
     }

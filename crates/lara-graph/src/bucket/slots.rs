@@ -14,6 +14,7 @@ use crate::bucket::descriptor::{
     Beside, Descriptor, PACKED_SLOTS, PAGE_SLOTS, Paged, Run, SLOT_BYTES, Slot, TOMBSTONE,
     run_class,
 };
+use crate::bucket::mixed;
 use crate::bucket::paged;
 use crate::bucket::rank;
 use crate::bucket::values::{self, Plane};
@@ -70,6 +71,10 @@ pub(crate) fn insert<M: Memory>(
         Descriptor::Tiny(tiny) => tiny_to_run(tiny, edge, store),
         Descriptor::Run(run) => run_append(run, target, store),
         Descriptor::Paged(paged) => paged_append(paged, target, store),
+        Descriptor::Mixed(m) => {
+            let (next, at) = mixed::append(m, target, store)?;
+            Ok((Descriptor::Mixed(next), at))
+        }
     }
 }
 
@@ -108,6 +113,7 @@ pub(crate) fn hole<M: Memory>(
             rank::reusable_hole(&words, Slot::Live(target).word()).map(position)
         }
         Descriptor::Paged(paged) => paged_hole(view, paged, last_paged()),
+        Descriptor::Mixed(m) => mixed::hole(m, view, target),
     }
 }
 
@@ -131,7 +137,7 @@ pub(crate) fn hole_from<M: Memory>(
     }
     match d {
         Descriptor::Paged(paged) => paged_hole_from(view, paged, start.index()),
-        Descriptor::Tiny(_) | Descriptor::Run(_) => None,
+        Descriptor::Tiny(_) | Descriptor::Run(_) | Descriptor::Mixed(_) => None,
     }
 }
 
@@ -187,6 +193,7 @@ fn fill<M: Memory>(
                 ..paged
             })
         }
+        Descriptor::Mixed(m) => Descriptor::Mixed(mixed::fill(m, at, edge, store)),
     }
 }
 
@@ -235,6 +242,9 @@ pub(crate) fn remove<M: Memory>(
                 target,
             ))
         }
+        Descriptor::Mixed(m) => {
+            mixed::remove(m, at, store).map(|(next, target)| (Descriptor::Mixed(next), target))
+        }
     }
 }
 
@@ -253,6 +263,7 @@ pub(crate) fn get<M: Memory>(d: &Descriptor, at: Position, view: &Pages<'_, M>) 
             let page = paged::data_page(view, paged, at.index() / PAGE_SLOTS).page?;
             target_at(view, slot_offset(page.offset(), at.index() % PAGE_SLOTS))
         }
+        Descriptor::Mixed(m) => mixed::get(m, view, at),
     }
 }
 
@@ -300,7 +311,9 @@ pub(crate) fn with_values_beside<M: Memory>(
                 .read(run.extent.offset(), byte_len(u32::from(run.stored))),
             Some(run.extent),
         ),
-        Descriptor::Run(_) | Descriptor::Paged(_) => corrupt("values beside a run or pages"),
+        Descriptor::Run(_) | Descriptor::Paged(_) | Descriptor::Mixed(_) => {
+            corrupt("values beside a run, pages or a mixed bucket")
+        }
     };
     let stored = d.stored();
     let extent = store.allocate(run_class(stored + 1, Some(width)))?;
@@ -401,7 +414,8 @@ pub(crate) fn owned_extents<M: Memory>(
     view: &Pages<'_, M>,
 ) -> Vec<crate::store::page_store::Extent> {
     match d {
-        Descriptor::Tiny(_) => Vec::new(),
+        // A mixed bucket's extent is its node's mixed entry's.
+        Descriptor::Tiny(_) | Descriptor::Mixed(_) => Vec::new(),
         Descriptor::Run(run) => alloc::vec![run.extent],
         Descriptor::Paged(paged) => {
             let whole = crate::store::page_store::Extent::whole;

@@ -45,15 +45,35 @@ pub(crate) fn admitted<L: Layout>(
     }
 }
 
+/// Labels that join a node's list: of a new bucket, or of the buckets a mixed bucket holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Labels(u32);
+
+impl Labels {
+    /// None: a bucket left the list, or changed.
+    pub(crate) const NONE: Self = Self(0);
+
+    /// `label` alone.
+    pub(crate) const fn of(label: EdgeLabel) -> Self {
+        Self(label_bit(label))
+    }
+
+    /// These and `label`.
+    pub(crate) const fn with(self, label: EdgeLabel) -> Self {
+        Self(self.0 | label_bit(label))
+    }
+}
+
 /// The filter of a record whose list was `old`, filtered by `filter`, now that it is `new` after
-/// a bucket of `added` joined it: every label the old list held, an inline list's from its
-/// entries, and the new one; and the filter that admits every label when `new` is no list in the
+/// buckets of `added` joined it: every label the old list held, an inline list's from its
+/// entries, and the new ones; and the filter that admits every label when `new` is no list in the
 /// page store. A removed bucket's label stays (`added` none): another label may share its bit,
-/// and a stale bit costs only a read.
+/// and a stale bit costs only a read. An inline list's mixed entry names no label: the caller
+/// adds its bucket's labels.
 pub(crate) fn filter_after<L: Layout>(
     (old, new): (Option<LabelBucketList<L>>, Option<LabelBucketList<L>>),
     filter: FilterOf<L>,
-    added: Option<EdgeLabel>,
+    added: Labels,
 ) -> FilterOf<L> {
     if new.is_none_or(|list| list.first_extent().is_none()) {
         return admit_all::<L>();
@@ -63,7 +83,7 @@ pub(crate) fn filter_after<L: Layout>(
         Some(Shape::Inline(inline)) => label_bit(unpack::<L>(inline).first().0.label),
         Some(Shape::Flat { .. } | Shape::Tiered { .. }) => filter_bits::<L>(filter),
     };
-    filter_of::<L>(held | added.map_or(0, label_bit))
+    filter_of::<L>(held | added.0)
 }
 
 /// The filter of a new list of `labels`.

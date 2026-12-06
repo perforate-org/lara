@@ -3,6 +3,7 @@
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::Descriptor;
+use crate::bucket::mixed;
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
 use crate::bucket::stored::Stored;
@@ -157,6 +158,13 @@ impl<M: Memory> EdgeView<'_, M> {
         let b = LabelBucket::resolve(&self.pages(), stored);
         if b.slots.stored() == u32::MAX {
             return Err(Error::AddressSpaceExhausted);
+        }
+        // A mixed bucket whose largest key found no room in its list to move out to (see
+        // `Graph::settle_mixed`) fills on until its count is full.
+        if let Descriptor::Mixed(m) = b.slots
+            && mixed::is_full(&self.pages(), m.extent)
+        {
+            return Err(Error::TooManyLabelBuckets(bucket.0));
         }
         let spot = match cursor {
             Some(cursor)

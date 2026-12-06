@@ -52,6 +52,9 @@ struct Model {
 /// edges exist, so its earlier edges read as zeros.
 const WIDTHS_AT_START: [(u16, u16); 2] = [(0, 8), (2, 300)];
 const LATE_WIDTH: (u16, u16, u64) = (1, 3, 1500);
+/// Edge labels the model's inserts take: those past the declared ones carry no values, so a
+/// node's small buckets of them gather into a mixed bucket.
+const LABELS: u32 = 6;
 
 /// Odd labels append; even ones (the hub's among them) reuse holes.
 fn placement_of(label: EdgeLabel) -> Placement {
@@ -333,7 +336,7 @@ fn model_insert<M: Memory, L: Layout>(
         } else {
             rng.below(n)
         };
-        (from, l(u16::try_from(rng.below(3)).unwrap()))
+        (from, l(u16::try_from(rng.below(LABELS)).unwrap()))
     };
     let to = rng.below(3);
     if let Some(error) = [from, to].into_iter().find_map(|x| model.blocked(x)) {
@@ -534,7 +537,7 @@ fn model_compact<M: Memory, L: Layout>(g: &mut Graph<M, L>, model: &mut Model, k
 
 fn assert_matches_model<M: Memory, L: Layout>(g: &Graph<M, L>, model: &Model, n: u32) {
     for x in (0..n).chain((0..PROXIES).map(proxy)) {
-        for label in (0..3).map(l) {
+        for label in (0..u16::try_from(LABELS).unwrap()).map(l) {
             for direction in SIDES {
                 let expected: Vec<(u32, u32)> = model
                     .buckets

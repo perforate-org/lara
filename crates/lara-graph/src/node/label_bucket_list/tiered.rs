@@ -166,6 +166,27 @@ pub(super) fn lookup<M: Memory>(pages: &Pages<'_, M>, top: Extent, key: LabelBuc
     search(pages, found.page.offset(), found.entries(), key, index)
 }
 
+/// The list's last entry: where it is, and its bytes.
+pub(super) fn last<M: Memory>(
+    pages: &Pages<'_, M>,
+    top: Extent,
+) -> (EntryAt, [u8; super::ENTRY_BYTES]) {
+    let leaves = read_top(pages, top);
+    let i = leaves
+        .len()
+        .checked_sub(1)
+        .unwrap_or_else(|| corrupt("a tiered list without leaves"));
+    let last = leaf(&leaves, i);
+    let index = last
+        .entries()
+        .checked_sub(1)
+        .unwrap_or_else(|| corrupt("an empty leaf"));
+    let at = super::entry_offset(last.page.offset(), index);
+    let bytes = pages.read_array(at);
+    let leaf_index = u16::try_from(i).unwrap_or_else(|_| corrupt("bucket list leaves"));
+    (EntryAt::of_bytes(leaf_index, index, at, &bytes), bytes)
+}
+
 /// Where the first leaf's entries start.
 pub(super) fn first_leaf<M: Memory>(pages: &Pages<'_, M>, top: Extent) -> ByteOffset {
     Leaf::decode(pages.read_array(leaf_at(top, 0)))
@@ -185,7 +206,8 @@ pub(super) fn for_each<M: Memory, B>(
     f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
 ) -> Option<B> {
     for leaf in read_top(pages, top) {
-        if let Some(value) = super::for_each_in(pages, leaf.page.offset(), leaf.entries(), f) {
+        let bytes = pages.read(leaf.page.offset(), leaf.entries() * super::ENTRY_BYTES);
+        if let Some(value) = super::listed::for_each_unmixed(&bytes, 0, leaf.entries(), f) {
             return Some(value);
         }
     }

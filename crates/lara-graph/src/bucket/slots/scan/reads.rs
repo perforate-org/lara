@@ -3,6 +3,7 @@
 
 use super::Span;
 use crate::bucket::descriptor::{Descriptor, PACKED_SLOTS, PAGE_SLOTS, Paged, Tiny};
+use crate::bucket::mixed;
 use crate::bucket::paged;
 use crate::bucket::slots::{byte_len, slot_offset};
 use crate::input::Order;
@@ -37,6 +38,14 @@ pub(in crate::bucket::slots) fn scan<M: Memory, T>(
             run.extent.offset(),
             0,
             u32::from(run.stored),
+        ),
+        // A mixed key's slots are one run of words, read as a run's.
+        Descriptor::Mixed(mixed) => reads.span(
+            &mut ReadBuf::new(),
+            &mut visit,
+            mixed::slots_at(mixed),
+            0,
+            u32::from(mixed.stored),
         ),
         Descriptor::Paged(paged) => reads.pages(paged, &mut ReadBuf::new(), &mut visit),
     };

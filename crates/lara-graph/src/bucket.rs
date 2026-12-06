@@ -4,6 +4,7 @@
 
 pub(crate) mod compact;
 pub(crate) mod descriptor;
+pub(crate) mod mixed;
 pub(crate) mod paged;
 pub(crate) mod rank;
 pub(crate) mod slots;
@@ -215,7 +216,7 @@ impl LabelBucket {
                     migration: Migration::Idle,
                 })
             }),
-            Descriptor::Tiny(_) | Descriptor::Paged(_) => self.values,
+            Descriptor::Tiny(_) | Descriptor::Paged(_) | Descriptor::Mixed(_) => self.values,
         }
     }
 

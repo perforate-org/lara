@@ -204,31 +204,36 @@ fn too_many_buckets_is_an_error_and_changes_nothing() {
             adding,
         )
     };
+    // Labels with values, which a mixed bucket never takes: each is a bucket of its own.
+    let edge = |g: &mut TestGraph, from: u32, label: u16, to: u32| {
+        g.declare_width(l(label), Width::new(1).unwrap()).unwrap();
+        g.add_edge(Edge::directed(v(from), l(label), v(to)).value(&[0]))
+    };
     // Grow node 0 until its tiered list has room for one more bucket, not two.
     let mut label = 0;
     while room(&g, 0, 2) {
-        insert(&mut g, v(0), l(label), v(2));
+        edge(&mut g, 0, label, 2).unwrap();
         label += 1;
     }
     assert!(room(&g, 0, 1));
     // A directed self-loop needs two new buckets at node 0.
     assert_eq!(
-        g.add_edge(Edge::directed(v(0), l(label), v(0))),
+        edge(&mut g, 0, label, 0),
         Err(Error::TooManyLabelBuckets(v(0)))
     );
     // Fill node 1; then an edge 0 → 1 fails on its in half and must not land at 0 either.
     let mut other = 0;
     while room(&g, 1, 1) {
-        insert(&mut g, v(1), l(other), v(3));
+        edge(&mut g, 1, other, 3).unwrap();
         other += 1;
     }
     assert_eq!(
-        g.add_edge(Edge::directed(v(0), l(label), v(1))),
+        edge(&mut g, 0, label, 1),
         Err(Error::TooManyLabelBuckets(v(1)))
     );
     assert_eq!(g.degree(v(0), l(label).outgoing()), Ok(0));
     check(&g);
-    insert(&mut g, v(0), l(label), v(2));
+    edge(&mut g, 0, label, 2).unwrap();
     check(&g);
     check(&backing.open());
 }

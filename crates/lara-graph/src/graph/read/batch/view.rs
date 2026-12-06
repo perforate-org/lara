@@ -64,6 +64,17 @@ impl<S: GraphMemories> BatchView<'_, S> {
         label_bucket_list::lookup_stored(&self.lists, list, key)
     }
 
+    /// Every entry among `count` encoded ones at `at` of `bytes`, in order, until `f` breaks.
+    #[inline]
+    pub(super) fn walk_bytes<B>(
+        &self,
+        bytes: &[u8],
+        count: usize,
+        f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
+    ) -> Option<B> {
+        label_bucket_list::for_each_bytes(&self.lists, bytes, 0, count, f)
+    }
+
     /// Every entry of `list`, in order, until `f` breaks.
     #[inline]
     pub(super) fn walk<L: Layout, B>(

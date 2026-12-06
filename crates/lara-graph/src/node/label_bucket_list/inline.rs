@@ -7,9 +7,11 @@
 //! so that every shape has one encoding; it is packed from its third slot on. A second bucket
 //! moves a packed one's slots into a run first (the parent's `add`).
 
+mod mixed;
+
 use super::{
-    ENTRY_BYTES, EntryAt, LISTED_BYTES, LISTED_FREE_BITS, Listed, Lookup, key_of, listed_of,
-    with_direction,
+    DIRECTION_SHIFT, ENTRY_BYTES, EntryAt, LISTED_BYTES, LISTED_FREE_BITS, Listed, Lookup, key_of,
+    listed_of, with_direction,
 };
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::{
@@ -22,6 +24,8 @@ use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::ops::ControlFlow;
+pub(super) use mixed::holds_mixed;
+use mixed::{beside_mixed, label_of, one_label};
 
 /// Buckets whose entries a record of the [`RecordLayout::Inline`] layout holds itself, when they
 /// share a label: two, so that a node with one edge label, out and in, reads no list.
@@ -106,7 +110,9 @@ impl InlineEntries {
                     tiny: *tiny,
                 }))
             }
-            Stored::Plain(_) | Stored::Extended(_) => Self::of(&[super::encode_entry(key, stored)]),
+            Stored::Plain(_) | Stored::Extended(_) | Stored::MixedEntry(_) | Stored::Mixed(..) => {
+                Self::of(&[super::encode_entry(key, stored)])
+            }
         }
     }
 
@@ -178,7 +184,12 @@ impl InlineEntries {
     /// The stored form of `key`'s bucket, if the list `held` names has it: a read compares the
     /// label in place, which every shape keeps first, and only then tells the shapes apart by
     /// their direction bits. The entries are never put together.
-    #[inline]
+    #[expect(
+        clippy::inline_always,
+        reason = "with the test for a mixed entry it stopped inlining into a degree's lookup: \
+                  a miss cost about 70 instructions more (`degree_absent_label_1024`)"
+    )]
+    #[inline(always)]
     pub(super) fn find_in(held: InlineRef, key: LabelBucketKey) -> Option<Stored> {
         let bytes = held.bytes();
         let Some((&shape, payload)) = bytes.split_first() else {
@@ -188,7 +199,7 @@ impl InlineEntries {
             corrupt("inline entries");
         };
         if label != key.label.get().to_le_bytes() {
-            return None;
+            return beside_mixed(shape, rest, key);
         }
         let want = key.direction_bits();
         match shape & INLINE_COUNT_BITS {
@@ -202,7 +213,8 @@ impl InlineEntries {
                 .iter()
                 .take(usize::from(count))
                 .find(|[.., last]| last & LISTED_FREE_BITS == want)
-                .map(|&listed| Stored::decode(listed)),
+                .map(|&listed| Stored::decode(listed))
+                .or_else(|| beside_mixed(shape, rest, key)),
         }
     }
 
@@ -308,7 +320,9 @@ impl InlineEntries {
                     tiny: *tiny,
                 })
             }
-            Stored::Plain(_) | Stored::Extended(_) => Self::Listed(listed.set(index, d, direction)),
+            Stored::Plain(_) | Stored::Extended(_) | Stored::MixedEntry(_) | Stored::Mixed(..) => {
+                Self::Listed(listed.set(index, d, direction))
+            }
         }
     }
 
@@ -368,9 +382,26 @@ impl InlineEntries {
     }
 }
 
+/// Calls `f` with each of `listed`, entries of `label`, until it breaks.
+#[inline]
+fn each_listed<B>(
+    [l0, l1]: [u8; 2],
+    listed: &[[u8; LISTED_BYTES]],
+    f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
+) -> Option<B> {
+    for &listed in listed {
+        let [.., last] = listed;
+        let key = LabelBucketKey::decode([l0, l1, (last & LISTED_FREE_BITS) >> DIRECTION_SHIFT]);
+        if let ControlFlow::Break(value) = f(key, Listed::bytes(listed)) {
+            return Some(value);
+        }
+    }
+    None
+}
+
 impl ListedEntries {
     fn of(all: &[[u8; ENTRY_BYTES]]) -> Option<Self> {
-        let &[l0, l1, ..] = all.first()?;
+        let [l0, l1] = label_of(all)?;
         let mut listed = [[0; LISTED_BYTES]; INLINE_ENTRIES];
         for (to, from) in listed.iter_mut().zip(all) {
             *to = listed_of(from);
@@ -388,16 +419,6 @@ impl ListedEntries {
         self.listed.get(..usize::from(self.count)).unwrap_or(&[])
     }
 
-    /// The entries in use, put together.
-    fn entries(&self) -> impl Iterator<Item = [u8; ENTRY_BYTES]> + '_ {
-        let [l0, l1] = self.label;
-        self.listed()
-            .iter()
-            .map(move |&[s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]| {
-                [l0, l1, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]
-            })
-    }
-
     /// `stored`, with the room a lone tiny bucket has in the record: it may grow packed.
     #[inline]
     fn widened(&self, stored: Stored) -> Stored {
@@ -405,37 +426,37 @@ impl ListedEntries {
             Stored::Plain(Descriptor::Tiny(tiny)) if self.count == 1 => {
                 Stored::Plain(Descriptor::Tiny(tiny.in_room(Room::Packed)))
             }
-            Stored::Plain(_) | Stored::Extended(_) => stored,
+            Stored::Plain(_) | Stored::Extended(_) | Stored::MixedEntry(_) | Stored::Mixed(..) => {
+                stored
+            }
         }
     }
 
+    /// Every entry, in order, until `f` breaks: the entries of a record without a mixed entry.
     fn for_each<B>(
         &self,
         f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
     ) -> Option<B> {
-        for entry in self.entries() {
-            if let ControlFlow::Break(value) = f(key_of(&entry), Listed::bytes(listed_of(&entry))) {
-                return Some(value);
-            }
-        }
-        None
+        each_listed(self.label, self.listed(), f)
     }
 
+    /// Where `key`'s entry is, or where it belongs: before a mixed entry, which sorts last.
     fn search(&self, key: LabelBucketKey) -> Result<usize, usize> {
         let label = key.label.get();
         let held = u16::from_le_bytes(self.label);
+        let keys = self.unmixed();
         if label != held {
-            return Err(if label < held { 0 } else { self.listed().len() });
+            return Err(if label < held { 0 } else { keys.len() });
         }
         let want = key.direction_bits();
-        for (i, [.., last]) in self.listed().iter().enumerate() {
+        for (i, [.., last]) in keys.iter().enumerate() {
             match (last & LISTED_FREE_BITS).cmp(&want) {
                 Ordering::Less => {}
                 Ordering::Equal => return Ok(i),
                 Ordering::Greater => return Err(i),
             }
         }
-        Err(self.listed().len())
+        Err(keys.len())
     }
 
     /// Entry `index`'s descriptor: the bytes, which decode with the room a lone tiny bucket
@@ -548,7 +569,7 @@ impl Packed {
         let past = self.tiny.len().saturating_sub(PACKED_MIN);
         *shape = PACKED
             | (past << PACKED_LEN_SHIFT)
-            | ((self.direction >> super::DIRECTION_SHIFT) << PACKED_DIRECTION_SHIFT);
+            | ((self.direction >> DIRECTION_SHIFT) << PACKED_DIRECTION_SHIFT);
         let Some((label, rest)) = payload.split_first_chunk_mut::<2>() else {
             return;
         };
@@ -570,7 +591,7 @@ impl Packed {
         let direction = (shape >> PACKED_DIRECTION_SHIFT) & 0b11;
         Self {
             label,
-            direction: direction << super::DIRECTION_SHIFT,
+            direction: direction << DIRECTION_SHIFT,
             tiny: Tiny::decode_packed(PACKED_MIN + past, slots),
         }
     }
@@ -593,11 +614,7 @@ pub(super) const fn listed_at_index(index: usize) -> usize {
 /// Whether a record of `layout` can hold `all` itself as listed entries: at most
 /// [`INLINE_ENTRIES`] entries, of one label.
 pub(super) fn fits(layout: RecordLayout, all: &[[u8; ENTRY_BYTES]]) -> bool {
-    layout == RecordLayout::Inline
-        && all.len() <= INLINE_ENTRIES
-        && all
-            .windows(2)
-            .all(|w| matches!(w, [[a0, a1, ..], [b0, b1, ..]] if [a0, a1] == [b0, b1]))
+    layout == RecordLayout::Inline && all.len() <= INLINE_ENTRIES && one_label(all)
 }
 
 /// Whether a reference's shape byte names a shape in a record of `layout`: no inline entries in

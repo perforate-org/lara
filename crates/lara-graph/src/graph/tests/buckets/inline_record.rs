@@ -17,7 +17,7 @@ fn in_record(g: &InlineGraph, x: NodeId) -> bool {
 fn tiny_len(d: Option<Descriptor>) -> Option<u32> {
     match d {
         Some(d @ Descriptor::Tiny(_)) => Some(d.stored()),
-        Some(Descriptor::Run(_) | Descriptor::Paged(_)) | None => None,
+        Some(Descriptor::Run(_) | Descriptor::Paged(_) | Descriptor::Mixed(_)) | None => None,
     }
 }
 
@@ -48,14 +48,16 @@ fn a_lone_bucket_packs_its_slots_in_its_record_then_moves_to_a_run() {
 
 #[test]
 fn a_packed_bucket_moves_to_a_run_when_another_bucket_joins_it() {
+    // Of another label, one with values: a label without would gather both into a mixed bucket.
     for joining in [
         Edge::directed(v(7), l(0), v(0)),
-        Edge::directed(v(0), l(1), v(7)),
+        Edge::directed(v(0), l(1), v(7)).value(&[0]),
         Edge::undirected(v(0), l(0), v(7)),
         Edge::directed(v(0), l(0), v(0)),
     ] {
         let backing = Backing::default();
         let mut g: InlineGraph = backing.create_as(8);
+        g.declare_width(l(1), Width::new(1).unwrap()).unwrap();
         for i in 1..=3 {
             insert(&mut g, v(0), l(0), v(i));
         }
@@ -121,6 +123,16 @@ fn bulk_load_packs_a_lone_bucket() {
     }
 }
 
+/// Inserts `from -[label]-> to` with a one-byte value, declaring the width: a label with values
+/// is never mixed, so each such label keeps a bucket of its own.
+fn insert_valued(g: &mut InlineGraph, from: NodeId, label: EdgeLabel, to: NodeId) -> Position {
+    g.declare_width(label, Width::new(1).unwrap()).unwrap();
+    g.add_edge(Edge::directed(from, label, to).value(&[0]))
+        .unwrap()
+        .canonical()
+        .position()
+}
+
 /// Whether `x`'s record's filter admits a lookup of `label` into its list.
 fn admits(g: &InlineGraph, x: NodeId, label: EdgeLabel) -> bool {
     g.label_bucket_list_for(x, label).unwrap().is_some()
@@ -131,7 +143,7 @@ fn a_list_in_the_page_store_admits_only_its_labels() {
     let backing = Backing::default();
     let mut g: InlineGraph = backing.create_as(4);
     for label in [1, 2, 3] {
-        insert(&mut g, v(0), l(label), v(1));
+        insert_valued(&mut g, v(0), l(label), v(1));
     }
     check(&g);
     assert!(
@@ -160,11 +172,11 @@ fn a_removed_label_may_stay_in_the_filter_and_a_new_one_joins_it() {
     let backing = Backing::default();
     let mut g: InlineGraph = backing.create_as(4);
     let at: Vec<Position> = [1, 2, 3]
-        .map(|label| insert(&mut g, v(0), l(label), v(1)))
+        .map(|label| insert_valued(&mut g, v(0), l(label), v(1)))
         .to_vec();
     assert_eq!(remove(&mut g, v(0), l(2), at[1]), Some(1));
     check(&g);
-    insert(&mut g, v(0), l(40), v(2));
+    insert_valued(&mut g, v(0), l(40), v(2));
     check(&g);
     assert!(admits(&g, v(0), l(40)));
     assert!(out_bucket(&g, v(0), l(40)).is_some());

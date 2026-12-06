@@ -3,8 +3,10 @@
 use super::{Half, Place};
 use crate::bucket::LabelBucket;
 use crate::bucket::Schema;
+use crate::bucket::descriptor::Descriptor;
 use crate::bucket::reserved;
 use crate::bucket::slots::Spot;
+use crate::bucket::stored::Stored;
 use crate::edge::EdgeView;
 use crate::edge::Writes;
 use crate::edge::{Batch, Between, HoleCursor};
@@ -66,6 +68,20 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         self.insert_halves_reserving(halves, (value, cached), cursor, Also::NOTHING)
     }
 
+    /// Moves `halves`' keys out of their nodes' mixed buckets, which hold no values, and admits
+    /// them again.
+    #[cold]
+    #[inline(never)]
+    fn admit_unmixed<const N: usize>(
+        &mut self,
+        halves: &[Half; N],
+    ) -> Result<[Place<L>; N], Error> {
+        for half in halves {
+            self.unmix(half.node, half.key)?;
+        }
+        self.admit_with(halves, &[None; N])
+    }
+
     /// [`Self::insert_halves_with`], reserving besides what `also` takes: the other half of an
     /// edge, which the short path places once this returns.
     pub(super) fn insert_halves_reserving<const N: usize>(
@@ -80,7 +96,10 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .map_or_else(|| corrupt("an edge without halves"), |h| h.key.label);
         let schema = self.value_schema(label, value)?;
         let width = schema.map(|s| s.width);
-        let places = self.admit_with(&halves, cached)?;
+        let mut places = self.admit_with(&halves, cached)?;
+        if schema.is_some() && places.iter().any(Place::is_mixed) {
+            places = self.admit_unmixed(&halves)?;
+        }
         if let Some(schema) = schema
             && schema.version != ValueVersion::FIRST
         {
@@ -208,17 +227,35 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         match place {
             Place::Present(state, entry, before) => {
                 let bucket = self.publish_known(entry, bucket, Some(before.stored()));
+                if let Descriptor::Mixed(view) = bucket.slots {
+                    let was = match before.stored() {
+                        Stored::Plain(Descriptor::Mixed(before)) => before.stored,
+                        Stored::Plain(_)
+                        | Stored::Extended(_)
+                        | Stored::MixedEntry(_)
+                        | Stored::Mixed(..) => 0,
+                    };
+                    self.settle_mixed(half.node, view, was);
+                    // The list entry and the extent can move: the place is not kept.
+                    return None;
+                }
                 Some(Place::Present(state, entry, Listed::held(bucket.stored())))
             }
             Place::Absent(gap, record) => {
                 let bucket = self.edges.seal(bucket);
+                if self.mix_fresh((half.node, half.key), record, bucket) {
+                    return None;
+                }
+                let labels = self
+                    .mixed_labels(half.node, record.list)
+                    .with(half.key.label);
                 let list = reserved(label_bucket_list::add(
                     &mut self.edges.lists_mut(),
                     record.list,
                     gap,
                     (half.key, &bucket.stored()),
                 ));
-                self.set_label_bucket_list(half.node, record, (Some(list), Some(half.key.label)));
+                self.set_label_bucket_list(half.node, record, (Some(list), labels));
                 None
             }
         }

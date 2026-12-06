@@ -66,7 +66,9 @@ pub(crate) fn nth_live<M: Memory>(
 ) -> Option<Position> {
     let span = match d {
         Descriptor::Paged(paged) => page_of_nth(view, paged, order, skip)?,
-        Descriptor::Tiny(_) | Descriptor::Run(_) => (Span::all(d, order), skip),
+        Descriptor::Tiny(_) | Descriptor::Run(_) | Descriptor::Mixed(_) => {
+            (Span::all(d, order), skip)
+        }
     };
     let (span, mut left) = span;
     visit(d, view, span, Window::Page, |e| {

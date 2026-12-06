@@ -41,6 +41,13 @@ const LEAF_DIRECTION_SHIFT: u32 = 14;
 /// Leaves an entry can name: those below the direction's bits.
 pub(super) const LEAVES: usize = 1 << LEAF_DIRECTION_SHIFT;
 
+/// The key [`EntryAt::of_bytes`] and [`EntryAt::inline_of_bytes`] start from: its direction
+/// bits are replaced by the entry's own.
+const REPLACED: LabelBucketKey = LabelBucketKey {
+    label: crate::id::EdgeLabel::new(0),
+    direction: crate::id::Direction::Outgoing,
+};
+
 impl EntryAt {
     pub(super) fn new(leaf: u16, index: usize, at: ByteOffset, key: LabelBucketKey) -> Self {
         let [_, _, direction] = key.encode();
@@ -51,6 +58,32 @@ impl EntryAt {
             place: at.get(),
             leaf_and_direction: leaf | (u16::from(direction) << LEAF_DIRECTION_SHIFT),
             index: u16::try_from(index).unwrap_or_else(|_| corrupt("a list entry's index")),
+        }
+    }
+
+    /// Where an entry of `bytes` is, entry `index` of leaf `leaf` at byte offset `at`: a mixed
+    /// entry's direction bits kept as they are, which no key has.
+    pub(super) fn of_bytes(
+        leaf: u16,
+        index: usize,
+        at: ByteOffset,
+        bytes: &[u8; super::ENTRY_BYTES],
+    ) -> Self {
+        let [.., last] = *bytes;
+        Self::with_direction(Self::new(leaf, index, at, REPLACED), last)
+    }
+
+    /// Entry `index` of `node`'s record, whose last byte is `last`.
+    pub(super) fn inline_of_bytes(node: NodeId, index: usize, last: u8) -> Self {
+        Self::with_direction(Self::inline(node, index, REPLACED), last)
+    }
+
+    /// `at` with the direction bits of an entry whose last byte is `last`.
+    fn with_direction(at: Self, last: u8) -> Self {
+        let bits = (last & super::LISTED_FREE_BITS) >> DIRECTION_SHIFT;
+        Self {
+            leaf_and_direction: at.leaf() | (u16::from(bits) << LEAF_DIRECTION_SHIFT),
+            ..at
         }
     }
 

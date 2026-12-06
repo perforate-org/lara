@@ -51,6 +51,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(width) = width else {
             return Ok(true);
         };
+        if pair.is_mixed() {
+            return self.set_edge_value_unmixed(half, value);
+        }
         let mut targets = vec![(half, pair.own)];
         if pair.other != half {
             targets.push((pair.other, pair.theirs));
@@ -132,6 +135,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let theirs = last
             .theirs
             .get_or_else(other, theirs_key, || self.present(other, theirs_key));
+        let mixed = own.is_mixed() || theirs.is_mixed();
         let pair = self.pair_with_theirs(half, own, other, theirs_key, theirs);
         let halves = Halves::of(half, pair.other);
         let old = if halves.canonical() == half {
@@ -147,6 +151,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(width) = self.value_schema(half.label(), edge.value())? else {
             return Ok(SetValue::Kept(old));
         };
+        if mixed {
+            // Moving the halves out changes the buckets `last` holds.
+            *last = LastPair::default();
+            return self.set_value_unmixed(edge, old);
+        }
         if width.version != ValueVersion::FIRST {
             Self::ensure_pair_current(half, &pair, width)?;
         }
@@ -198,6 +207,39 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 }
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
+    /// Moves both halves of `half`'s edge, `pair`, out of their nodes' mixed buckets, which hold
+    /// no values, before a value is written to them.
+    #[cold]
+    #[inline(never)]
+    fn unmix_pair(&mut self, half: EdgeRef, pair: &Pair) -> Result<(), Error> {
+        self.unmix(half.node(), LabelBucketKey::of(half))?;
+        self.unmix(pair.other.node(), LabelBucketKey::of(pair.other))
+    }
+
+    /// A batch's write of the value of an edge with a half in a mixed bucket, whose value was
+    /// `old`: [`Self::set_edge_value`]'s, which moves the halves out first. Given the edge alone,
+    /// so that a batch's write keeps what it found out of memory (about 7 % a write,
+    /// `set_edge_value_1024_batched`).
+    #[cold]
+    #[inline(never)]
+    fn set_value_unmixed(&mut self, edge: &EdgeValue<'_>, old: Vec<u8>) -> Result<SetValue, Error> {
+        self.set_edge_value(edge.half(), edge.value())?;
+        Ok(SetValue::Written(old))
+    }
+
+    /// [`Self::set_edge_value`] of an edge with a half in a mixed bucket: [`Self::unmix_pair`]
+    /// first. Out of line, and given no more than the edge (its pair is looked up again), so that
+    /// a write to an edge with no such half keeps its pair out of memory: about 580 instructions
+    /// a write (`set_value_4096`).
+    #[cold]
+    #[inline(never)]
+    fn set_edge_value_unmixed(&mut self, half: EdgeRef, value: &[u8]) -> Result<bool, Error> {
+        if let Some(pair) = self.pair(half)? {
+            self.unmix_pair(half, &pair)?;
+        }
+        self.set_edge_value(half, value)
+    }
+
     /// [`Self::ensure_current`] for both buckets of `half`'s edge, or its one bucket for a loop.
     /// Kept out of line and called only for a changed label: checked over the array of targets
     /// instead, the value write built that array early, 340 bytes of copies per write (batched

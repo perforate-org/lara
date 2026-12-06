@@ -6,6 +6,7 @@ use crate::error::Error;
 use crate::id::{EdgeLabel, NodeId, NodeState};
 use crate::node::columns::Columns;
 use crate::node::label_bucket_list::LabelBucketList;
+use crate::node::label_bucket_list::Labels;
 use crate::node::labels::LabelStore;
 use crate::node::layout::{Inline, Layout};
 use crate::node::record::{self, RECORD_BYTES, Record};
@@ -163,7 +164,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         &self,
         v: NodeId,
         record: Record<L>,
-        (list, added): (Option<LabelBucketList<L>>, Option<EdgeLabel>),
+        (list, added): (Option<LabelBucketList<L>>, Labels),
     ) {
         self.write_record(v, record.with_list(list, added));
     }

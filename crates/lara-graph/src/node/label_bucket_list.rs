@@ -91,9 +91,14 @@ mod filter;
 mod in_record;
 mod inline;
 mod listed;
+mod mixed_entry;
+mod mixed_list;
 mod tiered;
+mod walk;
 
-pub(crate) use filter::{admit_all, admitted, decode_filter, filter_after, filter_of_labels};
+pub(crate) use filter::{
+    Labels, admit_all, admitted, decode_filter, filter_after, filter_of_labels,
+};
 
 pub(crate) use in_record::{
     InRecord, RecordHolds, find_in_record, listed_bytes, listed_entry_in_record, listed_in_record,
@@ -103,7 +108,7 @@ pub(crate) use inline::INLINE_ENTRIES;
 pub(crate) use inline::known_shape;
 
 use crate::bucket::LabelBucketKey;
-use crate::bucket::descriptor::{LISTED_BYTES, LISTED_FREE_BITS};
+use crate::bucket::descriptor::{Descriptor, LISTED_BYTES, LISTED_FREE_BITS, Mixed};
 use crate::bucket::stored::Stored;
 use crate::id::{Direction, EdgeLabel, NodeId};
 use crate::node::layout::{
@@ -115,11 +120,15 @@ use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{ByteClass, EXTENT_BYTES, Extent, PageStore, Pages};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
-use core::ops::ControlFlow;
 pub(crate) use entry::EntryAt;
 use entry::Holder;
 use inline::{INLINE_BYTES, INLINE_COUNT_BITS, InlineEntries};
 pub(crate) use listed::Listed;
+use mixed_entry::{MIXED_PLACEHOLDER, is_mixed};
+pub(crate) use mixed_list::{add_mixed, is_tiered, mixed_of};
+#[cfg(test)]
+pub(crate) use walk::{buckets, entries};
+pub(crate) use walk::{for_each, for_each_bytes};
 
 /// Bytes per list entry.
 const ENTRY_BYTES: usize = 2 + LISTED_BYTES;
@@ -215,6 +224,13 @@ pub(crate) enum Lookup {
     Present { entry: EntryAt, listed: Listed },
     /// No bucket; a new entry belongs at `gap`.
     Absent { gap: EntryAt },
+    /// No bucket, but the node's mixed bucket can take the key: its entry, and the key's view of
+    /// it, empty; a bucket of its own would belong at `gap`.
+    Mixable {
+        entry: EntryAt,
+        view: Mixed,
+        gap: EntryAt,
+    },
 }
 
 /// As the module's Reference diagram shows, `filter` beside a list in the page store; the record
@@ -283,7 +299,7 @@ pub(crate) fn lookup<M: Memory, L: Layout>(
     list: Option<LabelBucketList<L>>,
     key: LabelBucketKey,
 ) -> Lookup {
-    match list.map(|LabelBucketList(shape)| shape) {
+    let found = match list.map(|LabelBucketList(shape)| shape) {
         None => Lookup::Absent {
             gap: EntryAt::inline(node, 0, key),
         },
@@ -292,6 +308,12 @@ pub(crate) fn lookup<M: Memory, L: Layout>(
             search(pages, extent.offset(), usize::from(count), key, 0)
         }
         Some(Shape::Tiered { top }) => tiered::lookup(pages, top, key),
+    };
+    match found {
+        Lookup::Absent { gap } if list.is_some() => {
+            mixed_list::in_mixed(pages, (node, list), key, gap)
+        }
+        Lookup::Absent { .. } | Lookup::Present { .. } | Lookup::Mixable { .. } => found,
     }
 }
 
@@ -329,7 +351,9 @@ pub(crate) fn lookup_stored<M: Memory, L: Layout>(
         }
         Some(Shape::Tiered { top }) => match tiered::lookup(pages, top, key) {
             Lookup::Present { listed, .. } => Some(listed.stored()),
-            Lookup::Absent { .. } => None,
+            Lookup::Absent { .. } | Lookup::Mixable { .. } => {
+                mixed_list::beside_tiered(pages, top, key)
+            }
         },
     }
 }
@@ -368,7 +392,11 @@ fn find_stored(entries: &[[u8; ENTRY_BYTES]], key: LabelBucketKey) -> Option<Sto
         let found = entries.binary_search_by(|e| rank_of(e).cmp(&want));
         found.ok().and_then(|index| entries.get(index))
     };
-    entry.map(|e| Stored::decode(listed_of(e)))
+    match entry {
+        Some(e) => Some(Stored::decode(listed_of(e))),
+        // A key without an entry of its own may be in the mixed bucket, whose entry is last.
+        None => mixed_list::beside(entries, key),
+    }
 }
 
 /// [`lookup_stored`] over entries already copied into `bytes`, at `offset`.
@@ -421,17 +449,24 @@ pub(crate) fn first<M: Memory, L: Layout>(
     node: NodeId,
     list: LabelBucketList<L>,
 ) -> (EntryAt, LabelBucketKey, Stored) {
-    let (leaf_page, leaf) = match list.0 {
+    let (entry, key, stored) = match list.0 {
         Shape::Inline(inline) => {
-            let (key, descriptor) = unpack::<L>(inline).first();
-            return (EntryAt::inline(node, 0, key), key, descriptor);
+            let entries = unpack::<L>(inline);
+            let (key, stored) = entries.first();
+            let entry = EntryAt::inline_of_bytes(node, 0, entries.direction_bits(0));
+            (entry, key, stored)
         }
-        Shape::Flat { extent, .. } => (extent.offset(), 0),
-        Shape::Tiered { top } => (tiered::first_leaf(pages, top), 0),
+        Shape::Flat { extent, .. } => first_at(pages, extent.offset()),
+        Shape::Tiered { top } => first_at(pages, tiered::first_leaf(pages, top)),
     };
-    let (key, descriptor) = decode_entry(pages.read_array(leaf_page));
-    let entry = EntryAt::new(leaf, 0, leaf_page, key);
-    (entry, key, descriptor)
+    walk::first_of(pages, (entry, key, stored))
+}
+
+/// The entry at `at`, a leaf's first: where it is, its key and its stored form.
+fn first_at<M: Memory>(pages: &Pages<'_, M>, at: ByteOffset) -> (EntryAt, LabelBucketKey, Stored) {
+    let bytes = pages.read_array(at);
+    let (key, stored) = decode_entry(bytes);
+    (EntryAt::of_bytes(0, 0, at, &bytes), key, stored)
 }
 
 /// Whether `adding` more buckets fit. Flat lists always make room by tiering; a tiered list
@@ -445,66 +480,6 @@ pub(crate) fn has_room<M: Memory, L: Layout>(
         None | Some(Shape::Inline(_) | Shape::Flat { .. }) => true,
         Some(Shape::Tiered { top }) => tiered::has_room(pages, top, adding),
     }
-}
-
-/// Every entry of a list, in order, until `f` breaks.
-#[inline]
-pub(crate) fn for_each<M: Memory, B, L: Layout>(
-    pages: &Pages<'_, M>,
-    list: Option<LabelBucketList<L>>,
-    mut f: impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
-) -> Option<B> {
-    match list.map(|LabelBucketList(shape)| shape) {
-        None => None,
-        Some(Shape::Inline(inline)) => unpack::<L>(inline).for_each(&mut f),
-        Some(Shape::Flat { extent, count }) => {
-            for_each_in(pages, extent.offset(), usize::from(count), &mut f)
-        }
-        Some(Shape::Tiered { top }) => tiered::for_each(pages, top, &mut f),
-    }
-}
-
-/// [`for_each`] over `count` entries at `base`.
-pub(crate) fn for_each_in<M: Memory, B>(
-    pages: &Pages<'_, M>,
-    base: ByteOffset,
-    count: usize,
-    f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
-) -> Option<B> {
-    pages.with_read(base, count * ENTRY_BYTES, |bytes| {
-        for_each_bytes(bytes, 0, count, f)
-    })
-}
-
-/// [`for_each`] over `count` encoded entries already in `bytes`, starting at `at`.
-pub(crate) fn for_each_bytes<B>(
-    bytes: &[u8],
-    at: usize,
-    count: usize,
-    f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
-) -> Option<B> {
-    let entries = bytes.get(at..)?.get(..count * ENTRY_BYTES)?;
-    let (entries, _) = entries.as_chunks::<ENTRY_BYTES>();
-    for entry in entries {
-        if let ControlFlow::Break(value) = f(key_of(entry), Listed::bytes(listed_of(entry))) {
-            return Some(value);
-        }
-    }
-    None
-}
-
-/// Every entry of a list, in order (test invariant checks).
-#[cfg(test)]
-pub(crate) fn entries<M: Memory, L: Layout>(
-    pages: &Pages<'_, M>,
-    list: Option<LabelBucketList<L>>,
-) -> Vec<(LabelBucketKey, Stored)> {
-    let mut all = Vec::new();
-    for_each(pages, list, |key, listed| {
-        all.push((key, listed.stored()));
-        ControlFlow::<()>::Continue(())
-    });
-    all
 }
 
 /// One-entry lists for `entries`: inline ones in records of `layout` that hold them, else flat
@@ -563,15 +538,6 @@ fn read_entries<M: Memory>(
         .collect()
 }
 
-/// Every bucket of a node (test invariant checks).
-#[cfg(test)]
-pub(crate) fn buckets<M: Memory, L: Layout>(
-    pages: &Pages<'_, M>,
-    list: Option<LabelBucketList<L>>,
-) -> Vec<(LabelBucketKey, Stored)> {
-    entries(pages, list)
-}
-
 /// Panics unless the list's shape is within its limits in a record of `layout`: inline entries
 /// are ones the record holds and a flat list's are not, a flat list or each leaf holds 1 to
 /// [`LEAF_ENTRIES`] entries, and a tiered list has 2 to `TOP_ENTRIES` leaves (test checks).
@@ -594,17 +560,19 @@ pub(crate) fn check_shape<M: Memory, L: Layout>(pages: &Pages<'_, M>, list: Labe
     }
 }
 
-/// Every extent a list owns (test invariant checks).
+/// Every extent a list owns, its mixed bucket's included (test invariant checks).
 #[cfg(test)]
 pub(crate) fn extents<M: Memory, L: Layout>(
     pages: &Pages<'_, M>,
     list: LabelBucketList<L>,
 ) -> Vec<Extent> {
-    match list.0 {
+    let mut all = match list.0 {
         Shape::Inline(_) => Vec::new(),
         Shape::Flat { extent, .. } => alloc::vec![extent],
         Shape::Tiered { top } => tiered::extents(pages, top),
-    }
+    };
+    all.extend(mixed_of(pages, NodeId::new(0), Some(list)).map(|(_, extent)| extent));
+    all
 }
 
 /// An entry's place in key order, without decoding its key: the label, then the direction bits,
@@ -617,6 +585,9 @@ fn rank_of(entry: &[u8; ENTRY_BYTES]) -> u32 {
 
 #[inline]
 fn key_of(entry: &[u8; ENTRY_BYTES]) -> LabelBucketKey {
+    if is_mixed(entry) {
+        return MIXED_PLACEHOLDER;
+    }
     let &[l0, l1, .., last] = entry;
     LabelBucketKey::decode([l0, l1, (last & LISTED_FREE_BITS) >> DIRECTION_SHIFT])
 }
@@ -662,9 +633,17 @@ impl ListedAt {
 
 /// Laid out by hand, as are the other hot encoders: chaining parts as iterators compiles to
 /// slow code on the IC (a 32-byte directory record cost about 1,500 instructions that way).
+/// A mixed bucket's entry is the node's mixed entry, whatever `key`.
 fn encode_entry(key: LabelBucketKey, d: &Stored) -> [u8; ENTRY_BYTES] {
-    let [l0, l1] = key.label.get().to_le_bytes();
-    let [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9] = with_direction(d, key.direction_bits());
+    let ([l0, l1], direction) = match d {
+        Stored::MixedEntry(_) | Stored::Mixed(..) | Stored::Plain(Descriptor::Mixed(_)) => {
+            (mixed_entry::MIXED_LABEL, mixed_entry::MIXED_BITS)
+        }
+        Stored::Plain(_) | Stored::Extended(_) => {
+            (key.label.get().to_le_bytes(), key.direction_bits())
+        }
+    };
+    let [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9] = with_direction(d, direction);
     [l0, l1, s0, s1, s2, s3, s4, s5, s6, s7, s8, s9]
 }
 

@@ -10,6 +10,7 @@ use crate::bucket::{LabelBucket, Migration, Schema, Values};
 use crate::edge::{EdgeStore, EdgeView};
 use crate::id::{EdgeLabel, Neighbor, Position, Width};
 use crate::input::Order;
+use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
 use crate::store::page_store::Pages;
 use alloc::vec;
@@ -53,6 +54,7 @@ impl<M: Memory> EdgeStore<M> {
             Descriptor::Tiny(_) => true,
             Descriptor::Run(run) => u32::from(run.stored) < descriptor::max_beside(width),
             Descriptor::Paged(_) => false,
+            Descriptor::Mixed(_) => corrupt("values in a mixed bucket"),
         };
         if small && descriptor::beside(width) && bucket.header.is_none() {
             let slots = reserved(slots::with_values_beside(

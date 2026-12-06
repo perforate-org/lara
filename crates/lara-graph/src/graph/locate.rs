@@ -3,6 +3,7 @@
 //! batches keep of the last one found.
 
 use crate::bucket::LabelBucketKey;
+use crate::bucket::descriptor::Descriptor;
 use crate::bucket::slots;
 use crate::bucket::stored::Stored;
 use crate::bucket::{Index, LabelBucket, SCANS_BEFORE_INDEX};
@@ -11,7 +12,7 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::EdgeRef;
 use crate::id::NodeId;
-use crate::node::label_bucket_list::{self, EntryAt, Lookup, RecordHolds};
+use crate::node::label_bucket_list::{self, EntryAt, Labels, Lookup, RecordHolds};
 use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 
@@ -67,7 +68,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .record(v)
             .unwrap_or_else(|_| corrupt("an inline entry of an unknown node"));
         let list = label_bucket_list::set_inline(record.list, entry, stored);
-        self.set_label_bucket_list(v, record, (Some(list), None));
+        self.set_label_bucket_list(v, record, (Some(list), Labels::NONE));
     }
 
     /// The bucket a live half proves exists.
@@ -90,7 +91,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                     entry,
                     bucket: LabelBucket::resolve(&self.edge_view().pages(), listed.stored()),
                 }),
-                Lookup::Absent { .. } => None,
+                Lookup::Absent { .. } | Lookup::Mixable { .. } => None,
             },
         )
     }
@@ -214,11 +215,25 @@ pub(in crate::graph) struct Found {
     pub(in crate::graph) bucket: LabelBucket,
 }
 
+impl Found {
+    /// Whether the bucket is a key's view of its node's mixed bucket.
+    pub(in crate::graph) const fn is_mixed(&self) -> bool {
+        matches!(self.bucket.slots, Descriptor::Mixed(_))
+    }
+}
+
 /// Both halves of one edge: the given half's bucket, the other half, and its bucket.
 pub(in crate::graph) struct Pair {
     pub(in crate::graph) own: Found,
     pub(in crate::graph) other: EdgeRef,
     pub(in crate::graph) theirs: Found,
+}
+
+impl Pair {
+    /// Whether either half is in its node's mixed bucket.
+    pub(in crate::graph) fn is_mixed(&self) -> bool {
+        self.own.is_mixed() || self.theirs.is_mixed()
+    }
 }
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {

@@ -174,7 +174,10 @@ fn check_values<M: Memory, L: Layout>(
         {
             blocks
         }
-        (Descriptor::Paged(_) | Descriptor::Tiny(_) | Descriptor::Run(_), _) => 0,
+        (
+            Descriptor::Paged(_) | Descriptor::Tiny(_) | Descriptor::Run(_) | Descriptor::Mixed(_),
+            _,
+        ) => 0,
     };
     let mut expected: BTreeMap<(u32, u32), u32> = BTreeMap::new();
     let mut live = Vec::new();
@@ -244,6 +247,7 @@ fn check_bucket<M: Memory, L: Layout>(
         Descriptor::Tiny(_) => assert!(d.stored() <= u32::try_from(PACKED_SLOTS).unwrap()),
         Descriptor::Run(run) => assert!(u32::from(run.stored) <= run.capacity()),
         Descriptor::Paged(paged) => check_page_tombstones(&view, paged),
+        Descriptor::Mixed(_) => assert!(d.stored() <= crate::bucket::mixed::LIMIT),
     }
     for extent in slots::owned_extents(d, &view) {
         assert!(owned.insert(key(extent)), "edge extent shared");

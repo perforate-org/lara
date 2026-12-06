@@ -109,7 +109,7 @@ impl ListPageCache {
         if let Some((extent, count)) = list.flat()
             && let Some(bytes) = self.page(view, extent)
         {
-            return label_bucket_list::for_each_bytes(bytes, 0, count, f);
+            return view.walk_bytes(bytes, count, f);
         }
         view.walk(list, f)
     }

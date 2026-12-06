@@ -16,9 +16,11 @@
 //!   bucket half empty for good. When that would leave one page, the bucket is packed into a
 //!   run instead: a paged bucket has more than one page.
 
+use crate::bucket::descriptor::Mixed;
 use crate::bucket::descriptor::{
     Beside, Descriptor, PAGE_SLOTS, Paged, Run, Slot, TINY_SLOTS, Tiny, run_class,
 };
+use crate::bucket::mixed;
 use crate::bucket::paged::{self, Leaf};
 use crate::bucket::slots::{self, byte_len, narrow, stored_u32};
 use crate::id::Width;
@@ -87,6 +89,8 @@ enum Action {
     Demote(Paged, Vec<Neighbor>),
     /// A paged bucket's page-level action.
     Page(Paged, PageAction, Vec<Neighbor>),
+    /// A key of a mixed bucket, its tombstones dropped from among the other keys' slots.
+    Mixed(Mixed, Vec<Neighbor>),
 }
 
 impl Planned {
@@ -118,6 +122,7 @@ pub(crate) fn plan<M: Memory>(d: Descriptor, store: &PageStore<M>) -> Planned {
             Descriptor::Tiny(_) | Descriptor::Run(_) => {
                 (Action::Small(d, live_edges(&d, store)), 0)
             }
+            Descriptor::Mixed(mixed) => (Action::Mixed(mixed, live_edges(&d, store)), 0),
             Descriptor::Paged(paged) if paged.live <= DEMOTE_AT => {
                 (Action::Demote(paged, live_edges(&d, store)), 0)
             }
@@ -142,7 +147,10 @@ pub(crate) fn plan<M: Memory>(d: Descriptor, store: &PageStore<M>) -> Planned {
     };
     let edges = match &action {
         Action::Unchanged(_) => &[][..],
-        Action::Small(_, edges) | Action::Demote(_, edges) | Action::Page(_, _, edges) => edges,
+        Action::Small(_, edges)
+        | Action::Demote(_, edges)
+        | Action::Page(_, _, edges)
+        | Action::Mixed(_, edges) => edges,
     };
     let moves = pick::packed_moves(edges, base);
     Planned { action, moves }
@@ -158,6 +166,14 @@ pub(crate) fn apply<M: Memory>(
     let (outcome, progress, hollowed) = match action {
         Action::Unchanged(d) => return Ok(Step::unchanged(d)),
         Action::Small(d, edges) => (pack_small(d, &edges, store, inline)?, Progress::Done, None),
+        Action::Mixed(mixed, _) => (
+            match mixed::packed(mixed, store)? {
+                Some(mixed) => Outcome::LabelBucket(Descriptor::Mixed(mixed)),
+                None => Outcome::Empty,
+            },
+            Progress::Done,
+            None,
+        ),
         Action::Demote(paged, edges) => {
             (demote(paged, &edges, store, inline)?, Progress::Done, None)
         }

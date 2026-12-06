@@ -5,7 +5,9 @@ use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::NodeId;
-use crate::node::label_bucket_list::{self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, Lookup};
+use crate::node::label_bucket_list::{
+    self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, Listed, Lookup,
+};
 use crate::node::layout::Layout;
 use crate::node::record::{self, Record};
 use crate::store::corrupt::corrupt;
@@ -86,7 +88,12 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             half.key,
         ) {
             Lookup::Present { entry, listed } => Place::Present(record.state, entry, listed),
-            Lookup::Absent { gap } => Place::Absent(gap, record),
+            // A new key the node's mixed bucket can take goes there (see `write::mixed`), unless
+            // its label has values, which a mixed bucket holds none of.
+            Lookup::Mixable { entry, view, .. } if self.widths.schema(half.key.label).is_none() => {
+                Place::Present(record.state, entry, Listed::mixed(view))
+            }
+            Lookup::Absent { gap } | Lookup::Mixable { gap, .. } => Place::Absent(gap, record),
         }
     }
 

@@ -271,7 +271,7 @@ fn room(entry: EntryAt, listed: Listed) -> Option<Room> {
         Descriptor::Run(run) if u32::from(run.stored) < run.capacity() => Grows::No,
         // A full page-sized run would become paged.
         Descriptor::Run(run) if run.can_grow() => Grows::Yes,
-        Descriptor::Run(_) | Descriptor::Paged(_) => return None,
+        Descriptor::Run(_) | Descriptor::Paged(_) | Descriptor::Mixed(_) => return None,
     };
     (slots.live() == slots.stored()).then_some(Room {
         entry,

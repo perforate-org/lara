@@ -14,7 +14,7 @@
 //! ```
 use crate::id::{EdgeLabel, NodeState};
 use crate::node::label_bucket_list::{
-    self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, PAGED_LIST_REF_BYTES, RECORD_BITS,
+    self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, Labels, PAGED_LIST_REF_BYTES, RECORD_BITS,
 };
 use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::store::corrupt::corrupt;
@@ -60,11 +60,7 @@ impl<L: Layout> Record<L> {
 
     /// The record with `list`, which replaced its list after a bucket of `added` joined it or
     /// one left it (`None`): its filter keeps every label its list may hold.
-    pub(crate) fn with_list(
-        self,
-        list: Option<LabelBucketList<L>>,
-        added: Option<EdgeLabel>,
-    ) -> Self {
+    pub(crate) fn with_list(self, list: Option<LabelBucketList<L>>, added: Labels) -> Self {
         Self {
             list,
             filter: label_bucket_list::filter_after((self.list, list), self.filter, added),

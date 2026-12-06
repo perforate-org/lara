@@ -131,7 +131,7 @@ impl<L: Layout> Walk<L> {
                 Some(_) => self.list = Some(set_inline(self.list, entry, &descriptor(i))),
                 None => set(&mut self.store, entry, &descriptor(i)),
             },
-            Lookup::Absent { .. } => {}
+            Lookup::Absent { .. } | Lookup::Mixable { .. } => {}
         }
         assert_matches(&self.store, self.list, &self.model);
         assert_eq!(

@@ -158,12 +158,9 @@ fn out_bucket<M: Memory, L: Layout>(
 
 mod attributes;
 mod batch_writes;
-mod bucket_forms;
-mod compaction;
+mod buckets;
 mod detach;
 mod edges;
-mod index_pages;
-mod inline_record;
 mod invariants;
 mod lifecycle;
 mod model;

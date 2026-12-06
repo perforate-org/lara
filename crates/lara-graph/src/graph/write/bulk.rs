@@ -3,7 +3,8 @@
 mod halves;
 
 use crate::bucket::LabelBucketKey;
-use crate::bucket::descriptor::Room;
+use crate::bucket::descriptor::{Room, Slot};
+use crate::bucket::mixed::Image;
 use crate::bucket::stored::Stored;
 use crate::error::Error;
 use crate::graph::Graph;
@@ -137,26 +138,64 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         node_halves: &[Half],
         edges: &[Edge<'_>],
     ) -> Result<Option<LabelBucketList<L>>, Error> {
+        let groups: Vec<(LabelBucketKey, usize)> = node_halves
+            .chunk_by(|a, b| a.key == b.key)
+            .filter_map(|bucket| Some((bucket.first()?.key, bucket.len())))
+            .collect();
+        let mixed = self.mixed_at_load(&groups);
+        let mut image = Image::default();
         let mut entries: Vec<(LabelBucketKey, Stored)> = Vec::new();
         for bucket in node_halves.chunk_by(|a, b| a.key == b.key) {
             let Some(key) = bucket.first().map(|half| half.key) else {
                 continue;
             };
-            entries.push((key, self.build_bucket(bucket, edges, Room::Listed)?));
+            if mixed.contains(&key) {
+                for half in bucket {
+                    image.push(key, Slot::Live(half.target));
+                }
+            } else {
+                entries.push((key, self.build_bucket(bucket, edges, Room::Listed)?));
+            }
+        }
+        let list = self.build_entries(node, &entries)?;
+        if mixed.is_empty() {
+            return Ok(list);
+        }
+        let extent = image.write_new(self.edges.store_mut())?;
+        self.edges
+            .lists_mut()
+            .reserve(label_bucket_list::PAGES_PER_ADD)?;
+        Ok(Some(label_bucket_list::add_mixed(
+            &mut self.edges.lists_mut(),
+            list,
+            node,
+            extent,
+        )?))
+    }
+
+    /// The label bucket list of `node`'s `entries`, sorted by key: whole when they fit one leaf,
+    /// else one bucket at a time; none for no entries.
+    fn build_entries(
+        &mut self,
+        node: NodeId,
+        entries: &[(LabelBucketKey, Stored)],
+    ) -> Result<Option<LabelBucketList<L>>, Error> {
+        if entries.is_empty() {
+            return Ok(None);
         }
         if entries.len() <= label_bucket_list::MOST_WHOLE {
             self.edges
                 .lists_mut()
                 .reserve(label_bucket_list::PAGES_PER_ADD)?;
-            let list = label_bucket_list::whole(&mut self.edges.lists_mut(), &entries)?;
+            let list = label_bucket_list::whole(&mut self.edges.lists_mut(), entries)?;
             return Ok(Some(list));
         }
         let mut list: Option<LabelBucketList<L>> = None;
-        for (key, stored) in entries {
+        for &(key, stored) in entries {
             let pages = self.edges.store().pages();
             let gap = match label_bucket_list::lookup(&pages, node, list, key) {
                 Lookup::Present { .. } => return Err(Error::TooManyLabelBuckets(node)),
-                Lookup::Absent { gap } => gap,
+                Lookup::Absent { gap } | Lookup::Mixable { gap, .. } => gap,
             };
             self.edges
                 .lists_mut()

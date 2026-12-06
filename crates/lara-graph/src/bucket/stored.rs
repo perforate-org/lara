@@ -47,11 +47,12 @@
 //! ```
 
 use crate::bucket::descriptor::{
-    DESCRIPTOR_BYTES, Descriptor, KIND_HEADER, KIND_SHIFT, LISTED_BYTES, listed_kind,
+    DESCRIPTOR_BYTES, Descriptor, KIND_HEADER, KIND_MIXED, KIND_SHIFT, LISTED_BYTES, listed_kind,
 };
 use crate::bucket::target_index::Young;
 use crate::bucket::values::{Plane, ROOT_BYTES};
 use crate::bucket::{Index, LabelBucket, Migration, Values};
+use crate::bucket::{LabelBucketKey, mixed};
 use crate::id::{ValueVersion, Width};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
@@ -103,6 +104,11 @@ const _: () = assert!(HEADER_BYTES <= 48 && HEADER_BYTES > 32);
 pub(crate) enum Stored {
     Plain(Descriptor),
     Extended(Extent),
+    /// A node's mixed entry: the extent of its mixed bucket (see `bucket::mixed`).
+    MixedEntry(Extent),
+    /// One key's bucket in the node's mixed bucket at this extent, which a read of the extent
+    /// resolves: empty when the key has no slots there.
+    Mixed(Extent, LabelBucketKey),
 }
 
 impl Stored {
@@ -114,15 +120,23 @@ impl Stored {
                 let last = e5 | (KIND_HEADER << KIND_SHIFT);
                 [0, 0, 0, 0, e0, e1, e2, e3, e4, last]
             }
+            Self::MixedEntry(extent) | Self::Mixed(extent, _) => {
+                let [e0, e1, e2, e3, e4, e5] = extent.encode();
+                let last = e5 | (KIND_MIXED << KIND_SHIFT);
+                [0, 0, 0, 0, e0, e1, e2, e3, e4, last]
+            }
         }
     }
 
-    /// The descriptor the entry stands for: in the entry, or in the header it points to.
+    /// The descriptor the entry stands for: in the entry, in the header it points to, or in its
+    /// mixed bucket.
     #[inline]
     pub(crate) fn slots<M: Memory>(self, edges: &Pages<'_, M>) -> Descriptor {
         match self {
             Self::Plain(slots) => slots,
-            Self::Extended(header) => header_slots(edges, header),
+            Self::Extended(_) | Self::Mixed(..) | Self::MixedEntry(_) => {
+                elsewhere_slots(edges, self)
+            }
         }
     }
 
@@ -132,25 +146,46 @@ impl Stored {
         match self {
             Self::Extended(header) => Some(header),
             Self::Plain(Descriptor::Run(run)) => Some(run.extent),
+            Self::Plain(Descriptor::Mixed(mixed)) => Some(mixed.extent),
+            Self::MixedEntry(extent) | Self::Mixed(extent, _) => Some(extent),
             Self::Plain(Descriptor::Tiny(_) | Descriptor::Paged(_)) => None,
         }
     }
 
+    /// The entry `bytes` encode. A descriptor held in the entry is tested for first: the kinds
+    /// below [`KIND_MIXED`] are its, and a lookup that finds a plain bucket takes one branch.
     pub(crate) fn decode(bytes: [u8; LISTED_BYTES]) -> Self {
-        if listed_kind(&bytes) == KIND_HEADER {
-            let [.., e0, e1, e2, e3, e4, e5] = bytes;
-            Self::Extended(Extent::decode([e0, e1, e2, e3, e4, e5]))
+        let kind = listed_kind(&bytes);
+        if kind < KIND_MIXED {
+            return Self::Plain(Descriptor::decode_listed(bytes));
+        }
+        let [.., e0, e1, e2, e3, e4, e5] = bytes;
+        let extent = Extent::decode([e0, e1, e2, e3, e4, e5]);
+        if kind == KIND_HEADER {
+            Self::Extended(extent)
         } else {
-            Self::Plain(Descriptor::decode_listed(bytes))
+            Self::MixedEntry(extent)
         }
     }
 }
 
-/// The descriptor in the header at `header`. Kept out of line: inlined into every caller of
-/// [`Stored::slots`], the header read made a plain bucket's path costlier too.
+/// The descriptor of an entry that does not hold it: in the header it points to, or in its mixed
+/// bucket. One call out of line for both, so that a plain bucket's read tests one variant.
 #[inline(never)]
-fn header_slots<M: Memory>(edges: &Pages<'_, M>, header: Extent) -> Descriptor {
-    Descriptor::decode(edges.read_array(header.offset()))
+fn elsewhere_slots<M: Memory>(edges: &Pages<'_, M>, stored: Stored) -> Descriptor {
+    match stored {
+        Stored::Extended(header) => Descriptor::decode(edges.read_array(header.offset())),
+        Stored::Mixed(extent, key) => mixed_slots(edges, extent, key),
+        Stored::Plain(_) | Stored::MixedEntry(_) => corrupt("a mixed entry read as a bucket"),
+    }
+}
+
+/// A mixed key's view of its mixed bucket (one read of its table). Out of line, as
+/// [`LabelBucket::read_header`] is: a read of a plain bucket stays small.
+#[cold]
+#[inline(never)]
+fn mixed_slots<M: Memory>(edges: &Pages<'_, M>, extent: Extent, key: LabelBucketKey) -> Descriptor {
+    Descriptor::Mixed(mixed::resolve(edges, extent, key))
 }
 
 /// The bucket as its list entry and header store it.
@@ -160,6 +195,8 @@ impl LabelBucket {
         match stored {
             Stored::Plain(slots) => Self::plain(slots),
             Stored::Extended(header) => Self::read_header(view, header),
+            Stored::Mixed(extent, key) => Self::plain(mixed_slots(view, extent, key)),
+            Stored::MixedEntry(_) => corrupt("a mixed entry read as a bucket"),
         }
     }
 
@@ -282,11 +319,10 @@ mod tests {
 mod proofs {
     use super::*;
 
-    /// Any nine bytes but a paged kind's decode to a list entry that encodes back to itself.
+    /// Any listed bytes decode to a list entry that encodes back to itself.
     #[kani::proof]
     fn list_entries_round_trip() {
         let bytes: [u8; LISTED_BYTES] = kani::any();
-        kani::assume(listed_kind(&bytes) != 2);
         let stored = Stored::decode(bytes);
         assert_eq!(Stored::decode(stored.encode()), stored);
     }

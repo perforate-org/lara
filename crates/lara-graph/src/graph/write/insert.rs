@@ -133,6 +133,16 @@ impl<L: Layout> Place<L> {
         }
     }
 
+    /// Whether the bucket is a key of its node's mixed bucket.
+    fn is_mixed(&self) -> bool {
+        matches!(
+            self.stored(),
+            Some(Stored::Plain(crate::bucket::descriptor::Descriptor::Mixed(
+                _
+            )))
+        )
+    }
+
     /// The bucket's descriptor, when it exists.
     #[inline]
     fn stored(&self) -> Option<Stored> {
