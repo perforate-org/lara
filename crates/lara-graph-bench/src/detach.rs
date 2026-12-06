@@ -109,15 +109,15 @@ enum Deleting {
     Swept,
 }
 
-/// Detaches `n` of a hub's 65536 in-neighbours, spread evenly.
-fn delete_many(n: u32, how: Deleting) -> BenchResult {
+/// Detaches `n` of a hub's `degree` in-neighbours, spread evenly.
+fn delete_many(n: u32, degree: u32, how: Deleting) -> BenchResult {
     let mut g = graph();
     let hub = node(&mut g);
-    let sources = nodes(&mut g, 65536);
+    let sources = nodes(&mut g, degree);
     for &s in &sources {
         directed(&mut g, s, hub);
     }
-    let step = usize::try_from(65536 / n).unwrap_or(1);
+    let step = usize::try_from(degree / n).unwrap_or(1);
     let gone: Vec<NodeId> = sources.iter().step_by(step).copied().collect();
     bench_fn(|| {
         for &d in &gone {
@@ -135,6 +135,13 @@ fn delete_many(n: u32, how: Deleting) -> BenchResult {
     })
 }
 
+/// Detaches 256 of a 4096-edge hub's in-neighbours: a hub below the index threshold, which the
+/// first detach readies for the rest.
+#[bench(raw)]
+fn detach_256_of_hub_4096() -> BenchResult {
+    delete_many(256, 4096, Deleting::OneByOne)
+}
+
 /// Sweeps the hub's in-bucket of edges from `detaching`, to its end.
 fn sweep_all(g: &mut Bench, hub: NodeId, detaching: &DeletingSet) {
     let mut from = Some(Position::new(0));
@@ -148,20 +155,20 @@ fn sweep_all(g: &mut Bench, hub: NodeId, detaching: &DeletingSet) {
 
 #[bench(raw)]
 fn detach_1024_of_hub_65536() -> BenchResult {
-    delete_many(1024, Deleting::OneByOne)
+    delete_many(1024, 65536, Deleting::OneByOne)
 }
 
 #[bench(raw)]
 fn detach_1024_of_hub_65536_swept() -> BenchResult {
-    delete_many(1024, Deleting::Swept)
+    delete_many(1024, 65536, Deleting::Swept)
 }
 
 #[bench(raw)]
 fn detach_4096_of_hub_65536() -> BenchResult {
-    delete_many(4096, Deleting::OneByOne)
+    delete_many(4096, 65536, Deleting::OneByOne)
 }
 
 #[bench(raw)]
 fn detach_4096_of_hub_65536_swept() -> BenchResult {
-    delete_many(4096, Deleting::Swept)
+    delete_many(4096, 65536, Deleting::Swept)
 }

@@ -8,7 +8,8 @@ keeps two promises, in this order:
 1. **CSR-speed scans.** A node's edges with one label and direction are read as contiguous slots:
    a node read, a label bucket list read and one data read.
 2. **Bounded updates.** An insert or removal copies at most one run below a page or one page of
-   index entries, however large the node, apart from the one-time build of a hub's target index.
+   index entries, however large the node. Building a hub's target index, once, takes a bounded
+   step too: it covers at most 8192 edges.
 
 Edges are directed or undirected, carry an `EdgeLabel` and, if the label declares a width, a
 fixed-width value. Positions are stable: removing an edge leaves a hole that a later insert may
