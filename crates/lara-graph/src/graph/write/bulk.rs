@@ -10,7 +10,7 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Halves, NodeId, NodeState};
 use crate::input::Edge;
-use crate::node::label_bucket_list::{self, LabelBucketList, Lookup, filter_of_labels};
+use crate::node::label_bucket_list::{self, LabelBucketList, Lookup, filter_of_keys};
 use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::node::record::{RECORD_BYTES, Record};
 use crate::store::memory::Memory;
@@ -121,8 +121,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 }
             } else {
                 let list = self.build_list(head.node, node_halves, edges)?;
-                let labels = node_halves.iter().map(|half| half.key.label);
-                set_record(&mut records, head.node, list, filter_of_labels::<L>(labels));
+                let keys = node_halves.iter().map(|half| half.key);
+                set_record(&mut records, head.node, list, filter_of_keys::<L>(keys));
             }
         }
         flush_singles::<_, L>(&mut self.edges.lists_mut(), &mut singles, &mut records)?;
@@ -186,12 +186,7 @@ fn flush_singles<M: Memory, L: Layout>(
         .collect();
     let built = label_bucket_list::one_batch::<M, L>(store, &entries)?;
     for (&(node, key, _), list) in singles.iter().zip(built) {
-        set_record::<L>(
-            records,
-            node,
-            Some(list),
-            filter_of_labels::<L>([key.label]),
-        );
+        set_record::<L>(records, node, Some(list), filter_of_keys::<L>([key]));
     }
     singles.clear();
     Ok(())

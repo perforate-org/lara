@@ -12,9 +12,11 @@
 //! Zeros                           ↕ 1 byte (Inline)
 //! ----------------------------------------
 //! ```
-use crate::id::{EdgeLabel, NodeState};
+use crate::bucket::LabelBucketKey;
+use crate::id::NodeState;
 use crate::node::label_bucket_list::{
-    self, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, PAGED_LIST_REF_BYTES, RECORD_BITS,
+    self, Change, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, PAGED_LIST_REF_BYTES, Probe,
+    RECORD_BITS,
 };
 use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::store::corrupt::corrupt;
@@ -44,7 +46,7 @@ const _: () = assert!(STATE_BITS == RECORD_BITS);
 pub(crate) struct Record<L: Layout> {
     pub(crate) list: Option<LabelBucketList<L>>,
     pub(crate) state: NodeState,
-    /// Which labels a list in the page store may hold (`label_bucket_list::admitted`).
+    /// Which keys a list in the page store holds (`label_bucket_list::probe`).
     pub(crate) filter: FilterOf<L>,
 }
 
@@ -58,24 +60,14 @@ impl<L: Layout> Record<L> {
         }
     }
 
-    /// The record with `list`, which replaced its list after a bucket of `added` joined it or
-    /// one left it (`None`): its filter keeps every label its list may hold.
-    pub(crate) fn with_list(
-        self,
-        list: Option<LabelBucketList<L>>,
-        added: Option<EdgeLabel>,
-    ) -> Self {
+    /// The record with `list`, which replaced its list after `change`: its filter keeps every
+    /// key its list holds.
+    pub(crate) fn with_list(self, list: Option<LabelBucketList<L>>, change: Change) -> Self {
         Self {
             list,
-            filter: label_bucket_list::filter_after((self.list, list), self.filter, added),
+            filter: label_bucket_list::filter_after((self.list, list), self.filter, change),
             ..self
         }
-    }
-
-    /// The node's list for a lookup of `label`: none when its filter rules the label out.
-    #[inline]
-    pub(crate) fn list_for(self, label: EdgeLabel) -> Option<LabelBucketList<L>> {
-        label_bucket_list::admitted(self.list, self.filter, label)
     }
 
     /// As the module's Record layout diagram shows, in the widest layout: a narrower record is
@@ -110,6 +102,28 @@ impl<L: Layout> Record<L> {
             filter: label_bucket_list::decode_filter::<L>(list),
         }
     }
+}
+
+/// The list of the record `bytes`, without decoding the rest of the record.
+#[inline]
+pub(crate) fn list_of<L: Layout>(bytes: [u8; RECORD_BYTES]) -> Option<LabelBucketList<L>> {
+    let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>() else {
+        corrupt("node record");
+    };
+    label_bucket_list::decode_ref(list)
+}
+
+/// Where a lookup of `key` in the list of the record `bytes` reads, without decoding the rest of
+/// the record: nowhere when its filter rules the key out (`label_bucket_list::probe`).
+#[inline]
+pub(crate) fn probe_of<L: Layout>(
+    bytes: [u8; RECORD_BYTES],
+    key: LabelBucketKey,
+) -> Option<Probe<L>> {
+    let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>() else {
+        corrupt("node record");
+    };
+    label_bucket_list::probe_ref(list, key)
 }
 
 /// A record's state alone, from the state bits: a read of a node's state decodes no list.

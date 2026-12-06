@@ -13,9 +13,10 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeLabel, Neighbor, NodeId, Position};
 use crate::input::Order;
-use crate::node::label_bucket_list::{self, LabelBucketList, Listed};
+use crate::node::label_bucket_list::{self, LabelBucketList, Listed, Probe};
 use crate::node::layout::Layout;
 use crate::store::page_store::{PageId, Pages};
+use crate::store::units::ByteOffset;
 use core::ops::ControlFlow;
 
 /// A batch read's view of the graph: its label bucket lists, its edge pages and its width table.
@@ -40,9 +41,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 impl<S: GraphMemories> BatchView<'_, S> {
     /// Hints that `list` will be looked up soon.
     #[inline]
-    pub(super) fn prefetch_list<L: Layout>(&self, list: LabelBucketList<L>) {
-        if let Some(extent) = list.first_extent() {
-            self.lists.prefetch(extent.offset());
+    pub(super) fn prefetch_list<L: Layout>(&self, probe: Probe<L>) {
+        if let Some(at) = probe.first_offset() {
+            self.lists.prefetch(at);
         }
     }
 
@@ -62,6 +63,12 @@ impl<S: GraphMemories> BatchView<'_, S> {
         key: LabelBucketKey,
     ) -> Option<Stored> {
         label_bucket_list::lookup_stored(&self.lists, list, key)
+    }
+
+    /// The bucket of the entry an exact key map placed `key` at.
+    #[inline]
+    pub(super) fn entry(&self, at: ByteOffset, key: LabelBucketKey) -> Stored {
+        label_bucket_list::entry_stored(self.lists.read_array(at), key)
     }
 
     /// Every entry of `list`, in order, until `f` breaks.

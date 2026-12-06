@@ -7,7 +7,7 @@ use crate::bucket::stored::Stored;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{NodeId, NodeState};
-use crate::node::label_bucket_list::{self, LabelBucketList, Listed};
+use crate::node::label_bucket_list::{self, LabelBucketList, Listed, Probe};
 use crate::node::labels::CellLines;
 use crate::node::labels::set::LabelSet;
 use crate::node::layout::Layout;
@@ -153,6 +153,19 @@ pub(super) fn record<S: GraphMemories, L: Layout>(
     Record::decode(record_bytes(graph, records, v, mode))
 }
 
+/// Where a lookup of `key` in `v`'s list reads, as [`record()`] reads the record: the rest of it
+/// not decoded.
+#[expect(clippy::inline_always, reason = "as record")]
+#[inline(always)]
+pub(super) fn probe<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
+    records: &mut RecordLines,
+    v: NodeId,
+    (mode, key): (Mode, LabelBucketKey),
+) -> Option<Probe<L>> {
+    record::probe_of(record_bytes(graph, records, v, mode), key)
+}
+
 /// `v`'s state alone, as [`record()`] reads the record: no extent decoded.
 #[expect(clippy::inline_always, reason = "as record")]
 #[inline(always)]
@@ -183,10 +196,14 @@ fn record_bytes<S: GraphMemories, L: Layout>(
 pub(super) fn stored<S: GraphMemories, L: Layout>(
     view: &BatchView<'_, S>,
     list_page: &mut ListPageCache,
-    list: LabelBucketList<L>,
+    probe: Probe<L>,
     key: LabelBucketKey,
     mode: Mode,
 ) -> Option<Stored> {
+    let list = match probe {
+        Probe::Entry(at) => return Some(view.entry(at, key)),
+        Probe::List(list) => list,
+    };
     match mode {
         Mode::Dense => match list.flat() {
             Some((extent, count)) => list_page.stored(view, list, key, extent, count),

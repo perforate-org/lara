@@ -109,16 +109,19 @@ fn check_node<M: Memory, L: Layout>(g: &Graph<M, L>, i: u32, seen: &mut Seen) {
         }
     }
     let buckets = label_bucket_list::buckets(&g.edges.store().pages(), list);
+    if list.is_some_and(|list| list.first_extent().is_some()) {
+        label_bucket_list::check_filter::<L>(g.record(v(i)).unwrap().filter, buckets.len());
+    }
     assert!(
         buckets.windows(2).all(|w| w[0].0 < w[1].0),
         "bucket keys sorted and unique"
     );
     for (bucket_key, stored) in buckets {
-        assert!(
-            g.label_bucket_list_for(v(i), bucket_key.label)
-                .unwrap()
-                .is_some(),
-            "node {i}'s filter rules out {bucket_key:?}, a bucket it has"
+        let probe = g.label_bucket_list_for(v(i), bucket_key).unwrap();
+        assert_eq!(
+            label_bucket_list::probe_stored(&g.edges.store().pages(), probe, bucket_key),
+            Some(stored),
+            "node {i}'s filter loses {bucket_key:?}, a bucket it has"
         );
         let bucket = LabelBucket::resolve(&g.edges.store().pages(), stored);
         let state = g.record(v(i)).unwrap().state;

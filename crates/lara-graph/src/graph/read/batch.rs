@@ -18,13 +18,13 @@ use crate::graph::read::NeighborSet;
 use crate::graph::read::sorted::first_past;
 use crate::id::{Adjacency, Direction, EdgeLabel, Neighbor, NodeId, NodeState, Position};
 use crate::input::Order;
-use crate::node::label_bucket_list::LabelBucketList;
+use crate::node::label_bucket_list::Probe;
 use crate::node::labels::CellLines;
 use crate::node::layout::{Inline, Layout};
 use crate::node::store::RecordLines;
 use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
-use buffers::{ListPageCache, Mode, for_each_list, mode, record, state, stored};
+use buffers::{ListPageCache, Mode, for_each_list, mode, probe, record, state, stored};
 use core::ops::ControlFlow;
 use view::BatchView;
 
@@ -148,16 +148,15 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         chunk: &[NodeId],
         key: LabelBucketKey,
         mode: Mode,
-    ) -> [Option<LabelBucketList<L>>; STAGE] {
+    ) -> [Option<Probe<L>>; STAGE] {
         let graph = self.graph;
         for &v in chunk {
             graph.prefetch_record(v);
         }
         let mut lists = [None; STAGE];
         for (list, &v) in lists.iter_mut().zip(chunk) {
-            *list = record(graph, &mut self.records, v, mode)
-                .list_for(key.label)
-                .inspect(|&list| view.prefetch_list(list));
+            *list = probe(graph, &mut self.records, v, (mode, key))
+                .inspect(|&probe| view.prefetch_list(probe));
         }
         lists
     }
@@ -451,7 +450,7 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         key: LabelBucketKey,
         mode: Mode,
     ) -> Option<Stored> {
-        let list = record(self.graph, &mut self.records, v, mode).list_for(key.label)?;
+        let list = probe(self.graph, &mut self.records, v, (mode, key))?;
         stored(view, &mut self.list_page, list, key, mode)
     }
 }

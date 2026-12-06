@@ -11,7 +11,7 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::EdgeRef;
 use crate::id::NodeId;
-use crate::node::label_bucket_list::{self, EntryAt, Lookup, RecordHolds};
+use crate::node::label_bucket_list::{self, Change, EntryAt, Lookup, RecordHolds};
 use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 
@@ -67,7 +67,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .record(v)
             .unwrap_or_else(|_| corrupt("an inline entry of an unknown node"));
         let list = label_bucket_list::set_inline(record.list, entry, stored);
-        self.set_label_bucket_list(v, record, (Some(list), None));
+        self.set_label_bucket_list(v, record, (Some(list), Change::Kept));
     }
 
     /// The bucket a live half proves exists.
@@ -102,9 +102,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         v: NodeId,
         key: LabelBucketKey,
     ) -> Result<Option<LabelBucket>, Error> {
-        let list = self.label_bucket_list_for(v, key.label)?;
+        let probe = self.label_bucket_list_for(v, key)?;
         Ok(
-            label_bucket_list::lookup_stored(&self.edges.store().pages(), list, key)
+            label_bucket_list::probe_stored(&self.edges.store().pages(), probe, key)
                 .map(|stored| LabelBucket::resolve(&self.edge_view().pages(), stored)),
         )
     }

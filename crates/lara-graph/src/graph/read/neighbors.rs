@@ -10,9 +10,9 @@ use crate::graph::GraphMemories;
 use crate::id::{Adjacency, Direction, EdgeLabel, EdgeRef, Neighbor, NodeId, Position};
 use crate::input::{Cursor, Order};
 use crate::node::label_bucket_list;
-use crate::node::label_bucket_list::{InRecord, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList};
+use crate::node::label_bucket_list::{InRecord, LABEL_BUCKET_LIST_REF_BYTES, Probe};
 use crate::node::layout::{Layout, RecordLayout};
-use crate::node::record::Record;
+use crate::node::record;
 use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
@@ -318,7 +318,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         // A compact graph's record has no filter; asked for its list as before, its reads compile as
         // they did (canbench: through the filter's call, degree and visits cost 2-7 % more). An
         // inline record's entries are read in place, before the rest of the record is decoded.
-        let list = if L::LAYOUT == RecordLayout::Inline {
+        let probe = if L::LAYOUT == RecordLayout::Inline {
             self.check(v)?;
             let bytes = self.record_bytes(v);
             if let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>()
@@ -326,17 +326,19 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             {
                 return Ok(found.map(|stored| stored.slots(&self.edge_view().pages())));
             }
-            Record::<L>::decode(bytes).list_for(key.label)
+            record::probe_of::<L>(bytes, key)
         } else {
-            self.label_bucket_list(v)?
+            self.label_bucket_list(v)?.map(Probe::List)
         };
         let lists = self.edges.store().pages();
+        // An entry the key map places is read at once: only a whole list is worth the hint.
         if <S::Pages as Memory>::PREFETCH == Prefetch::Hinted
-            && let Some(extent) = list.and_then(LabelBucketList::first_extent)
+            && let Some(Probe::List(list)) = probe
+            && let Some(extent) = list.first_extent()
         {
             lists.prefetch_lines(extent.offset(), LIST_PREFETCH_LINES);
         }
-        Ok(label_bucket_list::lookup_stored(&lists, list, key)
+        Ok(label_bucket_list::probe_stored(&lists, probe, key)
             .map(|stored| stored.slots(&self.edge_view().pages())))
     }
 }
