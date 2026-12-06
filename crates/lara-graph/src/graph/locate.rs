@@ -2,10 +2,10 @@
 //! with its bucket, publishing a bucket's next state in its list entry, and the one-bucket caches
 //! batches keep of the last one found.
 
-use crate::bucket::LabelBucket;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots;
 use crate::bucket::stored::Stored;
+use crate::bucket::{Index, LabelBucket, SCANS_BEFORE_INDEX};
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -222,14 +222,28 @@ pub(in crate::graph) struct Pair {
 }
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
-    /// `found`, published with a target index built for lookups by target when it is a paged
-    /// bucket below the threshold without one: the first removal from a hub pays one scan,
-    /// and the later ones look up instead of scanning.
+    /// `found` before a removal looks up in it by target: a paged bucket below the threshold
+    /// without an index counts the scan, published with the removal; at
+    /// [`SCANS_BEFORE_INDEX`] it is published with an index built instead, so that the later
+    /// removals look up rather than scan.
     #[inline]
     pub(in crate::graph) fn ready_for_lookups(&mut self, found: &mut Found) {
-        if found.bucket.unindexed_blocks().is_some()
-            && let Some(bucket) = self.edges.index_for_lookups(&found.bucket)
-        {
+        if found.bucket.unindexed_blocks().is_some() {
+            self.scan_or_index(found);
+        }
+    }
+
+    /// [`Self::ready_for_lookups`] of a bucket it applies to, out of line: inlined, it cost the
+    /// detach loop 10-18 % (`detach_hub_*`).
+    #[inline(never)]
+    fn scan_or_index(&mut self, found: &mut Found) {
+        let scans = match found.bucket.index {
+            Index::Scanned(scans) => scans,
+            Index::Empty | Index::Tree { .. } | Index::Dropped => 0,
+        };
+        if scans + 1 < SCANS_BEFORE_INDEX {
+            found.bucket.index = Index::Scanned(scans + 1);
+        } else if let Some(bucket) = self.edges.index_for_lookups(&found.bucket) {
             found.bucket = self.publish(found.entry, bucket);
         }
     }

@@ -205,7 +205,8 @@ impl LabelBucket {
             migration,
         });
         let index = match u32::from_le_bytes([i0, i1, i2, i3]) {
-            NO_INDEX => Index::Empty,
+            NO_INDEX if depth == 0 => Index::Empty,
+            NO_INDEX => Index::Scanned(depth),
             DROPPED_INDEX => Index::Dropped,
             page => Index::Tree {
                 page: PageId::new(page),
@@ -237,6 +238,8 @@ impl LabelBucket {
         });
         let (page, depth, young) = match self.index {
             Index::Empty => (NO_INDEX, 0, NO_YOUNG),
+            // The depth byte, unused without a tree, counts the scans.
+            Index::Scanned(scans) => (NO_INDEX, scans, NO_YOUNG),
             Index::Dropped => (DROPPED_INDEX, 0, NO_YOUNG),
             Index::Tree { page, depth, young } => {
                 (page.get(), depth, young.map_or(NO_YOUNG, Young::raw))

@@ -105,14 +105,23 @@ pub(crate) enum Index {
     },
     /// Released while its node is being deleted, as all its edges are going: lookups scan the bucket.
     Dropped,
+    /// None yet in a paged bucket below the threshold, whose removals have scanned it this many
+    /// times: at [`SCANS_BEFORE_INDEX`] the next one builds its index instead.
+    Scanned(u8),
 }
+
+/// Removals that scan a paged bucket below the threshold before one builds its index: building
+/// costs about as much as this many scans (rent or buy), so a bucket that loses a few edges never
+/// pays for an index, and one that keeps losing them pays at most about twice the best.
+/// Tests build after two, so that their small hubs reach the build.
+pub(crate) const SCANS_BEFORE_INDEX: u8 = crate::store::scale::Scale::pick(2, 32);
 
 impl Index {
     /// The tree, if there is one.
     pub(crate) const fn tree(self) -> Option<Root> {
         match self {
             Self::Tree { page, depth, .. } => Some(Root { page, depth }),
-            Self::Empty | Self::Dropped => None,
+            Self::Empty | Self::Dropped | Self::Scanned(_) => None,
         }
     }
 
@@ -120,7 +129,7 @@ impl Index {
     pub(crate) const fn young(self) -> Option<Young> {
         match self {
             Self::Tree { young, .. } => young,
-            Self::Empty | Self::Dropped => None,
+            Self::Empty | Self::Dropped | Self::Scanned(_) => None,
         }
     }
 
@@ -167,7 +176,7 @@ impl LabelBucket {
         match self.index {
             Index::Dropped => None,
             Index::Tree { .. } => slots.blocks_end(),
-            Index::Empty => slots.indexed_end(),
+            Index::Empty | Index::Scanned(_) => slots.indexed_end(),
         }
     }
 
@@ -176,7 +185,9 @@ impl LabelBucket {
     #[inline]
     pub(crate) fn unindexed_blocks(&self) -> Option<u32> {
         match (self.index, self.slots) {
-            (Index::Empty, Descriptor::Paged(_)) if self.slots.indexed_end().is_none() => {
+            (Index::Empty | Index::Scanned(_), Descriptor::Paged(_))
+                if self.slots.indexed_end().is_none() =>
+            {
                 self.slots.blocks_end()
             }
             _ => None,
@@ -220,7 +231,7 @@ impl LabelBucket {
     pub(crate) const fn extended(&self) -> bool {
         matches!(self.slots, Descriptor::Paged(_))
             || self.values.is_some()
-            || !matches!(self.index, Index::Empty)
+            || !matches!(self.index, Index::Empty | Index::Scanned(_))
     }
 }
 
