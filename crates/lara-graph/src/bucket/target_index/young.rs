@@ -88,8 +88,6 @@ const MOST_LEAVES: usize = (PAGE_BYTES - HEAD_BYTES) / ENTRY_BYTES;
 const PAGE_BYTES: usize = super::leaf::LEAF_BYTES;
 /// Keys a leaf page holds.
 const LEAF_KEYS: usize = crate::store::scale::Scale::pick(16, PAGE_BYTES / KEY_BYTES);
-/// Leaves a sweep step moves.
-const LEAVES_PER_STEP: usize = 2;
 /// Keys a leaf is cut to when it overflows, leaving room for the blocks that follow.
 const SPLIT_KEYS: usize = LEAF_KEYS * 3 / 4;
 
@@ -307,6 +305,23 @@ impl Head {
         self.sweep.map(|s| (s.until, s.at))
     }
 
+    /// The sweep an append while the bucket fills `block` steps: the one under way, or at a
+    /// block's completion one the young part is due for.
+    fn sweep_for(self, block: u32, moment: Moment) -> Option<Sweep> {
+        match (self.sweep, moment) {
+            (Some(sweep), _) => Some(sweep),
+            (None, Moment::Completes)
+                if due(self.from, block.saturating_add(1)) || self.leaves > MOST_LEAVES / 2 =>
+            {
+                Some(Sweep {
+                    until: block,
+                    at: 0,
+                })
+            }
+            (None, Moment::Completes | Moment::Within) => None,
+        }
+    }
+
     /// Which part holds `key`: the tree its blocks below `from`, and a sweep's moved keys.
     fn side(self, key: u64) -> Side {
         let block = parts(key).1;
@@ -420,8 +435,8 @@ pub(crate) fn side<M: Memory>(
     head(view, young).side(key_of(target, block))
 }
 
-/// One step of a sweep: its keys from the cursor up to `stop` (the end when `None`), those of one
-/// leaf when planned and any copies of its last key in the leaves after, as changes for the tree.
+/// One step of a sweep: its keys from the cursor up to `stop` (the end when `None`), as changes
+/// for the tree.
 pub(crate) struct Step {
     sweep: Sweep,
     stop: Option<u64>,
@@ -442,85 +457,81 @@ impl Step {
     }
 }
 
-/// The step of a sweep that completing `block` brings: the next of the sweep under way, or the
-/// first of one the young part is due for; `None` when there is none.
-pub(crate) fn step<M: Memory>(view: &Pages<'_, M>, young: Young, block: u32) -> Option<Step> {
-    with_directory(view, young, |dir| {
-        let sweep = match dir.head.sweep {
-            Some(sweep) => sweep,
-            None if due(dir.head.from, block.saturating_add(1))
-                || dir.leaves() > MOST_LEAVES / 2 =>
-            {
-                Sweep {
-                    until: block,
-                    at: 0,
-                }
-            }
-            None => return None,
-        };
-        // The first leaf that can hold the cursor's key: copies of a key can run over leaves.
-        let i = dir.route_before(sweep.at);
-        let mut step = Step {
-            sweep,
-            stop: stop_after(
-                view,
-                dir,
-                (i + LEAVES_PER_STEP - 1).min(dir.leaves().saturating_sub(1)),
-                sweep.at,
-            ),
-            changes: Vec::new(),
-        };
-        step.changes = moving(view, dir, i, &step);
-        Some(step)
+/// When a sweep step is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Moment {
+    /// An append completes the block: a sweep may begin.
+    Completes,
+    /// An append within the block: only a sweep under way goes on.
+    Within,
+}
+
+/// The next step of a sweep for an append into the bucket while it fills `block`: at most
+/// `limit` keys (and any further copies of the last), in key order from the cursor; `None` when
+/// no sweep is under way, nor begins at a block's completion.
+pub(crate) fn step<M: Memory>(
+    view: &Pages<'_, M>,
+    young: Young,
+    (block, moment): (u32, Moment),
+    limit: usize,
+) -> Option<Step> {
+    let sweep = head(view, young).sweep_for(block, moment)?;
+    let (changes, stop) = with_directory(view, young, |dir| take(view, dir, sweep, limit));
+    Some(Step {
+        sweep,
+        stop,
+        changes,
     })
 }
 
-/// Where a step from `at`, starting in leaf `i`, ends: where the next leaf begins, past all
-/// copies of a key that runs on into it (or that it begins with, at the cursor), so that an
-/// entry's key is moved whole, never split between the tree and the young part.
-fn stop_after<M: Memory>(
+/// The sweep's next keys from its cursor, at most `limit` and any further copies of the last, as
+/// changes for the tree, and the first key it leaves (`None` when it leaves none): an entry's
+/// key is moved whole, never split between the tree and the young part.
+fn take<M: Memory>(
     view: &Pages<'_, M>,
     dir: &Directory<'_>,
-    i: usize,
-    at: u64,
-) -> Option<u64> {
-    let next = (i + 1 < dir.leaves()).then(|| dir.first(i + 1))?;
-    let last = with_keys(view, dir.leaf(i), |keys| {
-        keys.last().copied().map(u64::from_le_bytes)
-    });
-    if next == at || last.is_some_and(|last| last >= next) {
-        next.checked_add(1)
-    } else {
-        Some(next)
+    sweep: Sweep,
+    limit: usize,
+) -> (Vec<Change>, Option<u64>) {
+    let mut taken = Taken {
+        changes: Vec::new(),
+        last: None,
+    };
+    // From the first leaf that can hold the cursor's key: copies of a key can run over leaves.
+    for j in dir.route_before(sweep.at)..dir.leaves() {
+        let left = with_keys(view, dir.leaf(j), |keys| {
+            keys.iter()
+                .map(|&k| u64::from_le_bytes(k))
+                .filter(|&k| k >= sweep.at && parts(k).1 < sweep.until)
+                .find(|&k| !taken.take(k, limit))
+        });
+        if left.is_some() {
+            return (taken.changes, left);
+        }
     }
+    (taken.changes, None)
 }
 
-/// The keys `step` moves, from leaf `i` on, as changes of one.
-fn moving<M: Memory>(
-    view: &Pages<'_, M>,
-    dir: &Directory<'_>,
-    i: usize,
-    step: &Step,
-) -> Vec<Change> {
-    let mut changes = Vec::new();
-    for j in i..dir.leaves() {
-        let l = dir.leaf(j);
-        if j > i && step.stop.is_some_and(|b| l.first >= b) {
-            break;
+/// The keys a sweep step has taken so far.
+struct Taken {
+    changes: Vec<Change>,
+    last: Option<u64>,
+}
+
+impl Taken {
+    /// Takes `k` while fewer than `limit` keys are taken, or it repeats the last; false, taking
+    /// nothing, when the step is full.
+    fn take(&mut self, k: u64, limit: usize) -> bool {
+        if self.changes.len() >= limit && self.last != Some(k) {
+            return false;
         }
-        with_keys(view, l, |keys| {
-            changes.extend(
-                keys.iter()
-                    .map(|&k| u64::from_le_bytes(k))
-                    .filter(|&k| step.moves(k))
-                    .map(|k| Change {
-                        key: parts(k),
-                        delta: 1,
-                    }),
-            );
+        self.changes.push(Change {
+            key: parts(k),
+            delta: 1,
         });
+        self.last = Some(k);
+        true
     }
-    changes
 }
 
 /// The sweep under way, as its `until` and cursor (test checks).
