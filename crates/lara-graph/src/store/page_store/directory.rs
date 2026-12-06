@@ -38,7 +38,7 @@ use super::class::{read_slab_link, slab_link_bytes};
 use super::layout::HEADER_BYTES;
 use super::layout::{data_start, record_start};
 use super::record::Pool;
-use super::record::{NEXT_AT, PREV_AT, PageRecord, decode_link, encode_link};
+use super::record::{ChunkState, NEXT_AT, PREV_AT, PageRecord, STATE_AT, decode_link, encode_link};
 use super::{
     AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, ByteClass, Extent, MAGIC, MAX_PAGES, PageId,
     PageStore, VERSION,
@@ -773,6 +773,33 @@ impl<M: Memory> Directory for PageStore<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_write_record(b, page.0, data@, self.minted as nat);
+        }
+    }
+
+    /// Always inlined, as `record` is.
+    #[expect(clippy::inline_always, reason = "measured: see `record`")]
+    #[inline(always)]
+    fn state(&self, page: PageId, class: ByteClass) -> Option<ChunkState> {
+        if page.0 >= self.minted {
+            corrupt("page beyond the minted range");
+        }
+        ChunkState::decode(self.load(record_start(page.0)), class)
+    }
+
+    fn set_state(&mut self, page: PageId, state: ChunkState) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(self);
+        }
+        let data = state.encode();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_record_start_bound(page.0);
+        }
+        self.store(record_start(page.0) + STATE_AT, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_record_state(b, page.0, state, data@, self.minted as nat);
         }
     }
 

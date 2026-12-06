@@ -2,7 +2,7 @@
 
 use vstd::prelude::*;
 
-use super::super::PageStore;
+use super::super::{PageRecord, PageStore};
 use super::super::allocator::Link;
 use super::super::allocator::model::*;
 use super::super::class::{CLASS_BYTES, slab_of};
@@ -10,7 +10,10 @@ use super::super::layout::{
     data_slot, directory_slot, lemma_data_apart, lemma_data_not_directory, lemma_records_apart,
     lemma_slots_apart, record_spec, slot_start,
 };
-use super::super::record::{lemma_link_in_place, link_of, record_of};
+use super::super::record::{
+    ChunkState, lemma_link_in_place, lemma_state_in_place, link_of, record_of, restated, state_bytes,
+    state_canon,
+};
 use crate::store::memory::Memory;
 
 verus! {
@@ -415,6 +418,24 @@ pub(super) proof fn lemma_write_record_link(b: spec_fn(int) -> u8, page: u32, at
     assert(written(b, start + at, data) =~= written(b, start, new));
     lemma_write_record(b, page, new, m);
     lemma_link_in_place(old, at, data);
+}
+
+/// Writing chunk page `page`'s state, its bytes from `STATE_AT`, changes that state alone.
+pub(super) proof fn lemma_write_record_state(b: spec_fn(int) -> u8, page: u32, s: ChunkState, data: Seq<u8>, m: nat)
+    requires
+        data.len() == 27,
+        data == state_bytes(s),
+        (decoded(b, m).records)(page) matches PageRecord::Chunk { class, .. } && state_canon(class, s),
+    ensures
+        decoded(written(b, record_spec(page) + 2, data), m)
+            == with_record(decoded(b, m), page, restated((decoded(b, m).records)(page), s)),
+{
+    let start = record_spec(page);
+    let old = window(b, start, 32);
+    let new = Seq::new(32, |i: int| if 2 <= i < 2 + 27 { data[i - 2] } else { old[i] });
+    assert(written(b, start + 2, data) =~= written(b, start, new));
+    lemma_write_record(b, page, new, m);
+    lemma_state_in_place(old, s, data);
 }
 
 /// Writing a slab link changes that alone.
