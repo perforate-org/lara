@@ -20,6 +20,10 @@ use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 
+mod sweep;
+
+use sweep::STEP_KEYS;
+
 /// What an insert knows of the edges already between a half's two ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Between {
@@ -64,13 +68,15 @@ enum Work {
         pages: u32,
         step: Option<(young::Step, target_index::Plan)>,
     },
+    /// No block completes: a sweep step alone, planned.
+    Step(young::Step, target_index::Plan),
 }
 
 impl Batch {
     /// The pages committing it takes.
     pub(crate) fn pages(&self) -> u32 {
         match &*self.work {
-            Work::Fold(plan) => plan.pages(),
+            Work::Fold(plan) | Work::Step(_, plan) => plan.pages(),
             Work::Young { pages, .. } => *pages,
         }
     }
@@ -137,7 +143,11 @@ impl<M: Memory> EdgeStore<M> {
                     },
                 }
             }
-            Some(_) => bucket.index,
+            // An append within a block: a sweep step, when one was planned for it.
+            Some(before) => match batch.filter(|b| b.at == at) {
+                Some(b) => self.complete_block(&bucket, before / BLOCK, *b.work),
+                None => bucket.index,
+            },
         };
         LabelBucket { index, ..bucket }
     }
@@ -164,17 +174,16 @@ impl<M: Memory> EdgeStore<M> {
                     &keys,
                 ));
                 let root = match step {
-                    Some((step, plan)) => {
-                        let Some(root) = reserved(target_index::commit(&mut self.store, plan))
-                        else {
-                            corrupt("a sweep step that emptied the tree");
-                        };
-                        young::swept(&mut self.store, young, &step);
-                        root
-                    }
+                    Some((step, plan)) => self.take_step(young, &step, plan),
                     None => root,
                 };
                 Index::with_young(root, Some(young))
+            }
+            Work::Step(step, plan) => {
+                let Some(young) = bucket.index.young() else {
+                    corrupt("a sweep step without a young part");
+                };
+                Index::with_young(self.take_step(young, &step, plan), Some(young))
             }
         }
     }
@@ -185,7 +194,7 @@ impl<M: Memory> EdgeStore<M> {
     pub(crate) fn batch_for(&self, bucket: &LabelBucket, target: NodeId) -> Option<Batch> {
         let next = bucket.slots.stored();
         if !(next + 1).is_multiple_of(BLOCK) {
-            return None;
+            return self.step_within(bucket, next);
         }
         // An append that brings a paged bucket to the threshold builds its index.
         let end = match bucket.indexed() {
@@ -217,7 +226,7 @@ impl<M: Memory> EdgeStore<M> {
             keys.sort_unstable();
             let pages = young::pages_to_add(&view, young, &keys)?;
             let step = young
-                .and_then(|y| young::step(&view, y, block))
+                .and_then(|y| young::step(&view, y, (block, young::Moment::Completes), STEP_KEYS))
                 .map(|step| {
                     let plan = target_index::plan(&view, Some(root), step.changes());
                     (step, plan)
