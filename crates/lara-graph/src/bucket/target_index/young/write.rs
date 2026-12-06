@@ -2,12 +2,12 @@
 
 use super::lookup::{Run, find, with_top};
 use super::{
-    Directory, Head, KEY_BYTES, LEAF_KEYS, Leaf, MOST_LEAVES, Removed, SPLIT_KEYS, Young, entry_at,
-    key_of, keys_in, offset, with_directory, write_head, write_keys,
+    Directory, Head, KEY_BYTES, LEAF_KEYS, Leaf, MOST_LEAVES, Removed, SPLIT_KEYS, Side, Step,
+    Young, entry_at, key_of, keys_in, offset, with_directory, write_head, write_keys,
 };
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
-use crate::store::page_store::{ByteClass, PageStore, Pages};
+use crate::store::page_store::{ByteClass, Extent, PageStore, Pages};
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 
@@ -302,7 +302,7 @@ pub(crate) fn remove<M: Memory>(
         with_top(
             &view,
             young,
-            |head| (block < head.from).then_some(Err(Removed::Below)),
+            |head| (head.side(key) == Side::Tree).then_some(Err(Removed::Below)),
             |leaves| find(&view, leaves, key).ok_or(Removed::Missing),
         )
     };
@@ -325,4 +325,78 @@ pub(crate) fn remove<M: Memory>(
     };
     store.write(offset(young.page(), entry_at(i)), &kept.encode());
     Removed::Taken
+}
+
+/// Takes a sweep step's keys out, after the block it came with was added: the sweep then moves
+/// on to the step's stop, or ends there, leaving `from` at its `until`. A leaf left empty goes,
+/// unless it is the last; one left small joins the leaf before it when they fit one, so that the
+/// leaves behind the cursor, holding the blocks added since the sweep began, stay few.
+pub(crate) fn swept<M: Memory>(store: &mut PageStore<M>, young: Young, step: &Step) {
+    let (head, mut directory) = with_directory(&store.pages(), young, |dir| {
+        let directory: Vec<Leaf> = (0..dir.leaves()).map(|i| dir.leaf(i)).collect();
+        (dir.head, directory)
+    });
+    // The leaves holding the step's keys: the block added since it was planned may have split one.
+    let low = directory
+        .partition_point(|l| l.first < step.sweep.at)
+        .saturating_sub(1);
+    let high = step.stop.map_or(directory.len(), |stop| {
+        directory.partition_point(|l| l.first < stop)
+    });
+    let mut i = low;
+    for _ in low..high {
+        i = sweep_leaf(store, &mut directory, i, step);
+    }
+    let changed = low.saturating_sub(1);
+    write_directory(store, young, &directory, changed);
+    let sweep = step.stop.map(|at| super::Sweep { at, ..step.sweep });
+    let from = if sweep.is_some() {
+        head.from
+    } else {
+        step.sweep.until
+    };
+    write_head(
+        store,
+        young,
+        Head {
+            from,
+            leaves: directory.len(),
+            sweep,
+            ..head
+        },
+    );
+}
+
+/// Takes `step`'s keys out of leaf `i`: the rest stay, join the leaf before when they fit it, or
+/// go with the leaf when there are none and it is not the last. Returns the next leaf's index.
+fn sweep_leaf<M: Memory>(
+    store: &mut PageStore<M>,
+    directory: &mut Vec<Leaf>,
+    i: usize,
+    step: &Step,
+) -> usize {
+    let Some(&l) = directory.get(i) else {
+        corrupt("a young leaf");
+    };
+    let mut kept = keys_in(&store.pages(), l, 0..l.keys);
+    kept.retain(|&k| !step.moves(k));
+    let alone = kept.is_empty() && directory.len() > 1;
+    let before = i.checked_sub(1).and_then(|j| directory.get_mut(j));
+    match before {
+        Some(prev) if prev.keys + kept.len() <= SPLIT_KEYS => {
+            write_keys(store, prev.page, prev.keys, &kept);
+            prev.keys += kept.len();
+        }
+        _ if alone => {}
+        _ => {
+            write_keys(store, l.page, 0, &kept);
+            if let Some(entry) = directory.get_mut(i) {
+                entry.keys = kept.len();
+            }
+            return i + 1;
+        }
+    }
+    directory.remove(i);
+    store.release(Extent::whole(l.page));
+    i
 }

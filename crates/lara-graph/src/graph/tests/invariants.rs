@@ -192,15 +192,7 @@ fn check_values<M: Memory, L: Layout>(
             .map(|p| (p.key(), p.count))
             .collect();
     if let Some(young) = bucket.index.young() {
-        let from = target_index::young::from(&view, young);
-        assert!(
-            postings.keys().all(|&(_, block)| block < from),
-            "a tree posting in the young part's blocks"
-        );
-        for p in target_index::young::postings(&view, young) {
-            assert!(p.block >= from, "a young key below the young part's blocks");
-            *postings.entry(p.key()).or_default() += p.count;
-        }
+        check_young(&view, young, &mut postings);
     }
     assert_eq!(postings, expected, "target index matches the slots");
     // Removals leave zero counts in place, so a tree may outlive its last indexed edge.
@@ -255,6 +247,44 @@ fn check_bucket<M: Memory, L: Layout>(
 }
 
 /// Each data page's recorded tombstone count matches its slots.
+/// Checks a young part against its tree's `postings`, then adds its own to them: each key on
+/// the side that holds it, and each target's tree blocks below its young ones.
+fn check_young<M: Memory>(
+    view: &Pages<'_, M>,
+    young: target_index::Young,
+    postings: &mut BTreeMap<(u32, u32), u32>,
+) {
+    let from = target_index::young::from(view, young);
+    // The tree holds the blocks below `from`, and a sweep's moved keys: those of the blocks
+    // below its `until` that are below its cursor.
+    let sweep = target_index::young::sweep(view, young);
+    let in_tree = |(target, block): (u32, u32)| {
+        block < from
+            || sweep.is_some_and(|(until, at)| {
+                block < until && target_index::young::key(target, block) < at
+            })
+    };
+    assert!(
+        postings.keys().all(|&key| in_tree(key)),
+        "a tree posting in the young part's blocks"
+    );
+    let mut tree_last: BTreeMap<u32, u32> = BTreeMap::new();
+    for &(target, block) in postings.keys() {
+        tree_last.insert(target, block);
+    }
+    for p in target_index::young::postings(view, young) {
+        assert!(
+            !in_tree(p.key()),
+            "a young key on the tree's side: {p:?} from {from} sweep {sweep:?}"
+        );
+        assert!(
+            tree_last.get(&p.target).is_none_or(|&last| last < p.block),
+            "a young block below a tree block of its target"
+        );
+        *postings.entry(p.key()).or_default() += p.count;
+    }
+}
+
 fn check_page_tombstones<M: Memory>(view: &Pages<'_, M>, paged: &Paged) {
     assert!(paged.stored > PAGE_SLOTS);
     for (number, leaf) in (0u32..).zip(paged::leaves(view, paged)) {
