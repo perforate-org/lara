@@ -321,3 +321,20 @@ fn edges_between_two_nodes_are_removed_together() {
     );
     check(&g);
 }
+
+/// An undirected self-loop's one half readies its bucket for lookups once: a second time, on a
+/// copy, would build an index that publishing the bucket then leaks.
+#[test]
+fn removing_an_undirected_self_loop_from_a_scanned_paged_bucket_leaks_nothing() {
+    let backing = Backing::default();
+    let mut g = backing.create(1601);
+    let hub = v(0);
+    let looped = g.add_edge(Edge::undirected(hub, l(0), hub)).unwrap();
+    let edges: Vec<Edge<'_>> = (1..=1500)
+        .map(|i| Edge::undirected(hub, l(0), v(i)))
+        .collect();
+    g.add_edges(&edges).unwrap();
+    check(&g);
+    assert!(removed(g.remove_edge(looped.canonical())).is_some());
+    check(&g);
+}

@@ -36,12 +36,15 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         };
         let their_key = key.opposite();
         self.ready_for_lookups(&mut own);
-        let mut theirs = if (other, their_key) == (half.node(), key) {
+        // An undirected self-loop's one half is in `own`: readying a copy of it again would
+        // build an index that publishing `own` then leaks.
+        let theirs = if (other, their_key) == (half.node(), key) {
             own
         } else {
-            self.present(other, their_key)
+            let mut theirs = self.present(other, their_key);
+            self.ready_for_lookups(&mut theirs);
+            theirs
         };
-        self.ready_for_lookups(&mut theirs);
         let pair = self.pair_with_theirs(half, own, other, their_key, theirs);
         let (removal, own_after, theirs_after) = self.take_removal(half, pair);
         self.publish(own_after.entry, own_after.bucket);
