@@ -1,9 +1,10 @@
 //! What a node's record of the inline layout keeps of its buckets beyond listed entries: its only
 //! bucket packed in, up to three slots, moved into a run when it outgrows them or another bucket
-//! joins it; and beside a list in the page store, a filter of its labels, so that a lookup of a
-//! label the node has no bucket of reads no list.
+//! joins it; and beside a list in the page store, a map of its keys, so that a lookup of a key
+//! the node has no bucket of reads no list, and one it has reads its entry alone.
 
 use super::*;
+use crate::node::label_bucket_list::Probe;
 
 type InlineGraph = Graph<VecMemory, Inline>;
 
@@ -121,9 +122,21 @@ fn bulk_load_packs_a_lone_bucket() {
     }
 }
 
-/// Whether `x`'s record's filter admits a lookup of `label` into its list.
+/// The outgoing bucket key of `label`.
+fn key(label: u16) -> LabelBucketKey {
+    LabelBucketKey {
+        label: l(label),
+        direction: Direction::Outgoing,
+    }
+}
+
+/// Whether `x`'s record's filter admits a lookup of its outgoing `label` bucket into its list.
 fn admits(g: &InlineGraph, x: NodeId, label: EdgeLabel) -> bool {
-    g.label_bucket_list_for(x, label).unwrap().is_some()
+    let key = LabelBucketKey {
+        label,
+        direction: Direction::Outgoing,
+    };
+    g.label_bucket_list_for(x, key).unwrap().is_some()
 }
 
 #[test]
@@ -146,9 +159,16 @@ fn a_list_in_the_page_store_admits_only_its_labels() {
     }
     assert!(!admits(&g, v(0), l(4)));
     assert_eq!(out_bucket(&g, v(0), l(4)), None);
-    // A label of the same bit, 33 for 1, passes the filter and is looked up in the list.
-    assert!(admits(&g, v(0), l(33)));
+    // The map is exact while every label is below 32: 33, of 1's bit, is ruled out too, and
+    // each label's lookup reads its entry alone.
+    assert!(!admits(&g, v(0), l(33)));
     assert_eq!(out_bucket(&g, v(0), l(33)), None);
+    for label in [1, 2, 3] {
+        assert!(matches!(
+            g.label_bucket_list_for(v(0), key(label)).unwrap(),
+            Some(Probe::Entry(_))
+        ));
+    }
     // The filter survives a reopen.
     let reopened: InlineGraph = backing.open_as();
     assert!(!admits(&reopened, v(0), l(4)));
@@ -156,19 +176,29 @@ fn a_list_in_the_page_store_admits_only_its_labels() {
 }
 
 #[test]
-fn a_removed_label_may_stay_in_the_filter_and_a_new_one_joins_it() {
+fn a_removed_label_leaves_an_exact_map_and_a_large_one_makes_it_covering() {
     let backing = Backing::default();
     let mut g: InlineGraph = backing.create_as(4);
-    let at: Vec<Position> = [1, 2, 3]
+    let at: Vec<Position> = [1, 2, 3, 4]
         .map(|label| insert(&mut g, v(0), l(label), v(1)))
         .to_vec();
     assert_eq!(remove(&mut g, v(0), l(2), at[1]), Some(1));
+    g.compact(v(0), l(2).outgoing()).unwrap();
     check(&g);
+    assert!(!admits(&g, v(0), l(2)));
+    assert!(out_bucket(&g, v(0), l(3)).is_some());
+    // 40 shares 8's bit: the map only covers the list from now on, and a lookup searches it.
     insert(&mut g, v(0), l(40), v(2));
     check(&g);
     assert!(admits(&g, v(0), l(40)));
     assert!(out_bucket(&g, v(0), l(40)).is_some());
+    assert!(admits(&g, v(0), l(8)));
+    assert_eq!(out_bucket(&g, v(0), l(8)), None);
     assert!(!admits(&g, v(0), l(5)));
+    assert!(matches!(
+        g.label_bucket_list_for(v(0), key(3)).unwrap(),
+        Some(Probe::List(_))
+    ));
 }
 
 #[test]
@@ -190,4 +220,23 @@ fn batched_reads_skip_labels_the_filter_rules_out() {
     });
     assert_eq!(none, Ok(None));
     assert_eq!(seen, vec![(1, 6)]);
+}
+
+#[test]
+fn an_exact_map_places_every_key_of_every_direction() {
+    let backing = Backing::default();
+    let mut g: InlineGraph = backing.create_as(4);
+    for label in [31, 0, 5, 30] {
+        g.add_edge(Edge::undirected(v(0), l(label), v(2))).unwrap();
+        g.add_edge(Edge::directed(v(1), l(label), v(0))).unwrap();
+        g.add_edge(Edge::directed(v(0), l(label), v(3))).unwrap();
+        // `check` looks every bucket of every node up through its record's map.
+        check(&g);
+        // A flat list's entries are placed; a tiered one's (past 8 entries in tests) are not.
+        let placed = matches!(
+            g.label_bucket_list_for(v(0), key(label)).unwrap(),
+            Some(Probe::Entry(_))
+        );
+        assert_eq!(placed, label == 31 || label == 0, "label {label}");
+    }
 }

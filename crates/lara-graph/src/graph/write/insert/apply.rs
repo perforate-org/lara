@@ -12,8 +12,8 @@ use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId, Position, ValueVersion, Width};
-use crate::node::label_bucket_list;
 use crate::node::label_bucket_list::Listed;
+use crate::node::label_bucket_list::{self, Change};
 use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
@@ -247,7 +247,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                     gap,
                     (half.key, &bucket.stored()),
                 ));
-                self.set_label_bucket_list(half.node, record, (Some(list), Some(half.key.label)));
+                self.set_label_bucket_list(
+                    half.node,
+                    record,
+                    (Some(list), Change::Added(half.key)),
+                );
                 None
             }
         }

@@ -2,10 +2,11 @@
 //!
 //! The nodes memory is laid out in `node::store`, the node labels memory in `node::labels`.
 
+use crate::bucket::LabelBucketKey;
 use crate::error::Error;
-use crate::id::{EdgeLabel, NodeId, NodeState};
+use crate::id::{NodeId, NodeState};
 use crate::node::columns::Columns;
-use crate::node::label_bucket_list::LabelBucketList;
+use crate::node::label_bucket_list::{Change, LabelBucketList, Probe};
 use crate::node::labels::LabelStore;
 use crate::node::layout::{Inline, Layout};
 use crate::node::record::{self, RECORD_BYTES, Record};
@@ -149,7 +150,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     #[expect(clippy::inline_always, reason = "measured: see the doc")]
     #[inline(always)]
     fn label_bucket_list(&self, v: NodeId) -> Result<Option<LabelBucketList<L>>, Error> {
-        Ok(self.record(v)?.list)
+        self.check(v)?;
+        Ok(record::list_of(self.record_bytes(v)))
     }
 
     /// Rewrites an existing node's record. Cannot fail.
@@ -163,19 +165,20 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         &self,
         v: NodeId,
         record: Record<L>,
-        (list, added): (Option<LabelBucketList<L>>, Option<EdgeLabel>),
+        (list, change): (Option<LabelBucketList<L>>, Change),
     ) {
-        self.write_record(v, record.with_list(list, added));
+        self.write_record(v, record.with_list(list, change));
     }
 
-    /// `v`'s label bucket list for a lookup of `label`: none when its record's filter rules the
-    /// label out.
+    /// Where a lookup of `key` in `v`'s label bucket list reads: nowhere when its record's filter
+    /// rules the key out.
     fn label_bucket_list_for(
         &self,
         v: NodeId,
-        label: EdgeLabel,
-    ) -> Result<Option<LabelBucketList<L>>, Error> {
-        Ok(self.record(v)?.list_for(label))
+        key: LabelBucketKey,
+    ) -> Result<Option<Probe<L>>, Error> {
+        self.check(v)?;
+        Ok(record::probe_of(self.record_bytes(v), key))
     }
 }
 

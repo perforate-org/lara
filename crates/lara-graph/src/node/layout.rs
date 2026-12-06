@@ -56,18 +56,19 @@ mod sealed {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum NoEntries {}
 
-    /// Which labels a node's list in the page store may hold, a bit a label (its id modulo 32),
-    /// kept in the room an [`super::Inline`] record's reference leaves beside the list's: a
-    /// lookup of a label whose bit is clear reads no list.
+    /// Which keys a node's list in the page store holds, a bit a label (its id modulo 32) and
+    /// direction, kept in the room an [`super::Inline`] record's reference leaves beside the
+    /// list's: a lookup of a key whose bit is clear reads no list, and one whose list the map
+    /// holds exactly reads only the key's entry (`label_bucket_list::probe`).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct LabelFilter(u32);
+    pub struct LabelFilter([u32; 4]);
 
     impl LabelFilter {
-        pub(crate) const fn new(bits: u32) -> Self {
+        pub(crate) const fn new(bits: [u32; 4]) -> Self {
             Self(bits)
         }
 
-        pub(crate) const fn bits(self) -> u32 {
+        pub(crate) const fn bits(self) -> [u32; 4] {
             self.0
         }
     }
@@ -95,10 +96,10 @@ mod sealed {
         type Filter: Copy + Eq + core::fmt::Debug + 'static;
 
         /// The filter of `bits`, as far as the layout keeps one.
-        fn filter(bits: u32) -> Self::Filter;
+        fn filter(bits: [u32; 4]) -> Self::Filter;
 
-        /// The labels' bits `filter` admits: all of them for a layout without a filter.
-        fn filter_bits(filter: Self::Filter) -> u32;
+        /// The keys' bits `filter` admits: all of them for a layout without a filter.
+        fn filter_bits(filter: Self::Filter) -> [u32; 4];
     }
 
     impl Sealed for super::Compact {
@@ -114,12 +115,12 @@ mod sealed {
 
         type Filter = NoFilter;
 
-        fn filter(_: u32) -> NoFilter {
+        fn filter(_: [u32; 4]) -> NoFilter {
             NoFilter
         }
 
-        fn filter_bits(_: NoFilter) -> u32 {
-            u32::MAX
+        fn filter_bits(_: NoFilter) -> [u32; 4] {
+            [u32::MAX; 4]
         }
     }
 
@@ -136,11 +137,11 @@ mod sealed {
 
         type Filter = LabelFilter;
 
-        fn filter(bits: u32) -> LabelFilter {
+        fn filter(bits: [u32; 4]) -> LabelFilter {
             LabelFilter::new(bits)
         }
 
-        fn filter_bits(filter: LabelFilter) -> u32 {
+        fn filter_bits(filter: LabelFilter) -> [u32; 4] {
             filter.bits()
         }
     }
@@ -152,12 +153,12 @@ pub(crate) use sealed::{INLINE_REF_BYTES, InlineRef};
 pub(crate) type FilterOf<L> = <L as sealed::Sealed>::Filter;
 
 /// The filter of `bits` in layout `L`.
-pub(crate) fn filter_of<L: Layout>(bits: u32) -> FilterOf<L> {
+pub(crate) fn filter_of<L: Layout>(bits: [u32; 4]) -> FilterOf<L> {
     <L as sealed::Sealed>::filter(bits)
 }
 
-/// The label bits `filter` admits, every one in a layout without a filter.
-pub(crate) fn filter_bits<L: Layout>(filter: FilterOf<L>) -> u32 {
+/// The key bits `filter` admits, every one in a layout without a filter.
+pub(crate) fn filter_bits<L: Layout>(filter: FilterOf<L>) -> [u32; 4] {
     <L as sealed::Sealed>::filter_bits(filter)
 }
 

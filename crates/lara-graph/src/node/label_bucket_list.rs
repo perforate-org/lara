@@ -19,8 +19,9 @@
 //! [`RecordLayout::Compact`] layout keeps the first [`PAGED_LIST_REF_BYTES`]); an empty list is
 //! all zeros. Its first byte says which shape it is: the count of inline entries in its low bits,
 //! 0 for a list in the page store. Its top two bits are left to the record. An inline record
-//! keeps beside a list in the page store a filter of its labels: a lookup of a label whose bit is
-//! clear reads no list, at the cost of one test.
+//! keeps beside a list in the page store a map of its keys (`filter`): a lookup of a key whose bit
+//! is clear reads no list, and while the map is exact, a lookup in a flat list counts the bits
+//! below the key's to find its entry and reads that entry alone.
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0
@@ -32,9 +33,12 @@
 //! ----------------------------------------
 //! Entry count; 0xFF if tiered     ↕ 1 byte
 //! ---------------------------------------- <- Offset 8, inline layout only
-//! Label filter: bit `label % 32`  ↕ 4 bytes, little-endian (every label the
-//!   for each label it may hold                        list holds; a removed
-//!                                                     one's may stay)
+//! Key map: bit `label % 32 * 3 +  ↕ 12 bytes, little-endian (every key the list
+//!   direction` for each key                          holds)
+//! ----------------------------------------
+//! Covering: bit 0 set once a      ↕ 1 byte (the map then may keep a removed
+//!   label of 32 or more joined                      key's bit, and places
+//!                                                   no entry)
 //! ---------------------------------------- <- Offset 1, inline entries
 //! Their label                     ↕ 2 bytes
 //! ----------------------------------------
@@ -93,7 +97,12 @@ mod inline;
 mod listed;
 mod tiered;
 
-pub(crate) use filter::{admit_all, admitted, decode_filter, filter_after, filter_of_labels};
+#[cfg(test)]
+pub(crate) use filter::check as check_filter;
+pub(crate) use filter::{
+    Change, Probe, admit_all, decode_filter, entry_stored, filter_after, filter_of_keys, probe_ref,
+    probe_stored,
+};
 
 pub(crate) use in_record::{
     InRecord, RecordHolds, find_in_record, listed_bytes, listed_entry_in_record, listed_in_record,
