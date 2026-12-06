@@ -1,32 +1,38 @@
 //! The directory as [`PageStore`] keeps it in its memory: the minted count, the free list's and
 //! the partial lists' heads in the header, a 32-byte record per page in the directory pages, and
-//! the link a freed slab extent holds in its first two bytes.
+//! the link a freed slab extent holds in its first two bytes. The store mirrors the minted count
+//! and the partial lists' heads in the heap and reads them from there; it writes them through to
+//! the memory, for reopening.
 //!
 //! # Proof
 //!
 //! Checked by Verus (`just verus`). The memory is a row of bytes (`bytes`); the directory the
-//! allocator sees (`allocator::model::DirView`) is what those bytes decode to (`store_view`).
-//! Proved: each [`Directory`] call does to that directory what the allocator's proofs take it to
-//! do. A write changes its own field alone: the header fields, the records and the slab links lie
-//! apart (`layout`'s placement), and a field reads back as written. Taking a page fails, changing
-//! nothing, before the page ids run out. [`PageStore::format`] leaves a well-formed directory with
-//! no pages and nothing allocated (`is_formatted`). As the transactions' [`Allocator`], the store
-//! keeps `txn`'s specs: its allocate and release are the allocator's. Two different extents it
-//! holds lie apart (`lemma_held_apart`): each inside its page, and two on one page of its one
-//! class at different indexes. A held extent's bytes (`txn::contents`) are the memory's under it:
-//! allocating changes none of them, and releasing none but the released extent's, its slab link
-//! included; a write inside a held extent changes those bytes alone ([`PageStore::write`]).
+//! allocator sees (`allocator::model::DirView`) is what those bytes decode to, with the minted
+//! count and the partial lists' heads the heap's (`store_view`). Proved: each [`Directory`] call
+//! does to that directory what the allocator's proofs take it to do. A write changes its own field
+//! alone: the header fields, the records and the slab links lie apart (`layout`'s placement), and
+//! a field reads back as written. Taking a page fails, changing nothing, before the page ids run
+//! out. [`PageStore::format`] leaves a well-formed directory with no pages and nothing allocated
+//! (`is_formatted`). As the transactions' [`Allocator`], the store keeps `txn`'s specs: its
+//! allocate and release are the allocator's. Two different extents it holds lie apart
+//! (`lemma_held_apart`): each inside its page, and two on one page of its one class at different
+//! indexes. A held extent's bytes (`txn::contents`) are the memory's under it: allocating changes
+//! none of them, and releasing none but the released extent's, its slab link included; a write
+//! inside a held extent changes those bytes alone ([`PageStore::write`]).
 //!
 //! Trusted, not proved: that the memory reads back the bytes last written and keeps them as it
 //! grows (`load`, `store`, `grow_for`, `begin`, `measure`, and for page data `overwrite`,
-//! `Pages::read` and `Pages::read_array`), with nothing else writing it during an
-//! allocator call; that a link, a record and a slab link read back as written and decode only to
-//! values an encoding can hold, and that a chunk record's link written in place changes that link
-//! alone (`lemma_link_in_place`) (checked by Kani: `links_round_trip`, `records_round_trip`,
-//! `records_decode_canonically`, `links_set_in_place`, `slab_links_round_trip`); `lemma_view`, which names the
-//! directory a store holds; `lemma_names`, which names what a transaction sees of it and the
-//! bytes of each extent it holds; and
-//! `lemma_serves`, which names the extents it hands out for a class.
+//! `Pages::read` and `Pages::read_array`), with nothing else writing it during an allocator call;
+//! that a link, a record and a slab link read back as written and decode only to values an
+//! encoding can hold, that a chunk record's link or state written in place changes that link or
+//! state alone (`lemma_link_in_place`, `lemma_state_in_place`), that a state read alone is its
+//! record's (`ChunkState::decode`), and that the heap's mirror of the heads reads back as set
+//! (`head`, `set_head`) (checked by Kani: `links_round_trip`, `records_round_trip`,
+//! `records_decode_canonically`, `links_set_in_place`, `states_decode_as_records`,
+//! `states_set_in_place`, `slab_links_round_trip`, `heads_read_back`); `lemma_view`, which names
+//! the directory a store holds; `lemma_names`, which names what a transaction sees of it and the
+//! bytes of each extent it holds; and `lemma_serves`, which names the extents it hands out for a
+//! class.
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -38,10 +44,10 @@ use super::class::{read_slab_link, slab_link_bytes};
 use super::layout::HEADER_BYTES;
 use super::layout::{data_start, record_start};
 use super::record::Pool;
-use super::record::{NEXT_AT, PREV_AT, PageRecord, decode_link, encode_link};
+use super::record::{ChunkState, NEXT_AT, PREV_AT, PageRecord, STATE_AT, decode_link, encode_link};
 use super::{
-    AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, ByteClass, Extent, MAGIC, MAX_PAGES, PageId,
-    PageStore, VERSION,
+    AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, ByteClass, Extent, HEADS_BYTES, MAGIC, MAX_PAGES,
+    PageId, PageStore, VERSION,
 };
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
@@ -106,12 +112,14 @@ impl<M: Memory> Allocator for PageStore<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
+            assert(v0.cells == decoded(b0, m0).cells);
         }
         super::allocator::release(self, extent);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
             let (b1, m1) = (bytes(self), self.minted as nat);
+            assert(view(self).cells == decoded(b1, m1).cells);
             let x = key(extent);
             assert forall|k: Key| allocated(view(self)).contains(k) implies #[trigger] contents(self, k) == contents(old(self), k) by {
                 lemma_key_in_page(v0, k);
@@ -157,6 +165,7 @@ impl<M: Memory> PageStore<M> {
         proof_decl! {
             let ghost e = choose|e: Extent| #[trigger] held(self).contains(token(e)) && within(e, at.spec_get() as int, data@.len());
             let ghost v0 = view(self);
+            let ghost b0 = bytes(self);
             let ghost h0 = held(self);
         }
         #[cfg(verus_keep_ghost)]
@@ -169,7 +178,7 @@ impl<M: Memory> PageStore<M> {
         proof! {
             lemma_names(self);
             lemma_view(self);
-            lemma_write_held(v0, view(self), e, at.spec_get() as int, data@);
+            lemma_write_held(v0, view(self), e, at.spec_get() as int, data@, b0, self.minted as nat, mirrored(self.heads@));
         }
     }
 
@@ -179,6 +188,7 @@ impl<M: Memory> PageStore<M> {
         ensures
             bytes(final(self)) == written(bytes(old(self)), at.spec_get() as int, data@),
             final(self).minted == old(self).minted,
+            final(self).heads == old(self).heads,
     ))]
     fn overwrite(&mut self, at: ByteOffset, data: &[u8]) {
         Region::new(&self.memory).overwrite(at, data);
@@ -196,6 +206,7 @@ impl<M: Memory> PageStore<M> {
             minted: 0,
             room: 0,
             pool: Pool::Edges,
+            heads: [0; HEADS_BYTES],
         };
         store.begin()?;
         store.store(AT_MINTED, minted_bytes(0));
@@ -224,11 +235,29 @@ impl<M: Memory> PageStore<M> {
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost b = bytes(&store);
+                let ghost h = view(&store).heads;
             }
             store.store(AT_PARTIAL_HEADS + 4 * lane, none);
             #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost c = store.heads@;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_bytes(&store);
+            }
+            set_head(&mut store.heads, lane, none);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_bytes(&store);
+            }
+            #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_write_head(b, lane, none@, 0);
+                assert(c.len() == 4 * lanes());
+                assert(mirrored(c) == h);
+                lemma_mirror_set(c, lane, none@);
+                assert(view(&store).heads == put(h, lane, None::<PageId>));
             }
             lane += 1;
         }
@@ -246,6 +275,7 @@ impl<M: Memory> PageStore<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures
             final(self).minted == old(self).minted,
+            final(self).heads == old(self).heads,
     ))]
     fn begin(&mut self) -> Result<(), WriteError> {
         let region = Region::new(&self.memory);
@@ -261,6 +291,7 @@ impl<M: Memory> PageStore<M> {
         ensures
             bytes(final(self)) == bytes(old(self)),
             final(self).minted == old(self).minted,
+            final(self).heads == old(self).heads,
     ))]
     fn measure(&mut self) {
         self.measure_room();
@@ -284,6 +315,7 @@ impl<M: Memory> PageStore<M> {
         ensures
             bytes(final(self)) == written(bytes(old(self)), at as int, data@),
             final(self).minted == old(self).minted,
+            final(self).heads == old(self).heads,
     ))]
     #[inline]
     fn store<const N: usize>(&mut self, at: u64, data: [u8; N]) {
@@ -296,6 +328,7 @@ impl<M: Memory> PageStore<M> {
         ensures
             bytes(final(self)) == bytes(old(self)),
             final(self).minted == old(self).minted,
+            final(self).heads == old(self).heads,
     ))]
     fn grow_for(&mut self, end: u32) -> Result<(), WriteError> {
         Region::new(&self.memory).reserve(PageId(end).offset())?;
@@ -309,6 +342,7 @@ impl<M: Memory> PageStore<M> {
         ensures
             bytes(final(self)) == bytes(old(self)),
             final(self).spec_minted() == old(self).spec_minted(),
+            final(self).spec_heads() == old(self).spec_heads(),
             r is Ok ==> old(self).spec_minted() + pages <= MAX_PAGES,
     ))]
     pub(crate) fn reserve(&mut self, pages: u32) -> Result<(), WriteError> {
@@ -347,6 +381,66 @@ fn link_at(page: PageId, index: u16) -> u64 {
     data_start(page.0) + u64::from(index) * 16
 }
 
+/// Partial list `lane`'s head in the heap's mirror. Trusted, checked by Kani (`heads_read_back`):
+/// its four bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        lane < lanes(),
+    ensures
+        r@ == heads@.subrange(4 * lane as int, 4 * lane as int + 4),
+))]
+#[inline]
+fn head(heads: &[u8; HEADS_BYTES], lane: u64) -> [u8; 4] {
+    let at = usize::try_from(4 * lane).unwrap_or(usize::MAX);
+    heads
+        .get(at..at.saturating_add(4))
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .unwrap_or_else(|| corrupt("partial list lane"))
+}
+
+/// Sets partial list `lane`'s head in the heap's mirror. Trusted, checked by Kani
+/// (`heads_read_back`): its four bytes alone change.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        lane < lanes(),
+    ensures
+        final(heads)@ == mirror_set(old(heads)@, lane, data@),
+))]
+#[inline]
+fn set_head(heads: &mut [u8; HEADS_BYTES], lane: u64, data: [u8; 4]) {
+    let at = usize::try_from(4 * lane).unwrap_or(usize::MAX);
+    match heads.get_mut(at..at.saturating_add(4)) {
+        Some(slot) => slot.copy_from_slice(&data),
+        None => corrupt("partial list lane"),
+    }
+}
+
+/// Proofs over every input, checked by Kani (`cargo kani -p lara-graph`).
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// A head set in the mirror reads back as set, and the others as they were.
+    #[kani::proof]
+    fn heads_read_back() {
+        let mut heads: [u8; HEADS_BYTES] = kani::any();
+        let before = heads;
+        let lane: u64 = kani::any::<u64>() % 26;
+        let data: [u8; 4] = kani::any();
+        assert_eq!(
+            head(&heads, lane),
+            [0, 1, 2, 3].map(|i| before[4 * lane as usize + i])
+        );
+        set_head(&mut heads, lane, data);
+        assert_eq!(head(&heads, lane), data);
+        let other: usize = kani::any::<usize>() % HEADS_BYTES;
+        kani::assume(other / 4 != lane as usize);
+        assert_eq!(heads[other], before[other]);
+    }
+}
+
 // --- the directory -------------------------------------------------------------------------------
 
 #[cfg(verus_keep_ghost)]
@@ -358,6 +452,11 @@ impl<M: Memory> PageStore<M> {
     /// Pages ever taken from the memory.
     pub(crate) closed spec fn spec_minted(&self) -> nat {
         self.minted as nat
+    }
+
+    /// The heap's mirror of the partial lists' heads.
+    pub(crate) closed spec fn spec_heads(&self) -> Seq<u8> {
+        self.heads@
     }
 
     /// The store is empty and well formed: no pages, no extents.
@@ -632,17 +731,26 @@ pub(crate) open spec fn within(e: Extent, at: int, n: nat) -> bool {
 /// A write inside an extent a well-formed directory has handed out leaves it well formed, with
 /// the same extents handed out: it can change only that page's slab links, and a slab page's
 /// list never passes through an extent in use.
-proof fn lemma_write_held(v0: DirView, v1: DirView, e: Extent, at: int, data: Seq<u8>)
+proof fn lemma_write_held(
+    v0: DirView,
+    v1: DirView,
+    e: Extent,
+    at: int,
+    data: Seq<u8>,
+    b: spec_fn(int) -> u8,
+    m: nat,
+    h: spec_fn(u64) -> Option<PageId>,
+)
     requires
         valid(v0),
         allocated(v0).contains(key(e)),
         within(e, at, data.len()),
-        exists|b: spec_fn(int) -> u8, m: nat| v0 == decoded(b, m) && v1 == decoded(written(b, at, data), m),
+        v0 == (DirView { heads: h, ..decoded(b, m) }),
+        v1 == (DirView { heads: h, ..decoded(written(b, at, data), m) }),
     ensures
         valid(v1),
         allocated(v1) == allocated(v0),
 {
-    let (b, m) = choose|b: spec_fn(int) -> u8, m: nat| v0 == decoded(b, m) && v1 == decoded(written(b, at, data), m);
     let w = choose|w: Lists| holds(v0, w);
     let p = e.spec_page().spec_get();
     lemma_in_page(v0, w, e);
@@ -776,6 +884,33 @@ impl<M: Memory> Directory for PageStore<M> {
         }
     }
 
+    /// Always inlined, as `record` is.
+    #[expect(clippy::inline_always, reason = "measured: see `record`")]
+    #[inline(always)]
+    fn state(&self, page: PageId, class: ByteClass) -> Option<ChunkState> {
+        if page.0 >= self.minted {
+            corrupt("page beyond the minted range");
+        }
+        ChunkState::decode(self.load(record_start(page.0)), class)
+    }
+
+    fn set_state(&mut self, page: PageId, state: ChunkState) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(self);
+        }
+        let data = state.encode();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_record_start_bound(page.0);
+        }
+        self.store(record_start(page.0) + STATE_AT, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_record_state(b, page.0, state, data@, self.minted as nat);
+        }
+    }
+
     fn set_link(&mut self, page: PageId, link: Link) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -814,20 +949,38 @@ impl<M: Memory> Directory for PageStore<M> {
         }
     }
 
+    /// From the heap's mirror.
     fn partial_head(&self, lane: u64) -> Option<PageId> {
-        decode_link(self.load(AT_PARTIAL_HEADS + 4 * lane))
+        decode_link(head(&self.heads, lane))
     }
 
+    /// Written to the heap's mirror and through to the memory.
     fn set_partial_head(&mut self, lane: u64, head: Option<PageId>) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost b = bytes(self);
+            let ghost c = self.heads@;
         }
         let data = encode_link(head);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_bytes(self);
+        }
+        set_head(&mut self.heads, lane, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_bytes(self);
+        }
         self.store(AT_PARTIAL_HEADS + 4 * lane, data);
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_write_head(b, lane, data@, self.minted as nat);
+            let m = self.minted as nat;
+            assert(c.len() == 4 * lanes());
+            lemma_write_head(b, lane, data@, m);
+            lemma_mirror_set(c, lane, data@);
+            assert(self.heads@ == mirror_set(c, lane, data@));
+            assert(bytes(self) == written(b, head_spec(lane), data@));
+            assert(view(self) == DirView { heads: mirrored(mirror_set(c, lane, data@)), ..decoded(written(b, head_spec(lane), data@), m) });
         }
     }
 

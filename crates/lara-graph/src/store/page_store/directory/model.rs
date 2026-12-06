@@ -2,7 +2,6 @@
 
 use vstd::prelude::*;
 
-use super::super::PageStore;
 use super::super::allocator::Link;
 use super::super::allocator::model::*;
 use super::super::class::{CLASS_BYTES, slab_of};
@@ -10,7 +9,11 @@ use super::super::layout::{
     data_slot, directory_slot, lemma_data_apart, lemma_data_not_directory, lemma_records_apart,
     lemma_slots_apart, record_spec, slot_start,
 };
-use super::super::record::{lemma_link_in_place, link_of, record_of};
+use super::super::record::{
+    ChunkState, lemma_link_in_place, lemma_state_in_place, link_of, record_of, restated,
+    state_bytes, state_canon,
+};
+use super::super::{PageId, PageRecord, PageStore};
 use crate::store::memory::Memory;
 
 verus! {
@@ -72,9 +75,44 @@ pub(in crate::store::page_store) open spec fn decoded(b: spec_fn(int) -> u8, min
     }
 }
 
-/// The directory store `s` holds.
+/// The partial list heads mirror `c` holds, four bytes each.
+pub(in crate::store::page_store) open spec fn mirrored(c: Seq<u8>) -> spec_fn(u64) -> Option<PageId> {
+    |l: u64| if l < lanes() { link_of(c.subrange(4 * l as int, 4 * l as int + 4)) } else { None }
+}
+
+/// Mirror `c` with partial list `lane`'s head set to `data`.
+pub(in crate::store::page_store) open spec fn mirror_set(c: Seq<u8>, lane: u64, data: Seq<u8>) -> Seq<u8> {
+    Seq::new(c.len(), |i: int| if 4 * lane <= i < 4 * lane + 4 { data[i - 4 * lane] } else { c[i] })
+}
+
+/// The directory store `s` holds: its memory's, but for the partial lists' heads, which it
+/// mirrors in the heap and reads from there. The memory's copy is written through, for
+/// reopening.
 pub(in crate::store::page_store) open spec fn store_view<M: Memory>(s: &PageStore<M>) -> DirView {
-    decoded(bytes(s), s.minted as nat)
+    DirView { heads: mirrored(s.heads@), ..decoded(bytes(s), s.minted as nat) }
+}
+
+/// Setting a head in the mirror sets that head alone.
+pub(super) proof fn lemma_mirror_set(c: Seq<u8>, lane: u64, data: Seq<u8>)
+    requires
+        c.len() == 4 * lanes(),
+        lane < lanes(),
+        data.len() == 4,
+    ensures
+        mirrored(mirror_set(c, lane, data)) == put(mirrored(c), lane, link_of(data)),
+{
+    let d = mirror_set(c, lane, data);
+    assert forall|l: u64| #[trigger] mirrored(d)(l) == put(mirrored(c), lane, link_of(data))(l) by {
+        if l < lanes() {
+            let (a, b) = (4 * l as int, 4 * lane as int);
+            if l == lane {
+                assert(d.subrange(a, a + 4) =~= data);
+            } else {
+                assert(d.subrange(a, a + 4) =~= c.subrange(a, a + 4));
+            }
+        }
+    }
+    assert(mirrored(d) =~= put(mirrored(c), lane, link_of(data)));
 }
 
 /// Names the directory a page store holds: the allocator's `view`, left open for any directory,
@@ -415,6 +453,24 @@ pub(super) proof fn lemma_write_record_link(b: spec_fn(int) -> u8, page: u32, at
     assert(written(b, start + at, data) =~= written(b, start, new));
     lemma_write_record(b, page, new, m);
     lemma_link_in_place(old, at, data);
+}
+
+/// Writing chunk page `page`'s state, its bytes from `STATE_AT`, changes that state alone.
+pub(super) proof fn lemma_write_record_state(b: spec_fn(int) -> u8, page: u32, s: ChunkState, data: Seq<u8>, m: nat)
+    requires
+        data.len() == 27,
+        data == state_bytes(s),
+        (decoded(b, m).records)(page) matches PageRecord::Chunk { class, .. } && state_canon(class, s),
+    ensures
+        decoded(written(b, record_spec(page) + 2, data), m)
+            == with_record(decoded(b, m), page, restated((decoded(b, m).records)(page), s)),
+{
+    let start = record_spec(page);
+    let old = window(b, start, 32);
+    let new = Seq::new(32, |i: int| if 2 <= i < 2 + 27 { data[i - 2] } else { old[i] });
+    assert(written(b, start + 2, data) =~= written(b, start, new));
+    lemma_write_record(b, page, new, m);
+    lemma_state_in_place(old, s, data);
 }
 
 /// Writing a slab link changes that alone.

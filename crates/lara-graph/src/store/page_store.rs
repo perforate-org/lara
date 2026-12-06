@@ -135,6 +135,9 @@ const AT_MINTED: u64 = 4;
 const AT_FREE_HEAD: u64 = 8;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const AT_PARTIAL_HEADS: u64 = 12;
+/// Bytes of the partial lists' heads, four each.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const HEADS_BYTES: usize = 104;
 const _: () = assert!((GROUP_SLOTS - 1) * RECORD_BYTES == 4096 && PAGES_PER_GROUP == 128);
 
 /// One page.
@@ -472,8 +475,8 @@ pub(crate) enum OpenError {
     UnsupportedVersion(u8),
 }
 
-/// The store owns its memories exclusively, so it keeps two header values in the heap: how many
-/// pages were ever taken, and how many the memory can hold without growing.
+/// The store owns its memories exclusively, so it keeps header values in the heap: how many pages
+/// were ever taken, how many the memory can hold without growing, and the partial lists' heads.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct PageStore<M: Memory> {
     memory: M,
@@ -483,6 +486,9 @@ pub(crate) struct PageStore<M: Memory> {
     room: u32,
     /// The pool new chunk extents come from ([`Self::lists`] lends the list pool).
     pool: Pool,
+    /// Mirrors the partial lists' heads, as the header holds them: every chunk allocation reads
+    /// one (on the IC, a read of the memory costs about 130 instructions).
+    heads: [u8; HEADS_BYTES],
 }
 
 impl<M: Memory> PageStore<M> {
@@ -503,11 +509,13 @@ impl<M: Memory> PageStore<M> {
     }
 
     fn with_header(memory: M, minted: u32) -> Self {
+        let heads = Region::new(&memory).read_array(ByteOffset::new(AT_PARTIAL_HEADS));
         let mut store = Self {
             memory,
             minted,
             room: 0,
             pool: Pool::Edges,
+            heads,
         };
         store.measure_room();
         store

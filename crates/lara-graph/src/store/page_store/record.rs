@@ -90,6 +90,19 @@ pub(super) enum PageRecord {
     Whole,
 }
 
+/// A chunk page's record but for its kind and class, which its reader knows: what allocating and
+/// releasing an extent read and write. Reading it decodes the 27 bytes from [`STATE_AT`] alone,
+/// and writing it leaves the kind and class bytes be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(super) struct ChunkState {
+    pub(super) pool: Pool,
+    pub(super) used: u16,
+    pub(super) prev: Option<PageId>,
+    pub(super) next: Option<PageId>,
+    pub(super) slots: Slots,
+}
+
 // What the proofs take of a record's encoding: decoding gives a canonical record, and a canonical
 // record reads back as written (checked by Kani, `proofs`).
 #[cfg(verus_keep_ghost)]
@@ -159,6 +172,43 @@ pub(in crate::store::page_store) proof fn lemma_link_in_place(bytes: Seq<u8>, at
 {
 }
 
+/// The chunk record of `class` with state `s`.
+pub(in crate::store::page_store) open spec fn state_record(class: ByteClass, s: ChunkState) -> PageRecord {
+    PageRecord::Chunk { class, pool: s.pool, used: s.used, prev: s.prev, next: s.next, slots: s.slots }
+}
+
+/// Chunk record `r` with its state set to `s`, its class kept.
+pub(in crate::store::page_store) open spec fn restated(r: PageRecord, s: ChunkState) -> PageRecord {
+    match r {
+        PageRecord::Chunk { class, .. } => state_record(class, s),
+        _ => r,
+    }
+}
+
+/// A state an encoding can hold, for a chunk page of `class`.
+pub(in crate::store::page_store) open spec fn state_canon(class: ByteClass, s: ChunkState) -> bool {
+    record_canon(state_record(class, s))
+}
+
+/// What [`ChunkState::encode`] writes ([`ChunkState::encode`] defines it).
+pub(in crate::store::page_store) uninterp spec fn state_bytes(s: ChunkState) -> Seq<u8>;
+
+/// A chunk record's state written in place: its 32 bytes with the 27 from [`STATE_AT`] replaced
+/// by `data`, state `s`'s bytes, read back as the record with that state, its class kept.
+/// Trusted, checked by Kani (`states_set_in_place`).
+#[verifier::external_body]
+pub(in crate::store::page_store) proof fn lemma_state_in_place(bytes: Seq<u8>, s: ChunkState, data: Seq<u8>)
+    requires
+        bytes.len() == 32,
+        data.len() == 27,
+        data == state_bytes(s),
+        record_of(bytes) matches PageRecord::Chunk { class, .. } && state_canon(class, s),
+    ensures
+        record_of(Seq::new(32, |i: int| if STATE_AT <= i < STATE_AT + 27 { data[i - STATE_AT] } else { bytes[i] }))
+            == restated(record_of(bytes), s),
+{
+}
+
 } // verus!
 
 const NONE: u32 = u32::MAX;
@@ -169,6 +219,9 @@ pub(super) const PREV_AT: u64 = 4;
 /// Where a record's next page link starts.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) const NEXT_AT: u64 = 8;
+/// Where a chunk record's state ([`ChunkState`]) starts: its use count.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(super) const STATE_AT: u64 = 2;
 const KIND_FREE: u8 = 1;
 const KIND_CHUNK: u8 = 2;
 const KIND_WHOLE: u8 = 3;
@@ -301,6 +354,97 @@ impl PageRecord {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl ChunkState {
+    /// The state a record holds if it is a chunk page of `class`, read without the checks a
+    /// whole record's decoding makes: allocating and releasing read one each. Trusted, checked by
+    /// Kani (`states_decode_as_records`).
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            class.spec_id() < 13,
+        ensures
+            r matches Some(s) ==> record_of(bytes@) == state_record(class, s) && state_canon(class, s),
+    ))]
+    #[inline]
+    pub(super) fn decode(bytes: [u8; 32], class: ByteClass) -> Option<Self> {
+        let [
+            kind,
+            id,
+            u0,
+            u1,
+            p0,
+            p1,
+            p2,
+            p3,
+            n0,
+            n1,
+            n2,
+            n3,
+            s0,
+            s1,
+            s2,
+            s3,
+            s4,
+            s5,
+            s6,
+            s7,
+            s8,
+            s9,
+            s10,
+            s11,
+            s12,
+            s13,
+            s14,
+            s15,
+            pool,
+            _,
+            _,
+            _,
+        ] = bytes;
+        let pool = match pool {
+            0 => Pool::Edges,
+            1 => Pool::Lists,
+            _ => return None,
+        };
+        if kind != KIND_CHUNK || id != class.id() {
+            return None;
+        }
+        let raw = u128::from_le_bytes([
+            s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
+        ]);
+        Some(Self {
+            pool,
+            used: u16::from_le_bytes([u0, u1]),
+            prev: decode_link([p0, p1, p2, p3]),
+            next: decode_link([n0, n1, n2, n3]),
+            slots: Slots::decode(class, raw),
+        })
+    }
+
+    /// The 27 bytes from [`STATE_AT`] of a chunk record with this state: its use count, links,
+    /// slots and pool. Trusted, checked by Kani (`states_set_in_place`).
+    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r@ == state_bytes(self),
+    ))]
+    #[inline]
+    pub(super) fn encode(self) -> [u8; 27] {
+        let mut out = [0; 27];
+        let (used, rest) = out.split_at_mut(2);
+        used.copy_from_slice(&self.used.to_le_bytes());
+        let (prev, rest) = rest.split_at_mut(4);
+        prev.copy_from_slice(&encode_link(self.prev));
+        let (next, rest) = rest.split_at_mut(4);
+        next.copy_from_slice(&encode_link(self.next));
+        let (slots, tail) = rest.split_at_mut(16);
+        slots.copy_from_slice(&self.slots.encode().to_le_bytes());
+        tail.copy_from_slice(&[self.pool.id()]);
+        out
+    }
+}
+
 /// Proofs over every input, checked by Kani (`cargo kani -p lara-graph`): what the Verus proofs
 /// take of the encodings (`directory`).
 #[cfg(kani)]
@@ -430,6 +574,81 @@ mod proofs {
                 slots,
             }
         );
+    }
+
+    /// A state read from a record is that record's, an encoding can hold it, and it is read
+    /// from every chunk record of the class.
+    #[kani::proof]
+    fn states_decode_as_records() {
+        let bytes: [u8; 32] = kani::any();
+        let Some(class) = ByteClass::from_id(kani::any()).filter(|c| !c.is_page()) else {
+            return;
+        };
+        let [kind, id, .., pool, _, _, _] = bytes;
+        match ChunkState::decode(bytes, class) {
+            Some(state) => {
+                let record = PageRecord::Chunk {
+                    class,
+                    pool: state.pool,
+                    used: state.used,
+                    prev: state.prev,
+                    next: state.next,
+                    slots: state.slots,
+                };
+                assert_eq!(PageRecord::decode(bytes), record);
+                assert!(canonical(record));
+            }
+            None => assert!(kind != KIND_CHUNK || id != class.id() || pool > 1),
+        }
+    }
+
+    /// A chunk record's state written in place, its kind and class kept, reads back as the
+    /// record with that state (`lemma_state_in_place`).
+    #[kani::proof]
+    fn states_set_in_place() {
+        let bytes: [u8; 32] = kani::any();
+        let [kind, id, .., pool, _, _, _] = bytes;
+        kani::assume(kind == KIND_CHUNK && id < ByteClass::PAGE_ID && pool <= 1);
+        let PageRecord::Chunk { class, .. } = PageRecord::decode(bytes) else {
+            panic!("a chunk record");
+        };
+        let slots = if kani::any() {
+            Slots::Bitmap(kani::any())
+        } else {
+            Slots::Slab {
+                head: kani::any(),
+                bump: kani::any(),
+            }
+        };
+        let state = ChunkState {
+            pool: if kani::any() {
+                Pool::Edges
+            } else {
+                Pool::Lists
+            },
+            used: kani::any(),
+            prev: any_link(),
+            next: any_link(),
+            slots,
+        };
+        let record = PageRecord::Chunk {
+            class,
+            pool: state.pool,
+            used: state.used,
+            prev: state.prev,
+            next: state.next,
+            slots: state.slots,
+        };
+        kani::assume(canonical(record));
+        let data = state.encode();
+        let mut set = bytes;
+        for (i, byte) in set.iter_mut().enumerate() {
+            let i = i as u64;
+            if (STATE_AT..STATE_AT + 27).contains(&i) {
+                *byte = data[(i - STATE_AT) as usize];
+            }
+        }
+        assert_eq!(PageRecord::decode(set), record);
     }
 
     /// Bytes that decode at all decode to a record an encoding can hold.

@@ -46,6 +46,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 use super::class::{bytes, lemma_bytes, lemma_class, per};
+use super::record::ChunkState;
 use super::{ByteClass, Extent, PageId, PageRecord, Pool, Slots};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::WriteError;
@@ -81,7 +82,8 @@ pub assume_specification[ u128::trailing_ones ](bits: u128) -> (r: u32)
 } // verus!
 
 /// The directory as the allocator sees it: page records, the list heads and the slab links, each
-/// read or written whole but for a chunk page's list links, which can be set alone.
+/// read or written whole but for a chunk page's list links, which can be set alone, and its state
+/// ([`ChunkState`]: all but its kind and class), which can be read and written alone.
 /// [`super::PageStore`] keeps them in its memory.
 ///
 /// What each call does to the directory model (`model::DirView`): proved for the page store in
@@ -106,6 +108,27 @@ pub(super) trait Directory {
             view(final(self)) == with_record(view(old(self)), page.0, record),
     ))]
     fn set_record(&mut self, page: PageId, record: PageRecord);
+
+    /// Chunk page `page`'s state ([`ChunkState`]), when its record is a chunk page's of `class`:
+    /// read without decoding the record whole.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            page.0 < view(self).minted,
+            class.spec_id() < 13,
+        ensures
+            r matches Some(s) ==> (view(self).records)(page.0) == state_record(class, s) && state_canon(class, s),
+    ))]
+    fn state(&self, page: PageId, class: ByteClass) -> Option<ChunkState>;
+
+    /// Sets chunk page `page`'s state, its class kept: one write, of the bytes that change.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            page.0 < view(old(self)).minted,
+            (view(old(self)).records)(page.0) matches PageRecord::Chunk { class, .. } && state_canon(class, state),
+        ensures
+            view(final(self)) == with_record(view(old(self)), page.0, restated((view(old(self)).records)(page.0), state)),
+    ))]
+    fn set_state(&mut self, page: PageId, state: ChunkState);
 
     /// Sets one link of chunk page `page`, its record's other fields kept: on a partial list
     /// only the neighbours' links change, so writing them alone saves reading the records.
@@ -249,6 +272,21 @@ pub(super) fn allocate<D: Directory>(
         }
         return Ok(whole);
     }
+    // The common case, kept apart so that it runs as straight-line code: the head of the partial
+    // list has a free extent more, read and written back in its state alone.
+    let lane = lane(pool, class);
+    if let Some(page) = dir.partial_head(lane) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_open_head(v0, w, class, pool, page);
+        }
+        if let Some(state) = dir.state(page, class) {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(w));
+            let extent = take_first(dir, class, lane, page, state);
+            return Ok(extent);
+        }
+    }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(w));
     let mut chunk = open_chunk(dir, class, pool)?;
@@ -264,8 +302,10 @@ pub(super) fn allocate<D: Directory>(
         lemma_checked_slots(v1, w1, c1, class);
     }
     #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(free) => Ghost(free2));
-    let index = take_slot(dir, class, &mut chunk);
+    proof_with!(Ghost(chunk.used), Ghost(free) => Ghost(free2));
+    let (index, slots) = take_slot(dir, chunk.page, class, chunk.slots);
+    chunk.slots = slots;
+    chunk.used += 1;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost c2 = chunk;
@@ -288,6 +328,97 @@ pub(super) fn allocate<D: Directory>(
         vstd::arithmetic::div_mod::lemma_mod_multiples_basic(index as int, bytes(class) as int);
     }
     Ok(extent)
+}
+
+/// Takes an extent of `class` from `page`, the first page of partial list `lane`, whose state is
+/// `state`: [`allocate`]'s common case. One write of the state, unless the page fills.
+#[cfg_attr(verus_keep_ghost, verus_spec(e =>
+    with
+        Ghost(w): Ghost<Lists>
+    requires
+        holds(view(old(dir)), w),
+        class.spec_id() < 13,
+        lane == lane_of(state.pool, class),
+        (view(old(dir)).heads)(lane) == Some(page),
+        (view(old(dir)).records)(page.0) == state_record(class, state),
+    ensures
+        valid(view(final(dir))),
+        e.spec_class() == class,
+        super::placed(e),
+        !allocated(view(old(dir))).contains(key(e)),
+        allocated(view(final(dir))) == allocated(view(old(dir))).insert(key(e)),
+        view(final(dir)).cells == view(old(dir)).cells,
+))]
+#[inline]
+fn take_first<D: Directory>(
+    dir: &mut D,
+    class: ByteClass,
+    lane: u64,
+    page: PageId,
+    state: ChunkState,
+) -> Extent {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost v0 = view(dir);
+        let ghost pool = state.pool;
+        let ghost c1 = head_chunk(page, (v0.records)(page.0), pool);
+        let ghost free = (w.slabs)(page.0);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_allocated(v0, w);
+        lemma_bytes(class);
+        lemma_open_head(v0, w, class, pool, page);
+        lemma_checked_slots(v0, w, c1, class);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(state.used), Ghost(free) => Ghost(free2));
+    let (index, slots) = take_slot(dir, page, class, state.slots);
+    let used = state.used + 1;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost c2 = OpenChunk { used, slots, ..c1 };
+        let ghost mut w3 = w;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        w3 = lemma_settle_after_take(v0, w, v0, w, c1, c2, class, free2, index);
+    }
+    if used < class.per_page() {
+        dir.set_state(
+            page,
+            ChunkState {
+                used,
+                slots,
+                ..state
+            },
+        );
+    } else {
+        unlink_partial(dir, lane, state.prev, state.next);
+        dir.set_record(
+            page,
+            PageRecord::Chunk {
+                class,
+                pool: state.pool,
+                used,
+                prev: None,
+                next: None,
+                slots,
+            },
+        );
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(view(dir) == settled(v0, class, c2));
+        lemma_allocated(view(dir), w3);
+        lemma_key_at(page, index, class);
+    }
+    let extent = Extent::at(page, index, class);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        vstd::arithmetic::div_mod::lemma_mod_multiples_basic(index as int, bytes(class) as int);
+    }
+    extent
 }
 
 /// Allocates `count` extents of `class`, batching the chunk-page record updates. After an error,
@@ -441,8 +572,10 @@ fn fill_chunk<D: Directory>(
             lemma_checked_slots(v1, wc, c1, class);
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(free) => Ghost(free2));
-        let index = take_slot(dir, class, &mut chunk);
+        proof_with!(Ghost(chunk.used), Ghost(free) => Ghost(free2));
+        let (index, slots) = take_slot(dir, page, class, chunk.slots);
+        chunk.slots = slots;
+        chunk.used += 1;
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_take(v1, wc, c1, chunk, class, free2, index);
@@ -504,16 +637,114 @@ pub(super) fn release<D: Directory>(dir: &mut D, extent: Extent) {
         lemma_allocated(v0, w);
         assert(owns(v0, w.slabs, key(extent)));
     }
-    match dir.record(page) {
-        PageRecord::Whole if class.is_page() => {
-            give_page(dir, page);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let w2 = lemma_give_whole(v0, w, page);
-                lemma_shrank_set(v0, w.slabs, view(dir), w2.slabs, (page.0, 13u8, 0u16));
-                lemma_allocated(view(dir), w2);
-            }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(w));
+    let state = released_state(dir, extent);
+    let Some(state) = state else {
+        give_page(dir, page);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w2 = lemma_give_whole(v0, w, page);
+            lemma_shrank_set(v0, w.slabs, view(dir), w2.slabs, (page.0, 13u8, 0u16));
+            lemma_allocated(view(dir), w2);
         }
+        return;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert((v0.records)(page.0) == state_record(class, state));
+        lemma_release_open(v0, w, page, class);
+    }
+    let mut chunk = OpenChunk {
+        page,
+        pool: state.pool,
+        used: state.used,
+        prev: state.prev,
+        next: state.next,
+        slots: state.slots,
+        listing: if state.used < class.per_page() {
+            Listing::Listed
+        } else {
+            Listing::Unlisted
+        },
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost c1 = chunk;
+        let ghost free = (w.slabs)(page.0);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_checked_slots(v0, w, c1, class);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(class), Ghost(chunk.used), Ghost(free));
+    let slots = free_slot(dir, page, chunk.slots, index);
+    chunk.slots = slots;
+    chunk.used -= 1;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost free2 = freed(c1.slots, free, index);
+        let ghost v1 = view(dir);
+        let ghost c2 = chunk;
+        let ghost wu = Lists { slabs: put(w.slabs, page.0, free2), ..w };
+        let ghost mut w3 = wu;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_freed_cells(v0, v1, extent, c1.slots);
+        lemma_untake(v0, w, c1, v1, c2, class, free2, index);
+        lemma_shrank_set(v0, w.slabs, overlay(v1, c2, class), wu.slabs, key(extent));
+    }
+    if chunk.used == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            w3 = lemma_empty(v1, wu, c2, class);
+        }
+        if let Listing::Listed = chunk.listing {
+            unlink_partial(dir, lane(state.pool, class), state.prev, state.next);
+        }
+        give_page(dir, page);
+    } else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            w3 = lemma_settle(v1, wu, c2, class);
+        }
+        settle(dir, class, &mut chunk);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_kept_set(overlay(v1, c2, class), wu.slabs, view(dir), w3.slabs);
+        lemma_allocated(view(dir), w3);
+    }
+}
+
+/// The state of the chunk page an extent is returned to, read alone; `None` for a whole page.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    with
+        Ghost(w): Ghost<Lists>
+    requires
+        holds(view(dir), w),
+        owns(view(dir), w.slabs, key(extent)),
+    ensures
+        r matches Some(s) ==> (view(dir).records)(extent.spec_page().0) == state_record(extent.spec_class(), s)
+            && state_canon(extent.spec_class(), s),
+        r is None ==> extent.spec_class().spec_id() == 13 && (view(dir).records)(extent.spec_page().0) == PageRecord::Whole,
+))]
+#[inline]
+fn released_state<D: Directory>(dir: &D, extent: Extent) -> Option<ChunkState> {
+    let page = extent.page();
+    let class = extent.class();
+    // A chunk page's state is read alone; a whole page's record, or bytes no well-formed
+    // directory holds, whole.
+    if !class.is_page() {
+        let state = dir.state(page, class);
+        if state.is_some() {
+            return state;
+        }
+    }
+    match dir.record(page) {
+        PageRecord::Whole if class.is_page() => None,
         PageRecord::Chunk {
             class: c,
             pool,
@@ -524,68 +755,15 @@ pub(super) fn release<D: Directory>(dir: &mut D, extent: Extent) {
         } if c.id() == class.id() => {
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_release_open(v0, w, page, class);
+                super::class::lemma_same_class(c, class);
             }
-            let mut chunk = OpenChunk {
-                page,
+            Some(ChunkState {
                 pool,
                 used,
                 prev,
                 next,
                 slots,
-                listing: if used < class.per_page() {
-                    Listing::Listed
-                } else {
-                    Listing::Unlisted
-                },
-            };
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost c1 = chunk;
-                let ghost free = (w.slabs)(page.0);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_checked_slots(v0, w, c1, class);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(class), Ghost(free));
-            free_slot(dir, &mut chunk, index);
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost free2 = freed(c1.slots, free, index);
-                let ghost v1 = view(dir);
-                let ghost c2 = chunk;
-                let ghost wu = Lists { slabs: put(w.slabs, page.0, free2), ..w };
-                let ghost mut w3 = wu;
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_freed_cells(v0, v1, extent, c1.slots);
-                lemma_untake(v0, w, c1, v1, c2, class, free2, index);
-                lemma_shrank_set(v0, w.slabs, overlay(v1, c2, class), wu.slabs, key(extent));
-            }
-            if chunk.used == 0 {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    w3 = lemma_empty(v1, wu, c2, class);
-                }
-                if let Listing::Listed = chunk.listing {
-                    unlink_partial(dir, lane(pool, class), prev, next);
-                }
-                give_page(dir, page);
-            } else {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    w3 = lemma_settle(v1, wu, c2, class);
-                }
-                settle(dir, class, &mut chunk);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_kept_set(overlay(v1, c2, class), wu.slabs, view(dir), w3.slabs);
-                lemma_allocated(view(dir), w3);
-            }
+            })
         }
         PageRecord::Free { .. } | PageRecord::Whole | PageRecord::Chunk { .. } => {
             corrupt("released extent does not match its page")
@@ -671,6 +849,7 @@ enum Listing {
                 &&& kept(view(old(dir)), w.slabs, overlay(view(final(dir)), c, class), opened_lists(view(old(dir)), w, c).slabs)
                 &&& c.used < per(class)
                 &&& chunk_canon(c, class)
+                &&& c.listed() ==> stated_in(view(final(dir)), c, class)
             },
             Err(_) => view(final(dir)) == view(old(dir)),
         },
@@ -691,6 +870,17 @@ fn open_chunk<D: Directory>(
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_open_head(v0, w, class, pool, page);
+        }
+        if let Some(state) = dir.state(page, class) {
+            return Ok(OpenChunk {
+                page,
+                pool,
+                used: state.used,
+                prev: state.prev,
+                next: state.next,
+                slots: state.slots,
+                listing: Listing::Listed,
+            });
         }
         let PageRecord::Chunk {
             used,
@@ -739,12 +929,17 @@ fn open_chunk<D: Directory>(
         class.spec_id() < 13,
         settle_ready(view(old(dir)), *old(chunk), class),
         chunk_canon(*old(chunk), class),
+        old(chunk).listed() ==> stated_in(view(old(dir)), *old(chunk), class),
     ensures
         view(final(dir)) == settled(view(old(dir)), class, *old(chunk)),
         view(final(dir)).cells == view(old(dir)).cells,
         final(chunk).page == old(chunk).page,
 ))]
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "measured: about 4 % of `small_insert_5th` as a call"
+)]
+#[inline(always)]
 fn settle<D: Directory>(dir: &mut D, class: ByteClass, chunk: &mut OpenChunk) {
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -759,37 +954,47 @@ fn settle<D: Directory>(dir: &mut D, class: ByteClass, chunk: &mut OpenChunk) {
             chunk.next = None;
         }
         Listing::Unlisted if room => push_partial(dir, lane, chunk),
-        Listing::Listed | Listing::Unlisted => {}
+        // Listed it was a chunk page of the class before: its state alone changes.
+        Listing::Listed => {
+            dir.set_state(
+                chunk.page,
+                ChunkState {
+                    pool: chunk.pool,
+                    used: chunk.used,
+                    prev: chunk.prev,
+                    next: chunk.next,
+                    slots: chunk.slots,
+                },
+            );
+            return;
+        }
+        Listing::Unlisted => {}
     }
     store_chunk(dir, class, chunk);
 }
 
-/// Takes a free extent of an open chunk page that has one: the first clear bit, the slab's
-/// first freed extent (one two-byte read), or its next untouched one.
+/// Takes a free extent of chunk page `page`, of `class`, which has one (`used` are taken): the
+/// first clear bit, the slab's first freed extent (one two-byte read), or its next untouched one.
+/// Returns its index and the slots after.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     with
+        Ghost(used): Ghost<u16>,
         Ghost(free): Ghost<Seq<u16>> -> free2: Ghost<Seq<u16>>
     requires
         class.spec_id() < 13,
-        old(chunk).used < per(class),
-        slots_ok(view(dir), old(chunk).page.0, class, old(chunk).used, old(chunk).slots, free),
-        chunk_canon(*old(chunk), class),
+        used < per(class),
+        slots_ok(view(dir), page.0, class, used, slots, free),
+        slots_canon(class, slots),
     ensures
-        chunk_canon(*final(chunk), class),
-        final(chunk).page == old(chunk).page,
-        final(chunk).pool == old(chunk).pool,
-        final(chunk).prev == old(chunk).prev,
-        final(chunk).next == old(chunk).next,
-        final(chunk).listing == old(chunk).listing,
-        final(chunk).used == old(chunk).used + 1,
-        r < per(class),
-        slots_ok(view(dir), old(chunk).page.0, class, final(chunk).used, final(chunk).slots, free2@),
-        !taken(old(chunk).slots, per(class), free, r),
-        taken(final(chunk).slots, per(class), free2@, r),
-        forall|i: u16| i != r ==> taken(final(chunk).slots, per(class), free2@, i)
-            == taken(old(chunk).slots, per(class), free, i),
+        slots_canon(class, r.1),
+        r.0 < per(class),
+        slots_ok(view(dir), page.0, class, (used + 1) as u16, r.1, free2@),
+        !taken(slots, per(class), free, r.0),
+        taken(r.1, per(class), free2@, r.0),
+        forall|i: u16| i != r.0 ==> taken(r.1, per(class), free2@, i) == taken(slots, per(class), free, i),
 ))]
-fn take_slot<D: Directory>(dir: &D, class: ByteClass, chunk: &mut OpenChunk) -> u16 {
+#[inline]
+fn take_slot<D: Directory>(dir: &D, page: PageId, class: ByteClass, slots: Slots) -> (u16, Slots) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost mut free2 = free;
@@ -798,7 +1003,7 @@ fn take_slot<D: Directory>(dir: &D, class: ByteClass, chunk: &mut OpenChunk) -> 
     proof! {
         lemma_class(class);
     }
-    let index = match chunk.slots {
+    let (index, slots) = match slots {
         Slots::Bitmap(bits) => {
             let index = u16::try_from(bits.trailing_ones()).unwrap_or(u16::MAX);
             #[cfg(verus_keep_ghost)]
@@ -824,8 +1029,7 @@ fn take_slot<D: Directory>(dir: &D, class: ByteClass, chunk: &mut OpenChunk) -> 
                 assert(taken(new_slots, per, free, index));
                 lemma_tally_flip(old_slots, free, new_slots, free, per, index, per as nat);
             }
-            chunk.slots = Slots::Bitmap(bits | (1 << index));
-            index
+            (index, Slots::Bitmap(bits | (1 << index)))
         }
         Slots::Slab {
             head: Some(index),
@@ -834,18 +1038,20 @@ fn take_slot<D: Directory>(dir: &D, class: ByteClass, chunk: &mut OpenChunk) -> 
             #[cfg(verus_keep_ghost)]
             proof! {
                 let per = per(class);
-                lemma_slab_pop(view(dir), chunk.page.0, Some(index), bump, free);
+                lemma_slab_pop(view(dir), page.0, Some(index), bump, free);
                 free2 = free.drop_first();
                 let old_slots = Slots::Slab { head: Some(index), bump };
-                let new_slots = Slots::Slab { head: (view(dir).links)((chunk.page.0, index)), bump };
+                let new_slots = Slots::Slab { head: (view(dir).links)((page.0, index)), bump };
                 assert forall|i: u16| i != index implies #[trigger] taken(old_slots, per, free, i) == taken(new_slots, per, free2, i) by {}
                 lemma_tally_flip(old_slots, free, new_slots, free2, per, index, per as nat);
             }
-            chunk.slots = Slots::Slab {
-                head: dir.slab_link(chunk.page, index),
-                bump,
-            };
-            index
+            (
+                index,
+                Slots::Slab {
+                    head: dir.slab_link(page, index),
+                    bump,
+                },
+            )
         }
         Slots::Slab { head: None, bump } => {
             #[cfg(verus_keep_ghost)]
@@ -860,60 +1066,59 @@ fn take_slot<D: Directory>(dir: &D, class: ByteClass, chunk: &mut OpenChunk) -> 
                 assert forall|i: u16| i != bump implies #[trigger] taken(old_slots, per, free, i) == taken(new_slots, per, free, i) by {}
                 lemma_tally_flip(old_slots, free, new_slots, free, per, bump, per as nat);
             }
-            chunk.slots = Slots::Slab {
-                head: None,
-                bump: bump + 1,
-            };
-            bump
+            (
+                bump,
+                Slots::Slab {
+                    head: None,
+                    bump: bump + 1,
+                },
+            )
         }
     };
     if index >= class.per_page() {
         corrupt("partial chunk has no free slot");
     }
-    chunk.used += 1;
     #[cfg(verus_keep_ghost)]
     proof_with!(|= Ghost(free2));
-    index
+    (index, slots)
 }
 
-/// Returns extent `index` of an open chunk page to its free slots.
-#[cfg_attr(verus_keep_ghost, verus_spec(
+/// Returns extent `index` of chunk page `page` to its free slots (`used` are taken): returns the
+/// slots after.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     with
         Ghost(class): Ghost<ByteClass>,
+        Ghost(used): Ghost<u16>,
         Ghost(free): Ghost<Seq<u16>>
     requires
         class.spec_id() < 13,
-        slots_ok(view(old(dir)), old(chunk).page.0, class, old(chunk).used, old(chunk).slots, free),
-        taken(old(chunk).slots, per(class), free, index),
-        chunk_canon(*old(chunk), class),
+        slots_ok(view(old(dir)), page.0, class, used, slots, free),
+        taken(slots, per(class), free, index),
+        slots_canon(class, slots),
     ensures
-        chunk_canon(*final(chunk), class),
-        final(chunk).page == old(chunk).page,
-        final(chunk).pool == old(chunk).pool,
-        final(chunk).prev == old(chunk).prev,
-        final(chunk).next == old(chunk).next,
-        final(chunk).listing == old(chunk).listing,
-        final(chunk).used + 1 == old(chunk).used,
-        view(final(dir)) == match old(chunk).slots {
+        slots_canon(class, r),
+        1 <= used,
+        view(final(dir)) == match slots {
             Slots::Slab { head, .. } => DirView {
-                links: put(view(old(dir)).links, (old(chunk).page.0, index), head),
+                links: put(view(old(dir)).links, (page.0, index), head),
                 cells: view(final(dir)).cells,
                 ..view(old(dir))
             },
             Slots::Bitmap(_) => view(old(dir)),
         },
-        forall|k: (u32, u16)| k != (old(chunk).page.0, index) ==> #[trigger] (view(final(dir)).cells)(k) == (view(old(dir)).cells)(k),
-        slots_ok(view(final(dir)), old(chunk).page.0, class, final(chunk).used, final(chunk).slots, freed(old(chunk).slots, free, index)),
-        !taken(final(chunk).slots, per(class), freed(old(chunk).slots, free, index), index),
-        forall|i: u16| i != index ==> taken(final(chunk).slots, per(class), freed(old(chunk).slots, free, index), i)
-            == taken(old(chunk).slots, per(class), free, i),
+        forall|k: (u32, u16)| k != (page.0, index) ==> #[trigger] (view(final(dir)).cells)(k) == (view(old(dir)).cells)(k),
+        slots_ok(view(final(dir)), page.0, class, (used - 1) as u16, r, freed(slots, free, index)),
+        !taken(r, per(class), freed(slots, free, index), index),
+        forall|i: u16| i != index ==> taken(r, per(class), freed(slots, free, index), i)
+            == taken(slots, per(class), free, i),
 ))]
-fn free_slot<D: Directory>(dir: &mut D, chunk: &mut OpenChunk, index: u16) {
+#[inline]
+fn free_slot<D: Directory>(dir: &mut D, page: PageId, slots: Slots, index: u16) -> Slots {
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_class(class);
     }
-    match chunk.slots {
+    match slots {
         Slots::Bitmap(bits) => {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -932,7 +1137,7 @@ fn free_slot<D: Directory>(dir: &mut D, chunk: &mut OpenChunk, index: u16) {
             if bits & bit == 0 {
                 corrupt("released extent is not allocated");
             }
-            chunk.slots = Slots::Bitmap(bits & !bit);
+            Slots::Bitmap(bits & !bit)
         }
         Slots::Slab { head, bump } => {
             if index >= bump {
@@ -941,21 +1146,20 @@ fn free_slot<D: Directory>(dir: &mut D, chunk: &mut OpenChunk, index: u16) {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let per = per(class);
-                lemma_slab_push(view(dir), chunk.page.0, head, bump, free, index);
+                lemma_slab_push(view(dir), page.0, head, bump, free, index);
                 let free2 = seq![index] + free;
                 let old_slots = Slots::Slab { head, bump };
                 let new_slots = Slots::Slab { head: Some(index), bump };
                 assert forall|i: u16| i != index implies #[trigger] taken(new_slots, per, free2, i) == taken(old_slots, per, free, i) by {}
                 lemma_tally_flip(new_slots, free2, old_slots, free, per, index, per as nat);
             }
-            dir.set_slab_link(chunk.page, index, head);
-            chunk.slots = Slots::Slab {
+            dir.set_slab_link(page, index, head);
+            Slots::Slab {
                 head: Some(index),
                 bump,
-            };
+            }
         }
     }
-    chunk.used -= 1;
 }
 
 /// Writes back the record of an open chunk page.

@@ -7,7 +7,7 @@ use vstd::seq::seq;
 use super::{Link, Listing, OpenChunk};
 use crate::store::page_store::class::{CLASS_BYTES, bytes, per};
 pub(in crate::store::page_store) use crate::store::page_store::record::{
-    id_canon, link_canon, record_canon, slots_canon,
+    id_canon, link_canon, record_canon, restated, slots_canon, state_canon, state_record,
 };
 use crate::store::page_store::{ByteClass, Extent, PageId, PageRecord, Pool, Slots};
 
@@ -86,6 +86,12 @@ pub(in crate::store::page_store) open spec fn relinked(r: PageRecord, link: Link
         },
         _ => r,
     }
+}
+
+/// Open chunk page `c`'s record is a chunk page's of `class` and its pool: its state can be
+/// written alone.
+pub(super) open spec fn stated_in(v: DirView, c: OpenChunk, class: ByteClass) -> bool {
+    (v.records)(c.page.0) matches PageRecord::Chunk { class: k, pool: p, .. } && k == class && p == c.pool
 }
 
 /// The record an open chunk page is written back as.
