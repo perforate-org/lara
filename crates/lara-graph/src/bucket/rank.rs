@@ -28,10 +28,14 @@
 //! - [`reusable_hole`] returns the first hole after the last entry to its target, or none; and
 //!   [`extend_hole`], fed a bucket's slot bytes a window at a time in order, returns the same
 //!   (`answers`), each slot read as the word `slot_word` names.
+//! - The rank and the selection that pair halves are computed as the model counts them
+//!   (`slots::scan::words`: `count_word` counts a window's entries to a node, and `nth_word` finds
+//!   the entry with a given number of others to its node before it, or tells how many are left to
+//!   skip after the window). `lemma_rank_counts` there makes the count before an entry its rank.
 //!
 //! Trusted, not proved: that the words read are the bucket's (`word_of` reads the word `slot_word`
-//! names), that a paged bucket's target index knows its last entry to a node, and that compaction
-//! collects the live entries in position order.
+//! names, and the reads `slots::scan::words` lists), that a paged bucket's target index counts
+//! its blocks' entries to a node, and that compaction collects the live entries in position order.
 //! The graph-level bookkeeping (both halves added and removed together) is the model's premise.
 
 #[cfg(verus_keep_ghost)]
@@ -662,7 +666,7 @@ pub(crate) open spec fn slot_words(s: Seq<[u8; 4]>) -> Seq<u32> {
         r == slot_word(slot),
 ))]
 #[inline]
-const fn word_of(slot: [u8; 4]) -> u32 {
+pub(crate) const fn word_of(slot: [u8; 4]) -> u32 {
     u32::from_le_bytes(slot)
 }
 

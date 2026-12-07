@@ -29,7 +29,8 @@ deslop:
 kani:
     cargo kani -p {{crate}}
 
-# Verus proofs of the proved core: `bucket::rank` (how an edge's halves pair),
+# Verus proofs of the proved core: `bucket::rank` (how an edge's halves pair, and the counts that
+# pair them),
 # `bucket::compact::pick` (a compaction step), `bucket::paged::holes` (the index's hole counts),
 # `store::page_store::layout` (where pages lie), `store::page_store::allocator` (allocation
 # and release keep the directory well formed) and `store::page_store::directory` (the directory
