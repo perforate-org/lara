@@ -162,7 +162,7 @@ impl<L: Layout> EndCache<L> {
 
 /// A directed batch with repeated targets: the source's last place, and the targets' places.
 pub(super) struct EdgeCache<L: Layout> {
-    from: Option<(LabelBucketKey, Place<L>)>,
+    from: Option<(NodeId, LabelBucketKey, Place<L>)>,
     to: PlaceCache<L, TARGET_CACHE>,
 }
 
@@ -180,8 +180,8 @@ impl<L: Layout> EdgeCache<L> {
         }
         let at_from = self
             .from
-            .filter(|(key, _)| *key == from.key)
-            .map(|(_, place)| place);
+            .filter(|(node, key, _)| *node == from.node && *key == from.key)
+            .map(|(_, _, place)| place);
         [at_from, self.to.get(to.node, to.key)]
     }
 
@@ -200,7 +200,7 @@ impl<L: Layout> EdgeCache<L> {
             }
         }
         let [at_from, at_to] = updated;
-        self.from = at_from.map(|place| (from.key, place));
+        self.from = at_from.map(|place| (from.node, from.key, place));
         self.to.set(to.node, to.key, at_to);
     }
 }

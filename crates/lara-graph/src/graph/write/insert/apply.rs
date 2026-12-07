@@ -139,6 +139,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             }
             edge
         });
+        forget_moved(&halves, &mut updated);
         Ok((out, updated))
     }
 
@@ -254,6 +255,26 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 );
                 None
             }
+        }
+    }
+}
+
+/// Forgets every half's place at a node whose label bucket list a half moved by adding a bucket
+/// (its place is `None`): a directed self-loop's outgoing half keeps its place while the incoming
+/// half, new, may move the list the place points into.
+fn forget_moved<L: Layout, const N: usize>(
+    halves: &[Half; N],
+    updated: &mut [Option<Place<L>>; N],
+) {
+    let moved: [Option<NodeId>; N] = core::array::from_fn(|i| {
+        halves
+            .get(i)
+            .filter(|_| updated.get(i).is_some_and(Option::is_none))
+            .map(|half| half.node)
+    });
+    for (place, half) in updated.iter_mut().zip(halves) {
+        if moved.contains(&Some(half.node)) {
+            *place = None;
         }
     }
 }

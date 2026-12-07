@@ -285,3 +285,27 @@ fn detach_many_rejects_a_deleted_node_without_changes() {
     ));
     assert_eq!(g.node_state(v(0)).unwrap(), NodeState::Live);
 }
+
+/// A sweep that starts past a live parallel edge to a deleting node removes the edge at its
+/// position, paired by rank, not that node's first edge.
+#[test]
+fn a_sweep_from_past_a_parallel_edge_pairs_it_by_rank() {
+    let backing = Backing::default();
+    let mut g = backing.create(2);
+    g.declare_width(l(0), Width::new(4).unwrap()).unwrap();
+    let (d, hub) = (v(0), v(1));
+    let first = g
+        .add_edge(Edge::directed(d, l(0), hub).value(&[1; 4]))
+        .unwrap();
+    let second = g
+        .add_edge(Edge::directed(d, l(0), hub).value(&[2; 4]))
+        .unwrap();
+    g.begin_delete(d).unwrap();
+    let set = g.deleting_set([d]).unwrap();
+    let at = second.other().position();
+    let sweep = g.sweep(hub, l(0).incoming(), at, budget(1), &set).unwrap();
+    check(&g);
+    assert_eq!(sweep.changes().len(), 1);
+    assert_eq!(sweep.changes()[0].value(), &[2; 4]);
+    assert_eq!(g.edge_value(first.canonical()).unwrap(), Some(vec![1; 4]));
+}
