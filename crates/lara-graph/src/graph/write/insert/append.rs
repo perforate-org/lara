@@ -196,11 +196,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 )
             }
             Way::Append(room) => self.append_at(half, room),
-            Way::Fresh => {
-                let (edge, _) =
-                    self.insert_half_place((*half, *place, None), (Spot::End, None), None);
-                edge
-            }
+            Way::Fresh => self.insert_half_place((*half, *place, None), (Spot::End, None), None),
         }
     }
 
