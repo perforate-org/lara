@@ -403,7 +403,26 @@ pub(super) proof fn lemma_free_push(v: DirView, s: Seq<u32>, p: u32)
         if k > 0 {
             assert(t[k] == s[k - 1]);
             assert(s.contains(s[k - 1]));
+            assert(s[k - 1] != p);
             assert((v.records)(s[k - 1]) == PageRecord::Free { next: at(s, k) });
+            assert(at(t, k + 1) == at(s, k));
+        } else {
+            assert(t[0] == p);
+            assert(at(t, 1) == at(s, 0));
+        }
+    }
+    assert(f.free_head == at(t, 0));
+    assert forall|q: u32| t.contains(q) == (q == p || s.contains(q)) by {
+        if s.contains(q) {
+            let i = choose|i: int| 0 <= i < s.len() && s[i] == q;
+            assert(t[i + 1] == q);
+        }
+        if t.contains(q) && q != p {
+            let i = choose|i: int| 0 <= i < t.len() && t[i] == q;
+            assert(s[i - 1] == q);
+        }
+        if q == p {
+            assert(t[0] == p);
         }
     }
 }
