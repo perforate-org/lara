@@ -12,11 +12,11 @@ use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::PageStore;
 use alloc::vec::Vec;
 
-/// Most entries a list holds, and so [`whole`] builds a list of: a full leaf under each of the
+/// Most entries a list holds, and so [`WholeList::build`] builds a list of: a full leaf under each of the
 /// top's entries.
 pub(crate) const MOST_ENTRIES: usize = tiered::TOP_ENTRIES * LEAF_ENTRIES;
 
-/// Pages a [`whole`] list of `entries` may take.
+/// Pages a [`WholeList`] of `entries` may take.
 pub(crate) const fn whole_pages(entries: usize) -> usize {
     if entries <= FLAT_ENTRIES {
         1
