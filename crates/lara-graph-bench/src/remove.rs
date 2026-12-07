@@ -175,6 +175,12 @@ fn hub_refill_holes_parallel_65536_batched() -> BenchResult {
     refill_hub_batched(65536, Refill::Parallel)
 }
 
+/// A run of 1,000 slots, every other one a hole: each insert searches the run for its hole.
+#[bench(raw)]
+fn hub_refill_holes_1000() -> BenchResult {
+    refill_hub(1000, Refill::Fresh)
+}
+
 #[bench(raw)]
 fn hub_refill_holes_65536() -> BenchResult {
     refill_hub(65536, Refill::Fresh)

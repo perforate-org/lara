@@ -25,7 +25,9 @@
 //!   adding an edge (at the end or in a hole after the last entry to the same node), removing one,
 //!   and any rewrite that keeps the live entries in order (compaction) leave the buckets paired,
 //!   and leave every other node's entries as they were.
-//! - [`reusable_hole`] returns the first hole after the last entry to its target, or none.
+//! - [`reusable_hole`] returns the first hole after the last entry to its target, or none; and
+//!   [`extend_hole`], fed a bucket's words a window at a time in order, returns the same
+//!   (`answers`).
 //!
 //! Trusted, not proved: that the words read are the bucket's, that a paged bucket's target index
 //! knows its last entry to a node, and that compaction collects the live entries in position order.
@@ -532,6 +534,62 @@ proof fn lemma_live_idempotent(s: Seq<Entry>)
     }
 }
 
+/// `h` is what [`reusable_hole`] answers for `w` and `t`: the first hole that may take an entry
+/// to `t`, or `None` when no hole may.
+pub(crate) open spec fn answers(w: Seq<u32>, t: u32, h: Option<usize>) -> bool {
+    match h {
+        Some(i) => fills_after(w, t, i as int) && forall|j: int|
+            0 <= j < i ==> !#[trigger] fills_after(w, t, j),
+        None => forall|j: int| 0 <= j < w.len() ==> !#[trigger] fills_after(w, t, j),
+    }
+}
+
+/// A word after `w` changes which holes may take an entry to `t` only by being one or by being
+/// `t`: the forward step [`extend_hole`] takes.
+proof fn lemma_answers_push(w: Seq<u32>, t: u32, h: Option<usize>, x: u32)
+    requires
+        t != 0,
+        answers(w, t, h),
+        w.len() < usize::MAX,
+    ensures
+        answers(
+            w.push(x),
+            t,
+            if x == 0 {
+                if h is Some { h } else { Some(w.len() as usize) }
+            } else if x == t {
+                None
+            } else {
+                h
+            },
+        ),
+{
+    let v = w.push(x);
+    // Before the new word, a hole fills after in `v` as in `w`, unless the word is `t`.
+    assert forall|j: int| 0 <= j < w.len() && x != t implies #[trigger] fills_after(v, t, j)
+        == fills_after(w, t, j) by {
+        if fills_after(w, t, j) {
+            assert forall|k: int| j < k < v.len() implies #[trigger] v[k] != t by {
+                if k < w.len() {
+                    assert(v[k] == w[k]);
+                }
+            }
+        }
+        if fills_after(v, t, j) {
+            assert forall|k: int| j < k < w.len() implies #[trigger] w[k] != t by {
+                assert(v[k] == w[k]);
+            }
+        }
+    }
+    if x == t {
+        assert forall|j: int| 0 <= j < v.len() implies !#[trigger] fills_after(v, t, j) by {
+            if j < w.len() {
+                assert(v[w.len() as int] == t);
+            }
+        }
+    }
+}
+
 } // verus!
 
 /// The hole an insert of an edge to `target` (its stored word) may fill in `words`: the first
@@ -581,4 +639,101 @@ pub(crate) fn reusable_hole(words: &[u32], target: u32) -> Option<usize> {
         }
     }
     hole
+}
+
+/// [`reusable_hole`] for words given a window at a time, in order: the answer `hole` for the
+/// `seen` words before `words`, carried on to them. A run is searched a stack window at a time so.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        target != TOMBSTONE,
+        seen + words@.len() <= usize::MAX,
+    ensures
+        forall|w: Seq<u32>| w.len() == seen && #[trigger] answers(w, target, hole)
+            ==> answers(w + words@, target, r),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves every index in bounds"
+)]
+pub(crate) fn extend_hole(
+    hole: Option<usize>,
+    seen: usize,
+    words: &[u32],
+    target: u32,
+) -> Option<usize> {
+    let mut hole = hole;
+    let mut i = 0;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost start = hole;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= words@.len(),
+            target != TOMBSTONE,
+            seen + words@.len() <= usize::MAX,
+            forall|w: Seq<u32>| w.len() == seen && #[trigger] answers(w, target, start)
+                ==> answers(w + words@.take(i as int), target, hole),
+        decreases words@.len() - i,
+    ))]
+    while i < words.len() {
+        let word = words[i];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|w: Seq<u32>| w.len() == seen && #[trigger] answers(w, target, start)
+                implies answers(w + words@.take(i + 1), target,
+                    if word == TOMBSTONE {
+                        if hole is Some { hole } else { Some((seen + i) as usize) }
+                    } else if word == target { None } else { hole }) by {
+                let p = w + words@.take(i as int);
+                assert(p.push(word) =~= w + words@.take(i + 1));
+                lemma_answers_push(p, target, hole, word);
+            }
+        }
+        if word == TOMBSTONE {
+            if hole.is_none() {
+                hole = Some(seen + i);
+            }
+        } else if word == target {
+            hole = None;
+        }
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(words@.take(i as int) =~= words@);
+    }
+    hole
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn a_hole_searched_a_window_at_a_time_is_the_whole_search() {
+        // Words over {hole, target, other}, every sequence up to seven long, in windows of
+        // each size.
+        let (target, other) = (7, 9);
+        for len in 0..=7u32 {
+            for code in 0..3u32.pow(len) {
+                let words: Vec<u32> = (0..len)
+                    .map(|i| match code / 3u32.pow(i) % 3 {
+                        0 => TOMBSTONE,
+                        1 => target,
+                        _ => other,
+                    })
+                    .collect();
+                for window in 1..=3 {
+                    let (mut hole, mut seen) = (None, 0);
+                    for chunk in words.chunks(window) {
+                        hole = extend_hole(hole, seen, chunk, target);
+                        seen += chunk.len();
+                    }
+                    assert_eq!(hole, reusable_hole(&words, target), "{words:?} by {window}");
+                }
+            }
+        }
+    }
 }
