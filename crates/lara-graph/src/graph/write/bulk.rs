@@ -16,7 +16,7 @@ use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::node::record::{self, RECORD_BYTES, Record};
 use crate::node::store::RecordLines;
 use crate::store::memory::Memory;
-use crate::store::page_store::{PageStore, Settle};
+use crate::store::page_store::{HoldsPages, Journaled, PageStore};
 use alloc::vec::Vec;
 use halves::Half;
 
@@ -25,6 +25,14 @@ const SINGLES_PER_BATCH: usize = 1024;
 
 /// Nodes deleting or deleted, with their states.
 type Retired = Vec<(NodeId, NodeState)>;
+
+impl<S: GraphMemories, L: Layout> HoldsPages for Graph<S, L> {
+    type Memory = S::Pages;
+
+    fn page_store(&mut self) -> &mut PageStore<S::Pages> {
+        &mut self.pages
+    }
+}
 
 /// Nodes with one label bucket, waiting for their lists to be built in a batch.
 type Singles = Vec<(NodeId, LabelBucketKey, Stored)>;
@@ -52,14 +60,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let (halves, positions) = halves::split(edges, self.node_count());
         // A load allocates for many nodes before it can fail; on failure it gives all of that
         // back, so that the graph is as it was.
-        self.pages.journal();
-        let built = self.build_lists(&halves, edges, &retired);
-        self.pages.settle(if built.is_ok() {
-            Settle::Keep
-        } else {
-            Settle::GiveBack
-        });
-        let records = built?;
+        let mut journaled = Journaled::open(self);
+        let records = journaled.build_lists(&halves, edges, &retired)?;
+        journaled.keep();
         // Freed before the result is built, so that the heap's peak holds one of them at most.
         drop(halves);
         self.nodes.write_all(&records);

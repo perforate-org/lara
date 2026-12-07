@@ -55,9 +55,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Result<(), Error> {
         let (label, direction) = (adjacency.label(), adjacency.direction());
         let bucket = self.read_label_bucket(v, LabelBucketKey { label, direction })?;
-        out.clear();
-        if let Some(bucket) = bucket {
-            self.sorted_into(&bucket, out);
+        match bucket {
+            Some(bucket) => self.sorted_into(&bucket, out),
+            None => out.clear(),
         }
         Ok(())
     }
@@ -200,8 +200,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }
     }
 
-    /// `bucket`'s live targets, ascending, once per edge, appended to `out`.
+    /// Replaces `out` with `bucket`'s live targets, ascending, once per edge.
     fn sorted_into(&self, bucket: &LabelBucket, out: &mut Vec<NodeId>) {
+        out.clear();
         // A small bucket is read and sorted in place, as `sort_indexes` would compare-sort it.
         if usize::try_from(bucket.slots.live()).is_ok_and(|live| live < RADIX_FROM) {
             slots::read(&bucket.slots, &self.bucket_view().pages(), out);
