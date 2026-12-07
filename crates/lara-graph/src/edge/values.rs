@@ -84,8 +84,9 @@ impl<M: Memory> EdgeView<'_, M> {
         bucket: &LabelBucket,
         label: EdgeLabel,
         position: Position,
-    ) -> Vec<u8> {
-        value_at(&self.pages(), self.widths.get(label), bucket, position)
+        out: &mut Vec<u8>,
+    ) {
+        value_at(&self.pages(), self.widths.get(label), bucket, position, out);
     }
 
     /// Appends the value at each of `positions` of `bucket` (a bucket of `label`) to `out`, as
@@ -259,18 +260,30 @@ pub(super) fn values_into<M: Memory>(
     }
 }
 
-/// The value at `position` of `bucket`, a bucket of a label of width `width`: its cell, zeros
-/// before any write, empty for a label without a width.
+/// Replaces `out` with the value at `position` of `bucket`, a bucket of a label of width
+/// `width`: its cell, zeros before any write, empty for a label without a width.
 pub(super) fn value_at<M: Memory>(
     pages: &Pages<'_, M>,
     width: Option<Width>,
     bucket: &LabelBucket,
     position: Position,
-) -> Vec<u8> {
+    out: &mut Vec<u8>,
+) {
     let Some(cells) = bucket.cells() else {
-        return vec![0; width.map_or(0, |w| usize::from(w.get()))];
+        zeroed(out, width.map_or(0, |w| usize::from(w.get())));
+        return;
     };
-    let mut out = vec![0; usize::from(cells.width.get())];
-    values::read(pages, cells.plane, cells.width, position.index(), &mut out);
-    out
+    zeroed(out, usize::from(cells.width.get()));
+    values::read(pages, cells.plane, cells.width, position.index(), out);
+}
+
+/// Replaces `out` with `len` zeros: a fresh zeroed allocation when it has too little room, which
+/// costs a write of an old value 2 % less than growing an empty one.
+fn zeroed(out: &mut Vec<u8>, len: usize) {
+    if out.capacity() < len {
+        *out = vec![0; len];
+    } else {
+        out.clear();
+        out.resize(len, 0);
+    }
 }

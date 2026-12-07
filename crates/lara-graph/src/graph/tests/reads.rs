@@ -334,8 +334,8 @@ fn a_read_that_fails_leaves_its_output_as_it_was() {
         g.common_with(
             &mut g.neighbor_set(v(0), adjacency).unwrap(),
             missing,
-            None,
             adjacency,
+            None,
             &mut nodes,
         ),
     ] {

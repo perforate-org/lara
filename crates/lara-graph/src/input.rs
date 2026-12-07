@@ -88,15 +88,16 @@ pub enum EdgeKind {
     Undirected,
 }
 
-/// An edge to insert: its ends, label and kind, and its value when its label declares a width.
-/// Where it goes in each bucket is the insert's choice ([`Graph::add_edge_with`]), not the
-/// edge's.
+/// An edge to insert: its ends, label and kind, its value when its label declares a width, and
+/// where its halves go in their buckets ([`Placement::ReuseHoles`] unless
+/// [`Self::placement`] says otherwise).
 #[derive(Clone, Copy, Debug)]
 pub struct Edge<'a> {
     kind: EdgeKind,
     from: NodeId,
     label: EdgeLabel,
     to: NodeId,
+    placement: Placement,
     value: &'a [u8],
 }
 
@@ -109,6 +110,7 @@ impl<'a> Edge<'a> {
             from,
             label,
             to,
+            placement: Placement::ReuseHoles,
             value: &[],
         }
     }
@@ -121,6 +123,7 @@ impl<'a> Edge<'a> {
             from: a,
             label,
             to: b,
+            placement: Placement::ReuseHoles,
             value: &[],
         }
     }
@@ -130,11 +133,27 @@ impl<'a> Edge<'a> {
     pub const fn value(self, value: &'a [u8]) -> Self {
         Self { value, ..self }
     }
+
+    /// The edge with its halves placed by `placement`: [`Placement::Append`] keeps position
+    /// order the order of insertion. [`Graph::bulk_load`] appends whatever it says.
+    ///
+    /// [`Graph::bulk_load`]: crate::Graph::bulk_load
+    #[must_use]
+    pub const fn placement(self, placement: Placement) -> Self {
+        Self { placement, ..self }
+    }
 }
+
+// The placement takes a byte the edge's padding had: an edge is as large as three ids and a slice.
+const _: () = assert!(size_of::<Edge<'_>>() == size_of::<(u32, u32, u32, &[u8])>());
 
 impl Edge<'_> {
     pub(crate) const fn kind(&self) -> EdgeKind {
         self.kind
+    }
+
+    pub(crate) const fn placement_of(&self) -> Placement {
+        self.placement
     }
 
     pub(crate) const fn from(&self) -> NodeId {

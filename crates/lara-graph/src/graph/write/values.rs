@@ -134,16 +134,18 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .get_or_else(other, theirs_key, || self.present(other, theirs_key));
         let pair = self.pair_with_theirs(half, own, other, theirs_key, theirs);
         let halves = Halves::of(half, pair.other);
-        let old = if halves.canonical() == half {
+        let mut old = Vec::new();
+        if halves.canonical() == half {
             self.edge_view()
-                .read_value(&pair.own.bucket, half.label(), half.position())
+                .read_value(&pair.own.bucket, half.label(), half.position(), &mut old);
         } else {
             self.edge_view().read_value(
                 &pair.theirs.bucket,
                 pair.other.label(),
                 pair.other.position(),
-            )
-        };
+                &mut old,
+            );
+        }
         let Some(width) = self.value_schema(half.label(), edge.value())? else {
             return Ok(SetValue::Kept(old));
         };
@@ -229,8 +231,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             {
                 Err(Error::StaleValues {
                     node: half.node(),
-                    label: half.label(),
-                    direction: half.direction(),
+                    adjacency: Adjacency::new(half.label(), half.direction()),
                 })
             }
             Some(_) | None => Ok(()),

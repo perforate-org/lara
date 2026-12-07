@@ -307,7 +307,7 @@ fn reused(
         .unwrap_or_else(|e| panic!("set: {e}"));
     let mut found = 0;
     for &w in targets {
-        g.common_with(set, w, None, OUT, out)
+        g.common_with(set, w, OUT, None, out)
             .unwrap_or_else(|e| panic!("common: {e}"));
         found += out.len();
     }
@@ -396,7 +396,7 @@ fn one_against_many(pairing: Pairing) -> BenchResult {
                 .neighbor_set(big, OUT)
                 .unwrap_or_else(|e| panic!("set: {e}"));
             for &w in &small {
-                g.common_with(&mut set, w, None, OUT, &mut out)
+                g.common_with(&mut set, w, OUT, None, &mut out)
                     .unwrap_or_else(|e| panic!("common: {e}"));
                 found += out.len();
             }

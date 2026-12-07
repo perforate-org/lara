@@ -13,6 +13,7 @@ use crate::outcome::{BucketFill, RemovedEdge};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
 use crate::store::page_store::Pages;
+use alloc::vec::Vec;
 
 impl<M: Memory> EdgeStore<M> {
     /// Takes both halves of an edge out of their buckets, `half` from `own` and `other` from
@@ -31,11 +32,13 @@ impl<M: Memory> EdgeStore<M> {
         } else {
             &*theirs
         };
-        let value = value_at(
+        let mut value = Vec::new();
+        value_at(
             &self.store.pages(),
             schema.map(|s| s.width),
             canonical,
             halves.canonical().position(),
+            &mut value,
         );
         let version = schema.map_or(ValueVersion::FIRST, |s| {
             canonical

@@ -83,8 +83,8 @@ inlined: costs then move by a few percent with unrelated code, or with where the
 An edge names its ends, its label and its kind: `Edge::directed(a, FOLLOWS, b)`, with
 `.value(&bytes)` for a label that declares a width. A read names one adjacency of a node, a label
 in one direction: `FOLLOWS.outgoing()`, `.incoming()` or `.undirected()`. `add_edge` puts each
-half in the first hole its bucket can reuse, else at the end; `add_edge_with(edge,
-Placement::Append)` always appends, so that position order is insertion order.
+half in the first hole its bucket can reuse, else at the end; an edge with
+`.placement(Placement::Append)` always goes at the end, so that position order is insertion order.
 
 ## Node labels
 

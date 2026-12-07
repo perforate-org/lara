@@ -95,7 +95,7 @@ fn appending_never_fills_a_hole_in_any_bucket_form() {
         remove(&mut g, v(0), label, p(total - 2));
         // An edge to another node could safely take the hole; appending must not.
         let appended = g
-            .add_edge_with(Edge::directed(v(0), label, v(2)), Placement::Append)
+            .add_edge(Edge::directed(v(0), label, v(2)).placement(Placement::Append))
             .unwrap();
         assert_eq!(appended.canonical().position(), p(total), "{total} edges");
         // No live edge to node 0 follows the hole, so reusing it is safe.
@@ -116,7 +116,7 @@ fn compacting_a_mostly_emptied_hub_shrinks_its_index() {
     for _ in 0..6000 {
         let leaf = g.add_node(&[]).unwrap();
         edges.push(
-            g.add_edge_with(Edge::directed(hub, l(0), leaf), Placement::Append)
+            g.add_edge(Edge::directed(hub, l(0), leaf).placement(Placement::Append))
                 .unwrap(),
         );
     }

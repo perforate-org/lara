@@ -98,7 +98,7 @@ fn bulk_load_packs_a_lone_bucket() {
         .collect();
     let mut one: InlineGraph = Backing::default().create_as(10);
     let mut bulk: InlineGraph = Backing::default().create_as(10);
-    one.add_edges_with(&edges, Placement::Append).unwrap();
+    one.add_edges(&placed(&edges, Placement::Append)).unwrap();
     bulk.bulk_load(&edges).unwrap();
     check(&one);
     check(&bulk);

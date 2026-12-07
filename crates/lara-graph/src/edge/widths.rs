@@ -53,8 +53,8 @@ impl Widths {
     /// `label`'s width and version, checking that `value` matches the width.
     pub(crate) fn check(&self, label: EdgeLabel, value: &[u8]) -> Result<Option<Schema>, Error> {
         let schema = self.schema(label);
-        let expected = schema.map_or(0, |s| s.width.get());
-        if usize::from(expected) == value.len() {
+        let expected = schema.map(|s| s.width);
+        if usize::from(expected.map_or(0, Width::get)) == value.len() {
             Ok(schema)
         } else {
             Err(Error::WrongValueLength {

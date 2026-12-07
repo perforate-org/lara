@@ -156,7 +156,7 @@ fn ic_stable_structures_memories_hold_a_graph() {
     let mut g: Graph<VirtualMemory<DefaultMemoryImpl>> = Graph::init(memories());
     let (a, b) = (g.add_node(&[]).unwrap(), g.add_node(&[]).unwrap());
     let halves = g
-        .add_edge_with(Edge::directed(a, l(1), b), Placement::Append)
+        .add_edge(Edge::directed(a, l(1), b).placement(Placement::Append))
         .unwrap();
     drop(g);
     let g: Graph<VirtualMemory<DefaultMemoryImpl>> = Graph::init(memories());

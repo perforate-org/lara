@@ -28,7 +28,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// `from -[label]-> to`, or a [`Edge::undirected`] one, which is normalized by node id. A
     /// directed self-loop has two halves; an undirected self-loop has one. Each half goes into the
     /// first hole its bucket can reuse, else after every position ([`Placement::ReuseHoles`]);
-    /// [`Self::add_edge_with`] chooses otherwise, and [`Self::add_edges`] takes edges in a batch.
+    /// [`Edge::placement`] chooses otherwise, and [`Self::add_edges`] takes edges in a batch.
     /// Parallel edges keep their relative order either way.
     ///
     /// The value is exactly the label's width ([`Self::declare_width`]) long, or empty for a label
@@ -41,37 +41,18 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// [`Error::TooManyLabelBuckets`], [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`].
     /// On error the graph is unchanged.
     pub fn add_edge(&mut self, edge: Edge<'_>) -> Result<Halves, Error> {
-        add_edge_reusing_holes(self, edge)
+        add_edge(self, &edge)
     }
-
-    /// [`Self::add_edge`], placing each half by `placement`: [`Placement::Append`] keeps position
-    /// order the order of insertion.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_edge`].
-    pub fn add_edge_with(&mut self, edge: Edge<'_>, placement: Placement) -> Result<Halves, Error> {
-        add_edge(self, edge, placement)
-    }
-}
-
-/// [`Graph::add_edge`]: [`add_edge`] by the default placement.
-fn add_edge_reusing_holes<S: GraphMemories, L: Layout>(
-    graph: &mut Graph<S, L>,
-    edge: Edge<'_>,
-) -> Result<Halves, Error> {
-    add_edge(graph, edge, Placement::ReuseHoles)
 }
 
 /// Inserts `edge`'s halves, every one or none.
 fn add_edge<S: GraphMemories, L: Layout>(
     graph: &mut Graph<S, L>,
-    edge: Edge<'_>,
-    placement: Placement,
+    edge: &Edge<'_>,
 ) -> Result<Halves, Error> {
     match edge.kind() {
-        EdgeKind::Directed => insert_directed(graph, &edge, placement, GeneralPath::new(None)),
-        EdgeKind::Undirected => insert_undirected(graph, &edge, placement),
+        EdgeKind::Directed => insert_directed(graph, edge, GeneralPath::new(None)),
+        EdgeKind::Undirected => insert_undirected(graph, edge),
     }
 }
 
@@ -82,10 +63,9 @@ fn add_edge<S: GraphMemories, L: Layout>(
 fn insert_directed<S: GraphMemories, L: Layout>(
     graph: &mut Graph<S, L>,
     edge: &Edge<'_>,
-    placement: Placement,
     mut beside: impl Beside,
 ) -> Result<Halves, Error> {
-    let halves = Half::directed(edge, placement);
+    let halves = Half::directed(edge);
     let mut places = [None; 2];
     if edge.bytes().is_empty()
         && graph.value_schema(edge.label(), edge.bytes()) == Ok(None)
@@ -105,9 +85,8 @@ fn insert_directed<S: GraphMemories, L: Layout>(
 fn insert_undirected<S: GraphMemories, L: Layout>(
     graph: &mut Graph<S, L>,
     edge: &Edge<'_>,
-    placement: Placement,
 ) -> Result<Halves, Error> {
-    match Half::undirected(edge, placement) {
+    match Half::undirected(edge) {
         (at_high, None) => {
             let [half] = graph.insert_halves_with([at_high], edge.bytes(), &[None], None)?;
             Ok(Halves::new(half, half))
@@ -178,7 +157,8 @@ struct Half {
 
 impl Half {
     /// A directed edge's halves: outgoing at `from`, then incoming at `to`.
-    const fn directed(edge: &Edge<'_>, placement: Placement) -> [Self; 2] {
+    const fn directed(edge: &Edge<'_>) -> [Self; 2] {
+        let placement = edge.placement_of();
         [
             Self::new(edge.from(), edge.label().outgoing(), edge.to(), placement),
             Self::new(edge.to(), edge.label().incoming(), edge.from(), placement),
@@ -187,7 +167,8 @@ impl Half {
 
     /// An undirected edge's halves, normalized by node id: at the high end, then at the low end
     /// unless the edge is a self-loop, which has one half.
-    fn undirected(edge: &Edge<'_>, placement: Placement) -> (Self, Option<Self>) {
+    fn undirected(edge: &Edge<'_>) -> (Self, Option<Self>) {
+        let placement = edge.placement_of();
         let (low, high) = (edge.from().min(edge.to()), edge.from().max(edge.to()));
         let at_high = Self::new(high, edge.label().undirected(), low, placement);
         if low == high {

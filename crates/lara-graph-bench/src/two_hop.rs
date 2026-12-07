@@ -75,7 +75,7 @@ fn node<M: Memory>(g: &mut Graph<M>) -> NodeId {
 }
 
 fn edge<M: Memory>(g: &mut Graph<M>, from: NodeId, to: NodeId) {
-    g.add_edge_with(Edge::directed(from, LABEL, to), Placement::Append)
+    g.add_edge(Edge::directed(from, LABEL, to).placement(Placement::Append))
         .unwrap_or_else(|e| panic!("insert: {e}"));
 }
 

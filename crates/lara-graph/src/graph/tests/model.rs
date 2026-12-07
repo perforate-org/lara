@@ -361,9 +361,10 @@ fn model_insert<M: Memory, L: Layout>(
     let to = rng.below(3);
     if let Some(error) = [from, to].into_iter().find_map(|x| model.blocked(x)) {
         assert_eq!(
-            g.add_edge_with(
-                Edge::directed(v(from), label, v(to)).value(&model.fresh_value(label, &mut Rng(1))),
-                placement_of(label)
+            g.add_edge(
+                Edge::directed(v(from), label, v(to))
+                    .value(&model.fresh_value(label, &mut Rng(1)))
+                    .placement(placement_of(label))
             ),
             Err(error)
         );
@@ -377,9 +378,10 @@ fn model_insert<M: Memory, L: Layout>(
     }
     let halves = if label == HUB.1 || rng.below(4) != 0 {
         let halves = g
-            .add_edge_with(
-                Edge::directed(v(from), label, v(to)).value(&value),
-                placement_of(label),
+            .add_edge(
+                Edge::directed(v(from), label, v(to))
+                    .value(&value)
+                    .placement(placement_of(label)),
             )
             .unwrap();
         // An edge from a proxy is keyed at its local target.
@@ -399,9 +401,10 @@ fn model_insert<M: Memory, L: Layout>(
         halves
     } else {
         let halves = g
-            .add_edge_with(
-                Edge::undirected(v(from), label, v(to)).value(&value),
-                placement_of(label),
+            .add_edge(
+                Edge::undirected(v(from), label, v(to))
+                    .value(&value)
+                    .placement(placement_of(label)),
             )
             .unwrap();
         // The local end when the other is a proxy, else the larger id.
@@ -418,8 +421,8 @@ fn model_insert<M: Memory, L: Layout>(
     model.add(halves, id);
 }
 
-/// A few edges under one label in one [`Graph::add_edges_with`]: directed and undirected ones,
-/// self-loops and repeated ends among them, each placed as [`Graph::add_edge_with`] places it.
+/// A few edges under one label in one [`Graph::add_edges`]: directed and undirected ones,
+/// self-loops and repeated ends among them, each placed as [`Graph::add_edge`] places it.
 fn model_insert_batch<M: Memory, L: Layout>(
     g: &mut Graph<M, L>,
     model: &mut Model,
@@ -461,7 +464,7 @@ fn model_insert_batch<M: Memory, L: Layout>(
             .value(value)
         })
         .collect();
-    let added = g.add_edges_with(&edges, placement_of(label)).unwrap();
+    let added = g.add_edges(&placed(&edges, placement_of(label))).unwrap();
     for (halves, value) in added.into_iter().zip(values) {
         let id = model.next_id;
         model.next_id += 1;
@@ -550,7 +553,7 @@ fn model_set_value<M: Memory, L: Layout>(
     let id = model.slot(half).unwrap().id;
     let value = model.fresh_value(half.label(), rng);
     let old = model.expected(id, half.label());
-    assert_eq!(g.edge_value(half), Ok(Some(old)));
+    assert_eq!(value_of(g, half), Ok(Some(old)));
     assert_eq!(g.set_edge_value(half, &value), Ok(true));
     if !value.is_empty() {
         model.values.insert(id, value);

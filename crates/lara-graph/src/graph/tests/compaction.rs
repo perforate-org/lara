@@ -143,7 +143,7 @@ fn moves_name_their_halves_and_whether_they_are_canonical() {
         insert(&mut g, v(1), l(0), v(0));
         insert(&mut g, v(3), l(0), v(1));
         for other in [0, 3] {
-            g.add_edge_with(Edge::undirected(v(1), l(1), v(other)), Placement::Append)
+            g.add_edge(Edge::undirected(v(1), l(1), v(other)).placement(Placement::Append))
                 .unwrap();
         }
     }
@@ -182,9 +182,10 @@ fn valued_hub_with_holes(
     let mut g = backing.create(n + 1);
     g.declare_width(l(0), Width::new(8).unwrap()).unwrap();
     for i in 0..n {
-        g.add_edge_with(
-            Edge::directed(v(0), l(0), v(i + 1)).value(&u64::from(i).to_le_bytes()),
-            Placement::Append,
+        g.add_edge(
+            Edge::directed(v(0), l(0), v(i + 1))
+                .value(&u64::from(i).to_le_bytes())
+                .placement(Placement::Append),
         )
         .unwrap();
     }
@@ -255,9 +256,10 @@ fn absorbing_the_last_page_shortens_the_bucket() {
     assert_eq!((paged.stored, paged.live), (2 * PAGE_SLOTS, 2 * PAGE_SLOTS));
     assert_values_follow(&g);
     let appended = g
-        .add_edge_with(
-            Edge::directed(v(0), l(0), v(1)).value(&0u64.to_le_bytes()),
-            Placement::Append,
+        .add_edge(
+            Edge::directed(v(0), l(0), v(1))
+                .value(&0u64.to_le_bytes())
+                .placement(Placement::Append),
         )
         .unwrap();
     assert_eq!(appended.canonical().position(), p(2 * PAGE_SLOTS));

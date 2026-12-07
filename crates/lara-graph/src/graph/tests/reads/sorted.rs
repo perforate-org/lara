@@ -135,14 +135,14 @@ fn a_target_set_intersects_with_every_bucket_and_stays_as_it_was() {
         for b in 0..NODES {
             let theirs: BTreeSet<u32> = sorted_model(&g, b).into_iter().collect();
             let model: Vec<u32> = ours.intersection(&theirs).copied().collect();
-            g.common_with(&mut set, v(b), None, LABEL.outgoing(), &mut out)
+            g.common_with(&mut set, v(b), LABEL.outgoing(), None, &mut out)
                 .unwrap();
             let got: Vec<u32> = out.iter().map(|t| t.index()).collect();
             assert_eq!(got, model, "nodes {a} and {b}");
         }
         assert_eq!(set.len(), ours.len(), "node {a}: the set is unchanged");
         assert!(
-            g.common_with(&mut set, v(NODES), None, LABEL.outgoing(), &mut out)
+            g.common_with(&mut set, v(NODES), LABEL.outgoing(), None, &mut out)
                 .is_err()
         );
     }
@@ -163,10 +163,10 @@ fn target_sets_hold_proxies_with_local_nodes() {
     assert_eq!(set.len(), 3);
     assert!(set.contains(proxy) && !set.contains(v(1)));
     let mut out = Vec::new();
-    g.common_with(&mut set, v(1), None, LABEL.outgoing(), &mut out)
+    g.common_with(&mut set, v(1), LABEL.outgoing(), None, &mut out)
         .unwrap();
     assert_eq!(out, [v(2), v(3), proxy]);
-    g.common_with(&mut set, v(2), Some(v(3)), LABEL.outgoing(), &mut out)
+    g.common_with(&mut set, v(2), LABEL.outgoing(), Some(v(3)), &mut out)
         .unwrap();
     assert_eq!(out, [proxy]);
     g.common_neighbors(&[v(0), v(1), v(2)], LABEL.outgoing(), &mut out)
@@ -190,7 +190,7 @@ fn a_bound_keeps_only_the_shared_targets_past_it() {
                     .copied()
                     .filter(|&t| t > above)
                     .collect();
-                g.common_with(&mut set, v(b), Some(v(above)), LABEL.outgoing(), &mut out)
+                g.common_with(&mut set, v(b), LABEL.outgoing(), Some(v(above)), &mut out)
                     .unwrap();
                 let got: Vec<u32> = out.iter().map(|t| t.index()).collect();
                 assert_eq!(got, model, "nodes {a} and {b} past {above}");
@@ -211,7 +211,7 @@ fn common_with_each_matches_one_node_at_a_time() {
         let mut want = Vec::new();
         let mut out = Vec::new();
         for &w in &nodes {
-            g.common_with(&mut set, w, Some(w), key, &mut out).unwrap();
+            g.common_with(&mut set, w, key, Some(w), &mut out).unwrap();
             if !out.is_empty() {
                 want.push((w, out.clone()));
             }

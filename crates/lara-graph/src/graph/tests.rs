@@ -67,6 +67,20 @@ impl Backing {
     }
 }
 
+/// `edges`, each placed by `placement`.
+fn placed<'a>(edges: &[Edge<'a>], placement: Placement) -> Vec<Edge<'a>> {
+    edges.iter().map(|e| e.placement(placement)).collect()
+}
+
+/// `half`'s edge value, `None` when it is not live: [`Graph::edge_value`] into a fresh buffer.
+fn value_of<M: Memory, L: Layout>(
+    g: &Graph<M, L>,
+    half: EdgeRef,
+) -> Result<Option<Vec<u8>>, Error> {
+    let mut value = Vec::new();
+    Ok(g.edge_value(half, &mut value)?.then_some(value))
+}
+
 fn v(i: u32) -> NodeId {
     NodeId::new(i)
 }

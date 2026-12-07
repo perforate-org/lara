@@ -35,8 +35,7 @@ pub lara_graph::Error::NotEmpty
 pub lara_graph::Error::OutOfMemory(lara_graph::GrowFailed)
 pub lara_graph::Error::Proxy(lara_graph::NodeId)
 pub lara_graph::Error::StaleValues
-pub lara_graph::Error::StaleValues::direction: lara_graph::Direction
-pub lara_graph::Error::StaleValues::label: lara_graph::EdgeLabel
+pub lara_graph::Error::StaleValues::adjacency: lara_graph::Adjacency
 pub lara_graph::Error::StaleValues::node: lara_graph::NodeId
 pub lara_graph::Error::TooManyLabelBuckets(lara_graph::NodeId)
 pub lara_graph::Error::UndeclaredColumn(lara_graph::Column)
@@ -47,10 +46,10 @@ pub lara_graph::Error::WidthConflict::label: lara_graph::EdgeLabel
 pub lara_graph::Error::WrongColumnValueLength
 pub lara_graph::Error::WrongColumnValueLength::actual: usize
 pub lara_graph::Error::WrongColumnValueLength::column: lara_graph::Column
-pub lara_graph::Error::WrongColumnValueLength::expected: u16
+pub lara_graph::Error::WrongColumnValueLength::expected: lara_graph::Width
 pub lara_graph::Error::WrongValueLength
 pub lara_graph::Error::WrongValueLength::actual: usize
-pub lara_graph::Error::WrongValueLength::expected: u16
+pub lara_graph::Error::WrongValueLength::expected: core::option::Option<lara_graph::Width>
 pub lara_graph::Error::WrongValueLength::label: lara_graph::EdgeLabel
 impl core::error::Error for lara_graph::Error
 impl core::fmt::Display for lara_graph::Error
@@ -130,6 +129,7 @@ pub fn lara_graph::DeletingSet::iter(&self) -> impl core::iter::traits::iterator
 pub struct lara_graph::Edge<'a>
 impl<'a> lara_graph::Edge<'a>
 pub const fn lara_graph::Edge<'a>::directed(lara_graph::NodeId, lara_graph::EdgeLabel, lara_graph::NodeId) -> Self
+pub const fn lara_graph::Edge<'a>::placement(self, lara_graph::Placement) -> Self
 pub const fn lara_graph::Edge<'a>::undirected(lara_graph::NodeId, lara_graph::EdgeLabel, lara_graph::NodeId) -> Self
 pub const fn lara_graph::Edge<'a>::value(self, &'a [u8]) -> Self
 pub struct lara_graph::EdgeLabel(_)
@@ -155,10 +155,8 @@ pub const fn lara_graph::EdgeValue<'a>::new(lara_graph::EdgeRef, &'a [u8]) -> Se
 pub struct lara_graph::Graph<S: lara_graph::GraphMemories, L: lara_graph::Layout>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
 pub fn lara_graph::Graph<S, L>::add_edge(&mut self, lara_graph::Edge<'_>) -> core::result::Result<lara_graph::Halves, lara_graph::Error>
-pub fn lara_graph::Graph<S, L>::add_edge_with(&mut self, lara_graph::Edge<'_>, lara_graph::Placement) -> core::result::Result<lara_graph::Halves, lara_graph::Error>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
 pub fn lara_graph::Graph<S, L>::add_edges(&mut self, &[lara_graph::Edge<'_>]) -> core::result::Result<alloc::vec::Vec<lara_graph::Halves>, lara_graph::BatchError>
-pub fn lara_graph::Graph<S, L>::add_edges_with(&mut self, &[lara_graph::Edge<'_>], lara_graph::Placement) -> core::result::Result<alloc::vec::Vec<lara_graph::Halves>, lara_graph::BatchError>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
 pub fn lara_graph::Graph<S, L>::add_node(&mut self, &[lara_graph::NodeLabel]) -> core::result::Result<lara_graph::NodeId, lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::add_nodes(&mut self, core::num::nonzero::NonZeroU32, &[lara_graph::NodeLabel]) -> core::result::Result<lara_graph::NodeIds, lara_graph::Error>
@@ -180,7 +178,7 @@ pub fn lara_graph::Graph<S, L>::deleting_set(&self, impl core::iter::traits::col
 pub fn lara_graph::Graph<S, L>::sweep(&mut self, lara_graph::NodeId, lara_graph::Adjacency, lara_graph::Position, core::num::nonzero::NonZeroU32, &lara_graph::DeletingSet) -> core::result::Result<lara_graph::Sweep, lara_graph::Error>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
 pub fn lara_graph::Graph<S, L>::bucket_value_version(&self, lara_graph::NodeId, lara_graph::Adjacency) -> core::result::Result<core::option::Option<lara_graph::ValueVersion>, lara_graph::Error>
-pub fn lara_graph::Graph<S, L>::edge_value(&self, lara_graph::EdgeRef) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, lara_graph::Error>
+pub fn lara_graph::Graph<S, L>::edge_value(&self, lara_graph::EdgeRef, &mut alloc::vec::Vec<u8>) -> core::result::Result<bool, lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::needs_migration(&self, lara_graph::NodeId, lara_graph::Adjacency) -> core::result::Result<bool, lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::value_version(&self, lara_graph::EdgeLabel) -> core::option::Option<lara_graph::ValueVersion>
 pub fn lara_graph::Graph<S, L>::values_at(&self, lara_graph::NodeId, lara_graph::Adjacency, &[lara_graph::Position], &mut alloc::vec::Vec<u8>) -> core::result::Result<(), lara_graph::Error>
@@ -205,7 +203,7 @@ pub fn lara_graph::Graph<S, L>::visit_node_values<B>(&self, lara_graph::Column, 
 pub fn lara_graph::Graph<S, L>::visit_node_values_in<B>(&self, lara_graph::Column, core::option::Option<lara_graph::NodeId>, (core::ops::range::Bound<&[u8]>, core::ops::range::Bound<&[u8]>), impl core::ops::function::FnMut(lara_graph::NodeId, &[u8]) -> core::ops::control_flow::ControlFlow<B>) -> core::result::Result<core::option::Option<B>, lara_graph::Error>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
 pub fn lara_graph::Graph<S, L>::common_neighbors(&self, &[lara_graph::NodeId], lara_graph::Adjacency, &mut alloc::vec::Vec<lara_graph::NodeId>) -> core::result::Result<(), lara_graph::Error>
-pub fn lara_graph::Graph<S, L>::common_with(&self, &mut lara_graph::NeighborSet, lara_graph::NodeId, core::option::Option<lara_graph::NodeId>, lara_graph::Adjacency, &mut alloc::vec::Vec<lara_graph::NodeId>) -> core::result::Result<(), lara_graph::Error>
+pub fn lara_graph::Graph<S, L>::common_with(&self, &mut lara_graph::NeighborSet, lara_graph::NodeId, lara_graph::Adjacency, core::option::Option<lara_graph::NodeId>, &mut alloc::vec::Vec<lara_graph::NodeId>) -> core::result::Result<(), lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::neighbor_set(&self, lara_graph::NodeId, lara_graph::Adjacency) -> core::result::Result<lara_graph::NeighborSet, lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::neighbor_set_into(&self, &mut lara_graph::NeighborSet, lara_graph::NodeId, lara_graph::Adjacency) -> core::result::Result<(), lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::sorted_neighbors(&self, lara_graph::NodeId, lara_graph::Adjacency, &mut alloc::vec::Vec<lara_graph::NodeId>) -> core::result::Result<(), lara_graph::Error>
@@ -335,7 +333,7 @@ pub fn lara_graph::ReadBatch<'g, S, L>::visit_neighbors_with_values_each<B>(&mut
 pub fn lara_graph::ReadBatch<'g, S, L>::visit_values_each<B>(&mut self, &[lara_graph::NodeId], lara_graph::Adjacency, lara_graph::Order, impl core::ops::function::FnMut(lara_graph::NodeId, lara_graph::Position, &[u8]) -> core::ops::control_flow::ControlFlow<B>) -> core::result::Result<core::option::Option<B>, lara_graph::Error>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::ReadBatch<'_, S, L>
 pub fn lara_graph::ReadBatch<'_, S, L>::counterparts_each(&mut self, &[lara_graph::EdgeRef], &mut alloc::vec::Vec<core::option::Option<lara_graph::EdgeRef>>) -> core::result::Result<(), lara_graph::Error>
-pub fn lara_graph::ReadBatch<'_, S, L>::edge_values_each(&mut self, &[lara_graph::EdgeRef], &mut alloc::vec::Vec<core::option::Option<alloc::vec::Vec<u8>>>) -> core::result::Result<(), lara_graph::Error>
+pub fn lara_graph::ReadBatch<'_, S, L>::edge_values_each<B>(&mut self, &[lara_graph::EdgeRef], impl core::ops::function::FnMut(lara_graph::EdgeRef, &[u8]) -> core::ops::control_flow::ControlFlow<B>) -> core::result::Result<core::option::Option<B>, lara_graph::Error>
 pub fn lara_graph::ReadBatch<'_, S, L>::other_ends_each(&mut self, &[lara_graph::EdgeRef], &mut alloc::vec::Vec<core::option::Option<lara_graph::NodeId>>) -> core::result::Result<(), lara_graph::Error>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::ReadBatch<'_, S, L>
 pub fn lara_graph::ReadBatch<'_, S, L>::has_node_label_each(&mut self, &[lara_graph::NodeId], lara_graph::NodeLabel, &mut alloc::vec::Vec<bool>) -> core::result::Result<(), lara_graph::Error>

@@ -17,9 +17,10 @@ fn valued_edges(g: &mut TestGraph, label: EdgeLabel, n: u32, width: usize) -> Ve
     (0..n)
         .map(|i| {
             let value = val(u8::try_from(i % 251).unwrap(), width);
-            g.add_edge_with(
-                Edge::directed(v(0), label, v(1)).value(&value),
-                Placement::Append,
+            g.add_edge(
+                Edge::directed(v(0), label, v(1))
+                    .value(&value)
+                    .placement(Placement::Append),
             )
             .unwrap()
             .canonical()
@@ -99,24 +100,24 @@ fn values_have_the_labels_width_and_edges_before_it_read_as_zeros() {
         g.add_edge(Edge::directed(v(0), l(0), v(1)).value(&[1])),
         Err(Error::WrongValueLength {
             label: l(0),
-            expected: 0,
+            expected: None,
             actual: 1
         })
     );
     g.declare_width(l(0), w(2)).unwrap();
-    assert_eq!(g.edge_value(early.other()), Ok(Some(vec![0, 0])));
+    assert_eq!(value_of(&g, early.other()), Ok(Some(vec![0, 0])));
     assert_eq!(
         g.add_edge(Edge::directed(v(0), l(0), v(1))),
         Err(Error::WrongValueLength {
             label: l(0),
-            expected: 2,
+            expected: Some(w(2)),
             actual: 0
         })
     );
     // The early edge's tiny buckets get value planes when it is first given a value.
-    assert_eq!(g.edge_value(early.canonical()), Ok(Some(vec![0, 0])));
+    assert_eq!(value_of(&g, early.canonical()), Ok(Some(vec![0, 0])));
     assert_eq!(g.set_edge_value(early.canonical(), &[7, 8]), Ok(true));
-    assert_eq!(g.edge_value(early.other()), Ok(Some(vec![7, 8])));
+    assert_eq!(value_of(&g, early.other()), Ok(Some(vec![7, 8])));
     let late = g
         .add_edge(Edge::directed(v(0), l(0), v(1)).value(&[9, 9]))
         .unwrap();
@@ -124,7 +125,7 @@ fn values_have_the_labels_width_and_edges_before_it_read_as_zeros() {
         panic!("the edge is removed")
     };
     assert_eq!((edge.halves(), edge.value()), (late, &[9, 9][..]));
-    assert_eq!(g.edge_value(late.canonical()), Ok(None));
+    assert_eq!(value_of(&g, late.canonical()), Ok(None));
     check(&g);
     check(&backing.open());
 }
@@ -137,7 +138,7 @@ fn an_insert_with_a_value_that_runs_out_of_memory_changes_nothing() {
     valued_edges(&mut g, l(0), 3, 4096);
     let before = (
         edges(&g, v(0), l(0)),
-        g.edge_value(EdgeRef::new(v(0), l(0).outgoing(), p(2))),
+        value_of(&g, EdgeRef::new(v(0), l(0).outgoing(), p(2))),
     );
     let memory = &backing.memories[1];
     memory.cap(memory.size());
@@ -146,14 +147,15 @@ fn an_insert_with_a_value_that_runs_out_of_memory_changes_nothing() {
     while capacity - g.edges.store().minted() > 3 {
         held.push(g.edges.store_mut().allocate(ByteClass::PAGE).unwrap());
     }
-    let error = g.add_edge_with(
-        Edge::directed(v(0), l(0), v(1)).value(&val(1, 4096)),
-        Placement::Append,
+    let error = g.add_edge(
+        Edge::directed(v(0), l(0), v(1))
+            .value(&val(1, 4096))
+            .placement(Placement::Append),
     );
     assert!(matches!(error, Err(Error::OutOfMemory(_))), "{error:?}");
     let after = (
         edges(&g, v(0), l(0)),
-        g.edge_value(EdgeRef::new(v(0), l(0).outgoing(), p(2))),
+        value_of(&g, EdgeRef::new(v(0), l(0).outgoing(), p(2))),
     );
     assert_eq!(after, before);
     for extent in held {
@@ -190,7 +192,7 @@ fn compaction_releases_the_value_pages_it_empties() {
     let before = pages(&g);
     while g.compact(v(0), l(0).outgoing()).unwrap().progress() == Progress::Remaining {}
     assert!(before - pages(&g) >= 30, "{before} → {}", pages(&g));
-    assert_eq!(g.edge_value(halves[0]), Ok(Some(val(0, 64))));
+    assert_eq!(value_of(&g, halves[0]), Ok(Some(val(0, 64))));
     check(&g);
 }
 
@@ -203,13 +205,23 @@ fn batch_edge_values_match_the_single_reads() {
     g.remove_edge(halves[2]).unwrap();
     let expected: Vec<Option<Vec<u8>>> = halves
         .iter()
-        .map(|half| g.edge_value(*half).unwrap())
+        .map(|half| value_of(&g, *half).unwrap())
         .collect();
     let mut batch = g.read_batch();
-    let mut values = Vec::new();
-    batch.edge_values_each(&halves, &mut values).unwrap();
+    let mut values = vec![None; halves.len()];
+    batch
+        .edge_values_each(&halves, |half, value| {
+            let i = halves.iter().position(|h| *h == half).unwrap();
+            values[i] = Some(value.to_vec());
+            ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
     assert_eq!(values, expected);
     assert!(values[2].is_none());
+    assert_eq!(
+        batch.edge_values_each(&halves, |half, _| ControlFlow::Break(half)),
+        Ok(Some(halves[0]))
+    );
 }
 
 #[test]
@@ -272,8 +284,8 @@ fn set_edge_values_matches_one_by_one() {
     assert_eq!(old, expected);
     for &half in &halves {
         assert_eq!(
-            batch.edge_value(half).unwrap(),
-            one.edge_value(half).unwrap()
+            value_of(&batch, half).unwrap(),
+            value_of(&one, half).unwrap()
         );
     }
 }
@@ -295,7 +307,7 @@ fn set_edge_values_checks_all_nodes_before_writing() {
     let error = g.set_edge_values(&writes).unwrap_err();
     assert_eq!(error.index(), 1);
     assert_eq!(*error.error(), Error::UnknownNode(v(9)));
-    assert_eq!(g.edge_value(half).unwrap().as_deref(), Some(&[9, 9][..]));
+    assert_eq!(value_of(&g, half).unwrap().as_deref(), Some(&[9, 9][..]));
 }
 
 #[test]
@@ -306,17 +318,19 @@ fn visit_values_each_matches_one_by_one() {
         .unwrap_or_else(|e| panic!("{e}"));
     for i in 0..4 {
         let value = val(i, 2);
-        g.add_edge_with(
-            Edge::directed(v(0), l(0), v(1)).value(&value),
-            Placement::Append,
+        g.add_edge(
+            Edge::directed(v(0), l(0), v(1))
+                .value(&value)
+                .placement(Placement::Append),
         )
         .unwrap();
     }
     for i in 4..6 {
         let value = val(i, 2);
-        g.add_edge_with(
-            Edge::directed(v(2), l(0), v(1)).value(&value),
-            Placement::Append,
+        g.add_edge(
+            Edge::directed(v(2), l(0), v(1))
+                .value(&value)
+                .placement(Placement::Append),
         )
         .unwrap();
     }
@@ -413,7 +427,7 @@ fn a_width_change_leaves_stored_values_in_their_version_until_migrated() {
     assert_eq!(g.change_width(l(0), w(4)), Ok(ValueVersion::new(1)));
     assert_eq!(g.width(l(0)), Some(w(4)));
     // Stored values read in the width and version they were written in.
-    assert_eq!(g.edge_value(halves[2]), Ok(Some(val(2, 8))));
+    assert_eq!(value_of(&g, halves[2]), Ok(Some(val(2, 8))));
     assert_eq!(
         g.bucket_value_version(v(0), Adjacency::new(l(0), OUT)),
         Ok(Some(ValueVersion::FIRST))
@@ -426,25 +440,26 @@ fn a_width_change_leaves_stored_values_in_their_version_until_migrated() {
     );
     let stale = Error::StaleValues {
         node: v(0),
-        label: l(0),
-        direction: OUT,
+        adjacency: Adjacency::new(l(0), OUT),
     };
     assert_eq!(
-        g.add_edge_with(
-            Edge::directed(v(0), l(0), v(2)).value(&[1; 4]),
-            Placement::Append
+        g.add_edge(
+            Edge::directed(v(0), l(0), v(2))
+                .value(&[1; 4])
+                .placement(Placement::Append)
         ),
         Err(stale)
     );
     assert_eq!(g.set_edge_value(halves[0], &[1; 4]), Err(stale));
     // New buckets (here both of a self-loop's) take the new layout at once.
     let fresh = g
-        .add_edge_with(
-            Edge::directed(v(2), l(0), v(2)).value(&[7; 4]),
-            Placement::Append,
+        .add_edge(
+            Edge::directed(v(2), l(0), v(2))
+                .value(&[7; 4])
+                .placement(Placement::Append),
         )
         .unwrap();
-    assert_eq!(g.edge_value(fresh.canonical()), Ok(Some(vec![7; 4])));
+    assert_eq!(value_of(&g, fresh.canonical()), Ok(Some(vec![7; 4])));
     assert_eq!(
         g.bucket_value_version(v(2), Adjacency::new(l(0), OUT)),
         Ok(Some(ValueVersion::new(1)))
@@ -484,15 +499,16 @@ fn small_buckets_migrate_and_then_take_writes() {
     for (i, half) in (0u8..).zip(&halves) {
         let mut want = vec![0; 8];
         widened(&val(i, 8), &mut want);
-        assert_eq!(g.edge_value(*half), Ok(Some(want)));
+        assert_eq!(value_of(&g, *half), Ok(Some(want)));
     }
     assert_eq!(
         g.migrate_values(v(0), Adjacency::new(l(0), OUT), widened),
         Ok(Progress::Done)
     );
-    g.add_edge_with(
-        Edge::directed(v(0), l(0), v(1)).value(&[3; 8]),
-        Placement::Append,
+    g.add_edge(
+        Edge::directed(v(0), l(0), v(1))
+            .value(&[3; 8])
+            .placement(Placement::Append),
     )
     .unwrap();
     g.set_edge_value(halves[0], &[9; 8]).unwrap();
@@ -520,7 +536,7 @@ fn a_hub_migrates_a_page_at_a_time_and_reads_old_values_until_the_end() {
         );
     }
     check(&g);
-    assert_eq!(g.edge_value(halves[1]), Ok(Some(val(1, 8))));
+    assert_eq!(value_of(&g, halves[1]), Ok(Some(val(1, 8))));
     assert_eq!(
         g.bucket_value_version(v(0), key),
         Ok(Some(ValueVersion::FIRST))
@@ -562,7 +578,7 @@ fn a_hub_migrates_a_page_at_a_time_and_reads_old_values_until_the_end() {
     );
     migrate_fully(&mut g, v(1), Adjacency::new(l(0), IN));
     g.set_edge_value(halves[1], &[5; 24]).unwrap();
-    assert_eq!(g.edge_value(halves[1]), Ok(Some(vec![5; 24])));
+    assert_eq!(value_of(&g, halves[1]), Ok(Some(vec![5; 24])));
     check(&g);
 }
 
@@ -585,6 +601,6 @@ fn a_second_change_restarts_a_migration_under_way() {
     );
     let mut want = vec![0; 4];
     widened(&val(5, 8), &mut want);
-    assert_eq!(g.edge_value(halves[5]), Ok(Some(want)));
+    assert_eq!(value_of(&g, halves[5]), Ok(Some(want)));
     check(&g);
 }

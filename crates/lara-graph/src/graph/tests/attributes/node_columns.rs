@@ -266,7 +266,7 @@ fn column_writes_are_checked() {
         g.set_node_value(v(0), c(3), &[1, 2]),
         Err(Error::WrongColumnValueLength {
             column: c(3),
-            expected: 4,
+            expected: w(4),
             actual: 2
         })
     );

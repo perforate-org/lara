@@ -261,7 +261,7 @@ fn bulk_load_matches_add_edges() {
         .collect();
     let mut one = Backing::default().create(1502);
     let mut bulk = Backing::default().create(1502);
-    one.add_edges_with(&edges, Placement::Append).unwrap();
+    one.add_edges(&placed(&edges, Placement::Append)).unwrap();
     bulk.bulk_load(&edges).unwrap();
     check(&one);
     check(&bulk);
@@ -300,7 +300,7 @@ fn bulk_load_matches_add_edges_across_many_labels() {
             .collect();
         let mut one = Backing::default().create(40);
         let mut bulk = Backing::default().create(40);
-        let added = one.add_edges_with(&edges, Placement::Append).unwrap();
+        let added = one.add_edges(&placed(&edges, Placement::Append)).unwrap();
         let loaded = bulk.bulk_load(&edges).unwrap();
         check(&one);
         check(&bulk);
@@ -349,7 +349,7 @@ fn bulk_load_writes_values() {
     let mut bulk = Backing::default().create(1501);
     one.declare_width(l(0), Width::new(4).unwrap()).unwrap();
     bulk.declare_width(l(0), Width::new(4).unwrap()).unwrap();
-    let one_halves = one.add_edges_with(&edges, Placement::Append).unwrap();
+    let one_halves = one.add_edges(&placed(&edges, Placement::Append)).unwrap();
     let bulk_halves = bulk.bulk_load(&edges).unwrap();
     check(&one);
     check(&bulk);
@@ -361,8 +361,8 @@ fn bulk_load_writes_values() {
             "canonical position"
         );
         assert_eq!(
-            one.edge_value(a.canonical()).unwrap(),
-            bulk.edge_value(b.canonical()).unwrap(),
+            value_of(&one, a.canonical()).unwrap(),
+            value_of(&bulk, b.canonical()).unwrap(),
             "value"
         );
     }
@@ -378,7 +378,7 @@ fn indexed_hubs() -> TestGraph {
             setup.push(Edge::directed(v(small), l(0), v(hub)));
         }
     }
-    g.add_edges_with(&setup, Placement::Append).unwrap();
+    g.add_edges(&placed(&setup, Placement::Append)).unwrap();
     for position in (0..600).step_by(3) {
         g.remove_edge(EdgeRef::new(v(0), l(0).outgoing(), Position::new(position)))
             .unwrap();

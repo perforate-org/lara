@@ -70,23 +70,24 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .is_some_and(|c| !c.is_current(schema.version) || c.migration == Migration::UnderWay))
     }
 
-    /// The value of the live edge `half` belongs to, as `half`'s bucket holds it; `None` when
-    /// `half` is not live.
+    /// Replaces `out` with the value of the live edge `half` belongs to, as `half`'s bucket holds
+    /// it (empty for a label without a width); whether `half` is live. `out` is left empty when it
+    /// is not.
     ///
     /// # Errors
     ///
     /// [`Error::UnknownNode`].
-    pub fn edge_value(&self, half: EdgeRef) -> Result<Option<Vec<u8>>, Error> {
-        let Some(found) = self.find_label_bucket(half.node(), LabelBucketKey::of(half))? else {
-            return Ok(None);
+    pub fn edge_value(&self, half: EdgeRef, out: &mut Vec<u8>) -> Result<bool, Error> {
+        out.clear();
+        let Some(bucket) = self.read_label_bucket(half.node(), LabelBucketKey::of(half))? else {
+            return Ok(false);
         };
-        let view = self.edge_view().pages();
-        Ok(
-            slots::get(&found.bucket.slots, half.position(), &view).map(|_| {
-                self.edge_view()
-                    .read_value(&found.bucket, half.label(), half.position())
-            }),
-        )
+        let edges = self.edge_view();
+        if slots::get(&bucket.slots, half.position(), &edges.pages()).is_none() {
+            return Ok(false);
+        }
+        edges.read_value(&bucket, half.label(), half.position(), out);
+        Ok(true)
     }
 
     /// Replaces `out` with the values at `positions` of `v`'s `adjacency` bucket, one width each,

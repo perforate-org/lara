@@ -129,7 +129,7 @@ fn add(
     (from, label, to): Link,
     placement: Placement,
 ) -> Result<(), Failed> {
-    g.add_edge_with(Edge::directed(from, label, to), placement)?;
+    g.add_edge(Edge::directed(from, label, to).placement(placement))?;
     Ok(())
 }
 

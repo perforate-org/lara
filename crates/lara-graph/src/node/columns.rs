@@ -262,7 +262,7 @@ impl Columns {
         } else {
             Err(Error::WrongColumnValueLength {
                 column,
-                expected: width.get(),
+                expected: width,
                 actual: value.len(),
             })
         }
