@@ -29,10 +29,10 @@
 //! ```
 
 use crate::bucket::descriptor::Descriptor;
+use crate::bucket::store::BucketStore;
 use crate::bucket::stored::{migration_record, set_migration_record};
 use crate::bucket::values::{self, Plane, ROOT_BYTES};
 use crate::bucket::{LabelBucket, Migration, Schema, Values, reserved, slots};
-use crate::edge::EdgeStore;
 use crate::error::Error;
 use crate::id::{ValueVersion, Width};
 use crate::outcome::Progress;
@@ -86,7 +86,7 @@ impl Record {
     }
 }
 
-impl<M: Memory> EdgeStore<'_, M> {
+impl<M: Memory> BucketStore<'_, M> {
     /// One step of rewriting `bucket`'s values in `schema`, the label's current layout, through
     /// `transform` (from an old value to a new one, given zeroed): moving values beside a run's
     /// slots into a plane, or rewriting one value page of the new plane, the last step putting it

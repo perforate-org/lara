@@ -43,7 +43,7 @@ fn pages(g: &TestGraph, hub: NodeId) -> usize {
         .ok()
         .flatten()
         .map_or(0, |found| {
-            target_index::extents(&g.edge_view().pages(), found.bucket.index.tree()).len()
+            target_index::extents(&g.bucket_view().pages(), found.bucket.index.tree()).len()
         })
 }
 

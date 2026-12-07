@@ -4,8 +4,8 @@ mod halves;
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::Room;
+use crate::bucket::store::BucketStore;
 use crate::bucket::stored::Stored;
-use crate::edge::EdgeStore;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -230,7 +230,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         room: Room,
     ) -> Result<Stored, Error> {
         let schema = self.widths.schema(halves[0].key.label);
-        EdgeStore::new(&mut self.pages).build_bucket(halves, (schema, room), |half: &Half| {
+        BucketStore::new(&mut self.pages).build_bucket(halves, (schema, room), |half: &Half| {
             edges
                 .get(usize::try_from(half.edge).unwrap_or(usize::MAX))
                 .map_or(&[], Edge::bytes)

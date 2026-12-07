@@ -5,10 +5,10 @@ use crate::bucket::LabelBucket;
 use crate::bucket::Schema;
 use crate::bucket::reserved;
 use crate::bucket::slots::Spot;
-use crate::edge::EdgeStore;
-use crate::edge::EdgeView;
-use crate::edge::Writes;
-use crate::edge::{Batch, Between, HoleCursor};
+use crate::bucket::store::BucketStore;
+use crate::bucket::store::BucketView;
+use crate::bucket::store::Writes;
+use crate::bucket::store::{Batch, Between, HoleCursor};
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -94,7 +94,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let mut reads: [Option<LabelBucket>; N] = [None; N];
         let planned: [Result<(Spot, Option<Batch>), Error>; N] = core::array::from_fn(|i| {
             plan(
-                &self.edge_view(),
+                &self.bucket_view(),
                 (&halves, &places, i),
                 also.between,
                 (&mut cursor, reads.get_mut(i)),
@@ -163,7 +163,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         places: &[Place<L>; N],
         schema: Schema,
     ) -> Result<(), Error> {
-        let view = self.edge_view().pages();
+        let view = self.bucket_view().pages();
         for (half, place) in halves.iter().zip(places) {
             if let Some(stored) = place.stored() {
                 let bucket = LabelBucket::resolve(&view, stored);
@@ -193,7 +193,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .filter_map(|(_, b)| b.as_ref())
             .map(Batch::pages)
             .sum();
-        EdgeStore::new(&mut self.pages).reserve(Writes::Halves {
+        BucketStore::new(&mut self.pages).reserve(Writes::Halves {
             width,
             count: n + also.extents,
             batches: batch_pages,
@@ -211,7 +211,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> EdgeRef {
         let stored = place.stored();
         let (at, bucket) =
-            EdgeStore::new(&mut self.pages).insert((stored, read), half.target, spot, value);
+            BucketStore::new(&mut self.pages).insert((stored, read), half.target, spot, value);
         self.finish_place(half, place, bucket);
         EdgeRef::of(half.node, half.key.label, half.key.direction, at)
     }
@@ -223,7 +223,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 self.publish_known(entry, bucket, Some(before.stored()));
             }
             Place::Absent(gap, record) => {
-                let bucket = EdgeStore::new(&mut self.pages).seal(bucket);
+                let bucket = BucketStore::new(&mut self.pages).seal(bucket);
                 let list = reserved(label_bucket_list::add(
                     &mut self.pages.lists(),
                     record.list,
@@ -244,7 +244,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 /// half `i`'s, finds holes for a run of fresh targets.
 #[inline]
 fn plan<M: Memory, L: Layout, const N: usize>(
-    edges: &EdgeView<'_, M>,
+    edges: &BucketView<'_, M>,
     (halves, places, i): (&[Half; N], &[Place<L>; N], usize),
     beside: Between,
     (cursor, read): (

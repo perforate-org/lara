@@ -13,9 +13,9 @@ use super::apply::Also;
 use crate::bucket::LabelBucket;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots::Spot;
+use crate::bucket::store::BucketStore;
+use crate::bucket::store::{Batch, Between, HoleCursor};
 use crate::bucket::stored::Stored;
-use crate::edge::EdgeStore;
-use crate::edge::{Batch, Between, HoleCursor};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Direction, EdgeRef, NodeId, NodeState};
@@ -258,7 +258,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Writes every header `held` holds: the batch is done with them.
     pub(super) fn release_all(&mut self, held: &mut Held) {
         for bucket in held.take_all() {
-            EdgeStore::new(&mut self.pages).seal(bucket);
+            BucketStore::new(&mut self.pages).seal(bucket);
         }
     }
 }
@@ -282,7 +282,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 corrupt("a held hub");
             };
             *plan = Some(
-                self.edge_view()
+                self.bucket_view()
                     .plan_in(
                         bucket,
                         (half.node, half.key),
@@ -309,7 +309,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Writes the header of the bucket `hub` holds, if any, which it holds no more.
     fn release(&mut self, hub: &mut Hub) {
         if let Some(bucket) = hub.bucket.take() {
-            EdgeStore::new(&mut self.pages).seal(bucket);
+            BucketStore::new(&mut self.pages).seal(bucket);
         }
     }
 
@@ -344,7 +344,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         (half, there, header): (Half, Place<L>, Extent),
         spot: (Spot, Option<Batch>),
     ) -> EdgeRef {
-        let (at, bucket) = EdgeStore::new(&mut self.pages).insert(
+        let (at, bucket) = BucketStore::new(&mut self.pages).insert(
             (Some(Stored::Extended(header)), hub.bucket.as_ref()),
             half.target,
             spot,

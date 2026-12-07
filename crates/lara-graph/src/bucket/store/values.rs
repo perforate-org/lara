@@ -1,14 +1,14 @@
-//! A bucket's values in the edge store: the label's width, a bucket made ready for values, reading and
+//! A bucket's values in the bucket store: the label's width, a bucket made ready for values, reading and
 //! writing one, and scans that join values with edges.
 
 use crate::bucket::descriptor::{self, Beside, Descriptor, PAGE_SLOTS};
 use crate::bucket::paged;
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Span, Window, stored_u32};
+use crate::bucket::store::{BucketStore, BucketView};
 use crate::bucket::values::{self, Plane};
 use crate::bucket::{LabelBucket, Migration, Schema, Values};
-use crate::edge::{EdgeStore, EdgeView};
-use crate::id::{EdgeLabel, Neighbor, Position, Width};
+use crate::id::{Neighbor, Position, Width};
 use crate::input::Order;
 use crate::store::memory::Memory;
 use crate::store::page_store::Pages;
@@ -16,7 +16,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-impl<M: Memory> EdgeStore<'_, M> {
+impl<M: Memory> BucketStore<'_, M> {
     /// `bucket` with `value` at `position`, given a value plane if it has none. Within reserved
     /// memory.
     pub(crate) fn put_value(
@@ -76,50 +76,43 @@ impl<M: Memory> EdgeStore<'_, M> {
     }
 }
 
-impl<M: Memory> EdgeView<'_, M> {
-    /// The value at `position` of `bucket` (a bucket of `label`), whether or not an edge is live
-    /// there: its cell, zeros before any write, empty for a label without a width.
+impl<M: Memory> BucketView<'_, M> {
+    /// The value at `position` of `bucket`, whose label's values are `width` wide, whether or not
+    /// an edge is live there: its cell, zeros before any write, empty for a label without a width.
     pub(crate) fn read_value(
         &self,
         bucket: &LabelBucket,
-        label: EdgeLabel,
+        width: Option<Width>,
         position: Position,
         out: &mut Vec<u8>,
     ) {
-        value_at(&self.pages(), self.widths.get(label), bucket, position, out);
+        value_at(&self.pages(), width, bucket, position, out);
     }
 
-    /// Appends the value at each of `positions` of `bucket` (a bucket of `label`) to `out`, as
-    /// [`Self::read_value`] gives each.
+    /// Appends the value at each of `positions` of `bucket`, whose label's values are `width`
+    /// wide, to `out`, as [`Self::read_value`] gives each.
     pub(crate) fn read_values(
         &self,
         bucket: &LabelBucket,
-        label: EdgeLabel,
+        width: Option<Width>,
         positions: &[Position],
         out: &mut Vec<u8>,
     ) {
-        values_into(
-            &self.pages(),
-            self.widths.get(label),
-            bucket,
-            positions,
-            out,
-        );
+        values_into(&self.pages(), width, bucket, positions, out);
     }
 
     /// Calls `f` with the value of every position of `bucket` in `order`, until it breaks.
+    /// `label_width` gives the width of its label's values; it is asked only when the bucket
+    /// stores none.
     pub(crate) fn visit_values_in<B>(
         &self,
         bucket: &LabelBucket,
-        label: EdgeLabel,
+        label_width: impl FnOnce() -> Option<Width>,
         order: Order,
         f: &mut impl FnMut(Position, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
         // A bucket's stored values keep the width they were written with until migrated.
-        let width = bucket
-            .cells()
-            .map(|c| c.width)
-            .or_else(|| self.widths.get(label))?;
+        let width = bucket.cells().map(|c| c.width).or_else(label_width)?;
         let view = self.pages();
         let w = usize::from(width.get());
         let mut ranges = live_ranges(&view, &bucket.slots);

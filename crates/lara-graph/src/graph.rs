@@ -99,9 +99,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }
     }
 
-    /// The edge store as reads see it.
-    fn edge_view(&self) -> EdgeView<'_, S::Pages> {
-        EdgeView::new(&self.pages, &self.widths)
+    /// The bucket store as reads see it.
+    fn bucket_view(&self) -> BucketView<'_, S::Pages> {
+        BucketView::new(&self.pages)
     }
 
     fn check(&self, v: NodeId) -> Result<(), Error> {
@@ -197,7 +197,8 @@ pub use write::DeletingSet;
 
 #[cfg(test)]
 use crate::bucket::pages_per_half;
-use crate::edge::{EdgeView, Widths};
+use crate::bucket::store::BucketView;
+use crate::edge::Widths;
 
 #[cfg(test)]
 mod tests;

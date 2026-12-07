@@ -46,9 +46,12 @@ impl<S: GraphMemories, L: Layout> ReadBatch<'_, S, L> {
             {
                 continue;
             }
-            graph
-                .edge_view()
-                .read_value(&found.bucket, half.label(), half.position(), &mut value);
+            graph.bucket_view().read_value(
+                &found.bucket,
+                graph.widths.get(half.label()),
+                half.position(),
+                &mut value,
+            );
             if let ControlFlow::Break(done) = f(half, &value) {
                 return Ok(Some(done));
             }

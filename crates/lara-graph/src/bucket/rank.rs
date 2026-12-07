@@ -20,7 +20,7 @@
 //! as `v`'s entries to `u`. Proved:
 //!
 //! - `lemma_counterpart_by_rank`: in paired buckets, two halves belong to the same edge exactly
-//!   when their ranks are equal. This is what `EdgeView::other_half` relies on.
+//!   when their ranks are equal. This is what `edge::other_half` relies on.
 //! - `lemma_insert_keeps_pairs`, `lemma_remove_keeps_pairs` and `lemma_repacked_keeps_pairs`:
 //!   adding an edge (at the end or in a hole after the last entry to the same node), removing one,
 //!   and any rewrite that keeps the live entries in order (compaction) leave the buckets paired,

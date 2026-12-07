@@ -49,7 +49,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         };
         let half = |at: Position| EdgeRef::of(node, label, direction, at);
         let slots = &bucket.slots;
-        let view = self.edge_view().pages();
+        let view = self.bucket_view().pages();
         let mut visit_span = |&(low, high): &(u32, u32)| {
             slots::visit(
                 slots,
@@ -66,7 +66,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             )
         };
         // A bucket without an index is one span, read with no list of spans.
-        let Some(spans) = self.edge_view().indexed_spans_to(&bucket, other) else {
+        let Some(spans) = self.bucket_view().indexed_spans_to(&bucket, other) else {
             return Ok(visit_span(&(0, slots.stored())));
         };
         Ok(match order {

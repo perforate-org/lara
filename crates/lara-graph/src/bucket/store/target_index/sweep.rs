@@ -3,9 +3,9 @@
 use super::{Batch, Work};
 use crate::bucket::LabelBucket;
 use crate::bucket::reserved;
+use crate::bucket::store::{BucketReads, BucketStore};
 use crate::bucket::target_index::young;
 use crate::bucket::target_index::{self, BLOCK, Root};
-use crate::edge::{EdgeReads, EdgeStore};
 use crate::id::Position;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
@@ -19,7 +19,7 @@ const STEP_EVERY: u32 = 16;
 /// block's own keys, so that a sweep ends well before the young part doubles.
 pub(super) const STEP_KEYS: usize = 128;
 
-impl<M: Memory> EdgeStore<'_, M> {
+impl<M: Memory> BucketStore<'_, M> {
     /// Moves a sweep step's keys from `young` into the tree, as `plan` planned them: the tree's
     /// root after. Within reserved memory.
     pub(super) fn take_step(
@@ -36,7 +36,7 @@ impl<M: Memory> EdgeStore<'_, M> {
     }
 }
 
-impl<M: Memory> EdgeReads<'_, M> {
+impl<M: Memory> BucketReads<'_, M> {
     /// The sweep step an append at `next`, within a block, takes: every [`STEP_EVERY`] appends
     /// while a sweep is under way.
     pub(super) fn step_within(&self, bucket: &LabelBucket, next: u32) -> Option<Batch> {

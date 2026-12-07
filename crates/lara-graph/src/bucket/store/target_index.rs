@@ -1,4 +1,4 @@
-//! A paged bucket's target index in the edge store: keeping it in step with the slots, and the
+//! A paged bucket's target index in the bucket store: keeping it in step with the slots, and the
 //! lookups by target it makes logarithmic.
 //!
 //! The index covers a paged bucket's complete blocks (`Descriptor::indexed_end`); its last, partial block
@@ -9,11 +9,11 @@
 use crate::bucket::descriptor::{self, Descriptor, Slot};
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
+use crate::bucket::store::{BucketReads, BucketStore, BucketView};
 use crate::bucket::stored::Stored;
 use crate::bucket::target_index::young::{self, Removed};
 use crate::bucket::target_index::{self, BLOCK, Change, InPlace, Nth, Root};
 use crate::bucket::{Index, LabelBucket};
-use crate::edge::{EdgeReads, EdgeStore, EdgeView};
 use crate::id::{NodeId, Position};
 use crate::input::Placement;
 use crate::store::corrupt::corrupt;
@@ -82,7 +82,7 @@ impl Batch {
     }
 }
 
-impl<M: Memory> EdgeStore<'_, M> {
+impl<M: Memory> BucketStore<'_, M> {
     /// The bucket's index after an edge to `target` went in at `at`, the slots having been
     /// `was` before: a bucket that just became paged gets one built from its slots; an append
     /// that completes a block brings the block's live entries in. Within reserved memory.
@@ -243,7 +243,7 @@ impl<M: Memory> EdgeStore<'_, M> {
     }
 }
 
-impl<M: Memory> EdgeView<'_, M> {
+impl<M: Memory> BucketView<'_, M> {
     /// The position ranges of an indexed bucket that can hold entries to `t`, ascending: the
     /// blocks its index lists for `t`, adjacent ones merged so that each range is read in one
     /// pass, and the unindexed last block; `None` for a bucket without an index.
@@ -289,7 +289,7 @@ fn merge_sorted(a: Vec<Change>, b: Vec<Change>) -> Vec<Change> {
     out
 }
 
-impl<M: Memory> EdgeReads<'_, M> {
+impl<M: Memory> BucketReads<'_, M> {
     /// The block batch an insert of an edge to `target` into `bucket` brings into its index when
     /// it appends and so completes a block, planned before the insert: its pages are reserved
     /// with the insert's, and it is committed after.

@@ -57,7 +57,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .and_then(|d| {
                 slots::visit(
                     &d,
-                    &self.edge_view().pages(),
+                    &self.bucket_view().pages(),
                     Span::all(&d, order),
                     Window::Page,
                     f,
@@ -85,7 +85,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return Ok(None);
         };
         let lists = self.pages.pages();
-        let edges = self.edge_view().pages();
+        let edges = self.bucket_view().pages();
         let mut visit = |label: EdgeLabel, slots: Descriptor| {
             slots::visit(
                 &slots,
@@ -163,7 +163,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 )
             }
         };
-        slots::visit(&d, &self.edge_view().pages(), window, Window::Page, |e| {
+        slots::visit(&d, &self.bucket_view().pages(), window, Window::Page, |e| {
             f(e);
             ControlFlow::<()>::Continue(())
         });
@@ -194,7 +194,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         // Positions already ascending and distinct, as a reader of windows passes them, go
         // straight through; others are sorted for the one pass and put back in their order.
         if positions.is_sorted_by(|a, b| a < b) {
-            slots::read_positions(&d, &self.edge_view().pages(), positions, |_, target| {
+            slots::read_positions(&d, &self.bucket_view().pages(), positions, |_, target| {
                 out.push(target);
             });
             return Ok(());
@@ -203,7 +203,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         sorted.sort_unstable();
         sorted.dedup();
         let mut found = Vec::with_capacity(sorted.len());
-        slots::read_positions(&d, &self.edge_view().pages(), &sorted, |_, target| {
+        slots::read_positions(&d, &self.bucket_view().pages(), &sorted, |_, target| {
             found.push(target);
         });
         out.extend(positions.iter().map(|p| {
@@ -236,7 +236,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let (label, direction) = (adjacency.label(), adjacency.direction());
         Ok(self
             .bucket(v, LabelBucketKey { label, direction })?
-            .and_then(|d| slots::nth_live(&d, &self.edge_view().pages(), order, skip)))
+            .and_then(|d| slots::nth_live(&d, &self.bucket_view().pages(), order, skip)))
     }
 
     /// Number of live edges in `v`'s `adjacency` bucket.
@@ -275,7 +275,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let bucket = self.bucket(v, LabelBucketKey { label, direction })?;
         out.clear();
         if let Some(d) = bucket {
-            slots::read(&d, &self.edge_view().pages(), out);
+            slots::read(&d, &self.bucket_view().pages(), out);
         }
         Ok(())
     }
@@ -288,7 +288,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     pub fn other_end(&self, half: EdgeRef) -> Result<Option<NodeId>, Error> {
         Ok(self
             .bucket(half.node(), LabelBucketKey::of(half))?
-            .and_then(|d| slots::get(&d, half.position(), &self.edge_view().pages())))
+            .and_then(|d| slots::get(&d, half.position(), &self.bucket_view().pages())))
     }
 
     /// Removed edges `v`'s `adjacency` bucket still holds positions for: the work
@@ -326,7 +326,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             if let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>()
                 && let InRecord::Held(found) = label_bucket_list::find_in_record::<L>(list, key)
             {
-                return Ok(found.map(|stored| stored.slots(&self.edge_view().pages())));
+                return Ok(found.map(|stored| stored.slots(&self.bucket_view().pages())));
             }
             record::probe_of::<L>(bytes, key)
         } else {
@@ -341,6 +341,6 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             lists.prefetch_lines(extent.offset(), LIST_PREFETCH_LINES);
         }
         Ok(label_bucket_list::probe_stored(&lists, probe, key)
-            .map(|stored| stored.slots(&self.edge_view().pages())))
+            .map(|stored| stored.slots(&self.bucket_view().pages())))
     }
 }
