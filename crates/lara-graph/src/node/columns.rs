@@ -15,7 +15,7 @@
 //! # Directory
 //!
 //! A value plane in the page store with a 12-byte cell per column: its width (two bytes, zero
-//! for none), its block plane's root (seven bytes) and three reserved bytes. Its root is in the
+//! for none), its block plane's root (six bytes) and four reserved bytes. Its root is in the
 //! node labels memory's header (see `super::labels`). The graph keeps the declared columns in
 //! the heap, sorted.
 
@@ -40,7 +40,7 @@ pub(crate) use within::Within;
 /// Blocks a column can have: local node ids are below 2^31.
 const MAX_BLOCKS: u32 = (1 << 31) / BLOCK_NODES;
 
-/// Bytes in a directory cell: the width, the block plane's root and three reserved bytes.
+/// Bytes in a directory cell: the width, the block plane's root and four reserved bytes.
 const ENTRY_LEN: usize = 12;
 
 /// The directory plane's cell width.
@@ -188,7 +188,7 @@ impl KeptBlocks {
         };
         let cell = ranked.cell();
         if let KeptValues::Unread(reads) = kept.values {
-            kept.values = if reads < ranked.count() / DECODE_AFTER {
+            kept.values = if reads.saturating_mul(DECODE_AFTER) < ranked.count() {
                 KeptValues::Unread(reads.saturating_add(1))
             } else {
                 Decoded::of(view, cell, width).map_or(KeptValues::Each, KeptValues::Decoded)

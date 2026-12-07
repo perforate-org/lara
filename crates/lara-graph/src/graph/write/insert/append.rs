@@ -7,8 +7,8 @@ use super::held::Beside;
 use super::{Half, Place};
 use crate::bucket::LabelBucket;
 use crate::bucket::descriptor::{
-    Descriptor, KIND_HEADER, LISTED_BYTES, ListedAppend, ListedGrowth, Slot, append_listed,
-    grow_listed, listed_kind,
+    Descriptor, KIND_HEADER, ListedAppend, ListedGrowth, Slot, append_listed, grow_listed,
+    listed_kind,
 };
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
@@ -18,7 +18,7 @@ use crate::bucket::stored::Stored;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId, NodeState};
-use crate::node::label_bucket_list::{self, EntryAt, Listed, ListedAt};
+use crate::node::label_bucket_list::{self, EntryAt, Listed};
 use crate::node::layout::Layout;
 
 /// How the short path places a half.
@@ -183,7 +183,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             }
             Way::Grown(entry, growth) => {
                 let listed = reserved(slots::move_listed(growth, half.target, &mut self.pages));
-                self.write_listed_bytes(entry, &listed);
+                self.publish_listed(entry, &listed);
                 EdgeRef::of(
                     half.node,
                     half.key.label,
@@ -221,16 +221,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         if let Some(slot) = append.slot() {
             store.write(slot, &Slot::Live(target).encode());
         }
-        self.write_listed_bytes(entry, &append.listed);
-    }
-
-    /// Writes `listed`, the bucket at `entry`'s listed descriptor, in place.
-    #[inline]
-    fn write_listed_bytes(&mut self, entry: EntryAt, listed: &[u8; LISTED_BYTES]) {
-        match ListedAt::of(entry) {
-            ListedAt::Pages(at) => self.pages.write(at, listed),
-            ListedAt::Record(v, at) => self.nodes.write_part(v, at, listed),
-        }
+        self.publish_listed(entry, &append.listed);
     }
 }
 

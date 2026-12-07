@@ -170,6 +170,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 last.theirs.set(other, theirs_key, updated);
             }
         }
+        // An undirected self-loop's one bucket was also kept as the other half's, as it was
+        // before the write: each bucket is kept once, as written.
+        if count == 1 {
+            last.theirs = LastBucket::default();
+        }
         Ok(SetValue::Written(old))
     }
 

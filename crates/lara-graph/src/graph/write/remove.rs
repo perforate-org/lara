@@ -8,7 +8,6 @@ use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::graph::locate::Found;
-use crate::graph::locate::LastBucket;
 use crate::graph::locate::Pair;
 use crate::id::{Adjacency, EdgeRef, NodeId};
 use crate::input::Order;
@@ -89,8 +88,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Once the checks pass, no removal can fail. A half whose edge is already gone yields
     /// [`Removal::Absent`].
     ///
-    /// Consecutive halves in the same bucket reuse its `Found`, and parallel edges reuse the
-    /// opposite bucket.
+    /// The batch keeps the last edge's two buckets unpublished: a half in either, from either
+    /// end, reuses it, so consecutive halves in one bucket, parallel edges and paths read each
+    /// bucket once.
     ///
     /// # Errors
     ///
@@ -101,30 +101,35 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 .map_err(|error| BatchError::unchanged(index, error))?;
         }
         let mut out = Vec::with_capacity(halves.len());
-        let mut pending = Pending::default();
+        let mut pending = BatchBuckets::default();
         for (index, &half) in halves.iter().enumerate() {
-            let removal = self
-                .remove_pending(half, &mut pending)
-                .map_err(|error| BatchError::after_prefix(index, error))?;
-            out.push(removal);
+            match self.remove_pending(half, &mut pending) {
+                Ok(removal) => out.push(removal),
+                Err(error) => {
+                    // The removals before it stand.
+                    self.publish_kept(&mut pending);
+                    return Err(BatchError::after_prefix(index, error));
+                }
+            }
         }
-        self.flush_pending(&mut pending.own);
-        self.flush_pending(&mut pending.theirs);
+        self.publish_kept(&mut pending);
         Ok(out)
     }
 
     /// Removes the edge `half` belongs to, keeping both changed buckets in `pending` and
     /// publishing a pending bucket only when the batch moves on from it.
-    fn remove_pending(&mut self, half: EdgeRef, pending: &mut Pending) -> Result<Removal, Error> {
+    fn remove_pending(
+        &mut self,
+        half: EdgeRef,
+        pending: &mut BatchBuckets<Found>,
+    ) -> Result<Removal, Error> {
         let node = half.node();
         let key = LabelBucketKey::of(half);
-        self.flush_unless(&mut pending.own, node, key);
-        let own = match pending.own.get(node, key) {
+        let own = match pending.take(node, key) {
             Some(found) => Some(found),
             None => self.find_label_bucket(node, key)?,
         };
-        let Some(own) = own else {
-            pending.own = LastBucket::default();
+        let Some(mut own) = own else {
             return Ok(Removal::Absent);
         };
         let other = {
@@ -132,38 +137,37 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             slots::get(&own.bucket.slots, half.position(), &view)
         };
         let Some(other) = other else {
-            pending.own.set(node, key, own);
+            if let Some(pushed) = pending.put(node, key, own) {
+                self.publish(pushed.entry, pushed.bucket);
+            }
             return Ok(Removal::Absent);
         };
-        let their_key = LabelBucketKey::of(half).opposite();
-        self.flush_unless(&mut pending.theirs, other, their_key);
-        let theirs = pending
-            .theirs
-            .get_or_else(other, their_key, || self.present(other, their_key));
-        let (mut own, mut theirs) = (own, theirs);
-        if (other, their_key) != (node, key) {
-            self.ready_for_lookups(&mut own);
+        let their_key = key.opposite();
+        self.ready_for_lookups(&mut own);
+        // As in `remove_edge`: an undirected self-loop's one half is in `own`.
+        let theirs = if (other, their_key) == (node, key) {
+            own
+        } else {
+            let mut theirs = pending
+                .take(other, their_key)
+                .unwrap_or_else(|| self.present(other, their_key));
             self.ready_for_lookups(&mut theirs);
-        }
+            theirs
+        };
+        // The batch moved on from whatever else it kept.
+        self.publish_kept(pending);
         let pair = self.pair_with_theirs(half, own, other, their_key, theirs);
         let (removal, own_after, theirs_after) = self.take_removal(half, pair);
-        pending.own.set(node, key, own_after);
-        pending.theirs = LastBucket::default();
+        let _: Option<Found> = pending.put(node, key, own_after);
         if let Some(found) = theirs_after {
-            pending.theirs.set(other, their_key, found);
+            let _: Option<Found> = pending.put(other, their_key, found);
         }
         Ok(removal)
     }
 
-    /// Publishes the bucket `cache` holds unless it is `(node, key)`'s.
-    fn flush_unless(&mut self, cache: &mut LastBucket<Found>, node: NodeId, key: LabelBucketKey) {
-        if let Some(found) = cache.take_other(node, key) {
-            self.publish(found.entry, found.bucket);
-        }
-    }
-
-    fn flush_pending(&mut self, cache: &mut LastBucket<Found>) {
-        if let Some(found) = cache.take() {
+    /// Publishes every bucket `pending` keeps.
+    fn publish_kept(&mut self, pending: &mut BatchBuckets<Found>) {
+        while let Some(found) = pending.take_any() {
             self.publish(found.entry, found.bucket);
         }
     }
@@ -192,9 +196,48 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 }
 
-/// A removal batch's changed buckets, published once the batch moves on from them.
-#[derive(Default)]
-struct Pending {
-    own: LastBucket<Found>,
-    theirs: LastBucket<Found>,
+/// The buckets a removal batch keeps unpublished between its edges: at most two, and never two
+/// copies of one bucket, since a copy goes stale once the other changes. An edge takes the
+/// buckets it needs out, so each is in one place while it changes, and puts them back after.
+struct BatchBuckets<T>([Option<(NodeId, LabelBucketKey, T)>; 2]);
+
+impl<T> Default for BatchBuckets<T> {
+    fn default() -> Self {
+        Self([None, None])
+    }
+}
+
+impl<T> BatchBuckets<T> {
+    /// Takes out the bucket kept for `(node, key)`, if it is kept.
+    #[inline]
+    fn take(&mut self, node: NodeId, key: LabelBucketKey) -> Option<T> {
+        self.0
+            .iter_mut()
+            .find(|kept| matches!(kept, Some((n, k, _)) if *n == node && *k == key))
+            .and_then(Option::take)
+            .map(|(_, _, found)| found)
+    }
+
+    /// Takes out any bucket still kept.
+    fn take_any(&mut self) -> Option<T> {
+        self.0
+            .iter_mut()
+            .find_map(Option::take)
+            .map(|(_, _, found)| found)
+    }
+
+    /// Keeps `found` for `(node, key)`, which is not kept, in a free place, else in place of the
+    /// first bucket, which it returns.
+    #[inline]
+    fn put(&mut self, node: NodeId, key: LabelBucketKey, found: T) -> Option<T> {
+        let [first, second] = &mut self.0;
+        let place = if first.is_some() && second.is_none() {
+            second
+        } else {
+            first
+        };
+        place
+            .replace((node, key, found))
+            .map(|(_, _, pushed)| pushed)
+    }
 }

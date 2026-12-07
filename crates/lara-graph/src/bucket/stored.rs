@@ -44,7 +44,7 @@
 //! ----------------------------------------
 //! Value version                   ↕ 1 byte        (see `crate::ValueVersion`)
 //! ----------------------------------------
-//! Young index directory page      ↕ 4 bytes       (0 for none; see `target_index::young`)
+//! Young index directory half page ↕ 4 bytes       (0 for none; see `target_index::young`)
 //! ----------------------------------------
 //! ```
 
@@ -61,7 +61,7 @@ use crate::store::page_store::{ByteClass, EXTENT_BYTES, Extent, PageId, PageStor
 use crate::store::units::ByteOffset;
 
 /// Bytes of a header: descriptor, plane root, width (0 for none), index root page (`u32::MAX`
-/// for none), depth, value version and young directory page.
+/// for none), depth, value version and young directory half page.
 const HEADER_BYTES: usize = DESCRIPTOR_BYTES + ROOT_BYTES + 2 + 4 + 1 + 1 + 4;
 /// Where in a header the plane root, or the migration record, is.
 const AT_ROOT: usize = DESCRIPTOR_BYTES;
@@ -288,7 +288,7 @@ mod tests {
 mod proofs {
     use super::*;
 
-    /// Any nine bytes but a paged kind's decode to a list entry that encodes back to itself.
+    /// Any ten bytes but a paged kind's decode to a list entry that encodes back to itself.
     #[kani::proof]
     fn list_entries_round_trip() {
         let bytes: [u8; LISTED_BYTES] = kani::any();

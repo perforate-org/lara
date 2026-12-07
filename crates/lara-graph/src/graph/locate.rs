@@ -3,6 +3,7 @@
 //! batches keep of the last one found.
 
 use crate::bucket::LabelBucketKey;
+use crate::bucket::descriptor::LISTED_BYTES;
 use crate::bucket::slots;
 use crate::bucket::store::BucketStore;
 use crate::bucket::stored::Stored;
@@ -13,7 +14,7 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::EdgeRef;
 use crate::id::NodeId;
-use crate::node::label_bucket_list::{self, Change, EntryAt, Lookup, RecordHolds};
+use crate::node::label_bucket_list::{self, Change, EntryAt, ListedAt, Lookup, RecordHolds};
 use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
 
@@ -42,6 +43,16 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             }
         }
         bucket
+    }
+
+    /// Publishes `listed`, the listed descriptor of the bucket at `entry`, in place: for an entry
+    /// whose lookup gave its bytes ([`label_bucket_list::Listed::listed_bytes`]).
+    #[inline]
+    pub(in crate::graph) fn publish_listed(&mut self, entry: EntryAt, listed: &[u8; LISTED_BYTES]) {
+        match ListedAt::of(entry) {
+            ListedAt::Pages(at) => self.pages.write(at, listed),
+            ListedAt::Record(v, at) => self.nodes.write_part(v, at, listed),
+        }
     }
 
     /// Publishes `stored`, the descriptor of `v`'s bucket at `entry`, which `v`'s record holds:
@@ -170,22 +181,6 @@ impl<T: Copy> LastBucket<T> {
     #[inline]
     pub(in crate::graph) fn set(&mut self, node: NodeId, key: LabelBucketKey, found: T) {
         self.0 = Some((node, key, found));
-    }
-
-    pub(in crate::graph) fn take(&mut self) -> Option<T> {
-        self.0.take().map(|(_, _, found)| found)
-    }
-
-    /// Takes the held bucket when it is not `(node, key)`'s.
-    pub(in crate::graph) fn take_other(&mut self, node: NodeId, key: LabelBucketKey) -> Option<T> {
-        if self
-            .0
-            .is_some_and(|(last_node, last_key, _)| last_node != node || last_key != key)
-        {
-            self.take()
-        } else {
-            None
-        }
     }
 }
 

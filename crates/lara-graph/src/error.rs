@@ -16,8 +16,8 @@ pub enum Error {
     AddressSpaceExhausted,
     /// The node was never added.
     UnknownNode(NodeId),
-    /// The node's label bucket list is full: it holds at least 74,168 `(label, direction)`
-    /// buckets, and up to about 148,000 when its pages are full.
+    /// The node's label bucket list is full: it holds at least 86,870 `(label, direction)`
+    /// buckets, and up to 174,251 when its pages are full.
     TooManyLabelBuckets(NodeId),
     /// The node is being deleted ([`Graph::begin_delete`]) and takes no new edges.
     Deleting(NodeId),

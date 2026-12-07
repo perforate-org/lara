@@ -5,7 +5,8 @@
 //!
 //! # Node labels memory
 //!
-//! Apart from the node records, so that a batch's line of eight records stays 48 bytes.
+//! Apart from the node records, so that labels widen no record: a batch's line of eight records
+//! stays 64 bytes (`Compact`) or 192 (`Inline`).
 //!
 //! ```text
 //! ---------------------------------------- <- Address 0
@@ -220,7 +221,7 @@ fn room<M: Memory>(memory: &M) -> u32 {
     u32::try_from(bytes.saturating_sub(CELLS_START) / cell).unwrap_or(u32::MAX)
 }
 
-/// Cells a batch reads at once: 40 bytes for eight dense ids.
+/// Cells a batch reads at once: 48 bytes for eight dense ids.
 const LINE_CELLS: u32 = 8;
 const LINE_BYTES: usize = CELL_BYTES * 8;
 
@@ -240,7 +241,7 @@ impl Default for CellLines {
 }
 
 impl CellLines {
-    /// `v`'s cell, reading one 40-byte line per eight dense ids. `v` is covered.
+    /// `v`'s cell, reading one 48-byte line per eight dense ids. `v` is covered.
     #[inline]
     pub(crate) fn cell<M: Memory>(&mut self, store: &LabelStore<M>, v: NodeId) -> LabelSet {
         let base = v.index() / LINE_CELLS * LINE_CELLS;

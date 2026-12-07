@@ -164,7 +164,7 @@ Each memory starts, as ic-stable-structures' do, with a 3-byte magic and a versi
 | --- | --- |
 | `Nodes` | one record per node: 24 bytes under `Inline` (the default), 8 under `Compact` |
 | `Pages` | label buckets (edges, their values and target indexes), each node's label bucket list, the width table, larger node label sets, each label's nodes and the node columns; before every 128 of them, a page of 32-byte allocation records |
-| `NodeLabels` | one 6-byte label cell per node up to the last that has labels (none for a graph that never labels a node), and the roots of the label postings and the node column directory |
+| `NodeLabels` | the roots of the label postings and the node column directory, then one 6-byte label cell per node up to the last that has labels: a graph that never labels a node keeps it at its first 64 KiB page, which holds the header and the first 10,918 cells |
 | `Proxies` | one record per proxy, as wide as a node's; optional, and empty until the first proxy |
 
 ## Where things are written down

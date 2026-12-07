@@ -501,3 +501,135 @@ fn add_edges_of_both_kinds_forgets_a_place_a_directed_self_loop_moved() {
     assert_eq!(g.degree(u, l(0).outgoing()).unwrap(), 4);
     assert_eq!(g.degree(u, l(0).incoming()).unwrap(), 1);
 }
+
+/// The halves of an undirected edge on `x`'s side.
+fn undirected_on(halves: Halves, x: NodeId) -> EdgeRef {
+    if halves.canonical().node() == x {
+        halves.canonical()
+    } else {
+        halves.other()
+    }
+}
+
+/// A path `0 - 1 - 2` removed in one batch, the second edge given by its half on `1`: the batch
+/// must see the first removal's change to `1`'s bucket, not read the bucket as it was.
+#[test]
+fn remove_edges_along_a_path_sees_its_own_changes() {
+    let backing = Backing::default();
+    let mut g = backing.create(3);
+    let first = g.add_edge(Edge::undirected(v(0), l(0), v(1))).unwrap();
+    let second = g.add_edge(Edge::undirected(v(1), l(0), v(2))).unwrap();
+    let removed = g
+        .remove_edges(&[undirected_on(first, v(0)), undirected_on(second, v(1))])
+        .unwrap();
+    assert!(removed.iter().all(|r| matches!(r, Removal::Removed(_))));
+    check(&g);
+    for x in 0..3 {
+        assert_eq!(g.degree(v(x), l(0).undirected()), Ok(0), "node {x}");
+    }
+}
+
+/// Parallel edges between two nodes, removed in one batch from alternating ends.
+#[test]
+fn remove_edges_of_parallel_edges_from_both_ends() {
+    let backing = Backing::default();
+    let mut g = backing.create(2);
+    let first = g.add_edge(Edge::undirected(v(0), l(0), v(1))).unwrap();
+    let second = g.add_edge(Edge::undirected(v(0), l(0), v(1))).unwrap();
+    let removed = g
+        .remove_edges(&[undirected_on(first, v(0)), undirected_on(second, v(1))])
+        .unwrap();
+    assert!(removed.iter().all(|r| matches!(r, Removal::Removed(_))));
+    check(&g);
+    assert_eq!(g.degree(v(0), l(0).undirected()), Ok(0));
+    assert_eq!(g.degree(v(1), l(0).undirected()), Ok(0));
+}
+
+/// Two parallel undirected self-loops removed in one batch.
+#[test]
+fn remove_edges_of_parallel_undirected_self_loops() {
+    let backing = Backing::default();
+    let mut g = backing.create(1);
+    let u = v(0);
+    let first = g.add_edge(Edge::undirected(u, l(0), u)).unwrap();
+    let second = g.add_edge(Edge::undirected(u, l(0), u)).unwrap();
+    let removed = g
+        .remove_edges(&[first.canonical(), second.canonical()])
+        .unwrap();
+    assert!(removed.iter().all(|r| matches!(r, Removal::Removed(_))));
+    check(&g);
+    assert_eq!(g.degree(u, l(0).undirected()), Ok(0));
+}
+
+/// An undirected self-loop's value, then a value on another edge into the same bucket: the
+/// second write must build on the first's bucket, not on the bucket as it was.
+#[test]
+fn set_edge_values_after_a_self_loop_keeps_its_value() {
+    let backing = Backing::default();
+    let mut g = backing.create(3);
+    let (b, c) = (v(1), v(2));
+    let looped = g.add_edge(Edge::undirected(b, l(0), b)).unwrap();
+    let edge = g.add_edge(Edge::undirected(c, l(0), b)).unwrap();
+    g.declare_width(l(0), Width::new(4).unwrap()).unwrap();
+    let written = g
+        .set_edge_values(&[
+            EdgeValue::new(looped.canonical(), &[1, 2, 3, 4]),
+            EdgeValue::new(undirected_on(edge, c), &[5, 6, 7, 8]),
+        ])
+        .unwrap();
+    assert_eq!(written, [true, true]);
+    check(&g);
+    assert_eq!(value_of(&g, looped.canonical()), Ok(Some(vec![1, 2, 3, 4])));
+    assert_eq!(
+        value_of(&g, undirected_on(edge, b)),
+        Ok(Some(vec![5, 6, 7, 8]))
+    );
+}
+
+/// Values along a path `0 - 1 - 2`, the second edge given by its half on `1`.
+#[test]
+fn set_edge_values_along_a_path_keeps_each_value() {
+    let backing = Backing::default();
+    let mut g = backing.create(3);
+    let first = g.add_edge(Edge::undirected(v(0), l(0), v(1))).unwrap();
+    let second = g.add_edge(Edge::undirected(v(1), l(0), v(2))).unwrap();
+    g.declare_width(l(0), Width::new(4).unwrap()).unwrap();
+    g.set_edge_values(&[
+        EdgeValue::new(undirected_on(first, v(0)), &[1; 4]),
+        EdgeValue::new(undirected_on(second, v(1)), &[2; 4]),
+    ])
+    .unwrap();
+    check(&g);
+    assert_eq!(
+        value_of(&g, undirected_on(first, v(1))),
+        Ok(Some(vec![1; 4]))
+    );
+    assert_eq!(
+        value_of(&g, undirected_on(second, v(2))),
+        Ok(Some(vec![2; 4]))
+    );
+}
+
+/// A directed self-loop's value, its two halves in two buckets of one node, then values on
+/// other edges of both buckets.
+#[test]
+fn set_edge_values_through_a_directed_self_loop() {
+    let backing = Backing::default();
+    let mut g = backing.create(3);
+    let u = v(0);
+    let looped = g.add_edge(Edge::directed(u, l(0), u)).unwrap();
+    let out = g.add_edge(Edge::directed(u, l(0), v(1))).unwrap();
+    let into = g.add_edge(Edge::directed(v(2), l(0), u)).unwrap();
+    g.declare_width(l(0), Width::new(4).unwrap()).unwrap();
+    g.set_edge_values(&[
+        EdgeValue::new(looped.other(), &[1; 4]),
+        EdgeValue::new(out.canonical(), &[2; 4]),
+        EdgeValue::new(into.other(), &[3; 4]),
+        EdgeValue::new(looped.canonical(), &[4; 4]),
+    ])
+    .unwrap();
+    check(&g);
+    assert_eq!(value_of(&g, looped.other()), Ok(Some(vec![4; 4])));
+    assert_eq!(value_of(&g, out.other()), Ok(Some(vec![2; 4])));
+    assert_eq!(value_of(&g, into.canonical()), Ok(Some(vec![3; 4])));
+}

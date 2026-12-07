@@ -275,8 +275,7 @@ fn triangles(nodes_n: u32, degree: u32, pairing: Pairing) -> BenchResult {
                 Pairing::Pairs => pairs(&g, u, &targets, &mut out),
                 Pairing::Reused => reused(&g, &mut set, u, &targets, &mut out),
                 Pairing::Batched | Pairing::Ordered => {
-                    let ordered = pairing == Pairing::Ordered;
-                    batched(&g, &mut batch, &mut set, (u, ordered), &targets)
+                    batched(&g, &mut batch, &mut set, (u, pairing), &targets)
                 }
             };
         }
@@ -314,17 +313,18 @@ fn reused(
     found
 }
 
-/// [`reused`] through one read batch; `ordered` counts each triangle once, as `u < w < x`.
+/// [`reused`] through one read batch; [`Pairing::Ordered`] counts each triangle once, as
+/// `u < w < x`.
 fn batched(
     g: &Bench,
     batch: &mut ReadBatch<'_, BenchMemory>,
     set: &mut NeighborSet,
-    (u, ordered): (NodeId, bool),
+    (u, pairing): (NodeId, Pairing),
     targets: &[NodeId],
 ) -> usize {
     g.neighbor_set_into(set, u, OUT)
         .unwrap_or_else(|e| panic!("set: {e}"));
-    let from = if ordered {
+    let from = if pairing == Pairing::Ordered {
         targets.partition_point(|&w| w <= u)
     } else {
         0
@@ -335,7 +335,7 @@ fn batched(
             set,
             targets.get(from..).unwrap_or(&[]),
             OUT,
-            |w| ordered.then_some(w),
+            |w| (pairing == Pairing::Ordered).then_some(w),
             |_, shared| {
                 found += shared.len();
                 ControlFlow::<()>::Continue(())
