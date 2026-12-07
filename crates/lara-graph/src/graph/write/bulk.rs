@@ -16,12 +16,15 @@ use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::node::record::{self, RECORD_BYTES, Record};
 use crate::node::store::RecordLines;
 use crate::store::memory::Memory;
-use crate::store::page_store::PageStore;
+use crate::store::page_store::{PageStore, Settle};
 use alloc::vec::Vec;
 use halves::Half;
 
 /// Single-bucket nodes whose label bucket lists are built in one batch.
 const SINGLES_PER_BATCH: usize = 1024;
+
+/// Nodes deleting or deleted, with their states.
+type Retired = Vec<(NodeId, NodeState)>;
 
 /// Nodes with one label bucket, waiting for their lists to be built in a batch.
 type Singles = Vec<(NodeId, LabelBucketKey, Stored)>;
@@ -38,16 +41,25 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// [`Error::WrongValueLength`], [`Error::TooManyLabelBuckets`], [`Error::AddressSpaceExhausted`],
     /// [`Error::OutOfMemory`], or [`Error::NotEmpty`].
     pub fn bulk_load(&mut self, edges: &[Edge<'_>]) -> Result<Vec<Halves>, Error> {
-        let states = self.bulk_states()?;
+        let (states, retired) = self.bulk_states()?;
         for edge in edges {
             self.check_bulk_edge(&states, edge)?;
         }
-        drop(states);
         if edges.is_empty() {
             return Ok(Vec::new());
         }
+        drop(states);
         let (halves, positions) = halves::split(edges, self.node_count());
-        let records = self.build_lists(&halves, edges)?;
+        // A load allocates for many nodes before it can fail; on failure it gives all of that
+        // back, so that the graph is as it was.
+        self.pages.journal();
+        let built = self.build_lists(&halves, edges, &retired);
+        self.pages.settle(if built.is_ok() {
+            Settle::Keep
+        } else {
+            Settle::GiveBack
+        });
+        let records = built?;
         // Freed before the result is built, so that the heap's peak holds one of them at most.
         drop(halves);
         self.nodes.write_all(&records);
@@ -56,9 +68,15 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 
     /// Every node's state, read in one pass over the records so that checking an edge reads
-    /// no record. Fails with [`Error::NotEmpty`] when any node or proxy has edges.
-    fn bulk_states(&self) -> Result<Vec<NodeState>, Error> {
+    /// no record, and the nodes deleting or deleted. Fails with [`Error::NotEmpty`] when any
+    /// node or proxy has edges.
+    ///
+    /// The load writes every record again, and a node deleting or deleted, which has no edges,
+    /// keeps its state. Those are kept apart, as there are usually none: the records are
+    /// allocated only after the halves are split, which keeps the heap's peak lower.
+    fn bulk_states(&self) -> Result<(Vec<NodeState>, Retired), Error> {
         let mut states = Vec::with_capacity(usize::try_from(self.node_count()).unwrap_or(0));
+        let mut retired = Retired::new();
         // A line of records at a time: one read for eight nodes.
         let mut lines = RecordLines::default();
         for v in (0..self.node_count()).map(NodeId::new) {
@@ -66,14 +84,18 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             if record::list_of::<L>(bytes).is_some() {
                 return Err(Error::NotEmpty);
             }
-            states.push(record::state_of(bytes));
+            let state = record::state_of(bytes);
+            if state != NodeState::Live {
+                retired.push((v, state));
+            }
+            states.push(state);
         }
         for v in (0..self.proxy_count()).map(NodeId::proxy) {
             if self.label_bucket_list(v)?.is_some() {
                 return Err(Error::NotEmpty);
             }
         }
-        Ok(states)
+        Ok((states, retired))
     }
 
     /// Checks that both ends of `edge` are live nodes, `states` holding each node's state, and
@@ -102,14 +124,27 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         Ok(())
     }
 
-    /// Builds every node's buckets and label bucket list, returning the encoded node records.
+    /// Builds every node's buckets and label bucket list, returning the encoded node records:
+    /// the `retired` nodes, which have no edges, keep their states.
     fn build_lists(
         &mut self,
         halves: &[Half],
         edges: &[Edge<'_>],
+        retired: &Retired,
     ) -> Result<Vec<[u8; RECORD_BYTES]>, Error> {
         let mut records =
             alloc::vec![[0u8; RECORD_BYTES]; usize::try_from(self.node_count()).unwrap_or(0)];
+        for &(node, state) in retired {
+            if let Some(record) =
+                records.get_mut(usize::try_from(node.index()).unwrap_or(usize::MAX))
+            {
+                *record = Record::<L> {
+                    state,
+                    ..Record::new()
+                }
+                .encode();
+            }
+        }
         let mut singles: Singles = Vec::with_capacity(SINGLES_PER_BATCH);
         for node_halves in halves.chunk_by(|a, b| a.node == b.node) {
             let (Some(head), Some(tail)) = (node_halves.first(), node_halves.last()) else {

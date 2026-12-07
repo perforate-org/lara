@@ -91,6 +91,7 @@
 mod allocator;
 mod class;
 mod directory;
+mod journal;
 mod layout;
 mod record;
 
@@ -112,6 +113,9 @@ pub(crate) use directory::{
 pub(crate) use layout::PAGE_BYTES;
 use layout::{GROUP_SLOTS, HEADER_BYTES, PAGES_PER_GROUP, RECORD_BYTES};
 use record::PageRecord;
+
+use journal::Journal;
+pub(crate) use journal::Settle;
 pub(crate) use record::Pool;
 #[cfg(test)]
 use record::decode_link;
@@ -493,6 +497,8 @@ pub(crate) struct PageStore<M: Memory> {
     /// Mirrors the partial lists' heads, as the header holds them: every chunk allocation reads
     /// one (on the IC, a read of the memory costs about 130 instructions).
     heads: [u8; HEADS_BYTES],
+    /// The extents a bulk load has allocated, while one runs.
+    journal: Journal,
 }
 
 impl<M: Memory> PageStore<M> {
@@ -520,6 +526,7 @@ impl<M: Memory> PageStore<M> {
             room: 0,
             pool: Pool::Edges,
             heads,
+            journal: Journal::closed(),
         };
         store.measure_room();
         store
@@ -620,7 +627,9 @@ impl<M: Memory> PageStore<M> {
     /// Allocates an extent of `class`.
     pub(crate) fn allocate(&mut self, class: ByteClass) -> Result<Extent, WriteError> {
         let pool = self.pool;
-        allocator::allocate(self, class, pool)
+        let extent = allocator::allocate(self, class, pool)?;
+        self.journal.allocated(extent);
+        Ok(extent)
     }
 
     /// Allocates up to `count` extents of `class`, batching the chunk-page record updates.
@@ -630,7 +639,27 @@ impl<M: Memory> PageStore<M> {
         count: u32,
     ) -> Result<Vec<Extent>, WriteError> {
         let pool = self.pool;
-        allocator::allocate_many(self, class, pool, count)
+        let extents = allocator::allocate_many(self, class, pool, count)?;
+        for &extent in &extents {
+            self.journal.allocated(extent);
+        }
+        Ok(extents)
+    }
+
+    /// Notes every extent allocated from now on, until [`Self::settle`].
+    pub(crate) fn journal(&mut self) {
+        self.journal.open();
+    }
+
+    /// Stops noting allocations; with [`Settle::GiveBack`], releases every extent allocated
+    /// since [`Self::journal`] and still held, so that the store holds what it did then.
+    pub(crate) fn settle(&mut self, settle: Settle) {
+        let held = self.journal.close();
+        if settle == Settle::GiveBack {
+            for extent in held {
+                self.release(extent);
+            }
+        }
     }
 
     /// Returns an extent. A chunk page that empties goes back to the free pages.
