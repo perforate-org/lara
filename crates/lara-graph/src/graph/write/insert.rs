@@ -2,16 +2,15 @@
 //!
 //! [`append`] takes the common directed insert on a short path; otherwise [`admit`] checks an
 //! insert before anything changes, [`apply`] plans, reserves and writes its halves, [`batch`] runs
-//! [`Graph::add_edges`] over the caches in [`cache`] and the hub buckets [`held`] keeps.
+//! [`Graph::add_edges`] edge by edge, with the hub buckets [`held`] keeps.
 
 mod admit;
 mod append;
 mod apply;
 mod batch;
-mod cache;
 mod held;
 
-use held::GeneralPath;
+use held::{Beside, GeneralPath};
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::stored::Stored;
@@ -71,32 +70,53 @@ fn add_edge<S: GraphMemories, L: Layout>(
     placement: Placement,
 ) -> Result<Halves, Error> {
     match edge.kind() {
-        EdgeKind::Directed => {
-            let halves = Half::directed(&edge, placement);
-            let mut cached = [None; 2];
-            if edge.bytes().is_empty()
-                && graph.value_schema(edge.label(), edge.bytes()) == Ok(None)
-                && let Some([first, second]) =
-                    graph.append_short(&halves, &mut cached, GeneralPath::new(None))
-            {
-                return Ok(Halves::of(first, second));
-            }
-            let ([first, second], _) =
-                graph.insert_halves_with(halves, edge.bytes(), &cached, None)?;
+        EdgeKind::Directed => insert_directed(graph, &edge, placement, GeneralPath::new(None)),
+        EdgeKind::Undirected => insert_undirected(graph, &edge, placement),
+    }
+}
+
+/// Inserts a directed edge's halves: by the short path when it takes them (a label without
+/// values, each half appended at its bucket's end), else the general one, from the places the
+/// short path read. The half the short path cannot place goes `beside` it; the general path
+/// first writes the headers of the buckets `beside` holds for the halves, for it to read them.
+fn insert_directed<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
+    edge: &Edge<'_>,
+    placement: Placement,
+    mut beside: impl Beside,
+) -> Result<Halves, Error> {
+    let halves = Half::directed(edge, placement);
+    let mut places = [None; 2];
+    if edge.bytes().is_empty()
+        && graph.value_schema(edge.label(), edge.bytes()) == Ok(None)
+        && let Some([first, second]) = graph.append_short(&halves, &mut places, &mut beside)
+    {
+        return Ok(Halves::of(first, second));
+    }
+    if let Some(held) = beside.held() {
+        graph.release_halves(held, &halves);
+    }
+    let cursor = beside.holes().map(|cursor| (0, cursor));
+    let [first, second] = graph.insert_halves_with(halves, edge.bytes(), &places, cursor)?;
+    Ok(Halves::of(first, second))
+}
+
+/// Inserts an undirected edge's halves, normalized by node id: one for a self-loop.
+fn insert_undirected<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
+    edge: &Edge<'_>,
+    placement: Placement,
+) -> Result<Halves, Error> {
+    match Half::undirected(edge, placement) {
+        (at_high, None) => {
+            let [half] = graph.insert_halves_with([at_high], edge.bytes(), &[None], None)?;
+            Ok(Halves::new(half, half))
+        }
+        (at_high, Some(at_low)) => {
+            let [first, second] =
+                graph.insert_halves_with([at_high, at_low], edge.bytes(), &[None; 2], None)?;
             Ok(Halves::of(first, second))
         }
-        EdgeKind::Undirected => match Half::undirected(&edge, placement) {
-            (at_high, None) => {
-                let ([half], _) =
-                    graph.insert_halves_with([at_high], edge.bytes(), &[None], None)?;
-                Ok(Halves::new(half, half))
-            }
-            (at_high, Some(at_low)) => {
-                let ([first, second], _) =
-                    graph.insert_halves_with([at_high, at_low], edge.bytes(), &[None; 2], None)?;
-                Ok(Halves::of(first, second))
-            }
-        },
     }
 }
 

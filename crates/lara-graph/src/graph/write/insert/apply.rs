@@ -12,7 +12,6 @@ use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId, Position, ValueVersion, Width};
-use crate::node::label_bucket_list::Listed;
 use crate::node::label_bucket_list::{self, Change};
 use crate::node::layout::Layout;
 use crate::store::corrupt::corrupt;
@@ -55,9 +54,6 @@ impl Also {
     }
 }
 
-/// An insert's edges and the places its halves leave, for the batch to remember.
-pub(super) type Inserted<L, const N: usize> = ([EdgeRef; N], [Option<Place<L>>; N]);
-
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The one insert path: a cache supplies any half already admitted, then the batch plans
     /// spots, reserves once and applies each half.
@@ -67,7 +63,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         value: &[u8],
         cached: &[Option<Place<L>>; N],
         cursor: Option<(usize, &mut HoleCursor)>,
-    ) -> Result<Inserted<L, N>, Error> {
+    ) -> Result<[EdgeRef; N], Error> {
         self.insert_halves_reserving(halves, (value, cached), cursor, Also::NOTHING)
     }
 
@@ -79,7 +75,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         (value, cached): (&[u8], &[Option<Place<L>>; N]),
         mut cursor: Option<(usize, &mut HoleCursor)>,
         also: Also,
-    ) -> Result<Inserted<L, N>, Error> {
+    ) -> Result<[EdgeRef; N], Error> {
         let label = halves
             .first()
             .map_or_else(|| corrupt("an edge without halves"), |h| h.key.label);
@@ -111,8 +107,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let mut places = places.into_iter();
         let mut spots = spots.into_iter();
         let mut touched: Option<NodeId> = None;
-        let mut updated: [Option<Place<L>>; N] = [None; N];
-        let out = core::array::from_fn(|i| {
+        Ok(core::array::from_fn(|i| {
             let half = halves
                 .get(i)
                 .copied()
@@ -129,18 +124,12 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             let (spot, batch) = spots.next().unwrap_or_else(|| corrupt("an admitted half"));
             // The bucket as planned holds still: an earlier half's insert touches only its own
             // bucket, never this one's header.
-            let (edge, place) = self.insert_half_place(
+            self.insert_half_place(
                 (half, place, reads.get(i).and_then(Option::as_ref)),
                 (spot, batch),
                 schema.map(|s| (s, value)),
-            );
-            if let Some(slot) = updated.get_mut(i) {
-                *slot = place;
-            }
-            edge
-        });
-        forget_moved(&halves, &mut updated);
-        Ok((out, updated))
+            )
+        }))
     }
 
     /// Inserts `general` at `there` the general way, finding holes with `holes` if any and
@@ -151,7 +140,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         holes: Option<&mut HoleCursor>,
         also: Also,
     ) -> Option<EdgeRef> {
-        let ([edge], _) = self
+        let [edge] = self
             .insert_halves_reserving(
                 [*general],
                 (&[], &[Some(there)]),
@@ -218,27 +207,18 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         (half, place, read): (Half, Place<L>, Option<&LabelBucket>),
         spot: (Spot, Option<Batch>),
         value: Option<(Schema, &[u8])>,
-    ) -> (EdgeRef, Option<Place<L>>) {
+    ) -> EdgeRef {
         let stored = place.stored();
         let (at, bucket) = self.edges.insert((stored, read), half.target, spot, value);
-        let updated = self.finish_place(half, place, bucket);
-        (
-            EdgeRef::of(half.node, half.key.label, half.key.direction, at),
-            updated,
-        )
+        self.finish_place(half, place, bucket);
+        EdgeRef::of(half.node, half.key.label, half.key.direction, at)
     }
 
     /// Publishes a half's bucket: in place when it existed, else as a new list entry.
-    fn finish_place(
-        &mut self,
-        half: Half,
-        place: Place<L>,
-        bucket: LabelBucket,
-    ) -> Option<Place<L>> {
+    fn finish_place(&mut self, half: Half, place: Place<L>, bucket: LabelBucket) {
         match place {
-            Place::Present(state, entry, before) => {
-                let bucket = self.publish_known(entry, bucket, Some(before.stored()));
-                Some(Place::Present(state, entry, Listed::held(bucket.stored())))
+            Place::Present(_, entry, before) => {
+                self.publish_known(entry, bucket, Some(before.stored()));
             }
             Place::Absent(gap, record) => {
                 let bucket = self.edges.seal(bucket);
@@ -253,28 +233,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                     record,
                     (Some(list), Change::Added(half.key)),
                 );
-                None
             }
-        }
-    }
-}
-
-/// Forgets every half's place at a node whose label bucket list a half moved by adding a bucket
-/// (its place is `None`): a directed self-loop's outgoing half keeps its place while the incoming
-/// half, new, may move the list the place points into.
-fn forget_moved<L: Layout, const N: usize>(
-    halves: &[Half; N],
-    updated: &mut [Option<Place<L>>; N],
-) {
-    let moved: [Option<NodeId>; N] = core::array::from_fn(|i| {
-        halves
-            .get(i)
-            .filter(|_| updated.get(i).is_some_and(Option::is_none))
-            .map(|half| half.node)
-    });
-    for (place, half) in updated.iter_mut().zip(halves) {
-        if moved.contains(&Some(half.node)) {
-            *place = None;
         }
     }
 }
