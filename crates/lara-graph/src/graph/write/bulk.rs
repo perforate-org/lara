@@ -132,19 +132,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         edges: &[Edge<'_>],
         retired: &Retired,
     ) -> Result<Vec<[u8; RECORD_BYTES]>, Error> {
-        let mut records =
-            alloc::vec![[0u8; RECORD_BYTES]; usize::try_from(self.node_count()).unwrap_or(0)];
-        for &(node, state) in retired {
-            if let Some(record) =
-                records.get_mut(usize::try_from(node.index()).unwrap_or(usize::MAX))
-            {
-                *record = Record::<L> {
-                    state,
-                    ..Record::new()
-                }
-                .encode();
-            }
-        }
+        let mut records = new_records::<L>(self.node_count(), retired);
         let mut singles: Singles = Vec::with_capacity(SINGLES_PER_BATCH);
         for node_halves in halves.chunk_by(|a, b| a.node == b.node) {
             let (Some(head), Some(tail)) = (node_halves.first(), node_halves.last()) else {
@@ -213,6 +201,22 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }
         Ok(list)
     }
+}
+
+/// The records of `count` nodes before a load writes their lists: empty, the `retired` ones
+/// keeping their states.
+fn new_records<L: Layout>(count: u32, retired: &Retired) -> Vec<[u8; RECORD_BYTES]> {
+    let mut records = alloc::vec![[0u8; RECORD_BYTES]; usize::try_from(count).unwrap_or(0)];
+    for &(node, state) in retired {
+        if let Some(record) = records.get_mut(usize::try_from(node.index()).unwrap_or(usize::MAX)) {
+            *record = Record::<L> {
+                state,
+                ..Record::new()
+            }
+            .encode();
+        }
+    }
+    records
 }
 
 fn flush_singles<M: Memory, L: Layout>(
