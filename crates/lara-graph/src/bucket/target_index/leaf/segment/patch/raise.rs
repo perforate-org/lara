@@ -2,11 +2,11 @@
 //! coded where it goes, and the bits after it move along.
 
 use super::super::{
-    Coded, Entry, Head, Read, SEGMENT_MAX, bits_of, block_code, block_of, count_bits,
+    Coded, Entry, Head, MAX_CODE_BITS, Read, SEGMENT_MAX, bits_of, block_code, block_of, count_bits,
 };
 use super::{Patched, head_marked, recounted, spliced};
 use crate::bucket::target_index::Change;
-use crate::bucket::target_index::bits::{PADDING, Reader};
+use crate::bucket::target_index::bits::{PADDING, Reader, rice_len};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
@@ -97,6 +97,16 @@ fn inserted(
         return None;
     }
     let rest = next.map_or(e.bits, |(_, gap_end)| gap_end);
+    // A gap far past the segment's Rice parameter codes long: such a posting goes to a segment
+    // coded afresh, which picks the parameter again, rather than into a code no leaf holds.
+    let width = |bits: u32| usize::try_from(bits).unwrap_or(usize::MAX);
+    let grown = rice_len(key.0 - previous, e.k)
+        + width(e.c)
+        + width(e.w)
+        + next.map_or(0, |(target, _)| rice_len(target - key.0, e.k));
+    if at + grown + (e.bits - rest) > MAX_CODE_BITS {
+        return None;
+    }
     let (code, bits, byte) = spliced(e, code, at, rest, |out| {
         out.rice(key.0 - previous, e.k);
         out.fixed(count, e.c);

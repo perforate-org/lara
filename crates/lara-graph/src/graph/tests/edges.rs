@@ -335,3 +335,26 @@ fn removing_an_undirected_self_loop_from_a_scanned_paged_bucket_leaks_nothing() 
     assert!(removed(g.remove_edge(looped.canonical())).is_some());
     check(&g);
 }
+
+/// A hub's index segment of parallel edges to a few nodes (Rice parameter zero) takes an edge to
+/// a node far past them, among few other changes: the posting goes to a segment coded afresh.
+/// Coded into the old one in place, its gap took a bit per node between, a code no leaf holds,
+/// and writing the leaf found the storage corrupt.
+#[test]
+fn an_edge_far_past_a_hubs_parallel_edges_keeps_its_index() {
+    let backing = Backing::default();
+    let far = 1 << 20;
+    let mut g = backing.create(far + 1);
+    for i in 0..20_000 {
+        g.add_edge(Edge::directed(v(0), l(0), v(1 + i % 24)))
+            .unwrap();
+    }
+    let e = g.add_edge(Edge::directed(v(0), l(0), v(far))).unwrap();
+    for i in 0..20_000 {
+        g.add_edge(Edge::directed(v(0), l(0), v(1 + i % 23)))
+            .unwrap();
+    }
+    assert_eq!(g.counterpart(e.other()), Ok(Some(e.canonical())));
+    assert_eq!(g.counterpart(e.canonical()), Ok(Some(e.other())));
+    check(&g);
+}
