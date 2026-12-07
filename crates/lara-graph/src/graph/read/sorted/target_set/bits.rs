@@ -1,6 +1,7 @@
 //! A target set as a bitmap over its range: a lookup is a shift and a mask.
 
 use super::super::sort_indexes;
+use super::Matches;
 use alloc::vec::Vec;
 
 /// A query's matches past which the bitmap's marks are scanned in order rather than sorted: one
@@ -87,7 +88,12 @@ impl Bits {
     /// Ends a query whose marks are `matches`, none below `from`: they are appended to `out`,
     /// ascending, and cleared, with `matches`. Many matches are read off the marks in order, from
     /// `from`'s word; few are sorted.
-    pub(super) fn finish_from(&mut self, from: u32, matches: &mut Vec<u32>, out: &mut Vec<u32>) {
+    pub(super) fn finish_from(
+        &mut self,
+        from: u32,
+        matches: &mut Vec<u32>,
+        out: &mut impl Matches,
+    ) {
         let base = self.base;
         let skip = word_of(from.saturating_sub(base)).min(self.words.len());
         let tail = self.words.get_mut(skip..).unwrap_or(&mut []);
@@ -106,7 +112,7 @@ impl Bits {
             }
         }
         sort_indexes(matches);
-        out.append(matches);
+        out.take_all(matches);
     }
 
     /// Keeps only the marked targets, and clears the marks.
@@ -119,10 +125,10 @@ impl Bits {
 }
 
 /// Appends `from + i` for each set bit `i` of `word`, ascending.
-fn push_bits(word: u64, from: u32, out: &mut Vec<u32>) {
+fn push_bits(word: u64, from: u32, out: &mut impl Matches) {
     let mut rest = word;
     while rest != 0 {
-        out.push(from + rest.trailing_zeros());
+        out.push_index(from + rest.trailing_zeros());
         rest &= rest - 1;
     }
 }

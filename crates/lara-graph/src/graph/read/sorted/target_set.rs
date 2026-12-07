@@ -117,7 +117,7 @@ impl NeighborSet {
         &mut self,
         targets: &T,
         from: u32,
-        out: &mut Vec<u32>,
+        out: &mut impl Matches,
     ) {
         self.mark(targets, from);
         self.finish_from(from, out);
@@ -258,18 +258,18 @@ impl NeighborSet {
     }
 
     /// Ends the query: its matches, ascending, appended to `out`, and the marks cleared.
-    fn finish(&mut self, out: &mut Vec<u32>) {
+    fn finish(&mut self, out: &mut impl Matches) {
         self.finish_from(0, out);
     }
 
     /// [`Self::finish`] for a query that matched nothing below index `from`: a bitmap's scan
     /// starts at `from`'s word.
-    fn finish_from(&mut self, from: u32, out: &mut Vec<u32>) {
+    fn finish_from(&mut self, from: u32, out: &mut impl Matches) {
         match &mut self.lookup {
             Lookup::Bits(bits) => bits.finish_from(from, &mut self.matches, out),
             Lookup::Hash(_) => {
                 sort_indexes(&mut self.matches);
-                out.append(&mut self.matches);
+                out.take_all(&mut self.matches);
             }
         }
     }
@@ -283,6 +283,37 @@ impl NeighborSet {
             Lookup::Bits(bits) => bits.narrow(),
             Lookup::Hash(table) => table.narrow(),
         }
+    }
+}
+
+/// Where a query's matches go: node indexes, or the nodes themselves, so that a caller wanting
+/// nodes needs no buffer of indexes between.
+pub(super) trait Matches {
+    /// Appends the match `index`.
+    fn push_index(&mut self, index: u32);
+    /// Appends the matches `indexes`, leaving it empty.
+    fn take_all(&mut self, indexes: &mut Vec<u32>);
+}
+
+impl Matches for Vec<u32> {
+    #[inline]
+    fn push_index(&mut self, index: u32) {
+        self.push(index);
+    }
+
+    fn take_all(&mut self, indexes: &mut Vec<u32>) {
+        self.append(indexes);
+    }
+}
+
+impl Matches for Vec<NodeId> {
+    #[inline]
+    fn push_index(&mut self, index: u32) {
+        self.push(NodeId::new(index));
+    }
+
+    fn take_all(&mut self, indexes: &mut Vec<u32>) {
+        self.extend(indexes.drain(..).map(NodeId::new));
     }
 }
 
