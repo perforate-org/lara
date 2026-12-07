@@ -1,17 +1,19 @@
 //! Building a graph from an edge list in one pass.
 
 mod halves;
+#[cfg(feature = "parallel")]
+mod plans;
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::Room;
-use crate::bucket::store::BucketStore;
+use crate::bucket::store::{BucketStore, BuildBuffers};
 use crate::bucket::stored::Stored;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Halves, NodeId, NodeState};
 use crate::input::Edge;
-use crate::node::label_bucket_list::{self, LabelBucketList, filter_of_keys};
+use crate::node::label_bucket_list::{self, LabelBucketList, WholeList, filter_of_keys};
 use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::node::record::{self, RECORD_BYTES, Record};
 use crate::node::store::RecordLines;
@@ -22,6 +24,24 @@ use halves::Half;
 
 /// Single-bucket nodes whose label bucket lists are built in one batch.
 const SINGLES_PER_BATCH: usize = 1024;
+
+/// A load building its buckets and lists: its edges, and what building each node encodes into,
+/// kept from one node to the next so that a load does not allocate for each node.
+struct Building<'b, 'e> {
+    edges: &'b [Edge<'e>],
+    buckets: BuildBuffers,
+    list: WholeList,
+}
+
+impl<'b, 'e> Building<'b, 'e> {
+    fn new(edges: &'b [Edge<'e>], buckets: BuildBuffers) -> Self {
+        Self {
+            edges,
+            buckets,
+            list: WholeList::default(),
+        }
+    }
+}
 
 /// Nodes deleting or deleted, with their states.
 type Retired = Vec<(NodeId, NodeState)>;
@@ -53,7 +73,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return Ok(Vec::new());
         };
         let (halves, positions) = halves::split(edges, self.node_count());
-        self.place_halves(alloc::vec![halves], edges, &retired)?;
+        let building = Building::new(edges, BuildBuffers::default());
+        self.place_halves(alloc::vec![halves], &retired, building)?;
         Ok(halves::edge_halves(edges, &positions))
     }
 
@@ -76,7 +97,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return Ok(Vec::new());
         };
         let (halves, dealt) = halves::parallel::split(edges, self.node_count(), threads);
-        self.place_halves(halves, edges, &retired)?;
+        let plans = BuildBuffers::planned(plans::index_plans(&halves, threads));
+        self.place_halves(halves, &retired, Building::new(edges, plans))?;
         Ok(halves::parallel::edge_halves(edges, &dealt, threads))
     }
 
@@ -90,18 +112,18 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         Ok((!edges.is_empty()).then_some(retired))
     }
 
-    /// Writes the buckets of `halves`, split from `edges` into runs of whole nodes in order, and
-    /// every node's record.
+    /// Writes the buckets of `halves`, split from the `building` load's edges into runs of whole
+    /// nodes in order, and every node's record.
     fn place_halves(
         &mut self,
         halves: Vec<Vec<Half>>,
-        edges: &[Edge<'_>],
         retired: &Retired,
+        building: Building<'_, '_>,
     ) -> Result<(), Error> {
         // A load allocates for many nodes before it can fail; on failure it gives all of that
         // back, so that the graph is as it was.
         let mut journaled = Journaled::open(self);
-        let records = journaled.build_lists(&halves, edges, retired)?;
+        let records = journaled.build_lists(&halves, retired, building)?;
         journaled.keep();
         // Freed before the records are written, so that the heap's peak holds one of them at
         // most.
@@ -172,8 +194,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     fn build_lists(
         &mut self,
         halves: &[Vec<Half>],
-        edges: &[Edge<'_>],
         retired: &Retired,
+        mut building: Building<'_, '_>,
     ) -> Result<Vec<[u8; RECORD_BYTES]>, Error> {
         let mut records = new_records::<L>(self.node_count(), retired);
         let mut singles: Singles = Vec::with_capacity(SINGLES_PER_BATCH);
@@ -191,13 +213,13 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                     RecordLayout::Inline => Room::Packed,
                     RecordLayout::Compact => Room::Listed,
                 };
-                let stored = self.build_bucket(node_halves, edges, room)?;
+                let stored = self.build_bucket(node_halves, room, &mut building)?;
                 singles.push((head.node, head.key, stored));
                 if singles.len() == SINGLES_PER_BATCH {
                     flush_singles::<_, L>(&mut self.pages.lists(), &mut singles, &mut records)?;
                 }
             } else {
-                let list = self.build_list(head.node, node_halves, edges)?;
+                let list = self.build_list(head.node, node_halves, &mut building)?;
                 let keys = node_halves.iter().map(|half| half.key);
                 set_record(&mut records, head.node, list, filter_of_keys::<L>(keys));
             }
@@ -211,27 +233,24 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         &mut self,
         node: NodeId,
         node_halves: &[Half],
-        edges: &[Edge<'_>],
+        building: &mut Building<'_, '_>,
     ) -> Result<Option<LabelBucketList<L>>, Error> {
-        let mut entries: Vec<(LabelBucketKey, Stored)> = Vec::new();
         for bucket in node_halves.chunk_by(|a, b| a.key == b.key) {
             let Some(key) = bucket.first().map(|half| half.key) else {
                 continue;
             };
-            entries.push((key, self.build_bucket(bucket, edges, Room::Listed)?));
+            let stored = self.build_bucket(bucket, Room::Listed, building)?;
+            building.list.push(key, stored);
         }
         // Built whole, the list's leaves are full: built one bucket at a time, sorted adds left
         // them half full, and a node with many buckets outgrew the list's top.
-        if entries.len() > label_bucket_list::MOST_ENTRIES {
-            return Err(Error::TooManyLabelBuckets(node));
-        }
-        let pages = u32::try_from(label_bucket_list::whole_pages(entries.len()))
-            .map_err(|_| Error::TooManyLabelBuckets(node))?;
+        let entries = building.list.len();
+        let pages = (entries <= label_bucket_list::MOST_ENTRIES)
+            .then(|| u32::try_from(label_bucket_list::whole_pages(entries)).ok())
+            .flatten();
+        let pages = pages.ok_or(Error::TooManyLabelBuckets(node))?;
         self.pages.lists().reserve(pages)?;
-        Ok(Some(label_bucket_list::whole(
-            &mut self.pages.lists(),
-            &entries,
-        )?))
+        Ok(Some(building.list.build(&mut self.pages.lists())?))
     }
 }
 
@@ -297,14 +316,17 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     fn build_bucket(
         &mut self,
         halves: &[Half],
-        edges: &[Edge<'_>],
         room: Room,
+        building: &mut Building<'_, '_>,
     ) -> Result<Stored, Error> {
         let schema = self.widths.schema(halves[0].key.label);
-        BucketStore::new(&mut self.pages).build_bucket(halves, (schema, room), |half: &Half| {
+        let edges = building.edges;
+        let value = |half: &Half| {
             edges
                 .get(usize::try_from(half.edge).unwrap_or(usize::MAX))
-                .map_or(&[], Edge::bytes)
-        })
+                .map_or(&[][..], Edge::bytes)
+        };
+        let buffers = &mut building.buckets;
+        BucketStore::new(&mut self.pages).build_bucket(halves, (schema, room), value, buffers)
     }
 }

@@ -11,7 +11,9 @@ mod migrate;
 mod target_index;
 mod values;
 
-pub(crate) use build::BuiltHalf;
+pub(crate) use build::{BuildBuffers, BuiltHalf};
+#[cfg(feature = "parallel")]
+pub(crate) use build::{has_index, index_plan};
 pub(crate) use compact::Compacted;
 pub(crate) use insert::HoleCursor;
 #[cfg(test)]

@@ -27,7 +27,7 @@ use crate::id::{NodeId, Position};
 pub(crate) use tree::extents;
 pub(crate) use tree::{
     InPlace, Merged, Nth, Plan, Root, apply_reserved, commit, last_block, lower, merge_step, nth,
-    plan, raise, rank, release, visit_blocks,
+    plan, plan_new, raise, rank, release, visit_blocks,
 };
 #[cfg(test)]
 pub(crate) use tree::{count_before, postings, select, zeros_per_segment};
