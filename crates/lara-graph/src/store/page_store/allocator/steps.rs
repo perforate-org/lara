@@ -412,19 +412,6 @@ pub(super) proof fn lemma_free_push(v: DirView, s: Seq<u32>, p: u32)
         }
     }
     assert(f.free_head == at(t, 0));
-    assert forall|q: u32| t.contains(q) == (q == p || s.contains(q)) by {
-        if s.contains(q) {
-            let i = choose|i: int| 0 <= i < s.len() && s[i] == q;
-            assert(t[i + 1] == q);
-        }
-        if t.contains(q) && q != p {
-            let i = choose|i: int| 0 <= i < t.len() && t[i] == q;
-            assert(s[i - 1] == q);
-        }
-        if q == p {
-            assert(t[0] == p);
-        }
-    }
 }
 
 // --- slabs -------------------------------------------------------------------------------------
