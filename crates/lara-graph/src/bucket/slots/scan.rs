@@ -13,8 +13,10 @@ use core::num::NonZeroU32;
 use core::ops::ControlFlow;
 
 mod reads;
+mod words;
 
 pub(super) use reads::scan;
+pub(crate) use words::{count_to, nth_to};
 
 /// How much one read of a bucket covers.
 #[derive(Clone, Copy)]
@@ -310,54 +312,4 @@ pub(crate) fn find_in<M: Memory>(
         }
         ControlFlow::Continue(())
     })
-}
-
-/// Live edges to `target` among positions `low..high`, counted by their stored words alone.
-pub(crate) fn count_to<M: Memory>(
-    d: &Descriptor,
-    view: &Pages<'_, M>,
-    (low, high): (u32, u32),
-    target: NodeId,
-) -> u32 {
-    let word = Slot::Live(target).word();
-    let mut count = 0;
-    let span = Span::new(low, high.min(d.stored()), Order::Ascending);
-    scan(d, view, span, Window::Page.slots(), |_, bytes| {
-        count += words(bytes).filter(|&w| w == word).count();
-        ControlFlow::<()>::Continue(())
-    });
-    u32::try_from(count).unwrap_or(u32::MAX)
-}
-
-/// The position of the live edge to `target` that `skip` others to it precede among positions
-/// `low..high`, found by the stored words alone.
-pub(crate) fn nth_to<M: Memory>(
-    d: &Descriptor,
-    view: &Pages<'_, M>,
-    (low, high): (u32, u32),
-    target: NodeId,
-    mut skip: u32,
-) -> Option<Position> {
-    let word = Slot::Live(target).word();
-    let span = Span::new(low, high.min(d.stored()), Order::Ascending);
-    scan(d, view, span, Window::Page.slots(), |first, bytes| {
-        for (at, w) in (first..).zip(words(bytes)) {
-            if w == word {
-                match skip.checked_sub(1) {
-                    Some(left) => skip = left,
-                    None => return ControlFlow::Break(Position::new(at)),
-                }
-            }
-        }
-        ControlFlow::Continue(())
-    })
-}
-
-/// The stored words of consecutive slots.
-fn words(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&w| u32::from_le_bytes(w))
 }

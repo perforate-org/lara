@@ -33,36 +33,41 @@ const EMPTY: u32 = u32::MAX;
 
 impl Lookup {
     fn of(sorted: &[NodeId]) -> Self {
-        if let (Some(low), Some(high)) = (sorted.first(), sorted.last()) {
-            let span = u64::from(high.index() - low.index()) + 1;
-            let words = usize::try_from(span.div_ceil(64)).unwrap_or(usize::MAX);
-            if words <= sorted.len() {
-                let mut words = alloc::vec![0u64; words];
-                for v in sorted {
-                    let at = v.index() - low.index();
-                    if let Some(word) = words.get_mut(usize::try_from(at / 64).unwrap_or(0)) {
-                        *word |= 1 << (at % 64);
-                    }
-                }
-                return Self::Bits {
-                    low: low.index(),
-                    words,
-                };
+        Self::bits(sorted).unwrap_or_else(|| Self::hash(sorted))
+    }
+
+    /// A bit per id from the smallest member on, if that takes no more words than members.
+    fn bits(sorted: &[NodeId]) -> Option<Self> {
+        let (low, high) = (sorted.first()?.index(), sorted.last()?.index());
+        let span = u64::from(high - low) + 1;
+        let words = usize::try_from(span.div_ceil(64)).ok()?;
+        if words > sorted.len() {
+            return None;
+        }
+        let mut words = alloc::vec![0u64; words];
+        for at in sorted.iter().map(|v| v.index() - low) {
+            if let Some(word) = words.get_mut(usize::try_from(at / 64).unwrap_or(0)) {
+                *word |= 1 << (at % 64);
             }
         }
+        Some(Self::Bits { low, words })
+    }
+
+    /// An open-addressed table of the members.
+    fn hash(sorted: &[NodeId]) -> Self {
         let bits = (sorted.len().max(1) * 2)
             .next_power_of_two()
             .trailing_zeros();
         let shift = 32 - bits.min(31);
         let mut slots = alloc::vec![EMPTY; 1 << (32 - shift)];
+        let mask = slots.len() - 1;
         for v in sorted {
             let mut i = hash(v.index(), shift);
-            while let Some(slot) = slots.get_mut(i) {
-                if *slot == EMPTY {
-                    *slot = v.index();
-                    break;
-                }
-                i = (i + 1) & (slots.len() - 1);
+            while slots.get(i).is_some_and(|&slot| slot != EMPTY) {
+                i = (i + 1) & mask;
+            }
+            if let Some(slot) = slots.get_mut(i) {
+                *slot = v.index();
             }
         }
         Self::Hash { slots, shift }

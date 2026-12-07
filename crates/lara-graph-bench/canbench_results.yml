@@ -436,7 +436,7 @@ benches:
   detach_1024_of_hub_65536_swept:
     total:
       calls: 1
-      instructions: 24288830
+      instructions: 24288824
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -457,14 +457,14 @@ benches:
   detach_4096_of_hub_65536_swept:
     total:
       calls: 1
-      instructions: 81715720
+      instructions: 81715714
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_64_of_hub_65536_swept:
     total:
       calls: 1
-      instructions: 8153657
+      instructions: 8153651
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
