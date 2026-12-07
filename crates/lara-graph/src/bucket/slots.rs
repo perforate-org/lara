@@ -102,32 +102,28 @@ pub(crate) fn hole<M: Memory>(
     }
 }
 
-/// Slots a run's hole search reads onto the stack; a longer run is read into the heap.
+/// Slots a run's hole search reads onto the stack at a time.
 const STACK_RUN_SLOTS: usize = 64;
 const _: () = assert!(SLOT_BYTES == 4);
 
-/// The hole [`hole`] reuses in `run` for an edge to `target`.
+/// The hole [`hole`] reuses in `run` for an edge to `target`, searched a stack window at a time.
 fn run_hole<M: Memory>(view: &Pages<'_, M>, run: &Run, target: NodeId) -> Option<Position> {
     let target = Slot::Live(target).word();
-    let len = byte_len(u32::from(run.stored));
-    let mut small = [core::mem::MaybeUninit::<u8>::uninit(); STACK_RUN_SLOTS * 4];
-    if let Some(buf) = small.get_mut(..len) {
-        let bytes = view.read_uninit(run.extent.offset(), buf);
-        let mut words = [TOMBSTONE; STACK_RUN_SLOTS];
+    let stored = usize::from(run.stored);
+    let mut buf = [core::mem::MaybeUninit::<u8>::uninit(); STACK_RUN_SLOTS * 4];
+    let mut words = [TOMBSTONE; STACK_RUN_SLOTS];
+    let (mut hole, mut seen) = (None, 0);
+    while seen < stored {
+        let n = (stored - seen).min(STACK_RUN_SLOTS);
+        let at = run.extent.offset().get() + u64::try_from(seen * 4).unwrap_or(0);
+        let bytes = view.read_uninit(ByteOffset::new(at), buf.get_mut(..n * 4).unwrap_or(&mut []));
         for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<4>().0) {
             *word = u32::from_le_bytes(*chunk);
         }
-        let stored = words.get(..usize::from(run.stored)).unwrap_or(&[]);
-        return rank::reusable_hole(stored, target).map(position);
+        hole = rank::extend_hole(hole, seen, words.get(..n).unwrap_or(&[]), target);
+        seen += n;
     }
-    let bytes = view.read(run.extent.offset(), len);
-    let words: Vec<u32> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&w| u32::from_le_bytes(w))
-        .collect();
-    rank::reusable_hole(&words, target).map(position)
+    hole.map(position)
 }
 
 /// The first hole in a paged bucket after `after`.

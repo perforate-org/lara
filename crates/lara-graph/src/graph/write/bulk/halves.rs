@@ -141,34 +141,93 @@ fn sort_mixed_nodes(halves: &mut [Half], positions: &mut [[u32; 2]]) {
 /// Distinct labels up to which bulk load groups halves by label as well.
 const DENSE_LABELS: usize = 16;
 
-/// The directions a node's halves are grouped by.
-const DIRECTIONS: usize = 3;
+/// The directions the input's halves take, which are all a node's halves are grouped by: a
+/// group for a direction no edge takes would be counters that stay zero.
+#[derive(Clone, Copy)]
+enum Directions {
+    /// Directed edges only: outgoing, then incoming.
+    Directed,
+    /// Undirected edges only.
+    Undirected,
+    /// Both kinds: outgoing, incoming, then undirected.
+    Mixed,
+}
+
+impl Directions {
+    /// Groups per label.
+    const fn count(self) -> usize {
+        match self {
+            Self::Directed => 2,
+            Self::Undirected => 1,
+            Self::Mixed => 3,
+        }
+    }
+
+    /// `direction`'s group among a label's, in key order; `direction` is one the input takes.
+    const fn index(self, direction: Direction) -> usize {
+        match (self, direction) {
+            (Self::Mixed, Direction::Undirected) => 2,
+            (_, Direction::Incoming) => 1,
+            (_, Direction::Outgoing | Direction::Undirected) => 0,
+        }
+    }
+
+    /// The directions `edges` take.
+    fn of(edges: &[Edge<'_>]) -> Self {
+        edges
+            .iter()
+            .fold(None, |seen, edge| Some(Self::with(seen, edge.kind())))
+            .unwrap_or(Self::Mixed)
+    }
+
+    /// The directions after also seeing an edge of `kind`.
+    const fn with(this: Option<Self>, kind: EdgeKind) -> Self {
+        match (this, kind) {
+            (None | Some(Self::Directed), EdgeKind::Directed) => Self::Directed,
+            (None | Some(Self::Undirected), EdgeKind::Undirected) => Self::Undirected,
+            _ => Self::Mixed,
+        }
+    }
+}
+
+/// The distinct labels of `edges`, when there are at most [`DENSE_LABELS`].
+fn dense_labels(edges: &[Edge<'_>]) -> Option<Vec<u16>> {
+    let mut seen: Vec<u16> = Vec::new();
+    for label in edges.iter().map(|edge| edge.label().get()) {
+        if seen.last() != Some(&label) && !seen.contains(&label) {
+            if seen.len() == DENSE_LABELS {
+                return None;
+            }
+            seen.push(label);
+        }
+    }
+    Some(seen)
+}
 
 /// How [`split`] numbers a half's group.
 struct Grouping {
     /// Each label's rank among the input's labels, when there are few enough to group by.
     ranks: Option<Vec<u8>>,
+    directions: Directions,
     /// Groups per node.
     per_node: usize,
 }
 
 impl Grouping {
-    /// The grouping for `edges`: by label as well when they have few distinct labels.
+    /// The grouping for `edges`: by label as well when they have few distinct labels, and by
+    /// the directions they take.
     fn of(edges: &[Edge<'_>]) -> Self {
-        let mut seen: Vec<u16> = Vec::new();
-        for edge in edges {
-            let label = edge.label().get();
-            if seen.last() != Some(&label) && !seen.contains(&label) {
-                if seen.len() == DENSE_LABELS {
-                    return Self {
-                        ranks: None,
-                        per_node: DIRECTIONS,
-                    };
-                }
-                seen.push(label);
-            }
-        }
+        let directions = Directions::of(edges);
+        let Some(mut seen) = dense_labels(edges) else {
+            return Self {
+                ranks: None,
+                directions,
+                per_node: directions.count(),
+            };
+        };
         seen.sort_unstable();
+        // A cell for every label, not only up to the highest: sized to the labels, the table left
+        // a hole in the heap that raised `bulk_hub_65536`'s peak from 118 pages to 135.
         let mut ranks = alloc::vec![0u8; usize::from(u16::MAX) + 1];
         for (rank, &label) in seen.iter().enumerate() {
             if let Some(cell) = ranks.get_mut(usize::from(label)) {
@@ -177,7 +236,8 @@ impl Grouping {
         }
         Self {
             ranks: Some(ranks),
-            per_node: seen.len().saturating_mul(DIRECTIONS),
+            directions,
+            per_node: seen.len().saturating_mul(directions.count()),
         }
     }
 
@@ -217,11 +277,7 @@ impl Grouping {
     /// The counters of `half`'s group: its node, then its label's rank, then its direction, so
     /// that groups run in key order.
     fn group<'g>(&self, groups: &'g mut [[u32; 2]], half: &Half) -> &'g mut [u32; 2] {
-        let direction = match half.key.direction {
-            Direction::Outgoing => 0,
-            Direction::Incoming => 1,
-            Direction::Undirected => 2,
-        };
+        let direction = self.directions.index(half.key.direction);
         let rank = self.ranks.as_ref().map_or(0, |ranks| {
             ranks
                 .get(usize::from(half.key.label.get()))
@@ -229,7 +285,7 @@ impl Grouping {
         });
         half.node_slot()
             .and_then(|node| node.checked_mul(self.per_node))
-            .map(|base| base + rank * DIRECTIONS + direction)
+            .map(|base| base + rank * self.directions.count() + direction)
             .and_then(|at| groups.get_mut(at))
             .unwrap_or_else(|| corrupt("a bulk half beyond the node count"))
     }

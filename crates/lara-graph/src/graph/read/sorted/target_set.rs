@@ -30,6 +30,11 @@ pub(super) trait Targets {
     /// Calls `f` with each target.
     fn visit(&self, f: impl FnMut(u32));
 
+    /// Appends every target to `out`.
+    fn read_into(&self, out: &mut Vec<u32>) {
+        self.visit(|t| out.push(t));
+    }
+
     /// Whether `t` is among the targets.
     fn holds(&self, t: u32) -> bool;
 }
@@ -106,7 +111,7 @@ impl NeighborSet {
         let mut read = core::mem::take(&mut self.read);
         read.clear();
         read.reserve(targets.count());
-        targets.visit(|t| read.push(t));
+        targets.read_into(&mut read);
         self.fill(&read);
         self.read = read;
     }

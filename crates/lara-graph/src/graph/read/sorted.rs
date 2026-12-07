@@ -202,6 +202,12 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 
     /// `bucket`'s live targets, ascending, once per edge, appended to `out`.
     fn sorted_into(&self, bucket: &LabelBucket, out: &mut Vec<NodeId>) {
+        // A small bucket is read and sorted in place, as `sort_indexes` would compare-sort it.
+        if usize::try_from(bucket.slots.live()).is_ok_and(|live| live < RADIX_FROM) {
+            slots::read(&bucket.slots, &self.bucket_view().pages(), out);
+            out.sort_unstable();
+            return;
+        }
         let mut keys: Vec<u32> = Vec::new();
         slots::read(&bucket.slots, &self.bucket_view().pages(), &mut keys);
         sort_indexes(&mut keys);
@@ -239,6 +245,11 @@ impl<M: Memory> Targets for BucketTargets<'_, M> {
                 ControlFlow::<()>::Continue(())
             },
         );
+    }
+
+    /// In position order, a window at a time.
+    fn read_into(&self, out: &mut Vec<u32>) {
+        slots::read(&self.bucket.slots, &self.view.pages(), out);
     }
 
     /// For a paged bucket: the blocks its index lists for `t` and its unindexed last block,
