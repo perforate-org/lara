@@ -11,7 +11,7 @@ use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{Halves, NodeId, NodeState};
 use crate::input::Edge;
-use crate::node::label_bucket_list::{self, LabelBucketList, Lookup, filter_of_keys};
+use crate::node::label_bucket_list::{self, LabelBucketList, filter_of_keys};
 use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::node::record::{self, RECORD_BYTES, Record};
 use crate::node::store::RecordLines;
@@ -206,8 +206,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         Ok(records)
     }
 
-    /// Builds the buckets of a node with several, then its label bucket list: whole when it
-    /// fits one leaf, else one bucket at a time.
+    /// Builds the buckets of a node with several, then its label bucket list, whole.
     fn build_list(
         &mut self,
         node: NodeId,
@@ -221,31 +220,18 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             };
             entries.push((key, self.build_bucket(bucket, edges, Room::Listed)?));
         }
-        if entries.len() <= label_bucket_list::MOST_WHOLE {
-            self.pages
-                .lists()
-                .reserve(label_bucket_list::PAGES_PER_ADD)?;
-            let list = label_bucket_list::whole(&mut self.pages.lists(), &entries)?;
-            return Ok(Some(list));
+        // Built whole, the list's leaves are full: built one bucket at a time, sorted adds left
+        // them half full, and a node with many buckets outgrew the list's top.
+        if entries.len() > label_bucket_list::MOST_ENTRIES {
+            return Err(Error::TooManyLabelBuckets(node));
         }
-        let mut list: Option<LabelBucketList<L>> = None;
-        for (key, stored) in entries {
-            let pages = self.pages.pages();
-            let gap = match label_bucket_list::lookup(&pages, node, list, key) {
-                Lookup::Present { .. } => return Err(Error::TooManyLabelBuckets(node)),
-                Lookup::Absent { gap } => gap,
-            };
-            self.pages
-                .lists()
-                .reserve(label_bucket_list::PAGES_PER_ADD)?;
-            list = Some(label_bucket_list::add(
-                &mut self.pages.lists(),
-                list,
-                gap,
-                (key, &stored),
-            )?);
-        }
-        Ok(list)
+        let pages = u32::try_from(label_bucket_list::whole_pages(entries.len()))
+            .map_err(|_| Error::TooManyLabelBuckets(node))?;
+        self.pages.lists().reserve(pages)?;
+        Ok(Some(label_bucket_list::whole(
+            &mut self.pages.lists(),
+            &entries,
+        )?))
     }
 }
 

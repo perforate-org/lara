@@ -96,6 +96,7 @@ mod in_record;
 mod inline;
 mod listed;
 mod tiered;
+mod whole;
 
 #[cfg(test)]
 pub(crate) use filter::check as check_filter;
@@ -110,6 +111,7 @@ pub(crate) use in_record::{
 pub(crate) use inline::INLINE_ENTRIES;
 #[cfg(kani)]
 pub(crate) use inline::known_shape;
+pub(crate) use whole::{MOST_ENTRIES, whole, whole_pages};
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::{LISTED_BYTES, LISTED_FREE_BITS};
@@ -705,25 +707,6 @@ pub(crate) fn set_inline<L: Layout>(
     };
     inline_list(unpack::<L>(inline).set(entry.index(), d, entry.direction_bits()))
         .unwrap_or_else(|| corrupt("an inline list of a layout without one"))
-}
-
-/// Most entries [`whole`] builds a list of: a flat list's.
-pub(crate) const MOST_WHOLE: usize = FLAT_ENTRIES;
-
-/// A list of `entries`, sorted by key and at most [`MOST_WHOLE`], built whole rather than one
-/// [`add`] at a time: inline when a record of `layout` holds them, else flat.
-pub(crate) fn whole<M: Memory, L: Layout>(
-    store: &mut PageStore<M>,
-    entries: &[(LabelBucketKey, Stored)],
-) -> Result<LabelBucketList<L>, WriteError> {
-    if entries.is_empty() || entries.len() > MOST_WHOLE {
-        corrupt("a whole list of no entries or more than a leaf");
-    }
-    let all: Vec<[u8; ENTRY_BYTES]> = entries
-        .iter()
-        .map(|(key, stored)| encode_entry(*key, stored))
-        .collect();
-    held(&all).map_or_else(|| flat_of(store, &all), Ok)
 }
 
 /// Adds a bucket for `key` at `gap` to a list in a record of `layout`. Returns the list's new

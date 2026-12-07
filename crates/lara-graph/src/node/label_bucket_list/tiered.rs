@@ -225,6 +225,46 @@ pub(super) fn extents<M: Memory>(pages: &Pages<'_, M>, top: Extent) -> Vec<Exten
         .collect()
 }
 
+/// A tiered list of `all`, sorted and more than a flat list holds, built whole: in as few leaves
+/// as hold them, filled evenly; at most [`MOST_ENTRIES`](super::MOST_ENTRIES). On error nothing is
+/// allocated.
+pub(super) fn whole<M: Memory, L: Layout>(
+    store: &mut PageStore<M>,
+    all: &[(LabelBucketKey, Stored)],
+) -> Result<LabelBucketList<L>, WriteError> {
+    let count = all.len().div_ceil(LEAF_ENTRIES);
+    if count == 0 || count > TOP_ENTRIES {
+        corrupt("a whole tiered list beyond its leaves");
+    }
+    let mut txn = SpanTxn::begin(store);
+    let mut pages = Vec::with_capacity(count);
+    for _ in 0..count {
+        pages.push(txn.allocate(ByteClass::PAGE)?.page());
+    }
+    let top = txn.allocate(top_class(count))?;
+    txn.commit();
+    // The first `all.len() % count` leaves hold one more than the rest.
+    let (each, extra) = (all.len() / count, all.len() % count);
+    let mut rest = all;
+    let mut leaves = Vec::with_capacity(count);
+    for (index, page) in pages.into_iter().enumerate() {
+        let len = each + usize::from(index < extra);
+        let (entries, left) = rest
+            .split_at_checked(len)
+            .unwrap_or_else(|| corrupt("a whole tiered list's leaves"));
+        rest = left;
+        write_entries(store, page, entries);
+        leaves.push(leaf_of(page, entries));
+    }
+    write_top(store, top, &leaves);
+    Ok(tiered(top))
+}
+
+/// Pages a [`whole`] list of `entries` takes: its leaves and its top.
+pub(super) const fn whole_pages(entries: usize) -> usize {
+    entries.div_ceil(LEAF_ENTRIES) + 1
+}
+
 /// A tiered list of two half-full leaves holding `all`, sorted. On error nothing is allocated.
 pub(super) fn from_entries<M: Memory, L: Layout>(
     store: &mut PageStore<M>,
