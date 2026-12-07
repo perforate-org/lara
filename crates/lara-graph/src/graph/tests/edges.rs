@@ -60,12 +60,13 @@ fn has_edges_sees_every_side_and_looks_past_buckets_of_holes() {
     assert_eq!(g.has_edges(v(0)), Ok(false));
     let directed = g.add_edge(Edge::directed(v(0), l(1), v(1))).unwrap();
     let undirected = g
-        .add_edge_with(Edge::undirected(v(2), l(2), v(3)), Placement::Append)
+        .add_edge(Edge::undirected(v(2), l(2), v(3)).placement(Placement::Append))
         .unwrap();
     let valued = g
-        .add_edge_with(
-            Edge::directed(v(4), l(3), v(5)).value(&[1, 2]),
-            Placement::Append,
+        .add_edge(
+            Edge::directed(v(4), l(3), v(5))
+                .value(&[1, 2])
+                .placement(Placement::Append),
         )
         .unwrap();
     for x in 0..6 {

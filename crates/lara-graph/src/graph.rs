@@ -63,7 +63,7 @@ const VERSION: u8 = 1;
 ///
 /// # Positions, maintenance and value layouts
 ///
-/// For callers that keep positions or spread work out themselves: [`Graph::add_edge_with`],
+/// For callers that keep positions or spread work out themselves: [`Edge::placement`](crate::Edge::placement),
 /// [`Graph::bulk_load`], [`Graph::visit_window`], [`Graph::nth_position`],
 /// [`Graph::neighbors_at`], [`Graph::values_at`], [`Graph::visit_values`], [`Graph::counterpart`],
 /// [`Graph::holes`], [`Graph::compact`], [`Graph::deleting_set`] with [`Graph::sweep`], and the

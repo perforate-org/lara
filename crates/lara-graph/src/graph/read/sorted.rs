@@ -149,8 +149,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         &self,
         set: &mut NeighborSet,
         w: NodeId,
-        above: Option<NodeId>,
         adjacency: Adjacency,
+        above: Option<NodeId>,
         out: &mut Vec<NodeId>,
     ) -> Result<(), Error> {
         let (label, direction) = (adjacency.label(), adjacency.direction());

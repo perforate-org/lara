@@ -66,13 +66,13 @@ fn edges_between_two_nodes_match_a_filter_of_either_end() {
     for i in 0..3000u32 {
         let t = rest[usize::try_from(i % 7).unwrap()];
         halves.push(
-            g.add_edge_with(Edge::directed(hub, l(0), t), Placement::Append)
+            g.add_edge(Edge::directed(hub, l(0), t).placement(Placement::Append))
                 .unwrap(),
         );
     }
     for &t in &rest[7..] {
         halves.push(
-            g.add_edge_with(Edge::directed(hub, l(0), t), Placement::Append)
+            g.add_edge(Edge::directed(hub, l(0), t).placement(Placement::Append))
                 .unwrap(),
         );
     }
@@ -81,30 +81,30 @@ fn edges_between_two_nodes_match_a_filter_of_either_end() {
         let (a, b) = (w[0], w[1]);
         for _ in 0..=i % 3 {
             halves.push(
-                g.add_edge_with(Edge::directed(a, l(0), b), Placement::Append)
+                g.add_edge(Edge::directed(a, l(0), b).placement(Placement::Append))
                     .unwrap(),
             );
             halves.push(
-                g.add_edge_with(Edge::undirected(a, l(1), b), Placement::Append)
+                g.add_edge(Edge::undirected(a, l(1), b).placement(Placement::Append))
                     .unwrap(),
             );
         }
         halves.push(
-            g.add_edge_with(Edge::directed(b, l(0), a), Placement::Append)
+            g.add_edge(Edge::directed(b, l(0), a).placement(Placement::Append))
                 .unwrap(),
         );
     }
     for &a in rest.iter().step_by(5) {
         halves.push(
-            g.add_edge_with(Edge::directed(a, l(0), a), Placement::Append)
+            g.add_edge(Edge::directed(a, l(0), a).placement(Placement::Append))
                 .unwrap(),
         );
         halves.push(
-            g.add_edge_with(Edge::undirected(a, l(1), a), Placement::Append)
+            g.add_edge(Edge::undirected(a, l(1), a).placement(Placement::Append))
                 .unwrap(),
         );
         halves.push(
-            g.add_edge_with(Edge::directed(hub, l(0), a), Placement::Append)
+            g.add_edge(Edge::directed(hub, l(0), a).placement(Placement::Append))
                 .unwrap(),
         );
     }
@@ -118,7 +118,7 @@ fn edges_between_two_nodes_match_a_filter_of_either_end() {
             rest[usize::try_from(i % 30).unwrap()]
         };
         halves.push(
-            g.add_edge_with(Edge::directed(from, l(0), hub2), Placement::Append)
+            g.add_edge(Edge::directed(from, l(0), hub2).placement(Placement::Append))
                 .unwrap(),
         );
     }

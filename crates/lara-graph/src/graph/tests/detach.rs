@@ -193,18 +193,20 @@ fn sweeping_a_shared_bucket_removes_the_detaching_nodes_edges() {
         for _ in 0..=i % 3 {
             edges.push((
                 s,
-                g.add_edge_with(
-                    Edge::directed(s, l(0), hub).value(&value),
-                    Placement::Append,
+                g.add_edge(
+                    Edge::directed(s, l(0), hub)
+                        .value(&value)
+                        .placement(Placement::Append),
                 )
                 .unwrap(),
             ));
         }
     }
     // An edge out of the hub to a detaching node stays for that node's own detach.
-    g.add_edge_with(
-        Edge::directed(hub, l(0), sources[3]).value(&[9, 9]),
-        Placement::Append,
+    g.add_edge(
+        Edge::directed(hub, l(0), sources[3])
+            .value(&[9, 9])
+            .placement(Placement::Append),
     )
     .unwrap();
     let gone: Vec<NodeId> = sources.iter().copied().step_by(4).collect();
@@ -307,5 +309,5 @@ fn a_sweep_from_past_a_parallel_edge_pairs_it_by_rank() {
     check(&g);
     assert_eq!(sweep.changes().len(), 1);
     assert_eq!(sweep.changes()[0].value(), &[2; 4]);
-    assert_eq!(g.edge_value(first.canonical()).unwrap(), Some(vec![1; 4]));
+    assert_eq!(value_of(&g, first.canonical()).unwrap(), Some(vec![1; 4]));
 }

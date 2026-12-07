@@ -2,7 +2,7 @@
 
 #[cfg(doc)]
 use crate::graph::Graph;
-use crate::id::{Column, EdgeLabel, NodeId, NodeState, Width};
+use crate::id::{Adjacency, Column, EdgeLabel, NodeId, NodeState, Width};
 use crate::store::memory::{GrowFailed, WriteError};
 use crate::store::units::Overflow;
 use core::fmt;
@@ -33,10 +33,8 @@ pub enum Error {
     StaleValues {
         /// The bucket's node.
         node: NodeId,
-        /// Its label.
-        label: EdgeLabel,
-        /// Its direction.
-        direction: crate::id::Direction,
+        /// Its label and direction.
+        adjacency: Adjacency,
     },
     /// The node is a proxy ([`Graph::add_proxy`]), which takes no part in this: proxies have no
     /// labels, no edge joins two of them, and a bulk load places none.
@@ -50,12 +48,12 @@ pub enum Error {
         /// Its width.
         declared: Width,
     },
-    /// A value's length is not its label's width (0 for a label without one).
+    /// A value's length is not its label's width (empty for a label without one).
     WrongValueLength {
         /// The label.
         label: EdgeLabel,
-        /// The label's width in bytes.
-        expected: u16,
+        /// The label's width, if it declares one.
+        expected: Option<Width>,
         /// The value's length.
         actual: usize,
     },
@@ -72,8 +70,8 @@ pub enum Error {
     WrongColumnValueLength {
         /// The column.
         column: Column,
-        /// The column's width in bytes.
-        expected: u16,
+        /// The column's width.
+        expected: Width,
         /// The value's length.
         actual: usize,
     },
@@ -147,7 +145,12 @@ impl fmt::Display for BatchError {
             Self::Unchanged { .. } => "nothing applied",
             Self::PartiallyApplied { .. } => "earlier elements applied",
         };
-        write!(f, "batch edge {}: {} ({state})", self.index(), self.error())
+        write!(
+            f,
+            "batch element {}: {} ({state})",
+            self.index(),
+            self.error()
+        )
     }
 }
 
@@ -191,14 +194,11 @@ impl fmt::Display for Error {
             Self::NotEmpty => f.write_str("the graph already holds edges"),
             Self::Proxy(v) => write!(f, "node {} is a proxy", v.index()),
             Self::NoProxiesMemory => f.write_str("the graph was given no proxies memory"),
-            Self::StaleValues {
-                node,
-                label,
-                direction,
-            } => write!(
+            Self::StaleValues { node, adjacency } => write!(
                 f,
-                "the {direction:?} values of label {} at node {} are in an older version",
-                label.get(),
+                "the {:?} values of label {} at node {} are in an older version",
+                adjacency.direction(),
+                adjacency.label().get(),
                 node.index()
             ),
             Self::WidthConflict { label, declared } => write!(
@@ -213,8 +213,9 @@ impl fmt::Display for Error {
                 actual,
             } => write!(
                 f,
-                "label {} takes {expected}-byte values, not {actual}",
-                label.get()
+                "label {} takes {}-byte values, not {actual}",
+                label.get(),
+                expected.map_or(0, Width::get)
             ),
             Self::UndeclaredColumn(column) => {
                 write!(f, "column {} is not declared", column.get())
@@ -231,8 +232,9 @@ impl fmt::Display for Error {
                 actual,
             } => write!(
                 f,
-                "column {} takes {expected}-byte values, not {actual}",
-                column.get()
+                "column {} takes {}-byte values, not {actual}",
+                column.get(),
+                expected.get()
             ),
         }
     }

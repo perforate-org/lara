@@ -6,11 +6,7 @@
 /// How a graph's node records hold its nodes' label buckets: [`Compact`] or [`Inline`], a type
 /// parameter of [`crate::Graph`], written into the nodes memory when the graph is formatted and
 /// checked when it is opened.
-pub trait Layout: sealed::Sealed + Copy + Eq + core::fmt::Debug + 'static {
-    /// The layout as the code reads it.
-    #[doc(hidden)]
-    const LAYOUT: RecordLayout;
-}
+pub trait Layout: sealed::Sealed + Copy + Eq + core::fmt::Debug + 'static {}
 
 /// Eight bytes a node; every node's buckets are listed in the page store, so finding one reads
 /// the record, then the list. The least memory for a graph whose nodes have buckets of several
@@ -25,13 +21,9 @@ pub enum Compact {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Inline {}
 
-impl Layout for Compact {
-    const LAYOUT: RecordLayout = RecordLayout::Compact;
-}
+impl Layout for Compact {}
 
-impl Layout for Inline {
-    const LAYOUT: RecordLayout = RecordLayout::Inline;
-}
+impl Layout for Inline {}
 
 mod sealed {
     /// Bytes of the entries a record of the [`super::Inline`] layout holds, as its list
@@ -77,8 +69,21 @@ mod sealed {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct NoFilter;
 
+    /// A [`super::Layout`] as a value, which the record and list code branch on: each graph's is a
+    /// constant, so the branches fold away.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum RecordLayout {
+        /// [`super::Compact`].
+        Compact,
+        /// [`super::Inline`].
+        Inline,
+    }
+
     /// Only this crate's layouts: the record code knows each.
     pub trait Sealed {
+        /// The layout as the code reads it.
+        const LAYOUT: RecordLayout;
+
         /// What a record of the layout holds of its node's buckets: [`InlineRef`], or
         /// [`NoEntries`] for [`super::Compact`], so that its lists are no larger than a reference
         /// to the page store. Larger lists cost the IC's compact graphs a quarter more
@@ -103,6 +108,8 @@ mod sealed {
     }
 
     impl Sealed for super::Compact {
+        const LAYOUT: RecordLayout = RecordLayout::Compact;
+
         type Entries = NoEntries;
 
         fn held(entries: NoEntries) -> InlineRef {
@@ -125,6 +132,8 @@ mod sealed {
     }
 
     impl Sealed for super::Inline {
+        const LAYOUT: RecordLayout = RecordLayout::Inline;
+
         type Entries = InlineRef;
 
         fn held(entries: InlineRef) -> InlineRef {
@@ -147,7 +156,7 @@ mod sealed {
     }
 }
 
-pub(crate) use sealed::{INLINE_REF_BYTES, InlineRef};
+pub(crate) use sealed::{INLINE_REF_BYTES, InlineRef, RecordLayout};
 
 /// What a record of layout `L` keeps of the labels its list in the page store holds.
 pub(crate) type FilterOf<L> = <L as sealed::Sealed>::Filter;
@@ -174,17 +183,6 @@ pub(crate) fn entries_of<L: Layout>(entries: InlineRef) -> Option<EntriesOf<L>> 
 
 /// What a record of layout `L` holds of its node's buckets.
 pub(crate) type EntriesOf<L> = <L as sealed::Sealed>::Entries;
-
-/// A [`Layout`] as a value, which the record and list code branch on: each graph's is a
-/// constant, so the branches fold away.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RecordLayout {
-    /// [`Compact`].
-    Compact,
-    /// [`Inline`].
-    Inline,
-}
 
 impl RecordLayout {
     /// Every layout, for tests that cover each.

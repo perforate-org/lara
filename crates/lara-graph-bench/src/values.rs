@@ -1,13 +1,11 @@
 //! Edges with 8-byte values: growing a valued hub, scanning values with or without their edges,
 //! one node at a time or batched, and reading or overwriting values by handle.
 
-use crate::{Bench, LABEL, first_halves, graph, live_batched, live_each, node, nodes};
+use crate::{Bench, LABEL, first_halves, graph, node, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use core::ops::ControlFlow;
-use lara_graph::{
-    Edge, EdgeRef, EdgeValue, Error, NodeId, Order, Placement, Position, ReadBatch, Width,
-};
+use lara_graph::{Edge, EdgeRef, EdgeValue, Error, NodeId, Order, Placement, Position, Width};
 
 const OUT: lara_graph::Adjacency = LABEL.outgoing();
 
@@ -19,9 +17,10 @@ fn declare_width(g: &mut Bench) {
 
 /// Inserts `from -[LABEL]-> to` carrying `value`.
 fn valued(g: &mut Bench, from: NodeId, to: NodeId, value: &[u8]) {
-    g.add_edge_with(
-        Edge::directed(from, LABEL, to).value(value),
-        Placement::Append,
+    g.add_edge(
+        Edge::directed(from, LABEL, to)
+            .value(value)
+            .placement(Placement::Append),
     )
     .unwrap_or_else(|e| panic!("insert: {e}"));
 }
@@ -81,9 +80,10 @@ fn hub_insert_valued_4096() -> BenchResult {
         for &leaf in &leaves {
             let value = u64::from(leaf.index()).to_le_bytes();
             black_box(
-                g.add_edge_with(
-                    Edge::directed(hub, LABEL, leaf).value(&value),
-                    Placement::Append,
+                g.add_edge(
+                    Edge::directed(hub, LABEL, leaf)
+                        .value(&value)
+                        .placement(Placement::Append),
                 )
                 .unwrap_or_else(|e| panic!("insert: {e}")),
             );
@@ -211,7 +211,17 @@ fn set_value_4096() -> BenchResult {
 fn edge_value_1024_loop() -> BenchResult {
     let mut g = graph();
     let halves = first_halves(seed_valued_hub(&mut g, 65536), 1024);
-    bench_fn(|| black_box(live_each(&halves, |half| g.edge_value(half))))
+    bench_fn(|| {
+        let mut value = Vec::new();
+        let mut live = 0u64;
+        for &half in &halves {
+            let found = g
+                .edge_value(half, &mut value)
+                .unwrap_or_else(|e| panic!("read: {e}"));
+            live += u64::from(found);
+        }
+        black_box(live)
+    })
 }
 
 /// The same 1024 edge values through one `ReadBatch`, reusing the bucket lookup.
@@ -219,7 +229,16 @@ fn edge_value_1024_loop() -> BenchResult {
 fn edge_value_1024_batched() -> BenchResult {
     let mut g = graph();
     let halves = first_halves(seed_valued_hub(&mut g, 65536), 1024);
-    bench_fn(|| black_box(live_batched(&g, &halves, ReadBatch::edge_values_each)))
+    bench_fn(|| {
+        let mut live = 0u64;
+        g.read_batch()
+            .edge_values_each(&halves, |_, value| {
+                live += u64::from(!value.is_empty());
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap_or_else(|e| panic!("batch: {e}"));
+        black_box(live)
+    })
 }
 
 /// 1024 edge values in one hub bucket, one write each.

@@ -8,26 +8,28 @@ use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId};
 use crate::node::layout::Layout;
 use alloc::vec::Vec;
+use core::ops::ControlFlow;
 
 impl<S: GraphMemories, L: Layout> ReadBatch<'_, S, L> {
-    /// Replaces `out` with the value of each live half's edge, as that half's bucket holds it;
-    /// `None` for a hole, a position past the end or a missing bucket. Consecutive halves in the
-    /// same bucket reuse one lookup.
+    /// Calls `f` with each live half and its edge's value, as that half's bucket holds it (empty
+    /// for a label without a width), in `halves` order, until `f` breaks: [`Graph::edge_value`]
+    /// over many halves, without a buffer each. Consecutive halves in the same bucket reuse one
+    /// lookup. All nodes are checked before the first callback.
     ///
     /// # Errors
     ///
     /// [`Error::UnknownNode`] for any node at or past [`Graph::node_count`].
     ///
+    /// [`Graph::edge_value`]: crate::Graph::edge_value
     /// [`Graph::node_count`]: crate::Graph::node_count
-    pub fn edge_values_each(
+    pub fn edge_values_each<B>(
         &mut self,
         halves: &[EdgeRef],
-        out: &mut Vec<Option<Vec<u8>>>,
-    ) -> Result<(), Error> {
+        mut f: impl FnMut(EdgeRef, &[u8]) -> ControlFlow<B>,
+    ) -> Result<Option<B>, Error> {
         let graph = self.graph;
         check_all(graph, halves.iter().map(EdgeRef::node))?;
-        out.clear();
-        out.reserve(halves.len());
+        let mut value = Vec::new();
         for &half in halves {
             let node = half.node();
             let key = LabelBucketKey::of(half);
@@ -35,7 +37,6 @@ impl<S: GraphMemories, L: Layout> ReadBatch<'_, S, L> {
                 .last_found
                 .get_or_try(node, key, || graph.find_label_bucket(node, key))?;
             let Some(found) = found else {
-                out.push(None);
                 continue;
             };
             if graph
@@ -43,16 +44,16 @@ impl<S: GraphMemories, L: Layout> ReadBatch<'_, S, L> {
                 .target(&found.bucket.slots, half.position())
                 .is_none()
             {
-                out.push(None);
                 continue;
             }
-            out.push(Some(graph.edge_view().read_value(
-                &found.bucket,
-                half.label(),
-                half.position(),
-            )));
+            graph
+                .edge_view()
+                .read_value(&found.bucket, half.label(), half.position(), &mut value);
+            if let ControlFlow::Break(done) = f(half, &value) {
+                return Ok(Some(done));
+            }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Replaces `out` with the target at each half's position: `None` for a hole or a position

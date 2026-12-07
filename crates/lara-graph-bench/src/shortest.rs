@@ -47,8 +47,12 @@ fn grid<M: Memory>(g: &mut Graph<M>) -> Vec<NodeId> {
         .collect();
     for (from, to) in links {
         let w = weight().to_le_bytes();
-        g.add_edge_with(Edge::directed(from, LABEL, to).value(&w), Placement::Append)
-            .unwrap_or_else(|e| panic!("insert: {e}"));
+        g.add_edge(
+            Edge::directed(from, LABEL, to)
+                .value(&w)
+                .placement(Placement::Append),
+        )
+        .unwrap_or_else(|e| panic!("insert: {e}"));
     }
     all
 }
