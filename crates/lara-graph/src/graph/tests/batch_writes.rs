@@ -677,6 +677,56 @@ fn set_edge_values_through_a_directed_self_loop() {
     assert_eq!(value_of(&g, into.canonical()), Ok(Some(vec![3; 4])));
 }
 
+/// One hub's edges over `labels` labels in every direction: a bucket per label and direction.
+fn hub_of_many_buckets(labels: u16) -> Vec<Edge<'static>> {
+    (0..labels)
+        .flat_map(|label| {
+            [
+                Edge::directed(v(0), l(label), v(1)),
+                Edge::directed(v(2), l(label), v(0)),
+                Edge::undirected(v(0), l(label), v(3)),
+            ]
+        })
+        .collect()
+}
+
+/// A node with as many buckets as a list holds: built whole, its list keeps to the top's leaves,
+/// where one bucket at a time it outgrew them. (`add_edges` refuses these sooner: it allows for
+/// the half-full leaves of a list grown one bucket at a time.)
+#[test]
+fn bulk_load_lists_as_many_buckets_as_a_list_holds() {
+    let labels = u16::try_from(label_bucket_list::MOST_ENTRIES / 3).unwrap();
+    let backing = Backing::default();
+    let mut g = backing.create(4);
+    g.bulk_load(&hub_of_many_buckets(labels)).unwrap();
+    check(&g);
+    for label in 0..labels {
+        assert_eq!(edges_on(&g, v(0), l(label), Direction::Outgoing), [(0, 1)]);
+        assert_eq!(edges_on(&g, v(0), l(label), Direction::Incoming), [(0, 2)]);
+        assert_eq!(
+            edges_on(&g, v(0), l(label), Direction::Undirected),
+            [(0, 3)]
+        );
+    }
+    // A bucket the list holds takes more edges; a new one is refused.
+    insert(&mut g, v(0), l(labels - 1), v(3));
+    assert_eq!(g.degree(v(0), l(labels - 1).outgoing()), Ok(2));
+    let error = g.add_edge(Edge::directed(v(0), l(labels), v(1)));
+    assert_eq!(error, Err(Error::TooManyLabelBuckets(v(0))));
+    check(&g);
+    check(&backing.open());
+}
+
+#[test]
+fn bulk_load_refuses_more_buckets_than_a_list_holds() {
+    let labels = u16::try_from(label_bucket_list::MOST_ENTRIES / 3 + 1).unwrap();
+    let mut g = Backing::default().create(4);
+    let error = g.bulk_load(&hub_of_many_buckets(labels));
+    assert_eq!(error, Err(Error::TooManyLabelBuckets(v(0))));
+    check(&g);
+    assert_eq!(g.degree(v(0), l(0).outgoing()), Ok(0));
+}
+
 /// `bulk_load_parallel` against `bulk_load`: the same bytes in every memory and the same halves,
 /// on any number of threads.
 #[cfg(feature = "parallel")]
