@@ -1,7 +1,7 @@
 //! The halves of a bulk edge list: splitting edges into halves, and positions back into edges.
 
 use crate::bucket::LabelBucketKey;
-use crate::edge::BuiltHalf;
+use crate::bucket::store::BuiltHalf;
 use crate::id::Direction;
 use crate::id::{EdgeRef, Halves, NodeId, Position};
 use crate::input::{Edge, EdgeKind};

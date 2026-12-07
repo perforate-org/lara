@@ -2,8 +2,8 @@
 //! with its edges.
 
 use crate::bucket::slots::{self};
+use crate::bucket::store::visit_joined;
 use crate::bucket::{LabelBucketKey, Migration};
-use crate::edge::visit_joined;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -82,11 +82,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(bucket) = self.read_label_bucket(half.node(), LabelBucketKey::of(half))? else {
             return Ok(false);
         };
-        let edges = self.edge_view();
+        let edges = self.bucket_view();
         if slots::get(&bucket.slots, half.position(), &edges.pages()).is_none() {
             return Ok(false);
         }
-        edges.read_value(&bucket, half.label(), half.position(), out);
+        edges.read_value(&bucket, self.widths.get(half.label()), half.position(), out);
         Ok(true)
     }
 
@@ -108,9 +108,14 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let found = self.find_label_bucket(v, LabelBucketKey { label, direction })?;
         out.clear();
         match &found {
-            Some(found) => self
-                .edge_view()
-                .read_values(&found.bucket, label, positions, out),
+            Some(found) => {
+                self.bucket_view().read_values(
+                    &found.bucket,
+                    self.widths.get(label),
+                    positions,
+                    out,
+                );
+            }
             None => out.resize(positions.len() * width, 0),
         }
         Ok(())
@@ -136,8 +141,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return Ok(None);
         };
         Ok(self
-            .edge_view()
-            .visit_values_in(&bucket, label, order, &mut f))
+            .bucket_view()
+            .visit_values_in(&bucket, || self.widths.get(label), order, &mut f))
     }
 
     /// Calls `f` with each live edge of `v`'s `adjacency` bucket and its value, in
@@ -159,7 +164,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         };
         let width = self.widths.get(label);
         Ok(visit_joined(
-            &self.edge_view().pages(),
+            &self.bucket_view().pages(),
             &bucket,
             width,
             order,

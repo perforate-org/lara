@@ -17,8 +17,8 @@
 mod target_set;
 
 use crate::bucket::slots::{self, Span, Window};
+use crate::bucket::store::BucketView;
 use crate::bucket::{LabelBucket, LabelBucketKey};
-use crate::edge::EdgeView;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -197,7 +197,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// `bucket`'s targets, to fill or intersect a [`NeighborSet`] with.
     fn targets_of<'a>(&'a self, bucket: &'a LabelBucket) -> BucketTargets<'a, S::Pages> {
         BucketTargets {
-            view: self.edge_view(),
+            view: self.bucket_view(),
             bucket,
         }
     }
@@ -208,7 +208,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             Vec::with_capacity(usize::try_from(bucket.slots.live()).unwrap_or(0));
         slots::visit(
             &bucket.slots,
-            &self.edge_view().pages(),
+            &self.bucket_view().pages(),
             Span::all(&bucket.slots, Order::Ascending),
             Window::Page,
             |e| {
@@ -224,7 +224,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 /// The live targets of a bucket: read whole, or, for a paged bucket [`PROBE_RATIO`] times larger
 /// than the candidates, each candidate looked up in its target index.
 struct BucketTargets<'a, M: Memory> {
-    view: EdgeView<'a, M>,
+    view: BucketView<'a, M>,
     bucket: &'a LabelBucket,
 }
 

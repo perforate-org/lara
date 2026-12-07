@@ -5,11 +5,11 @@ use crate::bucket::descriptor::{
 };
 use crate::bucket::paged;
 use crate::bucket::slots;
+use crate::bucket::store::BucketStore;
 use crate::bucket::stored::Stored;
 use crate::bucket::target_index::{self, BLOCK, Change};
 use crate::bucket::values::{self, Plane};
 use crate::bucket::{Index, LabelBucket, Migration, Schema, Values};
-use crate::edge::EdgeStore;
 use crate::error::Error;
 use crate::id::{NodeId, Width};
 use crate::store::memory::Memory;
@@ -22,7 +22,7 @@ pub(crate) trait BuiltHalf {
     fn target(&self) -> NodeId;
 }
 
-impl<M: Memory> EdgeStore<'_, M> {
+impl<M: Memory> BucketStore<'_, M> {
     /// Writes a bucket of `halves`, with `value` of each when the label has a `width`, and
     /// returns its list entry: tiny when `room`, where it will be held, has room for its slots.
     pub(crate) fn build_bucket<'e, H: BuiltHalf>(

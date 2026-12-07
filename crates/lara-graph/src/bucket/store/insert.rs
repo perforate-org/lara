@@ -5,10 +5,10 @@ use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::Descriptor;
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
+use crate::bucket::store::BucketView;
+use crate::bucket::store::{Batch, Between, BucketReads, BucketStore};
 use crate::bucket::stored::Stored;
 use crate::bucket::{LabelBucket, Migration, Schema, Values};
-use crate::edge::EdgeView;
-use crate::edge::{Batch, Between, EdgeReads, EdgeStore};
 use crate::error::Error;
 use crate::id::{NodeId, Position};
 use crate::input::Placement;
@@ -31,7 +31,7 @@ impl Default for HoleCursor {
     }
 }
 
-impl<M: Memory> EdgeStore<'_, M> {
+impl<M: Memory> BucketStore<'_, M> {
     /// Puts an edge to `target` at its planned spot in the bucket `stored` (a new one for
     /// `None`), with `value` for a label with a width, and returns its position and the bucket,
     /// not yet published. `read` is the bucket as planning read it through its header, if it did.
@@ -124,7 +124,7 @@ impl<M: Memory> EdgeStore<'_, M> {
     }
 }
 
-impl<M: Memory> EdgeView<'_, M> {
+impl<M: Memory> BucketView<'_, M> {
     /// Where an edge to `target` goes in the bucket `stored`, and the block batch its append
     /// completes, if any; fails for a bucket without a free position. `bucket` names the bucket
     /// for `cursor`, which a run of fresh targets into one bucket shares. Leaves the bucket in
@@ -178,7 +178,7 @@ impl<M: Memory> EdgeView<'_, M> {
     }
 }
 
-impl<M: Memory> EdgeReads<'_, M> {
+impl<M: Memory> BucketReads<'_, M> {
     /// The next hole `cursor` finds in `b`, the bucket `key` names.
     fn next_hole(
         &self,

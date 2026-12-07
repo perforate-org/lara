@@ -4,10 +4,10 @@
 use crate::bucket::compact::{self, Inline, Outcome};
 use crate::bucket::descriptor::{Descriptor, PAGE_SLOTS};
 use crate::bucket::reserved;
+use crate::bucket::store::BucketStore;
 use crate::bucket::target_index::{self, Change, Merged, Plan, Young};
 use crate::bucket::values;
 use crate::bucket::{Index, LabelBucket, Migration, Values};
-use crate::edge::EdgeStore;
 use crate::error::Error;
 use crate::outcome::{Move, Progress};
 use crate::store::memory::Memory;
@@ -23,7 +23,7 @@ pub(crate) enum Compacted {
     Emptied,
 }
 
-impl<M: Memory> EdgeStore<'_, M> {
+impl<M: Memory> BucketStore<'_, M> {
     /// One bounded compaction step of `bucket`. Plans everything that allocates before it changes
     /// anything, so on error nothing changed.
     pub(crate) fn compact(

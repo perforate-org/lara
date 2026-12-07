@@ -7,8 +7,9 @@ use crate::bucket::LabelBucket;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::Descriptor;
 use crate::bucket::slots::{self, Span, Window};
+use crate::bucket::store::visit_joined;
 use crate::bucket::stored::Stored;
-use crate::edge::{Widths, visit_joined};
+use crate::edge::Widths;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeLabel, Neighbor, NodeId, Position};
@@ -19,7 +20,7 @@ use crate::store::page_store::{PageId, Pages};
 use crate::store::units::ByteOffset;
 use core::ops::ControlFlow;
 
-/// A batch read's view of the graph: its label bucket lists, its edge pages and its width table.
+/// A batch read's view of the graph: its label bucket lists, its bucket pages and its width table.
 pub(super) struct BatchView<'g, S: GraphMemories> {
     lists: Pages<'g, S::Pages>,
     edges: Pages<'g, S::Pages>,
@@ -32,7 +33,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     pub(super) fn view(&self) -> BatchView<'_, S> {
         BatchView {
             lists: self.pages.pages(),
-            edges: self.edge_view().pages(),
+            edges: self.bucket_view().pages(),
             widths: &self.widths,
         }
     }

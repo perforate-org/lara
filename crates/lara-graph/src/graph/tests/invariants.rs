@@ -209,7 +209,7 @@ fn check_values<M: Memory, L: Layout>(
     if let Some(young) = bucket.index.young() {
         index.extend(target_index::young::extents(&view, young));
     }
-    let migration = crate::edge::migration_extents(&view, bucket);
+    let migration = crate::bucket::store::migration_extents(&view, bucket);
     for extent in bucket
         .header
         .into_iter()

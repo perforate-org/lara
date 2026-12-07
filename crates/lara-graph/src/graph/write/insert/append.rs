@@ -12,9 +12,9 @@ use crate::bucket::descriptor::{
 };
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
+use crate::bucket::store::BucketStore;
+use crate::bucket::store::{Between, Writes};
 use crate::bucket::stored::Stored;
-use crate::edge::EdgeStore;
-use crate::edge::{Between, Writes};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
 use crate::id::{EdgeRef, NodeId, NodeState};
@@ -120,7 +120,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Option<[EdgeRef; 2]> {
         let count = w0.extents() + w1.extents();
         if count > 0
-            && EdgeStore::new(&mut self.pages)
+            && BucketStore::new(&mut self.pages)
                 .reserve(Writes::Halves {
                     width: None,
                     count,

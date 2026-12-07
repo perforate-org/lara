@@ -2,7 +2,8 @@
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots;
-use crate::edge::EdgeStore;
+use crate::bucket::store::BucketStore;
+use crate::edge::remove_pair;
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -29,7 +30,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return Ok(Removal::Absent);
         };
         let other = {
-            let view = self.edge_view().pages();
+            let view = self.bucket_view().pages();
             slots::get(&own.bucket.slots, half.position(), &view)
         };
         let Some(other) = other else {
@@ -127,7 +128,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return Ok(Removal::Absent);
         };
         let other = {
-            let view = self.edge_view().pages();
+            let view = self.bucket_view().pages();
             slots::get(&own.bucket.slots, half.position(), &view)
         };
         let Some(other) = other else {
@@ -177,7 +178,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }: Pair,
     ) -> (Removal, Found, Option<Found>) {
         let schema = self.widths.schema(half.label());
-        let edge = EdgeStore::new(&mut self.pages).remove_pair(
+        let edge = remove_pair(
+            &mut BucketStore::new(&mut self.pages),
             (&mut own.bucket, half),
             (&mut theirs.bucket, other),
             schema,

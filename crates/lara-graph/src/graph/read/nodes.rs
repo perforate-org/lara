@@ -70,7 +70,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(list) = self.label_bucket_list(v)? else {
             return Ok(false);
         };
-        let view = self.edge_view().pages();
+        let view = self.bucket_view().pages();
         Ok(
             label_bucket_list::for_each(&self.pages.pages(), Some(list), |_, listed| {
                 if LabelBucket::resolve(&view, listed.stored()).slots.live() > 0 {

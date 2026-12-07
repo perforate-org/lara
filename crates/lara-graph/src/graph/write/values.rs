@@ -2,9 +2,9 @@
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots;
+use crate::bucket::store::BucketStore;
+use crate::bucket::store::Writes;
 use crate::bucket::{LabelBucket, Migration, Schema};
-use crate::edge::EdgeStore;
-use crate::edge::Writes;
 use crate::error::{BatchError, Error};
 use crate::graph::GraphMemories;
 use crate::graph::locate::Found;
@@ -59,7 +59,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         for (h, found) in &targets {
             Self::ensure_current(*h, &found.bucket, width)?;
         }
-        EdgeStore::new(&mut self.pages).reserve(Writes::Values {
+        BucketStore::new(&mut self.pages).reserve(Writes::Values {
             count: u32::try_from(targets.len()).unwrap_or(2),
         })?;
         let first = half.node();
@@ -125,7 +125,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(own) = own else {
             return Ok(SetValue::Absent);
         };
-        let view = self.edge_view().pages();
+        let view = self.bucket_view().pages();
         let Some(other) = slots::get(&own.bucket.slots, half.position(), &view) else {
             return Ok(SetValue::Absent);
         };
@@ -137,12 +137,16 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let halves = Halves::of(half, pair.other);
         let mut old = Vec::new();
         if halves.canonical() == half {
-            self.edge_view()
-                .read_value(&pair.own.bucket, half.label(), half.position(), &mut old);
+            self.bucket_view().read_value(
+                &pair.own.bucket,
+                self.widths.get(half.label()),
+                half.position(),
+                &mut old,
+            );
         } else {
-            self.edge_view().read_value(
+            self.bucket_view().read_value(
                 &pair.theirs.bucket,
-                pair.other.label(),
+                self.widths.get(pair.other.label()),
                 pair.other.position(),
                 &mut old,
             );
@@ -155,7 +159,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }
         let mut targets = [(half, pair.own), (pair.other, pair.theirs)];
         let count = if pair.other == half { 1 } else { 2 };
-        EdgeStore::new(&mut self.pages).reserve(Writes::Values {
+        BucketStore::new(&mut self.pages).reserve(Writes::Values {
             count: u32::try_from(count).unwrap_or(2),
         })?;
         for (h, found) in targets.iter_mut().take(count) {
@@ -257,7 +261,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         value: &[u8],
     ) -> Found {
         let bucket =
-            EdgeStore::new(&mut self.pages).put_value(found.bucket, (schema, position), value);
+            BucketStore::new(&mut self.pages).put_value(found.bucket, (schema, position), value);
         let bucket = self.publish(found.entry, bucket);
         Found {
             entry: found.entry,
@@ -329,7 +333,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return Ok(Progress::Done);
         };
         let (bucket, progress) =
-            EdgeStore::new(&mut self.pages).migrate(found.bucket, schema, &mut transform)?;
+            BucketStore::new(&mut self.pages).migrate(found.bucket, schema, &mut transform)?;
         if bucket != found.bucket {
             self.publish(found.entry, bucket);
         }

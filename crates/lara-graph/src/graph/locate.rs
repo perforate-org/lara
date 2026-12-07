@@ -4,9 +4,10 @@
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots;
+use crate::bucket::store::BucketStore;
 use crate::bucket::stored::Stored;
 use crate::bucket::{Index, LabelBucket, SCANS_BEFORE_INDEX};
-use crate::edge::EdgeStore;
+use crate::edge::other_half;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -32,7 +33,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         before: Option<Stored>,
     ) -> LabelBucket {
         let had_header = bucket.header.is_some();
-        let bucket = EdgeStore::new(&mut self.pages).seal(bucket);
+        let bucket = BucketStore::new(&mut self.pages).seal(bucket);
         if !had_header || bucket.header.is_none() {
             let stored = bucket.stored();
             match entry.in_record() {
@@ -89,7 +90,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             match label_bucket_list::lookup(&self.pages.pages(), v, list, key) {
                 Lookup::Present { entry, listed } => Some(Found {
                     entry,
-                    bucket: LabelBucket::resolve(&self.edge_view().pages(), listed.stored()),
+                    bucket: LabelBucket::resolve(&self.bucket_view().pages(), listed.stored()),
                 }),
                 Lookup::Absent { .. } => None,
             },
@@ -106,7 +107,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let probe = self.label_bucket_list_for(v, key)?;
         Ok(
             label_bucket_list::probe_stored(&self.pages.pages(), probe, key)
-                .map(|stored| LabelBucket::resolve(&self.edge_view().pages(), stored)),
+                .map(|stored| LabelBucket::resolve(&self.bucket_view().pages(), stored)),
         )
     }
 }
@@ -200,7 +201,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 
     /// [`Self::pair`] with `half`'s own bucket already found.
     pub(in crate::graph) fn pair_from(&self, half: EdgeRef, own: Found) -> Option<Pair> {
-        let view = self.edge_view().pages();
+        let view = self.bucket_view().pages();
         let other = slots::get(&own.bucket.slots, half.position(), &view)?;
         let key = LabelBucketKey::of(half).opposite();
         let theirs = self.present(other, key);
@@ -245,7 +246,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         if scans + 1 < SCANS_BEFORE_INDEX {
             found.bucket.index = Index::Scanned(scans + 1);
         } else if let Some(bucket) =
-            EdgeStore::new(&mut self.pages).index_for_lookups(&found.bucket)
+            BucketStore::new(&mut self.pages).index_for_lookups(&found.bucket)
         {
             found.bucket = self.publish(found.entry, bucket);
         }
@@ -260,9 +261,13 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         key: LabelBucketKey,
         theirs: Found,
     ) -> Pair {
-        let other = self
-            .edge_view()
-            .other_half(half, &own.bucket, (other, key), &theirs.bucket);
+        let other = other_half(
+            &self.bucket_view(),
+            half,
+            &own.bucket,
+            (other, key),
+            &theirs.bucket,
+        );
         Pair { own, other, theirs }
     }
 }

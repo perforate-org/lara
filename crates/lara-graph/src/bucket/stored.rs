@@ -23,7 +23,7 @@
 //!
 //! # Header
 //!
-//! A 48-byte extent in the edge store.
+//! A 48-byte extent in the bucket store.
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0

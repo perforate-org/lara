@@ -6,8 +6,9 @@ pub use deleting_set::DeletingSet;
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots::{self, Span, Window};
+use crate::bucket::store::BucketStore;
 use crate::bucket::{Index, LabelBucket};
-use crate::edge::EdgeStore;
+use crate::edge::{first_half_to, remove_pair};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -120,14 +121,17 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 };
                 let found = self.draining(Found {
                     entry,
-                    bucket: LabelBucket::resolve(&self.edge_view().pages(), stored),
+                    bucket: LabelBucket::resolve(&self.bucket_view().pages(), stored),
                 });
                 (found, key)
             };
             let from = start_in(cursor, &key);
-            let first = slots::find(&found.bucket.slots, &self.edge_view().pages(), from, |_| {
-                true
-            });
+            let first = slots::find(
+                &found.bucket.slots,
+                &self.bucket_view().pages(),
+                from,
+                |_| true,
+            );
             let Some(edge) = first else {
                 // All holes: publish the pending bucket, then compaction drops it.
                 self.publish(found.entry, found.bucket);
@@ -226,7 +230,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let span = Span::new(from.index(), high, Order::Ascending);
         slots::visit(
             &found.bucket.slots,
-            &self.edge_view().pages(),
+            &self.bucket_view().pages(),
             span,
             Window::Page,
             |e| {
@@ -274,7 +278,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         (mut theirs, other): (Found, EdgeRef),
     ) -> (RemovedEdge, Found, Option<Found>) {
         let schema = self.widths.schema(half.label());
-        let edge = EdgeStore::new(&mut self.pages).remove_pair(
+        let edge = remove_pair(
+            &mut BucketStore::new(&mut self.pages),
             (&mut own.bucket, half),
             (&mut theirs.bucket, other),
             schema,
@@ -297,7 +302,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Index::Tree { .. } = found.bucket.index else {
             return found;
         };
-        let bucket = EdgeStore::new(&mut self.pages).drop_index(found.bucket, Index::Dropped);
+        let bucket = BucketStore::new(&mut self.pages).drop_index(found.bucket, Index::Dropped);
         let bucket = self.publish(found.entry, bucket);
         Found { bucket, ..found }
     }
@@ -324,9 +329,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         other: (NodeId, Position),
         theirs: Found,
     ) -> (Found, EdgeRef) {
-        let at = self
-            .edge_view()
-            .first_half_to(v, half, other, &theirs.bucket);
+        let at = first_half_to(&self.bucket_view(), v, half, other, &theirs.bucket);
         (theirs, at)
     }
 }

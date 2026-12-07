@@ -1,9 +1,9 @@
-//! Compacting one of a node's buckets: the edge store's step, then the bucket's list entry
+//! Compacting one of a node's buckets: the bucket store's step, then the bucket's list entry
 //! published, or removed once no position is left.
 
 use crate::bucket::LabelBucketKey;
-use crate::edge::Compacted;
-use crate::edge::EdgeStore;
+use crate::bucket::store::BucketStore;
+use crate::bucket::store::Compacted;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -31,7 +31,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(found) = self.find_label_bucket(v, LabelBucketKey { label, direction })? else {
             return Ok(Step::new(Vec::new(), Progress::Done));
         };
-        let (compacted, moves, progress) = EdgeStore::new(&mut self.pages).compact(found.bucket)?;
+        let (compacted, moves, progress) =
+            BucketStore::new(&mut self.pages).compact(found.bucket)?;
         match compacted {
             Compacted::Unchanged => {}
             Compacted::Kept(bucket) => {

@@ -255,11 +255,12 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         let graph = self.graph;
         let key = LabelBucketKey { label, direction };
         self.each_bucket(nodes, key, |v, _, bucket| {
-            graph
-                .edge_view()
-                .visit_values_in(bucket, label, order, &mut |position, value| {
-                    f(v, position, value)
-                })
+            graph.bucket_view().visit_values_in(
+                bucket,
+                || graph.widths.get(label),
+                order,
+                &mut |position, value| f(v, position, value),
+            )
         })
     }
 

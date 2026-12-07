@@ -7,6 +7,7 @@ pub(crate) mod descriptor;
 pub(crate) mod paged;
 pub(crate) mod rank;
 pub(crate) mod slots;
+pub(crate) mod store;
 pub(crate) mod stored;
 pub(crate) mod target_index;
 pub(crate) mod values;
@@ -61,7 +62,7 @@ pub(crate) struct Values {
     pub(crate) migration: Migration,
 }
 
-/// Whether a bucket's values are being migrated (see `edge::migrate`).
+/// Whether a bucket's values are being migrated (see `bucket::store::migrate`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Migration {
     Idle,
@@ -235,7 +236,7 @@ impl LabelBucket {
     }
 }
 
-/// Pages one half can take from the edge store: its slots, a header, the target index's change,
+/// Pages one half can take from the bucket store: its slots, a header, the target index's change,
 /// and for a label with a width, a run replacing a tiny bucket and the value's write.
 pub(crate) fn pages_per_half(width: Option<Width>) -> u32 {
     slots::PAGES_PER_INSERT

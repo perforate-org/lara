@@ -1,5 +1,5 @@
 //! Writes: adding nodes, inserting and removing edges, bulk load, edge values, deleting nodes and compaction.
-//! Writes stand on the node and edge stores.
+//! Writes stand on the node and bucket stores.
 
 mod bulk;
 mod compact;
