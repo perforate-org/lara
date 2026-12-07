@@ -23,10 +23,12 @@
 //! ----------------------------------------
 //! ...
 //! ----------------------------------------
-//! Labels of node N - 1            ↕ 6 bytes
+//! Labels of node N - 1            ↕ 6 bytes       (N: past the last node that had labels)
 //! ----------------------------------------
 //! Unallocated space
 //! ```
+//!
+//! The memory grows only for a node that gets labels: a node past its end has none.
 
 pub(crate) mod postings;
 pub(crate) mod set;
@@ -86,7 +88,8 @@ impl<M: Memory> LabelStore<M> {
     }
 
     /// Grows the memory to cover the cells of `nodes` nodes, when it does not yet. A new cell is
-    /// zeros: no labels.
+    /// zeros: no labels. Nodes without labels need no cell, so a graph that never labels its
+    /// nodes keeps this memory at its header.
     pub(crate) fn reserve(&mut self, nodes: u32) -> Result<(), WriteError> {
         if nodes > self.room {
             Region::new(&self.memory).reserve(cell_at(nodes))?;
@@ -101,11 +104,12 @@ impl<M: Memory> LabelStore<M> {
             .then(|| Region::new(&self.memory).read_array(cell_at(base)))
     }
 
-    /// `v`'s label cell. `v` is covered.
+    /// `v`'s label cell.
     pub(crate) fn cell(&self, v: NodeId) -> LabelSet {
-        // A proxy has no cell: it has no labels.
-        if v.is_proxy() {
-            return LabelSet::decode([0; CELL_BYTES]);
+        // A proxy has no cell, and the memory covers only nodes up to the last that had labels:
+        // neither has any.
+        if v.is_proxy() || v.index() >= self.room {
+            return LabelSet::None;
         }
         LabelSet::decode(Region::new(&self.memory).read_array::<CELL_BYTES>(cell_at(v.index())))
     }
@@ -118,6 +122,11 @@ impl<M: Memory> LabelStore<M> {
         v: NodeId,
         set: &[NodeLabel],
     ) -> Result<(), WriteError> {
+        if set.is_empty() {
+            self.clear(lists, v);
+            return Ok(());
+        }
+        self.reserve(v.index().saturating_add(1))?;
         let old_cell = self.cell(v);
         let mut old = Vec::new();
         old_cell.extend_into(&lists.pages(), &mut old);

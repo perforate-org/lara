@@ -337,3 +337,26 @@ fn a_label_is_added_or_removed_alone() {
     );
     check(&g);
 }
+
+/// Nodes without labels take no label cells: the label memory stays at its header until a node
+/// gets labels, then covers the cells up to that node's, whose neighbours still read none.
+#[test]
+fn unlabelled_nodes_take_no_label_memory() {
+    let backing = Backing::default();
+    let mut g = backing.create(20_000);
+    let labels_memory = &backing.memories[usize::from(MemoryRole::NodeLabels.index())];
+    assert_eq!(labels_memory.size(), 1, "label memory beyond its header");
+    g.set_node_labels(v(19_999), &[nl(3)]).unwrap();
+    assert!(labels_memory.size() > 1);
+    let mut labels = Vec::new();
+    g.node_labels(v(19_999), &mut labels).unwrap();
+    assert_eq!(labels, [nl(3)]);
+    g.node_labels(v(5), &mut labels).unwrap();
+    assert_eq!(labels, []);
+    g.set_node_labels(v(19_999), &[]).unwrap();
+    check(&g);
+    let g = backing.open();
+    g.node_labels(v(19_999), &mut labels).unwrap();
+    assert_eq!(labels, []);
+    check(&g);
+}
