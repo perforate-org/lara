@@ -248,6 +248,14 @@ impl LiveEdge for Neighbor {
     }
 }
 
+/// The target alone.
+impl LiveEdge for NodeId {
+    #[inline]
+    fn of(_: u32, target: NodeId) -> Self {
+        target
+    }
+}
+
 /// The target's index alone.
 impl LiveEdge for u32 {
     #[inline]
