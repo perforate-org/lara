@@ -16,7 +16,9 @@
 //! a field reads back as written. Taking a page fails, changing nothing, before the page ids run
 //! out. [`PageStore::format`] leaves a well-formed directory with no pages and nothing allocated
 //! (`is_formatted`). As the transactions' [`Allocator`], the store keeps `txn`'s specs: its
-//! allocate and release are the allocator's. Two different extents it holds lie apart
+//! allocate and release are the allocator's, with the journal set aside (`swap_journal`). A sound
+//! store's open journal notes extents it holds, each once (`noted`), so a journaled write that
+//! fails gives them back with the transactions' own rollback (`txn::give_back`). Two different extents it holds lie apart
 //! (`lemma_held_apart`): each inside its page, and two on one page of its one class at different
 //! indexes. A held extent's bytes (`txn::contents`) are the memory's under it: allocating changes
 //! none of them, and releasing none but the released extent's, its slab link included; a write
@@ -40,10 +42,14 @@
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
+use super::allocator::batch::{added, keys};
+#[cfg(verus_keep_ghost)]
 use super::allocator::model::*;
 use super::allocator::{Directory, Link};
 use super::class::{read_slab_link, slab_link_bytes};
-use super::journal::Journal;
+#[cfg(verus_keep_ghost)]
+use super::journal::distinct;
+use super::journal::{Journal, Settle};
 use super::layout::HEADER_BYTES;
 use super::layout::{data_start, record_start};
 use super::record::Pool;
@@ -56,8 +62,9 @@ use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
 use crate::store::txn::Allocator;
 #[cfg(verus_keep_ghost)]
-use crate::store::txn::{contents, held, serves, sound, token};
+use crate::store::txn::{contents, held, keeps_contents, kept, serves, sound, token};
 use crate::store::units::{ByteOffset, Overflow};
+use alloc::vec::Vec;
 
 #[cfg(verus_keep_ghost)]
 mod model;
@@ -93,8 +100,12 @@ impl<M: Memory> Allocator for PageStore<M> {
             lemma_serves();
             use_type_invariant(class);
         }
+        // The journal is no part of the directory: set aside, it is the same after.
+        let mut journal = Journal::closed();
+        self.swap_journal(&mut journal);
         let pool = self.pool;
         let r = super::allocator::allocate(self, class, pool);
+        self.swap_journal(&mut journal);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
@@ -104,7 +115,6 @@ impl<M: Memory> Allocator for PageStore<M> {
                 lemma_key_bytes(b0, b1, m0, m1, k);
             }
         }
-        // The journal is no part of the directory: what the store holds stays as it was.
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost mid = *self;
@@ -120,6 +130,9 @@ impl<M: Memory> Allocator for PageStore<M> {
             lemma_bytes(&mid);
             assert(view(&*self) == view(&mid));
             assert forall|k: Key| #[trigger] contents(&*self, k) == contents(&mid, k) by {}
+            if let Ok(extent) = r {
+                lemma_noted_push(allocated(v0), allocated(view(&*self)), mid.journal.notes(), extent);
+            }
         }
         r
     }
@@ -134,7 +147,10 @@ impl<M: Memory> Allocator for PageStore<M> {
             lemma_names(&*self);
             assert(v0.cells == decoded(b0, m0).cells);
         }
+        let mut journal = Journal::closed();
+        self.swap_journal(&mut journal);
         super::allocator::release(self, extent);
+        self.swap_journal(&mut journal);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_names(&*self);
@@ -175,6 +191,224 @@ impl<M: Memory> Allocator for PageStore<M> {
             lemma_bytes(&mid);
             assert(view(&*self) == view(&mid));
             assert forall|k: Key| #[trigger] contents(&*self, k) == contents(&mid, k) by {}
+            lemma_noted_forget(allocated(v0), allocated(view(&*self)), old(self).journal.notes(), self.journal.notes(), extent);
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> PageStore<M> {
+    /// Swaps the store's journal with `journal`. The journal is no part of the directory: the
+    /// store holds what it did, with the same bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures
+            view(final(self)) == view(old(self)),
+            bytes(final(self)) == bytes(old(self)),
+            final(self).minted == old(self).minted,
+            forall|k: Key| #[trigger] contents(final(self), k) == contents(old(self), k),
+            final(self).journal == *old(journal),
+            *final(journal) == old(self).journal,
+    ))]
+    #[inline]
+    fn swap_journal(&mut self, journal: &mut Journal) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+        }
+        core::mem::swap(&mut self.journal, journal);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+            lemma_names(&before);
+            lemma_bytes(&*self);
+            lemma_bytes(&before);
+            assert(view(&*self) == view(&before));
+        }
+    }
+
+    /// Allocates an extent of `class`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            sound(old(self)),
+        ensures
+            sound(final(self)),
+            keeps_contents(old(self), final(self), held(old(self))),
+            match r {
+                Ok(e) => serves(class, e)
+                    && !held(old(self)).contains(token(e))
+                    && held(final(self)) == held(old(self)).insert(token(e)),
+                Err(_) => held(final(self)) == held(old(self)),
+            },
+    ))]
+    #[inline]
+    pub(crate) fn allocate(&mut self, class: ByteClass) -> Result<Extent, WriteError> {
+        Allocator::allocate(self, class)
+    }
+
+    /// Allocates `count` extents of `class`, batching the chunk-page record updates: all of
+    /// them, or, on an error, none.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            sound(old(self)),
+        ensures
+            sound(final(self)),
+            match r {
+                Ok(out) => out@.len() == count && kept(final(self), out@),
+                Err(_) => held(final(self)) == held(old(self)),
+            },
+    ))]
+    pub(crate) fn allocate_many(
+        &mut self,
+        class: ByteClass,
+        count: u32,
+    ) -> Result<Vec<Extent>, WriteError> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+            use_type_invariant(class);
+        }
+        let mut journal = Journal::closed();
+        self.swap_journal(&mut journal);
+        let pool = self.pool;
+        let r = super::allocator::allocate_many(self, class, pool, count);
+        self.swap_journal(&mut journal);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+        }
+        let extents = r?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost a0 = allocated(view(old(self)));
+            let ghost a1 = allocated(view(self));
+            let ghost v1 = view(self);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(extents@.take(0) =~= Seq::<Extent>::empty());
+            assert(a0.union(keys(Seq::<Extent>::empty())) =~= a0);
+        }
+        let mut i = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                i <= extents@.len(),
+                view(self) == v1,
+                added(a0, a1, extents@, class),
+                noted(a0.union(keys(extents@.take(i as int))), self.journal.notes()),
+            decreases extents@.len() - i,
+        ))]
+        while i < extents.len() {
+            if let Some(&extent) = extents.get(i) {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost n = self.journal.notes();
+                    let ghost mid = *self;
+                }
+                self.journal.allocated(extent);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_bytes(&*self);
+                    lemma_bytes(&mid);
+                    assert(view(&*self) == view(&mid));
+                    let a = a0.union(keys(extents@.take(i as int)));
+                    let b = a0.union(keys(extents@.take(i + 1)));
+                    assert(extent == extents@[i as int]);
+                    assert(!a.contains(key(extent))) by {
+                        if a.contains(key(extent)) && !a0.contains(key(extent)) {
+                            let j = choose|j: int| 0 <= j < extents@.take(i as int).len() && key(#[trigger] extents@.take(i as int)[j]) == key(extent);
+                            assert(extents@.take(i as int)[j] == extents@[j]);
+                        }
+                    }
+                    assert(b =~= a.insert(key(extent))) by {
+                        assert forall|k: Key| b.contains(k) implies a.insert(key(extent)).contains(k) by {
+                            if !a0.contains(k) {
+                                let j = choose|j: int| 0 <= j < extents@.take(i + 1).len() && key(#[trigger] extents@.take(i + 1)[j]) == k;
+                                if j < i {
+                                    assert(extents@.take(i as int)[j] == extents@[j]);
+                                }
+                            }
+                        }
+                        assert forall|k: Key| a.insert(key(extent)).contains(k) implies b.contains(k) by {
+                            if k == key(extent) {
+                                assert(extents@.take(i + 1)[i as int] == extent);
+                            } else if !a0.contains(k) {
+                                let j = choose|j: int| 0 <= j < extents@.take(i as int).len() && key(#[trigger] extents@.take(i as int)[j]) == k;
+                                assert(extents@.take(i + 1)[j] == extents@[j]);
+                            }
+                        }
+                    }
+                    lemma_noted_push(a, b, n, extent);
+                }
+            }
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(extents@.take(extents@.len() as int) =~= extents@);
+            assert(a0.union(keys(extents@)) == a1);
+            lemma_names(&*self);
+            assert forall|j: int| 0 <= j < extents@.len() implies a1.contains(key(#[trigger] extents@[j])) by {
+                assert(keys(extents@).contains(key(extents@[j])));
+            }
+        }
+        Ok(extents)
+    }
+
+    /// Notes every extent allocated from now on, until [`Self::settle`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            sound(old(self)),
+        ensures
+            sound(final(self)),
+            held(final(self)) == held(old(self)),
+            keeps_contents(old(self), final(self), held(old(self))),
+    ))]
+    pub(super) fn journal(&mut self) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *self;
+        }
+        self.journal.open();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+            lemma_names(&mid);
+            lemma_bytes(&*self);
+            lemma_bytes(&mid);
+            assert(view(&*self) == view(&mid));
+        }
+    }
+
+    /// Stops noting allocations; with [`Settle::GiveBack`], releases every extent allocated
+    /// since [`Self::journal`] and still held, so that the store holds what it did then: the
+    /// transactions' own rollback (`txn::give_back`).
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            sound(old(self)),
+        ensures
+            sound(final(self)),
+    ))]
+    pub(super) fn settle(&mut self, settle: Settle) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *self;
+        }
+        let mut held = self.journal.close();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+            lemma_names(&mid);
+            lemma_bytes(&*self);
+            lemma_bytes(&mid);
+            assert(view(&*self) == view(&mid));
+        }
+        match settle {
+            Settle::Keep => {}
+            Settle::GiveBack => crate::store::txn::give_back(self, &mut held),
         }
     }
 }
@@ -224,6 +458,7 @@ impl<M: Memory> PageStore<M> {
             final(self).minted == old(self).minted,
             final(self).free == old(self).free,
             final(self).heads == old(self).heads,
+            final(self).journal == old(self).journal,
     ))]
     fn overwrite(&mut self, at: ByteOffset, data: &[u8]) {
         Region::new(&self.memory).overwrite(at, data);
@@ -325,6 +560,7 @@ impl<M: Memory> PageStore<M> {
             final(self).minted == old(self).minted,
             final(self).free == old(self).free,
             final(self).heads == old(self).heads,
+            final(self).journal == old(self).journal,
     ))]
     fn begin(&mut self) -> Result<(), WriteError> {
         let region = Region::new(&self.memory);
@@ -342,6 +578,7 @@ impl<M: Memory> PageStore<M> {
             final(self).minted == old(self).minted,
             final(self).free == old(self).free,
             final(self).heads == old(self).heads,
+            final(self).journal == old(self).journal,
     ))]
     fn measure(&mut self) {
         self.measure_room();
@@ -367,6 +604,7 @@ impl<M: Memory> PageStore<M> {
             final(self).minted == old(self).minted,
             final(self).free == old(self).free,
             final(self).heads == old(self).heads,
+            final(self).journal == old(self).journal,
     ))]
     #[inline]
     fn store<const N: usize>(&mut self, at: u64, data: [u8; N]) {
@@ -381,6 +619,7 @@ impl<M: Memory> PageStore<M> {
             final(self).minted == old(self).minted,
             final(self).free == old(self).free,
             final(self).heads == old(self).heads,
+            final(self).journal == old(self).journal,
     ))]
     fn grow_for(&mut self, end: u32) -> Result<(), WriteError> {
         Region::new(&self.memory).reserve(PageId(end).offset())?;
@@ -547,13 +786,73 @@ impl<M: Memory> PageStore<M> {
     }
 }
 
-/// A store with no pages and no list heads is empty and well formed.
+/// Every extent an open journal notes is one of `a`, each once.
+pub(super) open spec fn noted(a: ISet<Key>, notes: Option<Seq<Extent>>) -> bool {
+    match notes {
+        Some(n) => distinct(n) && forall|i: int| 0 <= i < n.len() ==> a.contains(key(#[trigger] n[i])),
+        None => true,
+    }
+}
+
+/// Noting an extent just allocated keeps the journal noted.
+proof fn lemma_noted_push(a0: ISet<Key>, a1: ISet<Key>, notes: Option<Seq<Extent>>, e: Extent)
+    requires
+        noted(a0, notes),
+        !a0.contains(key(e)),
+        a1 == a0.insert(key(e)),
+    ensures
+        noted(a1, match notes {
+            Some(s) => Some(s.push(e)),
+            None => None::<Seq<Extent>>,
+        }),
+{
+    if let Some(s) = notes {
+        let t = s.push(e);
+        assert forall|i: int| 0 <= i < t.len() implies a1.contains(key(#[trigger] t[i])) by {
+            if i < s.len() {
+                assert(t[i] == s[i]);
+            }
+        }
+        assert forall|i: int, j: int| 0 <= i < j < t.len() implies key(#[trigger] t[i]) != key(#[trigger] t[j]) by {
+            assert(t[i] == s[i]);
+            if j == s.len() {
+                assert(a0.contains(key(s[i])));
+            } else {
+                assert(t[j] == s[j]);
+            }
+        }
+    }
+}
+
+/// Forgetting an extent just released keeps the journal noted.
+proof fn lemma_noted_forget(a0: ISet<Key>, a1: ISet<Key>, before: Option<Seq<Extent>>, after: Option<Seq<Extent>>, e: Extent)
+    requires
+        noted(a0, before),
+        a1 == a0.remove(key(e)),
+        match (before, after) {
+            (Some(s), Some(t)) => distinct(t)
+                && (forall|i: int| 0 <= i < t.len() ==> key(#[trigger] t[i]) != key(e)
+                    && exists|j: int| 0 <= j < s.len() && s[j] == t[i]),
+            (None, None) => true,
+            _ => false,
+        },
+    ensures
+        noted(a1, after),
+{
+    if let (Some(s), Some(t)) = (before, after) {
+        assert forall|i: int| 0 <= i < t.len() implies a1.contains(key(#[trigger] t[i])) by {
+            let j = choose|j: int| 0 <= j < s.len() && s[j] == t[i];
+            assert(a0.contains(key(s[j])));
+        }
+    }
+}
+
 /// Names what a transaction sees of the store: its directory, well formed, and the extents it
 /// has handed out. Trusted: a definition, as `lemma_view` is.
 #[verifier::external_body]
 proof fn lemma_names<M: Memory>(s: &PageStore<M>)
     ensures
-        sound(s) == valid(view(s)),
+        sound(s) == (valid(view(s)) && noted(allocated(view(s)), s.journal.notes())),
         held(s) == allocated(view(s)),
         forall|e: Extent| #[trigger] token(e) == key(e),
         forall|k: Key| #[trigger] contents(s, k) == window(bytes(s), key_start(k), key_len(k) as nat),

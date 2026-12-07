@@ -32,7 +32,7 @@
 //! of `PageStore::format` (`directory`).
 
 #[cfg(verus_keep_ghost)]
-mod batch;
+pub(super) mod batch;
 #[cfg(verus_keep_ghost)]
 mod close;
 #[cfg(verus_keep_ghost)]

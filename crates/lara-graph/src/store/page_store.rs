@@ -99,7 +99,7 @@ mod layout;
 mod record;
 
 use crate::store::corrupt::corrupt;
-use crate::store::memory::{Memory, Region, WriteError};
+use crate::store::memory::{Memory, Region};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 #[cfg(test)]
@@ -634,45 +634,6 @@ impl<M: Memory> PageStore<M> {
             );
             self.write(ByteOffset::new(to.get() + step), bytes);
             done += n;
-        }
-    }
-
-    /// Allocates an extent of `class`.
-    pub(crate) fn allocate(&mut self, class: ByteClass) -> Result<Extent, WriteError> {
-        let pool = self.pool;
-        let extent = allocator::allocate(self, class, pool)?;
-        self.journal.allocated(extent);
-        Ok(extent)
-    }
-
-    /// Allocates `count` extents of `class`, batching the chunk-page record updates: all of
-    /// them, or, on an error, none.
-    pub(crate) fn allocate_many(
-        &mut self,
-        class: ByteClass,
-        count: u32,
-    ) -> Result<Vec<Extent>, WriteError> {
-        let pool = self.pool;
-        let extents = allocator::allocate_many(self, class, pool, count)?;
-        for &extent in &extents {
-            self.journal.allocated(extent);
-        }
-        Ok(extents)
-    }
-
-    /// Notes every extent allocated from now on, until [`Self::settle`].
-    fn journal(&mut self) {
-        self.journal.open();
-    }
-
-    /// Stops noting allocations; with [`journal::Settle::GiveBack`], releases every extent allocated
-    /// since [`Self::journal`] and still held, so that the store holds what it did then.
-    fn settle(&mut self, settle: journal::Settle) {
-        let held = self.journal.close();
-        if settle == journal::Settle::GiveBack {
-            for extent in held {
-                self.release(extent);
-            }
         }
     }
 
