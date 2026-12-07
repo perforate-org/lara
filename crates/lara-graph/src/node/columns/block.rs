@@ -19,7 +19,7 @@
 //! ----------------------------------------
 //! Coding                          ↕ 1 byte    (0 same, 1 bit, 2..=9 bytes 1..=8, 10 whole)
 //! ----------------------------------------
-//! Values plane root               ↕ 7 bytes   (see `crate::bucket::values`)
+//! Values plane root               ↕ 6 bytes   (see `crate::bucket::values`)
 //! ----------------------------------------
 //! Marks extent                    ↕ 6 bytes   (a 64-byte bitmap of the ids present; kind 2)
 //! ----------------------------------------
@@ -33,7 +33,7 @@
 //! ----------------------------------------
 //! Largest value                   ↕ 8 bytes   (at least every value present)
 //! ----------------------------------------
-//! Reserved space                  ↕ 3 bytes
+//! Reserved space                  ↕ 4 bytes
 //! ----------------------------------------
 //! ```
 //!
@@ -86,7 +86,7 @@ pub(crate) fn pages_per_block(width: Width) -> u32 {
     1 + value_pages(width) + values::PAGES_PER_WRITE
 }
 
-const _: () = assert!(ROOT_BYTES == 7 && EXTENT_BYTES == 6);
+const _: () = assert!(ROOT_BYTES == 6 && EXTENT_BYTES == 6);
 
 const KIND_EVERY: u8 = 1;
 const KIND_MARKED: u8 = 2;

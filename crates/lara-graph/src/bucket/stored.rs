@@ -5,10 +5,14 @@
 //! or a run, including one that keeps its values beside its slots (see `descriptor`). A paged
 //! bucket, and one whose values are in a value plane (a run too large for its values beside it,
 //! or one of a label with wide values; never tiny: two inline slots leave no room for them), holds
-//! `Extended`: the extent of a 48-byte header in the page store with the full slot descriptor, the
+//! `Extended`: the extent of a 32-byte header in the page store with the full slot descriptor, the
 //! value plane's root and width, and the target index's root (or a mark that it was dropped while
 //! the node is deleted). Plain buckets pay nothing; an extended one costs one more 32-byte read,
 //! which a paged bucket's scan of at least a page of slots does not notice.
+//!
+//! While a `migrate_values` runs, the header's plane root holds its record instead (kind 3, see
+//! `bucket::values`), and the record the plane reads still use: a migrating bucket's header read
+//! reads the record too.
 //!
 //! # Extended entry
 //!
@@ -23,14 +27,15 @@
 //!
 //! # Header
 //!
-//! A 48-byte extent in the bucket store.
+//! A 32-byte extent in the bucket store.
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0
 //! Full slot descriptor            ↕ 14 bytes
 //! ---------------------------------------- <- Offset 14
-//! Value plane root                ↕ 7 bytes
-//! ---------------------------------------- <- Offset 21
+//! Value plane root, or the        ↕ 6 bytes
+//!   migration record's extent
+//! ---------------------------------------- <- Offset 20
 //! Value width; 0 for none         ↕ 2 bytes
 //! ----------------------------------------
 //! Target index root page          ↕ 4 bytes       (u32::MAX none, u32::MAX - 1 dropped)
@@ -41,16 +46,13 @@
 //! ----------------------------------------
 //! Young index directory page      ↕ 4 bytes       (0 for none; see `target_index::young`)
 //! ----------------------------------------
-//! Migration record extent         ↕ 6 bytes       (top bit set while a `migrate_values` runs;
-//!                                                  zeros for none)
-//! ----------------------------------------
 //! ```
 
 use crate::bucket::descriptor::{
     DESCRIPTOR_BYTES, Descriptor, KIND_HEADER, KIND_SHIFT, LISTED_BYTES, listed_kind,
 };
 use crate::bucket::target_index::Young;
-use crate::bucket::values::{Plane, ROOT_BYTES};
+use crate::bucket::values::{KIND_NO_PLANE, Plane, ROOT_BYTES, root_kind, with_root_kind};
 use crate::bucket::{Index, LabelBucket, Migration, Values};
 use crate::id::{ValueVersion, Width};
 use crate::store::corrupt::corrupt;
@@ -59,35 +61,34 @@ use crate::store::page_store::{ByteClass, EXTENT_BYTES, Extent, PageId, PageStor
 use crate::store::units::ByteOffset;
 
 /// Bytes of a header: descriptor, plane root, width (0 for none), index root page (`u32::MAX`
-/// for none) and depth.
-const HEADER_BYTES: usize = DESCRIPTOR_BYTES + ROOT_BYTES + 2 + 4 + 1 + 1 + 4 + EXTENT_BYTES;
-/// The bit of a migration record's last byte that marks it present.
-const MIGRATING: u8 = 0b1000_0000;
-/// Where in a header the migration record's extent is.
-const AT_MIGRATION: usize = HEADER_BYTES - EXTENT_BYTES;
+/// for none), depth, value version and young directory page.
+const HEADER_BYTES: usize = DESCRIPTOR_BYTES + ROOT_BYTES + 2 + 4 + 1 + 1 + 4;
+/// Where in a header the plane root, or the migration record, is.
+const AT_ROOT: usize = DESCRIPTOR_BYTES;
+/// Where in a header the fields after the plane root are.
+const AT_FIELDS: usize = AT_ROOT + ROOT_BYTES;
 
 /// The record of the migration under way in the bucket `header` heads, if any.
 pub(crate) fn migration_record<M: Memory>(view: &Pages<'_, M>, header: Extent) -> Option<Extent> {
-    let bytes: [u8; EXTENT_BYTES] = view.read_array(migration_at(header));
-    let [.., last] = bytes;
-    (last & MIGRATING != 0).then(|| Extent::decode(bytes))
+    let bytes: [u8; ROOT_BYTES] = view.read_array(root_at(header));
+    (root_kind(bytes) == KIND_NO_PLANE).then(|| Extent::decode(bytes))
 }
 
-/// Points `header` at `record`, or at none: what a new header starts with.
+/// Points `header` at `record`, the migration starting in its bucket, in place of the plane root:
+/// the record holds that root until the migration ends, when the header is written whole again.
 pub(crate) fn set_migration_record<M: Memory>(
     store: &mut PageStore<M>,
     header: Extent,
-    record: Option<Extent>,
+    record: Extent,
 ) {
-    let bytes = record.map_or([0; EXTENT_BYTES], |r| {
-        let [r0, r1, r2, r3, r4, r5] = r.encode();
-        [r0, r1, r2, r3, r4, r5 | MIGRATING]
-    });
-    store.write(migration_at(header), &bytes);
+    store.write(
+        root_at(header),
+        &with_root_kind(record.encode(), KIND_NO_PLANE),
+    );
 }
 
-fn migration_at(header: Extent) -> ByteOffset {
-    let within = u64::try_from(AT_MIGRATION).unwrap_or(0);
+fn root_at(header: Extent) -> ByteOffset {
+    let within = u64::try_from(AT_ROOT).unwrap_or(0);
     ByteOffset::new(header.offset().get() + within)
 }
 const NO_INDEX: u32 = u32::MAX;
@@ -95,8 +96,8 @@ const NO_INDEX: u32 = u32::MAX;
 const NO_YOUNG: u32 = 0;
 const DROPPED_INDEX: u32 = u32::MAX - 1;
 /// The class headers are allocated in.
-pub(crate) const HEADER_CLASS: ByteClass = ByteClass::B48;
-const _: () = assert!(HEADER_BYTES <= 48 && HEADER_BYTES > 32);
+pub(crate) const HEADER_CLASS: ByteClass = ByteClass::B32;
+const _: () = assert!(HEADER_BYTES == 32);
 
 /// A list entry's 10 bytes after its key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,34 +170,14 @@ impl LabelBucket {
         let bytes: [u8; HEADER_BYTES] = view.read_array(header.offset());
         let (d, rest) = bytes.split_at(DESCRIPTOR_BYTES);
         let (root, rest) = rest.split_at(ROOT_BYTES);
-        let [
-            w0,
-            w1,
-            i0,
-            i1,
-            i2,
-            i3,
-            depth,
-            version,
-            y0,
-            y1,
-            y2,
-            y3,
-            m0,
-            m1,
-            m2,
-            m3,
-            m4,
-            m5,
-        ] = <[u8; 12 + EXTENT_BYTES]>::try_from(rest).unwrap_or_else(|_| corrupt("header"));
+        let [w0, w1, i0, i1, i2, i3, depth, version, y0, y1, y2, y3] =
+            <[u8; 12]>::try_from(rest).unwrap_or_else(|_| corrupt("header"));
         let slots = Descriptor::decode(d.try_into().unwrap_or_else(|_| corrupt("header")));
-        let plane = Plane::decode(root.try_into().unwrap_or_else(|_| corrupt("header")));
-        // The record's extent stays in the header (see `migration_record`).
-        let _ = (m0, m1, m2, m3, m4);
-        let migration = if m5 & MIGRATING == 0 {
-            Migration::Idle
+        let root: [u8; ROOT_BYTES] = root.try_into().unwrap_or_else(|_| corrupt("header"));
+        let (plane, migration) = if root_kind(root) == KIND_NO_PLANE {
+            (old_plane(view, Extent::decode(root)), Migration::UnderWay)
         } else {
-            Migration::UnderWay
+            (Plane::decode(root), Migration::Idle)
         };
         let values = Width::new(u16::from_le_bytes([w0, w1])).map(|width| Values {
             plane,
@@ -247,18 +228,43 @@ impl LabelBucket {
         };
         let mut bytes = [0u8; HEADER_BYTES];
         let (d, rest) = bytes.split_at_mut(DESCRIPTOR_BYTES);
-        let (root, rest) = rest.split_at_mut(ROOT_BYTES);
+        let (root, fields) = rest.split_at_mut(ROOT_BYTES);
         d.copy_from_slice(&self.slots.encode());
         root.copy_from_slice(&plane.encode());
         let [w0, w1] = width.to_le_bytes();
         let [i0, i1, i2, i3] = page.to_le_bytes();
         let [y0, y1, y2, y3] = young.to_le_bytes();
-        let (fields, _) = rest.split_at_mut(12);
         fields.copy_from_slice(&[w0, w1, i0, i1, i2, i3, depth, version, y0, y1, y2, y3]);
-        // The migration record's place is written apart (see `set_migration_record`).
-        store.write(header.offset(), bytes.get(..AT_MIGRATION).unwrap_or(&[]));
+        if self
+            .values
+            .is_some_and(|v| v.migration == Migration::UnderWay)
+        {
+            // The plane root's place points at the migration's record (see
+            // `set_migration_record`): the rest is written around it.
+            let (head, tail) = bytes.split_at(AT_ROOT);
+            store.write(header.offset(), head);
+            let at = u64::try_from(AT_FIELDS).unwrap_or(0);
+            store.write(
+                ByteOffset::new(header.offset().get() + at),
+                tail.get(ROOT_BYTES..).unwrap_or(&[]),
+            );
+        } else {
+            store.write(header.offset(), &bytes);
+        }
     }
 }
+
+/// The plane a migration's reads still use, as its record at `record` holds it (see
+/// `store::migrate`). Out of line: only a migrating bucket's header read takes it.
+#[cold]
+#[inline(never)]
+fn old_plane<M: Memory>(view: &Pages<'_, M>, record: Extent) -> Plane {
+    let at = u64::try_from(OLD_PLANE_AT).unwrap_or(0);
+    Plane::decode(view.read_array(ByteOffset::new(record.offset().get() + at)))
+}
+
+/// Where a migration record holds the plane its bucket's reads use (see `store::migrate`).
+pub(crate) const OLD_PLANE_AT: usize = 13;
 
 const _: () = assert!(EXTENT_BYTES < LISTED_BYTES);
 

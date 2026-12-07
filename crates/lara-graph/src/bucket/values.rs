@@ -11,21 +11,22 @@
 //!
 //! # Plane root
 //!
+//! Six bytes; the kind is in the top two bits of the last, the spare bits of an extent's
+//! encoding. Kind 3 is no plane's: a bucket header keeps a migration record there (see
+//! `bucket::stored`).
+//!
 //! ```text
 //! ---------------------------------------- <- Empty
-//! Kind (0)                        ↕ 1 byte
-//! ----------------------------------------
-//! Reserved space                  ↕ 6 bytes
+//! Zeros, kind 0                   ↕ 6 bytes
 //! ---------------------------------------- <- Run: cells 0, 1, … of `width` bytes
-//! Kind (1)                        ↕ 1 byte
-//! ----------------------------------------
-//! Extent                          ↕ 6 bytes
+//! Extent, kind 1 in its spare     ↕ 6 bytes
+//!   bits
 //! ---------------------------------------- <- Table
-//! Kind (2)                        ↕ 1 byte
-//! ----------------------------------------
 //! Root node page id               ↕ 4 bytes
 //! ----------------------------------------
 //! Depth (levels of nodes)         ↕ 1 byte
+//! ----------------------------------------
+//! Kind 2 in the top bits          ↕ 1 byte
 //! ----------------------------------------
 //! ```
 //!
@@ -55,7 +56,7 @@ use crate::input::Order;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{
-    ByteClass, EXTENT_BYTES, Extent, PAGE_BYTES, PageId, PageStore, Pages,
+    ByteClass, EXTENT_BYTES, EXTENT_SPARE_BITS, Extent, PAGE_BYTES, PageId, PageStore, Pages,
 };
 use crate::store::read_buf::ReadBuf;
 use crate::store::units::ByteOffset;
@@ -79,11 +80,26 @@ pub(crate) fn pages_per_moves(width: Width) -> u32 {
 }
 
 /// Bytes of a plane's root.
-pub(crate) const ROOT_BYTES: usize = 7;
+pub(crate) const ROOT_BYTES: usize = EXTENT_BYTES;
 
 const KIND_EMPTY: u8 = 0;
 const KIND_RUN: u8 = 1;
 const KIND_TABLE: u8 = 2;
+/// The kind no plane root has: a bucket header's mark for a migration record in its place.
+pub(crate) const KIND_NO_PLANE: u8 = 3;
+/// Where a root's kind is in its last byte.
+const KIND_SHIFT: u32 = EXTENT_SPARE_BITS.trailing_zeros();
+
+/// The kind of the plane root `bytes`: in its last byte's top bits.
+pub(crate) const fn root_kind(bytes: [u8; ROOT_BYTES]) -> u8 {
+    bytes[ROOT_BYTES - 1] >> KIND_SHIFT
+}
+
+/// `bytes` marked as of `kind`, in the spare bits [`root_kind`] reads.
+pub(crate) const fn with_root_kind(mut bytes: [u8; ROOT_BYTES], kind: u8) -> [u8; ROOT_BYTES] {
+    bytes[ROOT_BYTES - 1] |= kind << KIND_SHIFT;
+    bytes
+}
 
 /// Where a bucket's values are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,27 +127,24 @@ impl Plane {
     /// As the module's Plane root diagram shows.
     pub(crate) fn encode(self) -> [u8; ROOT_BYTES] {
         match self {
-            Self::Empty => [KIND_EMPTY, 0, 0, 0, 0, 0, 0],
-            Self::Run(extent) => {
-                let [e0, e1, e2, e3, e4, e5] = extent.encode();
-                [KIND_RUN, e0, e1, e2, e3, e4, e5]
-            }
+            Self::Empty => [0; ROOT_BYTES],
+            Self::Run(extent) => with_root_kind(extent.encode(), KIND_RUN),
             Self::Table { root, depth } => {
                 let [r0, r1, r2, r3] = root.get().to_le_bytes();
-                [KIND_TABLE, r0, r1, r2, r3, depth, 0]
+                with_root_kind([r0, r1, r2, r3, depth, 0], KIND_TABLE)
             }
             Self::Beside { .. } => corrupt("values beside slots in a header"),
         }
     }
 
     pub(crate) fn decode(bytes: [u8; ROOT_BYTES]) -> Self {
-        let [kind, b1, b2, b3, b4, b5, b6] = bytes;
-        match kind {
+        let [b0, b1, b2, b3, depth, _] = bytes;
+        match root_kind(bytes) {
             KIND_EMPTY => Self::Empty,
-            KIND_RUN => Self::Run(Extent::decode([b1, b2, b3, b4, b5, b6])),
-            KIND_TABLE if (1..=MAX_DEPTH).contains(&b5) => Self::Table {
-                root: PageId::new(u32::from_le_bytes([b1, b2, b3, b4])),
-                depth: b5,
+            KIND_RUN => Self::Run(Extent::decode(bytes)),
+            KIND_TABLE if (1..=MAX_DEPTH).contains(&depth) => Self::Table {
+                root: PageId::new(u32::from_le_bytes([b0, b1, b2, b3])),
+                depth,
             },
             _ => corrupt("value plane"),
         }
@@ -520,7 +533,7 @@ pub(crate) fn extents<M: Memory>(view: &Pages<'_, M>, plane: Plane) -> Vec<Exten
     out
 }
 
-const _: () = assert!(EXTENT_BYTES + 1 == ROOT_BYTES);
+const _: () = assert!(KIND_NO_PLANE << KIND_SHIFT == EXTENT_SPARE_BITS);
 
 #[cfg(test)]
 mod tests;
@@ -530,11 +543,12 @@ mod tests;
 mod proofs {
     use super::*;
 
-    /// Any seven bytes of a known kind decode to a plane root that encodes back to itself.
+    /// Any six bytes of a plane's kind decode to a plane root that encodes back to itself.
     #[kani::proof]
     fn plane_roots_round_trip() {
         let bytes: [u8; ROOT_BYTES] = kani::any();
-        let [kind, _, _, _, _, depth, _] = bytes;
+        let [_, _, _, _, depth, _] = bytes;
+        let kind = root_kind(bytes);
         kani::assume(
             kind == KIND_EMPTY
                 || kind == KIND_RUN

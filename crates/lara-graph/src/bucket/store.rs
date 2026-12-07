@@ -23,7 +23,7 @@ use super::LabelBucket;
 use super::pages_per_half;
 use super::reserved;
 use super::slots;
-use super::stored::{HEADER_CLASS, set_migration_record};
+use super::stored::HEADER_CLASS;
 use super::values::PAGES_PER_WRITE;
 use crate::id::{Position, Width};
 use crate::store::corrupt::corrupt;
@@ -134,14 +134,12 @@ impl<'s, M: Memory> BucketStore<'s, M> {
         bucket
     }
 
-    /// A new header, with no migration record. Kept out of line: a bucket takes one once, and
+    /// A new header. Kept out of line: a bucket takes one once, and
     /// inlined into the insert path it cost each insert about 40 instructions.
     #[cold]
     #[inline(never)]
     fn new_header(&mut self) -> Extent {
-        let header = reserved(self.store.allocate(HEADER_CLASS));
-        set_migration_record(self.store, header, None);
-        header
+        reserved(self.store.allocate(HEADER_CLASS))
     }
 
     fn settle(&mut self, bucket: LabelBucket) -> LabelBucket {
