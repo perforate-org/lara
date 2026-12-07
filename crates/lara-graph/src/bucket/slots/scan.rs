@@ -9,6 +9,7 @@ use crate::store::memory::Memory;
 use crate::store::page_store::Pages;
 use crate::store::read_buf::ReadBuf;
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 use core::ops::ControlFlow;
 
 mod reads;
@@ -220,9 +221,30 @@ fn emit_descending<B>(
     ControlFlow::Continue(())
 }
 
+/// What [`read`] appends for a live edge.
+pub(crate) trait LiveEdge {
+    fn of(at: u32, target: NodeId) -> Self;
+}
+
+/// The edge: its position and target.
+impl LiveEdge for Neighbor {
+    #[inline]
+    fn of(at: u32, target: NodeId) -> Self {
+        Self::new(Position::new(at), target)
+    }
+}
+
+/// The target's index alone.
+impl LiveEdge for u32 {
+    #[inline]
+    fn of(_: u32, target: NodeId) -> Self {
+        target.index()
+    }
+}
+
 /// Appends the bucket's live edges to `out`, in position order: one read for a run; for a
 /// paged bucket, the index and each page that is not all tombstones.
-pub(crate) fn read<M: Memory>(d: &Descriptor, view: &Pages<'_, M>, out: &mut Vec<Neighbor>) {
+pub(crate) fn read<M: Memory, T: LiveEdge>(d: &Descriptor, view: &Pages<'_, M>, out: &mut Vec<T>) {
     out.reserve(usize::try_from(d.live()).unwrap_or(0));
     // Its own loop, like `find`: it compiles to faster code here than going through `visit`.
     scan(
@@ -231,9 +253,24 @@ pub(crate) fn read<M: Memory>(d: &Descriptor, view: &Pages<'_, M>, out: &mut Vec
         Span::all(d, Order::Ascending),
         Window::Page.slots(),
         |first, bytes| {
+            let slots = bytes.as_chunks::<4>().0;
+            // A window without tombstones, the usual one, is extended in one go: an iterator of
+            // known length writes without a capacity check or a branch per slot (`hub_scan_*`
+            // a third cheaper).
+            if slots.iter().all(|&w| w != [0; 4]) {
+                out.extend(slots.iter().enumerate().map(|(i, &w)| {
+                    T::of(
+                        first.wrapping_add(stored_u32(i)),
+                        NodeId::from_complement(
+                            NonZeroU32::new(u32::from_le_bytes(w)).unwrap_or(NonZeroU32::MIN),
+                        ),
+                    )
+                }));
+                return ControlFlow::<()>::Continue(());
+            }
             for (at, slot) in (first..).zip(Slot::decode_all(bytes)) {
                 if let Slot::Live(target) = slot {
-                    out.push(Neighbor::new(Position::new(at), target));
+                    out.push(T::of(at, target));
                 }
             }
             ControlFlow::<()>::Continue(())

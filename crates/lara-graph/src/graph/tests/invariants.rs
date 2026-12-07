@@ -1,6 +1,7 @@
 //! The structural invariants every graph test checks.
 
 use super::*;
+use crate::id::Neighbor;
 use crate::node::labels::set::LabelSet;
 
 /// Every structural invariant: sorted bucket keys a record's filter admits, consistent counts,
@@ -180,7 +181,7 @@ fn check_values<M: Memory, L: Layout>(
         (Descriptor::Paged(_) | Descriptor::Tiny(_) | Descriptor::Run(_), _) => 0,
     };
     let mut expected: BTreeMap<(u32, u32), u32> = BTreeMap::new();
-    let mut live = Vec::new();
+    let mut live: Vec<Neighbor> = Vec::new();
     slots::read(&bucket.slots, &view, &mut live);
     for e in live.iter().filter(|e| e.position().index() < end) {
         let key = (e.node().index(), e.position().index() / target_index::BLOCK);
@@ -231,7 +232,7 @@ fn check_bucket<M: Memory, L: Layout>(
     owned: &mut BTreeSet<(u32, u64, u8)>,
 ) -> Vec<u32> {
     let view = g.pages.pages();
-    let mut out = Vec::new();
+    let mut out: Vec<Neighbor> = Vec::new();
     slots::read(d, &view, &mut out);
     assert_eq!(u32::try_from(out.len()).unwrap(), d.live(), "live count");
     assert!(d.live() <= d.stored());
