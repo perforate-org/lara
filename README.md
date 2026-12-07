@@ -135,7 +135,8 @@ was changed.
 For an empty graph with nodes and widths already declared, `bulk_load` builds every bucket and
 its target index in one pass. Within a bucket, positions follow input order. It returns
 `Error::NotEmpty` if the graph already holds edges. It is much cheaper than `add_edges` for the
-same edges.
+same edges. Off the IC, the `parallel` feature adds `bulk_load_parallel`, which sorts the edges into
+their buckets on several threads and builds the same graph byte for byte.
 
 `BatchError::Unchanged` means no element was applied. `BatchError::PartiallyApplied` means the
 elements before `index` were applied; only `add_edges` can return it. A canister can turn a partial batch into an all-or-none

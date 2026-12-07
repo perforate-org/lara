@@ -18,6 +18,8 @@ default = []
 # Every ic-stable-structures memory (a `VirtualMemory` from a `MemoryManager`, say) is a
 # lara-graph memory.
 ic-stable-structures = ["dep:ic-stable-structures"]
+# `Graph::bulk_load_parallel`: a bulk load that sorts its edges on several threads. Needs `std`.
+parallel = []
 # Verification builds only (`just verus`): the real Verus macros and vstd. A plain build reads
 # the proved core as ordinary Rust.
 verus = ["dep:vstd"]

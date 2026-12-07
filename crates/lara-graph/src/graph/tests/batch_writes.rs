@@ -676,3 +676,107 @@ fn set_edge_values_through_a_directed_self_loop() {
     assert_eq!(value_of(&g, out.other()), Ok(Some(vec![2; 4])));
     assert_eq!(value_of(&g, into.canonical()), Ok(Some(vec![3; 4])));
 }
+
+/// `bulk_load_parallel` against `bulk_load`: the same bytes in every memory and the same halves,
+/// on any number of threads.
+#[cfg(feature = "parallel")]
+mod parallel {
+    use super::*;
+    use core::num::NonZeroUsize;
+
+    /// Every byte of `backing`'s memories.
+    fn bytes(backing: &Backing) -> Vec<Vec<u8>> {
+        backing
+            .memories
+            .iter()
+            .map(|memory| {
+                let mut bytes = vec![0u8; usize::try_from(memory.size() * PAGE_SIZE).unwrap()];
+                memory.read(0, &mut bytes);
+                bytes
+            })
+            .collect()
+    }
+
+    /// Loads `edges` into a graph of `nodes` nodes, the first `retired` of them deleted or being
+    /// deleted, with label 1's edges four bytes wide: on one thread, or on `threads` in parallel.
+    fn load(nodes: u32, edges: &[Edge<'_>], threads: Option<usize>) -> (Vec<Vec<u8>>, Vec<Halves>) {
+        let backing = Backing::default();
+        let mut g = backing.create(nodes);
+        g.declare_width(l(1), Width::new(4).unwrap()).unwrap();
+        g.begin_delete(v(nodes - 1)).unwrap();
+        g.begin_delete(v(nodes - 2)).unwrap();
+        g.delete_step(v(nodes - 2), NonZeroU32::MIN).unwrap();
+        let halves = match threads {
+            None => g.bulk_load(edges),
+            Some(threads) => g.bulk_load_parallel(edges, NonZeroUsize::new(threads).unwrap()),
+        }
+        .unwrap();
+        check(&g);
+        drop(g);
+        (bytes(&backing), halves)
+    }
+
+    /// Edges over `nodes` nodes, three of them hubs with indexed buckets, in a mixed order: directed
+    /// and undirected, self-loops of both, over `labels` labels, label 1 with values. Hubs take two
+    /// labels, so that their buckets fit a list at test scale.
+    fn edges(nodes: u32, labels: u16, value: &[u8; 4]) -> Vec<Edge<'_>> {
+        let live = nodes - 2;
+        (0..30_000u32)
+            .map(|i| {
+                let hub = i % 3 == 0;
+                let label =
+                    l(u16::try_from(i * 7 % u32::from(if hub { 2 } else { labels })).unwrap());
+                let from = if hub { v(i / 3 % 3) } else { v(i * 13 % live) };
+                let to = if i % 97 == 0 {
+                    from
+                } else {
+                    v(i * 7919 % live)
+                };
+                let edge = if i % 5 == 0 {
+                    Edge::undirected(from, label, to)
+                } else {
+                    Edge::directed(from, label, to)
+                };
+                if label == l(1) {
+                    edge.value(value)
+                } else {
+                    edge
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bulk_load_parallel_matches_bulk_load() {
+        let value = [1, 2, 3, 4];
+        // Nodes over three ranges; labels grouped by label and not.
+        for (nodes, labels) in [(9000u32, 3u16), (9000, 20), (100, 2)] {
+            let edges = edges(nodes, labels, &value);
+            let one = load(nodes, &edges, None);
+            for threads in [1, 2, 3, 8] {
+                let parallel = load(nodes, &edges, Some(threads));
+                assert!(
+                    one.1 == parallel.1,
+                    "{nodes} nodes, {labels} labels, {threads} threads: halves"
+                );
+                assert!(
+                    one.0 == parallel.0,
+                    "{nodes} nodes, {labels} labels, {threads} threads: bytes"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bulk_load_parallel_checks_as_bulk_load() {
+        let backing = Backing::default();
+        let mut g = backing.create(4);
+        let threads = NonZeroUsize::new(2).unwrap();
+        assert_eq!(g.bulk_load_parallel(&[], threads), Ok(Vec::new()));
+        let error = g.bulk_load_parallel(&[Edge::directed(v(0), l(0), v(9))], threads);
+        assert_eq!(error, Err(Error::UnknownNode(v(9))));
+        insert(&mut g, v(0), l(0), v(1));
+        let error = g.bulk_load_parallel(&[Edge::directed(v(0), l(0), v(1))], threads);
+        assert_eq!(error, Err(Error::NotEmpty));
+    }
+}
