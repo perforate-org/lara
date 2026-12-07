@@ -82,7 +82,7 @@ impl Writer {
 
 /// Bits a Rice code of `value` takes.
 pub(super) fn rice_len(value: u32, k: u32) -> usize {
-    usize::try_from((value >> k) + 1 + k).unwrap_or(usize::MAX)
+    usize::try_from(u64::from(value >> k) + 1 + u64::from(k)).unwrap_or(usize::MAX)
 }
 
 /// Reads bits written by [`Writer`] from input followed by [`PADDING`] bytes.

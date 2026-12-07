@@ -314,3 +314,30 @@ fn long_segment_codes_are_walked() {
 }
 
 mod in_place;
+
+/// A posting far past a segment coded with Rice parameter zero, added alone: the segment is coded
+/// afresh rather than raised in place into a code longer than a leaf.
+#[test]
+fn a_far_posting_after_a_dense_segment_is_coded_afresh() {
+    let mut store = PageStore::format(VecMemory::new()).unwrap();
+    let mut model = BTreeMap::new();
+    let dense: Vec<Change> = (0..24)
+        .map(|t| Change {
+            key: (t, 0),
+            delta: 1,
+        })
+        .collect();
+    let mut root = apply_reserved(&mut store, None, &dense).unwrap();
+    for c in &dense {
+        model.insert(c.key, 1);
+    }
+    for far in [1 << 20, u32::MAX - 1] {
+        let change = Change {
+            key: (far, 0),
+            delta: 1,
+        };
+        root = apply_reserved(&mut store, root, &[change]).unwrap();
+        model.insert(change.key, 1);
+        check(&store, root, &model);
+    }
+}

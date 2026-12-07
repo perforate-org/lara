@@ -18,6 +18,13 @@ const SEGMENT_TARGET: usize = 24;
 /// Postings a segment may grow to before it is cut.
 const SEGMENT_MAX: usize = 2 * SEGMENT_TARGET;
 const MAX_K: u32 = 24;
+/// The longest code a segment may have: one that fits a leaf alone, with a length in bits that
+/// its entry's field holds (`PACKED`).
+const MAX_CODE_BITS: usize = {
+    let leaf = (super::CAPACITY - super::HEAD_BYTES - ENTRY_BYTES) * 8;
+    let field = (1 << 15) - 1;
+    if leaf < field { leaf } else { field }
+};
 /// Bytes of code up to which a walk reads a segment onto the stack.
 const STACK_CODE: usize = 248;
 
