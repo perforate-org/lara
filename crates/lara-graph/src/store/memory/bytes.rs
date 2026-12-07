@@ -1,7 +1,7 @@
 //! Reads and writes of a memory held as bytes in the heap: what [`VecMemory`](super::VecMemory)
 //! and [`FrozenMemory`](super::FrozenMemory) share.
 
-use super::{LINE_BYTES, Prefetch, assume_init};
+use super::{Prefetch, assume_init};
 use core::mem::MaybeUninit;
 
 /// Copies `buf.len()` bytes of `bytes` at `offset` into `buf`.
@@ -76,7 +76,7 @@ pub(super) fn prefetch_lines(bytes: &[u8], offset: u64, lines: u32) {
         let at = usize::try_from(offset).unwrap_or(usize::MAX);
         let first = bytes.as_ptr().wrapping_add(at);
         for line in 0..lines {
-            let step = usize::try_from(u64::from(line) * LINE_BYTES).unwrap_or(usize::MAX);
+            let step = usize::try_from(u64::from(line) * super::LINE_BYTES).unwrap_or(usize::MAX);
             let line = first.wrapping_add(step).cast::<i8>();
             #[expect(unsafe_code, reason = "a prefetch hint, which reads nothing")]
             // SAFETY: a prefetch is a hint: it never faults and never reads into the program, so

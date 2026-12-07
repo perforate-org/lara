@@ -6,7 +6,7 @@
 use crate::bucket::LabelBucket;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::Descriptor;
-use crate::bucket::slots::{self, Span, Window};
+use crate::bucket::slots;
 use crate::bucket::store::visit_joined;
 use crate::bucket::stored::Stored;
 use crate::edge::Widths;
@@ -107,7 +107,7 @@ impl<S: GraphMemories> BatchView<'_, S> {
         order: Order,
         f: impl FnMut(Neighbor) -> ControlFlow<B>,
     ) -> Option<B> {
-        slots::visit(slots, &self.pages, Span::all(slots, order), Window::Page, f)
+        slots::visit_all(slots, &self.pages, order, f)
     }
 
     /// The live target at `at` of `slots`, if any.

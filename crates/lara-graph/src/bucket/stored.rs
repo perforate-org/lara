@@ -137,6 +137,9 @@ impl Stored {
         }
     }
 
+    /// Inlined off wasm only: natively it saves a bucket read about 7 instructions of 228, while
+    /// on the IC, inlined into every lookup, it cost reads 2-23 % (`degree_absent_label_1024`).
+    #[cfg_attr(not(target_family = "wasm"), inline)]
     pub(crate) fn decode(bytes: [u8; LISTED_BYTES]) -> Self {
         if listed_kind(&bytes) == KIND_HEADER {
             let [.., e0, e1, e2, e3, e4, e5] = bytes;
