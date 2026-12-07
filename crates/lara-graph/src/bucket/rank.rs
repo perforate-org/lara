@@ -26,11 +26,12 @@
 //!   and any rewrite that keeps the live entries in order (compaction) leave the buckets paired,
 //!   and leave every other node's entries as they were.
 //! - [`reusable_hole`] returns the first hole after the last entry to its target, or none; and
-//!   [`extend_hole`], fed a bucket's words a window at a time in order, returns the same
-//!   (`answers`).
+//!   [`extend_hole`], fed a bucket's slot bytes a window at a time in order, returns the same
+//!   (`answers`), each slot read as the word `slot_word` names.
 //!
-//! Trusted, not proved: that the words read are the bucket's, that a paged bucket's target index
-//! knows its last entry to a node, and that compaction collects the live entries in position order.
+//! Trusted, not proved: that the words read are the bucket's (`word_of` reads the word `slot_word`
+//! names), that a paged bucket's target index knows its last entry to a node, and that compaction
+//! collects the live entries in position order.
 //! The graph-level bookkeeping (both halves added and removed together) is the model's premise.
 
 #[cfg(verus_keep_ghost)]
@@ -641,15 +642,40 @@ pub(crate) fn reusable_hole(words: &[u32], target: u32) -> Option<usize> {
     hole
 }
 
-/// [`reusable_hole`] for words given a window at a time, in order: the answer `hole` for the
-/// `seen` words before `words`, carried on to them. A run is searched a stack window at a time so.
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The word stored slot bytes `s` hold, little-endian.
+pub(crate) uninterp spec fn slot_word(s: [u8; 4]) -> u32;
+
+/// The words stored slots `s` hold.
+pub(crate) open spec fn slot_words(s: Seq<[u8; 4]>) -> Seq<u32> {
+    s.map_values(|x: [u8; 4]| slot_word(x))
+}
+
+} // verus!
+
+/// The word `slot` holds. Trusted: a definition of `slot_word`.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == slot_word(slot),
+))]
+#[inline]
+const fn word_of(slot: [u8; 4]) -> u32 {
+    u32::from_le_bytes(slot)
+}
+
+/// [`reusable_hole`] for slots given a window at a time, in order, as the memory stores them:
+/// the answer `hole` for the `seen` words before `slots`, carried on to them. A run is searched
+/// a stack window at a time so, its bytes read straight in.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         target != TOMBSTONE,
-        seen + words@.len() <= usize::MAX,
+        seen + slots@.len() <= usize::MAX,
     ensures
         forall|w: Seq<u32>| w.len() == seen && #[trigger] answers(w, target, hole)
-            ==> answers(w + words@, target, r),
+            ==> answers(w + slot_words(slots@), target, r),
 ))]
 #[expect(
     clippy::indexing_slicing,
@@ -658,7 +684,7 @@ pub(crate) fn reusable_hole(words: &[u32], target: u32) -> Option<usize> {
 pub(crate) fn extend_hole(
     hole: Option<usize>,
     seen: usize,
-    words: &[u32],
+    slots: &[[u8; 4]],
     target: u32,
 ) -> Option<usize> {
     let mut hole = hole;
@@ -666,27 +692,30 @@ pub(crate) fn extend_hole(
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost start = hole;
+        let ghost words = slot_words(slots@);
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            i <= words@.len(),
+            i <= slots@.len(),
+            words == slot_words(slots@),
             target != TOMBSTONE,
-            seen + words@.len() <= usize::MAX,
+            seen + slots@.len() <= usize::MAX,
             forall|w: Seq<u32>| w.len() == seen && #[trigger] answers(w, target, start)
-                ==> answers(w + words@.take(i as int), target, hole),
-        decreases words@.len() - i,
+                ==> answers(w + words.take(i as int), target, hole),
+        decreases slots@.len() - i,
     ))]
-    while i < words.len() {
-        let word = words[i];
+    while i < slots.len() {
+        let word = word_of(slots[i]);
         #[cfg(verus_keep_ghost)]
         proof! {
+            assert(words[i as int] == word);
             assert forall|w: Seq<u32>| w.len() == seen && #[trigger] answers(w, target, start)
-                implies answers(w + words@.take(i + 1), target,
+                implies answers(w + words.take(i + 1), target,
                     if word == TOMBSTONE {
                         if hole is Some { hole } else { Some((seen + i) as usize) }
                     } else if word == target { None } else { hole }) by {
-                let p = w + words@.take(i as int);
-                assert(p.push(word) =~= w + words@.take(i + 1));
+                let p = w + words.take(i as int);
+                assert(p.push(word) =~= w + words.take(i + 1));
                 lemma_answers_push(p, target, hole, word);
             }
         }
@@ -701,7 +730,7 @@ pub(crate) fn extend_hole(
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(words@.take(i as int) =~= words@);
+        assert(words.take(i as int) =~= words);
     }
     hole
 }
@@ -738,8 +767,9 @@ mod tests {
 
     /// [`extend_hole`] over `words`, `window` at a time.
     fn windowed(words: &[u32], window: usize, target: u32) -> Option<usize> {
+        let slots: Vec<[u8; 4]> = words.iter().map(|w| w.to_le_bytes()).collect();
         let (mut hole, mut seen) = (None, 0);
-        for chunk in words.chunks(window) {
+        for chunk in slots.chunks(window) {
             hole = extend_hole(hole, seen, chunk, target);
             seen += chunk.len();
         }
