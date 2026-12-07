@@ -54,28 +54,22 @@ fn check_visits(
     (low, end): (u32, u32),
 ) {
     let zeros = vec![0u8; usize::from(width.get())];
-    for descending in [false, true] {
+    for order in [Order::Ascending, Order::Descending] {
         let mut seen: Vec<(u32, Vec<u8>)> = Vec::new();
-        visit(
-            view,
-            plane,
-            width,
-            (low, end, descending),
-            |first, bytes| {
-                for (i, cell) in bytes.chunks(usize::from(width.get())).enumerate() {
-                    seen.push((first + u32::try_from(i).unwrap(), cell.to_vec()));
-                }
-                ControlFlow::<()>::Continue(())
-            },
-        );
-        if descending {
+        visit(view, plane, width, (low, end, order), |first, bytes| {
+            for (i, cell) in bytes.chunks(usize::from(width.get())).enumerate() {
+                seen.push((first + u32::try_from(i).unwrap(), cell.to_vec()));
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        if order == Order::Descending {
             // Chunks come highest first; restore position order.
             seen.sort_by_key(|(p, _)| *p);
         }
         let want: Vec<(u32, Vec<u8>)> = (low..end)
             .map(|p| (p, model.get(&p).cloned().unwrap_or_else(|| zeros.clone())))
             .collect();
-        assert_eq!(seen, want, "visit, descending {descending}");
+        assert_eq!(seen, want, "visit, {order:?}");
     }
 }
 

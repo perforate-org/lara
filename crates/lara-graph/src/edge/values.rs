@@ -128,22 +128,16 @@ impl<M: Memory> EdgeView<'_, M> {
         let plane = bucket.cells().map_or(Plane::Empty, |c| c.plane);
         let descending = order == Order::Descending;
         for (low, high) in ranges {
-            let flow = values::visit(
-                &view,
-                plane,
-                width,
-                (low, high, descending),
-                |first, bytes| {
-                    let cells = bytes.chunks_exact(w).enumerate();
-                    let mut emit =
-                        |(i, cell): (usize, &[u8])| f(Position::new(first + stored_u32(i)), cell);
-                    if descending {
-                        cells.rev().try_for_each(&mut emit)
-                    } else {
-                        cells.into_iter().try_for_each(&mut emit)
-                    }
-                },
-            );
+            let flow = values::visit(&view, plane, width, (low, high, order), |first, bytes| {
+                let cells = bytes.chunks_exact(w).enumerate();
+                let mut emit =
+                    |(i, cell): (usize, &[u8])| f(Position::new(first + stored_u32(i)), cell);
+                if descending {
+                    cells.rev().try_for_each(&mut emit)
+                } else {
+                    cells.into_iter().try_for_each(&mut emit)
+                }
+            });
             if flow.is_some() {
                 return flow;
             }
@@ -179,22 +173,16 @@ pub(crate) fn visit_joined<M: Memory, B>(
     let w = usize::from(width.get());
     let descending = order == Order::Descending;
     let mut visit_range = |(low, high): (u32, u32)| {
-        values::visit(
-            view,
-            plane,
-            width,
-            (low, high, descending),
-            |first, bytes| {
-                let span = Span::new(first, first + stored_u32(bytes.len() / w), order);
-                match slots::visit(slots, view, span, Window::Page, |e| {
-                    let at = usize::try_from(e.position().index() - first).unwrap_or(0) * w;
-                    f(e, bytes.get(at..at + w).unwrap_or(&[]))
-                }) {
-                    Some(done) => ControlFlow::Break(done),
-                    None => ControlFlow::Continue(()),
-                }
-            },
-        )
+        values::visit(view, plane, width, (low, high, order), |first, bytes| {
+            let span = Span::new(first, first + stored_u32(bytes.len() / w), order);
+            match slots::visit(slots, view, span, Window::Page, |e| {
+                let at = usize::try_from(e.position().index() - first).unwrap_or(0) * w;
+                f(e, bytes.get(at..at + w).unwrap_or(&[]))
+            }) {
+                Some(done) => ControlFlow::Break(done),
+                None => ControlFlow::Continue(()),
+            }
+        })
     };
     // A paged bucket skips its all-dead slot pages' values too.
     if !matches!(slots, Descriptor::Paged(_)) {
@@ -261,7 +249,7 @@ pub(super) fn values_into<M: Memory>(
                 pages,
                 cells.plane,
                 cells.width,
-                (start, end, false),
+                (start, end, Order::Ascending),
                 |_, bytes| {
                     out.extend_from_slice(bytes);
                     ControlFlow::Continue(())

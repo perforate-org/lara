@@ -15,7 +15,7 @@
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0
-//! Chunk table root (a plane root) ↕ 6 bytes
+//! Chunk table root (a plane root) ↕ 7 bytes
 //! ----------------------------------------
 //! Nodes with the label            ↕ 4 bytes
 //! ----------------------------------------
@@ -36,6 +36,7 @@
 
 use crate::bucket::values::{self, PAGES_PER_WRITE, Plane, ROOT_BYTES};
 use crate::id::{NodeId, NodeLabel, Width};
+use crate::input::Order;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{PageStore, Pages};
@@ -187,7 +188,7 @@ pub(crate) fn visit<M: Memory, B>(
         view,
         cell.chunks,
         width(CHUNK_CELL),
-        (first, end, false),
+        (first, end, Order::Ascending),
         |at, bytes| {
             (at..)
                 .zip(bytes.as_chunks::<CHUNK_CELL>().0)
@@ -226,7 +227,7 @@ pub(crate) fn labels<M: Memory>(view: &Pages<'_, M>, dir: Plane) -> Vec<(NodeLab
         view,
         dir,
         width(LABEL_CELL),
-        (0, 1 << 16, false),
+        (0, 1 << 16, Order::Ascending),
         |at, bytes| {
             for (label, raw) in (at..).zip(bytes.as_chunks::<LABEL_CELL>().0) {
                 let [.., c0, c1, c2, c3] = *raw;

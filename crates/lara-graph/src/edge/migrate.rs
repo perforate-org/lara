@@ -16,7 +16,7 @@
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0
-//! New value plane root            ↕ 6 bytes   (see `bucket::values`)
+//! New value plane root            ↕ 7 bytes   (see `bucket::values`)
 //! ----------------------------------------
 //! New width                       ↕ 2 bytes
 //! ----------------------------------------
@@ -24,7 +24,7 @@
 //! ----------------------------------------
 //! First position not rewritten    ↕ 4 bytes
 //! ----------------------------------------
-//! Reserved space                  ↕ 3 bytes
+//! Reserved space                  ↕ 2 bytes
 //! ----------------------------------------
 //! ```
 
