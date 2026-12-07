@@ -92,6 +92,7 @@ mod allocator;
 mod class;
 mod directory;
 mod journal;
+mod journaled;
 mod layout;
 mod record;
 
@@ -115,7 +116,7 @@ use layout::{GROUP_SLOTS, HEADER_BYTES, PAGES_PER_GROUP, RECORD_BYTES};
 use record::PageRecord;
 
 use journal::Journal;
-pub(crate) use journal::Settle;
+pub(crate) use journaled::{HoldsPages, Journaled};
 pub(crate) use record::Pool;
 #[cfg(test)]
 use record::decode_link;
@@ -632,12 +633,16 @@ impl<M: Memory> PageStore<M> {
         Ok(extent)
     }
 
-    /// Allocates up to `count` extents of `class`, batching the chunk-page record updates.
+    /// Allocates `count` extents of `class`, batching the chunk-page record updates: all of
+    /// them, or, on an error, none.
     pub(crate) fn allocate_many(
         &mut self,
         class: ByteClass,
         count: u32,
     ) -> Result<Vec<Extent>, WriteError> {
+        // All or nothing: room for every page the batch could take first, so that it cannot run
+        // out part way through, leaving the extents taken before allocated and unreturned.
+        self.reserve(count.div_ceil(u32::from(class.per_page())))?;
         let pool = self.pool;
         let extents = allocator::allocate_many(self, class, pool, count)?;
         for &extent in &extents {
@@ -647,15 +652,15 @@ impl<M: Memory> PageStore<M> {
     }
 
     /// Notes every extent allocated from now on, until [`Self::settle`].
-    pub(crate) fn journal(&mut self) {
+    fn journal(&mut self) {
         self.journal.open();
     }
 
-    /// Stops noting allocations; with [`Settle::GiveBack`], releases every extent allocated
+    /// Stops noting allocations; with [`journal::Settle::GiveBack`], releases every extent allocated
     /// since [`Self::journal`] and still held, so that the store holds what it did then.
-    pub(crate) fn settle(&mut self, settle: Settle) {
+    fn settle(&mut self, settle: journal::Settle) {
         let held = self.journal.close();
-        if settle == Settle::GiveBack {
+        if settle == journal::Settle::GiveBack {
             for extent in held {
                 self.release(extent);
             }

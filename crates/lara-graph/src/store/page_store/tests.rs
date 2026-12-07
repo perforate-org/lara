@@ -395,3 +395,25 @@ fn class_codes_match_the_class_tables() {
     }
     assert_eq!(CLASS_BYTES.get(13), Some(&4096));
 }
+
+#[test]
+fn a_batch_that_runs_out_of_memory_allocates_nothing() {
+    let backing = Backing::default();
+    let mut store = backing.create();
+    let small = class(16);
+    // One extent makes the memory grow; then it may grow no further.
+    let first = store.allocate(small).unwrap();
+    backing.memory.cap(backing.memory.size());
+    let per_page = u32::from(small.per_page());
+    let room = store.room - store.minted();
+    assert!(room > 0, "pages left before the cap");
+    // More extents than the pages left hold: some pages fill before the batch fails.
+    let error = store.allocate_many(small, per_page * (room + 2));
+    assert!(error.is_err());
+    check(&store, &[first]);
+    // What was left can still be taken.
+    let rest = store.allocate_many(small, per_page * room).unwrap();
+    let mut live = rest;
+    live.push(first);
+    check(&store, &live);
+}

@@ -22,7 +22,7 @@ struct Held {
 
 /// How a journaled write ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Settle {
+pub(super) enum Settle {
     /// It succeeded: its allocations stay.
     Keep,
     /// It failed: every extent it allocated and still holds goes back.
