@@ -37,7 +37,7 @@ pub(crate) mod set;
 use crate::bucket::values::Plane;
 use crate::id::{NodeId, NodeLabel};
 use crate::store::corrupt::reservation_exceeded;
-use crate::store::memory::{Memory, PAGE_SIZE, Region, WriteError};
+use crate::store::memory::{FrozenMemory, Memory, PAGE_SIZE, Region, WriteError};
 use crate::store::page_store::{PageStore, Pages};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
@@ -85,6 +85,11 @@ impl<M: Memory> LabelStore<M> {
             postings,
             room,
         }
+    }
+
+    /// A frozen copy of the memory.
+    pub(crate) fn freeze(&self) -> FrozenMemory {
+        FrozenMemory::copy_of(&self.memory)
     }
 
     pub(crate) fn into_memory(self) -> M {

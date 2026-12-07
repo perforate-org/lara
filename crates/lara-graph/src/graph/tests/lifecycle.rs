@@ -203,3 +203,50 @@ fn keeps_layout<L: Layout, Other: Layout>() {
         assert!(matches!(result, Err(InitError::UnsupportedLayout(7))));
     }
 }
+
+/// A graph frozen without a copy and thawed again is the same graph, byte for byte, and can be
+/// written again; a frozen copy keeps its bytes while the graph goes on being written.
+#[test]
+fn freezing_keeps_the_graph() {
+    let backing = Backing::default();
+    let mut g = backing.create(40);
+    g.declare_width(l(1), Width::new(4).unwrap()).unwrap();
+    for i in 0..400u32 {
+        let edge = Edge::directed(v(i % 7), l(u16::try_from(i % 2).unwrap()), v(i % 40));
+        if i % 2 == 1 {
+            g.add_edge(edge.value(&i.to_le_bytes())).unwrap();
+        } else {
+            g.add_edge(edge).unwrap();
+        }
+    }
+    let copy = FrozenGraph::copy_of(&g);
+    let before = edges_on(&copy, v(0), l(0), Direction::Outgoing);
+    g.add_edge(Edge::directed(v(0), l(0), v(39))).unwrap();
+    assert_eq!(edges_on(&copy, v(0), l(0), Direction::Outgoing), before);
+    check(&copy);
+    drop(copy);
+
+    let bytes = |memories: &Memories<VecMemory>| {
+        [&memories.nodes, &memories.pages, &memories.node_labels]
+            .into_iter()
+            .chain(memories.proxies.as_ref())
+            .map(|memory| {
+                let mut bytes = vec![0u8; usize::try_from(memory.size() * PAGE_SIZE).unwrap()];
+                memory.read(0, &mut bytes);
+                bytes
+            })
+            .collect::<Vec<_>>()
+    };
+    let memories = g.into_memories();
+    let want = bytes(&memories);
+    let frozen = FrozenGraph::from(TestGraph::load(memories));
+    let shared = frozen.clone();
+    check(&shared);
+    drop(shared);
+    let mut thawed = frozen.thaw();
+    let memories = thawed.into_memories();
+    assert_eq!(bytes(&memories), want);
+    thawed = Graph::load(memories);
+    thawed.add_edge(Edge::directed(v(1), l(0), v(2))).unwrap();
+    check(&thawed);
+}

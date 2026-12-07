@@ -6,7 +6,7 @@
 /// How a graph's node records hold its nodes' label buckets: [`Compact`] or [`Inline`], a type
 /// parameter of [`crate::Graph`], written into the nodes memory when the graph is formatted and
 /// checked when it is opened.
-pub trait Layout: sealed::Sealed + Copy + Eq + core::fmt::Debug + 'static {}
+pub trait Layout: sealed::Sealed + Copy + Eq + core::fmt::Debug + Send + Sync + 'static {}
 
 /// Eight bytes a node; every node's buckets are listed in the page store, so finding one reads
 /// the record, then the list. The least memory for a graph whose nodes have buckets of several

@@ -56,7 +56,7 @@ use crate::id::NodeId;
 use crate::node::layout::{Layout, RecordLayout};
 use crate::node::record::{COMPACT_BYTES, RECORD_BYTES, Record, record_bytes};
 use crate::store::corrupt::corrupt;
-use crate::store::memory::{Memory, Region, WriteError};
+use crate::store::memory::{FrozenMemory, Memory, Region, WriteError};
 use crate::store::units::ByteOffset;
 use core::marker::PhantomData;
 
@@ -132,6 +132,12 @@ impl<M: Memory, P: Memory, L: Layout> NodeStore<M, P, L> {
             version,
             layout: PhantomData,
         }
+    }
+
+    /// Frozen copies of the nodes memory and the proxies memory.
+    pub(crate) fn freeze(&self) -> (FrozenMemory, Option<FrozenMemory>) {
+        let proxies = self.proxies.as_ref().map(FrozenMemory::copy_of);
+        (FrozenMemory::copy_of(&self.memory), proxies)
     }
 
     /// The nodes memory and the proxies memory back.

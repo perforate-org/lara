@@ -99,7 +99,7 @@ mod layout;
 mod record;
 
 use crate::store::corrupt::corrupt;
-use crate::store::memory::{Memory, Region};
+use crate::store::memory::{FrozenMemory, Memory, Region};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 #[cfg(test)]
@@ -518,6 +518,11 @@ impl<M: Memory> PageStore<M> {
         let minted =
             u32::from_le_bytes(Region::new(&memory).read_array(ByteOffset::new(AT_MINTED)));
         Ok(Self::with_header(memory, minted))
+    }
+
+    /// A frozen copy of the memory.
+    pub(crate) fn freeze(&self) -> FrozenMemory {
+        FrozenMemory::copy_of(&self.memory)
     }
 
     /// The memory back, as it was given.
