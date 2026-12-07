@@ -132,10 +132,13 @@ pub(crate) use listed::Listed;
 
 /// Bytes per list entry.
 const ENTRY_BYTES: usize = 2 + LISTED_BYTES;
-/// Entries a flat list or a leaf holds: as many as a count byte can take but for 255 ([`TIERED`]),
-/// 254 of the 341 a page has room for. Tests use a handful so that lists tier early.
-const LEAF_ENTRIES: usize = crate::store::scale::Scale::pick(8, 254);
-const _: () = assert!(LEAF_ENTRIES * ENTRY_BYTES <= 4096);
+/// Entries a flat list holds: as many as a count byte can take but for 255 ([`TIERED`]). Tests use
+/// a handful so that lists tier early.
+const FLAT_ENTRIES: usize = crate::store::scale::Scale::pick(8, 254);
+/// Entries a tiered list's leaf holds: as many as a page has room for. Tests use a few more than a
+/// flat list, so that a list can tier down to one leaf too large for a flat one.
+const LEAF_ENTRIES: usize = crate::store::scale::Scale::pick(10, 4096 / ENTRY_BYTES);
+const _: () = assert!(LEAF_ENTRIES * ENTRY_BYTES <= 4096 && FLAT_ENTRIES < LEAF_ENTRIES);
 const _: () = assert!(crate::store::page_store::PAGE_BYTES == 4096);
 /// Pages one [`add`] can take from the store: tiering takes two leaves and a top.
 pub(crate) const PAGES_PER_ADD: u32 = 3;
@@ -156,7 +159,7 @@ pub(crate) const RECORD_BITS: u8 = 0b1100_0000;
 /// The count byte that marks a tiered list; flat counts stay below it.
 const TIERED: u8 = u8::MAX;
 // Flat counts never reach [`TIERED`] (0xFF).
-const _: () = assert!(LEAF_ENTRIES < 0xFF);
+const _: () = assert!(FLAT_ENTRIES < 0xFF);
 
 const DIRECTION_OUTGOING: u8 = 0;
 const DIRECTION_INCOMING: u8 = 1;
@@ -582,15 +585,16 @@ pub(crate) fn buckets<M: Memory, L: Layout>(
 }
 
 /// Panics unless the list's shape is within its limits in a record of `layout`: inline entries
-/// are ones the record holds and a flat list's are not, a flat list or each leaf holds 1 to
-/// [`LEAF_ENTRIES`] entries, and a tiered list has 2 to `TOP_ENTRIES` leaves (test checks).
+/// are ones the record holds and a flat list's are not, a flat list holds 1 to [`FLAT_ENTRIES`]
+/// entries and each leaf 1 to [`LEAF_ENTRIES`], and a tiered list has 1 to `TOP_ENTRIES` leaves,
+/// more entries than a flat list when only one (test checks).
 #[cfg(test)]
 pub(crate) fn check_shape<M: Memory, L: Layout>(pages: &Pages<'_, M>, list: LabelBucketList<L>) {
     match list.0 {
         Shape::Inline(inline) => unpack::<L>(inline).check(L::LAYOUT),
         Shape::Flat { extent, count } => {
             assert!(
-                (1..=LEAF_ENTRIES).contains(&usize::from(count)),
+                (1..=FLAT_ENTRIES).contains(&usize::from(count)),
                 "flat count {count}"
             );
             let bytes = pages.read(extent.offset(), usize::from(count) * ENTRY_BYTES);
@@ -703,8 +707,8 @@ pub(crate) fn set_inline<L: Layout>(
         .unwrap_or_else(|| corrupt("an inline list of a layout without one"))
 }
 
-/// Most entries [`whole`] builds a list of: one leaf's.
-pub(crate) const MOST_WHOLE: usize = LEAF_ENTRIES;
+/// Most entries [`whole`] builds a list of: a flat list's.
+pub(crate) const MOST_WHOLE: usize = FLAT_ENTRIES;
 
 /// A list of `entries`, sorted by key and at most [`MOST_WHOLE`], built whole rather than one
 /// [`add`] at a time: inline when a record of `layout` holds them, else flat.
@@ -738,7 +742,7 @@ pub(crate) fn add<M: Memory, L: Layout>(
             let all = grown.entries();
             held(all).map_or_else(|| flat_of(store, all), Ok)
         }
-        Some(Shape::Flat { extent, count }) if usize::from(count) < LEAF_ENTRIES => {
+        Some(Shape::Flat { extent, count }) if usize::from(count) < FLAT_ENTRIES => {
             add_flat(store, Some((extent, count)), gap.index(), key, d)
         }
         Some(Shape::Flat { extent, count }) => {

@@ -22,7 +22,9 @@
 //! the first leaf entries at once, and searches a long run by probing until a window of it is
 //! left, read whole.
 //!
-//! # Directory page
+//! # Directory
+//!
+//! Half a page: a young part rarely lists more than a few dozen leaves before a sweep takes them.
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0
@@ -46,7 +48,7 @@
 //! ---------------------------------------- <- Offset 32
 //! Leaf entry 0: first key (8 bytes), page (4), key count (2), reserved (2)
 //! ...
-//! Leaf entry 253
+//! Leaf entry 125
 //! ----------------------------------------
 //! ```
 //!
@@ -73,7 +75,7 @@ use super::Change;
 use super::Posting;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
-use crate::store::page_store::{Extent, PageId, PageStore, Pages};
+use crate::store::page_store::{ByteClass, Extent, PageId, PageStore, Pages};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
@@ -82,8 +84,12 @@ use core::num::NonZeroU32;
 const HEAD_BYTES: usize = 32;
 const ENTRY_BYTES: usize = 16;
 const KEY_BYTES: usize = 8;
-/// Leaves a directory page lists.
-const MOST_LEAVES: usize = (PAGE_BYTES - HEAD_BYTES) / ENTRY_BYTES;
+/// Bytes of a directory.
+const DIRECTORY_BYTES: usize = PAGE_BYTES / 2;
+/// The class directories are allocated in.
+const DIRECTORY_CLASS: ByteClass = ByteClass::HALF_PAGE;
+/// Leaves a directory lists.
+const MOST_LEAVES: usize = (DIRECTORY_BYTES - HEAD_BYTES) / ENTRY_BYTES;
 /// A page: the size of an index leaf.
 const PAGE_BYTES: usize = super::leaf::LEAF_BYTES;
 /// Keys a leaf page holds.
@@ -91,20 +97,34 @@ const LEAF_KEYS: usize = crate::store::scale::Scale::pick(16, PAGE_BYTES / KEY_B
 /// Keys a leaf is cut to when it overflows, leaving room for the blocks that follow.
 const SPLIT_KEYS: usize = LEAF_KEYS * 3 / 4;
 
-/// A young part: its directory page, kept one above its number so that `Option<Young>` takes
-/// four bytes and a header's zero means none.
+/// A young part: its directory, the half of a page it is in, as `page × 2 + half`, kept one above
+/// so that `Option<Young>` takes four bytes and a header's zero means none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Young(NonZeroU32);
 
 impl Young {
-    /// The young part whose directory is `page`.
-    pub(crate) fn at(page: PageId) -> Self {
-        let above = page.get().checked_add(1).and_then(NonZeroU32::new);
-        Self(above.unwrap_or_else(|| corrupt("a young index page past the address space")))
+    /// The young part whose directory is `directory`, an extent of [`DIRECTORY_CLASS`].
+    fn of(directory: Extent) -> Self {
+        let half = u32::from(directory.index_in_page());
+        let above = directory
+            .page()
+            .get()
+            .checked_mul(2)
+            .and_then(|halves| halves.checked_add(half + 1))
+            .and_then(NonZeroU32::new);
+        Self(above.unwrap_or_else(|| corrupt("a young index directory past the address space")))
     }
 
-    pub(crate) const fn page(self) -> PageId {
-        PageId::new(self.0.get() - 1)
+    /// The directory's extent.
+    fn directory(self) -> Extent {
+        let halves = self.0.get() - 1;
+        let half = u16::try_from(halves % 2).unwrap_or(0);
+        Extent::new(PageId::new(halves / 2), half, DIRECTORY_CLASS)
+    }
+
+    /// Where the directory starts.
+    fn start(self) -> ByteOffset {
+        self.directory().offset()
     }
 
     /// The young part a header records as `raw` ([`Self::raw`]), zero for none.
@@ -171,9 +191,8 @@ impl Leaf {
     }
 }
 
-fn offset(page: PageId, within: usize) -> ByteOffset {
-    page.offset()
-        .advance(u64::try_from(within).unwrap_or(u64::MAX))
+fn offset(base: ByteOffset, within: usize) -> ByteOffset {
+    base.advance(u64::try_from(within).unwrap_or(u64::MAX))
         .unwrap_or_else(|_| corrupt("a young index offset"))
 }
 
@@ -351,11 +370,11 @@ impl Head {
 }
 
 fn head<M: Memory>(view: &Pages<'_, M>, young: Young) -> Head {
-    Head::decode(view.read_array(young.page().offset()))
+    Head::decode(view.read_array(young.start()))
 }
 
 fn write_head<M: Memory>(store: &mut PageStore<M>, young: Young, head: Head) {
-    store.write(young.page().offset(), &head.encode());
+    store.write(young.start(), &head.encode());
 }
 
 fn entry_at(i: usize) -> usize {
@@ -371,9 +390,9 @@ fn with_directory<M: Memory, R>(
     let head = head(view, young);
     let mut buf = [MaybeUninit::<u8>::uninit(); MOST_LEAVES * ENTRY_BYTES];
     let Some(buf) = buf.get_mut(..head.leaves * ENTRY_BYTES) else {
-        corrupt("a young directory past its page");
+        corrupt("a young directory past its end");
     };
-    let bytes = view.read_uninit(offset(young.page(), entry_at(0)), buf);
+    let bytes = view.read_uninit(offset(young.start(), entry_at(0)), buf);
     f(&Directory {
         head,
         entries: bytes.as_chunks::<ENTRY_BYTES>().0,
@@ -397,7 +416,7 @@ fn with_keys<M: Memory, R>(
 /// The keys of a leaf in `range`.
 fn keys_in<M: Memory>(view: &Pages<'_, M>, l: Leaf, range: core::ops::Range<usize>) -> Vec<u64> {
     let bytes = view.read(
-        offset(l.page, range.start * KEY_BYTES),
+        offset(l.page.offset(), range.start * KEY_BYTES),
         range.len() * KEY_BYTES,
     );
     bytes
@@ -410,7 +429,7 @@ fn keys_in<M: Memory>(view: &Pages<'_, M>, l: Leaf, range: core::ops::Range<usiz
 
 fn write_keys<M: Memory>(store: &mut PageStore<M>, page: PageId, from: usize, keys: &[u64]) {
     let bytes: Vec<u8> = keys.iter().flat_map(|k| k.to_le_bytes()).collect();
-    store.write(offset(page, from * KEY_BYTES), &bytes);
+    store.write(offset(page.offset(), from * KEY_BYTES), &bytes);
 }
 
 /// The first block a young part covers (test checks).
@@ -580,7 +599,7 @@ pub(crate) fn extents<M: Memory>(view: &Pages<'_, M>, young: Young) -> Vec<Exten
             .map(|i| Extent::whole(dir.leaf(i).page))
             .collect()
     });
-    out.push(Extent::whole(young.page()));
+    out.push(young.directory());
     out
 }
 

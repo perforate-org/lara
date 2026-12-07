@@ -1,7 +1,8 @@
 //! Tiered bucket lists: a top extent of leaf references over pages of sorted entries.
 //!
 //! A lookup reads the top and one leaf. Adding to a full leaf splits it into two half-full pages;
-//! removing a leaf's last entry releases the page, and a list down to one leaf turns flat again.
+//! removing a leaf's last entry releases the page, and a list down to one leaf turns flat again
+//! once a flat list holds it.
 //!
 //! # Top
 //!
@@ -14,11 +15,11 @@
 //! Leaf 0: page id (bits 0-26),    ↕ 4 bytes
 //!   first direction (27-28)
 //! ----------------------------------------
-//! Leaf 0: entry count             ↕ 1 byte
+//! Leaf 0: entry count             ↕ 2 bytes
 //! ----------------------------------------
 //! ...
 //! ----------------------------------------
-//! Leaf L - 1                      ↕ 7 bytes
+//! Leaf L - 1                      ↕ 8 bytes
 //! ----------------------------------------
 //! Unused space
 //! ```
@@ -31,14 +32,14 @@
 //! ----------------------------------------
 //! ...
 //! ----------------------------------------
-//! Entry count - 1 (at most 254)   ↕ 12 bytes
+//! Entry count - 1 (at most 340)   ↕ 12 bytes
 //! ----------------------------------------
 //! Unused space
 //! ```
 
 use super::{
-    EntryAt, LEAF_ENTRIES, LabelBucketList, Listed, Lookup, Shape, class_len, encode_entry, flat,
-    read_entries, search, shift_in, shift_out,
+    EntryAt, FLAT_ENTRIES, LEAF_ENTRIES, LabelBucketList, Listed, Lookup, Shape, class_len,
+    encode_entry, flat, read_entries, search, shift_in, shift_out,
 };
 use crate::bucket::LabelBucketKey;
 use crate::bucket::stored::Stored;
@@ -52,10 +53,10 @@ use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 const TOP_HEADER_BYTES: usize = 2;
-/// A leaf's reference: seven bytes, the direction in the page id's spare bits, so that one page
-/// of them holds 584 leaves. Leaves are at least half full (127 entries), so every node can hold
-/// 74,168 buckets, past the 65,536 of a schema whose every label is directed (out and in).
-const TOP_ENTRY_BYTES: usize = 7;
+/// A leaf's reference: eight bytes, the direction in the page id's spare bits, so that one page
+/// of them holds 511 leaves. Leaves are at least half full (170 entries), so every node can hold
+/// 86,870 buckets, past the 65,536 of a schema whose every label is directed (out and in).
+const TOP_ENTRY_BYTES: usize = 8;
 /// Leaves one list can have: one page of top entries. Tests use a handful.
 pub(super) const TOP_ENTRIES: usize =
     crate::store::scale::Scale::pick(6, (4096 - TOP_HEADER_BYTES) / TOP_ENTRY_BYTES);
@@ -66,7 +67,7 @@ const _: () = assert!(TOP_ENTRIES < super::entry::LEAVES);
 struct Leaf {
     first: LabelBucketKey,
     page: PageId,
-    count: u8,
+    count: u16,
 }
 
 impl Leaf {
@@ -74,16 +75,17 @@ impl Leaf {
         let [l0, l1, direction] = self.first.encode();
         let word = (self.page.get() & (MAX_PAGES - 1)) | (u32::from(direction) << PAGE_BITS);
         let [w0, w1, w2, w3] = word.to_le_bytes();
-        [l0, l1, w0, w1, w2, w3, self.count]
+        let [c0, c1] = self.count.to_le_bytes();
+        [l0, l1, w0, w1, w2, w3, c0, c1]
     }
 
-    fn decode([l0, l1, w0, w1, w2, w3, count]: [u8; TOP_ENTRY_BYTES]) -> Self {
+    fn decode([l0, l1, w0, w1, w2, w3, c0, c1]: [u8; TOP_ENTRY_BYTES]) -> Self {
         let word = u32::from_le_bytes([w0, w1, w2, w3]);
         let direction = u8::try_from((word >> PAGE_BITS) & 0b11).unwrap_or(u8::MAX);
         Self {
             first: LabelBucketKey::decode([l0, l1, direction]),
             page: PageId::new(word & (MAX_PAGES - 1)),
-            count,
+            count: u16::from_le_bytes([c0, c1]),
         }
     }
 
@@ -153,7 +155,7 @@ fn leaf_of(page: PageId, entries: &[(LabelBucketKey, Stored)]) -> Leaf {
     let first = entries
         .first()
         .map_or_else(|| corrupt("an empty leaf"), |(k, _)| *k);
-    let count = u8::try_from(entries.len()).unwrap_or_else(|_| corrupt("leaf beyond a page"));
+    let count = u16::try_from(entries.len()).unwrap_or_else(|_| corrupt("leaf beyond a page"));
     Leaf { first, page, count }
 }
 
@@ -196,10 +198,13 @@ pub(super) fn for_each<M: Memory, B>(
 pub(super) fn check_shape<M: Memory>(pages: &Pages<'_, M>, top: Extent) {
     let leaves = read_top(pages, top);
     assert!(
-        (2..=TOP_ENTRIES).contains(&leaves.len()),
+        (1..=TOP_ENTRIES).contains(&leaves.len()),
         "{} leaves",
         leaves.len()
     );
+    if let [only] = leaves.as_slice() {
+        assert!(only.entries() > FLAT_ENTRIES, "one leaf of {}", only.count);
+    }
     for l in leaves {
         assert!(
             (1..=LEAF_ENTRIES).contains(&l.entries()),
@@ -296,7 +301,8 @@ pub(super) fn add<M: Memory, L: Layout>(
     Ok(tiered(bigger))
 }
 
-/// Removes `entry`. A leaf left empty is released; a list left with one leaf turns flat.
+/// Removes `entry`. A leaf left empty is released; a list left with one leaf a flat list holds
+/// turns flat.
 pub(super) fn remove<M: Memory, L: Layout>(
     store: &mut PageStore<M>,
     top: Extent,
@@ -321,17 +327,37 @@ pub(super) fn remove<M: Memory, L: Layout>(
             count: target.count - 1,
             ..target
         };
+        if let [_] = leaves.as_slice() {
+            return flat_or_tiered(store, top, next);
+        }
         store.write(leaf_at(top, l), &next.encode());
         return tiered(top);
     }
     store.release(Extent::whole(target.page));
     leaves.remove(l);
     if let [only] = leaves.as_slice() {
-        store.release(top);
-        return flat(Extent::whole(only.page), only.count);
+        return flat_or_tiered(store, top, *only);
     }
     write_top(store, top, &leaves);
     tiered(top)
+}
+
+/// A list whose only leaf is `only`: flat when a flat list holds it, else tiered under `top`.
+fn flat_or_tiered<M: Memory, L: Layout>(
+    store: &mut PageStore<M>,
+    top: Extent,
+    only: Leaf,
+) -> LabelBucketList<L> {
+    match u8::try_from(only.count) {
+        Ok(count) if only.entries() <= FLAT_ENTRIES => {
+            store.release(top);
+            flat(Extent::whole(only.page), count)
+        }
+        Ok(_) | Err(_) => {
+            write_top(store, top, &[only]);
+            tiered(top)
+        }
+    }
 }
 
 /// Proofs over every input, checked by Kani (`cargo kani -p lara-graph`).
@@ -343,7 +369,7 @@ mod proofs {
     #[kani::proof]
     fn top_entries_round_trip() {
         let bytes: [u8; TOP_ENTRY_BYTES] = kani::any();
-        let [_, _, w0, w1, w2, w3, _] = bytes;
+        let [_, _, w0, w1, w2, w3, _, _] = bytes;
         kani::assume((u32::from_le_bytes([w0, w1, w2, w3]) >> PAGE_BITS) & 0b11 <= 2);
         let leaf = Leaf::decode(bytes);
         let back = Leaf::decode(leaf.encode());

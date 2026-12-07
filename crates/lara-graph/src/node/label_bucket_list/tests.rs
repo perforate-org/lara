@@ -253,3 +253,43 @@ fn encoded_keys_rank_in_key_order() {
         }
     }
 }
+
+#[test]
+fn a_one_leaf_list_stays_tiered_until_a_flat_list_holds_it() {
+    let mut store = PageStore::format(VecMemory::new()).unwrap();
+    let mut list: Option<LabelBucketList<Compact>> = None;
+    let mut model = BTreeSet::new();
+    // A flat list's worth and one tier it into two leaves; ascending keys then fill the last
+    // exactly, so that removing the first leaf's leaves one leaf too large for a flat list.
+    let tiered = FLAT_ENTRIES + 1;
+    let total = u32::try_from(tiered + LEAF_ENTRIES - (tiered - tiered / 2)).unwrap();
+    for i in 0..total {
+        let Lookup::Absent { gap } = lookup(&store.pages(), node(), list, key(i)) else {
+            panic!("absent")
+        };
+        list = Some(add(&mut store, list, gap, (key(i), &descriptor(i))).unwrap());
+        model.insert(i);
+    }
+    assert_matches(&store, list, &model);
+    let shape = |list: Option<LabelBucketList<Compact>>| match list.map(|l| l.0) {
+        Some(Shape::Tiered { .. }) => "tiered",
+        Some(Shape::Flat { .. }) => "flat",
+        _ => "other",
+    };
+    for i in 0..total {
+        let Lookup::Present { entry, .. } = lookup(&store.pages(), node(), list, key(i)) else {
+            panic!("present")
+        };
+        list = remove(&mut store, list.unwrap(), entry);
+        model.remove(&i);
+        assert_matches(&store, list, &model);
+        let expected = if model.len() > FLAT_ENTRIES {
+            "tiered"
+        } else if model.len() > 3 {
+            "flat"
+        } else {
+            break;
+        };
+        assert_eq!(shape(list), expected, "{} left", model.len());
+    }
+}

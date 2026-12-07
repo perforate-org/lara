@@ -2,8 +2,8 @@
 
 use super::lookup::{Run, find, with_top};
 use super::{
-    Directory, Head, KEY_BYTES, LEAF_KEYS, Leaf, MOST_LEAVES, Removed, SPLIT_KEYS, Side, Step,
-    Young, entry_at, key_of, keys_in, offset, with_directory, write_head, write_keys,
+    DIRECTORY_CLASS, Directory, Head, KEY_BYTES, LEAF_KEYS, Leaf, MOST_LEAVES, Removed, SPLIT_KEYS,
+    Side, Step, Young, entry_at, key_of, keys_in, offset, with_directory, write_head, write_keys,
 };
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
@@ -114,14 +114,14 @@ fn create<M: Memory>(
     from: u32,
     keys: &[u64],
 ) -> Result<Young, WriteError> {
-    let young = Young::at(store.allocate(ByteClass::PAGE)?.page());
+    let young = Young::of(store.allocate(DIRECTORY_CLASS)?);
     let first = store.allocate(ByteClass::PAGE)?.page();
     let entry = Leaf {
         first: keys.first().copied().unwrap_or(0),
         page: first,
         keys: 0,
     };
-    store.write(offset(young.page(), entry_at(0)), &entry.encode());
+    store.write(offset(young.start(), entry_at(0)), &entry.encode());
     write_head(store, young, Head::empty(from, 1));
     Ok(young)
 }
@@ -143,7 +143,7 @@ fn merge_in_place<M: Memory>(store: &mut PageStore<M>, l: Leaf, mine: &[u64]) ->
     };
     let tail = store
         .pages()
-        .read_uninit(offset(l.page, unchanged * KEY_BYTES), tail);
+        .read_uninit(offset(l.page.offset(), unchanged * KEY_BYTES), tail);
     // New keys are few beside a leaf's, so the old ones between them move as whole runs: each
     // run and key written where it lands when there are a few, else gathered and written once.
     let old = tail.as_chunks::<KEY_BYTES>().0;
@@ -154,7 +154,7 @@ fn merge_in_place<M: Memory>(store: &mut PageStore<M>, l: Leaf, mine: &[u64]) ->
         Some(out) => out.extend_from_slice(bytes),
         None if bytes.is_empty() => {}
         None => {
-            store.write(offset(l.page, at * KEY_BYTES), bytes);
+            store.write(offset(l.page.offset(), at * KEY_BYTES), bytes);
             at += bytes.len() / KEY_BYTES;
         }
     };
@@ -168,7 +168,7 @@ fn merge_in_place<M: Memory>(store: &mut PageStore<M>, l: Leaf, mine: &[u64]) ->
     }
     put(store, old.get(a..).unwrap_or(&[]).as_flattened());
     if let Some(out) = gathered {
-        store.write(offset(l.page, unchanged * KEY_BYTES), &out);
+        store.write(offset(l.page.offset(), unchanged * KEY_BYTES), &out);
     }
     Some(Leaf {
         first: first_new.min(l.first),
@@ -218,7 +218,7 @@ fn write_directory<M: Memory>(
     changed: usize,
 ) {
     if directory.len() > MOST_LEAVES {
-        corrupt("a young directory past its page");
+        corrupt("a young directory past its end");
     }
     let bytes: Vec<u8> = directory
         .get(changed..)
@@ -226,7 +226,7 @@ fn write_directory<M: Memory>(
         .iter()
         .flat_map(|&l| l.encode())
         .collect();
-    store.write(offset(young.page(), entry_at(changed)), &bytes);
+    store.write(offset(young.start(), entry_at(changed)), &bytes);
 }
 
 /// Adds one key in place, moving up the keys after it in its leaf; false, changing nothing, when
@@ -257,15 +257,15 @@ fn add_one<M: Memory>(store: &mut PageStore<M>, young: Young, key: u64) -> bool 
     };
     let later = store
         .pages()
-        .read_uninit(offset(l.page, at * KEY_BYTES), buf);
-    store.write(offset(l.page, (at + 1) * KEY_BYTES), later);
-    store.write(offset(l.page, at * KEY_BYTES), &key.to_le_bytes());
+        .read_uninit(offset(l.page.offset(), at * KEY_BYTES), buf);
+    store.write(offset(l.page.offset(), (at + 1) * KEY_BYTES), later);
+    store.write(offset(l.page.offset(), at * KEY_BYTES), &key.to_le_bytes());
     let grown = Leaf {
         first: l.first.min(key),
         keys: l.keys + 1,
         ..l
     };
-    store.write(offset(young.page(), entry_at(i)), &grown.encode());
+    store.write(offset(young.start(), entry_at(i)), &grown.encode());
     let widened = head.widened(&[key]);
     if widened != head {
         write_head(store, young, widened);
@@ -317,13 +317,13 @@ pub(crate) fn remove<M: Memory>(
     };
     let later = store
         .pages()
-        .read_uninit(offset(l.page, (at + 1) * KEY_BYTES), buf);
-    store.write(offset(l.page, at * KEY_BYTES), later);
+        .read_uninit(offset(l.page.offset(), (at + 1) * KEY_BYTES), buf);
+    store.write(offset(l.page.offset(), at * KEY_BYTES), later);
     let kept = Leaf {
         keys: l.keys - 1,
         ..l
     };
-    store.write(offset(young.page(), entry_at(i)), &kept.encode());
+    store.write(offset(young.start(), entry_at(i)), &kept.encode());
     Removed::Taken
 }
 
