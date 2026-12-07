@@ -102,6 +102,45 @@ fn column_read_4096() -> BenchResult {
     })
 }
 
+/// The same 4096 values read in the same scattered order by one batch read: each block's cell
+/// and bitmap are read once.
+#[bench(raw)]
+fn column_read_batched_4096() -> BenchResult {
+    let (mut g, ids) = columned(4096);
+    set_all(&mut g, &ids);
+    let order = scattered(&ids);
+    bench_fn(|| {
+        let mut sum = 0u64;
+        g.read_batch()
+            .node_values_each(COLUMN, &order, |_, value| {
+                sum = sum.wrapping_add(u64::from(value.last().copied().unwrap_or(0)));
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap_or_else(|e| panic!("read: {e}"));
+        black_box(sum);
+    })
+}
+
+/// 4096 of 65,536 values (every sixteenth node) read by one batch read in a scattered order:
+/// 32 of a block's 512, too few to decode the block, so each is read alone.
+#[bench(raw)]
+fn column_read_batched_sparse_4096() -> BenchResult {
+    let (mut g, ids) = columned(65_536);
+    set_all(&mut g, &ids);
+    let picked: Vec<NodeId> = ids.iter().copied().step_by(16).collect();
+    let order = scattered(&picked);
+    bench_fn(|| {
+        let mut sum = 0u64;
+        g.read_batch()
+            .node_values_each(COLUMN, &order, |_, value| {
+                sum = sum.wrapping_add(u64::from(value.last().copied().unwrap_or(0)));
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap_or_else(|e| panic!("read: {e}"));
+        black_box(sum);
+    })
+}
+
 /// 65,536 values visited in id order.
 #[bench(raw)]
 fn column_visit_65536() -> BenchResult {

@@ -39,7 +39,54 @@ fn check_column<M: Memory, L: Layout>(
     })
     .unwrap();
     assert_eq!(&visited, model, "visit of {column:?}");
+    check_batch(g, column, model);
     check_ranges(g, column, model);
+}
+
+/// A batch read of every node, in a scattered order and then backwards with the same batch,
+/// agrees with `model`.
+fn check_batch<M: Memory, L: Layout>(
+    g: &Graph<M, L>,
+    column: Column,
+    model: &BTreeMap<u32, Vec<u8>>,
+) {
+    let n = g.node_count();
+    let scattered: Vec<NodeId> = (0..n).map(|i| v(i * 769 % n.max(1))).collect();
+    let backwards: Vec<NodeId> = (0..n).rev().map(v).collect();
+    let mut batch = g.read_batch();
+    for nodes in [scattered, backwards] {
+        let mut read = Vec::new();
+        batch
+            .node_values_each(column, &nodes, |x, value| {
+                read.push((x.index(), value.to_vec()));
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap();
+        let expected: Vec<(u32, Vec<u8>)> = nodes
+            .iter()
+            .filter_map(|x| {
+                model
+                    .get(&x.index())
+                    .map(|value| (x.index(), value.clone()))
+            })
+            .collect();
+        assert_eq!(read, expected, "batch read of {column:?}");
+    }
+    // Three nodes at a time: the batch keeps four blocks, fewer than the graph has.
+    let mut read = BTreeMap::new();
+    for nodes in (0..n)
+        .map(|i| v(i * 769 % n.max(1)))
+        .collect::<Vec<_>>()
+        .chunks(3)
+    {
+        batch
+            .node_values_each(column, nodes, |x, value| {
+                assert!(read.insert(x.index(), value.to_vec()).is_none());
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap();
+    }
+    assert_eq!(&read, model, "batch reads of three nodes of {column:?}");
 }
 
 /// Visits of ranges between values the column holds, each bound included and excluded, agree
@@ -277,4 +324,105 @@ fn a_range_on_a_block_edge_takes_exactly_its_values() {
     assert_eq!(take(Included(10), Included(40)).len(), 22);
     assert_eq!(take(Included(11), Included(39)).len(), 20);
     assert_eq!(take(Included(21), Included(29)), Vec::<u16>::new());
+}
+
+/// One batch reads two columns in turn, each time their own values; it checks every node before
+/// its first callback, and stops where the callback breaks.
+#[test]
+fn a_batch_reads_columns_in_turn() {
+    let backing = Backing::default();
+    let mut g = backing.create(1200);
+    g.declare_column(c(0), w(8)).unwrap();
+    g.declare_column(c(1), w(2)).unwrap();
+    for i in (0..1200).step_by(3) {
+        g.set_node_value(v(i), c(0), &u64::from(i).to_be_bytes())
+            .unwrap();
+    }
+    for i in (0..1200).step_by(5) {
+        let short = u16::try_from(i).unwrap();
+        g.set_node_value(v(i), c(1), &short.to_le_bytes()).unwrap();
+    }
+    let nodes: Vec<NodeId> = (0..1200).map(|i| v(i * 7 % 1200)).collect();
+    let mut batch = g.read_batch();
+    for _ in 0..2 {
+        for (column, step) in [(c(0), 3), (c(1), 5)] {
+            let mut read = Vec::new();
+            batch
+                .node_values_each(column, &nodes, |x, value| {
+                    read.push(x.index());
+                    let expected = if column == c(0) {
+                        u64::from(x.index()).to_be_bytes().to_vec()
+                    } else {
+                        u16::try_from(x.index()).unwrap().to_le_bytes().to_vec()
+                    };
+                    assert_eq!(value, expected);
+                    ControlFlow::<()>::Continue(())
+                })
+                .unwrap();
+            let held: Vec<u32> = nodes
+                .iter()
+                .map(|x| x.index())
+                .filter(|i| i % step == 0)
+                .collect();
+            assert_eq!(read, held);
+        }
+    }
+    let mut called = false;
+    let unknown = [v(0), v(1200)];
+    assert_eq!(
+        batch.node_values_each(c(0), &unknown, |_, _| {
+            called = true;
+            ControlFlow::<()>::Continue(())
+        }),
+        Err(Error::UnknownNode(v(1200)))
+    );
+    assert!(!called);
+    assert_eq!(
+        batch.node_values_each(c(2), &nodes, |_, _| ControlFlow::<()>::Continue(())),
+        Err(Error::UndeclaredColumn(c(2)))
+    );
+    let first = batch.node_values_each(c(0), &[v(4), v(6), v(9)], |x, _| ControlFlow::Break(x));
+    assert_eq!(first, Ok(Some(v(6))));
+}
+
+/// A batch read decodes a block it reads much of, whatever the block's coding: values all the
+/// same, a bit each, a few bytes each, or whole; in blocks with every id or with holes. What it
+/// gives agrees with reading each node alone.
+#[test]
+fn a_batch_decodes_every_coding() {
+    type Pattern = fn(u32) -> Vec<u8>;
+    let patterns: [(u16, Pattern); 4] = [
+        (8, |_| 42u64.to_be_bytes().to_vec()),
+        (8, |i| u64::from(1000 + i % 2).to_be_bytes().to_vec()),
+        (4, |i| (i * 7919).to_be_bytes().to_vec()),
+        (12, |i| {
+            [i.to_le_bytes(), i.to_be_bytes(), (!i).to_le_bytes()].concat()
+        }),
+    ];
+    for (k, (width, pattern)) in (0u16..).zip(patterns) {
+        for holes in [1, 3] {
+            let backing = Backing::default();
+            let mut g = backing.create(1100);
+            let column = c(k);
+            g.declare_column(column, w(width)).unwrap();
+            for i in (0..1100).filter(|i| i % holes == 0) {
+                g.set_node_value(v(i), column, &pattern(i)).unwrap();
+            }
+            let nodes: Vec<NodeId> = (0..1100).map(|i| v(i * 769 % 1100)).collect();
+            let mut read = Vec::new();
+            g.read_batch()
+                .node_values_each(column, &nodes, |x, value| {
+                    read.push((x.index(), value.to_vec()));
+                    ControlFlow::<()>::Continue(())
+                })
+                .unwrap();
+            let mut out = vec![0u8; usize::from(width)];
+            let alone: Vec<(u32, Vec<u8>)> = nodes
+                .iter()
+                .filter(|x| g.node_value(**x, column, &mut out).unwrap())
+                .map(|x| (x.index(), pattern(x.index())))
+                .collect();
+            assert_eq!(read, alone, "column {k}, a value every {holes} ids");
+        }
+    }
 }

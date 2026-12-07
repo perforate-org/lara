@@ -6,6 +6,7 @@ use crate::id::Width;
 use crate::input::Order;
 use crate::store::memory::Memory;
 use crate::store::page_store::Pages;
+use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
 use super::bits::Bits;
@@ -113,4 +114,91 @@ fn deltas<const N: usize, B>(
         add(u64::from_le_bytes(le))?;
     }
     ControlFlow::Continue(())
+}
+
+/// Bytes of wide values a block decodes at most.
+const DECODED_BYTES: usize = 4096;
+
+/// A block's values, decoded at once in rank order, for many reads without another read.
+#[derive(Clone, Debug)]
+pub(crate) enum Decoded {
+    /// Values up to eight bytes, as integers.
+    Ints(Vec<u64>),
+    /// Wider values, a width each.
+    Whole(Vec<u8>),
+}
+
+impl Decoded {
+    /// Every present value of `cell`'s block; none when they are wider than eight bytes and
+    /// take more than [`DECODED_BYTES`].
+    pub(crate) fn of<M: Memory>(view: &Pages<'_, M>, cell: Cell, width: Width) -> Option<Self> {
+        let count = u32::from(cell.count);
+        let low = cell.low;
+        Some(match cell.coding {
+            Coding::Whole => {
+                let bytes = usize::from(cell.count).checked_mul(usize::from(width.get()))?;
+                if bytes > DECODED_BYTES {
+                    return None;
+                }
+                Self::Whole(values::read_cells(view, cell.values, width, (0, count)))
+            }
+            Coding::Same => Self::Ints(alloc::vec![low; usize::from(cell.count)]),
+            Coding::Bit => {
+                let stored =
+                    values::read_cells(view, cell.values, bit_cell(), (0, count.div_ceil(8)));
+                let bits = Bits::from_bytes(&stored);
+                Self::Ints(
+                    (0..cell.count)
+                        .map(|i| low + u64::from(bits.get(i)))
+                        .collect(),
+                )
+            }
+            Coding::Bytes(n) => {
+                let cw = Width::new(u16::from(n)).unwrap_or(CELL);
+                let stored = values::read_cells(view, cell.values, cw, (0, count));
+                let mut ints = Vec::with_capacity(usize::from(cell.count));
+                let mut push = |delta: u64| {
+                    ints.push(low + delta);
+                    ControlFlow::<()>::Continue(())
+                };
+                let _ = match n {
+                    1 => deltas::<1, ()>(&stored, &mut push),
+                    2 => deltas::<2, ()>(&stored, &mut push),
+                    3 => deltas::<3, ()>(&stored, &mut push),
+                    4 => deltas::<4, ()>(&stored, &mut push),
+                    5 => deltas::<5, ()>(&stored, &mut push),
+                    6 => deltas::<6, ()>(&stored, &mut push),
+                    7 => deltas::<7, ()>(&stored, &mut push),
+                    _ => deltas::<8, ()>(&stored, &mut push),
+                };
+                Self::Ints(ints)
+            }
+        })
+    }
+
+    /// Calls `f` with the value at `rank`, `width` bytes, if there is one.
+    pub(crate) fn value<B>(
+        &self,
+        width: Width,
+        rank: u32,
+        f: impl FnOnce(&[u8]) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        let w = usize::from(width.get());
+        let rank = usize::try_from(rank).unwrap_or(usize::MAX);
+        match self {
+            Self::Ints(ints) => match ints.get(rank) {
+                Some(n) => f(n
+                    .to_be_bytes()
+                    .get(8usize.saturating_sub(w)..)
+                    .unwrap_or(&[])),
+                None => ControlFlow::Continue(()),
+            },
+            Self::Whole(bytes) => {
+                let at = rank.saturating_mul(w);
+                bytes
+                    .get(at..at.saturating_add(w))
+                    .map_or(ControlFlow::Continue(()), f)
+            }
+        }
+    }
 }
