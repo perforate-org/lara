@@ -49,7 +49,9 @@
 //! ----------------------------------------
 //! ...                                             (thirteen more, for the list pool)
 //! ----------------------------------------
-//! Reserved space                  ↕ 12 bytes
+//! Free pages = F                  ↕ 4 bytes       (how many the free list holds)
+//! ----------------------------------------
+//! Reserved space                  ↕ 8 bytes
 //! ---------------------------------------- <- Address 128 (HEADER_BYTES)
 //! Directory page of group 0       ↕ 4096 bytes    (records of pages 0 to 127, 32 bytes each)
 //! ----------------------------------------
@@ -97,7 +99,7 @@ mod layout;
 mod record;
 
 use crate::store::corrupt::corrupt;
-use crate::store::memory::{Memory, Region, WriteError};
+use crate::store::memory::{Memory, Region};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
 #[cfg(test)]
@@ -140,6 +142,8 @@ const AT_MINTED: u64 = 4;
 const AT_FREE_HEAD: u64 = 8;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const AT_PARTIAL_HEADS: u64 = 12;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const AT_FREE_COUNT: u64 = 116;
 /// Bytes of the partial lists' heads, four each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const HEADS_BYTES: usize = 104;
@@ -491,6 +495,8 @@ pub(crate) struct PageStore<M: Memory> {
     memory: M,
     /// Mirrors the directory's minted count.
     minted: u32,
+    /// Mirrors how many pages the free list holds: pages [`Self::reserve`] need not mint.
+    free: u32,
     /// Data pages the memory holds at its current size: taking pages below this never grows.
     room: u32,
     /// The pool new chunk extents come from ([`Self::lists`] lends the list pool).
@@ -520,10 +526,16 @@ impl<M: Memory> PageStore<M> {
     }
 
     fn with_header(memory: M, minted: u32) -> Self {
-        let heads = Region::new(&memory).read_array(ByteOffset::new(AT_PARTIAL_HEADS));
+        // The heads and the free count after them, in one read.
+        let tail: [u8; HEADS_BYTES + 4] =
+            Region::new(&memory).read_array(ByteOffset::new(AT_PARTIAL_HEADS));
+        let (heads, free) = tail.split_at(HEADS_BYTES);
+        let heads = heads.try_into().unwrap_or([0; HEADS_BYTES]);
+        let free = u32::from_le_bytes(free.try_into().unwrap_or([0; 4]));
         let mut store = Self {
             memory,
             minted,
+            free,
             room: 0,
             pool: Pool::Edges,
             heads,
@@ -625,48 +637,6 @@ impl<M: Memory> PageStore<M> {
         }
     }
 
-    /// Allocates an extent of `class`.
-    pub(crate) fn allocate(&mut self, class: ByteClass) -> Result<Extent, WriteError> {
-        let pool = self.pool;
-        let extent = allocator::allocate(self, class, pool)?;
-        self.journal.allocated(extent);
-        Ok(extent)
-    }
-
-    /// Allocates `count` extents of `class`, batching the chunk-page record updates: all of
-    /// them, or, on an error, none.
-    pub(crate) fn allocate_many(
-        &mut self,
-        class: ByteClass,
-        count: u32,
-    ) -> Result<Vec<Extent>, WriteError> {
-        // All or nothing: room for every page the batch could take first, so that it cannot run
-        // out part way through, leaving the extents taken before allocated and unreturned.
-        self.reserve(count.div_ceil(u32::from(class.per_page())))?;
-        let pool = self.pool;
-        let extents = allocator::allocate_many(self, class, pool, count)?;
-        for &extent in &extents {
-            self.journal.allocated(extent);
-        }
-        Ok(extents)
-    }
-
-    /// Notes every extent allocated from now on, until [`Self::settle`].
-    fn journal(&mut self) {
-        self.journal.open();
-    }
-
-    /// Stops noting allocations; with [`journal::Settle::GiveBack`], releases every extent allocated
-    /// since [`Self::journal`] and still held, so that the store holds what it did then.
-    fn settle(&mut self, settle: journal::Settle) {
-        let held = self.journal.close();
-        if settle == journal::Settle::GiveBack {
-            for extent in held {
-                self.release(extent);
-            }
-        }
-    }
-
     /// Returns an extent. A chunk page that empties goes back to the free pages.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -701,6 +671,11 @@ impl<M: Memory> PageStore<M> {
     #[cfg(test)]
     fn link(&self, at: u64) -> Option<PageId> {
         decode_link(self.directory().read_array(ByteOffset::new(at)))
+    }
+
+    #[cfg(test)]
+    fn load_u32(&self, at: u64) -> u32 {
+        u32::from_le_bytes(self.directory().read_array(ByteOffset::new(at)))
     }
 }
 
@@ -864,8 +839,10 @@ fn record_at(page: PageId) -> ByteOffset {
     ByteOffset::new(layout::record_start(page.0))
 }
 
-const _: () =
-    assert!(AT_PARTIAL_HEADS + 4 * Pool::COUNT * ByteClass::CHUNK_CLASSES <= HEADER_BYTES);
+const _: () = assert!(
+    AT_PARTIAL_HEADS + 4 * Pool::COUNT * ByteClass::CHUNK_CLASSES == AT_FREE_COUNT
+        && AT_FREE_COUNT + 4 <= HEADER_BYTES
+);
 
 #[cfg(test)]
 mod tests;

@@ -90,6 +90,14 @@ fn check<M: Memory>(store: &PageStore<M>, live: &[Extent]) {
             }
         }
     }
+    assert_eq!(
+        (store.free, store.load_u32(AT_FREE_COUNT)),
+        (
+            u32::try_from(free.len()).unwrap(),
+            u32::try_from(free.len()).unwrap()
+        ),
+        "the free count, mirrored and stored, is the free list's length"
+    );
     let held: BTreeSet<_> = live.iter().map(|e| (e.page, e.index(), e.class)).collect();
     assert_eq!(
         held, used_slots,
@@ -416,4 +424,30 @@ fn a_batch_that_runs_out_of_memory_allocates_nothing() {
     let mut live = rest;
     live.push(first);
     check(&store, &live);
+}
+
+#[test]
+fn a_reserve_covered_by_free_pages_does_not_grow_the_memory() {
+    let backing = Backing::default();
+    let pages = {
+        let mut store = backing.create();
+        let whole: Vec<_> = (0..40)
+            .map(|_| store.allocate(ByteClass::PAGE).unwrap())
+            .collect();
+        for e in whole {
+            store.release(e);
+        }
+        check(&store, &[]);
+        store.minted()
+    };
+    // Every page minted is free, and the memory may not grow: minting as many again would need
+    // more than a memory page's slack.
+    let mut store = PageStore::open(backing.memory.clone()).unwrap();
+    check(&store, &[]);
+    let size = backing.memory.size();
+    backing.memory.cap(size);
+    store.reserve(pages).unwrap();
+    let again = store.allocate_many(ByteClass::PAGE, pages).unwrap();
+    check(&store, &again);
+    assert_eq!((store.minted(), backing.memory.size()), (pages, size));
 }

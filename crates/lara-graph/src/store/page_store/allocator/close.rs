@@ -81,6 +81,7 @@ proof fn lemma_free_kept(o: DirView, f: DirView, w: Lists, l: u64, p: u32)
         is_chunk((o.records)(p)),
         f.minted == o.minted,
         f.free_head == o.free_head,
+        f.free_count == o.free_count,
         forall|q: u32| !(w.lanes)(l).contains(q) && q != p ==> #[trigger] (f.records)(q) == (o.records)(q),
     ensures
         free_chain(f, w.free),
@@ -106,6 +107,7 @@ proof fn lemma_other_lists(o: DirView, f: DirView, w: Lists, l: u64, p: u32)
         lane_of_record((o.records)(p)) == Some(l),
         f.minted == o.minted,
         f.free_head == o.free_head,
+        f.free_count == o.free_count,
         forall|l2: u64| l2 != l ==> #[trigger] (f.heads)(l2) == (o.heads)(l2),
         forall|q: u32| !(w.lanes)(l).contains(q) && q != p ==> #[trigger] (f.records)(q) == (o.records)(q),
     ensures
@@ -425,6 +427,7 @@ pub(super) proof fn lemma_untake(
         c2.used + 1 == c.used,
         v2.minted == v.minted,
         v2.free_head == v.free_head,
+        v2.free_count == v.free_count,
         v2.heads == v.heads,
         v2.records == v.records,
         forall|q: u32, i: u16| q != c.page.0 ==> #[trigger] (v2.links)((q, i)) == (v.links)((q, i)),
@@ -654,7 +657,7 @@ pub(super) proof fn lemma_give_whole(v: DirView, w: Lists, p: PageId) -> (w2: Li
         }
     }
     lemma_free_push(v, w.free, p.0);
-    assert(f == DirView { records: put(v.records, p.0, PageRecord::Free { next: v.free_head }), free_head: Some(PageId(p.0)), ..v });
+    assert(f == DirView { records: put(v.records, p.0, PageRecord::Free { next: v.free_head }), free_head: Some(PageId(p.0)), free_count: v.free_count + 1, ..v });
     lemma_off_lanes(v, w, None, p.0);
     assert forall|l: u64| l < lanes() implies lane_chain(f, l, #[trigger] (w2.lanes)(l), None) by {
         let s = (w.lanes)(l);

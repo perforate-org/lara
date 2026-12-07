@@ -111,16 +111,12 @@ fn run_hole<M: Memory>(view: &Pages<'_, M>, run: &Run, target: NodeId) -> Option
     let target = Slot::Live(target).word();
     let stored = usize::from(run.stored);
     let mut buf = [core::mem::MaybeUninit::<u8>::uninit(); STACK_RUN_SLOTS * 4];
-    let mut words = [TOMBSTONE; STACK_RUN_SLOTS];
     let (mut hole, mut seen) = (None, 0);
     while seen < stored {
         let n = (stored - seen).min(STACK_RUN_SLOTS);
         let at = run.extent.offset().get() + u64::try_from(seen * 4).unwrap_or(0);
         let bytes = view.read_uninit(ByteOffset::new(at), buf.get_mut(..n * 4).unwrap_or(&mut []));
-        for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<4>().0) {
-            *word = u32::from_le_bytes(*chunk);
-        }
-        hole = rank::extend_hole(hole, seen, words.get(..n).unwrap_or(&[]), target);
+        hole = rank::extend_hole(hole, seen, bytes.as_chunks::<4>().0, target);
         seen += n;
     }
     hole.map(position)

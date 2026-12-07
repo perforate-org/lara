@@ -277,7 +277,7 @@ fn take<A: Allocator>(
     clippy::while_let_loop,
     reason = "the proof names the list before each pop, which a `while let` condition leaves unnamed"
 )]
-fn give_back<A: Allocator>(allocator: &mut A, acquired: &mut Vec<A::Extent>) {
+pub(super) fn give_back<A: Allocator>(allocator: &mut A, acquired: &mut Vec<A::Extent>) {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             kept(allocator, acquired@),
