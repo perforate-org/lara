@@ -49,25 +49,65 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// [`Error::WrongValueLength`], [`Error::TooManyLabelBuckets`], [`Error::AddressSpaceExhausted`],
     /// [`Error::OutOfMemory`], or [`Error::NotEmpty`].
     pub fn bulk_load(&mut self, edges: &[Edge<'_>]) -> Result<Vec<Halves>, Error> {
+        let Some(retired) = self.check_bulk(edges)? else {
+            return Ok(Vec::new());
+        };
+        let (halves, positions) = halves::split(edges, self.node_count());
+        self.place_halves(alloc::vec![halves], edges, &retired)?;
+        Ok(halves::edge_halves(edges, &positions))
+    }
+
+    /// [`bulk_load`](Self::bulk_load) with the edges sorted into their buckets on `threads`
+    /// threads: the same graph, byte for byte, and the same result. Sorting is most of a large
+    /// load's time, as it scatters the edges' halves over every node; this deals them to ranges
+    /// of nodes first, which is faster on one thread too, but costs a pass more where
+    /// instructions are what counts (a canister).
+    ///
+    /// # Errors
+    ///
+    /// As [`bulk_load`](Self::bulk_load).
+    #[cfg(feature = "parallel")]
+    pub fn bulk_load_parallel(
+        &mut self,
+        edges: &[Edge<'_>],
+        threads: core::num::NonZeroUsize,
+    ) -> Result<Vec<Halves>, Error> {
+        let Some(retired) = self.check_bulk(edges)? else {
+            return Ok(Vec::new());
+        };
+        let (halves, dealt) = halves::parallel::split(edges, self.node_count(), threads);
+        self.place_halves(halves, edges, &retired)?;
+        Ok(halves::parallel::edge_halves(edges, &dealt, threads))
+    }
+
+    /// Checks a load of `edges`: the nodes deleting or deleted, or `None` when there are no
+    /// edges to load.
+    fn check_bulk(&self, edges: &[Edge<'_>]) -> Result<Option<Retired>, Error> {
         let (states, retired) = self.bulk_states()?;
         for edge in edges {
             self.check_bulk_edge(&states, edge)?;
         }
-        if edges.is_empty() {
-            return Ok(Vec::new());
-        }
-        drop(states);
-        let (halves, positions) = halves::split(edges, self.node_count());
+        Ok((!edges.is_empty()).then_some(retired))
+    }
+
+    /// Writes the buckets of `halves`, split from `edges` into runs of whole nodes in order, and
+    /// every node's record.
+    fn place_halves(
+        &mut self,
+        halves: Vec<Vec<Half>>,
+        edges: &[Edge<'_>],
+        retired: &Retired,
+    ) -> Result<(), Error> {
         // A load allocates for many nodes before it can fail; on failure it gives all of that
         // back, so that the graph is as it was.
         let mut journaled = Journaled::open(self);
-        let records = journaled.build_lists(&halves, edges, &retired)?;
+        let records = journaled.build_lists(&halves, edges, retired)?;
         journaled.keep();
-        // Freed before the result is built, so that the heap's peak holds one of them at most.
+        // Freed before the records are written, so that the heap's peak holds one of them at
+        // most.
         drop(halves);
         self.nodes.write_all(&records);
-        drop(records);
-        Ok(halves::edge_halves(edges, &positions))
+        Ok(())
     }
 
     /// Every node's state, read in one pass over the records so that checking an edge reads
@@ -131,13 +171,16 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// the `retired` nodes, which have no edges, keep their states.
     fn build_lists(
         &mut self,
-        halves: &[Half],
+        halves: &[Vec<Half>],
         edges: &[Edge<'_>],
         retired: &Retired,
     ) -> Result<Vec<[u8; RECORD_BYTES]>, Error> {
         let mut records = new_records::<L>(self.node_count(), retired);
         let mut singles: Singles = Vec::with_capacity(SINGLES_PER_BATCH);
-        for node_halves in halves.chunk_by(|a, b| a.node == b.node) {
+        let nodes = halves
+            .iter()
+            .flat_map(|run| run.chunk_by(|a, b| a.node == b.node));
+        for node_halves in nodes {
             let (Some(head), Some(tail)) = (node_halves.first(), node_halves.last()) else {
                 continue;
             };

@@ -22,13 +22,16 @@
 //! (`just kani`), and Verus how an edge's two halves find each other and what a compaction step
 //! may do (`just verus`; see `bucket::rank` and `bucket::compact::pick`).
 //!
-//! The crate is `no_std` + `alloc`.
+//! The crate is `no_std` + `alloc`; the `parallel` feature brings in `std` for its threads.
 
 #![no_std]
 // Verus reads loop invariants from attributes on loops (`just verus`).
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 extern crate alloc;
+// Threads, for `Graph::bulk_load_parallel` only.
+#[cfg(feature = "parallel")]
+extern crate std;
 
 // vstd is used only under Verus (`verus_keep_ghost`); a plain build with the feature links it
 // unused.
