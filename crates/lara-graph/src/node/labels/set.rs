@@ -225,11 +225,10 @@ fn spilled_contains<M: Memory>(view: &Pages<'_, M>, extent: Extent, label: NodeL
         BITMAP_MARK => {
             let (page, byte, bit) = bit_of(label);
             let at = 4 + 4 * page;
-            let page = rest
-                .get(at..at + 4)
-                .and_then(|p| p.first_chunk::<4>())
-                .map(|&p| PageId::new(u32::from_le_bytes(p)))
-                .unwrap_or_else(|| corrupt("bitmap"));
+            let Some(&page) = rest.get(at..).and_then(<[u8]>::first_chunk::<4>) else {
+                corrupt("bitmap");
+            };
+            let page = PageId::new(u32::from_le_bytes(page));
             let [b] = view.read_array(ByteOffset::new(page.offset().get() + byte));
             b & (1 << bit) != 0
         }
@@ -242,12 +241,11 @@ fn spilled_contains<M: Memory>(view: &Pages<'_, M>, extent: Extent, label: NodeL
                     .is_ok()
             };
             let bytes = usize::from(count) * 2;
-            match rest.get(..bytes) {
-                Some(labels) => search(labels),
-                None => {
-                    let mut buf = ReadBuf::new();
-                    search(buf.fill_inlined(view, after_count(extent), bytes))
-                }
+            if let Some(labels) = rest.get(..bytes) {
+                search(labels)
+            } else {
+                let mut buf = ReadBuf::new();
+                search(buf.fill_inlined(view, after_count(extent), bytes))
             }
         }
     }
