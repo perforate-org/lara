@@ -4,7 +4,8 @@
 use super::{ENTRY_BYTES, Head, KEY_BYTES, Leaf, Young, entry_at, head, key_of, offset, parts};
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
-use crate::store::page_store::{PageId, Pages};
+use crate::store::page_store::Pages;
+use crate::store::units::ByteOffset;
 use core::mem::MaybeUninit;
 
 /// Keys a lookup reads in one read: a sorted run is probed one key at a time until no more than
@@ -15,7 +16,7 @@ const WINDOW: usize = crate::store::scale::Scale::pick(4, 32);
 /// first eight bytes of each).
 #[derive(Clone, Copy)]
 pub(super) struct Run {
-    page: PageId,
+    base: ByteOffset,
     at: usize,
     len: usize,
     stride: usize,
@@ -23,9 +24,9 @@ pub(super) struct Run {
 
 impl Run {
     /// A leaf's keys.
-    pub(super) const fn keys(l: Leaf) -> Self {
+    pub(super) fn keys(l: Leaf) -> Self {
         Self {
-            page: l.page,
+            base: l.page.offset(),
             at: 0,
             len: l.keys,
             stride: KEY_BYTES,
@@ -33,7 +34,7 @@ impl Run {
     }
 
     fn key<M: Memory>(self, view: &Pages<'_, M>, i: usize) -> u64 {
-        u64::from_le_bytes(view.read_array(offset(self.page, self.at + i * self.stride)))
+        u64::from_le_bytes(view.read_array(offset(self.base, self.at + i * self.stride)))
     }
 
     /// An index at or below the first key failing `before`, at most a window below it: probed one
@@ -66,7 +67,7 @@ impl Run {
             let Some(buf) = buf.get_mut(..n * self.stride) else {
                 corrupt("a young index stride");
             };
-            let bytes = view.read_uninit(offset(self.page, self.at + at * self.stride), buf);
+            let bytes = view.read_uninit(offset(self.base, self.at + at * self.stride), buf);
             for (j, chunk) in bytes.chunks_exact(self.stride).enumerate() {
                 let key = chunk.first_chunk().copied().map_or(0, u64::from_le_bytes);
                 if f(key) {
@@ -93,7 +94,7 @@ impl Run {
             let Some(buf) = buf.get_mut(..n * KEY_BYTES) else {
                 corrupt("a young index window");
             };
-            let bytes = view.read_uninit(offset(self.page, self.at + at * KEY_BYTES), buf);
+            let bytes = view.read_uninit(offset(self.base, self.at + at * KEY_BYTES), buf);
             if f(bytes.as_chunks::<KEY_BYTES>().0) {
                 return true;
             }
@@ -129,7 +130,7 @@ pub(super) fn with_top<M: Memory, R>(
     let Some(buf) = buf.get_mut(..head.leaves.min(WINDOW) * ENTRY_BYTES) else {
         corrupt("a young directory window");
     };
-    let bytes = view.read_uninit(offset(young.page(), entry_at(0)), buf);
+    let bytes = view.read_uninit(offset(young.start(), entry_at(0)), buf);
     f(Leaves {
         young,
         head,
@@ -148,7 +149,7 @@ pub(super) struct Leaves<'b> {
 impl Leaves<'_> {
     pub(super) fn get<M: Memory>(self, view: &Pages<'_, M>, i: usize) -> Leaf {
         self.listed.get(i).map_or_else(
-            || Leaf::decode(view.read_array(offset(self.young.page(), entry_at(i)))),
+            || Leaf::decode(view.read_array(offset(self.young.start(), entry_at(i)))),
             |&e| Leaf::decode(e),
         )
     }
@@ -164,7 +165,7 @@ impl Leaves<'_> {
         }
         // Past the listed leaves: search the rest.
         let rest = Run {
-            page: self.young.page(),
+            base: self.young.start(),
             at: entry_at(self.listed.len()),
             len: self.head.leaves - self.listed.len(),
             stride: ENTRY_BYTES,

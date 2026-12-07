@@ -264,6 +264,11 @@ impl Extent {
         u16::try_from(index).unwrap_or(u16::MAX)
     }
 
+    /// Which extent of its class in its page it is.
+    pub(crate) fn index_in_page(self) -> u16 {
+        self.index()
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.spec_page(),
@@ -314,7 +319,6 @@ impl Extent {
 
 impl Extent {
     /// The `index`-th extent of `class` in `page`.
-    #[cfg(any(test, kani))]
     pub(crate) fn new(page: PageId, index: u16, class: ByteClass) -> Self {
         if index >= class.per_page() {
             corrupt("extent index");
