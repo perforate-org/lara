@@ -11,7 +11,7 @@ use crate::node::label_bucket_list::{self, LabelBucketList, Listed, Probe};
 use crate::node::labels::CellLines;
 use crate::node::labels::set::LabelSet;
 use crate::node::layout::Layout;
-use crate::node::record::{self, RECORD_BYTES, Record};
+use crate::node::record::{self, Lookup, RECORD_BYTES, Record};
 use crate::node::store::RecordLines;
 use crate::store::corrupt::corrupt;
 use crate::store::page_store::{Extent, PAGE_BYTES};
@@ -164,6 +164,19 @@ pub(super) fn probe<S: GraphMemories, L: Layout>(
     (mode, key): (Mode, LabelBucketKey),
 ) -> Option<Probe<L>> {
     record::probe_of(record_bytes(graph, records, v, mode), key)
+}
+
+/// `key`'s bucket in `v`'s record, or where in its list to look ([`record::lookup`]), as
+/// [`record()`] reads the record.
+#[expect(clippy::inline_always, reason = "as record")]
+#[inline(always)]
+pub(super) fn lookup<S: GraphMemories, L: Layout>(
+    graph: &Graph<S, L>,
+    records: &mut RecordLines,
+    v: NodeId,
+    (mode, key): (Mode, LabelBucketKey),
+) -> Lookup<L> {
+    record::lookup(record_bytes(graph, records, v, mode), key)
 }
 
 /// `v`'s state alone, as [`record()`] reads the record: no extent decoded.

@@ -317,7 +317,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Result<Option<Descriptor>, Error> {
         // A compact graph's record has no filter; asked for its list as before, its reads compile as
         // they did (canbench: through the filter's call, degree and visits cost 2-7 % more). An
-        // inline record's entries are read in place, before the rest of the record is decoded.
+        // inline record's entries are read in place, before the rest of the record is decoded:
+        // `record::lookup` spelled out, which as a call to it cost an absent label's degree 6 %
+        // (`degree_absent_label_1024`).
         let probe = if L::LAYOUT == RecordLayout::Inline {
             self.check(v)?;
             let bytes = self.record_bytes(v);
