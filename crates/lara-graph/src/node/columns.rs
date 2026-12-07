@@ -4,7 +4,8 @@
 //! block plane holds one 40-byte cell per block, read by the block's number. A point read takes
 //! the block's cell, its bitmap when it has holes, and the value: three or four reads, all in the
 //! page store. A scan reads a block's cell and its values at once, and can skip a block by its
-//! smallest and largest value.
+//! smallest and largest value. A batch read keeps the cells and bitmaps of the blocks it read,
+//! and decodes a block's values at once when it reads enough of them.
 //!
 //! One column per property, not per label: a node holds one value for a property whatever its
 //! labels, and the nodes without one cost nothing beyond their block's bitmap. Nodes of one label
@@ -30,7 +31,7 @@ use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
 use crate::store::page_store::{PageStore, Pages};
 use alloc::vec::Vec;
-use block::{BLOCK_NODES, CELL, CELL_BYTES, Cell, Cleared, Written};
+use block::{BLOCK_NODES, CELL, CELL_BYTES, Cell, Cleared, Decoded, Ranked, Written};
 use core::num::NonZeroU32;
 use core::ops::ControlFlow;
 use within::Overlap;
@@ -78,7 +79,10 @@ impl Declared {
     }
 }
 
-/// The block holding node `index`, and its offset there.
+/// The block holding node `index`, and its offset there. Always inlined: left a call once
+/// batch reads shared it, a batched read cost 8 % more.
+#[expect(clippy::inline_always, reason = "measured: see the doc")]
+#[inline(always)]
 fn place(index: u32) -> (u32, u16) {
     let offset = u16::try_from(index % BLOCK_NODES).unwrap_or_else(|_| corrupt("block offset"));
     (index / BLOCK_NODES, offset)
@@ -106,6 +110,98 @@ fn visit_cells<M: Memory, B>(
         }
         ControlFlow::Continue(())
     })
+}
+
+/// Blocks a batch read keeps at most, by block number modulo: a slot per node it reads, up to
+/// this many (40 KiB of cells and bitmaps).
+const KEPT: usize = 256;
+
+/// The blocks of one column a batch read read lately, with their bitmaps and values, and a
+/// value's buffer.
+struct KeptBlocks {
+    slots: Vec<Option<Kept>>,
+    value: Vec<u8>,
+}
+
+/// A block a batch keeps.
+struct Kept {
+    block: u32,
+    /// Its cell and bitmap, if it has values.
+    ranked: Option<Ranked>,
+    values: KeptValues,
+}
+
+/// Of a block's values, the share a batch reads one at a time before it decodes them all: one
+/// in this many. Decoding a block costs about as much as reading this share of its values
+/// one at a time (60 instructions a value against 300 a read on the IC), so a batch that reads
+/// few values of a block never pays for the whole, and one that reads many pays at most twice.
+const DECODE_AFTER: u32 = 5;
+
+/// A kept block's values: read one at a time until enough of them were, then decoded at once.
+enum KeptValues {
+    /// Values read one at a time so far.
+    Unread(u32),
+    /// Every value, decoded.
+    Decoded(Decoded),
+    /// Too wide to decode: read one at a time.
+    Each,
+}
+
+impl KeptBlocks {
+    /// Buffers for a batch of `nodes` nodes, values of `width`.
+    fn new(width: Width, nodes: usize) -> Self {
+        let mut slots = Vec::new();
+        slots.resize_with(nodes.next_power_of_two().clamp(1, KEPT), || None);
+        Self {
+            slots,
+            value: alloc::vec![0; usize::from(width.get())],
+        }
+    }
+
+    /// Calls `f` with the value of `offset` in block `b` of `declared`, if it holds one.
+    #[inline]
+    fn read<M: Memory, B>(
+        &mut self,
+        view: &Pages<'_, M>,
+        declared: Declared,
+        (b, offset): (u32, u16),
+        f: impl FnOnce(&[u8]) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        let mask = self.slots.len().saturating_sub(1);
+        let Some(slot) = self.slots.get_mut(usize::try_from(b).unwrap_or(0) & mask) else {
+            return ControlFlow::Continue(());
+        };
+        let width = declared.width;
+        let kept = match slot {
+            Some(kept) if kept.block == b => kept,
+            _ => slot.insert(Kept {
+                block: b,
+                ranked: cell_of(view, declared.blocks, b).map(|cell| Ranked::of(view, cell)),
+                values: KeptValues::Unread(0),
+            }),
+        };
+        let Some(ranked) = &kept.ranked else {
+            return ControlFlow::Continue(());
+        };
+        let Some(rank) = ranked.rank(offset) else {
+            return ControlFlow::Continue(());
+        };
+        let cell = ranked.cell();
+        if let KeptValues::Unread(reads) = kept.values {
+            kept.values = if reads < ranked.count() / DECODE_AFTER {
+                KeptValues::Unread(reads.saturating_add(1))
+            } else {
+                Decoded::of(view, cell, width).map_or(KeptValues::Each, KeptValues::Decoded)
+            };
+        }
+        match &kept.values {
+            KeptValues::Decoded(decoded) => decoded.value(width, rank, f),
+            KeptValues::Unread(_) | KeptValues::Each => {
+                block::read(view, cell, width, rank, &mut self.value);
+                f(&self.value)
+            }
+        }
+    }
 }
 
 /// The declared columns, in column order, and the directory that stores them.
@@ -138,6 +234,10 @@ impl Columns {
         self.directory
     }
 
+    /// `column`'s declaration. Always inlined: left a call once batch reads shared it, a point
+    /// read cost 2 % more.
+    #[expect(clippy::inline_always, reason = "measured: see the doc")]
+    #[inline(always)]
     fn find(&self, column: Column) -> Result<Declared, Error> {
         let i = self
             .sorted
@@ -244,6 +344,27 @@ impl Columns {
         };
         block::read(view, cell, declared.width, rank, out);
         Ok(true)
+    }
+
+    /// Calls `f` with each of `nodes` that has a value in `column`, and the value, in `nodes`
+    /// order, until it breaks. `nodes` are local. Reads a block's cell and bitmap once while it
+    /// keeps them, and decodes the block's values once it read enough of them.
+    pub(crate) fn read_each<M: Memory, B>(
+        &self,
+        view: &Pages<'_, M>,
+        (column, nodes): (Column, &[NodeId]),
+        f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Result<Option<B>, Error> {
+        let declared = self.find(column)?;
+        let mut kept = KeptBlocks::new(declared.width, nodes.len());
+        for &v in nodes {
+            if let ControlFlow::Break(found) =
+                kept.read(view, declared, place(v.index()), |value| f(v, value))
+            {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     /// Gives `v` the value `value` in `column`, checked. On error nothing changes.

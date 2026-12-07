@@ -61,7 +61,7 @@ mod edit;
 mod visit;
 
 pub(crate) use edit::{Cleared, Written, clear, set};
-pub(crate) use visit::visit;
+pub(crate) use visit::{Decoded, visit};
 
 /// Node ids per block.
 pub(crate) const BLOCK_NODES: u32 = 512;
@@ -237,6 +237,46 @@ impl Entries {
     }
 }
 
+/// A block's cell with its bitmap, read once: ranks for many offsets without another read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ranked {
+    cell: Cell,
+    /// The ids present, for a marked block; empty otherwise.
+    marks: Bits,
+}
+
+impl Ranked {
+    /// `cell`, with its bitmap when it has one.
+    pub(crate) fn of<M: Memory>(view: &Pages<'_, M>, cell: Cell) -> Self {
+        let marks = match cell.presence {
+            Presence::Every => Bits::default(),
+            Presence::Marked(extent) => marks_of(view, extent),
+        };
+        Self { cell, marks }
+    }
+
+    pub(crate) const fn cell(&self) -> Cell {
+        self.cell
+    }
+
+    /// How many values the block holds.
+    pub(crate) fn count(&self) -> u32 {
+        u32::from(self.cell.count)
+    }
+
+    /// As [`rank`], without a read.
+    pub(crate) fn rank(&self, offset: u16) -> Option<u32> {
+        let cell = &self.cell;
+        if offset < cell.first || offset > cell.last {
+            return None;
+        }
+        match cell.presence {
+            Presence::Every => Some(u32::from(offset - cell.first)),
+            Presence::Marked(_) => self.marks.get(offset).then(|| self.marks.rank(offset)),
+        }
+    }
+}
+
 /// The k-th present value's rank for `offset`, if it holds one.
 pub(crate) fn rank<M: Memory>(view: &Pages<'_, M>, cell: Cell, offset: u16) -> Option<u32> {
     if offset < cell.first || offset > cell.last {
@@ -257,7 +297,10 @@ fn marks_of<M: Memory>(view: &Pages<'_, M>, extent: Extent) -> Bits {
     Bits::from_bytes(&bytes)
 }
 
-/// Fills `out` (one width long) with the value at `rank`.
+/// Fills `out` (one width long) with the value at `rank`. Always inlined: left a call once
+/// batch reads shared it, a batched read cost 6 % more.
+#[expect(clippy::inline_always, reason = "measured: see the doc")]
+#[inline(always)]
 pub(crate) fn read<M: Memory>(
     view: &Pages<'_, M>,
     cell: Cell,

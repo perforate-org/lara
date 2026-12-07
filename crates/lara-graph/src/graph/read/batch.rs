@@ -3,6 +3,7 @@
 mod buffers;
 mod halves;
 mod node_labels;
+mod node_values;
 mod view;
 
 use crate::bucket::LabelBucket;

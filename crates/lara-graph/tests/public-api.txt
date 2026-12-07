@@ -340,6 +340,8 @@ pub fn lara_graph::ReadBatch<'_, S, L>::other_ends_each(&mut self, &[lara_graph:
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::ReadBatch<'_, S, L>
 pub fn lara_graph::ReadBatch<'_, S, L>::has_node_label_each(&mut self, &[lara_graph::NodeId], lara_graph::NodeLabel, &mut alloc::vec::Vec<bool>) -> core::result::Result<(), lara_graph::Error>
 pub fn lara_graph::ReadBatch<'_, S, L>::node_labels_each<B>(&mut self, &[lara_graph::NodeId], impl core::ops::function::FnMut(lara_graph::NodeId, lara_graph::NodeLabel) -> core::ops::control_flow::ControlFlow<B>) -> core::result::Result<core::option::Option<B>, lara_graph::Error>
+impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::ReadBatch<'_, S, L>
+pub fn lara_graph::ReadBatch<'_, S, L>::node_values_each<B>(&mut self, lara_graph::Column, &[lara_graph::NodeId], impl core::ops::function::FnMut(lara_graph::NodeId, &[u8]) -> core::ops::control_flow::ControlFlow<B>) -> core::result::Result<core::option::Option<B>, lara_graph::Error>
 pub struct lara_graph::RemovedEdge
 impl lara_graph::RemovedEdge
 pub const fn lara_graph::RemovedEdge::canonical_fill(&self) -> lara_graph::BucketFill

@@ -198,7 +198,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 
     /// Checks that `v` is a local node.
-    fn check_local(&self, v: NodeId) -> Result<(), Error> {
+    pub(super) fn check_local(&self, v: NodeId) -> Result<(), Error> {
         if v.is_proxy() {
             return Err(Error::Proxy(v));
         }
