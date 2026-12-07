@@ -331,7 +331,13 @@ fn random_step<M: Memory, L: Layout>(
             if rng.below(4) == 0 {
                 assert_eq!(g.counterpart(half), Ok(Some(model.counterpart(half))));
             } else if rng.below(3) == 0 {
-                model_set_value(g, model, half, rng);
+                if rng.below(6) == 0 {
+                    model_set_values_batch(g, model, half, rng);
+                } else {
+                    model_set_value(g, model, half, rng);
+                }
+            } else if rng.below(6) == 0 {
+                model_remove_batch(g, model, half, rng);
             } else {
                 model_remove(g, model, half);
             }
@@ -541,6 +547,118 @@ fn model_remove<M: Memory, L: Layout>(g: &mut Graph<M, L>, model: &mut Model, ha
     );
     assert_eq!(g.other_end(half), Ok(None));
     assert_eq!(g.remove_edge(other), Ok(Removal::Absent));
+}
+
+impl Model {
+    /// A half for a batch to take after `last`: the same one again, a live half in the bucket
+    /// at `last`'s other end (a path), its other half, or any live half.
+    fn next_in_batch(&self, last: EdgeRef, rng: &mut Rng) -> Option<EdgeRef> {
+        match rng.below(4) {
+            0 => Some(last),
+            1 => {
+                let other = self
+                    .slot(last)
+                    .map(|s| (s.other, last.label(), last.direction()));
+                let key = other.map(|(x, label, direction)| {
+                    let side = match direction {
+                        Direction::Outgoing => Direction::Incoming,
+                        Direction::Incoming => Direction::Outgoing,
+                        Direction::Undirected => Direction::Undirected,
+                    };
+                    (x, label, side)
+                })?;
+                let live: Vec<usize> = self.buckets.get(&key).map_or_else(Vec::new, |slots| {
+                    (0..slots.len()).filter(|&i| slots[i].is_some()).collect()
+                });
+                (!live.is_empty()).then(|| Self::half(key, rng.pick(&live)))
+            }
+            2 => self.slot(last).map(|_| self.counterpart(last)),
+            _ => self.live_half(rng),
+        }
+    }
+
+    /// Up to six halves for one batch, starting at the live `first`; each is taken through
+    /// `take` as it is picked, so later picks see the earlier ones' effect.
+    fn batch_from(
+        &mut self,
+        first: EdgeRef,
+        rng: &mut Rng,
+        mut take: impl FnMut(&mut Self, &mut Rng, EdgeRef),
+    ) -> Vec<EdgeRef> {
+        let count = 2 + rng.below(5);
+        let mut halves = vec![first];
+        take(self, rng, first);
+        while halves.len() < usize::try_from(count).unwrap() {
+            let last = *halves.last().unwrap();
+            let Some(next) = self.next_in_batch(last, rng) else {
+                break;
+            };
+            take(self, rng, next);
+            halves.push(next);
+        }
+        halves
+    }
+}
+
+/// A few removals in one [`Graph::remove_edges`]: repeated halves, paths and both ends of an
+/// edge among them, each reported as [`Graph::remove_edge`] reports it.
+fn model_remove_batch<M: Memory, L: Layout>(
+    g: &mut Graph<M, L>,
+    model: &mut Model,
+    first: EdgeRef,
+    rng: &mut Rng,
+) {
+    let mut expected = Vec::new();
+    let halves = model.batch_from(first, rng, |model, _, half| {
+        let Some(slot) = model.slot(half) else {
+            expected.push(Removal::Absent);
+            return;
+        };
+        let other = model.counterpart(half);
+        let edge = Halves::of(half, other);
+        let value = model.expected(slot.id, half.label());
+        model.clear(half);
+        model.clear(other);
+        let fills = [model.fill(edge.canonical()), model.fill(edge.other())];
+        expected.push(Removal::Removed(RemovedEdge::new(
+            edge,
+            (value, ValueVersion::FIRST),
+            fills,
+        )));
+    });
+    assert_eq!(g.remove_edges(&halves).unwrap(), expected, "{halves:?}");
+}
+
+/// A few value writes in one [`Graph::set_edge_values`], picked as [`model_remove_batch`]
+/// picks its halves; every edge stays live.
+fn model_set_values_batch<M: Memory, L: Layout>(
+    g: &mut Graph<M, L>,
+    model: &mut Model,
+    first: EdgeRef,
+    rng: &mut Rng,
+) {
+    let mut values = Vec::new();
+    let halves = model.batch_from(first, rng, |model, rng, half| {
+        let id = model.slot(half).unwrap().id;
+        let value = model.fresh_value(half.label(), rng);
+        if !value.is_empty() {
+            model.values.insert(id, value.clone());
+        }
+        values.push(value);
+    });
+    let writes: Vec<EdgeValue<'_>> = halves
+        .iter()
+        .zip(&values)
+        .map(|(&half, value)| EdgeValue::new(half, value))
+        .collect();
+    assert_eq!(g.set_edge_values(&writes), Ok(vec![true; halves.len()]));
+    for half in halves {
+        let id = model.slot(half).unwrap().id;
+        assert_eq!(
+            value_of(g, half),
+            Ok(Some(model.expected(id, half.label())))
+        );
+    }
 }
 
 /// Gives the edge `half` belongs to a new value, after checking the old one.
