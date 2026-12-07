@@ -20,10 +20,10 @@ use crate::store::page_store::{PageId, Pages};
 use crate::store::units::ByteOffset;
 use core::ops::ControlFlow;
 
-/// A batch read's view of the graph: its label bucket lists, its bucket pages and its width table.
+/// A batch read's view of the graph: its pages, which hold the label bucket lists and the
+/// buckets, and its width table.
 pub(super) struct BatchView<'g, S: GraphMemories> {
-    lists: Pages<'g, S::Pages>,
-    edges: Pages<'g, S::Pages>,
+    pages: Pages<'g, S::Pages>,
     widths: &'g Widths,
 }
 
@@ -32,8 +32,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     #[inline]
     pub(super) fn view(&self) -> BatchView<'_, S> {
         BatchView {
-            lists: self.pages.pages(),
-            edges: self.bucket_view().pages(),
+            pages: self.pages.pages(),
             widths: &self.widths,
         }
     }
@@ -44,7 +43,7 @@ impl<S: GraphMemories> BatchView<'_, S> {
     #[inline]
     pub(super) fn prefetch_list<L: Layout>(&self, probe: Probe<L>) {
         if let Some(at) = probe.first_offset() {
-            self.lists.prefetch(at);
+            self.pages.prefetch(at);
         }
     }
 
@@ -52,7 +51,7 @@ impl<S: GraphMemories> BatchView<'_, S> {
     #[inline]
     pub(super) fn prefetch_bucket(&self, stored: Stored) {
         if let Some(extent) = stored.first_extent() {
-            self.edges.prefetch(extent.offset());
+            self.pages.prefetch(extent.offset());
         }
     }
 
@@ -63,13 +62,13 @@ impl<S: GraphMemories> BatchView<'_, S> {
         list: Option<LabelBucketList<L>>,
         key: LabelBucketKey,
     ) -> Option<Stored> {
-        label_bucket_list::lookup_stored(&self.lists, list, key)
+        label_bucket_list::lookup_stored(&self.pages, list, key)
     }
 
     /// The bucket of the entry an exact key map placed `key` at.
     #[inline]
     pub(super) fn entry(&self, at: ByteOffset, key: LabelBucketKey) -> Stored {
-        label_bucket_list::entry_stored(self.lists.read_array(at), key)
+        label_bucket_list::entry_stored(self.pages.read_array(at), key)
     }
 
     /// Every entry of `list`, in order, until `f` breaks.
@@ -79,25 +78,25 @@ impl<S: GraphMemories> BatchView<'_, S> {
         list: LabelBucketList<L>,
         f: &mut impl FnMut(LabelBucketKey, Listed) -> ControlFlow<B>,
     ) -> Option<B> {
-        label_bucket_list::for_each(&self.lists, Some(list), f)
+        label_bucket_list::for_each(&self.pages, Some(list), f)
     }
 
     /// Fills `buf` with list page `page`: for a batch that keeps a page of lists.
     #[inline]
     pub(super) fn read_list_page(&self, page: PageId, buf: &mut [u8]) {
-        self.lists.read_into(page.offset(), buf);
+        self.pages.read_into(page.offset(), buf);
     }
 
     /// The descriptor a list entry stands for: in the entry, or in the header it points to.
     #[inline]
     pub(super) fn slots(&self, stored: Stored) -> Descriptor {
-        stored.slots(&self.edges)
+        stored.slots(&self.pages)
     }
 
     /// The whole bucket a list entry stands for, its values and index included.
     #[inline]
     pub(super) fn resolve(&self, stored: Stored) -> LabelBucket {
-        LabelBucket::resolve(&self.edges, stored)
+        LabelBucket::resolve(&self.pages, stored)
     }
 
     /// Calls `f` with each live edge of `slots` in `order`, until it breaks.
@@ -108,13 +107,13 @@ impl<S: GraphMemories> BatchView<'_, S> {
         order: Order,
         f: impl FnMut(Neighbor) -> ControlFlow<B>,
     ) -> Option<B> {
-        slots::visit(slots, &self.edges, Span::all(slots, order), Window::Page, f)
+        slots::visit(slots, &self.pages, Span::all(slots, order), Window::Page, f)
     }
 
     /// The live target at `at` of `slots`, if any.
     #[inline]
     pub(super) fn target(&self, slots: &Descriptor, at: Position) -> Option<NodeId> {
-        slots::get(slots, at, &self.edges)
+        slots::get(slots, at, &self.pages)
     }
 
     /// Calls `f` with each live edge of `bucket` (of `label`) and its value, in `order`, until it
@@ -127,6 +126,6 @@ impl<S: GraphMemories> BatchView<'_, S> {
         order: Order,
         f: &mut impl FnMut(Neighbor, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
-        visit_joined(&self.edges, bucket, self.widths.get(label), order, f)
+        visit_joined(&self.pages, bucket, self.widths.get(label), order, f)
     }
 }

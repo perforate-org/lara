@@ -29,7 +29,7 @@
 //! ----------------------------------------
 //! ```
 //!
-//! # Bitmap set (a 32-byte header, two pages)
+//! # Bitmap set (a 14-byte header in a 16-byte extent, two pages)
 //!
 //! ```text
 //! ---------------------------------------- <- Header start

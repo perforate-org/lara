@@ -56,16 +56,7 @@ pub(crate) fn visit<M: Memory, B>(
                 (0, count, Order::Ascending),
                 |_, bytes| {
                     let mut add = |delta: u64| each_int(low + delta);
-                    match n {
-                        1 => deltas::<1, B>(bytes, &mut add),
-                        2 => deltas::<2, B>(bytes, &mut add),
-                        3 => deltas::<3, B>(bytes, &mut add),
-                        4 => deltas::<4, B>(bytes, &mut add),
-                        5 => deltas::<5, B>(bytes, &mut add),
-                        6 => deltas::<6, B>(bytes, &mut add),
-                        7 => deltas::<7, B>(bytes, &mut add),
-                        _ => deltas::<8, B>(bytes, &mut add),
-                    }
+                    deltas_of(n, bytes, &mut add)
                 },
             );
             found.map_or(ControlFlow::Continue(()), ControlFlow::Break)
@@ -99,6 +90,25 @@ fn fill(out: &mut [u16], items: impl Iterator<Item = u16>) -> usize {
         .zip(items)
         .map(|(slot, item)| *slot = item)
         .count()
+}
+
+/// Calls `add` with each little-endian `n`-byte delta of `bytes`, `n` from 1 to 8.
+#[inline]
+fn deltas_of<B>(
+    n: u8,
+    bytes: &[u8],
+    add: &mut impl FnMut(u64) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    match n {
+        1 => deltas::<1, B>(bytes, add),
+        2 => deltas::<2, B>(bytes, add),
+        3 => deltas::<3, B>(bytes, add),
+        4 => deltas::<4, B>(bytes, add),
+        5 => deltas::<5, B>(bytes, add),
+        6 => deltas::<6, B>(bytes, add),
+        7 => deltas::<7, B>(bytes, add),
+        _ => deltas::<8, B>(bytes, add),
+    }
 }
 
 /// Calls `add` with each little-endian `N`-byte delta of `bytes`.
@@ -161,16 +171,7 @@ impl Decoded {
                     ints.push(low + delta);
                     ControlFlow::<()>::Continue(())
                 };
-                let _ = match n {
-                    1 => deltas::<1, ()>(&stored, &mut push),
-                    2 => deltas::<2, ()>(&stored, &mut push),
-                    3 => deltas::<3, ()>(&stored, &mut push),
-                    4 => deltas::<4, ()>(&stored, &mut push),
-                    5 => deltas::<5, ()>(&stored, &mut push),
-                    6 => deltas::<6, ()>(&stored, &mut push),
-                    7 => deltas::<7, ()>(&stored, &mut push),
-                    _ => deltas::<8, ()>(&stored, &mut push),
-                };
+                let _ = deltas_of(n, &stored, &mut push);
                 Self::Ints(ints)
             }
         })
