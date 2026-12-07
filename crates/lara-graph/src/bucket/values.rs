@@ -51,6 +51,7 @@
 //! ```
 
 use crate::id::Width;
+use crate::input::Order;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, WriteError};
 use crate::store::page_store::{
@@ -191,19 +192,19 @@ pub(crate) fn read<M: Memory>(
 
 /// Calls `f` with the values of positions `low..high`, a value page (or the run) at a time, as
 /// `(first position, bytes)`; missing storage comes as zeros. Lowest first, or highest first
-/// when `descending` (each chunk's bytes stay in position order).
+/// in [`Order::Descending`] (each chunk's bytes stay in position order).
 pub(crate) fn visit<M: Memory, B>(
     view: &Pages<'_, M>,
     plane: Plane,
     width: Width,
-    (low, high, descending): (u32, u32, bool),
+    (low, high, order): (u32, u32, Order),
     mut f: impl FnMut(u32, &[u8]) -> core::ops::ControlFlow<B>,
 ) -> Option<B> {
     let cpp = cells_per_page(width);
     let (first_page, end_page) = (low / cpp, high.div_ceil(cpp));
     let mut buf = ReadBuf::new();
     for step in 0..end_page.saturating_sub(first_page) {
-        let page = if descending {
+        let page = if order == Order::Descending {
             end_page - 1 - step
         } else {
             first_page + step
@@ -392,10 +393,16 @@ pub(crate) fn read_cells<M: Memory>(
     (low, high): (u32, u32),
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(usize::try_from(high - low).unwrap_or(0) * width_len(width));
-    visit(view, plane, width, (low, high, false), |_, bytes| {
-        out.extend_from_slice(bytes);
-        core::ops::ControlFlow::<()>::Continue(())
-    });
+    visit(
+        view,
+        plane,
+        width,
+        (low, high, Order::Ascending),
+        |_, bytes| {
+            out.extend_from_slice(bytes);
+            core::ops::ControlFlow::<()>::Continue(())
+        },
+    );
     out
 }
 

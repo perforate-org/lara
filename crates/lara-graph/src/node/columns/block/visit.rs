@@ -3,6 +3,7 @@
 use super::{BLOCK_LEN, CELL, Cell, Coding, Presence, bit_cell, marks_of};
 use crate::bucket::values;
 use crate::id::Width;
+use crate::input::Order;
 use crate::store::memory::Memory;
 use crate::store::page_store::Pages;
 use core::ops::ControlFlow;
@@ -47,29 +48,41 @@ pub(crate) fn visit<M: Memory, B>(
         Coding::Bytes(n) => {
             let cw = Width::new(u16::from(n)).unwrap_or(CELL);
             let low = cell.low;
-            let found = values::visit(view, cell.values, cw, (0, count, false), |_, bytes| {
-                let mut add = |delta: u64| each_int(low + delta);
-                match n {
-                    1 => deltas::<1, B>(bytes, &mut add),
-                    2 => deltas::<2, B>(bytes, &mut add),
-                    3 => deltas::<3, B>(bytes, &mut add),
-                    4 => deltas::<4, B>(bytes, &mut add),
-                    5 => deltas::<5, B>(bytes, &mut add),
-                    6 => deltas::<6, B>(bytes, &mut add),
-                    7 => deltas::<7, B>(bytes, &mut add),
-                    _ => deltas::<8, B>(bytes, &mut add),
-                }
-            });
+            let found = values::visit(
+                view,
+                cell.values,
+                cw,
+                (0, count, Order::Ascending),
+                |_, bytes| {
+                    let mut add = |delta: u64| each_int(low + delta);
+                    match n {
+                        1 => deltas::<1, B>(bytes, &mut add),
+                        2 => deltas::<2, B>(bytes, &mut add),
+                        3 => deltas::<3, B>(bytes, &mut add),
+                        4 => deltas::<4, B>(bytes, &mut add),
+                        5 => deltas::<5, B>(bytes, &mut add),
+                        6 => deltas::<6, B>(bytes, &mut add),
+                        7 => deltas::<7, B>(bytes, &mut add),
+                        _ => deltas::<8, B>(bytes, &mut add),
+                    }
+                },
+            );
             found.map_or(ControlFlow::Continue(()), ControlFlow::Break)
         }
         Coding::Whole => {
-            let found = values::visit(view, cell.values, width, (0, count, false), |at, bytes| {
-                let base = usize::try_from(at).unwrap_or(0);
-                for (i, value) in bytes.chunks_exact(w).enumerate() {
-                    f(offsets.get(base + i).copied().unwrap_or(0), value)?;
-                }
-                ControlFlow::Continue(())
-            });
+            let found = values::visit(
+                view,
+                cell.values,
+                width,
+                (0, count, Order::Ascending),
+                |at, bytes| {
+                    let base = usize::try_from(at).unwrap_or(0);
+                    for (i, value) in bytes.chunks_exact(w).enumerate() {
+                        f(offsets.get(base + i).copied().unwrap_or(0), value)?;
+                    }
+                    ControlFlow::Continue(())
+                },
+            );
             found.map_or(ControlFlow::Continue(()), ControlFlow::Break)
         }
     };

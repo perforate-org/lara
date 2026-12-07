@@ -28,9 +28,9 @@
 //! ```text
 //! ---------------------------------------- <- Offset 0
 //! Full slot descriptor            ↕ 14 bytes
-//! ---------------------------------------- <- Offset 13
-//! Value plane root                ↕ 6 bytes
-//! ---------------------------------------- <- Offset 19
+//! ---------------------------------------- <- Offset 14
+//! Value plane root                ↕ 7 bytes
+//! ---------------------------------------- <- Offset 21
 //! Value width; 0 for none         ↕ 2 bytes
 //! ----------------------------------------
 //! Target index root page          ↕ 4 bytes       (u32::MAX none, u32::MAX - 1 dropped)
