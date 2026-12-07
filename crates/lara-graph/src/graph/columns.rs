@@ -24,7 +24,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// [`Error::OutOfMemory`]. On error nothing changes.
     pub fn declare_column(&mut self, column: Column, width: Width) -> Result<(), Error> {
         let before = self.columns.root();
-        let mut lists = self.edges.lists_mut();
+        let mut lists = self.pages.lists();
         self.columns.declare(&mut lists, column, width)?;
         drop(lists);
         self.publish_columns(before);
@@ -46,7 +46,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// [`Error::UndeclaredColumn`].
     pub fn drop_column(&mut self, column: Column, budget: NonZeroU32) -> Result<Progress, Error> {
         let before = self.columns.root();
-        let mut lists = self.edges.lists_mut();
+        let mut lists = self.pages.lists();
         let progress = self.columns.drop_step(&mut lists, column, budget)?;
         drop(lists);
         self.publish_columns(before);
@@ -64,8 +64,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     pub fn node_value(&self, v: NodeId, column: Column, out: &mut [u8]) -> Result<bool, Error> {
         self.check_local(v)?;
         self.columns.check(column, out)?;
-        self.columns
-            .read(&self.edges.store().pages(), (column, v), out)
+        self.columns.read(&self.pages.pages(), (column, v), out)
     }
 
     /// Gives `v` the value `value` in `column`. A value is written in place when its block
@@ -80,7 +79,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         self.check_local(v)?;
         self.columns.check(column, value)?;
         let before = self.columns.root();
-        let mut lists = self.edges.lists_mut();
+        let mut lists = self.pages.lists();
         self.columns.set(&mut lists, (column, v), value)?;
         drop(lists);
         self.publish_columns(before);
@@ -108,7 +107,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         sorted.sort_unstable_by_key(|v| v.index());
         sorted.dedup();
         let before = self.columns.root();
-        let mut lists = self.edges.lists_mut();
+        let mut lists = self.pages.lists();
         self.columns.fill(&mut lists, column, (&sorted, value))?;
         drop(lists);
         self.publish_columns(before);
@@ -125,7 +124,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     pub fn clear_node_value(&mut self, v: NodeId, column: Column) -> Result<bool, Error> {
         self.check_local(v)?;
         let before = self.columns.root();
-        let mut lists = self.edges.lists_mut();
+        let mut lists = self.pages.lists();
         let cleared = self.columns.clear(&mut lists, (column, v))?;
         drop(lists);
         self.publish_columns(before);
@@ -147,7 +146,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Result<Option<B>, Error> {
         let from = after.map_or(0, |v| v.index().saturating_add(1));
         self.columns.visit(
-            &self.edges.store().pages(),
+            &self.pages.pages(),
             (column, from, self.nodes.count()),
             &Within::ALL,
             &mut f,
@@ -181,7 +180,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }
         let from = after.map_or(0, |v| v.index().saturating_add(1));
         self.columns.visit(
-            &self.edges.store().pages(),
+            &self.pages.pages(),
             (column, from, self.nodes.count()),
             &Within::new(width, range),
             &mut f,

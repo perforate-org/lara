@@ -86,7 +86,7 @@ impl Record {
     }
 }
 
-impl<M: Memory> EdgeStore<M> {
+impl<M: Memory> EdgeStore<'_, M> {
     /// One step of rewriting `bucket`'s values in `schema`, the label's current layout, through
     /// `transform` (from an old value to a new one, given zeroed): moving values beside a run's
     /// slots into a plane, or rewriting one value page of the new plane, the last step putting it
@@ -107,7 +107,7 @@ impl<M: Memory> EdgeStore<M> {
         if let (Descriptor::Run(run), Plane::Beside { .. }) = (bucket.slots, cells.plane) {
             // A run of the slots alone, a plane of the values, and the header that holds it.
             self.store.reserve(3)?;
-            let (slots, plane) = reserved(slots::values_out(run, &mut self.store));
+            let (slots, plane) = reserved(slots::values_out(run, self.store));
             let values = Values {
                 plane,
                 width: cells.width,
@@ -130,7 +130,7 @@ impl<M: Memory> EdgeStore<M> {
         let stored = bucket.slots.stored();
         let record = self.rewrite_page(record, (cells, stored), transform);
         if record.next < stored {
-            record.write(&mut self.store, at);
+            record.write(self.store, at);
             let values = Values {
                 migration: Migration::UnderWay,
                 ..cells
@@ -143,9 +143,9 @@ impl<M: Memory> EdgeStore<M> {
                 Progress::Remaining,
             ));
         }
-        values::release(&mut self.store, cells.plane);
+        values::release(self.store, cells.plane);
         self.store.release(at);
-        set_migration_record(&mut self.store, header, None);
+        set_migration_record(self.store, header, None);
         let values = Values {
             plane: record.plane,
             width: schema.width,
@@ -177,7 +177,7 @@ impl<M: Memory> EdgeStore<M> {
         match under_way {
             None => {
                 let at = reserved(self.store.allocate(ByteClass::SMALLEST));
-                set_migration_record(&mut self.store, header, Some(at));
+                set_migration_record(self.store, header, Some(at));
                 (at, fresh)
             }
             Some(at) => {
@@ -185,7 +185,7 @@ impl<M: Memory> EdgeStore<M> {
                 if record.schema == schema {
                     return (at, record);
                 }
-                values::release(&mut self.store, record.plane);
+                values::release(self.store, record.plane);
                 (at, fresh)
             }
         }
@@ -224,7 +224,7 @@ impl<M: Memory> EdgeStore<M> {
             transform(from, to);
         }
         record.plane = reserved(values::write_cells(
-            &mut self.store,
+            self.store,
             record.plane,
             record.schema.width,
             record.next,
@@ -243,9 +243,9 @@ impl<M: Memory> EdgeStore<M> {
         };
         if let Some(at) = migration_record(&self.store.pages(), header) {
             let record = Record::read(&self.store.pages(), at);
-            values::release(&mut self.store, record.plane);
+            values::release(self.store, record.plane);
             self.store.release(at);
-            set_migration_record(&mut self.store, header, None);
+            set_migration_record(self.store, header, None);
         }
         Some(Values {
             migration: Migration::Idle,

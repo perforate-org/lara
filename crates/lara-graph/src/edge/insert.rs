@@ -8,7 +8,7 @@ use crate::bucket::slots::{self, Spot};
 use crate::bucket::stored::Stored;
 use crate::bucket::{LabelBucket, Migration, Schema, Values};
 use crate::edge::EdgeView;
-use crate::edge::{Batch, Between, EdgeStore};
+use crate::edge::{Batch, Between, EdgeReads, EdgeStore};
 use crate::error::Error;
 use crate::id::{NodeId, Position};
 use crate::input::Placement;
@@ -31,26 +31,7 @@ impl Default for HoleCursor {
     }
 }
 
-impl<M: Memory> EdgeStore<M> {
-    /// The next hole `cursor` finds in `b`, the bucket `key` names.
-    fn next_hole(
-        &self,
-        b: &LabelBucket,
-        key: (NodeId, LabelBucketKey),
-        cursor: &mut HoleCursor,
-    ) -> Spot {
-        if cursor.key != Some(key) {
-            cursor.key = Some(key);
-            cursor.next = Position::new(0);
-        }
-        let Some(position) = slots::hole_from(&b.slots, &self.store.pages(), cursor.next) else {
-            cursor.next = Position::new(b.slots.stored());
-            return Spot::End;
-        };
-        cursor.next = Position::new(position.index().saturating_add(1));
-        Spot::Hole(position)
-    }
-
+impl<M: Memory> EdgeStore<'_, M> {
     /// Puts an edge to `target` at its planned spot in the bucket `stored` (a new one for
     /// `None`), with `value` for a label with a width, and returns its position and the bucket,
     /// not yet published. `read` is the bucket as planning read it through its header, if it did.
@@ -93,7 +74,7 @@ impl<M: Memory> EdgeStore<M> {
             Some((schema, _)) if spot == Spot::End => self.room_to_append(bucket, schema),
             Some(_) | None => bucket,
         };
-        let (slots, at) = reserved(slots::insert(bucket.slots, target, spot, &mut self.store));
+        let (slots, at) = reserved(slots::insert(bucket.slots, target, spot, self.store));
         let was = core::mem::replace(&mut bucket.slots, slots);
         if let Some((schema, bytes)) = value {
             bucket = self.put_value(bucket, (schema, at), bytes);
@@ -109,7 +90,7 @@ impl<M: Memory> EdgeStore<M> {
         target: NodeId,
         (spot, batch): (Spot, Option<Batch>),
     ) -> (Position, LabelBucket) {
-        let (next, at) = reserved(slots::insert(slots, target, spot, &mut self.store));
+        let (next, at) = reserved(slots::insert(slots, target, spot, self.store));
         (
             at,
             self.index_inserted(LabelBucket::plain(next), &slots, (target, at), batch),
@@ -128,7 +109,7 @@ impl<M: Memory> EdgeStore<M> {
         let width = run
             .width()
             .unwrap_or_else(|| corrupt("a full run without values beside its slots"));
-        let (slots, plane) = reserved(slots::values_out(run, &mut self.store));
+        let (slots, plane) = reserved(slots::values_out(run, self.store));
         // Inserts reach only buckets in the label's current version.
         LabelBucket {
             slots,
@@ -185,14 +166,35 @@ impl<M: Memory> EdgeView<'_, M> {
                     && between == Between::Nothing
                     && matches!(b.slots, Descriptor::Paged(_)) =>
             {
-                self.edges.next_hole(b, bucket, cursor)
+                self.reads().next_hole(b, bucket, cursor)
             }
-            _ => self.edges.spot_for(b, target, placement, between),
+            _ => self.reads().spot_for(b, target, placement, between),
         };
         let batch = match spot {
-            Spot::End => self.edges.batch_for(b, target),
+            Spot::End => self.reads().batch_for(b, target),
             Spot::Hole(_) => None,
         };
         Ok((spot, batch))
+    }
+}
+
+impl<M: Memory> EdgeReads<'_, M> {
+    /// The next hole `cursor` finds in `b`, the bucket `key` names.
+    fn next_hole(
+        &self,
+        b: &LabelBucket,
+        key: (NodeId, LabelBucketKey),
+        cursor: &mut HoleCursor,
+    ) -> Spot {
+        if cursor.key != Some(key) {
+            cursor.key = Some(key);
+            cursor.next = Position::new(0);
+        }
+        let Some(position) = slots::hole_from(&b.slots, &self.store.pages(), cursor.next) else {
+            cursor.next = Position::new(b.slots.stored());
+            return Spot::End;
+        };
+        cursor.next = Position::new(position.index().saturating_add(1));
+        Spot::Hole(position)
     }
 }

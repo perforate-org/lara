@@ -3,6 +3,7 @@
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots;
 use crate::bucket::{LabelBucket, Migration, Schema};
+use crate::edge::EdgeStore;
 use crate::edge::Writes;
 use crate::error::{BatchError, Error};
 use crate::graph::GraphMemories;
@@ -58,7 +59,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         for (h, found) in &targets {
             Self::ensure_current(*h, &found.bucket, width)?;
         }
-        self.edges.reserve(Writes::Values {
+        EdgeStore::new(&mut self.pages).reserve(Writes::Values {
             count: u32::try_from(targets.len()).unwrap_or(2),
         })?;
         let first = half.node();
@@ -154,7 +155,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }
         let mut targets = [(half, pair.own), (pair.other, pair.theirs)];
         let count = if pair.other == half { 1 } else { 2 };
-        self.edges.reserve(Writes::Values {
+        EdgeStore::new(&mut self.pages).reserve(Writes::Values {
             count: u32::try_from(count).unwrap_or(2),
         })?;
         for (h, found) in targets.iter_mut().take(count) {
@@ -255,9 +256,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         (schema, position): (Schema, Position),
         value: &[u8],
     ) -> Found {
-        let bucket = self
-            .edges
-            .put_value(found.bucket, (schema, position), value);
+        let bucket =
+            EdgeStore::new(&mut self.pages).put_value(found.bucket, (schema, position), value);
         let bucket = self.publish(found.entry, bucket);
         Found {
             entry: found.entry,
@@ -294,9 +294,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// [`Error::AddressSpaceExhausted`] past 255 changes, or [`Error::OutOfMemory`]. On error
     /// nothing changes.
     pub fn change_width(&mut self, label: EdgeLabel, width: Width) -> Result<ValueVersion, Error> {
-        let (version, root) = self
-            .widths
-            .change(&mut self.edges.lists_mut(), label, width)?;
+        let (version, root) = self.widths.change(&mut self.pages.lists(), label, width)?;
         self.nodes.set_widths_root(root);
         Ok(version)
     }
@@ -330,7 +328,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(found) = self.find_label_bucket(v, LabelBucketKey { label, direction })? else {
             return Ok(Progress::Done);
         };
-        let (bucket, progress) = self.edges.migrate(found.bucket, schema, &mut transform)?;
+        let (bucket, progress) =
+            EdgeStore::new(&mut self.pages).migrate(found.bucket, schema, &mut transform)?;
         if bucket != found.bucket {
             self.publish(found.entry, bucket);
         }
@@ -338,10 +337,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 
     fn declare(&mut self, label: EdgeLabel, width: Width) -> Result<(), Error> {
-        if let Some(root) = self
-            .widths
-            .declare(&mut self.edges.lists_mut(), label, width)?
-        {
+        if let Some(root) = self.widths.declare(&mut self.pages.lists(), label, width)? {
             self.nodes.set_widths_root(root);
         }
         Ok(())

@@ -16,15 +16,15 @@ pub(super) fn check<M: Memory, L: Layout>(g: &Graph<M, L>) {
     for ordinal in 0..g.proxy_count() {
         check_node(g, NodeId::proxy(ordinal).index(), &mut seen);
     }
-    for extent in values::extents(&g.edges.store().pages(), g.widths.plane()) {
+    for extent in values::extents(&g.pages.pages(), g.widths.plane()) {
         assert!(seen.extents.insert(key(extent)), "width table shared");
     }
-    for extent in g.columns.checked_extents(&g.edges.store().pages()) {
+    for extent in g.columns.checked_extents(&g.pages.pages()) {
         assert!(seen.extents.insert(key(extent)), "column extent shared");
     }
     check_postings(g, &mut seen);
     check_pairs(&seen.halves);
-    let allocated: BTreeSet<_> = g.edges.store().allocated().into_iter().map(key).collect();
+    let allocated: BTreeSet<_> = g.pages.allocated().into_iter().map(key).collect();
     assert_eq!(
         allocated, seen.extents,
         "page extents: none leaked or shared"
@@ -47,7 +47,7 @@ fn check_node_labels<M: Memory, L: Layout>(g: &Graph<M, L>, i: u32, seen: &mut S
     if matches!(cell, LabelSet::Spilled(_)) {
         assert!(labels.len() > 2, "node {i} spills two labels or fewer");
     }
-    for extent in cell.extents(&g.edges.store().pages()) {
+    for extent in cell.extents(&g.pages.pages()) {
         assert!(seen.extents.insert(key(extent)), "node label extent shared");
     }
 }
@@ -63,7 +63,7 @@ fn check_postings<M: Memory, L: Layout>(g: &Graph<M, L>, seen: &mut Seen) {
             want.entry(label).or_default().push(v(i));
         }
     }
-    let view = g.edges.store().pages();
+    let view = g.pages.pages();
     let listed: Vec<(NodeLabel, u32)> =
         crate::node::labels::postings::labels(&view, g.labels.postings());
     let counts: Vec<(NodeLabel, u32)> = want
@@ -100,15 +100,15 @@ struct Seen {
 fn check_node<M: Memory, L: Layout>(g: &Graph<M, L>, i: u32, seen: &mut Seen) {
     let list = g.label_bucket_list(v(i)).unwrap();
     if let Some(list) = list {
-        label_bucket_list::check_shape(&g.edges.store().pages(), list);
-        for extent in label_bucket_list::extents(&g.edges.store().pages(), list) {
+        label_bucket_list::check_shape(&g.pages.pages(), list);
+        for extent in label_bucket_list::extents(&g.pages.pages(), list) {
             assert!(
                 seen.extents.insert(key(extent)),
                 "label bucket list extent shared"
             );
         }
     }
-    let buckets = label_bucket_list::buckets(&g.edges.store().pages(), list);
+    let buckets = label_bucket_list::buckets(&g.pages.pages(), list);
     if list.is_some_and(|list| list.first_extent().is_some()) {
         label_bucket_list::check_filter::<L>(g.record(v(i)).unwrap().filter, buckets.len());
     }
@@ -119,11 +119,11 @@ fn check_node<M: Memory, L: Layout>(g: &Graph<M, L>, i: u32, seen: &mut Seen) {
     for (bucket_key, stored) in buckets {
         let probe = g.label_bucket_list_for(v(i), bucket_key).unwrap();
         assert_eq!(
-            label_bucket_list::probe_stored(&g.edges.store().pages(), probe, bucket_key),
+            label_bucket_list::probe_stored(&g.pages.pages(), probe, bucket_key),
             Some(stored),
             "node {i}'s filter loses {bucket_key:?}, a bucket it has"
         );
-        let bucket = LabelBucket::resolve(&g.edges.store().pages(), stored);
+        let bucket = LabelBucket::resolve(&g.pages.pages(), stored);
         let state = g.record(v(i)).unwrap().state;
         check_values(g, &bucket, state, &mut seen.extents);
         for target in check_bucket(g, &bucket.slots, &mut seen.extents) {
@@ -143,7 +143,7 @@ fn check_values<M: Memory, L: Layout>(
     state: NodeState,
     owned: &mut BTreeSet<(u32, u64, u8)>,
 ) {
-    let view = g.edges.store().pages();
+    let view = g.pages.pages();
     assert_eq!(
         bucket.header.is_some(),
         bucket.extended(),
@@ -230,7 +230,7 @@ fn check_bucket<M: Memory, L: Layout>(
     d: &Descriptor,
     owned: &mut BTreeSet<(u32, u64, u8)>,
 ) -> Vec<u32> {
-    let view = g.edges.store().pages();
+    let view = g.pages.pages();
     let mut out = Vec::new();
     slots::read(d, &view, &mut out);
     assert_eq!(u32::try_from(out.len()).unwrap(), d.live(), "live count");

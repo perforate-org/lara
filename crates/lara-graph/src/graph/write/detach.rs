@@ -7,6 +7,7 @@ pub use deleting_set::DeletingSet;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots::{self, Span, Window};
 use crate::bucket::{Index, LabelBucket};
+use crate::edge::EdgeStore;
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -113,7 +114,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             } else {
                 let list = self.label_bucket_list(v)?;
                 let Some((entry, key, stored)) =
-                    list.map(|list| label_bucket_list::first(&self.edges.store().pages(), v, list))
+                    list.map(|list| label_bucket_list::first(&self.pages.pages(), v, list))
                 else {
                     break;
                 };
@@ -273,9 +274,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         (mut theirs, other): (Found, EdgeRef),
     ) -> (RemovedEdge, Found, Option<Found>) {
         let schema = self.widths.schema(half.label());
-        let edge =
-            self.edges
-                .remove_pair((&mut own.bucket, half), (&mut theirs.bucket, other), schema);
+        let edge = EdgeStore::new(&mut self.pages).remove_pair(
+            (&mut own.bucket, half),
+            (&mut theirs.bucket, other),
+            schema,
+        );
         let theirs = (other != half).then(|| {
             // A hub that detaches keep scanning gets an index (see `ready_for_lookups`).
             self.ready_for_lookups(&mut theirs);
@@ -294,7 +297,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Index::Tree { .. } = found.bucket.index else {
             return found;
         };
-        let bucket = self.edges.drop_index(found.bucket, Index::Dropped);
+        let bucket = EdgeStore::new(&mut self.pages).drop_index(found.bucket, Index::Dropped);
         let bucket = self.publish(found.entry, bucket);
         Found { bucket, ..found }
     }

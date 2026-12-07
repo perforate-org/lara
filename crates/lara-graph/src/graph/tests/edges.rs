@@ -199,11 +199,7 @@ fn too_many_buckets_is_an_error_and_changes_nothing() {
     let backing = Backing::default();
     let mut g = backing.create(4);
     let room = |g: &TestGraph, x: u32, adding| {
-        label_bucket_list::has_room(
-            &g.edges.store().pages(),
-            g.label_bucket_list(v(x)).unwrap(),
-            adding,
-        )
+        label_bucket_list::has_room(&g.pages.pages(), g.label_bucket_list(v(x)).unwrap(), adding)
     };
     // Grow node 0 until its tiered list has room for one more bucket, not two.
     let mut label = 0;
@@ -251,8 +247,8 @@ fn an_insert_that_runs_out_of_memory_changes_nothing() {
     memory.cap(memory.size());
     let capacity = u32::try_from(memory.size() * (PAGE_SIZE / 4096)).unwrap();
     let mut held = Vec::new();
-    while capacity - g.edges.store().minted() > 3 {
-        held.push(g.edges.store_mut().allocate(ByteClass::PAGE).unwrap());
+    while capacity - g.pages.minted() > 3 {
+        held.push(g.pages.allocate(ByteClass::PAGE).unwrap());
     }
     let error = g.add_edge(Edge::directed(v(0), l(0), v(1)));
     assert!(matches!(error, Err(Error::OutOfMemory(_))), "{error:?}");
@@ -264,7 +260,7 @@ fn an_insert_that_runs_out_of_memory_changes_nothing() {
         before
     );
     for extent in held {
-        g.edges.store_mut().release(extent);
+        g.pages.release(extent);
     }
     check(&g);
 }

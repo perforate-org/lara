@@ -14,6 +14,7 @@ use crate::bucket::LabelBucket;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots::Spot;
 use crate::bucket::stored::Stored;
+use crate::edge::EdgeStore;
 use crate::edge::{Batch, Between, HoleCursor};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -257,7 +258,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Writes every header `held` holds: the batch is done with them.
     pub(super) fn release_all(&mut self, held: &mut Held) {
         for bucket in held.take_all() {
-            self.edges.seal(bucket);
+            EdgeStore::new(&mut self.pages).seal(bucket);
         }
     }
 }
@@ -308,7 +309,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Writes the header of the bucket `hub` holds, if any, which it holds no more.
     fn release(&mut self, hub: &mut Hub) {
         if let Some(bucket) = hub.bucket.take() {
-            self.edges.seal(bucket);
+            EdgeStore::new(&mut self.pages).seal(bucket);
         }
     }
 
@@ -331,7 +332,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         self.release(hub);
         hub.holes = HoleCursor::default();
         hub.bucket = Some(LabelBucket::resolve(
-            &self.edges.store().pages(),
+            &self.pages.pages(),
             Stored::Extended(header),
         ));
     }
@@ -343,7 +344,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         (half, there, header): (Half, Place<L>, Extent),
         spot: (Spot, Option<Batch>),
     ) -> EdgeRef {
-        let (at, bucket) = self.edges.insert(
+        let (at, bucket) = EdgeStore::new(&mut self.pages).insert(
             (Some(Stored::Extended(header)), hub.bucket.as_ref()),
             half.target,
             spot,

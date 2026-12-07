@@ -115,7 +115,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// The memories back, as they were given: the graph is as it was left in them.
     #[must_use]
     pub fn into_memories(self) -> MemoriesOf<S> {
-        let pages = self.edges.into_memory();
+        let pages = self.pages.into_memory();
         let (nodes, proxies) = self.nodes.into_memories();
         Memories {
             nodes,

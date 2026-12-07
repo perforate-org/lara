@@ -6,6 +6,7 @@ use crate::bucket::LabelBucketKey;
 use crate::bucket::slots;
 use crate::bucket::stored::Stored;
 use crate::bucket::{Index, LabelBucket, SCANS_BEFORE_INDEX};
+use crate::edge::EdgeStore;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -31,11 +32,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         before: Option<Stored>,
     ) -> LabelBucket {
         let had_header = bucket.header.is_some();
-        let bucket = self.edges.seal(bucket);
+        let bucket = EdgeStore::new(&mut self.pages).seal(bucket);
         if !had_header || bucket.header.is_none() {
             let stored = bucket.stored();
             match entry.in_record() {
-                None => label_bucket_list::set(self.edges.store_mut(), entry, &stored),
+                None => label_bucket_list::set(&mut self.pages, entry, &stored),
                 Some(v) => self.publish_in_record(v, entry, &stored, before),
             }
         }
@@ -85,7 +86,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Result<Option<Found>, Error> {
         let list = self.label_bucket_list(v)?;
         Ok(
-            match label_bucket_list::lookup(&self.edges.store().pages(), v, list, key) {
+            match label_bucket_list::lookup(&self.pages.pages(), v, list, key) {
                 Lookup::Present { entry, listed } => Some(Found {
                     entry,
                     bucket: LabelBucket::resolve(&self.edge_view().pages(), listed.stored()),
@@ -104,7 +105,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Result<Option<LabelBucket>, Error> {
         let probe = self.label_bucket_list_for(v, key)?;
         Ok(
-            label_bucket_list::probe_stored(&self.edges.store().pages(), probe, key)
+            label_bucket_list::probe_stored(&self.pages.pages(), probe, key)
                 .map(|stored| LabelBucket::resolve(&self.edge_view().pages(), stored)),
         )
     }
@@ -243,7 +244,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         };
         if scans + 1 < SCANS_BEFORE_INDEX {
             found.bucket.index = Index::Scanned(scans + 1);
-        } else if let Some(bucket) = self.edges.index_for_lookups(&found.bucket) {
+        } else if let Some(bucket) =
+            EdgeStore::new(&mut self.pages).index_for_lookups(&found.bucket)
+        {
             found.bucket = self.publish(found.entry, bucket);
         }
     }

@@ -13,6 +13,7 @@ use crate::bucket::descriptor::{
 use crate::bucket::reserved;
 use crate::bucket::slots::{self, Spot};
 use crate::bucket::stored::Stored;
+use crate::edge::EdgeStore;
 use crate::edge::{Between, Writes};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -119,8 +120,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Option<[EdgeRef; 2]> {
         let count = w0.extents() + w1.extents();
         if count > 0
-            && self
-                .edges
+            && EdgeStore::new(&mut self.pages)
                 .reserve(Writes::Halves {
                     width: None,
                     count,
@@ -164,7 +164,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             Place::Present(NodeState::Live, entry, listed) => present_way(entry, listed, target),
             Place::Present(..) => None,
             Place::Absent(_, record) => (record.state == NodeState::Live
-                && label_bucket_list::has_room(&self.edges.store().pages(), record.list, 1))
+                && label_bucket_list::has_room(&self.pages.pages(), record.list, 1))
             .then_some(Way::Fresh),
         }
     }
@@ -182,11 +182,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 )
             }
             Way::Grown(entry, growth) => {
-                let listed = reserved(slots::move_listed(
-                    growth,
-                    half.target,
-                    self.edges.store_mut(),
-                ));
+                let listed = reserved(slots::move_listed(growth, half.target, &mut self.pages));
                 self.write_listed_bytes(entry, &listed);
                 EdgeRef::of(
                     half.node,
@@ -206,7 +202,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             room.slots,
             half.target,
             Spot::End,
-            self.edges.store_mut(),
+            &mut self.pages,
         ));
         self.publish_known(
             room.entry,
@@ -221,7 +217,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Writes `append`, of an edge to `target`, to the bucket at `entry`: the new slot where
     /// the page store holds it, and the listed descriptor in place.
     fn write_listed(&mut self, entry: EntryAt, target: NodeId, append: ListedAppend) {
-        let store = self.edges.store_mut();
+        let store = &mut self.pages;
         if let Some(slot) = append.slot() {
             store.write(slot, &Slot::Live(target).encode());
         }
@@ -232,7 +228,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     #[inline]
     fn write_listed_bytes(&mut self, entry: EntryAt, listed: &[u8; LISTED_BYTES]) {
         match ListedAt::of(entry) {
-            ListedAt::Pages(at) => self.edges.store_mut().write(at, listed),
+            ListedAt::Pages(at) => self.pages.write(at, listed),
             ListedAt::Record(v, at) => self.nodes.write_part(v, at, listed),
         }
     }

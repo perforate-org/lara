@@ -3,6 +3,7 @@
 
 use crate::bucket::LabelBucketKey;
 use crate::edge::Compacted;
+use crate::edge::EdgeStore;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -30,7 +31,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(found) = self.find_label_bucket(v, LabelBucketKey { label, direction })? else {
             return Ok(Step::new(Vec::new(), Progress::Done));
         };
-        let (compacted, moves, progress) = self.edges.compact(found.bucket)?;
+        let (compacted, moves, progress) = EdgeStore::new(&mut self.pages).compact(found.bucket)?;
         match compacted {
             Compacted::Unchanged => {}
             Compacted::Kept(bucket) => {
@@ -41,8 +42,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 let list = record
                     .list
                     .unwrap_or_else(|| corrupt("present bucket without a list"));
-                let list =
-                    label_bucket_list::remove(&mut self.edges.lists_mut(), list, found.entry);
+                let list = label_bucket_list::remove(&mut self.pages.lists(), list, found.entry);
                 let removed = Change::Removed(LabelBucketKey { label, direction });
                 self.set_label_bucket_list(v, record, (list, removed));
             }
