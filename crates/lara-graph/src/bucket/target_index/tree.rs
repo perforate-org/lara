@@ -156,10 +156,7 @@ pub(crate) fn plan<M: Memory>(view: &Pages<'_, M>, root: Option<Root>, changes: 
     }
     let outcome = match root {
         Some(root) => node(view, (root.page, root.depth), &changes),
-        None => match leaf::update(None, &changes) {
-            leaf::Update::Replace(images) => Outcome::Replaced(fresh_leaves(None, images)),
-            leaf::Update::InPlace { .. } => corrupt("a new index leaf in place"),
-        },
+        None => new_leaves(&changes),
     };
     let (top, depth) = match (outcome, root) {
         (Outcome::Same(kept), Some(root)) => (Top::Kept(root, kept), depth),
@@ -167,6 +164,24 @@ pub(crate) fn plan<M: Memory>(view: &Pages<'_, M>, root: Option<Root>, changes: 
         (Outcome::Replaced(nodes), _) => grow(nodes, depth),
     };
     Plan { top, depth }
+}
+
+/// The plan of a new index of `postings`, sorted, combined and not empty: [`plan`] without a
+/// root, which reads nothing, and so can be made away from the store.
+pub(crate) fn plan_new(postings: &[Change]) -> Plan {
+    let (top, depth) = match new_leaves(postings) {
+        Outcome::Replaced(nodes) => grow(nodes, 0),
+        Outcome::Same(_) => corrupt("a new index kept in place"),
+    };
+    Plan { top, depth }
+}
+
+/// The leaves of a new index of `changes`, sorted and combined.
+fn new_leaves(changes: &[Change]) -> Outcome {
+    match leaf::update(None, changes) {
+        leaf::Update::Replace(images) => Outcome::Replaced(fresh_leaves(None, images)),
+        leaf::Update::InPlace { .. } => corrupt("a new index leaf in place"),
+    }
 }
 
 /// A new top for `nodes` at `depth`: none when empty; levels above them while there are several.

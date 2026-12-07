@@ -111,7 +111,7 @@ pub(crate) use in_record::{
 pub(crate) use inline::INLINE_ENTRIES;
 #[cfg(kani)]
 pub(crate) use inline::known_shape;
-pub(crate) use whole::{MOST_ENTRIES, whole, whole_pages};
+pub(crate) use whole::{MOST_ENTRIES, WholeList, whole_pages};
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::{LISTED_BYTES, LISTED_FREE_BITS};

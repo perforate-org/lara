@@ -766,17 +766,21 @@ mod parallel {
         (bytes(&backing), halves)
     }
 
-    /// Edges over `nodes` nodes, three of them hubs with indexed buckets, in a mixed order: directed
+    /// Edges over `nodes` nodes, two of them hubs with indexed buckets, in a mixed order: directed
     /// and undirected, self-loops of both, over `labels` labels, label 1 with values. Hubs take two
-    /// labels, so that their buckets fit a list at test scale.
+    /// labels, so that their buckets are indexed at test scale.
     fn edges(nodes: u32, labels: u16, value: &[u8; 4]) -> Vec<Edge<'_>> {
         let live = nodes - 2;
-        (0..30_000u32)
+        (0..40_000u32)
             .map(|i| {
                 let hub = i % 3 == 0;
-                let label =
-                    l(u16::try_from(i * 7 % u32::from(if hub { 2 } else { labels })).unwrap());
-                let from = if hub { v(i / 3 % 3) } else { v(i * 13 % live) };
+                let label = if hub {
+                    i / 6 % 2
+                } else {
+                    i * 7 % u32::from(labels)
+                };
+                let label = l(u16::try_from(label).unwrap());
+                let from = if hub { v(i / 3 % 2) } else { v(i * 13 % live) };
                 let to = if i % 97 == 0 {
                     from
                 } else {
