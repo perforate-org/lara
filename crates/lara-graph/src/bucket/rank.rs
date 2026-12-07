@@ -726,14 +726,23 @@ mod tests {
                     })
                     .collect();
                 for window in 1..=3 {
-                    let (mut hole, mut seen) = (None, 0);
-                    for chunk in words.chunks(window) {
-                        hole = extend_hole(hole, seen, chunk, target);
-                        seen += chunk.len();
-                    }
-                    assert_eq!(hole, reusable_hole(&words, target), "{words:?} by {window}");
+                    assert_eq!(
+                        windowed(&words, window, target),
+                        reusable_hole(&words, target),
+                        "{words:?} by {window}"
+                    );
                 }
             }
         }
+    }
+
+    /// [`extend_hole`] over `words`, `window` at a time.
+    fn windowed(words: &[u32], window: usize, target: u32) -> Option<usize> {
+        let (mut hole, mut seen) = (None, 0);
+        for chunk in words.chunks(window) {
+            hole = extend_hole(hole, seen, chunk, target);
+            seen += chunk.len();
+        }
+        hole
     }
 }

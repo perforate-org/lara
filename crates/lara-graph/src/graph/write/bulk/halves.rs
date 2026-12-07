@@ -172,6 +172,14 @@ impl Directions {
         }
     }
 
+    /// The directions `edges` take.
+    fn of(edges: &[Edge<'_>]) -> Self {
+        edges
+            .iter()
+            .fold(None, |seen, edge| Some(Self::with(seen, edge.kind())))
+            .unwrap_or(Self::Mixed)
+    }
+
     /// The directions after also seeing an edge of `kind`.
     const fn with(this: Option<Self>, kind: EdgeKind) -> Self {
         match (this, kind) {
@@ -180,6 +188,20 @@ impl Directions {
             _ => Self::Mixed,
         }
     }
+}
+
+/// The distinct labels of `edges`, when there are at most [`DENSE_LABELS`].
+fn dense_labels(edges: &[Edge<'_>]) -> Option<Vec<u16>> {
+    let mut seen: Vec<u16> = Vec::new();
+    for label in edges.iter().map(|edge| edge.label().get()) {
+        if seen.last() != Some(&label) && !seen.contains(&label) {
+            if seen.len() == DENSE_LABELS {
+                return None;
+            }
+            seen.push(label);
+        }
+    }
+    Some(seen)
 }
 
 /// How [`split`] numbers a half's group.
@@ -195,24 +217,8 @@ impl Grouping {
     /// The grouping for `edges`: by label as well when they have few distinct labels, and by
     /// the directions they take.
     fn of(edges: &[Edge<'_>]) -> Self {
-        let mut seen: Option<Vec<u16>> = Some(Vec::new());
-        let mut directions = None;
-        for edge in edges {
-            directions = Some(Directions::with(directions, edge.kind()));
-            let label = edge.label().get();
-            if let Some(labels) = &mut seen
-                && labels.last() != Some(&label)
-                && !labels.contains(&label)
-            {
-                if labels.len() == DENSE_LABELS {
-                    seen = None;
-                } else {
-                    labels.push(label);
-                }
-            }
-        }
-        let directions = directions.unwrap_or(Directions::Mixed);
-        let Some(mut seen) = seen else {
+        let directions = Directions::of(edges);
+        let Some(mut seen) = dense_labels(edges) else {
             return Self {
                 ranks: None,
                 directions,

@@ -121,21 +121,21 @@ benches:
   bulk_hub_4096:
     total:
       calls: 1
-      instructions: 7772593
+      instructions: 7807421
       heap_increase: 5
       stable_memory_increase: 0
     scopes: {}
   bulk_hub_65536:
     total:
       calls: 1
-      instructions: 155174142
+      instructions: 155731210
       heap_increase: 118
       stable_memory_increase: 0
     scopes: {}
   bulk_valued_hub_65536:
     total:
       calls: 1
-      instructions: 312669504
+      instructions: 313226572
       heap_increase: 118
       stable_memory_increase: 0
     scopes: {}
