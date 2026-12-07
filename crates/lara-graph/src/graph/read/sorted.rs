@@ -241,6 +241,11 @@ impl<M: Memory> Targets for BucketTargets<'_, M> {
         );
     }
 
+    /// In position order, a window at a time.
+    fn read_into(&self, out: &mut Vec<u32>) {
+        slots::read(&self.bucket.slots, &self.view.pages(), out);
+    }
+
     /// For a paged bucket: the blocks its index lists for `t` and its unindexed last block,
     /// scanned for it.
     fn holds(&self, t: u32) -> bool {

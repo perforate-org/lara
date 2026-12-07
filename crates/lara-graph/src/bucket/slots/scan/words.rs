@@ -19,7 +19,7 @@ pub(crate) fn count_to<M: Memory>(
     let mut count = 0;
     let span = Span::new(low, high.min(d.stored()), Order::Ascending);
     scan(d, view, span, Window::Page.slots(), |_, bytes| {
-        count += words(bytes).filter(|&w| w == word).count();
+        count += words(bytes).fold(0, |n, w| n + usize::from(w == word));
         ControlFlow::<()>::Continue(())
     });
     u32::try_from(count).unwrap_or(u32::MAX)

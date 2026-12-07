@@ -142,7 +142,7 @@ benches:
   churn_fresh_compacting_1024:
     total:
       calls: 1
-      instructions: 13264675
+      instructions: 13265385
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -156,7 +156,7 @@ benches:
   churn_turned_compacting_1024:
     total:
       calls: 1
-      instructions: 17790391
+      instructions: 17793614
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -226,98 +226,98 @@ benches:
   common3_1024:
     total:
       calls: 1
-      instructions: 287066
+      instructions: 249917
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common3_256:
     total:
       calls: 1
-      instructions: 79469
+      instructions: 70160
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common3_64:
     total:
       calls: 1
-      instructions: 27449
+      instructions: 25100
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common3_65536_1024_64:
     total:
       calls: 1
-      instructions: 158855
+      instructions: 156506
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_1024:
     total:
       calls: 1
-      instructions: 221300
+      instructions: 184151
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_1024_x64_pairs:
     total:
       calls: 1
-      instructions: 5765730
+      instructions: 5615394
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_1024_x64_reused:
     total:
       calls: 1
-      instructions: 715079
+      instructions: 677930
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_16:
     total:
       calls: 1
-      instructions: 9637
+      instructions: 9030
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_256:
     total:
       calls: 1
-      instructions: 62064
+      instructions: 52755
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_4096_4096:
     total:
       calls: 1
-      instructions: 836811
+      instructions: 688029
       heap_increase: 1
       stable_memory_increase: 0
     scopes: {}
   common_64:
     total:
       calls: 1
-      instructions: 21950
+      instructions: 19601
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_65536_1024:
     total:
       calls: 1
-      instructions: 4619863
+      instructions: 4582714
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_65536_256:
     total:
       calls: 1
-      instructions: 3088796
+      instructions: 3079487
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   common_65536_64:
     total:
       calls: 1
-      instructions: 791693
+      instructions: 789344
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -429,98 +429,98 @@ benches:
   detach_1024_of_hub_65536:
     total:
       calls: 1
-      instructions: 30778261
+      instructions: 30825365
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_1024_of_hub_65536_swept:
     total:
       calls: 1
-      instructions: 24288824
+      instructions: 24335928
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_256_of_hub_4096:
     total:
       calls: 1
-      instructions: 9393192
+      instructions: 9404968
       heap_increase: 3
       stable_memory_increase: 0
     scopes: {}
   detach_4096_of_hub_65536:
     total:
       calls: 1
-      instructions: 124568839
+      instructions: 124757255
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_4096_of_hub_65536_swept:
     total:
       calls: 1
-      instructions: 81715714
+      instructions: 81904130
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_64_of_hub_65536_swept:
     total:
       calls: 1
-      instructions: 8153651
+      instructions: 8156595
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_1024:
     total:
       calls: 1
-      instructions: 4387372
+      instructions: 4387391
       heap_increase: 1
       stable_memory_increase: 0
     scopes: {}
   detach_hub_4096:
     total:
       calls: 1
-      instructions: 25305132
+      instructions: 25305148
       heap_increase: 4
       stable_memory_increase: 0
     scopes: {}
   detach_hub_4096_step_64:
     total:
       calls: 1
-      instructions: 26375215
+      instructions: 26375231
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_65536:
     total:
       calls: 1
-      instructions: 403539803
+      instructions: 403539819
       heap_increase: 57
       stable_memory_increase: 0
     scopes: {}
   detach_parallel_1024:
     total:
       calls: 1
-      instructions: 4045526
+      instructions: 4045545
       heap_increase: 1
       stable_memory_increase: 0
     scopes: {}
   detach_satellite_1024:
     total:
       calls: 1
-      instructions: 40331
+      instructions: 40377
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_satellite_4096:
     total:
       calls: 1
-      instructions: 115495
+      instructions: 115541
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_satellite_65536:
     total:
       calls: 1
-      instructions: 18003
+      instructions: 18049
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -816,14 +816,14 @@ benches:
   hub_scan_1024:
     total:
       calls: 1
-      instructions: 1885056
+      instructions: 997911
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   hub_scan_65536:
     total:
       calls: 1
-      instructions: 104945040
+      instructions: 48122880
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -1050,98 +1050,98 @@ benches:
   sorted_1024:
     total:
       calls: 1
-      instructions: 188902
+      instructions: 171028
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   sorted_16:
     total:
       calls: 1
-      instructions: 4590
+      instructions: 4358
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   sorted_256:
     total:
       calls: 1
-      instructions: 50470
+      instructions: 46036
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   sorted_4096:
     total:
       calls: 1
-      instructions: 870592
+      instructions: 798949
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   sorted_64:
     total:
       calls: 1
-      instructions: 15862
+      instructions: 14788
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   sorted_65536:
     total:
       calls: 1
-      instructions: 13709824
+      instructions: 12562911
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_1024_16_batched:
     total:
       calls: 1
-      instructions: 43905802
+      instructions: 43044620
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_1024_16_ordered:
     total:
       calls: 1
-      instructions: 23650368
+      instructions: 22789186
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_1024_16_pairs:
     total:
       calls: 1
-      instructions: 126071491
+      instructions: 115886789
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_1024_16_reused:
     total:
       calls: 1
-      instructions: 47189647
+      instructions: 46328465
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_256_64_batched:
     total:
       calls: 1
-      instructions: 127489244
+      instructions: 126612446
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_256_64_ordered:
     total:
       calls: 1
-      instructions: 50180012
+      instructions: 49303214
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_256_64_pairs:
     total:
       calls: 1
-      instructions: 334000952
+      instructions: 295239482
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_256_64_reused:
     total:
       calls: 1
-      instructions: 130757707
+      instructions: 129880909
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}

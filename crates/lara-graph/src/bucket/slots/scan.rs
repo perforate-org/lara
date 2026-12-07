@@ -226,6 +226,18 @@ fn emit_descending<B>(
 /// What [`read`] appends for a live edge.
 pub(crate) trait LiveEdge {
     fn of(at: u32, target: NodeId) -> Self;
+
+    /// The edge whose slot at `at` holds `word`, which is not a tombstone.
+    #[inline]
+    fn of_word(at: u32, word: u32) -> Self
+    where
+        Self: Sized,
+    {
+        Self::of(
+            at,
+            NodeId::from_complement(NonZeroU32::new(word).unwrap_or(NonZeroU32::MIN)),
+        )
+    }
 }
 
 /// The edge: its position and target.
@@ -242,12 +254,20 @@ impl LiveEdge for u32 {
     fn of(_: u32, target: NodeId) -> Self {
         target.index()
     }
+
+    /// A live slot holds its target's complement.
+    #[inline]
+    fn of_word(_: u32, word: u32) -> Self {
+        !word
+    }
 }
 
 /// Appends the bucket's live edges to `out`, in position order: one read for a run; for a
 /// paged bucket, the index and each page that is not all tombstones.
 pub(crate) fn read<M: Memory, T: LiveEdge>(d: &Descriptor, view: &Pages<'_, M>, out: &mut Vec<T>) {
     out.reserve(usize::try_from(d.live()).unwrap_or(0));
+    // A bucket without tombstones has none in any window.
+    let dense = d.live() == d.stored();
     // Its own loop, like `find`: it compiles to faster code here than going through `visit`.
     scan(
         d,
@@ -259,14 +279,9 @@ pub(crate) fn read<M: Memory, T: LiveEdge>(d: &Descriptor, view: &Pages<'_, M>, 
             // A window without tombstones, the usual one, is extended in one go: an iterator of
             // known length writes without a capacity check or a branch per slot (`hub_scan_*`
             // a third cheaper).
-            if slots.iter().all(|&w| w != [0; 4]) {
+            if dense || slots.iter().all(|&w| w != [0; 4]) {
                 out.extend(slots.iter().enumerate().map(|(i, &w)| {
-                    T::of(
-                        first.wrapping_add(stored_u32(i)),
-                        NodeId::from_complement(
-                            NonZeroU32::new(u32::from_le_bytes(w)).unwrap_or(NonZeroU32::MIN),
-                        ),
-                    )
+                    T::of_word(first.wrapping_add(stored_u32(i)), u32::from_le_bytes(w))
                 }));
                 return ControlFlow::<()>::Continue(());
             }
