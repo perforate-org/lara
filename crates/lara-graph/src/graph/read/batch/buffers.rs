@@ -115,8 +115,8 @@ impl ListPageCache {
     }
 }
 
-/// Whether a batch of ids is dense enough for a 64-byte node-record line. A false positive still
-/// reads the right line, only without a gain.
+/// Whether a batch of ids is dense enough for a line of eight node records (64 bytes, or 192 in
+/// the default layout). A false positive still reads the right line, only without a gain.
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
     Dense,

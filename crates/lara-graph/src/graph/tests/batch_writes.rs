@@ -335,6 +335,49 @@ fn bulk_load_refuses_a_graph_with_edges() {
 }
 
 #[test]
+fn bulk_load_keeps_deleting_and_deleted_nodes_as_they_were() {
+    let backing = Backing::default();
+    let mut g = backing.create(4);
+    g.begin_delete(v(2)).unwrap();
+    g.begin_delete(v(3)).unwrap();
+    g.delete_step(v(3), NonZeroU32::MIN).unwrap();
+    assert_eq!(g.node_state(v(3)), Ok(NodeState::Deleted));
+    g.bulk_load(&[Edge::directed(v(0), l(0), v(1))]).unwrap();
+    assert_eq!(g.node_state(v(2)), Ok(NodeState::Deleting));
+    assert_eq!(g.node_state(v(3)), Ok(NodeState::Deleted));
+    assert_eq!(g.node_state(v(0)), Ok(NodeState::Live));
+    check(&g);
+    check(&backing.open());
+}
+
+#[test]
+fn a_bulk_load_that_runs_out_of_memory_changes_nothing() {
+    // Enough hubs that their buckets fill pages before the memory does.
+    let edges: Vec<Edge<'_>> = (0..8)
+        .flat_map(|hub| (8..2000).map(move |small| Edge::directed(v(hub), l(0), v(small))))
+        .collect();
+    let backing = Backing::default();
+    let mut g = backing.create(2000);
+    let memory = &backing.memories[1];
+    memory.cap(memory.size());
+    let capacity = u32::try_from(memory.size() * (PAGE_SIZE / 4096)).unwrap();
+    let mut held = Vec::new();
+    while capacity - g.pages.minted() > 8 {
+        held.push(g.pages.allocate(ByteClass::PAGE).unwrap());
+    }
+    let error = g.bulk_load(&edges);
+    assert!(matches!(error, Err(Error::OutOfMemory(_))), "{error:?}");
+    for extent in held {
+        g.pages.release(extent);
+    }
+    check(&g);
+    assert_eq!(g.degree(v(0), l(0).outgoing()), Ok(0));
+    memory.cap(u64::MAX);
+    g.bulk_load(&edges).unwrap();
+    check(&g);
+}
+
+#[test]
 fn bulk_load_writes_values() {
     let values: Vec<Vec<u8>> = (0..1500u32)
         .map(|i| vec![u8::try_from(i % 251).unwrap_or(0); 4])

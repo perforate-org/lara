@@ -41,6 +41,7 @@ use vstd::prelude::*;
 use super::allocator::model::*;
 use super::allocator::{Directory, Link};
 use super::class::{read_slab_link, slab_link_bytes};
+use super::journal::Journal;
 use super::layout::HEADER_BYTES;
 use super::layout::{data_start, record_start};
 use super::record::Pool;
@@ -101,6 +102,23 @@ impl<M: Memory> Allocator for PageStore<M> {
                 lemma_key_bytes(b0, b1, m0, m1, k);
             }
         }
+        // The journal is no part of the directory: what the store holds stays as it was.
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *self;
+        }
+        if let Ok(extent) = r {
+            self.journal.allocated(extent);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+            lemma_names(&mid);
+            lemma_bytes(&*self);
+            lemma_bytes(&mid);
+            assert(view(&*self) == view(&mid));
+            assert forall|k: Key| #[trigger] contents(&*self, k) == contents(&mid, k) by {}
+        }
         r
     }
 
@@ -141,6 +159,20 @@ impl<M: Memory> Allocator for PageStore<M> {
                 }
                 lemma_key_bytes(b0, b1, m0, m1, k);
             }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *self;
+        }
+        self.journal.released(extent);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_names(&*self);
+            lemma_names(&mid);
+            lemma_bytes(&*self);
+            lemma_bytes(&mid);
+            assert(view(&*self) == view(&mid));
+            assert forall|k: Key| #[trigger] contents(&*self, k) == contents(&mid, k) by {}
         }
     }
 }
@@ -207,6 +239,7 @@ impl<M: Memory> PageStore<M> {
             room: 0,
             pool: Pool::Edges,
             heads: [0; HEADS_BYTES],
+            journal: Journal::closed(),
         };
         store.begin()?;
         store.store(AT_MINTED, minted_bytes(0));
