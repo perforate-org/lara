@@ -172,3 +172,10 @@ fn detach_4096_of_hub_65536() -> BenchResult {
 fn detach_4096_of_hub_65536_swept() -> BenchResult {
     delete_many(4096, 65536, Deleting::Swept)
 }
+
+/// Detaches 64 of a hub's 65,536 in-neighbours through one sweep: members too far apart for a
+/// bitmap, so the deleting set is a sparse one.
+#[bench(raw)]
+fn detach_64_of_hub_65536_swept() -> BenchResult {
+    delete_many(64, 65536, Deleting::Swept)
+}

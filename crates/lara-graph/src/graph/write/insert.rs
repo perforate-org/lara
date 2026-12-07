@@ -1,6 +1,6 @@
 //! Inserting edges: every half or none, each with its value when the label has a width.
 //!
-//! [`append`] takes the common directed insert on a short path; otherwise [`admit`] checks an
+//! [`append`] takes the common insert of two halves on a short path; otherwise [`admit`] checks an
 //! insert before anything changes, [`apply`] plans, reserves and writes its halves, [`batch`] runs
 //! [`Graph::add_edges`] edge by edge, with the hub buckets [`held`] keeps.
 
@@ -52,51 +52,62 @@ fn add_edge<S: GraphMemories, L: Layout>(
 ) -> Result<Halves, Error> {
     match edge.kind() {
         EdgeKind::Directed => insert_directed(graph, edge, GeneralPath::new(None)),
-        EdgeKind::Undirected => insert_undirected(graph, edge),
+        EdgeKind::Undirected => insert_undirected(graph, edge, GeneralPath::new(None)),
     }
 }
 
-/// Inserts a directed edge's halves: by the short path when it takes them (a label without
-/// values, each half appended at its bucket's end), else the general one, from the places the
-/// short path read. The half the short path cannot place goes `beside` it; the general path
-/// first writes the headers of the buckets `beside` holds for the halves, for it to read them.
+/// Inserts a directed edge's halves ([`insert_pair`]).
 fn insert_directed<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
+    edge: &Edge<'_>,
+    beside: impl Beside,
+) -> Result<Halves, Error> {
+    insert_pair(graph, &Half::directed(edge), edge, beside)
+}
+
+/// Inserts an undirected edge's halves, normalized by node id: two by [`insert_pair`], like a
+/// directed edge's, or one for a self-loop, by the general path.
+fn insert_undirected<S: GraphMemories, L: Layout>(
     graph: &mut Graph<S, L>,
     edge: &Edge<'_>,
     mut beside: impl Beside,
 ) -> Result<Halves, Error> {
-    let halves = Half::directed(edge);
+    match Half::undirected(edge) {
+        (at_high, None) => {
+            if let Some(held) = beside.held() {
+                graph.release_halves(held, &[at_high, at_high]);
+            }
+            let [half] = graph.insert_halves_with([at_high], edge.bytes(), &[None], None)?;
+            Ok(Halves::new(half, half))
+        }
+        (at_high, Some(at_low)) => insert_pair(graph, &[at_high, at_low], edge, beside),
+    }
+}
+
+/// Inserts an edge's two halves, each on its own node's bucket: by the short path when it takes
+/// them (a label without values, each half appended at its bucket's end), else the general one,
+/// from the places the short path read. The half the short path cannot place goes `beside` it;
+/// the general path first writes the headers of the buckets `beside` holds for the halves, for
+/// it to read them.
+fn insert_pair<S: GraphMemories, L: Layout>(
+    graph: &mut Graph<S, L>,
+    halves: &[Half; 2],
+    edge: &Edge<'_>,
+    mut beside: impl Beside,
+) -> Result<Halves, Error> {
     let mut places = [None; 2];
     if edge.bytes().is_empty()
         && graph.value_schema(edge.label(), edge.bytes()) == Ok(None)
-        && let Some([first, second]) = graph.append_short(&halves, &mut places, &mut beside)
+        && let Some([first, second]) = graph.append_short(halves, &mut places, &mut beside)
     {
         return Ok(Halves::of(first, second));
     }
     if let Some(held) = beside.held() {
-        graph.release_halves(held, &halves);
+        graph.release_halves(held, halves);
     }
     let cursor = beside.holes().map(|cursor| (0, cursor));
-    let [first, second] = graph.insert_halves_with(halves, edge.bytes(), &places, cursor)?;
+    let [first, second] = graph.insert_halves_with(*halves, edge.bytes(), &places, cursor)?;
     Ok(Halves::of(first, second))
-}
-
-/// Inserts an undirected edge's halves, normalized by node id: one for a self-loop.
-fn insert_undirected<S: GraphMemories, L: Layout>(
-    graph: &mut Graph<S, L>,
-    edge: &Edge<'_>,
-) -> Result<Halves, Error> {
-    match Half::undirected(edge) {
-        (at_high, None) => {
-            let [half] = graph.insert_halves_with([at_high], edge.bytes(), &[None], None)?;
-            Ok(Halves::new(half, half))
-        }
-        (at_high, Some(at_low)) => {
-            let [first, second] =
-                graph.insert_halves_with([at_high, at_low], edge.bytes(), &[None; 2], None)?;
-            Ok(Halves::of(first, second))
-        }
-    }
 }
 
 /// Where a half goes: its bucket, or where the bucket belongs in its node's list. Kept within

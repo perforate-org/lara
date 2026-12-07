@@ -155,12 +155,23 @@ pub(crate) fn lookup<L: Layout>(bytes: [u8; RECORD_BYTES], key: LabelBucketKey) 
 
 /// A record's state alone, from the state bits: a read of a node's state decodes no list.
 pub(crate) fn state_of(bytes: [u8; RECORD_BYTES]) -> NodeState {
-    match bytes.first().map_or(0, |flags| flags & STATE_BITS) {
+    state_in(bytes.first().copied().unwrap_or(0))
+}
+
+/// The state a record's first byte holds.
+pub(crate) fn state_in(first: u8) -> NodeState {
+    match first & STATE_BITS {
         0 => NodeState::Live,
         DETACHING => NodeState::Deleting,
         DELETED => NodeState::Deleted,
         _ => corrupt("node state"),
     }
+}
+
+/// A record's first byte `first` with its state bits saying `Deleting`, the rest kept: a node
+/// starts deleting with a write of this byte alone.
+pub(crate) fn deleting(first: u8) -> u8 {
+    (first & !STATE_BITS) | DETACHING
 }
 
 #[cfg(test)]

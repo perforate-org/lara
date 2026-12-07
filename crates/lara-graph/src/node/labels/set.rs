@@ -154,26 +154,7 @@ impl LabelSet {
             Self::None => false,
             Self::One(a) => a == label,
             Self::Two(a, b) => a == label || b == label,
-            Self::Spilled(extent) => match spill(view, extent) {
-                Spill::Listed(count) => {
-                    let mut buf = ReadBuf::new();
-                    let labels = buf.fill_inlined(view, after_count(extent), count * 2);
-                    labels
-                        .as_chunks::<2>()
-                        .0
-                        .binary_search_by(|&l| u16::from_le_bytes(l).cmp(&label.get()))
-                        .is_ok()
-                }
-                Spill::Bitmap(pages) => {
-                    let (page, byte, bit) = bit_of(label);
-                    let page = pages
-                        .get(page)
-                        .copied()
-                        .unwrap_or_else(|| corrupt("bitmap"));
-                    let [b] = view.read_array(ByteOffset::new(page.offset().get() + byte));
-                    b & (1 << bit) != 0
-                }
-            },
+            Self::Spilled(extent) => spilled_contains(view, extent, label),
         }
     }
 
@@ -220,6 +201,55 @@ fn spill<M: Memory>(view: &Pages<'_, M>, extent: Extent) -> Spill {
             PageId::new(u32::from_le_bytes([q0, q1, q2, q3])),
         ]),
         count => Spill::Listed(usize::from(count)),
+    }
+}
+
+/// Bytes of a spilled set [`LabelSet::contains`] reads at once: the header and up to 63 labels
+/// of a listed set, so that a short one is searched after a single read.
+const CONTAINS_READ: usize = 128;
+
+/// [`LabelSet::contains`] for a spilled set at `extent`.
+fn spilled_contains<M: Memory>(view: &Pages<'_, M>, extent: Extent, label: NodeLabel) -> bool {
+    let len = usize::try_from(extent.len())
+        .unwrap_or(CONTAINS_READ)
+        .min(CONTAINS_READ);
+    if len < BITMAP_HEADER_BYTES {
+        corrupt("a spilled label set shorter than a bitmap header");
+    }
+    let mut buf = [core::mem::MaybeUninit::<u8>::uninit(); CONTAINS_READ];
+    let head = view.read_uninit(extent.offset(), buf.get_mut(..len).unwrap_or(&mut []));
+    let Some((&mark, rest)) = head.split_first_chunk::<2>() else {
+        corrupt("a spilled label set's head");
+    };
+    match u16::from_le_bytes(mark) {
+        BITMAP_MARK => {
+            let (page, byte, bit) = bit_of(label);
+            let at = 4 + 4 * page;
+            let page = rest
+                .get(at..at + 4)
+                .and_then(|p| p.first_chunk::<4>())
+                .map(|&p| PageId::new(u32::from_le_bytes(p)))
+                .unwrap_or_else(|| corrupt("bitmap"));
+            let [b] = view.read_array(ByteOffset::new(page.offset().get() + byte));
+            b & (1 << bit) != 0
+        }
+        count => {
+            let search = |labels: &[u8]| {
+                labels
+                    .as_chunks::<2>()
+                    .0
+                    .binary_search_by(|&l| u16::from_le_bytes(l).cmp(&label.get()))
+                    .is_ok()
+            };
+            let bytes = usize::from(count) * 2;
+            match rest.get(..bytes) {
+                Some(labels) => search(labels),
+                None => {
+                    let mut buf = ReadBuf::new();
+                    search(buf.fill_inlined(view, after_count(extent), bytes))
+                }
+            }
+        }
     }
 }
 
