@@ -13,11 +13,11 @@
 //! ----------------------------------------
 //! Layout version                  ↕ 1 byte
 //! ---------------------------------------- <- Address 4 (AT_POSTINGS)
-//! Label postings directory root   ↕ 7 bytes       (a value plane root, see `postings`)
-//! ---------------------------------------- <- Address 11 (AT_COLUMNS)
-//! Node column directory root      ↕ 7 bytes       (a value plane root, see `super::columns`)
+//! Label postings directory root   ↕ 6 bytes       (a value plane root, see `postings`)
+//! ---------------------------------------- <- Address 10 (AT_COLUMNS)
+//! Node column directory root      ↕ 6 bytes       (a value plane root, see `super::columns`)
 //! ----------------------------------------
-//! Reserved space                  ↕ 6 bytes
+//! Reserved space                  ↕ 8 bytes
 //! ---------------------------------------- <- Address 24 (CELLS_START)
 //! Labels of node 0                ↕ 6 bytes       (see `set`)
 //! ----------------------------------------
@@ -47,9 +47,12 @@ use set::{CELL_BYTES, LabelSet};
 /// The node labels memory's magic: "lara graph labels".
 pub(crate) const MAGIC: [u8; 3] = *b"LGL";
 const AT_POSTINGS: u64 = 4;
-const AT_COLUMNS: u64 = 11;
+const AT_COLUMNS: u64 = 10;
 const CELLS_START: u64 = 24;
-const _: () = assert!(AT_POSTINGS + 7 == AT_COLUMNS && AT_COLUMNS + 7 + 6 == CELLS_START);
+const _: () = assert!(AT_POSTINGS + ROOT == AT_COLUMNS && AT_COLUMNS + ROOT + 8 == CELLS_START);
+/// Bytes of a plane root.
+const ROOT: u64 = 6;
+const _: () = assert!(crate::bucket::values::ROOT_BYTES == 6);
 
 /// The node labels memory, with its header mirrored.
 pub(crate) struct LabelStore<M: Memory> {

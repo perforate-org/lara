@@ -43,18 +43,13 @@ impl ByteClass {
     pub(crate) const PAGE: Self = Self(Self::PAGE_ID);
     /// The smallest class: 16 bytes.
     pub(crate) const SMALLEST: Self = Self(0);
-    /// 32 bytes.
+    /// 32 bytes: bucket headers and migration records.
     pub(crate) const B32: Self = Self(1);
-    /// 48 bytes: bucket headers.
-    pub(crate) const B48: Self = Self(2);
 }
 
 // The smallest class's id, 0, is one trivially.
-const _: () = assert!(
-    ByteClass::PAGE.0 <= ByteClass::PAGE_ID
-        && ByteClass::B32.0 <= ByteClass::PAGE_ID
-        && ByteClass::B48.0 <= ByteClass::PAGE_ID
-);
+const _: () =
+    assert!(ByteClass::PAGE.0 <= ByteClass::PAGE_ID && ByteClass::B32.0 <= ByteClass::PAGE_ID);
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl ByteClass {

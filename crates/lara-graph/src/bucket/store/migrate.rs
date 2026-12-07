@@ -3,10 +3,11 @@
 //!
 //! Values beside a run's slots first move into a value plane of their own, in their old version.
 //! A plane's values are then rewritten into a new plane, one value page of it per step, through
-//! the caller's transform. A record in a 16-byte extent, which the bucket's header points to,
-//! holds the new plane, its width and version, and the first position not yet rewritten. Reads
-//! use the old plane throughout, so a bucket's values are in one version at a time; the last step
-//! puts the new plane in its place and releases the old one and the record.
+//! the caller's transform. A record in a 32-byte extent, which the bucket's header points to in
+//! place of its plane root, holds the new plane, its width and version, the first position not
+//! yet rewritten, and the old plane. Reads use the old plane throughout, so a bucket's values are
+//! in one version at a time; the last step puts the new plane in its place and releases the old
+//! one and the record.
 //!
 //! The bucket takes no writes meanwhile (`Error::StaleValues`), and it keeps its positions:
 //! compaction cancels a migration under way before it moves anything, and the next migration
@@ -16,21 +17,23 @@
 //!
 //! ```text
 //! ---------------------------------------- <- Offset 0
-//! New value plane root            ↕ 7 bytes   (see `bucket::values`)
+//! New value plane root            ↕ 6 bytes   (see `bucket::values`)
 //! ----------------------------------------
 //! New width                       ↕ 2 bytes
 //! ----------------------------------------
 //! New value version               ↕ 1 byte
 //! ----------------------------------------
 //! First position not rewritten    ↕ 4 bytes
+//! ---------------------------------------- <- Offset 13 (`stored::OLD_PLANE_AT`)
+//! Old value plane root            ↕ 6 bytes   (what reads use meanwhile)
 //! ----------------------------------------
-//! Reserved space                  ↕ 2 bytes
+//! Reserved space                  ↕ 13 bytes
 //! ----------------------------------------
 //! ```
 
 use crate::bucket::descriptor::Descriptor;
 use crate::bucket::store::BucketStore;
-use crate::bucket::stored::{migration_record, set_migration_record};
+use crate::bucket::stored::{OLD_PLANE_AT, migration_record, set_migration_record};
 use crate::bucket::values::{self, Plane, ROOT_BYTES};
 use crate::bucket::{LabelBucket, Migration, Schema, Values, reserved, slots};
 use crate::error::Error;
@@ -44,23 +47,28 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 /// Bytes of a record.
-const RECORD_BYTES: usize = ROOT_BYTES + 2 + 1 + 4;
-const _: () = assert!(RECORD_BYTES <= 16);
+const RECORD_BYTES: usize = OLD_PLANE_AT + ROOT_BYTES;
+const _: () = assert!(ROOT_BYTES + 2 + 1 + 4 == OLD_PLANE_AT && RECORD_BYTES <= 32);
+/// The class records are allocated in.
+const RECORD_CLASS: ByteClass = ByteClass::B32;
 
-/// A migration under way: the new plane and its layout, and how far it has got.
+/// A migration under way: the new plane and its layout, how far it has got, and the plane reads
+/// use meanwhile.
 #[derive(Clone, Copy)]
 struct Record {
     plane: Plane,
     schema: Schema,
     next: u32,
+    old: Plane,
 }
 
 impl Record {
     fn read<M: Memory>(view: &Pages<'_, M>, at: Extent) -> Self {
         let bytes: [u8; RECORD_BYTES] = view.read_array(at.offset());
         let (root, rest) = bytes.split_at(ROOT_BYTES);
+        let (fields, old) = rest.split_at(OLD_PLANE_AT - ROOT_BYTES);
         let [w0, w1, version, n0, n1, n2, n3] =
-            <[u8; 7]>::try_from(rest).unwrap_or_else(|_| corrupt("migration record"));
+            <[u8; 7]>::try_from(fields).unwrap_or_else(|_| corrupt("migration record"));
         Self {
             plane: Plane::decode(
                 root.try_into()
@@ -72,16 +80,22 @@ impl Record {
                 version: ValueVersion::new(version),
             },
             next: u32::from_le_bytes([n0, n1, n2, n3]),
+            old: Plane::decode(
+                old.try_into()
+                    .unwrap_or_else(|_| corrupt("migration record")),
+            ),
         }
     }
 
     fn write<M: Memory>(self, store: &mut crate::store::page_store::PageStore<M>, at: Extent) {
         let mut bytes = [0u8; RECORD_BYTES];
         let (root, rest) = bytes.split_at_mut(ROOT_BYTES);
+        let (fields, old) = rest.split_at_mut(OLD_PLANE_AT - ROOT_BYTES);
         root.copy_from_slice(&self.plane.encode());
         let [w0, w1] = self.schema.width.get().to_le_bytes();
         let [n0, n1, n2, n3] = self.next.to_le_bytes();
-        rest.copy_from_slice(&[w0, w1, self.schema.version.get(), n0, n1, n2, n3]);
+        fields.copy_from_slice(&[w0, w1, self.schema.version.get(), n0, n1, n2, n3]);
+        old.copy_from_slice(&self.old.encode());
         store.write(at.offset(), &bytes);
     }
 }
@@ -143,9 +157,9 @@ impl<M: Memory> BucketStore<'_, M> {
                 Progress::Remaining,
             ));
         }
+        // The header's plane root, the record's place meanwhile, is written when the bucket is.
         values::release(self.store, cells.plane);
         self.store.release(at);
-        set_migration_record(self.store, header, None);
         let values = Values {
             plane: record.plane,
             width: schema.width,
@@ -169,6 +183,7 @@ impl<M: Memory> BucketStore<'_, M> {
             plane: Plane::Empty,
             schema,
             next: 0,
+            old: cells.plane,
         };
         let under_way = match cells.migration {
             Migration::Idle => None,
@@ -176,8 +191,9 @@ impl<M: Memory> BucketStore<'_, M> {
         };
         match under_way {
             None => {
-                let at = reserved(self.store.allocate(ByteClass::SMALLEST));
-                set_migration_record(self.store, header, Some(at));
+                let at = reserved(self.store.allocate(RECORD_CLASS));
+                fresh.write(self.store, at);
+                set_migration_record(self.store, header, at);
                 (at, fresh)
             }
             Some(at) => {
@@ -243,9 +259,9 @@ impl<M: Memory> BucketStore<'_, M> {
         };
         if let Some(at) = migration_record(&self.store.pages(), header) {
             let record = Record::read(&self.store.pages(), at);
+            // The header's plane root is written back when the bucket is (`write_header`).
             values::release(self.store, record.plane);
             self.store.release(at);
-            set_migration_record(self.store, header, None);
         }
         Some(Values {
             migration: Migration::Idle,

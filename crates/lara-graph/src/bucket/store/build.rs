@@ -67,7 +67,6 @@ impl<M: Memory> BucketStore<'_, M> {
         }
         if bucket.extended() {
             let header = self.store.allocate(crate::bucket::stored::HEADER_CLASS)?;
-            crate::bucket::stored::set_migration_record(self.store, header, None);
             bucket.header = Some(header);
             bucket.write_header(self.store);
         }

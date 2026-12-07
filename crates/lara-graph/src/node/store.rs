@@ -12,7 +12,9 @@
 //! ----------------------------------------
 //! Node count = N                  ↕ 4 bytes
 //! ---------------------------------------- <- Address 8 (AT_WIDTHS)
-//! Width table root                ↕ 7 bytes   (a value plane root, see `edge::widths`)
+//! Width table root                ↕ 6 bytes   (a value plane root, see `edge::widths`)
+//! ----------------------------------------
+//! Reserved space                  ↕ 1 byte
 //! ---------------------------------------- <- Address 15 (AT_LAYOUT)
 //! Record layout code              ↕ 1 byte    (0 `Compact`, 1 `Inline`; see `crate::Layout`)
 //! ---------------------------------------- <- Address 16 (RECORDS_START)
@@ -66,10 +68,10 @@ const AT_COUNT: u64 = 4;
 const AT_WIDTHS: u64 = 8;
 const AT_LAYOUT: u64 = 15;
 const RECORDS_START: u64 = 16;
-// The width table root (seven bytes) ends where the layout byte starts, which ends where the
-// records start.
+// The width table root (six bytes) and a reserved byte end where the layout byte starts, which
+// ends where the records start, eight-byte aligned.
 const _: () =
-    assert!(ROOT_BYTES == 7 && AT_WIDTHS + 7 == AT_LAYOUT && AT_LAYOUT + 1 == RECORDS_START);
+    assert!(ROOT_BYTES == 6 && AT_WIDTHS + 7 == AT_LAYOUT && AT_LAYOUT + 1 == RECORDS_START);
 
 /// Eight node records, read at once: 64 bytes in the compact layout.
 const RECORDS_PER_LINE: u32 = 8;
