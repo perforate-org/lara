@@ -54,15 +54,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let (label, direction) = (adjacency.label(), adjacency.direction());
         Ok(self
             .bucket(v, LabelBucketKey { label, direction })?
-            .and_then(|d| {
-                slots::visit(
-                    &d,
-                    &self.bucket_view().pages(),
-                    Span::all(&d, order),
-                    Window::Page,
-                    f,
-                )
-            }))
+            .and_then(|d| slots::visit_all(&d, &self.bucket_view().pages(), order, f)))
     }
 
     /// Calls `f` with `(label, edge)` for each live edge of `v` on `direction`, whatever its label,
@@ -87,13 +79,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let lists = self.pages.pages();
         let edges = self.bucket_view().pages();
         let mut visit = |label: EdgeLabel, slots: Descriptor| {
-            slots::visit(
-                &slots,
-                &edges,
-                Span::all(&slots, order),
-                Window::Page,
-                |e| f(label, e),
-            )
+            slots::visit_all(&slots, &edges, order, |e| f(label, e))
         };
         if order == Order::Ascending {
             return Ok(label_bucket_list::for_each(

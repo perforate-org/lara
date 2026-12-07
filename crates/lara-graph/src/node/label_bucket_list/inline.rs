@@ -177,8 +177,14 @@ impl InlineEntries {
 
     /// The stored form of `key`'s bucket, if the list `held` names has it: a read compares the
     /// label in place, which every shape keeps first, and only then tells the shapes apart by
-    /// their direction bits. The entries are never put together.
-    #[inline]
+    /// their direction bits. The entries are never put together. Always inlined off wasm only:
+    /// natively the call and its returned value cost a one-hop read about a sixth.
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        inline(always),
+        expect(clippy::inline_always, reason = "measured: see the doc")
+    )]
+    #[cfg_attr(target_family = "wasm", inline)]
     pub(super) fn find_in(held: InlineRef, key: LabelBucketKey) -> Option<Stored> {
         let bytes = held.bytes();
         let Some((&shape, payload)) = bytes.split_first() else {

@@ -159,9 +159,7 @@ pub(crate) fn visit_joined<M: Memory, B>(
     // Values in a plane keep the width they were written with until migrated.
     let cells = bucket.values;
     let Some(width) = cells.map(|c| c.width).or(width) else {
-        return slots::visit(slots, view, Span::all(slots, order), Window::Page, |e| {
-            f(e, &[])
-        });
+        return slots::visit_all(slots, view, order, |e| f(e, &[]));
     };
     let plane = cells.map_or(Plane::Empty, |c| c.plane);
     let w = usize::from(width.get());
