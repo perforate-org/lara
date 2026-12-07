@@ -288,19 +288,16 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
             check_all(graph, nodes.iter().copied())?;
             return Ok(None);
         }
-        let mut found = Vec::new();
         let mut shared = Vec::new();
         self.each_bucket(
             nodes,
             LabelBucketKey { label, direction },
             |w, _, bucket| {
-                found.clear();
-                graph.intersect_from(set, bucket, first_past(above(w)), &mut found);
-                if found.is_empty() {
+                shared.clear();
+                graph.intersect_from(set, bucket, first_past(above(w)), &mut shared);
+                if shared.is_empty() {
                     return None;
                 }
-                shared.clear();
-                shared.extend(found.iter().map(|&t| NodeId::new(t)));
                 f(w, &shared).break_value()
             },
         )

@@ -70,6 +70,10 @@ impl Widths {
     /// instructions an open whatever the widths (`open_1024`: 8.9K now).
     pub(crate) fn load<M: Memory>(plane: Plane, label_bucket_lists: &PageStore<M>) -> Self {
         let mut sorted = Vec::new();
+        if plane == Plane::Empty {
+            // No label was ever given a width: nothing to read.
+            return Self { sorted, plane };
+        }
         values::visit_stored(
             &label_bucket_lists.pages(),
             plane,

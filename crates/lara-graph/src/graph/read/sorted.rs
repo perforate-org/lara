@@ -159,9 +159,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(bucket) = bucket.filter(|_| !set.is_empty()) else {
             return Ok(());
         };
-        let mut found = Vec::new();
-        self.intersect_from(set, &bucket, first_past(above), &mut found);
-        out.extend(found.into_iter().map(NodeId::new));
+        self.intersect_from(set, &bucket, first_past(above), out);
         Ok(())
     }
 
@@ -189,7 +187,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         set: &mut NeighborSet,
         bucket: &LabelBucket,
         from: u32,
-        out: &mut Vec<u32>,
+        out: &mut Vec<NodeId>,
     ) {
         set.common_from(&self.targets_of(bucket), from, out);
     }
