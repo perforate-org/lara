@@ -394,7 +394,7 @@ benches:
   degree_1024_batched:
     total:
       calls: 1
-      instructions: 636484
+      instructions: 490052
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -408,7 +408,7 @@ benches:
   degree_absent_label_1024_batched:
     total:
       calls: 1
-      instructions: 383666
+      instructions: 238258
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -506,7 +506,7 @@ benches:
   edge_lookup_1024_batched:
     total:
       calls: 1
-      instructions: 571210
+      instructions: 571071
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -1071,14 +1071,14 @@ benches:
   triangles_1024_16_batched:
     total:
       calls: 1
-      instructions: 47065959
+      instructions: 44837735
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_1024_16_ordered:
     total:
       calls: 1
-      instructions: 25121147
+      instructions: 24012475
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -1099,14 +1099,14 @@ benches:
   triangles_256_64_batched:
     total:
       calls: 1
-      instructions: 135786979
+      instructions: 133558755
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   triangles_256_64_ordered:
     total:
       calls: 1
-      instructions: 52647886
+      instructions: 51547238
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -1197,7 +1197,7 @@ benches:
   visit_inline_1024_batched:
     total:
       calls: 1
-      instructions: 562512
+      instructions: 398672
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -1211,35 +1211,35 @@ benches:
   visit_run_1024_batch_context:
     total:
       calls: 1
-      instructions: 979970
+      instructions: 833538
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   visit_run_1024_batched:
     total:
       calls: 1
-      instructions: 982352
+      instructions: 835920
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   visit_run_1024_batched_scattered:
     total:
       calls: 1
-      instructions: 1065613
+      instructions: 926349
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   visit_run_1024_batched_shuffled:
     total:
       calls: 1
-      instructions: 982352
+      instructions: 835920
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   visit_values_many_1024_batched:
     total:
       calls: 1
-      instructions: 1620626
+      instructions: 1478290
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -1253,7 +1253,7 @@ benches:
   visit_with_values_many_1024_batched:
     total:
       calls: 1
-      instructions: 1002165
+      instructions: 859829
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}

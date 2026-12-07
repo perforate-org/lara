@@ -21,10 +21,11 @@ use crate::input::Order;
 use crate::node::label_bucket_list::Probe;
 use crate::node::labels::CellLines;
 use crate::node::layout::{Inline, Layout};
+use crate::node::record::Lookup;
 use crate::node::store::RecordLines;
 use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
-use buffers::{ListPageCache, Mode, for_each_list, mode, probe, record, state, stored};
+use buffers::{ListPageCache, Mode, for_each_list, lookup, mode, probe, record, state, stored};
 use core::ops::ControlFlow;
 use view::BatchView;
 
@@ -450,8 +451,10 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         key: LabelBucketKey,
         mode: Mode,
     ) -> Option<Stored> {
-        let list = probe(self.graph, &mut self.records, v, (mode, key))?;
-        stored(view, &mut self.list_page, list, key, mode)
+        match lookup(self.graph, &mut self.records, v, (mode, key)) {
+            Lookup::Answered(found) => found,
+            Lookup::Probe(list) => stored(view, &mut self.list_page, list?, key, mode),
+        }
     }
 }
 

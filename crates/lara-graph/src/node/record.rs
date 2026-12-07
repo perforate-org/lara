@@ -13,10 +13,11 @@
 //! ----------------------------------------
 //! ```
 use crate::bucket::LabelBucketKey;
+use crate::bucket::stored::Stored;
 use crate::id::NodeState;
 use crate::node::label_bucket_list::{
-    self, Change, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, PAGED_LIST_REF_BYTES, Probe,
-    RECORD_BITS,
+    self, Change, InRecord, LABEL_BUCKET_LIST_REF_BYTES, LabelBucketList, PAGED_LIST_REF_BYTES,
+    Probe, RECORD_BITS,
 };
 use crate::node::layout::{FilterOf, Layout, RecordLayout};
 use crate::store::corrupt::corrupt;
@@ -124,6 +125,32 @@ pub(crate) fn probe_of<L: Layout>(
         corrupt("node record");
     };
     label_bucket_list::probe_ref(list, key)
+}
+
+/// Where a lookup of a key in a record ends: in the record, or in its list.
+pub(crate) enum Lookup<L: Layout> {
+    /// An inline record holding its node's entries answered in place: the bucket's stored
+    /// form, if the node has it.
+    Answered(Option<Stored>),
+    /// Where the lookup reads in the node's list, if anywhere ([`probe_of`]).
+    Probe(Option<Probe<L>>),
+}
+
+/// `key`'s bucket as the record `bytes` tells it: read from the entries in place when an inline
+/// record holds them, without decoding the reference or the filter (a third fewer instructions a
+/// degree), else where in the list to look ([`probe_of`]).
+#[expect(
+    clippy::inline_always,
+    reason = "on every read of a bucket, as probe_of's callers"
+)]
+#[inline(always)]
+pub(crate) fn lookup<L: Layout>(bytes: [u8; RECORD_BYTES], key: LabelBucketKey) -> Lookup<L> {
+    if let Some(&list) = bytes.first_chunk::<LABEL_BUCKET_LIST_REF_BYTES>()
+        && let InRecord::Held(found) = label_bucket_list::find_in_record::<L>(list, key)
+    {
+        return Lookup::Answered(found);
+    }
+    Lookup::Probe(probe_of(bytes, key))
 }
 
 /// A record's state alone, from the state bits: a read of a node's state decodes no list.
