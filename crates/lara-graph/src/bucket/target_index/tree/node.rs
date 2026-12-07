@@ -7,6 +7,7 @@ use crate::store::memory::Memory;
 use crate::store::page_store::{PageId, PageStore, Pages};
 use crate::store::units::ByteOffset;
 use alloc::vec::Vec;
+use core::ops::ControlFlow;
 
 const NODE_HEADER: usize = 4;
 /// Bytes a child takes across the three arrays.
@@ -77,6 +78,36 @@ pub(super) fn counts<M: Memory>(view: &Pages<'_, M>, page: PageId, n: usize) -> 
         .iter()
         .map(|&c| u32::from_le_bytes(c))
         .collect()
+}
+
+/// Counts [`each_count`] reads at once: 256 bytes on the stack.
+const COUNTS_WINDOW: usize = 64;
+
+/// Calls `f` with the index and count of each of the first `n` children, in order, until it
+/// breaks: read a stack window at a time, not into the heap.
+pub(super) fn each_count<M: Memory, B>(
+    view: &Pages<'_, M>,
+    page: PageId,
+    n: usize,
+    mut f: impl FnMut(usize, u32) -> ControlFlow<B>,
+) -> Option<B> {
+    let mut window = [0u8; 4 * COUNTS_WINDOW];
+    let mut start = 0;
+    while start < n {
+        let len = (n - start).min(COUNTS_WINDOW);
+        let bytes = window.get_mut(..4 * len).unwrap_or(&mut []);
+        read_into(view, page, COUNTS + 4 * start, bytes);
+        let counts = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c));
+        if let ControlFlow::Break(b) = (start..).zip(counts).try_for_each(|(i, c)| f(i, c)) {
+            return Some(b);
+        }
+        start += len;
+    }
+    None
 }
 
 /// The child a key falls in: the last whose first key is at or below it (or the first).
