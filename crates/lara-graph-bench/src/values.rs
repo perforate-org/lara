@@ -275,3 +275,24 @@ fn set_edge_value_1024_batched() -> BenchResult {
         )
     })
 }
+
+/// Loads a hub of 65,536 valued edges in one bulk load.
+#[bench(raw)]
+fn bulk_valued_hub_65536() -> BenchResult {
+    let mut g = graph();
+    declare_width(&mut g);
+    let hub = node(&mut g);
+    let leaves = nodes(&mut g, 65536);
+    let values: Vec<[u8; 8]> = leaves
+        .iter()
+        .map(|leaf| u64::from(leaf.index()).to_le_bytes())
+        .collect();
+    let edges: Vec<Edge<'_>> = leaves
+        .iter()
+        .zip(&values)
+        .map(|(&leaf, value)| Edge::directed(hub, LABEL, leaf).value(value))
+        .collect();
+    bench_fn(|| {
+        black_box(g.bulk_load(&edges).unwrap_or_else(|e| panic!("bulk: {e}")));
+    })
+}

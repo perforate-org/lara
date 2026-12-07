@@ -98,22 +98,26 @@ impl<M: Memory> BucketStore<'_, M> {
         }
     }
 
-    /// Writes each half's edge value at its position.
+    /// Writes each half's edge value at its position, a value page at a time: one walk to the
+    /// page and one write for its cells, not one of each per value.
     fn build_values<'e, H: BuiltHalf>(
         &mut self,
         halves: &[H],
         value: &impl Fn(&H) -> &'e [u8],
         width: Width,
     ) -> Result<Plane, Error> {
+        let per_page = usize::try_from(values::cells_per_page(width)).unwrap_or(1);
+        let mut cells = Vec::with_capacity(per_page * usize::from(width.get()));
         let mut plane = Plane::Empty;
-        for (position, half) in halves.iter().enumerate() {
-            plane = values::write(
-                self.store,
-                plane,
-                width,
-                u32::try_from(position).map_err(|_| Error::AddressSpaceExhausted)?,
-                value(half),
-            )?;
+        for (page, chunk) in (0u32..).zip(halves.chunks(per_page)) {
+            cells.clear();
+            for half in chunk {
+                cells.extend_from_slice(value(half));
+            }
+            let first = page
+                .checked_mul(values::cells_per_page(width))
+                .ok_or(Error::AddressSpaceExhausted)?;
+            plane = values::write_cells(self.store, plane, width, first, &cells)?;
         }
         Ok(plane)
     }
