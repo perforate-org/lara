@@ -23,7 +23,7 @@ pub(crate) enum Compacted {
     Emptied,
 }
 
-impl<M: Memory> EdgeStore<M> {
+impl<M: Memory> EdgeStore<'_, M> {
     /// One bounded compaction step of `bucket`. Plans everything that allocates before it changes
     /// anything, so on error nothing changed.
     pub(crate) fn compact(
@@ -60,8 +60,8 @@ impl<M: Memory> EdgeStore<M> {
         let changes = target_index::young::changes(&self.store.pages(), young);
         let plan = target_index::plan(&self.store.pages(), bucket.index.tree(), &changes);
         self.store.reserve(plan.pages())?;
-        let root = reserved(target_index::commit(&mut self.store, plan));
-        target_index::young::release(&mut self.store, young);
+        let root = reserved(target_index::commit(self.store, plan));
+        target_index::young::release(self.store, young);
         Ok(LabelBucket {
             index: Index::of(root),
             ..bucket
@@ -73,12 +73,12 @@ impl<M: Memory> EdgeStore<M> {
         &mut self,
         bucket: LabelBucket,
     ) -> Result<(Compacted, Vec<Move>, Progress), Error> {
-        let planned = compact::plan(bucket.slots, &self.store);
+        let planned = compact::plan(bucket.slots, self.store);
         // With nothing to do in the slots, a paged bucket's index gives back sparse leaves.
         if planned.is_idle()
             && matches!(bucket.slots, Descriptor::Paged(_))
             && let Some(root) = bucket.index.tree()
-            && let Merged::Into(root) = target_index::merge_step(&mut self.store, root)
+            && let Merged::Into(root) = target_index::merge_step(self.store, root)
         {
             let bucket = LabelBucket {
                 index: Index::of(Some(root)),
@@ -106,7 +106,7 @@ impl<M: Memory> EdgeStore<M> {
             (None, Some(_)) => Inline::Forbidden,
             (None, None) => Inline::Allowed,
         };
-        let step = compact::apply(planned, &mut self.store, inline)?;
+        let step = compact::apply(planned, self.store, inline)?;
         let old_end = bucket.slots.stored();
         let values = bucket
             .values
@@ -123,7 +123,7 @@ impl<M: Memory> EdgeStore<M> {
             Outcome::Empty => {
                 let gone = self.drop_index(bucket, Index::Empty);
                 if let Some(cells) = values {
-                    values::release(&mut self.store, cells.plane);
+                    values::release(self.store, cells.plane);
                 }
                 if let Some(header) = gone.header {
                     self.store.release(header);
@@ -144,7 +144,7 @@ impl<M: Memory> EdgeStore<M> {
             return bucket;
         };
         LabelBucket {
-            index: Index::of(reserved(target_index::commit(&mut self.store, plan))),
+            index: Index::of(reserved(target_index::commit(self.store, plan))),
             ..bucket
         }
     }
@@ -178,7 +178,7 @@ impl<M: Memory> EdgeStore<M> {
         // Moves go to lower positions in ascending order, so no source is overwritten first.
         for m in &step.moves {
             let pair = (m.from().index(), m.to().index());
-            plane = reserved(values::copy(&mut self.store, plane, cells.width, pair));
+            plane = reserved(values::copy(self.store, plane, cells.width, pair));
         }
         if let Outcome::LabelBucket(slots) = &step.outcome {
             let ranges = [
@@ -187,7 +187,7 @@ impl<M: Memory> EdgeStore<M> {
                     .map(|page| (page * PAGE_SLOTS, (page + 1) * PAGE_SLOTS)),
             ];
             for range in ranges.into_iter().flatten() {
-                plane = values::release_range(&mut self.store, plane, cells.width, range);
+                plane = values::release_range(self.store, plane, cells.width, range);
             }
         }
         Values { plane, ..cells }

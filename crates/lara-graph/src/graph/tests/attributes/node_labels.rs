@@ -207,8 +207,8 @@ fn node_labels_that_run_out_of_memory_change_nothing() {
     let capacity = u32::try_from(memory.size() * (PAGE_SIZE / 4096)).unwrap();
     // Leave room for the new set and the first few postings only.
     let mut held = Vec::new();
-    while capacity - g.edges.store().minted() > 26 {
-        held.push(g.edges.lists_mut().allocate(ByteClass::PAGE).unwrap());
+    while capacity - g.pages.minted() > 26 {
+        held.push(g.pages.lists().allocate(ByteClass::PAGE).unwrap());
     }
     let many: Vec<NodeLabel> = (0..6000).map(nl).collect();
     let error = g.set_node_labels(v(0), &many);
@@ -217,7 +217,7 @@ fn node_labels_that_run_out_of_memory_change_nothing() {
     assert_eq!(g.node_label_count(nl(2)), 2);
     assert_eq!(g.node_label_count(nl(0)), 0);
     for extent in held {
-        g.edges.lists_mut().release(extent);
+        g.pages.lists().release(extent);
     }
     check(&g);
 }

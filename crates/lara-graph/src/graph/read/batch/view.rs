@@ -31,7 +31,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     #[inline]
     pub(super) fn view(&self) -> BatchView<'_, S> {
         BatchView {
-            lists: self.edges.store().pages(),
+            lists: self.pages.pages(),
             edges: self.edge_view().pages(),
             widths: &self.widths,
         }

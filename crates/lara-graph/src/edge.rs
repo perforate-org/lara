@@ -30,31 +30,44 @@ use crate::bucket::values::PAGES_PER_WRITE;
 use crate::id::Width;
 use crate::store::memory::Memory;
 use crate::store::memory::WriteError;
-use crate::store::page_store::ListPool;
 use crate::store::page_store::{Extent, PageStore, Pages};
 
-/// The edge store: every bucket's slots, header, index and values in the edge pages.
-pub(crate) struct EdgeStore<M: Memory> {
-    store: PageStore<M>,
+/// The edge store: every bucket's slots, header, index and values in the edge pages, over the
+/// graph's page store for one write.
+pub(crate) struct EdgeStore<'s, M: Memory> {
+    store: &'s mut PageStore<M>,
 }
 
 /// What reads see of the edge store: lookups by position and by target, values, and where an
 /// insert would go. Nothing through it writes.
 pub(crate) struct EdgeView<'a, M: Memory> {
-    edges: &'a EdgeStore<M>,
+    store: &'a PageStore<M>,
     /// How wide each label's values are.
     widths: &'a Widths,
 }
 
+/// The edge pages for lookups that neither write nor read values: where an insert goes, and
+/// which positions hold edges to a target. Both [`EdgeStore`] and [`EdgeView`] read through it.
+#[derive(Clone, Copy)]
+pub(crate) struct EdgeReads<'a, M: Memory> {
+    store: &'a PageStore<M>,
+}
+
 impl<'a, M: Memory> EdgeView<'a, M> {
-    pub(crate) const fn new(edges: &'a EdgeStore<M>, widths: &'a Widths) -> Self {
-        Self { edges, widths }
+    pub(crate) const fn new(store: &'a PageStore<M>, widths: &'a Widths) -> Self {
+        Self { store, widths }
+    }
+
+    /// The lookups that read no values.
+    #[inline]
+    pub(crate) const fn reads(&self) -> EdgeReads<'a, M> {
+        EdgeReads { store: self.store }
     }
 
     /// The edge pages, for reads of a bucket's slots alone (see `crate::bucket::slots`).
     #[inline]
     pub(crate) fn pages(&self) -> Pages<'a, M> {
-        self.edges.store.pages()
+        self.store.pages()
     }
 }
 
@@ -73,29 +86,15 @@ pub(crate) enum Writes {
     Values { count: u32 },
 }
 
-impl<M: Memory> EdgeStore<M> {
-    pub(crate) const fn new(store: PageStore<M>) -> Self {
+impl<'s, M: Memory> EdgeStore<'s, M> {
+    pub(crate) const fn new(store: &'s mut PageStore<M>) -> Self {
         Self { store }
     }
 
-    /// The page store, which the label bucket lists share.
-    pub(crate) const fn store(&self) -> &PageStore<M> {
-        &self.store
-    }
-
-    /// The page store, to write in place.
-    pub(crate) const fn store_mut(&mut self) -> &mut PageStore<M> {
-        &mut self.store
-    }
-
-    /// The page store, lent to label bucket lists and node label data: their chunk extents come
-    /// from pages of their own.
-    pub(crate) fn lists_mut(&mut self) -> ListPool<'_, M> {
-        self.store.lists()
-    }
-
-    pub(crate) fn into_memory(self) -> M {
-        self.store.into_memory()
+    /// The lookups that read no values.
+    #[inline]
+    pub(crate) fn reads(&self) -> EdgeReads<'_, M> {
+        EdgeReads { store: self.store }
     }
 
     /// Reserves the pages `writes` can take.
@@ -118,7 +117,7 @@ impl<M: Memory> EdgeStore<M> {
     /// reserved memory.
     pub(crate) fn seal(&mut self, bucket: LabelBucket) -> LabelBucket {
         let bucket = self.settle(bucket);
-        bucket.write_header(&mut self.store);
+        bucket.write_header(self.store);
         bucket
     }
 
@@ -128,7 +127,7 @@ impl<M: Memory> EdgeStore<M> {
     #[inline(never)]
     fn new_header(&mut self) -> Extent {
         let header = reserved(self.store.allocate(HEADER_CLASS));
-        set_migration_record(&mut self.store, header, None);
+        set_migration_record(self.store, header, None);
         header
     }
 

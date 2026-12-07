@@ -5,6 +5,7 @@ use crate::bucket::LabelBucket;
 use crate::bucket::Schema;
 use crate::bucket::reserved;
 use crate::bucket::slots::Spot;
+use crate::edge::EdgeStore;
 use crate::edge::EdgeView;
 use crate::edge::Writes;
 use crate::edge::{Batch, Between, HoleCursor};
@@ -192,7 +193,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .filter_map(|(_, b)| b.as_ref())
             .map(Batch::pages)
             .sum();
-        self.edges.reserve(Writes::Halves {
+        EdgeStore::new(&mut self.pages).reserve(Writes::Halves {
             width,
             count: n + also.extents,
             batches: batch_pages,
@@ -209,7 +210,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         value: Option<(Schema, &[u8])>,
     ) -> EdgeRef {
         let stored = place.stored();
-        let (at, bucket) = self.edges.insert((stored, read), half.target, spot, value);
+        let (at, bucket) =
+            EdgeStore::new(&mut self.pages).insert((stored, read), half.target, spot, value);
         self.finish_place(half, place, bucket);
         EdgeRef::of(half.node, half.key.label, half.key.direction, at)
     }
@@ -221,9 +223,9 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 self.publish_known(entry, bucket, Some(before.stored()));
             }
             Place::Absent(gap, record) => {
-                let bucket = self.edges.seal(bucket);
+                let bucket = EdgeStore::new(&mut self.pages).seal(bucket);
                 let list = reserved(label_bucket_list::add(
-                    &mut self.edges.lists_mut(),
+                    &mut self.pages.lists(),
                     record.list,
                     gap,
                     (half.key, &bucket.stored()),

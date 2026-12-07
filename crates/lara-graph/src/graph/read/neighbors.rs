@@ -84,7 +84,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let Some(list) = self.label_bucket_list(v)? else {
             return Ok(None);
         };
-        let lists = self.edges.store().pages();
+        let lists = self.pages.pages();
         let edges = self.edge_view().pages();
         let mut visit = |label: EdgeLabel, slots: Descriptor| {
             slots::visit(
@@ -332,7 +332,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         } else {
             self.label_bucket_list(v)?.map(Probe::List)
         };
-        let lists = self.edges.store().pages();
+        let lists = self.pages.pages();
         // An entry the key map places is read at once: only a whole list is worth the hint.
         if <S::Pages as Memory>::PREFETCH == Prefetch::Hinted
             && let Some(Probe::List(list)) = probe

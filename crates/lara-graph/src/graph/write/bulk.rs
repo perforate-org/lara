@@ -5,6 +5,7 @@ mod halves;
 use crate::bucket::LabelBucketKey;
 use crate::bucket::descriptor::Room;
 use crate::bucket::stored::Stored;
+use crate::edge::EdgeStore;
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -124,7 +125,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 let stored = self.build_bucket(node_halves, edges, room)?;
                 singles.push((head.node, head.key, stored));
                 if singles.len() == SINGLES_PER_BATCH {
-                    flush_singles::<_, L>(&mut self.edges.lists_mut(), &mut singles, &mut records)?;
+                    flush_singles::<_, L>(&mut self.pages.lists(), &mut singles, &mut records)?;
                 }
             } else {
                 let list = self.build_list(head.node, node_halves, edges)?;
@@ -132,7 +133,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
                 set_record(&mut records, head.node, list, filter_of_keys::<L>(keys));
             }
         }
-        flush_singles::<_, L>(&mut self.edges.lists_mut(), &mut singles, &mut records)?;
+        flush_singles::<_, L>(&mut self.pages.lists(), &mut singles, &mut records)?;
         Ok(records)
     }
 
@@ -152,24 +153,24 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             entries.push((key, self.build_bucket(bucket, edges, Room::Listed)?));
         }
         if entries.len() <= label_bucket_list::MOST_WHOLE {
-            self.edges
-                .lists_mut()
+            self.pages
+                .lists()
                 .reserve(label_bucket_list::PAGES_PER_ADD)?;
-            let list = label_bucket_list::whole(&mut self.edges.lists_mut(), &entries)?;
+            let list = label_bucket_list::whole(&mut self.pages.lists(), &entries)?;
             return Ok(Some(list));
         }
         let mut list: Option<LabelBucketList<L>> = None;
         for (key, stored) in entries {
-            let pages = self.edges.store().pages();
+            let pages = self.pages.pages();
             let gap = match label_bucket_list::lookup(&pages, node, list, key) {
                 Lookup::Present { .. } => return Err(Error::TooManyLabelBuckets(node)),
                 Lookup::Absent { gap } => gap,
             };
-            self.edges
-                .lists_mut()
+            self.pages
+                .lists()
                 .reserve(label_bucket_list::PAGES_PER_ADD)?;
             list = Some(label_bucket_list::add(
-                &mut self.edges.lists_mut(),
+                &mut self.pages.lists(),
                 list,
                 gap,
                 (key, &stored),
@@ -229,11 +230,10 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         room: Room,
     ) -> Result<Stored, Error> {
         let schema = self.widths.schema(halves[0].key.label);
-        self.edges
-            .build_bucket(halves, (schema, room), |half: &Half| {
-                edges
-                    .get(usize::try_from(half.edge).unwrap_or(usize::MAX))
-                    .map_or(&[], Edge::bytes)
-            })
+        EdgeStore::new(&mut self.pages).build_bucket(halves, (schema, room), |half: &Half| {
+            edges
+                .get(usize::try_from(half.edge).unwrap_or(usize::MAX))
+                .map_or(&[], Edge::bytes)
+        })
     }
 }

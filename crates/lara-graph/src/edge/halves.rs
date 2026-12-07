@@ -15,7 +15,7 @@ use crate::store::memory::Memory;
 use crate::store::page_store::Pages;
 use alloc::vec::Vec;
 
-impl<M: Memory> EdgeStore<M> {
+impl<M: Memory> EdgeStore<'_, M> {
     /// Takes both halves of an edge out of their buckets, `half` from `own` and `other` from
     /// `theirs`, and reports the edge with its value as the canonical half held it (empty for a
     /// label without a width). The buckets are left as they are after, not yet published; an
@@ -67,7 +67,7 @@ impl<M: Memory> EdgeStore<M> {
 
     /// Applies one tombstone to a bucket without publishing it yet.
     fn remove_half(&mut self, bucket: &mut LabelBucket, at: Position) {
-        let (next, target) = slots::remove(bucket.slots, at, &mut self.store)
+        let (next, target) = slots::remove(bucket.slots, at, self.store)
             .unwrap_or_else(|| corrupt("live half not in its bucket"));
         bucket.slots = next;
         self.index_removed(bucket, target, at);
@@ -97,8 +97,8 @@ impl<M: Memory> EdgeView<'_, M> {
             .then(|| only_entry_to(&theirs.slots, &view, owner))
             .flatten();
         let at = only.unwrap_or_else(|| {
-            let rank = self.edges.rank_to(own, other, half.position());
-            self.edges
+            let rank = self.reads().rank_to(own, other, half.position());
+            self.reads()
                 .select_to(theirs, owner, rank)
                 .unwrap_or_else(|| corrupt("an edge half without its counterpart"))
         });
@@ -140,7 +140,7 @@ impl<M: Memory> EdgeView<'_, M> {
         let key = LabelBucketKey::of(half).opposite();
         // A paged bucket finds it through its target index; a smaller one is scanned.
         let at = if theirs.indexed().is_some() {
-            self.edges.select_to(theirs, v, 0)
+            self.reads().select_to(theirs, v, 0)
         } else {
             slots::find(&theirs.slots, &self.pages(), from, |e| e.node() == v).map(|e| e.position())
         }

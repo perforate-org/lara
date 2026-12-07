@@ -144,8 +144,8 @@ fn an_insert_with_a_value_that_runs_out_of_memory_changes_nothing() {
     memory.cap(memory.size());
     let capacity = u32::try_from(memory.size() * (PAGE_SIZE / 4096)).unwrap();
     let mut held = Vec::new();
-    while capacity - g.edges.store().minted() > 3 {
-        held.push(g.edges.store_mut().allocate(ByteClass::PAGE).unwrap());
+    while capacity - g.pages.minted() > 3 {
+        held.push(g.pages.allocate(ByteClass::PAGE).unwrap());
     }
     let error = g.add_edge(
         Edge::directed(v(0), l(0), v(1))
@@ -159,7 +159,7 @@ fn an_insert_with_a_value_that_runs_out_of_memory_changes_nothing() {
     );
     assert_eq!(after, before);
     for extent in held {
-        g.edges.store_mut().release(extent);
+        g.pages.release(extent);
     }
     check(&g);
 }
@@ -171,7 +171,7 @@ fn compaction_releases_the_value_pages_it_empties() {
     g.declare_width(l(0), w(64)).unwrap();
     // 64-byte values: 64 per value page, 16 value pages per slot page.
     let halves = valued_edges(&mut g, l(0), 3 * PAGE_SLOTS, 64);
-    let pages = |g: &TestGraph| g.edges.store().allocated().len();
+    let pages = |g: &TestGraph| g.pages.allocated().len();
     // A dead middle page: compaction hollows it and its 16 value pages go with it.
     for half in
         &halves[usize::try_from(PAGE_SLOTS).unwrap()..usize::try_from(2 * PAGE_SLOTS).unwrap()]

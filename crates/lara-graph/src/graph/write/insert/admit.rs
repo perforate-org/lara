@@ -79,12 +79,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     }
 
     fn place_in(&self, record: Record<L>, half: Half) -> Place<L> {
-        match label_bucket_list::lookup(
-            &self.edges.store().pages(),
-            half.node,
-            record.list,
-            half.key,
-        ) {
+        match label_bucket_list::lookup(&self.pages.pages(), half.node, record.list, half.key) {
             Lookup::Present { entry, listed } => Place::Present(record.state, entry, listed),
             Lookup::Absent { gap } => Place::Absent(gap, record),
         }
@@ -108,7 +103,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// Fails when new buckets would not fit a node's label bucket list. `fresh` lists each new
     /// bucket's node with its current list.
     fn check_room(&self, fresh: &[Fresh<L>]) -> Result<(), Error> {
-        let pages = self.edges.store().pages();
+        let pages = self.pages.pages();
         for &(v, list) in fresh.iter().flatten() {
             let adding = fresh.iter().flatten().filter(|(w, _)| *w == v).count();
             if !label_bucket_list::has_room(&pages, list, adding) {

@@ -16,7 +16,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-impl<M: Memory> EdgeStore<M> {
+impl<M: Memory> EdgeStore<'_, M> {
     /// `bucket` with `value` at `position`, given a value plane if it has none. Within reserved
     /// memory.
     pub(crate) fn put_value(
@@ -33,7 +33,7 @@ impl<M: Memory> EdgeStore<M> {
         };
         if let Some(cells) = bucket.cells() {
             let plane = reserved(values::write(
-                &mut self.store,
+                self.store,
                 cells.plane,
                 width,
                 position.index(),
@@ -58,11 +58,11 @@ impl<M: Memory> EdgeStore<M> {
             let slots = reserved(slots::with_values_beside(
                 bucket.slots,
                 Beside::new(width, schema.version),
-                &mut self.store,
+                self.store,
             ));
             return LabelBucket { slots, ..bucket };
         }
-        let slots = reserved(slots::without_tiny(bucket.slots, &mut self.store));
+        let slots = reserved(slots::without_tiny(bucket.slots, self.store));
         LabelBucket {
             slots,
             values: Some(Values {

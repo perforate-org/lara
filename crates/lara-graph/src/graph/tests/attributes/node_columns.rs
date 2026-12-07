@@ -242,7 +242,7 @@ fn close_values_take_a_byte_or_two_each() {
     }
     check(&g);
     // 4096 values, spread 13 apart within a block of 512 (6643): two bytes each.
-    let bytes: u32 = g.edges.store().allocated().iter().map(|e| e.len()).sum();
+    let bytes: u32 = g.pages.allocated().iter().map(|e| e.len()).sum();
     assert!(bytes < 4096 * 3, "{bytes} bytes for 4096 values");
     let mut out = [0u8; 8];
     assert!(g.node_value(v(4095), c(0), &mut out).unwrap());

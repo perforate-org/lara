@@ -51,7 +51,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             return Ok(());
         };
         out.clear();
-        label_bucket_list::for_each(&self.edges.store().pages(), Some(list), |key, _| {
+        label_bucket_list::for_each(&self.pages.pages(), Some(list), |key, _| {
             if key.direction == direction {
                 out.push(key.label);
             }
@@ -72,7 +72,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         };
         let view = self.edge_view().pages();
         Ok(
-            label_bucket_list::for_each(&self.edges.store().pages(), Some(list), |_, listed| {
+            label_bucket_list::for_each(&self.pages.pages(), Some(list), |_, listed| {
                 if LabelBucket::resolve(&view, listed.stored()).slots.live() > 0 {
                     ControlFlow::Break(())
                 } else {

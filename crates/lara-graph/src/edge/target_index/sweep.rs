@@ -5,7 +5,7 @@ use crate::bucket::LabelBucket;
 use crate::bucket::reserved;
 use crate::bucket::target_index::young;
 use crate::bucket::target_index::{self, BLOCK, Root};
-use crate::edge::EdgeStore;
+use crate::edge::{EdgeReads, EdgeStore};
 use crate::id::Position;
 use crate::store::corrupt::corrupt;
 use crate::store::memory::Memory;
@@ -19,7 +19,24 @@ const STEP_EVERY: u32 = 16;
 /// block's own keys, so that a sweep ends well before the young part doubles.
 pub(super) const STEP_KEYS: usize = 128;
 
-impl<M: Memory> EdgeStore<M> {
+impl<M: Memory> EdgeStore<'_, M> {
+    /// Moves a sweep step's keys from `young` into the tree, as `plan` planned them: the tree's
+    /// root after. Within reserved memory.
+    pub(super) fn take_step(
+        &mut self,
+        young: young::Young,
+        step: &young::Step,
+        plan: target_index::Plan,
+    ) -> Root {
+        let Some(root) = reserved(target_index::commit(self.store, plan)) else {
+            corrupt("a sweep step that emptied the tree");
+        };
+        young::swept(self.store, young, step);
+        root
+    }
+}
+
+impl<M: Memory> EdgeReads<'_, M> {
     /// The sweep step an append at `next`, within a block, takes: every [`STEP_EVERY`] appends
     /// while a sweep is under way.
     pub(super) fn step_within(&self, bucket: &LabelBucket, next: u32) -> Option<Batch> {
@@ -43,20 +60,5 @@ impl<M: Memory> EdgeStore<M> {
             work: alloc::boxed::Box::new(Work::Step(step, plan)),
             at: Position::new(next),
         })
-    }
-
-    /// Moves a sweep step's keys from `young` into the tree, as `plan` planned them: the tree's
-    /// root after. Within reserved memory.
-    pub(super) fn take_step(
-        &mut self,
-        young: young::Young,
-        step: &young::Step,
-        plan: target_index::Plan,
-    ) -> Root {
-        let Some(root) = reserved(target_index::commit(&mut self.store, plan)) else {
-            corrupt("a sweep step that emptied the tree");
-        };
-        young::swept(&mut self.store, young, step);
-        root
     }
 }

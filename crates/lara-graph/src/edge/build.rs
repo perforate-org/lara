@@ -22,7 +22,7 @@ pub(crate) trait BuiltHalf {
     fn target(&self) -> NodeId;
 }
 
-impl<M: Memory> EdgeStore<M> {
+impl<M: Memory> EdgeStore<'_, M> {
     /// Writes a bucket of `halves`, with `value` of each when the label has a `width`, and
     /// returns its list entry: tiny when `room`, where it will be held, has room for its slots.
     pub(crate) fn build_bucket<'e, H: BuiltHalf>(
@@ -67,9 +67,9 @@ impl<M: Memory> EdgeStore<M> {
         }
         if bucket.extended() {
             let header = self.store.allocate(crate::bucket::stored::HEADER_CLASS)?;
-            crate::bucket::stored::set_migration_record(&mut self.store, header, None);
+            crate::bucket::stored::set_migration_record(self.store, header, None);
             bucket.header = Some(header);
-            bucket.write_header(&mut self.store);
+            bucket.write_header(self.store);
         }
         Ok(bucket.stored())
     }
@@ -86,7 +86,7 @@ impl<M: Memory> EdgeStore<M> {
             let extent = self
                 .store
                 .allocate(descriptor::run_class(count, beside.map(|b| b.width)))?;
-            write_halves(&mut self.store, extent.offset(), halves);
+            write_halves(self.store, extent.offset(), halves);
             Ok(LabelBucket::plain(Descriptor::Run(Run {
                 extent,
                 stored: slots::narrow(count),
@@ -109,7 +109,7 @@ impl<M: Memory> EdgeStore<M> {
         let mut plane = Plane::Empty;
         for (position, half) in halves.iter().enumerate() {
             plane = values::write(
-                &mut self.store,
+                self.store,
                 plane,
                 width,
                 u32::try_from(position).map_err(|_| Error::AddressSpaceExhausted)?,
@@ -145,7 +145,7 @@ impl<M: Memory> EdgeStore<M> {
             .collect();
         let plan = target_index::plan(&self.store.pages(), None, &changes);
         self.store.reserve(plan.pages())?;
-        bucket.index = Index::of(target_index::commit(&mut self.store, plan)?);
+        bucket.index = Index::of(target_index::commit(self.store, plan)?);
         Ok(())
     }
 
@@ -159,15 +159,15 @@ impl<M: Memory> EdgeStore<M> {
         let count = u32::try_from(halves.len()).map_err(|_| Error::AddressSpaceExhausted)?;
         let page_slots = usize::try_from(PAGE_SLOTS).unwrap_or(1024);
         let first = self.store.allocate(ByteClass::PAGE)?;
-        write_halves(&mut self.store, first.offset(), &halves[..page_slots]);
+        write_halves(self.store, first.offset(), &halves[..page_slots]);
         let mut rest = halves[page_slots..].chunks(page_slots);
         let mut bytes = [0u8; 4096];
         let second = rest.next().unwrap_or_default();
         let len = encode_halves(second, &mut bytes);
-        let mut paged = paged::start_from_run(&mut self.store, first, 0, &bytes[..len], count)?;
+        let mut paged = paged::start_from_run(self.store, first, 0, &bytes[..len], count)?;
         for page in rest {
             let len = encode_halves(page, &mut bytes);
-            paged = paged::append_page_of(&mut self.store, &paged, &bytes[..len], count)?;
+            paged = paged::append_page_of(self.store, &paged, &bytes[..len], count)?;
         }
         Ok(paged)
     }

@@ -2,6 +2,7 @@
 
 use crate::bucket::LabelBucketKey;
 use crate::bucket::slots;
+use crate::edge::EdgeStore;
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::graph::GraphMemories;
@@ -176,9 +177,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         }: Pair,
     ) -> (Removal, Found, Option<Found>) {
         let schema = self.widths.schema(half.label());
-        let edge =
-            self.edges
-                .remove_pair((&mut own.bucket, half), (&mut theirs.bucket, other), schema);
+        let edge = EdgeStore::new(&mut self.pages).remove_pair(
+            (&mut own.bucket, half),
+            (&mut theirs.bucket, other),
+            schema,
+        );
         (
             Removal::Removed(edge),
             own,

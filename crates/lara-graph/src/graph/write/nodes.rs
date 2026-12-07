@@ -55,7 +55,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         set.dedup();
         for index in range.clone() {
             let v = NodeId::new(index);
-            let labelled = self.labels.set(&mut self.edges.lists_mut(), v, &set);
+            let labelled = self.labels.set(&mut self.pages.lists(), v, &set);
             if let Err(error) = labelled {
                 self.clear_new_labels(range.start..index);
                 return Err(error.into());
@@ -68,7 +68,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     fn clear_new_labels(&mut self, range: Range<u32>) {
         for index in range {
             self.labels
-                .clear(&mut self.edges.lists_mut(), NodeId::new(index));
+                .clear(&mut self.pages.lists(), NodeId::new(index));
         }
     }
 

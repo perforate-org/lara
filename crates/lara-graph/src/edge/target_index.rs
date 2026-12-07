@@ -13,7 +13,7 @@ use crate::bucket::stored::Stored;
 use crate::bucket::target_index::young::{self, Removed};
 use crate::bucket::target_index::{self, BLOCK, Change, InPlace, Nth, Root};
 use crate::bucket::{Index, LabelBucket};
-use crate::edge::{EdgeStore, EdgeView};
+use crate::edge::{EdgeReads, EdgeStore, EdgeView};
 use crate::id::{NodeId, Position};
 use crate::input::Placement;
 use crate::store::corrupt::corrupt;
@@ -82,7 +82,7 @@ impl Batch {
     }
 }
 
-impl<M: Memory> EdgeStore<M> {
+impl<M: Memory> EdgeStore<'_, M> {
     /// The bucket's index after an edge to `target` went in at `at`, the slots having been
     /// `was` before: a bucket that just became paged gets one built from its slots; an append
     /// that completes a block brings the block's live entries in. Within reserved memory.
@@ -123,7 +123,7 @@ impl<M: Memory> EdgeStore<M> {
                         if young::side(&self.store.pages(), young, key) == young::Side::Young =>
                     {
                         let added = reserved(young::add(
-                            &mut self.store,
+                            self.store,
                             Some(young),
                             0,
                             &[young::key(key.0, key.1)],
@@ -131,7 +131,7 @@ impl<M: Memory> EdgeStore<M> {
                         Index::with_young(root, Some(added))
                     }
                     (Some(root), _)
-                        if target_index::raise(&mut self.store, root, key) == InPlace::Done =>
+                        if target_index::raise(self.store, root, key) == InPlace::Done =>
                     {
                         bucket.index
                     }
@@ -157,9 +157,9 @@ impl<M: Memory> EdgeStore<M> {
     fn complete_block(&mut self, bucket: &LabelBucket, block: u32, work: Work) -> Index {
         match work {
             Work::Fold(plan) => {
-                let root = reserved(target_index::commit(&mut self.store, plan));
+                let root = reserved(target_index::commit(self.store, plan));
                 if let Some(young) = bucket.index.young() {
-                    young::release(&mut self.store, young);
+                    young::release(self.store, young);
                 }
                 Index::of(root)
             }
@@ -167,12 +167,7 @@ impl<M: Memory> EdgeStore<M> {
                 let Some(root) = bucket.index.tree() else {
                     corrupt("a young index without a tree");
                 };
-                let young = reserved(young::add(
-                    &mut self.store,
-                    bucket.index.young(),
-                    block,
-                    &keys,
-                ));
+                let young = reserved(young::add(self.store, bucket.index.young(), block, &keys));
                 let root = match step {
                     Some((step, plan)) => self.take_step(young, &step, plan),
                     None => root,
@@ -188,6 +183,113 @@ impl<M: Memory> EdgeStore<M> {
         }
     }
 
+    /// Takes the edge to `target` at `at`, just removed, out of the bucket's index: in place, so
+    /// the index stays where it is and no memory is taken.
+    pub(crate) fn index_removed(&mut self, bucket: &LabelBucket, target: NodeId, at: Position) {
+        match (bucket.indexed(), bucket.index.tree()) {
+            (Some(end), Some(root)) if at.index() < end => {
+                let key = target_index::key_at(target, at);
+                let removed = bucket.index.young().map_or(Removed::Below, |young| {
+                    young::remove(self.store, young, key)
+                });
+                match removed {
+                    Removed::Taken => {}
+                    Removed::Below => target_index::lower(self.store, root, key),
+                    Removed::Missing => corrupt("a young index without a removed edge"),
+                }
+            }
+            (Some(end), None) if at.index() < end => corrupt("an indexed edge without an index"),
+            (Some(_) | None, _) => {}
+        }
+    }
+
+    /// Applies changes within reserved memory.
+    pub(crate) fn index_apply(&mut self, root: Option<Root>, changes: &[Change]) -> Index {
+        Index::of(reserved(target_index::apply_reserved(
+            self.store, root, changes,
+        )))
+    }
+
+    /// `bucket` with a target index built over its complete blocks, for lookups by target that
+    /// would otherwise scan it: a paged bucket below the threshold, when memory allows; `None`
+    /// when it keeps its form.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn index_for_lookups(&mut self, bucket: &LabelBucket) -> Option<LabelBucket> {
+        let end = bucket.unindexed_blocks()?;
+        let changes = self.reads().block_changes(&bucket.slots, 0..end);
+        if changes.is_empty() {
+            return None;
+        }
+        let plan = target_index::plan(&self.store.pages(), None, &changes);
+        self.store.reserve(plan.pages()).ok()?;
+        let index = Index::of(reserved(target_index::commit(self.store, plan)));
+        Some(LabelBucket { index, ..*bucket })
+    }
+
+    /// Releases a bucket's index, leaving `to` in its place: [`Index::Empty`] when it stops being
+    /// paged, [`Index::Dropped`] when its node starts removing its edges.
+    pub(crate) fn drop_index(&mut self, bucket: LabelBucket, to: Index) -> LabelBucket {
+        if let Some(root) = bucket.index.tree() {
+            target_index::release(self.store, root);
+        }
+        if let Some(young) = bucket.index.young() {
+            young::release(self.store, young);
+        }
+        LabelBucket {
+            index: to,
+            ..bucket
+        }
+    }
+}
+
+impl<M: Memory> EdgeView<'_, M> {
+    /// The position ranges of an indexed bucket that can hold entries to `t`, ascending: the
+    /// blocks its index lists for `t`, adjacent ones merged so that each range is read in one
+    /// pass, and the unindexed last block; `None` for a bucket without an index.
+    pub(crate) fn indexed_spans_to(
+        &self,
+        bucket: &LabelBucket,
+        t: NodeId,
+    ) -> Option<Vec<(u32, u32)>> {
+        let stored = bucket.slots.stored();
+        let (Some(end), Some(root)) = (bucket.indexed(), bucket.index.tree()) else {
+            return None;
+        };
+        let mut spans: Vec<(u32, u32)> = Vec::new();
+        let mut add = |low: u32, high: u32| match spans.last_mut() {
+            Some(last) if last.1 == low => last.1 = high,
+            Some(_) | None => spans.push((low, high)),
+        };
+        target_index::visit_blocks(&self.pages(), root, t.index(), |block| {
+            add(block * BLOCK, (block + 1) * BLOCK);
+        });
+        if let Some(young) = bucket.index.young() {
+            young::visit_blocks(&self.pages(), young, t.index(), |block| {
+                add(block * BLOCK, (block + 1) * BLOCK);
+            });
+        }
+        if end < stored {
+            add(end, stored);
+        }
+        Some(spans)
+    }
+}
+
+/// `a` and `b`, each sorted by key, as one list sorted by key.
+fn merge_sorted(a: Vec<Change>, b: Vec<Change>) -> Vec<Change> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
+    while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
+        let next = if x.key <= y.key { a.next() } else { b.next() };
+        out.extend(next);
+    }
+    out.extend(a);
+    out.extend(b);
+    out
+}
+
+impl<M: Memory> EdgeReads<'_, M> {
     /// The block batch an insert of an edge to `target` into `bucket` brings into its index when
     /// it appends and so completes a block, planned before the insert: its pages are reserved
     /// with the insert's, and it is committed after.
@@ -306,35 +408,6 @@ impl<M: Memory> EdgeStore<M> {
         changes
     }
 
-    /// Takes the edge to `target` at `at`, just removed, out of the bucket's index: in place, so
-    /// the index stays where it is and no memory is taken.
-    pub(crate) fn index_removed(&mut self, bucket: &LabelBucket, target: NodeId, at: Position) {
-        match (bucket.indexed(), bucket.index.tree()) {
-            (Some(end), Some(root)) if at.index() < end => {
-                let key = target_index::key_at(target, at);
-                let removed = bucket.index.young().map_or(Removed::Below, |young| {
-                    young::remove(&mut self.store, young, key)
-                });
-                match removed {
-                    Removed::Taken => {}
-                    Removed::Below => target_index::lower(&mut self.store, root, key),
-                    Removed::Missing => corrupt("a young index without a removed edge"),
-                }
-            }
-            (Some(end), None) if at.index() < end => corrupt("an indexed edge without an index"),
-            (Some(_) | None, _) => {}
-        }
-    }
-
-    /// Applies changes within reserved memory.
-    pub(crate) fn index_apply(&mut self, root: Option<Root>, changes: &[Change]) -> Index {
-        Index::of(reserved(target_index::apply_reserved(
-            &mut self.store,
-            root,
-            changes,
-        )))
-    }
-
     /// How many live entries to `t` precede position `p`.
     pub(crate) fn rank_to(&self, b: &LabelBucket, t: NodeId, p: Position) -> u32 {
         let view = self.store.pages();
@@ -392,82 +465,4 @@ impl<M: Memory> EdgeStore<M> {
         };
         slots::nth_to(&b.slots, &view, span, t, skip)
     }
-
-    /// `bucket` with a target index built over its complete blocks, for lookups by target that
-    /// would otherwise scan it: a paged bucket below the threshold, when memory allows; `None`
-    /// when it keeps its form.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn index_for_lookups(&mut self, bucket: &LabelBucket) -> Option<LabelBucket> {
-        let end = bucket.unindexed_blocks()?;
-        let changes = self.block_changes(&bucket.slots, 0..end);
-        if changes.is_empty() {
-            return None;
-        }
-        let plan = target_index::plan(&self.store.pages(), None, &changes);
-        self.store.reserve(plan.pages()).ok()?;
-        let index = Index::of(reserved(target_index::commit(&mut self.store, plan)));
-        Some(LabelBucket { index, ..*bucket })
-    }
-
-    /// Releases a bucket's index, leaving `to` in its place: [`Index::Empty`] when it stops being
-    /// paged, [`Index::Dropped`] when its node starts removing its edges.
-    pub(crate) fn drop_index(&mut self, bucket: LabelBucket, to: Index) -> LabelBucket {
-        if let Some(root) = bucket.index.tree() {
-            target_index::release(&mut self.store, root);
-        }
-        if let Some(young) = bucket.index.young() {
-            young::release(&mut self.store, young);
-        }
-        LabelBucket {
-            index: to,
-            ..bucket
-        }
-    }
-}
-
-impl<M: Memory> EdgeView<'_, M> {
-    /// The position ranges of an indexed bucket that can hold entries to `t`, ascending: the
-    /// blocks its index lists for `t`, adjacent ones merged so that each range is read in one
-    /// pass, and the unindexed last block; `None` for a bucket without an index.
-    pub(crate) fn indexed_spans_to(
-        &self,
-        bucket: &LabelBucket,
-        t: NodeId,
-    ) -> Option<Vec<(u32, u32)>> {
-        let stored = bucket.slots.stored();
-        let (Some(end), Some(root)) = (bucket.indexed(), bucket.index.tree()) else {
-            return None;
-        };
-        let mut spans: Vec<(u32, u32)> = Vec::new();
-        let mut add = |low: u32, high: u32| match spans.last_mut() {
-            Some(last) if last.1 == low => last.1 = high,
-            Some(_) | None => spans.push((low, high)),
-        };
-        target_index::visit_blocks(&self.pages(), root, t.index(), |block| {
-            add(block * BLOCK, (block + 1) * BLOCK);
-        });
-        if let Some(young) = bucket.index.young() {
-            young::visit_blocks(&self.pages(), young, t.index(), |block| {
-                add(block * BLOCK, (block + 1) * BLOCK);
-            });
-        }
-        if end < stored {
-            add(end, stored);
-        }
-        Some(spans)
-    }
-}
-
-/// `a` and `b`, each sorted by key, as one list sorted by key.
-fn merge_sorted(a: Vec<Change>, b: Vec<Change>) -> Vec<Change> {
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
-    while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
-        let next = if x.key <= y.key { a.next() } else { b.next() };
-        out.extend(next);
-    }
-    out.extend(a);
-    out.extend(b);
-    out
 }

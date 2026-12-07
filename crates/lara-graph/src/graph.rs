@@ -72,8 +72,9 @@ const VERSION: u8 = 1;
 pub struct Graph<S: GraphMemories, L: Layout = Inline> {
     nodes: NodeStore<S::Nodes, S::Proxies, L>,
     labels: LabelStore<S::NodeLabels>,
-    /// The page store: label buckets, and the label bucket lists beside them.
-    edges: EdgeStore<S::Pages>,
+    /// The page store: label buckets, the label bucket lists beside them, node label data and
+    /// node columns.
+    pages: PageStore<S::Pages>,
     /// Mirrors the label width table, which the label bucket lists' pages hold.
     widths: Widths,
     /// Mirrors the node column directory, which the page store holds.
@@ -92,7 +93,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         Self {
             nodes,
             labels,
-            edges: EdgeStore::new(pages),
+            pages,
             widths,
             columns,
         }
@@ -100,7 +101,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 
     /// The edge store as reads see it.
     fn edge_view(&self) -> EdgeView<'_, S::Pages> {
-        EdgeView::new(&self.edges, &self.widths)
+        EdgeView::new(&self.pages, &self.widths)
     }
 
     fn check(&self, v: NodeId) -> Result<(), Error> {
@@ -196,7 +197,7 @@ pub use write::DeletingSet;
 
 #[cfg(test)]
 use crate::bucket::pages_per_half;
-use crate::edge::{EdgeStore, EdgeView, Widths};
+use crate::edge::{EdgeView, Widths};
 
 #[cfg(test)]
 mod tests;

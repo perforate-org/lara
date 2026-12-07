@@ -23,7 +23,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         let mut set: Vec<NodeLabel> = labels.to_vec();
         set.sort_unstable();
         set.dedup();
-        Ok(self.labels.set(&mut self.edges.lists_mut(), v, &set)?)
+        Ok(self.labels.set(&mut self.pages.lists(), v, &set)?)
     }
 
     /// Gives `v` the label `label`; whether it lacked it.
@@ -69,7 +69,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         if !edit(&mut set) {
             return Ok(false);
         }
-        self.labels.set(&mut self.edges.lists_mut(), v, &set)?;
+        self.labels.set(&mut self.pages.lists(), v, &set)?;
         Ok(true)
     }
 
@@ -118,7 +118,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ) -> Option<B> {
         let from = after.map_or(0, |v| v.index().saturating_add(1));
         self.labels.visit(
-            &self.edges.store().pages(),
+            &self.pages.pages(),
             (label, from, self.nodes.count()),
             &mut f,
         )
@@ -127,7 +127,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// How many nodes have `label`.
     #[must_use]
     pub fn node_label_count(&self, label: NodeLabel) -> u32 {
-        self.labels.count(&self.edges.store().pages(), label)
+        self.labels.count(&self.pages.pages(), label)
     }
 
     /// Drops `v`'s labels and postings as it is deleted. Cannot fail: removals never allocate.
@@ -135,7 +135,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         if v.is_proxy() {
             return;
         }
-        self.labels.clear(&mut self.edges.lists_mut(), v);
+        self.labels.clear(&mut self.pages.lists(), v);
     }
 
     /// `v`'s label cell, through a batch's line of cells. `v` is known.
@@ -150,11 +150,11 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 
     /// Whether the set `cell` holds `label`.
     pub(in crate::graph) fn set_has(&self, cell: LabelSet, label: NodeLabel) -> bool {
-        cell.contains(&self.edges.store().pages(), label)
+        cell.contains(&self.pages.pages(), label)
     }
 
     /// Appends the labels of the set `cell`, ascending, to `out`.
     pub(in crate::graph) fn extend_labels(&self, cell: LabelSet, out: &mut Vec<NodeLabel>) {
-        cell.extend_into(&self.edges.store().pages(), out);
+        cell.extend_into(&self.pages.pages(), out);
     }
 }

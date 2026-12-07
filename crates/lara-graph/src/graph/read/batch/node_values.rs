@@ -31,6 +31,6 @@ impl<S: GraphMemories, L: Layout> ReadBatch<'_, S, L> {
         }
         graph
             .columns
-            .read_each(&graph.edges.store().pages(), (column, nodes), &mut f)
+            .read_each(&graph.pages.pages(), (column, nodes), &mut f)
     }
 }
