@@ -17,10 +17,9 @@ use crate::id::{Adjacency, EdgeRef, NodeId, NodeState, Position};
 use crate::input::Order;
 use crate::node::label_bucket_list;
 use crate::node::layout::Layout;
-use crate::node::record::Record;
+use crate::node::record::{self, Record};
 use crate::outcome::{Deletion, Step, Sweep};
 use crate::outcome::{Progress, RemovedEdge};
-use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
 use core::num::NonZeroU32;
 use core::ops::ControlFlow;
@@ -34,18 +33,16 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     ///
     /// [`Error::UnknownNode`], or [`Error::Deleted`] if it is already deleted.
     pub fn begin_delete(&mut self, v: NodeId) -> Result<(), Error> {
-        let record = self.record(v)?;
-        if record.state == NodeState::Deleted {
-            return Err(Error::Deleted(v));
+        self.check(v)?;
+        let first = self.nodes.first_byte(v);
+        match record::state_in(first) {
+            NodeState::Deleted => Err(Error::Deleted(v)),
+            NodeState::Deleting => Ok(()),
+            NodeState::Live => {
+                self.nodes.write_part(v, 0, &[record::deleting(first)]);
+                Ok(())
+            }
         }
-        self.write_record(
-            v,
-            Record {
-                state: NodeState::Deleting,
-                ..record
-            },
-        );
-        Ok(())
     }
 
     /// Starts deleting every node in `nodes` (DETACH DELETE). All nodes are checked before the
@@ -58,23 +55,16 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// [`BatchError::Unchanged`].
     pub fn begin_delete_many(&mut self, nodes: &[NodeId]) -> Result<(), BatchError> {
         for (index, &v) in nodes.iter().enumerate() {
-            let record = self
-                .record(v)
+            self.check(v)
                 .map_err(|error| BatchError::unchanged(index, error))?;
-            if record.state == NodeState::Deleted {
+            if record::state_in(self.nodes.first_byte(v)) == NodeState::Deleted {
                 return Err(BatchError::unchanged(index, Error::Deleted(v)));
             }
         }
         for &v in nodes {
-            let record = self.record(v).unwrap_or_else(|_| corrupt("a checked node"));
-            if record.state == NodeState::Live {
-                self.write_record(
-                    v,
-                    Record {
-                        state: NodeState::Deleting,
-                        ..record
-                    },
-                );
+            let first = self.nodes.first_byte(v);
+            if record::state_in(first) == NodeState::Live {
+                self.nodes.write_part(v, 0, &[record::deleting(first)]);
             }
         }
         Ok(())

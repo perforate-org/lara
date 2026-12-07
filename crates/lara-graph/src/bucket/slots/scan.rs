@@ -9,11 +9,14 @@ use crate::store::memory::Memory;
 use crate::store::page_store::Pages;
 use crate::store::read_buf::ReadBuf;
 use alloc::vec::Vec;
+use core::num::NonZeroU32;
 use core::ops::ControlFlow;
 
 mod reads;
+mod words;
 
 pub(super) use reads::scan;
+pub(crate) use words::{count_to, nth_to};
 
 /// How much one read of a bucket covers.
 #[derive(Clone, Copy)]
@@ -220,9 +223,30 @@ fn emit_descending<B>(
     ControlFlow::Continue(())
 }
 
+/// What [`read`] appends for a live edge.
+pub(crate) trait LiveEdge {
+    fn of(at: u32, target: NodeId) -> Self;
+}
+
+/// The edge: its position and target.
+impl LiveEdge for Neighbor {
+    #[inline]
+    fn of(at: u32, target: NodeId) -> Self {
+        Self::new(Position::new(at), target)
+    }
+}
+
+/// The target's index alone.
+impl LiveEdge for u32 {
+    #[inline]
+    fn of(_: u32, target: NodeId) -> Self {
+        target.index()
+    }
+}
+
 /// Appends the bucket's live edges to `out`, in position order: one read for a run; for a
 /// paged bucket, the index and each page that is not all tombstones.
-pub(crate) fn read<M: Memory>(d: &Descriptor, view: &Pages<'_, M>, out: &mut Vec<Neighbor>) {
+pub(crate) fn read<M: Memory, T: LiveEdge>(d: &Descriptor, view: &Pages<'_, M>, out: &mut Vec<T>) {
     out.reserve(usize::try_from(d.live()).unwrap_or(0));
     // Its own loop, like `find`: it compiles to faster code here than going through `visit`.
     scan(
@@ -231,9 +255,24 @@ pub(crate) fn read<M: Memory>(d: &Descriptor, view: &Pages<'_, M>, out: &mut Vec
         Span::all(d, Order::Ascending),
         Window::Page.slots(),
         |first, bytes| {
+            let slots = bytes.as_chunks::<4>().0;
+            // A window without tombstones, the usual one, is extended in one go: an iterator of
+            // known length writes without a capacity check or a branch per slot (`hub_scan_*`
+            // a third cheaper).
+            if slots.iter().all(|&w| w != [0; 4]) {
+                out.extend(slots.iter().enumerate().map(|(i, &w)| {
+                    T::of(
+                        first.wrapping_add(stored_u32(i)),
+                        NodeId::from_complement(
+                            NonZeroU32::new(u32::from_le_bytes(w)).unwrap_or(NonZeroU32::MIN),
+                        ),
+                    )
+                }));
+                return ControlFlow::<()>::Continue(());
+            }
             for (at, slot) in (first..).zip(Slot::decode_all(bytes)) {
                 if let Slot::Live(target) = slot {
-                    out.push(Neighbor::new(Position::new(at), target));
+                    out.push(T::of(at, target));
                 }
             }
             ControlFlow::<()>::Continue(())
@@ -273,54 +312,4 @@ pub(crate) fn find_in<M: Memory>(
         }
         ControlFlow::Continue(())
     })
-}
-
-/// Live edges to `target` among positions `low..high`, counted by their stored words alone.
-pub(crate) fn count_to<M: Memory>(
-    d: &Descriptor,
-    view: &Pages<'_, M>,
-    (low, high): (u32, u32),
-    target: NodeId,
-) -> u32 {
-    let word = Slot::Live(target).word();
-    let mut count = 0;
-    let span = Span::new(low, high.min(d.stored()), Order::Ascending);
-    scan(d, view, span, Window::Page.slots(), |_, bytes| {
-        count += words(bytes).filter(|&w| w == word).count();
-        ControlFlow::<()>::Continue(())
-    });
-    u32::try_from(count).unwrap_or(u32::MAX)
-}
-
-/// The position of the live edge to `target` that `skip` others to it precede among positions
-/// `low..high`, found by the stored words alone.
-pub(crate) fn nth_to<M: Memory>(
-    d: &Descriptor,
-    view: &Pages<'_, M>,
-    (low, high): (u32, u32),
-    target: NodeId,
-    mut skip: u32,
-) -> Option<Position> {
-    let word = Slot::Live(target).word();
-    let span = Span::new(low, high.min(d.stored()), Order::Ascending);
-    scan(d, view, span, Window::Page.slots(), |first, bytes| {
-        for (at, w) in (first..).zip(words(bytes)) {
-            if w == word {
-                match skip.checked_sub(1) {
-                    Some(left) => skip = left,
-                    None => return ControlFlow::Break(Position::new(at)),
-                }
-            }
-        }
-        ControlFlow::Continue(())
-    })
-}
-
-/// The stored words of consecutive slots.
-fn words(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|&w| u32::from_le_bytes(w))
 }

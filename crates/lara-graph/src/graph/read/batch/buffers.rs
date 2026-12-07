@@ -11,7 +11,7 @@ use crate::node::label_bucket_list::{self, LabelBucketList, Listed, Probe};
 use crate::node::labels::CellLines;
 use crate::node::labels::set::LabelSet;
 use crate::node::layout::Layout;
-use crate::node::record::{self, Lookup, RECORD_BYTES, Record};
+use crate::node::record::{self, Lookup, RECORD_BYTES};
 use crate::node::store::RecordLines;
 use crate::store::corrupt::corrupt;
 use crate::store::page_store::{Extent, PAGE_BYTES};
@@ -140,22 +140,21 @@ pub(super) fn mode(nodes: &[NodeId]) -> Mode {
     }
 }
 
-/// `v`'s record, through the batch's line in `Dense` mode. Always inlined: left a call, it cost
-/// a batch of node states 15 %.
-#[expect(clippy::inline_always, reason = "measured: see the doc")]
+/// `v`'s label bucket list, as [`record_bytes`] reads the record: the rest of it not decoded.
+#[expect(clippy::inline_always, reason = "as record_bytes")]
 #[inline(always)]
-pub(super) fn record<S: GraphMemories, L: Layout>(
+pub(super) fn bucket_list<S: GraphMemories, L: Layout>(
     graph: &Graph<S, L>,
     records: &mut RecordLines,
     v: NodeId,
     mode: Mode,
-) -> Record<L> {
-    Record::decode(record_bytes(graph, records, v, mode))
+) -> Option<LabelBucketList<L>> {
+    record::list_of(record_bytes(graph, records, v, mode))
 }
 
-/// Where a lookup of `key` in `v`'s list reads, as [`record()`] reads the record: the rest of it
+/// Where a lookup of `key` in `v`'s list reads, as [`record_bytes`] reads the record: the rest of it
 /// not decoded.
-#[expect(clippy::inline_always, reason = "as record")]
+#[expect(clippy::inline_always, reason = "as record_bytes")]
 #[inline(always)]
 pub(super) fn probe<S: GraphMemories, L: Layout>(
     graph: &Graph<S, L>,
@@ -167,8 +166,8 @@ pub(super) fn probe<S: GraphMemories, L: Layout>(
 }
 
 /// `key`'s bucket in `v`'s record, or where in its list to look ([`record::lookup`]), as
-/// [`record()`] reads the record.
-#[expect(clippy::inline_always, reason = "as record")]
+/// [`record_bytes`] reads the record.
+#[expect(clippy::inline_always, reason = "as record_bytes")]
 #[inline(always)]
 pub(super) fn lookup<S: GraphMemories, L: Layout>(
     graph: &Graph<S, L>,
@@ -179,8 +178,8 @@ pub(super) fn lookup<S: GraphMemories, L: Layout>(
     record::lookup(record_bytes(graph, records, v, mode), key)
 }
 
-/// `v`'s state alone, as [`record()`] reads the record: no extent decoded.
-#[expect(clippy::inline_always, reason = "as record")]
+/// `v`'s state alone, as [`record_bytes`] reads the record: no extent decoded.
+#[expect(clippy::inline_always, reason = "as record_bytes")]
 #[inline(always)]
 pub(super) fn state<S: GraphMemories, L: Layout>(
     graph: &Graph<S, L>,
@@ -191,7 +190,9 @@ pub(super) fn state<S: GraphMemories, L: Layout>(
     record::state_of(record_bytes(graph, records, v, mode))
 }
 
-#[expect(clippy::inline_always, reason = "as record")]
+/// `v`'s record bytes, through the batch's line in `Dense` mode. Always inlined, as are its
+/// readers: left a call, decoding a record cost a batch of node states 15 %.
+#[expect(clippy::inline_always, reason = "measured: see the doc")]
 #[inline(always)]
 fn record_bytes<S: GraphMemories, L: Layout>(
     graph: &Graph<S, L>,

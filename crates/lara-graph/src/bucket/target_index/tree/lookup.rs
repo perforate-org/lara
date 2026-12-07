@@ -1,12 +1,13 @@
 //! Reading the tree: rank and selection by count, and walking it whole.
 
 use super::Root;
-use super::node::{child_of, children, count_at, counts, node_len, page_at, read_into};
+use super::node::{child_of, children, count_at, each_count, node_len, page_at, read_into};
 use crate::bucket::target_index::{Posting, leaf};
 use crate::store::memory::Memory;
 use crate::store::page_store::{Extent, PageId, PageStore, Pages};
 #[cfg(test)]
 use alloc::vec::Vec;
+use core::ops::ControlFlow;
 
 /// The total count of the postings before `key`.
 pub(crate) fn count_before<M: Memory>(view: &Pages<'_, M>, root: Root, key: (u32, u32)) -> u32 {
@@ -16,9 +17,14 @@ pub(crate) fn count_before<M: Memory>(view: &Pages<'_, M>, root: Root, key: (u32
     for _ in 0..root.depth {
         let n = node_len(view, page);
         let i = child_of(view, page, n, key);
-        let sums = counts(view, page, i + 1);
-        before += sums.iter().take(i).sum::<u32>();
-        total = sums.last().copied();
+        each_count(view, page, i + 1, |j, count| {
+            if j < i {
+                before += count;
+            } else {
+                total = Some(count);
+            }
+            ControlFlow::<()>::Continue(())
+        });
         page = page_at(view, page, i);
     }
     let read = |offset, buf: &mut [u8]| read_into(view, page, offset, buf);
@@ -36,16 +42,15 @@ pub(crate) fn select<M: Memory>(
     let mut total = None;
     for _ in 0..root.depth {
         let n = node_len(view, page);
-        let sums = counts(view, page, n);
-        let mut next = None;
-        for (i, &count) in sums.iter().enumerate() {
+        let next = each_count(view, page, n, |i, count| {
             if left < count {
-                next = Some(i);
                 total = Some(count);
-                break;
+                ControlFlow::Break(i)
+            } else {
+                left -= count;
+                ControlFlow::Continue(())
             }
-            left -= count;
-        }
+        });
         page = page_at(view, page, next?);
     }
     let read = |offset, buf: &mut [u8]| read_into(view, page, offset, buf);

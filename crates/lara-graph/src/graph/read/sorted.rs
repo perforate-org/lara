@@ -202,18 +202,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 
     /// `bucket`'s live targets, ascending, once per edge, appended to `out`.
     fn sorted_into(&self, bucket: &LabelBucket, out: &mut Vec<NodeId>) {
-        let mut keys: Vec<u32> =
-            Vec::with_capacity(usize::try_from(bucket.slots.live()).unwrap_or(0));
-        slots::visit(
-            &bucket.slots,
-            &self.bucket_view().pages(),
-            Span::all(&bucket.slots, Order::Ascending),
-            Window::Page,
-            |e| {
-                keys.push(e.node().index());
-                ControlFlow::<()>::Continue(())
-            },
-        );
+        let mut keys: Vec<u32> = Vec::new();
+        slots::read(&bucket.slots, &self.bucket_view().pages(), &mut keys);
         sort_indexes(&mut keys);
         out.extend(keys.into_iter().map(NodeId::new));
     }

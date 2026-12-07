@@ -78,7 +78,7 @@ use super::Change;
 use super::Posting;
 use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
-use core::ops::Range;
+use core::ops::{ControlFlow, Range};
 use segment::{Entry, Lowered, Patched, merge, raise_each, rebuild};
 use write::{Split, Touched, gather, in_place, pack};
 
@@ -145,19 +145,60 @@ impl<'r> Leaf<'r> {
         ))
     }
 
-    /// The totals of segments `range`, in order.
-    fn totals(&self, range: Range<usize>) -> Vec<u32> {
-        self.raw(range)
-            .as_chunks::<ENTRY_BYTES>()
-            .0
-            .iter()
-            .map(|&[_, _, _, _, _, _, _, _, c0, c1, c2, c3, ..]| {
-                u32::from_le_bytes([c0, c1, c2, c3])
-            })
-            .collect()
+    /// Calls `f` with the total count of each segment in `range`, in order (from the back when
+    /// `from` is [`End::Back`]), until it breaks: the table read a stack window at a time, not into the heap.
+    fn each_total<B>(
+        &self,
+        range: Range<usize>,
+        from: End,
+        mut f: impl FnMut(usize, u32) -> ControlFlow<B>,
+    ) -> Option<B> {
+        let range = range.start.min(self.n)..range.end.min(self.n);
+        let mut window = [0u8; TOTALS_WINDOW * ENTRY_BYTES];
+        let mut done = 0;
+        while done < range.len() {
+            let len = (range.len() - done).min(TOTALS_WINDOW);
+            let start = match from {
+                End::Front => range.start + done,
+                End::Back => range.end - done - len,
+            };
+            let bytes = window.get_mut(..len * ENTRY_BYTES).unwrap_or(&mut []);
+            (self.read)(table_end(start), bytes);
+            let totals = bytes.as_chunks::<ENTRY_BYTES>().0.iter().map(
+                |&[_, _, _, _, _, _, _, _, c0, c1, c2, c3, ..]| {
+                    u32::from_le_bytes([c0, c1, c2, c3])
+                },
+            );
+            let found = match from {
+                End::Front => totals
+                    .zip(start..start + len)
+                    .try_for_each(|(t, i)| f(i, t)),
+                End::Back => totals
+                    .zip(start..start + len)
+                    .rev()
+                    .try_for_each(|(t, i)| f(i, t)),
+            };
+            if let ControlFlow::Break(b) = found {
+                return Some(b);
+            }
+            done += len;
+        }
+        None
     }
 
-    /// The segment a key falls in: the last that starts at or below it (or the first).
+    /// The sum of the totals of segments `range`.
+    fn sum_totals(&self, range: Range<usize>) -> u32 {
+        let mut sum = 0u32;
+        self.each_total(range, End::Front, |_, t| {
+            sum += t;
+            ControlFlow::<()>::Continue(())
+        });
+        sum
+    }
+
+    /// The segment a key falls in: the last that starts at or below it (or the first). Probes
+    /// the table entry by entry: reading the table at once and searching it in memory cost more
+    /// on the IC, where a read's bytes cost more than its call (hub removals 6-13 %).
     fn segment_of(&self, key: (u32, u32)) -> usize {
         let (mut low, mut high) = (0, self.n);
         while low < high {
@@ -175,35 +216,43 @@ impl<'r> Leaf<'r> {
     /// leaf's total is known.
     fn before(&self, s: usize, total: Option<u32>) -> u32 {
         match total {
-            Some(total) if 2 * s > self.n => total - self.totals(s..self.n).iter().sum::<u32>(),
-            Some(_) | None => self.totals(0..s).iter().sum(),
+            Some(total) if 2 * s > self.n => total - self.sum_totals(s..self.n),
+            Some(_) | None => self.sum_totals(0..s),
         }
     }
 
     /// The segment holding the `rank`-th unit of count and the rank within it; counted from the
     /// end when the rank is in the second half of a known `total`.
     fn locate(&self, rank: u32, total: Option<u32>) -> Option<(usize, u32)> {
-        let totals = self.totals(0..self.n);
-        let find = |order: &mut dyn Iterator<Item = usize>, mut left: u32| {
-            order
-                .map(|i| (i, totals.get(i).copied().unwrap_or(0)))
-                .find_map(|(i, t)| {
-                    let here = left < t;
-                    if !here {
-                        left -= t;
-                    }
-                    here.then_some((i, t, left))
-                })
+        let find = |from: End, mut left: u32| {
+            self.each_total(0..self.n, from, |i, t| {
+                if left < t {
+                    ControlFlow::Break((i, t, left))
+                } else {
+                    left -= t;
+                    ControlFlow::Continue(())
+                }
+            })
         };
         match total {
             Some(total) if rank < total && 2 * rank >= total => {
-                let (s, t, back) = find(&mut (0..self.n).rev(), total - 1 - rank)?;
+                let (s, t, back) = find(End::Back, total - 1 - rank)?;
                 Some((s, t - 1 - back))
             }
-            Some(_) | None => find(&mut (0..self.n), rank).map(|(s, _, left)| (s, left)),
+            Some(_) | None => find(End::Front, rank).map(|(s, _, left)| (s, left)),
         }
     }
 }
+
+/// Which end of a leaf's table [`Leaf::each_total`] starts from.
+#[derive(Clone, Copy)]
+enum End {
+    Front,
+    Back,
+}
+
+/// Table entries [`Leaf::each_total`] reads at once: 320 bytes on the stack.
+const TOTALS_WINDOW: usize = 16;
 
 const fn table_end(segments: usize) -> usize {
     HEAD_BYTES + segments * ENTRY_BYTES

@@ -97,18 +97,37 @@ pub(crate) fn hole<M: Memory>(
             let stored = words.get(..tiny.slots().len()).unwrap_or(&[]);
             rank::reusable_hole(stored, Slot::Live(target).word()).map(position)
         }
-        Descriptor::Run(run) => {
-            let bytes = view.read(run.extent.offset(), byte_len(u32::from(run.stored)));
-            let words: Vec<u32> = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&w| u32::from_le_bytes(w))
-                .collect();
-            rank::reusable_hole(&words, Slot::Live(target).word()).map(position)
-        }
+        Descriptor::Run(run) => run_hole(view, run, target),
         Descriptor::Paged(paged) => paged_hole(view, paged, last_paged()),
     }
+}
+
+/// Slots a run's hole search reads onto the stack; a longer run is read into the heap.
+const STACK_RUN_SLOTS: usize = 64;
+const _: () = assert!(SLOT_BYTES == 4);
+
+/// The hole [`hole`] reuses in `run` for an edge to `target`.
+fn run_hole<M: Memory>(view: &Pages<'_, M>, run: &Run, target: NodeId) -> Option<Position> {
+    let target = Slot::Live(target).word();
+    let len = byte_len(u32::from(run.stored));
+    let mut small = [core::mem::MaybeUninit::<u8>::uninit(); STACK_RUN_SLOTS * 4];
+    if let Some(buf) = small.get_mut(..len) {
+        let bytes = view.read_uninit(run.extent.offset(), buf);
+        let mut words = [TOMBSTONE; STACK_RUN_SLOTS];
+        for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<4>().0) {
+            *word = u32::from_le_bytes(*chunk);
+        }
+        let stored = words.get(..usize::from(run.stored)).unwrap_or(&[]);
+        return rank::reusable_hole(stored, target).map(position);
+    }
+    let bytes = view.read(run.extent.offset(), len);
+    let words: Vec<u32> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&w| u32::from_le_bytes(w))
+        .collect();
+    rank::reusable_hole(&words, target).map(position)
 }
 
 /// The first hole in a paged bucket after `after`.

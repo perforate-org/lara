@@ -26,7 +26,9 @@ use crate::node::record::Lookup;
 use crate::node::store::RecordLines;
 use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
-use buffers::{ListPageCache, Mode, for_each_list, lookup, mode, probe, record, state, stored};
+use buffers::{
+    ListPageCache, Mode, bucket_list, for_each_list, lookup, mode, probe, state, stored,
+};
 use core::ops::ControlFlow;
 use view::BatchView;
 
@@ -207,7 +209,7 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         out: &mut Vec<(EdgeLabel, Stored)>,
     ) {
         out.clear();
-        let Some(list) = record(self.graph, &mut self.records, v, mode).list else {
+        let Some(list) = bucket_list(self.graph, &mut self.records, v, mode) else {
             return;
         };
         for_each_list(view, &mut self.list_page, list, mode, &mut |key, listed| {
@@ -366,8 +368,9 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
         let list_page = &mut self.list_page;
         let view = graph.view();
         for &v in nodes {
-            let record = record(graph, records, v, mode);
-            let Some(list) = record.list else { continue };
+            let Some(list) = bucket_list(graph, records, v, mode) else {
+                continue;
+            };
             if let Some(found) = for_each_list(&view, list_page, list, mode, &mut |key, _| {
                 if key.direction == direction {
                     f(v, key.label)
@@ -404,8 +407,7 @@ impl<'g, S: GraphMemories, L: Layout> ReadBatch<'g, S, L> {
     /// Whether `v` has a bucket with a live edge; stops at the first.
     #[inline]
     fn has_live(&mut self, view: &BatchView<'_, S>, v: NodeId, mode: Mode) -> bool {
-        let record = record(self.graph, &mut self.records, v, mode);
-        let Some(list) = record.list else {
+        let Some(list) = bucket_list(self.graph, &mut self.records, v, mode) else {
             return false;
         };
         for_each_list(view, &mut self.list_page, list, mode, &mut |_, listed| {

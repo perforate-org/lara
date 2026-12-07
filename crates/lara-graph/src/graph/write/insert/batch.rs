@@ -15,8 +15,8 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// but the batch is not atomic: an error leaves the edges before it inserted.
     ///
     /// All endpoints are checked and every value length is validated before the first write.
-    /// A hub bucket (one with a target index) that several directed edges go into has its header
-    /// read and written once for the batch.
+    /// A hub bucket (one with a target index) that several edges go into has its header read
+    /// and written once for the batch.
     ///
     /// # Errors
     ///
@@ -44,8 +44,8 @@ fn add_edges<S: GraphMemories, L: Layout>(
 /// Each edge as [`Graph::add_edge`] inserts it, a directed one by the short path first. The
 /// short path reads each half's place afresh, so caching places between edges would only cost:
 /// with caches, batches cost each edge up to a fifth more than `add_edge` did. The buckets with
-/// a header that directed halves go into are [`Held`] instead, their headers read and written
-/// once for the batch. An undirected half never goes into one: a held bucket is a directed one.
+/// a header that halves go into are [`Held`] instead, their headers read and written
+/// once for the batch.
 fn add_each<S: GraphMemories, L: Layout>(
     graph: &mut Graph<S, L>,
     edges: &[Edge<'_>],
@@ -55,7 +55,7 @@ fn add_each<S: GraphMemories, L: Layout>(
     let inserted = edges.iter().enumerate().try_for_each(|(index, edge)| {
         let halves = match edge.kind() {
             EdgeKind::Directed => insert_directed(graph, edge, &mut held),
-            EdgeKind::Undirected => insert_undirected(graph, edge),
+            EdgeKind::Undirected => insert_undirected(graph, edge, &mut held),
         };
         out.push(halves.map_err(|error| BatchError::after_prefix(index, error))?);
         Ok(())

@@ -1,6 +1,6 @@
-//! The short path of a directed insert without values: each half appended to the end of a bucket
-//! that already exists, or the first of a new bucket, with no hole to look for and no index to
-//! update.
+//! The short path of an insert of two halves without values, on two nodes (a directed edge,
+//! or an undirected one but a self-loop): each half appended to the end of a bucket that already
+//! exists, or the first of a new bucket, with no hole to look for and no index to update.
 
 use super::apply::Also;
 use super::held::Beside;
@@ -75,7 +75,7 @@ enum Grows {
 }
 
 impl<S: GraphMemories, L: Layout> Graph<S, L> {
-    /// Appends both `halves` of a directed edge of a label without values when each bucket
+    /// Appends both `halves` of an edge of a label without values when each bucket
     /// is new, or exists as a tiny bucket or a run below a page, without holes. Otherwise
     /// changes nothing and declines, and the general path decides and reports any error.
     ///
