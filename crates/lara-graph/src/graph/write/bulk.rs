@@ -12,7 +12,8 @@ use crate::id::{Halves, NodeId, NodeState};
 use crate::input::Edge;
 use crate::node::label_bucket_list::{self, LabelBucketList, Lookup, filter_of_keys};
 use crate::node::layout::{FilterOf, Layout, RecordLayout};
-use crate::node::record::{RECORD_BYTES, Record};
+use crate::node::record::{self, RECORD_BYTES, Record};
+use crate::node::store::RecordLines;
 use crate::store::memory::Memory;
 use crate::store::page_store::PageStore;
 use alloc::vec::Vec;
@@ -40,12 +41,16 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
         for edge in edges {
             self.check_bulk_edge(&states, edge)?;
         }
+        drop(states);
         if edges.is_empty() {
             return Ok(Vec::new());
         }
         let (halves, positions) = halves::split(edges, self.node_count());
         let records = self.build_lists(&halves, edges)?;
+        // Freed before the result is built, so that the heap's peak holds one of them at most.
+        drop(halves);
         self.nodes.write_all(&records);
+        drop(records);
         Ok(halves::edge_halves(edges, &positions))
     }
 
@@ -53,12 +58,14 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
     /// no record. Fails with [`Error::NotEmpty`] when any node or proxy has edges.
     fn bulk_states(&self) -> Result<Vec<NodeState>, Error> {
         let mut states = Vec::with_capacity(usize::try_from(self.node_count()).unwrap_or(0));
+        // A line of records at a time: one read for eight nodes.
+        let mut lines = RecordLines::default();
         for v in (0..self.node_count()).map(NodeId::new) {
-            let record = self.record(v)?;
-            if record.list.is_some() {
+            let bytes = self.line_record_bytes(&mut lines, v);
+            if record::list_of::<L>(bytes).is_some() {
                 return Err(Error::NotEmpty);
             }
-            states.push(record.state);
+            states.push(record::state_of(bytes));
         }
         for v in (0..self.proxy_count()).map(NodeId::proxy) {
             if self.label_bucket_list(v)?.is_some() {
