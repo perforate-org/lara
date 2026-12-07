@@ -656,7 +656,7 @@ impl<M: Memory> PageStore<M> {
         self.journal.open();
     }
 
-    /// Stops noting allocations; with [`Settle::GiveBack`], releases every extent allocated
+    /// Stops noting allocations; with [`journal::Settle::GiveBack`], releases every extent allocated
     /// since [`Self::journal`] and still held, so that the store holds what it did then.
     fn settle(&mut self, settle: journal::Settle) {
         let held = self.journal.close();
