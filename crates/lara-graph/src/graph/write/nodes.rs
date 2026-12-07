@@ -33,9 +33,10 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             .checked_add(count.get())
             .filter(|&n| n <= NodeId::FIRST_PROXY)
             .ok_or(Error::AddressSpaceExhausted)?;
-        // Labels first: a new node's cell is zeros (no labels), so growing the memory makes it.
-        self.labels.reserve(next)?;
+        // Labels first, so that a failure to label leaves no node. A node without labels needs no
+        // cell: the label memory grows only for nodes that have some.
         if !labels.is_empty() {
+            self.labels.reserve(next)?;
             self.label_new_nodes(first..next, labels)?;
         }
         if let Err(error) = self.nodes.extend(next) {
