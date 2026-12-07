@@ -69,4 +69,53 @@ pub(super) proof fn lemma_added_push(a: ISet<Key>, b: ISet<Key>, out: Seq<Extent
     assert(b.insert(key(e)) =~= a.union(keys(out2)));
 }
 
+/// The last extent given back: what remains is `a` with the extents before it.
+pub(super) proof fn lemma_added_pop(a: ISet<Key>, b: ISet<Key>, out: Seq<Extent>, class: ByteClass)
+    requires
+        added(a, b, out, class),
+        out.len() > 0,
+    ensures
+        b.contains(key(out.last())),
+        added(a, b.remove(key(out.last())), out.drop_last(), class),
+{
+    let n = out.len() - 1;
+    let e = out[n];
+    let rest = out.drop_last();
+    assert(keys(out).contains(key(e)));
+    assert forall|i: int| 0 <= i < rest.len() implies (#[trigger] rest[i]).spec_class() == class && !a.contains(key(rest[i])) by {
+        assert(rest[i] == out[i]);
+    }
+    assert forall|i: int, j: int| 0 <= i < j < rest.len() implies key(#[trigger] rest[i]) != key(#[trigger] rest[j]) by {
+        assert(rest[i] == out[i]);
+        assert(rest[j] == out[j]);
+    }
+    assert forall|k: Key| #[trigger] b.remove(key(e)).contains(k) == a.union(keys(rest)).contains(k) by {
+        if keys(rest).contains(k) {
+            let i = choose|i: int| 0 <= i < rest.len() && key(rest[i]) == k;
+            assert(rest[i] == out[i]);
+            assert(key(out[i]) != key(out[n]));
+            assert(keys(out).contains(k));
+        }
+        if b.remove(key(e)).contains(k) && !a.contains(k) {
+            let i = choose|i: int| 0 <= i < out.len() && key(out[i]) == k;
+            assert(i != n);
+            assert(rest[i] == out[i]);
+            assert(keys(rest).contains(k));
+        }
+    }
+    assert(b.remove(key(e)) =~= a.union(keys(rest)));
+}
+
+/// Nothing left to give back: `b` is `a`.
+pub(super) proof fn lemma_added_empty(a: ISet<Key>, b: ISet<Key>, out: Seq<Extent>, class: ByteClass)
+    requires
+        added(a, b, out, class),
+        out.len() == 0,
+    ensures
+        b == a,
+{
+    assert(keys(out) =~= ISet::<Key>::empty());
+    assert(b =~= a);
+}
+
 } // verus!

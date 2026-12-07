@@ -1,14 +1,16 @@
-//! The directory as [`PageStore`] keeps it in its memory: the minted count, the free list's and
-//! the partial lists' heads in the header, a 32-byte record per page in the directory pages, and
-//! the link a freed slab extent holds in its first two bytes. The store mirrors the minted count
-//! and the partial lists' heads in the heap and reads them from there; it writes them through to
-//! the memory, for reopening.
+//! The directory as [`PageStore`] keeps it in its memory: the minted count, the free list's head
+//! and length and the partial lists' heads in the header, a 32-byte record per page in the
+//! directory pages, and the link a freed slab extent holds in its first two bytes. The store
+//! mirrors the minted count, the free list's length and the partial lists' heads in the heap and
+//! reads them from there; it writes them through to the memory, for reopening.
 //!
 //! # Proof
 //!
 //! Checked by Verus (`just verus`). The memory is a row of bytes (`bytes`); the directory the
 //! allocator sees (`allocator::model::DirView`) is what those bytes decode to, with the minted
-//! count and the partial lists' heads the heap's (`store_view`). Proved: each [`Directory`] call
+//! count, the free list's length and the partial lists' heads the heap's (`store_view`). A
+//! well-formed directory's free list length is its list's (`holds`), which [`PageStore::reserve`]
+//! counts on to mint only the pages the free list cannot give. Proved: each [`Directory`] call
 //! does to that directory what the allocator's proofs take it to do. A write changes its own field
 //! alone: the header fields, the records and the slab links lie apart (`layout`'s placement), and
 //! a field reads back as written. Taking a page fails, changing nothing, before the page ids run
@@ -47,8 +49,8 @@ use super::layout::{data_start, record_start};
 use super::record::Pool;
 use super::record::{ChunkState, NEXT_AT, PREV_AT, PageRecord, STATE_AT, decode_link, encode_link};
 use super::{
-    AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, ByteClass, Extent, HEADS_BYTES, MAGIC, MAX_PAGES,
-    PageId, PageStore, VERSION,
+    AT_FREE_COUNT, AT_FREE_HEAD, AT_MINTED, AT_PARTIAL_HEADS, ByteClass, Extent, HEADS_BYTES,
+    MAGIC, MAX_PAGES, PageId, PageStore, VERSION,
 };
 use crate::store::corrupt::corrupt;
 use crate::store::memory::{Memory, Region, WriteError};
@@ -210,7 +212,7 @@ impl<M: Memory> PageStore<M> {
         proof! {
             lemma_names(self);
             lemma_view(self);
-            lemma_write_held(v0, view(self), e, at.spec_get() as int, data@, b0, self.minted as nat, mirrored(self.heads@));
+            lemma_write_held(v0, view(self), e, at.spec_get() as int, data@, b0, self.minted as nat, mirrored(self.heads@), self.free as nat);
         }
     }
 
@@ -220,6 +222,7 @@ impl<M: Memory> PageStore<M> {
         ensures
             bytes(final(self)) == written(bytes(old(self)), at.spec_get() as int, data@),
             final(self).minted == old(self).minted,
+            final(self).free == old(self).free,
             final(self).heads == old(self).heads,
     ))]
     fn overwrite(&mut self, at: ByteOffset, data: &[u8]) {
@@ -236,6 +239,7 @@ impl<M: Memory> PageStore<M> {
         let mut store = Self {
             memory,
             minted: 0,
+            free: 0,
             room: 0,
             pool: Pool::Edges,
             heads: [0; HEADS_BYTES],
@@ -253,11 +257,22 @@ impl<M: Memory> PageStore<M> {
         proof! {
             lemma_write_free_head(b, none@, 0);
         }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b = bytes(&store);
+        }
+        let empty = free_bytes(0);
+        store.store(AT_FREE_COUNT, empty);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_free_count(b, empty@, 0);
+        }
         let mut lane = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 lane <= lanes(),
                 store.minted == 0,
+                store.free == 0,
                 super::record::link_of(none@) == None::<PageId>,
                 view(&store).free_head == None::<PageId>,
                 forall|l: u64| l < lane ==> #[trigger] (view(&store).heads)(l) == None::<PageId>,
@@ -308,6 +323,7 @@ impl<M: Memory> PageStore<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         ensures
             final(self).minted == old(self).minted,
+            final(self).free == old(self).free,
             final(self).heads == old(self).heads,
     ))]
     fn begin(&mut self) -> Result<(), WriteError> {
@@ -324,6 +340,7 @@ impl<M: Memory> PageStore<M> {
         ensures
             bytes(final(self)) == bytes(old(self)),
             final(self).minted == old(self).minted,
+            final(self).free == old(self).free,
             final(self).heads == old(self).heads,
     ))]
     fn measure(&mut self) {
@@ -348,6 +365,7 @@ impl<M: Memory> PageStore<M> {
         ensures
             bytes(final(self)) == written(bytes(old(self)), at as int, data@),
             final(self).minted == old(self).minted,
+            final(self).free == old(self).free,
             final(self).heads == old(self).heads,
     ))]
     #[inline]
@@ -361,6 +379,7 @@ impl<M: Memory> PageStore<M> {
         ensures
             bytes(final(self)) == bytes(old(self)),
             final(self).minted == old(self).minted,
+            final(self).free == old(self).free,
             final(self).heads == old(self).heads,
     ))]
     fn grow_for(&mut self, end: u32) -> Result<(), WriteError> {
@@ -370,15 +389,33 @@ impl<M: Memory> PageStore<M> {
     }
 
     /// Grows the memory so that `pages` more pages can be taken without growing it: after
-    /// this, allocations that take at most `pages` pages cannot fail. Changes no state.
+    /// this, allocations that take at most `pages` pages cannot fail. The free list's pages come
+    /// first, so only those beyond it are minted, and the memory grows only for them: on the IC,
+    /// stable memory never shrinks. Changes no state.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             bytes(final(self)) == bytes(old(self)),
             final(self).spec_minted() == old(self).spec_minted(),
+            final(self).spec_free() == old(self).spec_free(),
             final(self).spec_heads() == old(self).spec_heads(),
-            r is Ok ==> old(self).spec_minted() + pages <= MAX_PAGES,
+            r is Ok ==> old(self).spec_minted() + pages - old(self).spec_free() <= MAX_PAGES,
     ))]
+    #[inline]
     pub(crate) fn reserve(&mut self, pages: u32) -> Result<(), WriteError> {
+        self.reserve_minted(pages.saturating_sub(self.free))
+    }
+
+    /// Grows the memory so that `pages` pages can be minted without growing it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            bytes(final(self)) == bytes(old(self)),
+            final(self).minted == old(self).minted,
+            final(self).free == old(self).free,
+            final(self).heads == old(self).heads,
+            r is Ok ==> old(self).minted + pages <= MAX_PAGES,
+    ))]
+    #[inline]
+    fn reserve_minted(&mut self, pages: u32) -> Result<(), WriteError> {
         // Beyond the page ids an extent can name, nothing more is taken.
         let end = match self.minted.checked_add(pages) {
             Some(end) if end <= MAX_PAGES => end,
@@ -395,6 +432,12 @@ impl<M: Memory> PageStore<M> {
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 fn too_many() -> WriteError {
     WriteError::Overflow(Overflow)
+}
+
+/// The free page count's bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+const fn free_bytes(free: u32) -> [u8; 4] {
+    free.to_le_bytes()
 }
 
 /// The minted count's bytes.
@@ -485,6 +528,10 @@ impl<M: Memory> PageStore<M> {
     /// Pages ever taken from the memory.
     pub(crate) closed spec fn spec_minted(&self) -> nat {
         self.minted as nat
+    }
+
+    pub(crate) closed spec fn spec_free(&self) -> nat {
+        self.free as nat
     }
 
     /// The heap's mirror of the partial lists' heads.
@@ -773,13 +820,14 @@ proof fn lemma_write_held(
     b: spec_fn(int) -> u8,
     m: nat,
     h: spec_fn(u64) -> Option<PageId>,
+    f: nat,
 )
     requires
         valid(v0),
         allocated(v0).contains(key(e)),
         within(e, at, data.len()),
-        v0 == (DirView { heads: h, ..decoded(b, m) }),
-        v1 == (DirView { heads: h, ..decoded(written(b, at, data), m) }),
+        v0 == (DirView { heads: h, free_count: f, ..decoded(b, m) }),
+        v1 == (DirView { heads: h, free_count: f, ..decoded(written(b, at, data), m) }),
     ensures
         valid(v1),
         allocated(v1) == allocated(v0),
@@ -878,6 +926,7 @@ proof fn lemma_formatted<M: Memory>(s: &PageStore<M>)
     requires
         view(s).minted == 0,
         view(s).free_head == None::<PageId>,
+        view(s).free_count == 0,
         forall|l: u64| #[trigger] (view(s).heads)(l) == None::<PageId>,
     ensures
         s.is_formatted(),
@@ -969,7 +1018,13 @@ impl<M: Memory> Directory for PageStore<M> {
         decode_link(self.load(AT_FREE_HEAD))
     }
 
-    fn set_free_head(&mut self, head: Option<PageId>) {
+    /// From the heap's mirror.
+    fn free_pages(&self) -> u32 {
+        self.free
+    }
+
+    /// The head written to the memory; the count to the heap's mirror and through to the memory.
+    fn set_free_list(&mut self, head: Option<PageId>, count: u32) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost b = bytes(self);
@@ -979,6 +1034,22 @@ impl<M: Memory> Directory for PageStore<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_write_free_head(b, data@, self.minted as nat);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost b1 = bytes(self);
+        }
+        let counted = free_bytes(count);
+        self.store(AT_FREE_COUNT, counted);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_write_free_count(b1, counted@, self.minted as nat);
+            lemma_bytes(self);
+        }
+        self.free = count;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_bytes(self);
         }
     }
 
@@ -1013,13 +1084,13 @@ impl<M: Memory> Directory for PageStore<M> {
             lemma_mirror_set(c, lane, data@);
             assert(self.heads@ == mirror_set(c, lane, data@));
             assert(bytes(self) == written(b, head_spec(lane), data@));
-            assert(view(self) == DirView { heads: mirrored(mirror_set(c, lane, data@)), ..decoded(written(b, head_spec(lane), data@), m) });
+            assert(view(self) == DirView { heads: mirrored(mirror_set(c, lane, data@)), free_count: self.free as nat, ..decoded(written(b, head_spec(lane), data@), m) });
         }
     }
 
     fn mint(&mut self) -> Result<PageId, WriteError> {
         let page = PageId(self.minted);
-        self.reserve(1)?;
+        self.reserve_minted(1)?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost b = bytes(self);

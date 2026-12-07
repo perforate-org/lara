@@ -27,6 +27,8 @@ pub(in crate::store::page_store) open spec fn lanes() -> u64 {
 pub(in crate::store::page_store) ghost struct DirView {
     pub minted: nat,
     pub free_head: Option<PageId>,
+    /// How many pages the free list holds.
+    pub free_count: nat,
     pub heads: spec_fn(u64) -> Option<PageId>,
     pub records: spec_fn(u32) -> PageRecord,
     /// The link each freed slab extent holds, by page and index.
@@ -132,6 +134,7 @@ pub(in crate::store::page_store) open spec fn took_page(v: DirView, v2: DirView,
     match v.free_head {
         Some(p) => r == Ok::<PageId, crate::store::memory::WriteError>(p) && v2 == DirView {
             free_head: next_free((v.records)(p.0)),
+            free_count: (v.free_count - 1) as nat,
             ..v
         },
         None => match r {
@@ -416,6 +419,30 @@ pub(in crate::store::page_store) open spec fn free_chain(v: DirView, s: Seq<u32>
     &&& forall|k: int| 0 <= k < s.len() ==> #[trigger] s[k] < v.minted && (v.records)(s[k]) == PageRecord::Free { next: at(s, k + 1) }
 }
 
+/// The free list names each page once, every one minted: it holds no more pages than were minted,
+/// and a free list with a head holds one at least.
+pub(in crate::store::page_store) proof fn lemma_free_len(v: DirView, s: Seq<u32>)
+    requires
+        free_chain(v, s),
+    ensures
+        s.len() <= v.minted,
+        v.free_head is Some ==> s.len() >= 1,
+{
+    let t = s.map_values(|x: u32| x as int);
+    assert forall|i: int, j: int| 0 <= i < t.len() && 0 <= j < t.len() && i != j implies t[i] != t[j] by {
+        assert(s[i] != s[j]);
+    }
+    assert(t.no_duplicates());
+    t.unique_seq_to_set();
+    let range = vstd::set_lib::set_int_range(0, v.minted as int);
+    vstd::set_lib::lemma_int_range(0, v.minted as int);
+    assert forall|x: int| t.to_set().contains(x) implies range.contains(x) by {
+        let i = choose|i: int| 0 <= i < t.len() && t[i] == x;
+        assert(s[i] < v.minted);
+    }
+    vstd::set_lib::lemma_len_subset(t.to_set(), range);
+}
+
 /// A record on partial list `lane` between `prev` and `next`. An `open` page, being worked on,
 /// may be full.
 pub(in crate::store::page_store) open spec fn listed(r: PageRecord, lane: u64, prev: Option<PageId>, next: Option<PageId>, open: bool) -> bool {
@@ -469,6 +496,7 @@ pub(in crate::store::page_store) open spec fn filed(v: DirView, w: Lists, page: 
 pub(in crate::store::page_store) open spec fn holds_x(v: DirView, w: Lists, open: Option<u32>) -> bool {
     &&& v.minted <= max_pages()
     &&& free_chain(v, w.free)
+    &&& v.free_count == w.free.len()
     &&& forall|l: u64| l < lanes() ==> lane_chain(v, l, #[trigger] (w.lanes)(l), open)
     &&& forall|p: u32| p < v.minted ==> page_ok(v, p, #[trigger] (w.slabs)(p), open == Some(p))
     &&& forall|p: u32| p < v.minted && open != Some(p) ==> #[trigger] filed(v, w, p)
@@ -605,6 +633,7 @@ pub(super) open spec fn given(v: DirView, p: PageId) -> DirView {
     DirView {
         records: put(v.records, p.0, PageRecord::Free { next: v.free_head }),
         free_head: Some(p),
+        free_count: v.free_count + 1,
         ..v
     }
 }

@@ -125,6 +125,7 @@ pub(super) proof fn lemma_free_frame(v: DirView, v2: DirView, s: Seq<u32>)
     requires
         free_chain(v, s),
         v2.free_head == v.free_head,
+        v2.free_count == v.free_count,
         v.minted <= v2.minted,
         forall|k: int| 0 <= k < s.len() ==> (v2.records)(#[trigger] s[k]) == (v.records)(s[k]),
     ensures
@@ -340,11 +341,11 @@ pub(super) proof fn lemma_free_pop(v: DirView, s: Seq<u32>, r: PageRecord)
         free_chain(v, s),
         s.len() > 0,
     ensures
-        free_chain(with_record(DirView { free_head: next_free((v.records)(s[0])), ..v }, s[0], r), s.drop_first()),
+        free_chain(with_record(DirView { free_head: next_free((v.records)(s[0])), free_count: (v.free_count - 1) as nat, ..v }, s[0], r), s.drop_first()),
         forall|q: u32| q != s[0] ==> s.drop_first().contains(q) == s.contains(q),
         !s.drop_first().contains(s[0]),
 {
-    let f = with_record(DirView { free_head: next_free((v.records)(s[0])), ..v }, s[0], r);
+    let f = with_record(DirView { free_head: next_free((v.records)(s[0])), free_count: (v.free_count - 1) as nat, ..v }, s[0], r);
     let t = s.drop_first();
     assert((v.records)(s[0]) == PageRecord::Free { next: at(s, 1) });
     assert forall|k: int| 0 <= k < t.len() implies #[trigger] t[k] < f.minted && (f.records)(t[k])
@@ -382,6 +383,7 @@ pub(super) proof fn lemma_free_push(v: DirView, s: Seq<u32>, p: u32)
             DirView {
                 records: put(v.records, p, PageRecord::Free { next: v.free_head }),
                 free_head: Some(PageId(p)),
+                free_count: v.free_count + 1,
                 ..v
             },
             seq![p] + s,
@@ -391,6 +393,7 @@ pub(super) proof fn lemma_free_push(v: DirView, s: Seq<u32>, p: u32)
     let f = DirView {
         records: put(v.records, p, PageRecord::Free { next: v.free_head }),
         free_head: Some(PageId(p)),
+        free_count: v.free_count + 1,
         ..v
     };
     let t = seq![p] + s;
@@ -579,7 +582,7 @@ pub(super) proof fn lemma_open_fresh(v0: DirView, v1: DirView, w: Lists, class: 
         Some(q) => {
             assert(q == p);
             lemma_free_pop(v0, w.free, chunk_record(c, class));
-            assert(o == with_record(DirView { free_head: next_free((v0.records)(w.free[0])), ..v0 }, w.free[0], chunk_record(c, class)));
+            assert(o == with_record(DirView { free_head: next_free((v0.records)(w.free[0])), free_count: (v0.free_count - 1) as nat, ..v0 }, w.free[0], chunk_record(c, class)));
             lemma_in_free(v0, w.free, p.0);
             lemma_off_lanes(v0, w, None, p.0);
         },
@@ -667,7 +670,7 @@ pub(super) proof fn lemma_free_head(v: DirView, w: Lists)
         holds(v, w),
     ensures
         match v.free_head {
-            Some(p) => p.0 < v.minted && is_free((v.records)(p.0)),
+            Some(p) => p.0 < v.minted && is_free((v.records)(p.0)) && v.free_count >= 1,
             None => true,
         },
 {

@@ -68,6 +68,7 @@ pub(in crate::store::page_store) open spec fn decoded(b: spec_fn(int) -> u8, min
     DirView {
         minted,
         free_head: link_of(window(b, 8, 4)),
+        free_count: 0,
         heads: |l: u64| if l < lanes() { link_of(window(b, head_spec(l), 4)) } else { None },
         records: |p: u32| record_of(window(b, record_spec(p), 32)),
         links: |k: (u32, u16)| if k.1 < 256 { slab_of(window(b, link_spec(k.0, k.1), 2)) } else { None },
@@ -85,11 +86,11 @@ pub(in crate::store::page_store) open spec fn mirror_set(c: Seq<u8>, lane: u64, 
     Seq::new(c.len(), |i: int| if 4 * lane <= i < 4 * lane + 4 { data[i - 4 * lane] } else { c[i] })
 }
 
-/// The directory store `s` holds: its memory's, but for the partial lists' heads, which it
-/// mirrors in the heap and reads from there. The memory's copy is written through, for
-/// reopening.
+/// The directory store `s` holds: its memory's, but for the partial lists' heads and the free
+/// list's length, which it mirrors in the heap and reads from there. The memory's copy is written
+/// through, for reopening.
 pub(in crate::store::page_store) open spec fn store_view<M: Memory>(s: &PageStore<M>) -> DirView {
-    DirView { heads: mirrored(s.heads@), ..decoded(bytes(s), s.minted as nat) }
+    DirView { heads: mirrored(s.heads@), free_count: s.free as nat, ..decoded(bytes(s), s.minted as nat) }
 }
 
 /// Setting a head in the mirror sets that head alone.
@@ -314,6 +315,43 @@ pub(super) proof fn lemma_write_minted(b: spec_fn(int) -> u8, data: Seq<u8>, m: 
         if k.1 < 256 {
             lemma_link_slot(k.0, k.1);
             assert(apart(4, 4, link_spec(k.0, k.1), 16));
+        }
+    }
+    assert(f.cells =~= o.cells);
+    assert(f.heads =~= o.heads);
+    assert(f.records =~= o.records);
+    assert(f.links =~= o.links);
+}
+
+/// Writing the free list's length, which the heap mirrors, changes nothing the directory decodes.
+pub(super) proof fn lemma_write_free_count(b: spec_fn(int) -> u8, data: Seq<u8>, m: nat)
+    requires
+        data.len() == 4,
+    ensures
+        decoded(written(b, 116, data), m) == decoded(b, m),
+{
+    let (o, f) = (decoded(b, m), decoded(written(b, 116, data), m));
+    lemma_write(b, 116, data);
+    assert(apart(116, 4, 8, 4));
+    assert forall|l: u64| #[trigger] (f.heads)(l) == (o.heads)(l) by {
+        if l < lanes() {
+            assert(apart(116, 4, head_spec(l), 4));
+        }
+    }
+    assert forall|p: u32| #[trigger] (f.records)(p) == (o.records)(p) by {
+        lemma_record_slot(p);
+        assert(apart(116, 4, record_spec(p), 32));
+    }
+    assert forall|k: (u32, u16)| #[trigger] (f.links)(k) == (o.links)(k) by {
+        if k.1 < 256 {
+            lemma_link_slot(k.0, k.1);
+            assert(apart(116, 4, link_spec(k.0, k.1), 2));
+        }
+    }
+    assert forall|k: (u32, u16)| #[trigger] (f.cells)(k) == (o.cells)(k) by {
+        if k.1 < 256 {
+            lemma_link_slot(k.0, k.1);
+            assert(apart(116, 4, link_spec(k.0, k.1), 16));
         }
     }
     assert(f.cells =~= o.cells);

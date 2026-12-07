@@ -17,7 +17,8 @@
 //! - [`allocate`] keeps it well formed and allocates one extent more, of `class`, that was free;
 //!   failing, it changes nothing.
 //! - [`allocate_many`] keeps it well formed and allocates `count` extents more, each free before
-//!   and none twice; after an error, it is still well formed.
+//!   and none twice; after an error, it gives back those it took, so that the directory
+//!   allocates what it did before.
 //! - [`release`] of an allocated extent keeps it well formed and frees that extent alone; a chunk
 //!   page that empties goes to the free list.
 //! - Of the links freed slab extents hold (`model::DirView::cells`), allocating changes none and
@@ -150,13 +151,21 @@ pub(super) trait Directory {
     ))]
     fn free_head(&self) -> Option<PageId>;
 
+    /// How many pages the free list holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r as nat == view(self).free_count,
+    ))]
+    fn free_pages(&self) -> u32;
+
+    /// Sets the free list's first page and how many pages it holds.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             link_canon(head),
         ensures
-            view(final(self)) == (DirView { free_head: head, ..view(old(self)) }),
+            view(final(self)) == (DirView { free_head: head, free_count: count as nat, ..view(old(self)) }),
     ))]
-    fn set_free_head(&mut self, head: Option<PageId>);
+    fn set_free_list(&mut self, head: Option<PageId>, count: u32);
 
     /// The first page of partial list `lane` ([`lane`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -421,8 +430,8 @@ fn take_first<D: Directory>(
     extent
 }
 
-/// Allocates `count` extents of `class`, batching the chunk-page record updates. After an error,
-/// the extents taken before it stay allocated.
+/// Allocates `count` extents of `class`, batching the chunk-page record updates: all of them, or,
+/// after an error, none, the extents taken before it given back.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         valid(view(old(dir))),
@@ -431,10 +440,10 @@ fn take_first<D: Directory>(
         valid(view(final(dir))),
         match r {
             Ok(out) => out@.len() == count
-                && added(allocated(view(old(dir))), allocated(view(final(dir))), out@, class),
-            Err(_) => true,
+                && added(allocated(view(old(dir))), allocated(view(final(dir))), out@, class)
+                && view(final(dir)).cells == view(old(dir)).cells,
+            Err(_) => allocated(view(final(dir))) == allocated(view(old(dir))),
         },
-        view(final(dir)).cells == view(old(dir)).cells,
 ))]
 pub(super) fn allocate_many<D: Directory>(
     dir: &mut D,
@@ -458,6 +467,7 @@ pub(super) fn allocate_many<D: Directory>(
                 class.spec_id() == 13,
                 out@.len() <= count,
                 added(a0, allocated(view(dir)), out@, class),
+                a0 == allocated(view(old(dir))),
                 view(dir).cells == view(old(dir)).cells,
             decreases count - out@.len(),
         ))]
@@ -466,7 +476,15 @@ pub(super) fn allocate_many<D: Directory>(
             proof_decl! {
                 let ghost before = allocated(view(dir));
             }
-            let extent = allocate(dir, class, pool)?;
+            let extent = match allocate(dir, class, pool) {
+                Ok(extent) => extent,
+                Err(error) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof_with!(Ghost(a0), Ghost(class));
+                    unwind(dir, out);
+                    return Err(error);
+                }
+            };
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_added_push(a0, before, out@, class, extent);
@@ -481,15 +499,73 @@ pub(super) fn allocate_many<D: Directory>(
             class.spec_id() < 13,
             out@.len() <= count,
             added(a0, allocated(view(dir)), out@, class),
+            a0 == allocated(view(old(dir))),
             view(dir).cells == view(old(dir)).cells,
         decreases count - out@.len(),
     ))]
     while below(out.len(), count) {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(a0));
-        fill_chunk(dir, class, pool, count, &mut out)?;
+        let filled = fill_chunk(dir, class, pool, count, &mut out);
+        if let Err(error) = filled {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(a0), Ghost(class));
+            unwind(dir, out);
+            return Err(error);
+        }
     }
     Ok(out)
+}
+
+/// Gives back the extents of `out`, last first, which a failed batch took: the directory holds
+/// what it did before the batch.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    with
+        Ghost(a0): Ghost<ISet<Key>>,
+        Ghost(class): Ghost<ByteClass>,
+    requires
+        valid(view(old(dir))),
+        added(a0, allocated(view(old(dir))), out@, class),
+    ensures
+        valid(view(final(dir))),
+        allocated(view(final(dir))) == a0,
+))]
+#[expect(
+    clippy::while_let_loop,
+    reason = "the proof names the list before each pop, which a `while let` condition leaves unnamed"
+)]
+fn unwind<D: Directory>(dir: &mut D, mut out: Vec<Extent>) {
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            valid(view(dir)),
+            added(a0, allocated(view(dir)), out@, class),
+        ensures
+            allocated(view(dir)) == a0,
+        decreases out@.len(),
+    ))]
+    loop {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = out@;
+            let ghost b0 = allocated(view(dir));
+        }
+        match out.pop() {
+            Some(extent) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_added_pop(a0, b0, s0, class);
+                }
+                release(dir, extent);
+            }
+            None => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_added_empty(a0, b0, s0, class);
+                }
+                break;
+            }
+        }
+    }
 }
 
 /// Takes free extents of one partial (or fresh) chunk page into `out` until it holds `count` or
@@ -635,6 +711,7 @@ pub(super) fn release<D: Directory>(dir: &mut D, extent: Extent) {
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_allocated(v0, w);
+        lemma_free_len(v0, w.free);
         assert(owns(v0, w.slabs, key(extent)));
     }
     #[cfg(verus_keep_ghost)]
@@ -777,7 +854,8 @@ fn released_state<D: Directory>(dir: &D, extent: Extent) -> Option<ChunkState> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         match view(old(dir)).free_head {
-            Some(p) => p.0 < view(old(dir)).minted && is_free((view(old(dir)).records)(p.0)),
+            Some(p) => p.0 < view(old(dir)).minted && is_free((view(old(dir)).records)(p.0))
+                && view(old(dir)).free_count >= 1,
             None => true,
         },
     ensures
@@ -789,7 +867,8 @@ fn take_page<D: Directory>(dir: &mut D) -> Result<PageId, WriteError> {
         let PageRecord::Free { next } = dir.record(page) else {
             corrupt("free list holds a page in use")
         };
-        dir.set_free_head(next);
+        let count = dir.free_pages();
+        dir.set_free_list(next, count - 1);
         return Ok(page);
     }
     dir.mint()
@@ -798,6 +877,7 @@ fn take_page<D: Directory>(dir: &mut D) -> Result<PageId, WriteError> {
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         page.0 < view(old(dir)).minted,
+        view(old(dir)).free_count <= max_pages(),
         id_canon(page),
     ensures
         view(final(dir)) == given(view(old(dir)), page),
@@ -809,8 +889,9 @@ fn give_page<D: Directory>(dir: &mut D, page: PageId) {
         lemma_cells_relinked(view(dir));
     }
     let next = dir.free_head();
+    let count = dir.free_pages();
     dir.set_record(page, PageRecord::Free { next });
-    dir.set_free_head(Some(page));
+    dir.set_free_list(Some(page), count + 1);
 }
 
 // --- chunk pages -----------------------------------------------------------------------------
