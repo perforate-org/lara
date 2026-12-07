@@ -18,6 +18,10 @@ use crate::store::page_store::{Extent, Pages};
 use crate::store::units::ByteOffset;
 use core::ops::ControlFlow;
 
+mod rank;
+
+use rank::map_rank;
+
 /// Where a reference to a list in the page store keeps its key map (`layout`'s `LabelFilter`):
 /// after the extent and the count, in a record of the [`RecordLayout::Inline`] layout.
 const MAP_AT: usize = 1 + PAGED_REF_BYTES;
@@ -117,18 +121,9 @@ fn probe<L: Layout>(
         }
         Shape::Flat { extent, .. } if exact => {
             // Entries before the key's: every key of a lower label, then its label's keys of a
-            // lower direction.
-            let below = bit - 1;
-            let has = |word: u32| u32::from(word & bit != 0);
-            let before = match direction {
-                0 => 0,
-                1 => has(out),
-                _ => has(out) + has(inc),
-            };
-            let rank = (out & below).count_ones()
-                + (inc & below).count_ones()
-                + (und & below).count_ones()
-                + before;
+            // lower direction ([`map_rank`]).
+            let label = u32::from(key.label.get()) % MAPPED_LABELS;
+            let rank = map_rank(out, inc, und, label, direction);
             let index = usize::try_from(rank).unwrap_or(usize::MAX);
             Some(Probe::Entry(entry_offset(extent.offset(), index)))
         }
