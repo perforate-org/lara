@@ -714,6 +714,26 @@ fn model_compact<M: Memory, L: Layout>(g: &mut Graph<M, L>, model: &mut Model, k
     assert_eq!(now, before, "compaction keeps live edges in order");
 }
 
+/// A frozen copy of `g` reads as the model does: on three threads at once with threads.
+fn assert_frozen_matches_model<M: Memory, L: Layout>(g: &Graph<M, L>, model: &Model, n: u32) {
+    let frozen = FrozenGraph::copy_of(g);
+    #[cfg(feature = "parallel")]
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            let frozen = frozen.clone();
+            scope.spawn(move || {
+                check(&frozen);
+                assert_matches_model(&frozen, model, n);
+            });
+        }
+    });
+    #[cfg(not(feature = "parallel"))]
+    {
+        check(&frozen);
+        assert_matches_model(&frozen, model, n);
+    }
+}
+
 fn assert_matches_model<M: Memory, L: Layout>(g: &Graph<M, L>, model: &Model, n: u32) {
     for x in (0..n).chain((0..PROXIES).map(proxy)) {
         for label in (0..3).map(l) {
@@ -915,6 +935,7 @@ fn random_operations_in<L: Layout>(seed: u64) {
         if step % 1_000 == 0 {
             check(&g);
             assert_matches_model(&g, &model, N);
+            assert_frozen_matches_model(&g, &model, N);
             g = backing.open_as();
         }
     }

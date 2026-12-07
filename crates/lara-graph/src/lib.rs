@@ -57,7 +57,8 @@ mod store;
 
 pub use error::{BatchError, Error, InitError};
 pub use graph::{
-    DeletingSet, Graph, GraphMemories, Memories, MemoriesOf, MemoryRole, NeighborSet, ReadBatch,
+    DeletingSet, FrozenGraph, Graph, GraphMemories, Memories, MemoriesOf, MemoryRole, NeighborSet,
+    ReadBatch,
 };
 pub use id::{
     Adjacency, Column, Direction, EdgeLabel, EdgeRef, Halves, Neighbor, NodeId, NodeIds, NodeLabel,
@@ -69,4 +70,6 @@ pub use node::layout::{Compact, Inline, Layout};
 pub use outcome::{
     BucketFill, Compaction, Deletion, Move, Progress, Removal, RemovedEdge, Step, Sweep,
 };
-pub use store::memory::{GrowFailed, LINE_BYTES, Lend, Memory, PAGE_SIZE, Prefetch, VecMemory};
+pub use store::memory::{
+    FrozenMemory, GrowFailed, LINE_BYTES, Lend, Memory, PAGE_SIZE, Prefetch, VecMemory,
+};

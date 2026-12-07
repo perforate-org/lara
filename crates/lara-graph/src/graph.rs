@@ -184,6 +184,7 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
 }
 
 mod columns;
+mod frozen;
 mod lifecycle;
 mod locate;
 mod memories;
@@ -191,6 +192,7 @@ mod node_labels;
 mod read;
 mod write;
 
+pub use frozen::FrozenGraph;
 pub use memories::{GraphMemories, Memories, MemoriesOf, MemoryRole};
 pub use read::{NeighborSet, ReadBatch};
 pub use write::DeletingSet;

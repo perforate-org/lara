@@ -1,13 +1,17 @@
 //! The memory seam: the one place bytes enter or leave the store.
 
 use crate::store::units::{ByteOffset, Overflow};
-use alloc::rc::Rc;
-use alloc::vec::Vec;
-use core::cell::RefCell;
 use core::fmt;
 use core::mem::MaybeUninit;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+
+mod bytes;
+mod frozen;
+mod vec;
+
+pub use frozen::FrozenMemory;
+pub use vec::VecMemory;
 
 /// Bytes per page; [`Memory::grow`] counts in pages.
 pub const PAGE_SIZE: u64 = 65_536;
@@ -199,166 +203,6 @@ impl fmt::Display for GrowFailed {
 
 impl core::error::Error for GrowFailed {}
 
-/// A heap-backed [`Memory`] for tests, benchmarks and in-process use. Clones share the bytes, as
-/// ic-stable-structures' `VectorMemory` does, so a graph can be reopened from a clone.
-#[derive(Clone, Debug, Default)]
-pub struct VecMemory(Rc<Heap>);
-
-#[derive(Debug, Default)]
-struct Heap {
-    bytes: RefCell<Vec<u8>>,
-    /// Pages past which growth fails (tests of out-of-memory paths).
-    #[cfg(test)]
-    cap: core::cell::Cell<Option<u64>>,
-}
-
-impl VecMemory {
-    /// An empty memory of zero pages.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Makes growth past `pages` fail.
-    #[cfg(test)]
-    pub(crate) fn cap(&self, pages: u64) {
-        self.0.cap.set(Some(pages));
-    }
-
-    #[cfg(test)]
-    fn allows(&self, total: u64) -> bool {
-        self.0.cap.get().is_none_or(|cap| total <= cap)
-    }
-
-    #[cfg(not(test))]
-    #[expect(clippy::unused_self, reason = "only tests cap growth")]
-    const fn allows(&self, _total: u64) -> bool {
-        true
-    }
-}
-
-impl Memory for VecMemory {
-    fn size(&self) -> u64 {
-        let len = u64::try_from(self.0.bytes.borrow().len()).unwrap_or(u64::MAX);
-        len / PAGE_SIZE
-    }
-
-    fn grow(&self, pages: u64) -> Result<u64, GrowFailed> {
-        let previous = self.size();
-        let failed = GrowFailed::new(previous, pages);
-        let new_len = previous
-            .checked_add(pages)
-            .filter(|&total| self.allows(total))
-            .and_then(|total| total.checked_mul(PAGE_SIZE))
-            .and_then(|bytes| usize::try_from(bytes).ok())
-            .ok_or(failed)?;
-        self.0.bytes.borrow_mut().resize(new_len, 0);
-        Ok(previous)
-    }
-
-    fn read(&self, offset: u64, buf: &mut [u8]) {
-        let bytes = self.0.bytes.borrow();
-        let source = byte_window(offset, buf.len()).and_then(|range| bytes.get(range));
-        // `Memory::read` requires an in-bounds range; violating it is a caller bug.
-        let source = source.unwrap_or_else(|| out_of_bounds(offset, buf.len()));
-        buf.copy_from_slice(source);
-    }
-
-    /// Copies straight into `buf`: zeroing it first, as the default does, cost a one-hop read
-    /// about 16 instructions of 460 (a `memset` call per bucket read).
-    #[expect(unsafe_code, reason = "a copy that initializes every byte of `buf`")]
-    fn read_uninit<'b>(&self, offset: u64, buf: &'b mut [MaybeUninit<u8>]) -> &'b mut [u8] {
-        let bytes = self.0.bytes.borrow();
-        let source = byte_window(offset, buf.len()).and_then(|range| bytes.get(range));
-        let source = source.unwrap_or_else(|| out_of_bounds(offset, buf.len()));
-        // SAFETY: `source` and `buf` are `buf.len()` bytes and do not overlap (`buf` is not the
-        // memory's own storage, which is borrowed here); the copy writes every byte of `buf`.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                source.as_ptr(),
-                buf.as_mut_ptr().cast::<u8>(),
-                buf.len(),
-            );
-            assume_init(buf)
-        }
-    }
-
-    fn write(&self, offset: u64, buf: &[u8]) {
-        let mut bytes = self.0.bytes.borrow_mut();
-        let target = byte_window(offset, buf.len()).and_then(|range| bytes.get_mut(range));
-        let target = target.unwrap_or_else(|| out_of_bounds(offset, buf.len()));
-        target.copy_from_slice(buf);
-    }
-
-    const LEND: Lend = Lend::Borrowed;
-
-    /// Lends the bytes in place: copying a bucket's slots out first cost a one-hop read about 30
-    /// instructions of 390 (the copy and the buffer it lands in).
-    fn lend<R>(&self, offset: u64, len: usize, f: impl FnOnce(&[u8]) -> R) -> R {
-        let bytes = self.0.bytes.borrow();
-        let source = byte_window(offset, len).and_then(|range| bytes.get(range));
-        f(source.unwrap_or_else(|| out_of_bounds(offset, len)))
-    }
-
-    const PREFETCH: Prefetch = if cfg!(target_arch = "x86_64") {
-        Prefetch::Hinted
-    } else {
-        Prefetch::Ignored
-    };
-
-    /// A cache-line prefetch on x86-64; nothing elsewhere. An offset past the end is no error:
-    /// a prefetch never faults.
-    fn prefetch(&self, offset: u64) {
-        #[cfg(target_arch = "x86_64")]
-        {
-            use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-            let bytes = self.0.bytes.borrow();
-            let at = usize::try_from(offset).unwrap_or(usize::MAX);
-            let line = bytes.as_ptr().wrapping_add(at).cast::<i8>();
-            #[expect(unsafe_code, reason = "a prefetch hint, which reads nothing")]
-            // SAFETY: a prefetch is a hint: it never faults and never reads into the program, so
-            // any address is sound.
-            unsafe {
-                _mm_prefetch::<_MM_HINT_T0>(line);
-            }
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        let _ = offset;
-    }
-
-    /// Cache-line prefetches on x86-64, under one borrow; nothing elsewhere.
-    fn prefetch_lines(&self, offset: u64, lines: u32) {
-        #[cfg(target_arch = "x86_64")]
-        {
-            use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-            let bytes = self.0.bytes.borrow();
-            let at = usize::try_from(offset).unwrap_or(usize::MAX);
-            let first = bytes.as_ptr().wrapping_add(at);
-            for line in 0..lines {
-                let step = usize::try_from(u64::from(line) * LINE_BYTES).unwrap_or(usize::MAX);
-                let line = first.wrapping_add(step).cast::<i8>();
-                #[expect(unsafe_code, reason = "a prefetch hint, which reads nothing")]
-                // SAFETY: as `prefetch`'s: a hint never faults, so any address is sound.
-                unsafe {
-                    _mm_prefetch::<_MM_HINT_T0>(line);
-                }
-            }
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        let _ = (offset, lines);
-    }
-}
-
-fn byte_window(offset: u64, len: usize) -> Option<core::ops::Range<usize>> {
-    let start = usize::try_from(offset).ok()?;
-    Some(start..start.checked_add(len)?)
-}
-
-#[cold]
-fn out_of_bounds(offset: u64, len: usize) -> ! {
-    panic!("memory access out of bounds: {len} bytes at offset {offset}")
-}
-
 /// Typed access to a [`Memory`]: internal callers address it with [`ByteOffset`] and grow it on
 /// write, so no caller computes page counts.
 pub(crate) struct Region<'m, M: Memory> {
@@ -467,7 +311,7 @@ pub(crate) fn zeroed(buf: &mut [MaybeUninit<u8>]) -> &mut [u8] {
     unsafe_code,
     reason = "the one conversion of written bytes to initialized ones"
 )]
-const unsafe fn assume_init(buf: &mut [MaybeUninit<u8>]) -> &mut [u8] {
+pub(crate) const unsafe fn assume_init(buf: &mut [MaybeUninit<u8>]) -> &mut [u8] {
     // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the caller guarantees every byte is
     // initialized; the borrow is carried over, so nothing else can reach `buf` meanwhile.
     unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len()) }
@@ -477,6 +321,7 @@ const unsafe fn assume_init(buf: &mut [MaybeUninit<u8>]) -> &mut [u8] {
 mod tests {
     use super::*;
     use alloc::vec;
+    use alloc::vec::Vec;
 
     #[test]
     fn region_grows_on_write_and_reads_back() {

@@ -152,6 +152,29 @@ pub const fn lara_graph::EdgeRef::position(&self) -> lara_graph::Position
 pub struct lara_graph::EdgeValue<'a>
 impl<'a> lara_graph::EdgeValue<'a>
 pub const fn lara_graph::EdgeValue<'a>::new(lara_graph::EdgeRef, &'a [u8]) -> Self
+pub struct lara_graph::FrozenGraph<L: lara_graph::Layout>
+impl<L: lara_graph::Layout> lara_graph::FrozenGraph<L>
+pub fn lara_graph::FrozenGraph<L>::copy_of<S: lara_graph::GraphMemories>(&lara_graph::Graph<S, L>) -> Self
+pub fn lara_graph::FrozenGraph<L>::thaw(self) -> lara_graph::Graph<lara_graph::VecMemory, L>
+impl<L: lara_graph::Layout> core::clone::Clone for lara_graph::FrozenGraph<L>
+pub fn lara_graph::FrozenGraph<L>::clone(&self) -> Self
+impl<L: lara_graph::Layout> core::convert::From<lara_graph::Graph<lara_graph::VecMemory, L>> for lara_graph::FrozenGraph<L>
+pub fn lara_graph::FrozenGraph<L>::from(lara_graph::Graph<lara_graph::VecMemory, L>) -> Self
+impl<L: lara_graph::Layout> core::ops::deref::Deref for lara_graph::FrozenGraph<L>
+pub type lara_graph::FrozenGraph<L>::Target = lara_graph::Graph<lara_graph::FrozenMemory, L>
+pub fn lara_graph::FrozenGraph<L>::deref(&self) -> &Self::Target
+pub struct lara_graph::FrozenMemory(_)
+impl lara_graph::Memory for lara_graph::FrozenMemory
+pub const lara_graph::FrozenMemory::LEND: lara_graph::Lend
+pub const lara_graph::FrozenMemory::PREFETCH: lara_graph::Prefetch
+pub fn lara_graph::FrozenMemory::grow(&self, u64) -> core::result::Result<u64, lara_graph::GrowFailed>
+pub fn lara_graph::FrozenMemory::lend<R>(&self, u64, usize, impl core::ops::function::FnOnce(&[u8]) -> R) -> R
+pub fn lara_graph::FrozenMemory::prefetch(&self, u64)
+pub fn lara_graph::FrozenMemory::prefetch_lines(&self, u64, u32)
+pub fn lara_graph::FrozenMemory::read(&self, u64, &mut [u8])
+pub fn lara_graph::FrozenMemory::read_uninit<'b>(&self, u64, &'b mut [core::mem::maybe_uninit::MaybeUninit<u8>]) -> &'b mut [u8]
+pub fn lara_graph::FrozenMemory::size(&self) -> u64
+pub fn lara_graph::FrozenMemory::write(&self, u64, &[u8])
 pub struct lara_graph::Graph<S: lara_graph::GraphMemories, L: lara_graph::Layout>
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
 pub fn lara_graph::Graph<S, L>::add_edge(&mut self, lara_graph::Edge<'_>) -> core::result::Result<lara_graph::Halves, lara_graph::Error>
@@ -247,6 +270,8 @@ pub fn lara_graph::Graph<S, L>::remove_edges_between(&mut self, lara_graph::Node
 impl<S: lara_graph::GraphMemories, L: lara_graph::Layout> lara_graph::Graph<S, L>
 pub fn lara_graph::Graph<S, L>::set_edge_value(&mut self, lara_graph::EdgeRef, &[u8]) -> core::result::Result<bool, lara_graph::Error>
 pub fn lara_graph::Graph<S, L>::set_edge_values(&mut self, &[lara_graph::EdgeValue<'_>]) -> core::result::Result<alloc::vec::Vec<bool>, lara_graph::BatchError>
+impl<L: lara_graph::Layout> core::convert::From<lara_graph::Graph<lara_graph::VecMemory, L>> for lara_graph::FrozenGraph<L>
+pub fn lara_graph::FrozenGraph<L>::from(lara_graph::Graph<lara_graph::VecMemory, L>) -> Self
 pub struct lara_graph::GrowFailed
 impl lara_graph::GrowFailed
 pub const fn lara_graph::GrowFailed::current_pages(&self) -> u64
@@ -395,7 +420,7 @@ pub type lara_graph::Memories<N, PG, NL, P>::NodeLabels = NL
 pub type lara_graph::Memories<N, PG, NL, P>::Nodes = N
 pub type lara_graph::Memories<N, PG, NL, P>::Pages = PG
 pub type lara_graph::Memories<N, PG, NL, P>::Proxies = P
-pub trait lara_graph::Layout: lara_graph::node::layout::sealed::Sealed + core::marker::Copy + core::cmp::Eq + core::fmt::Debug + 'static
+pub trait lara_graph::Layout: lara_graph::node::layout::sealed::Sealed + core::marker::Copy + core::cmp::Eq + core::fmt::Debug + core::marker::Send + core::marker::Sync + 'static
 impl lara_graph::Layout for lara_graph::Compact
 impl lara_graph::Layout for lara_graph::Inline
 pub trait lara_graph::Memory
@@ -409,6 +434,17 @@ pub fn lara_graph::Memory::read(&self, u64, &mut [u8])
 pub fn lara_graph::Memory::read_uninit<'b>(&self, u64, &'b mut [core::mem::maybe_uninit::MaybeUninit<u8>]) -> &'b mut [u8]
 pub fn lara_graph::Memory::size(&self) -> u64
 pub fn lara_graph::Memory::write(&self, u64, &[u8])
+impl lara_graph::Memory for lara_graph::FrozenMemory
+pub const lara_graph::FrozenMemory::LEND: lara_graph::Lend
+pub const lara_graph::FrozenMemory::PREFETCH: lara_graph::Prefetch
+pub fn lara_graph::FrozenMemory::grow(&self, u64) -> core::result::Result<u64, lara_graph::GrowFailed>
+pub fn lara_graph::FrozenMemory::lend<R>(&self, u64, usize, impl core::ops::function::FnOnce(&[u8]) -> R) -> R
+pub fn lara_graph::FrozenMemory::prefetch(&self, u64)
+pub fn lara_graph::FrozenMemory::prefetch_lines(&self, u64, u32)
+pub fn lara_graph::FrozenMemory::read(&self, u64, &mut [u8])
+pub fn lara_graph::FrozenMemory::read_uninit<'b>(&self, u64, &'b mut [core::mem::maybe_uninit::MaybeUninit<u8>]) -> &'b mut [u8]
+pub fn lara_graph::FrozenMemory::size(&self) -> u64
+pub fn lara_graph::FrozenMemory::write(&self, u64, &[u8])
 impl lara_graph::Memory for lara_graph::VecMemory
 pub const lara_graph::VecMemory::LEND: lara_graph::Lend
 pub const lara_graph::VecMemory::PREFETCH: lara_graph::Prefetch

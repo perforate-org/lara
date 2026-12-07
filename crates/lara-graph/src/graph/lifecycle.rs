@@ -9,7 +9,7 @@ use crate::graph::memories::{GraphMemories, Memories, MemoriesOf};
 use crate::node::labels::{LabelStore, MAGIC as LABELS_MAGIC};
 use crate::node::layout::Layout;
 use crate::node::store::{MAGIC as NODES_MAGIC, NodeStore, PROXIES_MAGIC};
-use crate::store::memory::{Memory, WriteError};
+use crate::store::memory::{FrozenMemory, Memory, WriteError};
 use crate::store::page_store::{self, PageStore, header};
 use crate::store::units::Overflow;
 
@@ -109,6 +109,17 @@ impl<S: GraphMemories, L: Layout> Graph<S, L> {
             Self::try_load(memories)
         } else {
             Self::try_format(memories)
+        }
+    }
+
+    /// Frozen copies of the memories.
+    pub(crate) fn freeze_memories(&self) -> MemoriesOf<FrozenMemory> {
+        let (nodes, proxies) = self.nodes.freeze();
+        Memories {
+            nodes,
+            pages: self.pages.freeze(),
+            node_labels: self.labels.freeze(),
+            proxies,
         }
     }
 
