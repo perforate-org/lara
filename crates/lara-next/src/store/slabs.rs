@@ -216,6 +216,37 @@ pub(crate) struct Slabs {
 verus! {
 
 impl Slabs {
+    /// The slabs and pages are well formed and the pages have a page to spare: what taking an
+    /// extent needs.
+    pub(crate) open spec fn ready<M>(&self, pages: &Pages, header: &Header, bytes: &Bytes<M>) -> bool {
+        &&& self.wf(header)
+        &&& pages.wf(header, bytes)
+        &&& pages.spare() >= 1
+    }
+
+    /// After taking an extent, the slabs and pages are well formed, the header changed in the
+    /// allocator's fields alone, and at most one spare page was used.
+    pub(crate) open spec fn took<M>(
+        &self,
+        pages: &Pages,
+        pages_before: &Pages,
+        header: &Header,
+        header_before: &Header,
+        bytes: &Bytes<M>,
+    ) -> bool {
+        &&& self.wf(header)
+        &&& pages.wf(header, bytes)
+        &&& header.wf()
+        &&& forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] header.value(f) == header_before.value(f)
+        &&& pages.spare() + 1 >= pages_before.spare()
+    }
+
+    /// The slabs are well formed and the header changed in field `f` alone.
+    closed spec fn moved(&self, header: &Header, header_before: &Header, f: int) -> bool {
+        &&& self.wf(header)
+        &&& header.same_but(header_before, f)
+    }
+
     /// Class `c`'s free list agrees with its tokens and the header.
     pub(crate) closed spec fn list_wf(&self, header: &Header, c: int) -> bool {
         let list = self.lists@[c];
@@ -444,16 +475,10 @@ impl Slabs {
     /// page if the class has none to carve.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
         requires
-            old(self).wf(old(header)),
-            old(pages).wf(old(header), bytes),
-            old(pages).spare() >= 1,
+            old(self).ready(old(pages), old(header), bytes),
             class.valid(),
         ensures
-            final(self).wf(final(header)),
-            final(pages).wf(final(header), bytes),
-            final(header).wf(),
-            forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
-            final(pages).spare() + 1 >= old(pages).spare(),
+            final(self).took(final(pages), old(pages), final(header), old(header), bytes),
             extent_of(extent@, r, class.id()),
     ))]
     #[expect(
@@ -507,8 +532,7 @@ impl Slabs {
             class.slab(),
             old(self).heads[class.id()] != 0,
         ensures
-            final(self).wf(final(header)),
-            final(header).same_but(old(header), field::SLAB_HEADS + class.id()),
+            final(self).moved(final(header), old(header), field::SLAB_HEADS + class.id()),
             extent_of(extent@, r, class.id()),
     ))]
     #[expect(
@@ -551,16 +575,10 @@ impl Slabs {
     /// none.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
         requires
-            old(self).wf(old(header)),
-            old(pages).wf(old(header), bytes),
-            old(pages).spare() >= 1,
+            old(self).ready(old(pages), old(header), bytes),
             class.slab(),
         ensures
-            final(self).wf(final(header)),
-            final(pages).wf(final(header), bytes),
-            final(header).wf(),
-            forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
-            final(pages).spare() + 1 >= old(pages).spare(),
+            final(self).took(final(pages), old(pages), final(header), old(header), bytes),
             extent_of(extent@, r, class.id()),
     ))]
     #[expect(
@@ -595,9 +613,7 @@ impl Slabs {
     /// Gives `class` a page to carve.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
-            old(self).wf(old(header)),
-            old(pages).wf(old(header), bytes),
-            old(pages).spare() >= 1,
+            old(self).ready(old(pages), old(header), bytes),
             class.slab(),
             old(self).bumps[class.id()] == 0,
         ensures
@@ -649,8 +665,7 @@ impl Slabs {
             class.slab(),
             old(self).bumps[class.id()] != 0,
         ensures
-            final(self).wf(final(header)),
-            final(header).same_but(old(header), field::SLAB_BUMPS + class.id()),
+            final(self).moved(final(header), old(header), field::SLAB_BUMPS + class.id()),
             extent_of(extent@, r, class.id()),
     ))]
     #[expect(
