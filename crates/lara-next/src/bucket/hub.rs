@@ -66,13 +66,13 @@ use crate::edge::Width;
 use crate::le;
 #[cfg(verus_keep_ghost)]
 use crate::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
-use crate::store::{Class, PAGE, Store};
+use crate::store::{PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use edits::*;
-use grow::insert_in_hub;
+use grow::{insert_in_hub, new_hub};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use model::*;
@@ -718,28 +718,7 @@ impl Bucket {
         (at, array_values, n): (u64, u64, u32),
         width: usize,
     ) {
-        let leaf = store.take(Class::PAGE);
-        let directory = store.take(Class::PAGE);
-        let len = index(n);
-        if let Some(bytes) = scratch.one.get_mut(..len * 4) {
-            store.read(at, bytes);
-            store.write(leaf, bytes);
-        }
-        if width > 0
-            && let Some(bytes) = scratch.one.get_mut(..len * width)
-        {
-            store.read(array_values, bytes);
-            store.write(values_of(leaf, width), bytes);
-        }
-        let fence = word(store, leaf);
-        set_header(store, directory, 1, 0);
-        Entry {
-            fence,
-            leaf,
-            sorted: n,
-            tail: 0,
-        }
-        .write(store, directory, 0);
+        let directory = new_hub(store, scratch, (at, array_values), n, width);
         self.head.tier = Tier::Hub {
             count: n,
             directory,
