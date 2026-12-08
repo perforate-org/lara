@@ -1394,17 +1394,16 @@ impl Slabs {
         let len = bytes.len();
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
         let claimed = claims.claim(bump, rest);
-        if !claimed {
-            return false;
-        }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert((bump + rest) % 4096 == 0) by (nonlinear_arith)
-                requires rest == 4096 - bump % 4096;
-            assert(bump + rest <= len);
-            self.carved.borrow_mut().tracked_insert(class.id(), span);
+            if claimed {
+                assert((bump + rest) % 4096 == 0) by (nonlinear_arith)
+                    requires rest == 4096 - bump % 4096;
+                assert(bump + rest <= len);
+                self.carved.borrow_mut().tracked_insert(class.id(), span);
+            }
         }
-        true
+        claimed
     }
 }
 

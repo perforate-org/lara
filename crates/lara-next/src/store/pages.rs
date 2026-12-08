@@ -808,18 +808,17 @@ impl Pages {
             next = u64::from(after);
             i += 1;
         }
-        if next != 0 {
-            return false;
-        }
         #[cfg(verus_keep_ghost)]
         proof! {
             self.list = Ghost(list);
             tracked_swap(self.free.borrow_mut(), &mut free);
-            assert forall|j: int| 0 <= j < list.len() implies #[trigger] list[j] != 0
-                && link(self.free@[list[j]]) == next_of(list, j) by {
+            if next == 0 {
+                assert forall|j: int| 0 <= j < list.len() implies #[trigger] list[j] != 0
+                    && link(self.free@[list[j]]) == next_of(list, j) by {
+                }
             }
         }
-        true
+        next == 0
     }
 }
 
