@@ -12,10 +12,11 @@ use crate::bucket::merge::{
     named,
 };
 use crate::bucket::run::{
-    kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of, zip,
+    arrays_wf, kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of,
+    vals_of, zip,
 };
 use crate::bucket::search::{run_ascending, word_of};
-use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, page_spec};
+use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, Want, page_spec};
 use crate::edge::MAX_WIDTH;
 use crate::le;
 use crate::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
@@ -1011,6 +1012,35 @@ pub(in crate::bucket) proof fn lemma_leaf(width: int, i: int)
             0 <= width <= 16, 0 <= i <= cap, PAGE == 4096;
 }
 
+
+/// No edge of the leaf of `e` is one `want` admits for `target`.
+pub(in crate::bucket) open spec fn lacks_wanted<M>(store: &Store<M>, e: Entry, width: int, want: Want<'_>, target: u32) -> bool {
+    forall|i: int| 0 <= i < e.sorted + e.tail ==> !want.admits(#[trigger] leaf_edges(store, e, width)[i], target)
+}
+
+/// A leaf holding an edge `want` admits for `target` holds `target`.
+pub(in crate::bucket) proof fn lemma_wanted_targets<M>(store: &Store<M>, top: int, width: int, want: Want<'_>, target: u32, m: int)
+    requires
+        0 <= m < hub_leaves(store, top).len(),
+        !lacks_wanted(store, hub_leaves(store, top)[m], width, want, target),
+    ensures
+        hub_targets(store, top, width)[m].contains(target),
+{
+    let e = hub_leaves(store, top)[m];
+    let i = choose|i: int| 0 <= i < e.sorted + e.tail && want.admits(#[trigger] leaf_edges(store, e, width)[i], target);
+    let ts = hub_targets(store, top, width)[m];
+    assert(ts[i] == leaf_edges(store, e, width)[i].0);
+}
+
+/// The leaf of `e` holds a run of its edges.
+pub(in crate::bucket) proof fn lemma_leaf_arrays<M>(store: &Store<M>, e: Entry, width: int)
+    requires
+        leaf_ok(store, e, width),
+    ensures
+        arrays_wf(store, leaf_arrays(e.leaf, width), e.sorted + e.tail, width),
+{
+    lemma_leaf(width, e.sorted + e.tail);
+}
 
 /// The index of the path's directory in [`tables`].
 pub(super) open spec fn path_r(p: Path) -> int {

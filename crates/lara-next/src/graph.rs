@@ -1,6 +1,6 @@
 //! The graph: nodes, and labeled edges kept in buckets sorted by their other end.
 
-use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Visit};
+use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Visit, Want};
 use crate::edge::{Direction, Key, Label, NodeId, Width};
 use crate::error::{Error, OpenError};
 use crate::labels::Labels;
@@ -217,11 +217,17 @@ impl<M: Memory> Graph<M> {
         let Some(mut out) = self.bucket(source, Key::new(label, Direction::Out)) else {
             return false;
         };
-        if !out.remove(&mut self.store, &mut self.scratch, target.index(), width) {
+        let Some(spot) = out.find(&self.store, target.index(), Want::Target) else {
             return false;
-        }
-        if let Some(mut into) = self.bucket(target, Key::new(label, Direction::In)) {
-            into.remove(&mut self.store, &mut self.scratch, source.index(), width);
+        };
+        let mut room = [0; 16];
+        let value = room.get_mut(..width.len()).unwrap_or_default();
+        out.read(&self.store, spot, value);
+        out.remove(&mut self.store, &mut self.scratch, spot, width);
+        if let Some(mut into) = self.bucket(target, Key::new(label, Direction::In))
+            && let Some(spot) = into.find(&self.store, source.index(), Want::Edge(value))
+        {
+            into.remove(&mut self.store, &mut self.scratch, spot, width);
         }
         true
     }
@@ -281,11 +287,17 @@ impl<M: Memory> Graph<M> {
         let Some(mut out) = self.bucket(source, Key::new(label, Direction::Out)) else {
             return Ok(false);
         };
-        if !out.set_value(&mut self.store, target.index(), value) {
+        let Some(spot) = out.find(&self.store, target.index(), Want::Target) else {
             return Ok(false);
-        }
-        if let Some(mut into) = self.bucket(target, Key::new(label, Direction::In)) {
-            into.set_value(&mut self.store, source.index(), value);
+        };
+        let mut room = [0; 16];
+        let was = room.get_mut(..value.len()).unwrap_or_default();
+        out.read(&self.store, spot, was);
+        out.set(&mut self.store, spot, value);
+        if let Some(mut into) = self.bucket(target, Key::new(label, Direction::In))
+            && let Some(spot) = into.find(&self.store, source.index(), Want::Edge(was))
+        {
+            into.set(&mut self.store, spot, value);
         }
         Ok(true)
     }

@@ -373,3 +373,48 @@ fn parallel_edges_span_leaves_and_directories() {
     }
     assert_eq!(g.degree(hub, label(3), Direction::Out), 0);
 }
+
+/// The edges out of `s` and into each of `ts`, with values, each sorted.
+fn both_halves(g: &Graph<VecMemory>, s: NodeId, ts: &[NodeId]) -> [Vec<(u32, Vec<u8>)>; 2] {
+    let mut out = Vec::new();
+    g.visit_values(s, label(1), Direction::Out, |t, v| {
+        out.push((t.index(), v.to_vec()));
+    });
+    let mut into = Vec::new();
+    for &t in ts {
+        g.visit_values(t, label(1), Direction::In, |_, v| {
+            into.push((t.index(), v.to_vec()));
+        });
+    }
+    out.sort();
+    into.sort();
+    [out, into]
+}
+
+/// Parallel edges of differing values: removing or rewriting one changes the same edge at both
+/// ends, so that the edges out of a node and into its neighbours stay one multiset.
+#[test]
+fn parallel_edges_of_differing_values_stay_paired() {
+    let mut g = Graph::new(VecMemory::new()).unwrap();
+    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
+    let s = g.add_node().unwrap();
+    let ts: Vec<NodeId> = (0..40).map(|_| g.add_node().unwrap()).collect();
+    let mut rng = Rng(9);
+    for round in 0..4000_u64 {
+        let t = ts[usize::try_from(rng.below(40)).unwrap()];
+        match rng.below(4) {
+            0 | 1 => g
+                .add_edge_with(s, label(1), t, &round.to_le_bytes())
+                .unwrap(),
+            2 => {
+                g.remove_edge(s, label(1), t);
+            }
+            _ => {
+                g.set_edge_value(s, label(1), t, &(round << 20).to_le_bytes())
+                    .unwrap();
+            }
+        }
+        let [out, into] = both_halves(&g, s, &ts);
+        assert_eq!(out, into, "round {round}");
+    }
+}

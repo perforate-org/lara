@@ -17,7 +17,7 @@ use super::model::{
     bucket_ok, bucket_set, lemma_changed_in, lemma_changed_sits, lemma_saved_in, took_edge,
 };
 use super::run::Stop;
-use super::{Bucket, Tier, array, index};
+use super::{Bucket, Tier, Want, array, index, same};
 #[cfg(verus_keep_ghost)]
 use super::{
     Head, Held, Place, Slot, changed, in_place, lemma_changed, lemma_saved_apart,
@@ -897,18 +897,28 @@ impl Bucket {
         }
     }
 
-    /// The index of an edge to `target` in an inline bucket, if there is one.
+    /// The index of an edge `want` admits to `target` in an inline bucket, if there is one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>
         requires
             self.head_of().tier is Inline,
+            width.size() <= MAX_WIDTH,
             self.head_of().fits(self.place_of().slot_of()),
+            self.head_of().laid(self.place_of().slot_of(), width),
+            want.wide(width.size() as int),
         ensures
             match r {
-                Some(k) => k < self.edges_of(width).len() && self.edges_of(width)[k as int].0 == target,
-                None => forall|k: int| 0 <= k < self.edges_of(width).len() ==> #[trigger] self.edges_of(width)[k].0 != target,
+                Some(k) => k < self.edges_of(width).len() && want.admits(self.edges_of(width)[k as int], target),
+                None => forall|k: int| 0 <= k < self.edges_of(width).len() ==> !want.admits(#[trigger] self.edges_of(width)[k], target),
             },
     ))]
-    pub(super) fn find_inline(&self, target: u32) -> Option<u32> {
+    // `n` is below 256, so its indices are too.
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "Verus has no specification of `u32::try_from(usize)`; below 256"
+    )]
+    #[inline]
+    pub(super) fn find_inline(&self, target: u32, want: Want<'_>) -> Option<u32> {
         let (count, data) = match self.head.tier {
             Tier::Inline { count, data } => (count, data),
             Tier::Array { .. } | Tier::Hub { .. } => return None,
@@ -929,17 +939,82 @@ impl Bucket {
                 lemma_prefix_words(data@, n as int, k as int);
             }
         }
-        if k < n {
-            // `n` is below 256, so `k` is too.
-            #[expect(
-                clippy::as_conversions,
-                reason = "Verus has no specification of `u32::try_from(usize)`"
-            )]
-            #[expect(clippy::cast_possible_truncation, reason = "below 256")]
-            Some(k as u32)
-        } else {
-            None
+        if k >= n {
+            return None;
         }
+        let value = match want {
+            Want::Target => return Some(k as u32),
+            Want::Edge(value) => value,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost edges = self.edges_of(width);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(want == Want::Edge(value));
+        }
+        let w = value.len();
+        let values = self.slot().cap_bytes(w);
+        let mut i = k;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < k implies #[trigger] edges[j] != (target, value@) by {
+                assert(edges[j].0 != target);
+            }
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.head_of().tier is Inline,
+                width.size() <= MAX_WIDTH,
+                self.head_of().fits(self.place_of().slot_of()),
+                self.head_of().laid(self.place_of().slot_of(), width),
+                self.head_of().tier matches Tier::Inline { count: c, data: d } && c == count && d == data,
+                edges == self.edges_of(width),
+                n == count,
+                n == edges.len(),
+                4 * n <= DATA,
+                w == width.size(),
+                value@.len() == w,
+                values as int == self.place_of().slot_of().values_at(w as int),
+                want == Want::Edge(value),
+                k <= i <= n,
+                forall|j: int| 0 <= j < i ==> #[trigger] edges[j] != (target, value@),
+            decreases n - i,
+        ))]
+        while i < n {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let slot = self.place.slot_of();
+                self.head.lemma_inline(slot, width);
+                lemma_prefix_words(data@, n as int, i as int);
+                slot.lemma_room(count as int, w as int);
+                lemma_stride(w as int, i as int, count as int);
+                assert(w * i == i * w && w * count == count * w) by (nonlinear_arith);
+            }
+            if word_at(&data, i) == target && same(le::slice(&data, values + i * w, w), value) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(le::window(data@, (values + i * w) as int, w as int) =~= edges[i as int].1);
+                    assert(edges[i as int] == (target, value@));
+                }
+                return Some(i as u32);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if key_of(data@, i as int) == target {
+                    assert(le::window(data@, (values + i * w) as int, w as int) =~= edges[i as int].1);
+                }
+            }
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < n implies !want.admits(#[trigger] edges[j], target) by {
+                assert(edges[j] != (target, value@));
+            }
+        }
+        None
     }
 }
 
@@ -1008,6 +1083,7 @@ impl Bucket {
             self.head_of().tier matches Tier::Inline { count, .. } && i < count,
         ensures
             final(out)@ == self.edges_of(width)[i as int].1,
+            final(out)@.len() == width.size(),
     ))]
     pub(super) fn value_inline(&self, i: u32, out: &mut [u8]) {
         let data = match self.head.tier {

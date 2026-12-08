@@ -14,7 +14,7 @@ use super::pairs;
 use super::run;
 #[cfg(verus_keep_ghost)]
 use super::run::{arrays_wf, lemma_same_edges, run_edges};
-use super::{ARRAY_MAX, Bucket, Scratch, Tier};
+use super::{ARRAY_MAX, Bucket, Scratch, Tier, Want};
 #[cfg(verus_keep_ghost)]
 use super::{
     Head, Place, changed, in_place, kept_but, lemma_changed, lemma_saved_apart,
@@ -895,23 +895,30 @@ impl Bucket {
         }
     }
 
-    /// The index of an edge to `target` in an array, if there is one.
+    /// The index of an edge `want` admits to `target` in an array, if there is one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>
         requires
             store.wf(),
             array_ok(store, self.head_of(), width.size() as int),
+            want.wide(width.size() as int),
         ensures
             ({
                 let edges = array_edges(store, self.head_of(), width.size() as int);
                 match r {
-                    Some(k) => k < edges.len() && edges[k as int].0 == target,
-                    None => forall|k: int| 0 <= k < edges.len() ==> #[trigger] edges[k].0 != target,
+                    Some(k) => k < edges.len() && want.admits(edges[k as int], target),
+                    None => forall|k: int| 0 <= k < edges.len() ==> !want.admits(#[trigger] edges[k], target),
                 }
             }),
     ))]
-    pub(super) fn find_array<M: Memory>(&self, store: &Store<M>, target: u32) -> Option<u32> {
-        let (count, at) = match self.head.tier {
-            Tier::Array { count, at, .. } => (count, at),
+    #[inline]
+    pub(super) fn find_array<M: Memory>(
+        &self,
+        store: &Store<M>,
+        target: u32,
+        want: Want<'_>,
+    ) -> Option<u32> {
+        let (count, class, at) = match self.head.tier {
+            Tier::Array { count, class, at } => (count, class, at),
             Tier::Inline { .. } | Tier::Hub { .. } => return None,
         };
         #[cfg(verus_keep_ghost)]
@@ -920,7 +927,21 @@ impl Bucket {
             lemma_arrays(store, self.head, w, count as int);
             run::lemma_sorted_run(store, arrays_of(self.head, w), count as int, w);
         }
-        run::find(store, at, u32::from(count), target)
+        match want {
+            Want::Target => run::find(store, at, u32::from(count), target),
+            Want::Edge(value) => {
+                let arrays = (at, values_of(class, at, value.len()));
+                let found = run::find_edge(store, arrays, u32::from(count), target, value);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let edges = array_edges(store, self.head, width.size() as int);
+                    assert(arrays == arrays_of(self.head, width.size() as int));
+                    assert forall|k: int| 0 <= k < count
+                        implies #[trigger] edges[k] == run::edge_at(store, arrays, k, width.size() as int) by {}
+                }
+                found
+            }
+        }
     }
 
     /// Reads the value of edge `i` of an array into `out`.

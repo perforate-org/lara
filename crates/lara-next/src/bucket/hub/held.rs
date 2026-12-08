@@ -7,7 +7,7 @@ use super::shape::*;
 use super::{Entry, Path};
 use crate::bucket::head::FULL;
 use crate::bucket::search::word_of;
-use crate::bucket::{DIRECTORY_MAX, Head, Place, Spot, Tier, in_place, kept_but};
+use crate::bucket::{DIRECTORY_MAX, Head, Place, Spot, Tier, Want, in_place, kept_but};
 use crate::store::{PAGE, Store, bytes_of};
 use vstd::prelude::*;
 
@@ -150,26 +150,24 @@ pub(in crate::bucket) proof fn lemma_spot_held<M>(store: &Store<M>, top: int, sp
     }
 }
 
-/// A hub none of whose leaves holds `target` holds no edge to it.
-pub(in crate::bucket) proof fn lemma_none_held<M>(store: &Store<M>, top: int, width: int, target: u32)
+/// A hub none of whose leaves holds an edge `want` admits for `target` holds none.
+pub(in crate::bucket) proof fn lemma_none_held<M>(store: &Store<M>, top: int, width: int, want: Want<'_>, target: u32)
     requires
-        forall|i: int| 0 <= i < hub_leaves(store, top).len() ==> !(#[trigger] hub_targets(store, top, width)[i]).contains(target),
+        forall|i: int| 0 <= i < hub_leaves(store, top).len()
+            ==> #[trigger] lacks_wanted(store, hub_leaves(store, top)[i], width, want, target),
     ensures
-        forall|k: int| 0 <= k < hub_edges(store, top, width).len() ==> #[trigger] hub_edges(store, top, width)[k].0 != target,
+        forall|k: int| 0 <= k < hub_edges(store, top, width).len() ==> !want.admits(#[trigger] hub_edges(store, top, width)[k], target),
 {
     let leaves = hub_leaves(store, top);
     let seqs = leaves.map_values(|f: Entry| leaf_edges(store, f, width));
-    assert forall|k: int| 0 <= k < hub_edges(store, top, width).len() implies #[trigger] hub_edges(store, top, width)[k].0 != target by {
+    assert forall|k: int| 0 <= k < hub_edges(store, top, width).len() implies !want.admits(#[trigger] hub_edges(store, top, width)[k], target) by {
         let x = hub_edges(store, top, width)[k];
         assert(seqs.flatten().contains(x));
         lemma_flat_has(seqs, x);
         let i = choose|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x);
         let j = choose|j: int| 0 <= j < seqs[i].len() && seqs[i][j] == x;
-        let ts = hub_targets(store, top, width)[i];
-        assert(ts[j] == x.0);
-        if x.0 == target {
-            assert(ts.contains(target));
-        }
+        assert(lacks_wanted(store, leaves[i], width, want, target));
+        assert(leaf_edges(store, leaves[i], width)[j] == x);
     }
 }
 
@@ -353,6 +351,29 @@ pub(in crate::bucket) proof fn lemma_hub_wide<M>(store: &Store<M>, top: int, wid
         let i = choose|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x);
         let j = choose|j: int| 0 <= j < seqs[i].len() && seqs[i][j] == x;
         assert(seqs[i] == leaf_edges(store, leaves[i], width));
+    }
+}
+
+} // verus!
+
+verus! {
+
+/// The edge at a spot of a hub is one the hub holds, its value `width` bytes.
+pub(in crate::bucket) proof fn lemma_spot_in<M>(store: &Store<M>, head: Head, spot: Spot, width: int)
+    requires
+        hub_held(store, head, width),
+        hub_spot(store, head, spot),
+    ensures
+        hub_edges_of(store, head, width).contains(spot_edge(store, spot, width)),
+        spot_edge(store, spot, width).1.len() == width,
+{
+    let path = lemma_spot_leaf(store, head, spot, width);
+    if let (Tier::Hub { count, directory: top }, Spot::Leaf { directory, entry, index, .. }) = (head.tier, spot) {
+        lemma_path(store, top as int, count as int, width, path);
+        let e = entry_in(store, directory as int, entry as int);
+        let i = path_pos(store, top as int, path);
+        assert(hub_leaves(store, top as int)[i] == e);
+        lemma_spot_held(store, top as int, spot, width);
     }
 }
 

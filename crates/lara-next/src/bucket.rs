@@ -16,7 +16,7 @@ use crate::edge::MAX_WIDTH;
 use crate::edge::{Key, Width};
 use crate::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::u32_of;
+use crate::le::{u32_of, u64_bytes, u64_of};
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
@@ -59,6 +59,10 @@ const TAIL: u32 = 64;
 /// [`TAIL`], as a buffer length.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const TAIL_ROOM: usize = 64;
+
+/// [`crate::edge::MAX_WIDTH`], as a buffer length: room for any value.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const MAX_VALUE: usize = 16;
 
 /// Bytes of a directory page before its entries: the number of leaves.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -169,10 +173,23 @@ pub(crate) struct Bucket {
     head: Head,
 }
 
+/// Which edges a search finds: any to the target, or only one carrying a value too.
+///
+/// An edge's two halves are found apart, at each end; with parallel edges of differing values,
+/// the second half is looked up by the value the first carries, so that both are of one edge.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Want<'a> {
+    /// Any edge to the target.
+    Target,
+    /// An edge to the target carrying this value.
+    Edge(&'a [u8]),
+}
+
 /// Where one edge of a bucket is.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug)]
-enum Spot {
+pub(crate) enum Spot {
     /// At this index of an inline or array bucket.
     Index(u32),
     /// In a hub's leaf.
@@ -233,6 +250,19 @@ pub(crate) open spec fn pairs(targets: Seq<u8>, values: Seq<u8>, width: int) -> 
         (targets.len() / 4) as nat,
         |k: int| (u32_of(targets.subrange(4 * k, 4 * k + 4)), values.subrange(width * k, width * k + width)),
     )
+}
+
+impl Want<'_> {
+    /// Edge `e` is one the search for `target` finds.
+    pub(crate) open spec fn admits(self, e: (u32, Seq<u8>), target: u32) -> bool {
+        &&& e.0 == target
+        &&& self matches Want::Edge(v) ==> e.1 == v@
+    }
+
+    /// The value sought, if any, is `width` bytes.
+    pub(crate) open spec fn wide(self, width: int) -> bool {
+        self matches Want::Edge(v) ==> v@.len() == width
+    }
 }
 
 /// The edges are in ascending order of their targets.
@@ -644,49 +674,212 @@ impl Bucket {
     }
 }
 
-impl Bucket {}
-
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
-    /// Removes one edge to `target`, if there is one.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>
+    /// Where an edge `want` admits to `target` is, if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+            want.wide(width.size() as int),
+        ensures
+            match r {
+                Some(spot) => {
+                    &&& self.spot_in(store, spot, width)
+                    &&& want.admits(self.edge_in(store, spot, width), target)
+                    &&& self.edges_in(store, width).contains(self.edge_in(store, spot, width))
+                },
+                None => forall|k: int| 0 <= k < self.edges_in(store, width).len()
+                    ==> !want.admits(#[trigger] self.edges_in(store, width)[k], target),
+            },
+    ))]
+    pub(crate) fn find<M: Memory>(
+        &self,
+        store: &Store<M>,
+        target: u32,
+        want: Want<'_>,
+    ) -> Option<Spot> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, width);
+        }
+        match self.head.tier {
+            Tier::Inline { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width));
+                let i = self.find_inline(target, want)?;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(self.edges_of(width)[i as int] == spot_of(store, *self, Spot::Index(i), width));
+                }
+                Some(Spot::Index(i))
+            }
+            Tier::Array { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width));
+                let i = self.find_array(store, target, want)?;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let edges = bucket_edges(store, *self, width);
+                    assert(edges[i as int] == spot_of(store, *self, Spot::Index(i), width));
+                }
+                Some(Spot::Index(i))
+            }
+            Tier::Hub { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width.size() as int));
+                self.find_hub(store, target, want)
+            }
+        }
+    }
+
+    /// Whether the bucket holds an edge to `target`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+        ensures
+            r == exists|k: int| 0 <= k < self.edges_in(store, width).len()
+                && #[trigger] self.edges_in(store, width)[k].0 == target,
+    ))]
+    pub(crate) fn contains<M: Memory>(&self, store: &Store<M>, target: u32) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let found = self.find(store, target, Want::Target);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let edges = self.edges_in(store, width);
+            if let Some(spot) = found {
+                let k = choose|k: int| 0 <= k < edges.len() && edges[k] == self.edge_in(store, spot, width);
+                assert(edges[k].0 == target);
+            } else {
+                assert forall|k: int| 0 <= k < edges.len() implies #[trigger] edges[k].0 != target by {
+                    assert(!Want::Target.admits(edges[k], target));
+                }
+            }
+        }
+        found.is_some()
+    }
+
+    /// Reads the value of the edge at `spot` into `out` (the label's width).
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+            self.spot_in(store, spot, width),
+            old(out)@.len() == width.size(),
+        ensures
+            final(out)@ == self.edge_in(store, spot, width).1,
+    ))]
+    #[inline]
+    pub(crate) fn read<M: Memory>(&self, store: &Store<M>, spot: Spot, out: &mut [u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, width);
+            lemma_spot_listed(store, node, *self, spot, width);
+        }
+        if out.is_empty() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(spot_of(store, *self, spot, width).1 =~= out@);
+            }
+            return;
+        }
+        match (self.head.tier, spot) {
+            (Tier::Inline { .. }, Spot::Index(i)) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.head.lemma_inline(self.place.slot_of(), width);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width));
+                self.value_inline(i, out);
+            }
+            (Tier::Array { .. }, Spot::Index(i)) => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width));
+                self.value_array(store, i, out);
+            }
+            (_, Spot::Leaf { .. }) => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(self.head), Ghost(width.size() as int));
+                hub::read_spot(store, spot, out);
+            }
+            (Tier::Hub { .. }, Spot::Index(_)) => {}
+        }
+    }
+
+    /// Reads the value of an edge to `target` into `out` (the label's width), if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+            old(out)@.len() == width.size(),
+        ensures
+            r == exists|k: int| 0 <= k < self.edges_in(store, width).len()
+                && #[trigger] self.edges_in(store, width)[k].0 == target,
+            r ==> exists|e: (u32, Seq<u8>)| #[trigger] self.edges_in(store, width).contains(e) && e.0 == target
+                && e.1 == final(out)@,
+            !r ==> final(out)@ == old(out)@,
+    ))]
+    pub(crate) fn value<M: Memory>(&self, store: &Store<M>, target: u32, out: &mut [u8]) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let found = self.find(store, target, Want::Target);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let edges = self.edges_in(store, width);
+            if found.is_none() {
+                assert forall|k: int| 0 <= k < edges.len() implies #[trigger] edges[k].0 != target by {
+                    assert(!Want::Target.admits(edges[k], target));
+                }
+            }
+        }
+        let Some(spot) = found else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        self.read(store, spot, out);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let edges = self.edges_in(store, width);
+            let e = self.edge_in(store, spot, width);
+            let k = choose|k: int| 0 <= k < edges.len() && edges[k] == e;
+            assert(edges[k].0 == target);
+        }
+        true
+    }
+
+    /// Removes the edge at `spot`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
         requires
             old(store).wf(),
             old(scratch).ready(),
             old(self).ok(old(store), node, width),
+            old(self).spot_in(old(store), spot, width),
         ensures
             final(store).spare() == old(store).spare(),
             final(scratch).ready(),
-            r == exists|k: int| 0 <= k < old(self).edges_in(old(store), width).len()
-                && #[trigger] old(self).edges_in(old(store), width)[k].0 == target,
-            r ==> final(self).edited_from(final(store), old(store), node, *old(self), width),
-            r ==> exists|e: (u32, Seq<u8>)| #[trigger] old(self).edges_in(old(store), width).contains(e) && e.0 == target
-                && final(self).edges_in(final(store), width).to_multiset()
-                    == old(self).edges_in(old(store), width).to_multiset().remove(e),
-            !r ==> *final(self) == *old(self) && *final(store) == *old(store),
+            final(self).edited_from(final(store), old(store), node, *old(self), width),
+            final(self).edges_in(final(store), width).to_multiset()
+                == old(self).edges_in(old(store), width).to_multiset().remove(old(self).edge_in(old(store), spot, width)),
     ))]
     pub(crate) fn remove<M: Memory>(
         &mut self,
         store: &mut Store<M>,
         scratch: &mut Scratch,
-        target: u32,
+        spot: Spot,
         width: Width,
-    ) -> bool {
+    ) {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_model(store, node, width);
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node), Ghost(width));
-        let found = self.find(store, target);
-        let Some(spot) = found else {
-            return false;
-        };
-        #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost was = *self;
             let ghost edges = bucket_edges(old(store), was, width);
-            let ghost e = spot_of(old(store), was, spot, width);
             let ghost region = bucket_set(old(store), was);
         }
         match (self.head.tier, spot) {
@@ -726,122 +919,45 @@ impl Bucket {
                     lemma_changed_sits(store, old(store), node, *self, region);
                 }
             }
-            (Tier::Inline { .. } | Tier::Array { .. }, Spot::Leaf { .. }) => return false,
+            (Tier::Inline { .. } | Tier::Array { .. }, Spot::Leaf { .. }) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(false);
+                }
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof! {
             broadcast use vstd::seq_lib::group_to_multiset_ensures;
             self.lemma_model(store, node, width);
             self.lemma_edited(store, old(store), node, was, width);
-            let k = choose|k: int| 0 <= k < edges.len() && edges[k] == e;
-            assert(edges[k].0 == target);
-            assert(edges.contains(e) && e.0 == target);
         }
-        true
     }
 
-    /// Reads the value of an edge to `target` into `out` (the label's width), if there is one.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
-        requires
-            store.wf(),
-            self.ok(store, node, width),
-            old(out)@.len() == width.size(),
-        ensures
-            r == exists|k: int| 0 <= k < self.edges_in(store, width).len()
-                && #[trigger] self.edges_in(store, width)[k].0 == target,
-            r ==> exists|e: (u32, Seq<u8>)| #[trigger] self.edges_in(store, width).contains(e) && e.0 == target
-                && e.1 == final(out)@,
-            !r ==> final(out)@ == old(out)@,
-    ))]
-    pub(crate) fn value<M: Memory>(&self, store: &Store<M>, target: u32, out: &mut [u8]) -> bool {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            self.lemma_model(store, node, width);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node), Ghost(width));
-        let found = self.find(store, target);
-        let Some(spot) = found else {
-            return false;
-        };
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost edges = bucket_edges(store, *self, width);
-            let ghost e = spot_of(store, *self, spot, width);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let k = choose|k: int| 0 <= k < edges.len() && edges[k] == e;
-            assert(edges[k].0 == target);
-            lemma_values_wide(store, node, *self, width);
-            assert(e.1.len() == width.size());
-        }
-        if out.is_empty() {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(e.1 =~= out@);
-            }
-            return true;
-        }
-        match (self.head.tier, spot) {
-            (Tier::Inline { .. }, Spot::Index(i)) => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    self.head.lemma_inline(self.place.slot_of(), width);
-                }
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(width));
-                self.value_inline(i, out);
-            }
-            (Tier::Array { .. }, Spot::Index(i)) => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(width));
-                self.value_array(store, i, out);
-            }
-            (_, Spot::Leaf { .. }) => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(self.head), Ghost(width.size() as int));
-                hub::read_spot(store, spot, out);
-            }
-            (Tier::Hub { .. }, Spot::Index(_)) => return false,
-        }
-        true
-    }
-
-    /// Writes `value` to one edge to `target`, if there is one.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+    /// Writes `value` to the edge at `spot`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             old(store).wf(),
             old(self).ok(old(store), node, width),
             old(self).stored_in(old(store), node),
+            old(self).spot_in(old(store), spot, width),
             value@.len() == width.size(),
         ensures
             final(store).spare() == old(store).spare(),
-            r == exists|k: int| 0 <= k < old(self).edges_in(old(store), width).len()
-                && #[trigger] old(self).edges_in(old(store), width)[k].0 == target,
-            r ==> final(self).edited_from(final(store), old(store), node, *old(self), width),
-            r ==> exists|e: (u32, Seq<u8>)| #[trigger] old(self).edges_in(old(store), width).contains(e) && e.0 == target
-                && final(self).edges_in(final(store), width).to_multiset()
-                    == old(self).edges_in(old(store), width).to_multiset().remove(e).insert((target, value@)),
-            !r ==> *final(self) == *old(self) && *final(store) == *old(store),
+            final(self).edited_from(final(store), old(store), node, *old(self), width),
+            ({
+                let e = old(self).edge_in(old(store), spot, width);
+                final(self).edges_in(final(store), width).to_multiset()
+                    == old(self).edges_in(old(store), width).to_multiset().remove(e).insert((e.0, value@))
+            }),
     ))]
-    pub(crate) fn set_value<M: Memory>(
-        &mut self,
-        store: &mut Store<M>,
-        target: u32,
-        value: &[u8],
-    ) -> bool {
+    pub(crate) fn set<M: Memory>(&mut self, store: &mut Store<M>, spot: Spot, value: &[u8]) {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_model(store, node, width);
             self.lemma_edited(store, store, node, *self, width);
+            lemma_spot_listed(store, node, *self, spot, width);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node), Ghost(width));
-        let found = self.find(store, target);
-        let Some(spot) = found else {
-            return false;
-        };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost was = *self;
@@ -849,25 +965,18 @@ impl Bucket {
             let ghost e = spot_of(old(store), was, spot, width);
             let ghost region = bucket_set(old(store), was);
         }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let k = choose|k: int| 0 <= k < edges.len() && edges[k] == e;
-            assert(edges[k].0 == target);
-            lemma_values_wide(old(store), node, was, width);
-            assert(e.1.len() == width.size());
-        }
         if value.is_empty() {
             #[cfg(verus_keep_ghost)]
             proof! {
                 broadcast use vstd::seq_lib::group_to_multiset_ensures;
                 broadcast use vstd::multiset::group_multiset_axioms;
-                assert(e == (target, value@));
+                assert(e == (e.0, value@));
                 let m = edges.to_multiset();
                 assert(m.count(e) > 0);
                 assert(m.remove(e).insert(e) =~= m);
                 lemma_kept_changed(store, store, node, *self, region);
             }
-            return true;
+            return;
         }
         match (self.head.tier, spot) {
             (Tier::Inline { .. }, Spot::Index(i)) => {
@@ -881,7 +990,7 @@ impl Bucket {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.head.lemma_inline(self.place.slot_of(), width);
-                    let after = edges.update(i as int, (target, value@));
+                    let after = edges.update(i as int, (e.0, value@));
                     assert forall|a: int, b: int| 0 <= a <= b < after.len() implies #[trigger] after[a].0 <= #[trigger] after[b].0 by {
                         assert(after[a].0 == edges[a].0 && after[b].0 == edges[b].0);
                     }
@@ -909,7 +1018,12 @@ impl Bucket {
                     lemma_changed_sits(store, old(store), node, *self, region);
                 }
             }
-            (Tier::Hub { .. }, Spot::Index(_)) => return false,
+            (Tier::Hub { .. }, Spot::Index(_)) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(false);
+                }
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -919,78 +1033,8 @@ impl Bucket {
             self.lemma_edited(store, old(store), node, was, width);
             let m = edges.to_multiset();
             assert(m.count(e) > 0);
-            assert(m.insert((target, value@)).remove(e) =~= m.remove(e).insert((target, value@)));
+            assert(m.insert((e.0, value@)).remove(e) =~= m.remove(e).insert((e.0, value@)));
         }
-        true
-    }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Bucket {
-    /// Where an edge to `target` is, if there is one.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
-        requires
-            store.wf(),
-            bucket_ok(store, node, *self, width),
-        ensures
-            match r {
-                Some(spot) => {
-                    &&& spot_ok(store, *self, spot, width)
-                    &&& spot_of(store, *self, spot, width).0 == target
-                    &&& bucket_edges(store, *self, width).contains(spot_of(store, *self, spot, width))
-                },
-                None => forall|k: int| 0 <= k < bucket_edges(store, *self, width).len()
-                    ==> #[trigger] bucket_edges(store, *self, width)[k].0 != target,
-            },
-    ))]
-    fn find<M: Memory>(&self, store: &Store<M>, target: u32) -> Option<Spot> {
-        match self.head.tier {
-            Tier::Inline { .. } => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(width));
-                let i = self.find_inline(target)?;
-                Some(Spot::Index(i))
-            }
-            Tier::Array { .. } => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(width));
-                let i = self.find_array(store, target)?;
-                Some(Spot::Index(i))
-            }
-            Tier::Hub { .. } => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(width.size() as int));
-                self.find_hub(store, target)
-            }
-        }
-    }
-
-    /// Whether the bucket holds an edge to `target`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
-        requires
-            store.wf(),
-            self.ok(store, node, width),
-        ensures
-            r == exists|k: int| 0 <= k < self.edges_in(store, width).len()
-                && #[trigger] self.edges_in(store, width)[k].0 == target,
-    ))]
-    pub(crate) fn contains<M: Memory>(&self, store: &Store<M>, target: u32) -> bool {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            self.lemma_model(store, node, width);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node), Ghost(width));
-        let found = self.find(store, target);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            if let Some(spot) = found {
-                let edges = bucket_edges(store, *self, width);
-                let k = choose|k: int| 0 <= k < edges.len() && edges[k] == spot_of(store, *self, spot, width);
-                assert(edges[k].0 == target);
-            }
-        }
-        found.is_some()
     }
 }
 
@@ -1006,6 +1050,72 @@ impl Bucket {
 )]
 const fn index(i: u32) -> usize {
     i as usize
+}
+
+/// Whether `a` and `b` hold the same bytes: eight at a time, then one at a time.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (a@ == b@),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "in bounds, as Verus proves; the compiler drops the checks"
+)]
+fn same(a: &[u8], b: &[u8]) -> bool {
+    let n = a.len();
+    if n != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= n,
+            n == a@.len(),
+            n == b@.len(),
+            a@.subrange(0, i as int) == b@.subrange(0, i as int),
+        decreases n - i,
+    ))]
+    while i < n {
+        if n - i >= 8 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                le::lemma_u64();
+                let (wa, wb) = (a@.subrange(i as int, i + 8), b@.subrange(i as int, i + 8));
+                assert(u64_bytes(u64_of(wa)) == wa && u64_bytes(u64_of(wb)) == wb);
+            }
+            if le::u64_at(a, i) != le::u64_at(b, i) {
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(a@.subrange(i as int, i + 8) == b@.subrange(i as int, i + 8));
+                assert(a@.subrange(0, i + 8) =~= a@.subrange(0, i as int) + a@.subrange(i as int, i + 8));
+                assert(b@.subrange(0, i + 8) =~= b@.subrange(0, i as int) + b@.subrange(i as int, i + 8));
+            }
+            i += 8;
+        } else {
+            if a[i] != b[i] {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(a@[i as int] != b@[i as int]);
+                }
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(a@.subrange(0, i + 1) =~= a@.subrange(0, i as int).push(a@[i as int]));
+                assert(b@.subrange(0, i + 1) =~= b@.subrange(0, i as int).push(b@[i as int]));
+            }
+            i += 1;
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(a@ =~= a@.subrange(0, i as int));
+        assert(b@ =~= b@.subrange(0, i as int));
+    }
+    true
 }
 
 /// Moves `len` bytes at `from` to `to` (they may overlap), through `buffer`.

@@ -4,7 +4,9 @@
 
 use super::array::{array_edges, array_ok, extent_set};
 use super::head::FULL;
-use super::hub::{hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_wide, spot_edge};
+use super::hub::{
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_wide, lemma_spot_in, spot_edge,
+};
 use super::{
     Bucket, Place, Slot, Spot, Tier, changed, in_place, kept_but, lemma_changed, records_kept,
     saved, sits, sorted,
@@ -227,6 +229,26 @@ pub(in crate::bucket) proof fn lemma_changed_stored<M>(after: &Store<M>, before:
 {
 }
 
+/// The edge at a spot of a bucket is one it holds, its value `width` bytes.
+pub(in crate::bucket) proof fn lemma_spot_listed<M>(store: &Store<M>, node: int, b: Bucket, spot: Spot, width: Width)
+    requires
+        bucket_ok(store, node, b, width),
+        spot_ok(store, b, spot, width),
+    ensures
+        bucket_edges(store, b, width).contains(spot_of(store, b, spot, width)),
+        spot_of(store, b, spot, width).1.len() == width.size(),
+{
+    match b.head_of().tier {
+        Tier::Hub { .. } => lemma_spot_in(store, b.head_of(), spot, width.size() as int),
+        _ => {
+            lemma_values_wide(store, node, b, width);
+            if let Spot::Index(i) = spot {
+                assert(bucket_edges(store, b, width)[i as int] == spot_of(store, b, spot, width));
+            }
+        }
+    }
+}
+
 /// Every value a right bucket holds is `width` bytes.
 pub(in crate::bucket) proof fn lemma_values_wide<M>(store: &Store<M>, node: int, b: Bucket, width: Width)
     requires
@@ -304,7 +326,19 @@ impl Bucket {
             self.edges_in(store, width) == bucket_edges(store, self, width),
             self.set_in(store) == bucket_set(store, self),
             self.roomy_in(store) == roomy(store, self),
+            forall|spot: Spot| #[trigger] self.spot_in(store, spot, width) == spot_ok(store, self, spot, width),
+            forall|spot: Spot| #[trigger] self.edge_in(store, spot, width) == spot_of(store, self, spot, width),
     {
+    }
+
+    /// `spot` is one of the bucket's ([`spot_ok`]).
+    pub(crate) closed spec fn spot_in<M>(self, store: &Store<M>, spot: Spot, width: Width) -> bool {
+        spot_ok(store, self, spot, width)
+    }
+
+    /// The edge at `spot` ([`spot_of`]).
+    pub(crate) closed spec fn edge_in<M>(self, store: &Store<M>, spot: Spot, width: Width) -> (u32, Seq<u8>) {
+        spot_of(store, self, spot, width)
     }
 
     /// The head is written at its place in `store` ([`stored`]).
