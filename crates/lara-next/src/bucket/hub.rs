@@ -2778,8 +2778,8 @@ impl Bucket {
             Spot::Leaf {
                 directory,
                 entry: i,
-                leaf,
                 index,
+                ..
             },
         ) = (self.head.tier, spot)
         else {
@@ -2946,7 +2946,13 @@ fn remove_in_leaf<M: Memory>(
         entry.sorted -= 1;
     } else {
         let last = entry.len() - 1;
-        if index != last {
+        if index == last {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(run_of(store, leaf as int, n - 1) =~= run_of(store, leaf as int, n as int).remove(index as int));
+                assert(vals_of(store, arrays.1 as int, n - 1, w) =~= vals_of(store, arrays.1 as int, n as int, w).remove(index as int));
+            }
+        } else {
             let (from, to) = (u64::from(last), u64::from(index));
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -2970,12 +2976,6 @@ fn remove_in_leaf<M: Memory>(
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_swap_last(store, &before, arrays, (n as int, index as int), w);
-            }
-        } else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(run_of(store, leaf as int, n - 1) =~= run_of(store, leaf as int, n as int).remove(index as int));
-                assert(vals_of(store, arrays.1 as int, n - 1, w) =~= vals_of(store, arrays.1 as int, n as int, w).remove(index as int));
             }
         }
         entry.tail -= 1;
