@@ -65,6 +65,20 @@ impl Class {
         self.0 <= SLAB_CLASSES
     }
 
+    /// A class is valid when its number is at most 8.
+    pub(crate) proof fn lemma_valid(self)
+        ensures
+            self.valid() <==> 0 <= self.id() <= SLAB_CLASSES,
+    {
+    }
+
+    /// Classes with the same number are the same.
+    pub(crate) proof fn lemma_numbered(a: Self, b: Self)
+        ensures
+            a.id() == b.id() ==> a == b,
+    {
+    }
+
     /// Whether the class is one of the slabs' own, below whole pages.
     pub(crate) open spec fn slab(self) -> bool {
         self.valid() && self.id() < SLAB_CLASSES
@@ -265,17 +279,29 @@ impl Class {
     }
 }
 
-/// Classes as the graph records them: one byte each.
 impl Class {
     /// A whole page.
     pub(crate) const PAGE: Self = Self(SLAB_CLASSES);
+}
 
+/// Classes as the graph records them: one byte each.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Class {
     /// The class's number, 0 to 8.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r as int == self.id(),
+    ))]
     pub(crate) const fn index(self) -> u8 {
         self.0
     }
 
     /// The class numbered `index`, if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(c) ==> c.id() == index as int && c.valid(),
+            r is Some <==> index <= SLAB_CLASSES,
+    ))]
     pub(crate) const fn of(index: u8) -> Option<Self> {
         if index <= SLAB_CLASSES {
             Some(Self(index))
@@ -285,6 +311,12 @@ impl Class {
     }
 
     /// The next larger class, if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.valid(),
+        ensures
+            r matches Some(c) ==> c.id() == self.id() + 1 && c.valid(),
+    ))]
     pub(crate) const fn larger(self) -> Option<Self> {
         Self::of(self.0 + 1)
     }

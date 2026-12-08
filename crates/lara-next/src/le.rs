@@ -221,6 +221,60 @@ pub(crate) open spec fn u16_bytes(x: u16) -> Seq<u8> {
     seq![(x & 0xff) as u8, ((x >> 8) & 0xff) as u8]
 }
 
+/// A `u16`'s bytes spell it back, and two bytes are those of what they spell.
+pub(crate) proof fn lemma_u16()
+    ensures
+        forall|x: u16| {
+            &&& #[trigger] u16_bytes(x).len() == 2
+            &&& u16_of(u16_bytes(x)) == x
+        },
+        forall|s: Seq<u8>| s.len() == 2 ==> #[trigger] u16_bytes(u16_of(s)) == s,
+{
+    assert forall|x: u16| {
+        &&& #[trigger] u16_bytes(x).len() == 2
+        &&& u16_of(u16_bytes(x)) == x
+    } by {
+        assert(x == ((x & 0xff) as u8 as u16) | (((x >> 8) & 0xff) as u8 as u16) << 8) by (bit_vector);
+    }
+    assert forall|s: Seq<u8>| s.len() == 2 implies #[trigger] u16_bytes(u16_of(s)) == s by {
+        let (a, b) = (s[0], s[1]);
+        let x = u16_of(s);
+        assert(x == (a as u16) | (b as u16) << 8 ==> {
+            &&& (x & 0xff) as u8 == a
+            &&& ((x >> 8) & 0xff) as u8 == b
+        }) by (bit_vector);
+        assert(u16_bytes(x) =~= s);
+    }
+}
+
+/// Eight bytes whose last three are 0 spell a number below 2^40, and such a number's last three
+/// bytes are 0.
+pub(crate) proof fn lemma_u40()
+    ensures
+        forall|s: Seq<u8>|
+            s.len() == 8 && s[5] == 0 && s[6] == 0 && s[7] == 0 ==> #[trigger] u64_of(s)
+                < 0x100_0000_0000,
+        forall|x: u64| x < 0x100_0000_0000 ==> (#[trigger] u64_bytes(x)).skip(5) == seq![0u8, 0, 0],
+{
+    assert forall|s: Seq<u8>|
+        s.len() == 8 && s[5] == 0 && s[6] == 0 && s[7] == 0 implies #[trigger] u64_of(s)
+            < 0x100_0000_0000 by {
+        let (a, b, c, d, e) = (s[0], s[1], s[2], s[3], s[4]);
+        assert((a as u64) | (b as u64) << 8 | (c as u64) << 16 | (d as u64) << 24 | (e as u64) << 32
+            | (0u8 as u64) << 40 | (0u8 as u64) << 48 | (0u8 as u64) << 56 < 0x100_0000_0000)
+            by (bit_vector);
+    }
+    assert forall|x: u64| x < 0x100_0000_0000 implies (#[trigger] u64_bytes(x)).skip(5)
+        == seq![0u8, 0, 0] by {
+        assert(x < 0x100_0000_0000 ==> {
+            &&& ((x >> 40) & 0xff) as u8 == 0
+            &&& ((x >> 48) & 0xff) as u8 == 0
+            &&& ((x >> 56) & 0xff) as u8 == 0
+        }) by (bit_vector);
+        assert(u64_bytes(x).skip(5) =~= seq![0u8, 0, 0]);
+    }
+}
+
 } // verus!
 
 /// The bytes at `at..at + len`, or none past the end.
