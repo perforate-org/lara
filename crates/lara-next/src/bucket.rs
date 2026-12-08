@@ -58,15 +58,17 @@ const DIRECTORY_MAX: u32 = 341;
 pub(crate) const PAGES_PER_EDGE: u64 = 8;
 
 /// A bucket's head: its key and where its edges are.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Head {
-    key: Key,
-    tier: Tier,
+    pub(in crate::bucket) key: Key,
+    pub(in crate::bucket) tier: Tier,
 }
 
 /// Where a bucket's edges are.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tier {
+pub(in crate::bucket) enum Tier {
     /// In the head: targets, then values from the end of the targets' room.
     Inline { count: u8, data: [u8; 20] },
     /// In the extent of `class` at `at`: `[targets; cap][values; cap]`.
@@ -334,9 +336,31 @@ fn shift<M: Memory>(store: &mut Store<M>, buffer: &mut [u8], from: u64, to: u64,
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The page holding offset `at`, as a head records it: `u32::MAX` past the pages a `u32` names.
+pub(crate) open spec fn page_spec(at: u64) -> u32 {
+    if at / PAGE <= u32::MAX as u64 { (at / PAGE) as u32 } else { u32::MAX }
+}
+
+} // verus!
+
 /// The page holding `PAGE`-aligned offset `at`, as a head records it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == page_spec(at),
+))]
+#[expect(
+    clippy::manual_unwrap_or,
+    reason = "Verus has no specification of `Result::unwrap_or`"
+)]
 fn page_of(at: u64) -> u32 {
-    u32::try_from(at / PAGE).unwrap_or(u32::MAX)
+    match u32::try_from(at / PAGE) {
+        Ok(page) => page,
+        Err(_) => u32::MAX,
+    }
 }
 
 #[cfg(test)]
