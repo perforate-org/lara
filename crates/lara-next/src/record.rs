@@ -1,4 +1,5 @@
-//! A node's record: 24 bytes naming where its buckets' heads are.
+//! The edge part of a node's record: its first 24 bytes, naming where its buckets' heads are. The
+//! last 8 of the record's 32 are left for node labels.
 //!
 //! The first byte is the record's shape:
 //!
@@ -18,7 +19,7 @@ use crate::le;
 use crate::store::{Class, Store};
 use lara_graph::Memory;
 
-/// Bytes of a record.
+/// Bytes of a record's edge part.
 pub(crate) const RECORD: usize = 24;
 
 /// Bytes between a list's heads.

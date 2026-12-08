@@ -3,6 +3,7 @@
 
 use super::Store;
 use super::header::PAGE;
+use super::nodes::PER_PAGE;
 use super::slabs::{Class, SLAB_CLASSES};
 use crate::error::{Error, OpenError};
 use alloc::vec::Vec;
@@ -156,8 +157,8 @@ fn freed_extents_are_taken_again_before_new_ones() {
 #[test]
 fn many_nodes_span_table_pages_and_survive_reopening() {
     let mut store = Store::format(VecMemory::new()).unwrap();
-    // Past one table page: 1024 node pages of 170 records.
-    let count = 1024 * 170 + 5;
+    // Past one table page: 1024 node pages of PER_PAGE records.
+    let count = 1024 * PER_PAGE + 5;
     for i in 0..count {
         assert_eq!(store.add_node().unwrap(), i);
     }
@@ -182,15 +183,15 @@ fn a_memory_that_cannot_grow_fails_the_write_and_changes_nothing() {
     // The first node takes a table page and a node page: the last two.
     assert_eq!(store.add_node().unwrap(), 0);
     assert!(matches!(store.ensure(1), Err(Error::OutOfMemory(_))));
-    for i in 1..170 {
+    for i in 1..PER_PAGE {
         assert_eq!(store.add_node().unwrap(), i);
     }
     let minted = store.pages.minted();
     assert!(matches!(store.add_node(), Err(Error::OutOfMemory(_))));
     assert_eq!(store.pages.minted(), minted);
-    assert_eq!(store.node_count(), 170);
+    assert_eq!(store.node_count(), PER_PAGE);
     memory.cap.set(2);
-    assert_eq!(store.add_node().unwrap(), 170);
+    assert_eq!(store.add_node().unwrap(), PER_PAGE);
 }
 
 #[test]

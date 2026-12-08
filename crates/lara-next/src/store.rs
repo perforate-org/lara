@@ -13,6 +13,7 @@ use header::Header;
 use header::field;
 pub(crate) use header::{GRAPH_AREA, PAGE};
 use lara_graph::Memory;
+pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
 use pages::{MAX_PAGES, Pages};
 pub(crate) use slabs::Class;

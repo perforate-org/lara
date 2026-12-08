@@ -4,8 +4,8 @@ use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Visit};
 use crate::edge::{Direction, Key, Label, NodeId, Width};
 use crate::error::{Error, OpenError};
 use crate::labels::Labels;
-use crate::record::{RECORD, Record};
-use crate::store::Store;
+use crate::record::Record;
+use crate::store::{NODE_RECORD, Store};
 use alloc::vec::Vec;
 use core::cell::Cell;
 use lara_graph::Memory;
@@ -82,7 +82,7 @@ impl<M: Memory> Graph<M> {
         let id = self.store.add_node()?;
         let node = u32::try_from(id).map_err(|_| Error::NodeIdsExhausted)?;
         if let Some(at) = self.store.record(id) {
-            self.store.write(at, &[0; RECORD]);
+            self.store.write(at, &[0; NODE_RECORD]);
         }
         Ok(NodeId::new(node))
     }

@@ -27,14 +27,18 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, lemma_written_inside, lemma_written_outside, take};
 
-/// Bytes of a node record.
+/// Bytes of a node record: 24 of edge heads ([`crate::record`]), then 8 for node labels.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const RECORD: u64 = 24;
+pub(crate) const RECORD: u64 = 32;
 
 /// Node records per node page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const PER_PAGE: u64 = 170;
+pub(crate) const PER_PAGE: u64 = 128;
 const _: () = assert!(PER_PAGE == PAGE / RECORD);
+
+/// [`RECORD`] as a length.
+pub(crate) const RECORD_LEN: usize = 32;
+const _: () = assert!(RECORD < 256 && RECORD_LEN.to_le_bytes()[0] == RECORD.to_le_bytes()[0]);
 
 /// Entries per root or table page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -397,7 +401,7 @@ impl Nodes {
             let pages_now = self.pages@;
             assert(pages_now.len() == j + 1);
             assert(self.count <= pages_now.len() * PER_PAGE <= self.count + PER_PAGE) by (nonlinear_arith)
-                requires self.count == j * 170, pages_now.len() == j + 1;
+                requires self.count == j * 128, pages_now.len() == j + 1;
             assert forall|i: int| 0 <= i < pages_now.len() implies {
                 &&& #[trigger] self.page_spans@.contains_key(i)
                 &&& self.page_spans@[i].start() == pages_now[i].id() * PAGE
