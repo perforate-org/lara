@@ -206,6 +206,12 @@ pub(crate) open spec fn kept_apart(after: Map<nat, u8>, before: Map<nat, u8>, by
         ==> after.contains_key(a) && after[a] == before[a]
 }
 
+/// Every byte of the list a record's bytes `after` name is one of the list `before` named, or one
+/// the graph did not own: a new list is a new extent.
+pub(crate) open spec fn fresh_list(after: Seq<u8>, before: Seq<u8>, owned: Map<nat, u8>) -> bool {
+    forall|a: int| #[trigger] in_list(after, a) ==> in_list(before, a) || !owned.contains_key(a as nat)
+}
+
 /// `head` is an empty bucket's: it fits and is laid out in any slot, and holds nothing.
 pub(crate) open spec fn blank(head: Head) -> bool {
     head.blank()
@@ -458,6 +464,7 @@ pub(crate) open spec fn made<M>(after: &Store<M>, before: &Store<M>, labels: &La
     &&& after.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
         == before.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
     &&& kept_apart(after.owned(), before.owned(), before.record_bytes(node))
+    &&& fresh_list(after.record_bytes(node), before.record_bytes(node), before.owned())
     &&& exists|later: Seq<Head>| {
         &&& #[trigger] tidy(after, labels, node, later)
         &&& contents(after, labels, node, later) == contents(before, labels, node, heads).push(Held::empty(b.head_of().spec_key()))
@@ -1120,6 +1127,7 @@ impl Record {
                     assert(taken.owned().contains_key(a));
                 }
             }
+            assert(fresh_list(after, rb, before.owned()));
         }
         Some(Bucket::new(place, fresh))
     }
@@ -1175,6 +1183,7 @@ impl Record {
             #[cfg(verus_keep_ghost)]
             proof! {
                 moved = true;
+                assert(forall|a: nat| to <= a < to + size_of(larger.id()) ==> !#[trigger] before.owned().contains_key(a));
                 le::lemma_u64();
                 assert(window(self.bytes@, 8, 8) =~= u64_bytes(base));
             }
@@ -1213,6 +1222,17 @@ impl Record {
                 lemma_kept(store.owned(), relocated.owned(), (base + STRIDE * i) as nat, FULL as nat);
             }
             lemma_appended(&before, store, labels, node, heads, fresh, (base, class.id()));
+            assert(fresh_list(after, rb, before.owned())) by {
+                if moved {
+                    assert(forall|a: nat| base <= a < base + size_of(class.id()) ==> !#[trigger] before.owned().contains_key(a));
+                    assert forall|a: int| #[trigger] in_list(after, a) implies !before.owned().contains_key(a as nat) by {
+                        assert(base <= (a as nat) < base + size_of(class.id()));
+                    }
+                } else {
+                    assert(after[2] == rb[2]);
+                    assert(base == old_base);
+                }
+            }
         }
         Some(Bucket::new(Place::Listed { at }, fresh))
     }
