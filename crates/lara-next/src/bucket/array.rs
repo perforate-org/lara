@@ -1,30 +1,489 @@
 //! Array buckets: a sorted array in one slab extent, `[targets; cap][values; cap]`.
 
+#[cfg(verus_keep_ghost)]
+use super::head::FULL;
+#[cfg(verus_keep_ghost)]
+use super::pairs;
 use super::run;
-use super::{ARRAY_MAX, Bucket, Scratch, Spot, Tier, index};
+#[cfg(verus_keep_ghost)]
+use super::run::{arrays_wf, lemma_same_edges, run_edges};
+use super::{ARRAY_MAX, Bucket, Scratch, Tier};
+#[cfg(verus_keep_ghost)]
+use super::{
+    Head, Place, changed, in_place, kept_but, lemma_changed, lemma_saved_apart,
+    lemma_sorted_insert, records_kept, saved, sits, sorted,
+};
+#[cfg(verus_keep_ghost)]
+use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
-use crate::le;
 use crate::store::{Class, Store};
+#[cfg(verus_keep_ghost)]
+use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, size_of};
 use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// How many edges an extent of class `c` holds with values of `width` bytes.
+pub(super) open spec fn cap_of(c: int, width: int) -> int {
+    size_of(c) as int / (4 + width)
+}
+
+/// The arrays of an array head with values of `width` bytes: its targets, then its values.
+pub(super) open spec fn arrays_of(head: Head, width: int) -> (u64, u64) {
+    match head.tier {
+        Tier::Array { class, at, .. } => extent_arrays(class, at, width),
+        _ => (0, 0),
+    }
+}
+
+/// The arrays of an extent of `class` at `at` with values of `width` bytes: its targets, then its
+/// values.
+pub(super) open spec fn extent_arrays(class: Class, at: u64, width: int) -> (u64, u64) {
+    (at, (at + 4 * cap_of(class.id(), width)) as u64)
+}
+
+/// The edges an array head's arrays hold, with values of `width` bytes, in order.
+pub(super) open spec fn array_edges<M>(store: &Store<M>, head: Head, width: int) -> Seq<(u32, Seq<u8>)> {
+    match head.tier {
+        Tier::Array { count, .. } => run_edges(store, arrays_of(head, width), count as int, width),
+        _ => Seq::empty(),
+    }
+}
+
+/// The bytes of an array head's extent.
+pub(super) open spec fn extent_set(head: Head) -> Set<nat> {
+    match head.tier {
+        Tier::Array { class, at, .. } => Set::<nat>::range(at as nat, (at + size_of(class.id())) as nat),
+        _ => Set::empty(),
+    }
+}
+
+/// An array head's extent is the graph's and holds its edges, sorted, with values of `width`
+/// bytes.
+pub(super) open spec fn array_ok<M>(store: &Store<M>, head: Head, width: int) -> bool {
+    head.tier matches Tier::Array { count, class, at } && {
+        &&& class.valid()
+        &&& 0 <= width <= MAX_WIDTH
+        &&& store.owns(at as int, size_of(class.id()) as int)
+        &&& at + size_of(class.id()) <= u64::MAX
+        &&& count <= cap_of(class.id(), width)
+        &&& class.id() == SLAB_CLASSES ==> at % PAGE == 0
+        &&& sorted(array_edges(store, head, width))
+    }
+}
+
+/// The arrays of an array head hold `count` of its edges, apart from each other within its
+/// extent, when `count` is at most its capacity.
+pub(super) proof fn lemma_arrays<M>(store: &Store<M>, head: Head, width: int, count: int)
+    requires
+        head.tier matches Tier::Array { class, at, .. } && {
+            &&& class.valid()
+            &&& 0 <= width <= MAX_WIDTH
+            &&& store.owns(at as int, size_of(class.id()) as int)
+            &&& at + size_of(class.id()) <= u64::MAX
+            &&& 0 <= count <= cap_of(class.id(), width)
+        },
+    ensures
+        arrays_wf(store, arrays_of(head, width), count, width),
+        head.tier matches Tier::Array { class, at, .. } && {
+            let (t, v) = arrays_of(head, width);
+            &&& t == at
+            &&& at + 4 * count <= v
+            &&& v + width * count <= at + size_of(class.id())
+        },
+{
+    if let Tier::Array { class, at, .. } = head.tier {
+        lemma_extent(store, class, at, width, count);
+    }
+}
+
+/// The arrays of an extent of `class` at `at` hold `count` edges, apart from each other within
+/// it, when `count` is at most its capacity.
+pub(super) proof fn lemma_extent<M>(store: &Store<M>, class: Class, at: u64, width: int, count: int)
+    requires
+        class.valid(),
+        0 <= width <= MAX_WIDTH,
+        store.owns(at as int, size_of(class.id()) as int),
+        at + size_of(class.id()) <= u64::MAX,
+        0 <= count <= cap_of(class.id(), width),
+    ensures
+        arrays_wf(store, extent_arrays(class, at, width), count, width),
+        ({
+            let (t, v) = extent_arrays(class, at, width);
+            &&& t == at
+            &&& at + 4 * count <= v
+            &&& v + width * count <= at + size_of(class.id())
+        }),
+{
+    class.lemma_valid();
+    let size = size_of(class.id()) as int;
+    let cap = cap_of(class.id(), width);
+    assert(size <= 4096);
+    assert(cap * (4 + width) <= size && 0 <= cap) by (nonlinear_arith)
+        requires cap == size / (4 + width), 0 <= width, 0 <= size;
+    assert(width * count <= width * cap && 4 * count + width * count <= cap * (4 + width)) by (nonlinear_arith)
+        requires 0 <= count <= cap, 0 <= width;
+    assert(4 * cap + width * count <= size) by (nonlinear_arith)
+        requires cap * (4 + width) <= size, 0 <= count <= cap, 0 <= width;
+    let v = at + 4 * cap;
+    assert forall|a: nat| v <= a < v + width * count implies #[trigger] store.owned().dom().contains(a) by {
+        assert(at <= a < at + size);
+    }
+    assert forall|a: nat| at <= a < at + 4 * count implies #[trigger] store.owned().dom().contains(a) by {
+        assert(at <= a < at + size);
+    }
+}
+
+/// `after` is `before` with a fresh extent of `class` at `at` taken, its other bytes as they were
+/// but for those in `gone`, which may have been given back.
+pub(super) open spec fn moved_out<M>(after: &Store<M>, before: &Store<M>, class: Class, at: u64, gone: Set<nat>) -> bool {
+    &&& after.wf()
+    &&& after.id() == before.id()
+    &&& after.spare() + 1 >= before.spare()
+    &&& records_kept(after, before)
+    &&& class.valid()
+    &&& at % 16 == 0
+    &&& at + size_of(class.id()) < 0x1000_0000_0000
+    &&& class.id() == SLAB_CLASSES ==> at % PAGE == 0
+    &&& after.owns(at as int, size_of(class.id()) as int)
+    &&& forall|x: nat| at <= x < at + size_of(class.id()) ==> !#[trigger] before.owned().contains_key(x)
+    &&& forall|x: nat| #[trigger] before.owned().contains_key(x) && !gone.contains(x)
+        ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x]
+    &&& forall|x: nat| #[trigger] after.owned().contains_key(x) && !before.owned().contains_key(x)
+        ==> at <= x < at + size_of(class.id())
+}
+
+/// A bucket whose array head names an extent `mid` moved out of `before`, and whose place is
+/// apart from the bytes in `gone`, can be saved there: the store changed only in `gone` and the
+/// new extent, which is apart from the place.
+pub(super) proof fn lemma_moved_in<M>(mid: &Store<M>, before: &Store<M>, node: int, b: Bucket, gone: Set<nat>, width: int)
+    requires
+        b.head_of().tier matches Tier::Array { count, class, at } && {
+            &&& moved_out(mid, before, class, at, gone)
+            &&& count <= cap_of(class.id(), width)
+        },
+        0 <= width <= MAX_WIDTH,
+        sorted(array_edges(mid, b.head_of(), width)),
+        sits(before, node, b.place_of()),
+        b.place_of() matches Place::Record { .. } ==> before.record_bytes(node).len() == NODE_RECORD,
+        forall|x: nat| #[trigger] gone.contains(x) ==> !in_place(b.place_of(), x as int),
+    ensures
+        sits(mid, node, b.place_of()),
+        b.place_of() matches Place::Record { .. } ==> mid.record_bytes(node).len() == NODE_RECORD,
+        array_ok(mid, b.head_of(), width),
+        kept_but(mid, before, gone + extent_set(b.head_of()), b.place_of()),
+        forall|x: nat| #[trigger] extent_set(b.head_of()).contains(x)
+            ==> !before.owned().contains_key(x) && !in_place(b.place_of(), x as int) && (gone + extent_set(b.head_of())).contains(x),
+{
+    let ext = extent_set(b.head_of());
+    if let Tier::Array { class, at, .. } = b.head_of().tier {
+        assert forall|x: nat| #[trigger] ext.contains(x) implies !before.owned().contains_key(x) && !in_place(b.place_of(), x as int) by {
+            assert(at <= x < at + size_of(class.id()));
+            if let Place::Listed { at: p } = b.place_of() {
+                if p <= x < p + FULL {
+                    assert(before.owned().contains_key(x));
+                }
+            }
+        }
+        if let Place::Listed { at: p } = b.place_of() {
+            assert forall|x: nat| p <= x < p + FULL implies #[trigger] mid.owned().contains_key(x) by {
+                assert(before.owned().contains_key(x) && !gone.contains(x));
+            }
+        }
+    }
+}
+
+/// Saving an array head whose fresh extent holds its edges, over a store changed only in
+/// `region` since `before`, changes the store only there and at the head's place, and leaves the
+/// edges as they were.
+pub(super) proof fn lemma_laid_out<M>(
+    after: &Store<M>,
+    mid: &Store<M>,
+    before: &Store<M>,
+    node: int,
+    b: Bucket,
+    region: Set<nat>,
+    width: int,
+)
+    requires
+        saved(after, mid, node, b),
+        sits(mid, node, b.place_of()),
+        b.place_of() matches Place::Record { .. } ==> mid.record_bytes(node).len() == NODE_RECORD,
+        array_ok(mid, b.head_of(), width),
+        forall|x: nat| #[trigger] extent_set(b.head_of()).contains(x) ==> !in_place(b.place_of(), x as int) && region.contains(x),
+        mid.id() == before.id(),
+        records_kept(mid, before),
+        kept_but(mid, before, region, b.place_of()),
+    ensures
+        changed(after, before, node, b, region),
+        array_ok(after, b.head_of(), width),
+        array_edges(after, b.head_of(), width) == array_edges(mid, b.head_of(), width),
+{
+    let head = b.head_of();
+    lemma_saved_apart(after, mid, node, b, extent_set(head));
+    if let Tier::Array { count, class, at } = head.tier {
+        lemma_arrays(mid, head, width, count as int);
+        assert forall|x: nat| at <= x < at + size_of(class.id()) implies #[trigger] after.owned()[x] == mid.owned()[x] by {
+            assert(extent_set(head).contains(x));
+        }
+        lemma_same_edges(after, mid, arrays_of(head, width), count as int, width);
+    }
+    lemma_changed(after, mid, before, node, b, region);
+}
+
+/// An extent of the next larger class holds more edges than one of class `c`, and no extent
+/// holds more than 1024.
+proof fn lemma_larger_cap(c: int, width: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+        0 <= width <= MAX_WIDTH,
+    ensures
+        cap_of(c, width) < cap_of(c + 1, width) <= 1024,
+{
+    let (s, d) = (size_of(c) as int, 4 + width);
+    assert(size_of(c + 1) == 2 * s && 16 <= s <= 2048);
+    let (q, r) = (s / d, s % d);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(s, d);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(2 * s, d);
+    assert(q < (2 * s) / d) by (nonlinear_arith)
+        requires s == d * q + r, 0 <= r < d, 2 * s == d * ((2 * s) / d) + (2 * s) % d,
+            0 <= (2 * s) % d < d, 16 <= s, 4 <= d <= 20;
+    assert((2 * s) / d <= 1024) by (nonlinear_arith)
+        requires 2 * s == d * ((2 * s) / d) + (2 * s) % d, 0 <= (2 * s) % d, 2 * s <= 4096, 4 <= d;
+}
+
+} // verus!
 
 /// How many edges an extent of `class` holds with values of `width` bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        class.valid(),
+        width <= MAX_WIDTH,
+    ensures
+        r as int == cap_of(class.id(), width as int),
+))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Verus has no specification of `u64::try_from(usize)`; both are below 4096"
+)]
 pub(super) fn cap(class: Class, width: usize) -> u32 {
-    u32::try_from(class.bytes() / u64::try_from(4 + width).unwrap_or(u64::MAX)).unwrap_or(0)
+    (class.bytes() / (4 + width as u64)) as u32
 }
 
 /// Where the values of an array of `class` at `at` start.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        class.valid(),
+        width <= MAX_WIDTH,
+        at + size_of(class.id()) <= u64::MAX,
+    ensures
+        r == at + 4 * cap_of(class.id(), width as int),
+))]
 pub(super) fn values_of(class: Class, at: u64, width: usize) -> u64 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        class.lemma_valid();
+        let cap = cap_of(class.id(), width as int);
+        assert(4 * cap <= size_of(class.id())) by (nonlinear_arith)
+            requires cap == size_of(class.id()) as int / (4 + width), width >= 0;
+    }
     at + u64::from(cap(class, width)) * 4
 }
 
 /// Where the value of edge `i` of an array of `class` at `at` is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        class.valid(),
+        width <= MAX_WIDTH,
+        at + size_of(class.id()) <= u64::MAX,
+        i < cap_of(class.id(), width as int),
+    ensures
+        r == at + 4 * cap_of(class.id(), width as int) + width * i,
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 17"
+)]
 pub(super) fn value_at(class: Class, at: u64, i: u32, width: usize) -> u64 {
-    values_of(class, at, width) + u64::from(i) * u64::try_from(width).unwrap_or(0)
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        class.lemma_valid();
+        let cap = cap_of(class.id(), width as int);
+        assert(4 * cap + width * i <= size_of(class.id())) by (nonlinear_arith)
+            requires cap == size_of(class.id()) as int / (4 + width), width >= 0, 0 <= i < cap;
+        assert(i * width == width * i) by (nonlinear_arith);
+    }
+    values_of(class, at, width) + u64::from(i) * width as u64
 }
 
 /// How many edges an array holds before its bucket becomes a hub.
 pub(super) fn most(width: usize) -> u32 {
     ARRAY_MAX.min(cap(Class::PAGE, width))
+}
+
+/// Copies the `from.2` edges of the array of class `from.0` at `from.1`, with `edge` inserted at
+/// index `i`, to a new extent of `larger`, gives the old extent back, and returns the new one.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1,
+        old(scratch).ready(),
+        from.0.valid(),
+        larger.valid(),
+        old(store).owns(from.1 as int, size_of(from.0.id()) as int),
+        from.1 % 16 == 0,
+        from.0.id() == SLAB_CLASSES ==> from.1 % PAGE == 0,
+        from.1 + size_of(from.0.id()) <= u64::MAX,
+        edge.2@.len() <= MAX_WIDTH,
+        from.2 <= cap_of(from.0.id(), edge.2@.len() as int),
+        from.2 < cap_of(larger.id(), edge.2@.len() as int),
+        edge.0 <= from.2,
+    ensures
+        moved_out(final(store), old(store), larger, r, Set::<nat>::range(from.1 as nat, (from.1 + size_of(from.0.id())) as nat)),
+        final(scratch).ready(),
+        run_edges(final(store), extent_arrays(larger, r, edge.2@.len() as int), from.2 + 1, edge.2@.len() as int)
+            == run_edges(old(store), extent_arrays(from.0, from.1, edge.2@.len() as int), from.2 as int, edge.2@.len() as int)
+                .insert(edge.0 as int, (edge.1, edge.2@)),
+))]
+fn regrow<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    from: (Class, u64, u32),
+    larger: Class,
+    edge: (u32, u32, &[u8]),
+) -> u64 {
+    let ((class, at, n), (i, target, value)) = (from, edge);
+    let width = value.len();
+    let source = (at, values_of(class, at, width));
+    let moved = store.take(larger);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost w = width as int;
+        let ghost o1 = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        store.lemma_bounded(moved as int, size_of(larger.id()) as int);
+        lemma_extent(store, larger, moved, w, n + 1);
+        assert forall|x: nat| at <= x < at + size_of(class.id()) implies #[trigger] store.owned().contains_key(x)
+            && store.owned()[x] == old(store).owned()[x] by {
+            assert(old(store).owned().contains_key(x));
+            assert(old(store).owned().submap_of(store.owned()));
+        }
+        lemma_extent(store, class, at, w, n as int);
+        assert forall|x: nat| at <= x < at + 4 * n implies #[trigger] store.owned()[x] == old(store).owned()[x] by {
+            assert(store.owned().contains_key(x));
+        }
+        assert forall|x: nat| source.1 <= x < source.1 + w * n implies #[trigger] store.owned()[x] == old(store).owned()[x] by {
+            assert(store.owned().contains_key(x));
+        }
+        lemma_same_edges(store, old(store), source, n as int, w);
+    }
+    run::relay(
+        store,
+        scratch,
+        (source, (moved, values_of(larger, moved, width))),
+        (n, i),
+        (target, value),
+    );
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost o2 = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|x: nat| at <= x < at + size_of(class.id()) implies #[trigger] store.owned().contains_key(x) by {
+            assert(o1.owned().contains_key(x));
+        }
+    }
+    store.give(class, at);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let (to, size) = (extent_arrays(larger, moved, w), size_of(larger.id()));
+        assert forall|x: nat| moved <= x < moved + size implies #[trigger] store.owned().contains_key(x)
+            && store.owned()[x] == o2.owned()[x] by {
+            assert(!old(store).owned().contains_key(x));
+        }
+        lemma_same_edges(store, &o2, to, n + 1, w);
+        let gone = Set::<nat>::range(at as nat, (at + size_of(class.id())) as nat);
+        assert forall|x: nat| #[trigger] old(store).owned().contains_key(x) && !gone.contains(x)
+            implies store.owned().contains_key(x) && store.owned()[x] == old(store).owned()[x] by {
+            assert(!(to.0 <= x < to.0 + 4 * (n + 1)));
+            assert(!(to.1 <= x < to.1 + w * (n + 1)));
+            assert(old(store).owned().submap_of(o1.owned()));
+            assert(o1.owned().dom().contains(x));
+        }
+        assert forall|x: nat| #[trigger] store.owned().contains_key(x) && !old(store).owned().contains_key(x)
+            implies moved <= x < moved + size by {
+            assert(o1.owned().contains_key(x));
+        }
+    }
+    moved
+}
+
+/// Writes the `place.0` edges whose targets and values are `source`, with `edge` inserted at
+/// index `place.1`, to a new extent of `class`, and returns it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1,
+        class.valid(),
+        edge.1@.len() <= MAX_WIDTH,
+        place.1 <= place.0,
+        place.0 < cap_of(class.id(), edge.1@.len() as int),
+        source.0@.len() == 4 * place.0,
+        source.1@.len() == edge.1@.len() * place.0,
+    ensures
+        moved_out(final(store), old(store), class, r, Set::empty()),
+        run_edges(final(store), extent_arrays(class, r, edge.1@.len() as int), place.0 + 1, edge.1@.len() as int)
+            == pairs(source.0@, source.1@, edge.1@.len() as int).insert(place.1 as int, (edge.0, edge.1@)),
+))]
+pub(super) fn spill_out<M: Memory>(
+    store: &mut Store<M>,
+    class: Class,
+    source: (&[u8], &[u8]),
+    place: (u32, u32),
+    edge: (u32, &[u8]),
+) -> u64 {
+    let width = edge.1.len();
+    let moved = store.take(class);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost w = width as int;
+        let ghost o1 = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        store.lemma_bounded(moved as int, size_of(class.id()) as int);
+        lemma_extent(store, class, moved, w, place.0 + 1);
+    }
+    let to = (moved, values_of(class, moved, width));
+    run::lay(store, to, source, place, edge);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let n = place.0 as int;
+        assert forall|x: nat| #[trigger] old(store).owned().contains_key(x) && !Set::<nat>::empty().contains(x)
+            implies store.owned().contains_key(x) && store.owned()[x] == old(store).owned()[x] by {
+            assert(!(to.0 <= x < to.0 + 4 * (n + 1)));
+            assert(!(to.1 <= x < to.1 + w * (n + 1)));
+            assert(old(store).owned().submap_of(o1.owned()));
+            assert(o1.owned().dom().contains(x));
+        }
+        assert forall|x: nat| #[trigger] store.owned().contains_key(x) && !old(store).owned().contains_key(x)
+            implies moved <= x < moved + size_of(class.id()) by {
+            assert(o1.owned().contains_key(x));
+        }
+    }
+    moved
 }
 
 impl Bucket {
@@ -48,91 +507,383 @@ impl Bucket {
             return;
         }
         if n < cap(class, width) {
-            run::insert_sorted(
-                store,
-                scratch,
-                (at, values_of(class, at, width)),
-                n,
-                (target, value),
-            );
-            self.head.tier = Tier::Array {
-                count: count + 1,
-                class,
-                at,
-            };
-        } else {
-            let Some(larger) = class.larger() else {
-                return;
-            };
-            let i = run::position_for(store, at, n, target);
-            let moved = grown(store, scratch, (class, at, n), larger, (i, target, value));
-            store.give(class, at);
-            self.head.tier = Tier::Array {
-                count: count + 1,
-                class: larger,
-                at: moved,
-            };
+            self.add_array(store, scratch, target, value);
+            return;
         }
+        self.grow_array(store, scratch, target, value);
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
+    /// Inserts `target` and `value` in order into an array with room for one more edge.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(store).wf(),
+            old(scratch).ready(),
+            sits(old(store), node, old(self).place_of()),
+            old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
+            value@.len() == width.size(),
+            old(self).head_of().fits(old(self).place_of().slot_of()),
+            array_ok(old(store), old(self).head_of(), width.size() as int),
+            old(self).head_of().tier matches Tier::Array { count, class, .. }
+                && count < cap_of(class.id(), width.size() as int),
+            forall|x: nat| #[trigger] extent_set(old(self).head_of()).contains(x) ==> !in_place(old(self).place_of(), x as int),
+        ensures
+            final(self).place_of() == old(self).place_of(),
+            final(self).head_of().spec_key() == old(self).head_of().spec_key(),
+            final(self).head_of().fits(final(self).place_of().slot_of()),
+            final(self).head_of().tier is Array,
+            extent_set(final(self).head_of()) == extent_set(old(self).head_of()),
+            array_ok(final(store), final(self).head_of(), width.size() as int),
+            changed(final(store), old(store), node, *final(self), extent_set(old(self).head_of())),
+            final(store).spare() == old(store).spare(),
+            array_edges(final(store), final(self).head_of(), width.size() as int).to_multiset()
+                == array_edges(old(store), old(self).head_of(), width.size() as int).to_multiset().insert((target, value@)),
+    ))]
+    fn add_array<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        target: u32,
+        value: &[u8],
+    ) {
+        let (count, class, at) = match self.head.tier {
+            Tier::Array { count, class, at } => (count, class, at),
+            Tier::Inline { .. } | Tier::Hub { .. } => return,
+        };
+        let width_len = value.len();
+        let arrays = (at, values_of(class, at, width_len));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w = width.size() as int;
+            lemma_arrays(store, self.head, w, count + 1);
+            lemma_arrays(store, self.head, w, count as int);
+            class.lemma_valid();
+            run::lemma_sorted_run(store, arrays, count as int, w);
+        }
+        run::insert_sorted(store, scratch, arrays, u32::from(count), (target, value));
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = self.head;
+            let ghost mid = *store;
+        }
+        self.head.tier = Tier::Array {
+            count: count + 1,
+            class,
+            at,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place.slot_of();
+            was.lemma_array(slot, width);
+            self.head.lemma_array(slot, width);
+            assert(arrays_of(self.head, width.size() as int) == arrays);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
         self.save(store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w = width.size() as int;
+            let region = extent_set(was);
+            lemma_saved_apart(store, &mid, node, *self, region);
+            lemma_arrays(store, self.head, w, count + 1);
+            assert forall|x: nat| arrays.0 <= x < arrays.0 + 4 * (count + 1) implies #[trigger] store.owned()[x] == mid.owned()[x] by {
+                assert(region.contains(x));
+                assert(mid.owned().dom().contains(x));
+            }
+            assert forall|x: nat| arrays.1 <= x < arrays.1 + w * (count + 1) implies #[trigger] store.owned()[x] == mid.owned()[x] by {
+                assert(region.contains(x));
+                assert(mid.owned().dom().contains(x));
+            }
+            lemma_same_edges(store, &mid, arrays, count + 1, w);
+            assert forall|x: nat| #[trigger] old(store).owned().contains_key(x) && !region.contains(x) && !in_place(self.place, x as int)
+                implies mid.owned().contains_key(x) && mid.owned()[x] == old(store).owned()[x] by {
+                assert(!(arrays.0 <= x < arrays.0 + 4 * (count + 1)));
+                assert(!(arrays.1 <= x < arrays.1 + w * (count + 1)));
+            }
+            lemma_changed(store, &mid, old(store), node, *self, region);
+        }
     }
 
-    /// Removes the edge at `spot`.
+    /// Inserts `target` and `value` in order into a full array, moving its edges to a new extent
+    /// of the next larger class and giving the old one back.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 1,
+            old(scratch).ready(),
+            sits(old(store), node, old(self).place_of()),
+            old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
+            value@.len() == width.size(),
+            old(self).head_of().fits(old(self).place_of().slot_of()),
+            array_ok(old(store), old(self).head_of(), width.size() as int),
+            old(self).head_of().tier matches Tier::Array { class, .. } && class.id() < SLAB_CLASSES,
+            forall|x: nat| #[trigger] extent_set(old(self).head_of()).contains(x) ==> !in_place(old(self).place_of(), x as int),
+        ensures
+            final(self).place_of() == old(self).place_of(),
+            final(self).head_of().spec_key() == old(self).head_of().spec_key(),
+            final(self).head_of().fits(final(self).place_of().slot_of()),
+            final(self).head_of().tier is Array,
+            final(scratch).ready(),
+            array_ok(final(store), final(self).head_of(), width.size() as int),
+            forall|x: nat| #[trigger] extent_set(final(self).head_of()).contains(x) ==> !old(store).owned().contains_key(x),
+            forall|x: nat| #[trigger] extent_set(final(self).head_of()).contains(x) ==> !in_place(final(self).place_of(), x as int),
+            changed(final(store), old(store), node, *final(self), extent_set(old(self).head_of()) + extent_set(final(self).head_of())),
+            final(store).spare() + 1 >= old(store).spare(),
+            array_edges(final(store), final(self).head_of(), width.size() as int).to_multiset()
+                == array_edges(old(store), old(self).head_of(), width.size() as int).to_multiset().insert((target, value@)),
+    ))]
+    fn grow_array<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        target: u32,
+        value: &[u8],
+    ) {
+        let (count, class, at) = match self.head.tier {
+            Tier::Array { count, class, at } => (count, class, at),
+            Tier::Inline { .. } | Tier::Hub { .. } => return,
+        };
+        let Some(larger) = class.larger() else {
+            return;
+        };
+        let n = u32::from(count);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w = width.size() as int;
+            class.lemma_valid();
+            lemma_larger_cap(class.id(), w);
+            self.head.lemma_array(self.place.slot_of(), width);
+            lemma_arrays(store, self.head, w, count as int);
+            run::lemma_sorted_run(store, arrays_of(self.head, w), count as int, w);
+        }
+        let i = run::position_for(store, at, n, target);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = self.head;
+            let ghost edges = array_edges(store, was, width.size() as int);
+        }
+        let moved = regrow(store, scratch, (class, at, n), larger, (i, target, value));
+        self.head.tier = Tier::Array {
+            count: count + 1,
+            class: larger,
+            at: moved,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place.slot_of();
+            was.lemma_array(slot, width);
+            self.head.lemma_array(slot, width);
+            assert forall|k: int| 0 <= k < i implies #[trigger] edges[k].0 <= target by {}
+            if i < count {
+                assert(edges[i as int].0 >= target);
+            }
+            lemma_sorted_insert(edges, i as int, (target, value@));
+            assert forall|x: nat| #[trigger] extent_set(was).contains(x) implies !in_place(self.place, x as int) by {}
+            lemma_moved_in(store, old(store), node, *self, extent_set(was), width.size() as int);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *store;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
+        self.save(store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            broadcast use vstd::seq_lib::group_to_multiset_ensures;
+            lemma_laid_out(store, &mid, old(store), node, *self, extent_set(was) + extent_set(self.head), width.size() as int);
+        }
+    }
+
+    /// Removes edge `i` of an array.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
+        requires
+            old(store).wf(),
+            old(scratch).ready(),
+            sits(old(store), node, old(self).place_of()),
+            old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
+            width.size() <= MAX_WIDTH,
+            old(self).head_of().fits(old(self).place_of().slot_of()),
+            array_ok(old(store), old(self).head_of(), width.size() as int),
+            old(self).head_of().tier matches Tier::Array { count, .. } && i < count,
+            forall|x: nat| #[trigger] extent_set(old(self).head_of()).contains(x) ==> !in_place(old(self).place_of(), x as int),
+        ensures
+            final(self).place_of() == old(self).place_of(),
+            final(self).head_of().spec_key() == old(self).head_of().spec_key(),
+            final(self).head_of().fits(final(self).place_of().slot_of()),
+            final(self).head_of().tier is Array,
+            extent_set(final(self).head_of()) == extent_set(old(self).head_of()),
+            array_ok(final(store), final(self).head_of(), width.size() as int),
+            changed(final(store), old(store), node, *final(self), extent_set(old(self).head_of())),
+            final(store).spare() == old(store).spare(),
+            array_edges(final(store), final(self).head_of(), width.size() as int)
+                == array_edges(old(store), old(self).head_of(), width.size() as int).remove(i as int),
+    ))]
     pub(super) fn remove_array<M: Memory>(
         &mut self,
         store: &mut Store<M>,
         scratch: &mut Scratch,
-        spot: Spot,
+        i: u32,
         width: Width,
     ) {
-        let (Tier::Array { count, class, at }, Spot::Index(i)) = (self.head.tier, spot) else {
-            return;
+        let (count, class, at) = match self.head.tier {
+            Tier::Array { count, class, at } => (count, class, at),
+            Tier::Inline { .. } | Tier::Hub { .. } => return,
         };
         let w = width.len();
-        run::remove_index(
-            store,
-            scratch,
-            (at, values_of(class, at, w)),
-            (u32::from(count), i),
-            w,
-        );
+        let arrays = (at, values_of(class, at, w));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_arrays(store, self.head, w as int, count as int);
+            class.lemma_valid();
+            run::lemma_sorted_run(store, arrays, count as int, w as int);
+        }
+        run::remove_index(store, scratch, arrays, (u32::from(count), i), w);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = self.head;
+            let ghost mid = *store;
+        }
         self.head.tier = Tier::Array {
             count: count - 1,
             class,
             at,
         };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place.slot_of();
+            was.lemma_array(slot, width);
+            self.head.lemma_array(slot, width);
+            assert(arrays_of(self.head, w as int) == arrays);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
         self.save(store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let wi = w as int;
+            let region = extent_set(was);
+            lemma_saved_apart(store, &mid, node, *self, region);
+            lemma_arrays(store, self.head, wi, count - 1);
+            lemma_arrays(old(store), was, wi, count as int);
+            assert forall|x: nat| arrays.0 <= x < arrays.0 + 4 * (count - 1) implies #[trigger] store.owned()[x] == mid.owned()[x] by {
+                assert(region.contains(x));
+                assert(mid.owned().dom().contains(x));
+            }
+            assert(wi * (count - 1) <= wi * count) by (nonlinear_arith) requires count >= 1, wi >= 0;
+            assert forall|x: nat| arrays.1 <= x < arrays.1 + wi * (count - 1) implies #[trigger] store.owned()[x] == mid.owned()[x] by {
+                assert(region.contains(x));
+                assert(mid.owned().dom().contains(x));
+            }
+            lemma_same_edges(store, &mid, arrays, count - 1, wi);
+            assert forall|x: nat| #[trigger] old(store).owned().contains_key(x) && !region.contains(x) && !in_place(self.place, x as int)
+                implies mid.owned().contains_key(x) && mid.owned()[x] == old(store).owned()[x] by {
+                assert(!(arrays.0 <= x < arrays.0 + 4 * count));
+                assert(!(arrays.1 <= x < arrays.1 + wi * count));
+            }
+            lemma_changed(store, &mid, old(store), node, *self, region);
+        }
     }
-}
 
-/// Copies the `n` edges of the array of `class` at `at` into a new extent of `larger`, with
-/// `target` and `value` inserted at index `i`, returning the new extent.
-fn grown<M: Memory>(
-    store: &mut Store<M>,
-    scratch: &mut Scratch,
-    (class, at, n): (Class, u64, u32),
-    larger: Class,
-    (i, target, value): (u32, u32, &[u8]),
-) -> u64 {
-    let moved = store.take(larger);
-    let width = value.len();
-    let (n, i) = (index(n), index(i));
-    let buffer = &mut scratch.one;
-    if let Some(bytes) = buffer.get_mut(..n * 4 + 4) {
-        store.read(at, bytes.get_mut(..n * 4).unwrap_or_default());
-        bytes.copy_within(i * 4..n * 4, i * 4 + 4);
-        le::put_u32(bytes, i * 4, target);
-        store.write(moved, bytes);
+    /// The index of an edge to `target` in an array, if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            array_ok(store, self.head_of(), width.size() as int),
+        ensures
+            ({
+                let edges = array_edges(store, self.head_of(), width.size() as int);
+                match r {
+                    Some(k) => k < edges.len() && edges[k as int].0 == target,
+                    None => forall|k: int| 0 <= k < edges.len() ==> #[trigger] edges[k].0 != target,
+                }
+            }),
+    ))]
+    pub(super) fn find_array<M: Memory>(&self, store: &Store<M>, target: u32) -> Option<u32> {
+        let (count, at) = match self.head.tier {
+            Tier::Array { count, at, .. } => (count, at),
+            Tier::Inline { .. } | Tier::Hub { .. } => return None,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w = width.size() as int;
+            lemma_arrays(store, self.head, w, count as int);
+            run::lemma_sorted_run(store, arrays_of(self.head, w), count as int, w);
+        }
+        run::find(store, at, u32::from(count), target)
     }
-    if width > 0
-        && let Some(bytes) = buffer.get_mut(..(n + 1) * width)
-    {
-        store.read(
-            values_of(class, at, width),
-            bytes.get_mut(..n * width).unwrap_or_default(),
-        );
-        bytes.copy_within(i * width..n * width, (i + 1) * width);
-        le::put(bytes, i * width, value);
-        store.write(values_of(larger, moved, width), bytes);
+
+    /// Reads the value of edge `i` of an array into `out`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            old(out)@.len() == width.size(),
+            array_ok(store, self.head_of(), width.size() as int),
+            self.head_of().tier matches Tier::Array { count, .. } && i < count,
+        ensures
+            final(out)@ == array_edges(store, self.head_of(), width.size() as int)[i as int].1,
+    ))]
+    pub(super) fn value_array<M: Memory>(&self, store: &Store<M>, i: u32, out: &mut [u8]) {
+        let (class, at) = match self.head.tier {
+            Tier::Array { class, at, .. } => (class, at),
+            Tier::Inline { .. } | Tier::Hub { .. } => return,
+        };
+        let w = out.len();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Tier::Array { count, .. } = self.head.tier {
+                lemma_arrays(store, self.head, w as int, count as int);
+                run::lemma_item_bounds(arrays_of(self.head, w as int), count as int, w as int, i as int);
+            }
+        }
+        store.read(value_at(class, at, i, w), out);
     }
-    moved
+
+    /// Writes `value` to edge `i` of an array.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(width): Ghost<Width>
+        requires
+            old(store).wf(),
+            value@.len() == width.size(),
+            array_ok(old(store), self.head_of(), width.size() as int),
+            self.head_of().tier matches Tier::Array { count, .. } && i < count,
+        ensures
+            final(store).wf(),
+            final(store).id() == old(store).id(),
+            final(store).spare() == old(store).spare(),
+            records_kept(final(store), old(store)),
+            kept_but(final(store), old(store), extent_set(self.head_of()), self.place_of()),
+            array_ok(final(store), self.head_of(), width.size() as int),
+            ({
+                let before = array_edges(old(store), self.head_of(), width.size() as int);
+                array_edges(final(store), self.head_of(), width.size() as int)
+                    == before.update(i as int, (before[i as int].0, value@))
+            }),
+    ))]
+    pub(super) fn set_array<M: Memory>(&self, store: &mut Store<M>, i: u32, value: &[u8]) {
+        let (class, at) = match self.head.tier {
+            Tier::Array { class, at, .. } => (class, at),
+            Tier::Inline { .. } | Tier::Hub { .. } => return,
+        };
+        let w = value.len();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Tier::Array { count, .. } = self.head.tier {
+                lemma_arrays(store, self.head, w as int, count as int);
+                run::lemma_item_bounds(arrays_of(self.head, w as int), count as int, w as int, i as int);
+            }
+        }
+        store.write(value_at(class, at, i, w), value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Tier::Array { count, .. } = self.head.tier {
+                let wi = w as int;
+                let arrays = arrays_of(self.head, wi);
+                lemma_arrays(store, self.head, wi, count as int);
+                run::lemma_set_value(old(store), store, arrays, count as int, wi, i as int, value@);
+            }
+        }
+    }
 }

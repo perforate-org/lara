@@ -223,6 +223,7 @@ proof fn lemma_walk(
 pub(crate) open spec fn extent_of(extent: Span, at: u64, c: int, id: Loc) -> bool {
     &&& extent.id() == id
     &&& at >= PAGE
+    &&& at % 16 == 0
     &&& extent.start() == at
     &&& extent.bytes().len() == size_of(c)
 }
@@ -581,6 +582,7 @@ impl Slabs {
             header.value(field::SLAB_HEADS + c) == offset,
             !before.lists@[c].contains(offset),
             offset >= PAGE,
+            offset % 16 == 0,
             self.lists@ == before.lists@.update(c, seq![offset] + before.lists@[c]),
             self.heads[c] == offset,
             forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.heads[k] == before.heads[k],
@@ -621,6 +623,7 @@ impl Slabs {
             header.value(field::SLAB_HEADS + c) == offset,
             !before.lists@[c].contains(offset),
             offset >= PAGE,
+            offset % 16 == 0,
             self.lists@ == before.lists@.update(c, seq![offset] + before.lists@[c]),
             self.heads[c] == offset,
             self.bumps == before.bumps,
@@ -993,6 +996,7 @@ impl Slabs {
             extent.id() == old(header).id(),
             extent.start() == offset,
             extent.bytes().len() == size_of(class.id()),
+            offset % 16 == 0,
             class.id() == SLAB_CLASSES ==> offset % PAGE == 0,
         ensures
             final(bytes).kept(old(bytes)),
@@ -1048,6 +1052,7 @@ impl Slabs {
             extent.id() == old(header).id(),
             extent.start() == offset,
             extent.bytes().len() == size_of(class.id()),
+            offset % 16 == 0,
         ensures
             final(bytes).kept(old(bytes)),
             final(self).wf(final(header)),
@@ -1275,6 +1280,10 @@ impl Slabs {
             reason = "the lists and their tokens are ghost: only the proofs read the header and write them"
         )
     )]
+    #[expect(
+        clippy::manual_is_multiple_of,
+        reason = "Verus has no specification of `is_multiple_of`"
+    )]
     fn check_list<M: Memory>(
         &mut self,
         bytes: &Bytes<M>,
@@ -1321,7 +1330,7 @@ impl Slabs {
             decreases limit - steps,
         ))]
         while next != 0 {
-            if steps == limit || next < PAGE {
+            if steps == limit || next < PAGE || next % 16 != 0 {
                 return false;
             }
             #[cfg(verus_keep_ghost)]

@@ -486,6 +486,26 @@ impl Head {
     }
 }
 
+impl Head {
+    /// What an array's head is: of its key; fitting a slot when its class is valid and its offset
+    /// 16-byte aligned below 2^44; laid out in any slot, and holding itself.
+    pub(in crate::bucket) proof fn lemma_array(self, slot: Slot, width: Width)
+        requires
+            self.tier is Array,
+        ensures
+            self.spec_key() == self.key,
+            self.tier matches Tier::Array { class, at, .. } && (self.fits(slot) <==> {
+                &&& self.key.label_of().number() < LABELS
+                &&& class.valid()
+                &&& at % 16 == 0
+                &&& at / 16 < 0x100_0000_0000
+            }),
+            self.laid(slot, width),
+            self.held(slot, width) == (Held::Other { head: self }),
+    {
+    }
+}
+
 /// What any head written in `bytes` says about them: the checks [`Head::decode`] makes pass.
 proof fn lemma_held(slot: Slot, bytes: Seq<u8>)
     ensures

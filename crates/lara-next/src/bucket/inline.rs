@@ -7,11 +7,18 @@
 //! act on the edge at that index; every one writes the head back to its place and nothing else.
 
 #[cfg(verus_keep_ghost)]
+use super::array::{array_edges, array_ok, extent_set, lemma_laid_out, lemma_moved_in};
+#[cfg(verus_keep_ghost)]
+use super::head::FULL;
+#[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
 use super::run::Stop;
 use super::{Bucket, Tier, array, index};
 #[cfg(verus_keep_ghost)]
-use super::{Head, Held, Slot, pairs, saved, sits, sorted};
+use super::{
+    Head, Held, Place, Slot, changed, in_place, lemma_changed, lemma_saved_apart,
+    lemma_sorted_insert, pairs, saved, sits, sorted,
+};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
@@ -19,6 +26,8 @@ use crate::le;
 #[cfg(verus_keep_ghost)]
 use crate::le::{lemma_u32, placed, u32_bytes, u32_of};
 use crate::store::{Class, Store};
+#[cfg(verus_keep_ghost)]
+use crate::store::{NODE_RECORD, size_of};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -189,6 +198,53 @@ proof fn lemma_pairs_update(targets: Seq<u8>, values: Seq<u8>, width: int, at: i
     assert(after =~= before.update(at, (before[at].0, value)));
 }
 
+/// The bytes of an inline bucket's data with a target, then a value, written into their places.
+proof fn lemma_inserted(d: Seq<u8>, targets: Seq<u8>, out: Seq<u8>, spot: (int, int, int), target: u32, value: Seq<u8>)
+    requires
+        ({
+            let (n, at, v) = spot;
+            let w = value.len() as int;
+            &&& d.len() == DATA
+            &&& 0 <= at <= n
+            &&& 4 * (n + 1) <= v
+            &&& v + (n + 1) * w <= DATA
+            &&& (n + 1) * w == n * w + w
+            &&& at * w <= n * w
+            &&& targets == put2(d, 4 * at, u32_bytes(target), d.subrange(4 * at, 4 * n))
+            &&& out == if w > 0 {
+                put2(targets, v + at * w, value, d.subrange(v + at * w, v + n * w))
+            } else {
+                targets
+            }
+        }),
+    ensures
+        ({
+            let (n, at, v) = spot;
+            let w = value.len() as int;
+            &&& out.subrange(0, 4 * n + 4) == d.subrange(0, 4 * at) + u32_bytes(target) + d.subrange(4 * at, 4 * n)
+            &&& out.subrange(v, v + (n + 1) * w) == d.subrange(v, v + at * w) + value + d.subrange(v + at * w, v + n * w)
+            &&& forall|i: int| v + (n + 1) * w <= i < DATA ==> out[i] == d[i]
+        }),
+{
+    let (n, at, v) = spot;
+    let w = value.len() as int;
+    lemma_u32();
+    assert(u32_bytes(target).len() == 4);
+    let tc = d.subrange(4 * at, 4 * n);
+    let vc = d.subrange(v + at * w, v + n * w);
+    lemma_put2(d, 4 * at, u32_bytes(target), tc);
+    if w > 0 {
+        lemma_put2(targets, v + at * w, value, vc);
+    }
+    assert(out.subrange(0, 4 * n + 4) =~= d.subrange(0, 4 * at) + u32_bytes(target) + tc) by {
+        assert forall|i: int| 0 <= i < 4 * n + 4 implies out[i] == targets[i] by {}
+    }
+    assert(out.subrange(v, v + (n + 1) * w) =~= d.subrange(v, v + at * w) + value + vc);
+    assert forall|i: int| v + (n + 1) * w <= i < DATA implies out[i] == d[i] by {
+        assert(targets[i] == d[i]);
+    }
+}
+
 /// An inline head `now` whose data is `was`'s with `edge` inserted at `at`, after every target
 /// not above it and before the first one above it, holds `was`'s edges and `edge`.
 proof fn lemma_added(was: Head, now: Head, slot: Slot, width: Width, at: int, edge: (u32, Seq<u8>))
@@ -227,8 +283,10 @@ proof fn lemma_added(was: Head, now: Head, slot: Slot, width: Width, at: int, ed
         assert(u32_bytes(edge.0).len() == 4);
         assert(at * w == w * at && n * w == w * n && (n + 1) * w == w * (n + 1)) by (nonlinear_arith);
         lemma_stride(w, at, n);
+        lemma_stride(w, n, n + 1);
         let t0 = d.subrange(0, 4 * n);
         let v0 = d.subrange(v, v + n * w);
+        assert(v0.len() == w * n && t0.len() == 4 * n);
         assert(o@.subrange(0, 4 * n + 4) =~= t0.subrange(0, 4 * at) + u32_bytes(edge.0) + t0.subrange(4 * at, 4 * n));
         assert(o@.subrange(v, v + (n + 1) * w) =~= v0.subrange(0, w * at) + edge.1 + v0.subrange(w * at, w * n));
         lemma_pairs_insert(t0, v0, w, at, edge);
@@ -238,11 +296,58 @@ proof fn lemma_added(was: Head, now: Head, slot: Slot, width: Width, at: int, ed
         }
         if at < n {
             lemma_prefix_words(d, n, at);
+            assert(edge.0 <= before[at].0);
         }
         if sorted(before) {
             lemma_sorted_insert(before, at, edge);
         }
         broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    }
+}
+
+/// An inline head's edges are those of its targets and values; inserting `edge` at `at`, after
+/// every target not above it and before the first one above it, keeps them sorted.
+proof fn lemma_spilled(was: Head, slot: Slot, width: Width, at: int, edge: (u32, Seq<u8>))
+    requires
+        width.size() <= MAX_WIDTH,
+        edge.1.len() == width.size(),
+        was.fits(slot),
+        was.laid(slot, width),
+        was.tier matches Tier::Inline { count, data } && {
+            let n = count as int;
+            &&& 0 <= at <= n
+            &&& forall|k: int| 0 <= k < at ==> #[trigger] key_of(data@, k) <= edge.0
+            &&& at < n ==> key_of(data@, at) > edge.0
+        },
+    ensures
+        was.tier matches Tier::Inline { count, data } && {
+            let (n, w, v) = (count as int, width.size() as int, slot.values_at(width.size() as int));
+            &&& 4 * n <= v
+            &&& v + n * w <= slot.room()
+            &&& slot.room() <= DATA
+            &&& n <= 5
+            &&& was.held(slot, width).edges(w) == pairs(data@.subrange(0, 4 * n), data@.subrange(v, v + n * w), w)
+        },
+        sorted(was.held(slot, width).edges(width.size() as int))
+            ==> sorted(was.held(slot, width).edges(width.size() as int).insert(at, edge)),
+{
+    was.lemma_inline(slot, width);
+    if let Tier::Inline { count, data } = was.tier {
+        let (n, w, v) = (count as int, width.size() as int, slot.values_at(width.size() as int));
+        let d = data@;
+        slot.lemma_room(n, w);
+        assert(n * w == w * n) by (nonlinear_arith);
+        let before = pairs(d.subrange(0, 4 * n), d.subrange(v, v + n * w), w);
+        assert forall|k: int| 0 <= k < at implies #[trigger] before[k].0 <= edge.0 by {
+            lemma_prefix_words(d, n, k);
+        }
+        if at < n {
+            lemma_prefix_words(d, n, at);
+            assert(edge.0 <= before[at].0);
+        }
+        if sorted(before) {
+            lemma_sorted_insert(before, at, edge);
+        }
     }
 }
 
@@ -342,31 +447,6 @@ proof fn lemma_set(was: Head, now: Head, slot: Slot, width: Width, at: int, valu
         assert(o@.subrange(0, 4 * n) =~= t0);
         assert(o@.subrange(v, v + n * w) =~= v0.subrange(0, w * at) + value + v0.subrange(w * at + w, w * n));
         lemma_pairs_update(t0, v0, w, at, value);
-    }
-}
-
-/// Inserting `edge` at `at`, after every edge not above it and before the first one above it,
-/// keeps sorted edges sorted.
-proof fn lemma_sorted_insert(edges: Seq<(u32, Seq<u8>)>, at: int, edge: (u32, Seq<u8>))
-    requires
-        sorted(edges),
-        0 <= at <= edges.len(),
-        forall|k: int| 0 <= k < at ==> #[trigger] edges[k].0 <= edge.0,
-        at < edges.len() ==> edge.0 < edges[at].0,
-    ensures
-        sorted(edges.insert(at, edge)),
-{
-    let r = edges.insert(at, edge);
-    assert forall|a: int, b: int| 0 <= a <= b < r.len() implies #[trigger] r[a].0 <= #[trigger] r[b].0 by {
-        if a < at && b > at {
-            assert(edges[a].0 <= edges[b - 1].0);
-        } else if a == at && b > at {
-            assert(edges[at].0 <= edges[b - 1].0);
-        } else if a > at {
-            assert(edges[a - 1].0 <= edges[b - 1].0);
-        } else if b < at {
-            assert(edges[a].0 <= edges[b].0);
-        }
     }
 }
 
@@ -509,21 +589,13 @@ fn inserted(
             assert(placed(placed(d, 4 * ai, u32_bytes(target)), 4 * ai + 4, tc) =~= placed(d, 4 * ai, u32_bytes(target)));
         }
         assert(targets == put2(d, 4 * ai, u32_bytes(target), tc));
-        lemma_put2(d, 4 * ai, u32_bytes(target), tc);
         if w > 0 {
             if at == n {
                 assert(placed(placed(targets, v + ai * wi, value@), v + ai * wi + wi, vc) =~= placed(targets, v + ai * wi, value@));
             }
             assert(out@ == put2(targets, v + ai * wi, value@, vc));
-            lemma_put2(targets, v + ai * wi, value@, vc);
         }
-        assert(out@.subrange(0, 4 * ni + 4) =~= d.subrange(0, 4 * ai) + u32_bytes(target) + tc) by {
-            assert forall|i: int| 0 <= i < 4 * ni + 4 implies out@[i] == targets[i] by {}
-        }
-        assert(out@.subrange(v, v + (ni + 1) * wi) =~= d.subrange(v, v + ai * wi) + value@ + vc);
-        assert forall|i: int| v + (ni + 1) * wi <= i < DATA implies out@[i] == d[i] by {
-            assert(targets[i] == d[i]);
-        }
+        lemma_inserted(d, targets, out@, (ni, ai, v), target, value@);
     }
     out
 }
@@ -594,69 +666,14 @@ impl Bucket {
         target: u32,
         value: &[u8],
     ) {
-        let Tier::Inline { count, data } = self.head.tier else {
+        let Tier::Inline { count, .. } = self.head.tier else {
             return;
         };
         if count < self.slot().cap(value.len()) {
             self.add_inline(store, target, value);
             return;
         }
-        self.spill(store, count, &data, target, value);
-    }
-
-    /// Moves the `count` inline edges and the new one to an array.
-    fn spill<M: Memory>(
-        &mut self,
-        store: &mut Store<M>,
-        count: u8,
-        data: &[u8; 20],
-        target: u32,
-        value: &[u8],
-    ) {
-        let width = value.len();
-        let n = usize::from(count) + 1;
-        let Some(class) = Class::fitting(u64::try_from(n * (4 + width)).unwrap_or(u64::MAX)) else {
-            return;
-        };
-        let values = self.slot().cap_bytes(width);
-        let mut targets = [0; 4 * 6];
-        let mut vals = [0; 16 * 6];
-        let mut placed = false;
-        let mut j = 0;
-        for i in 0..usize::from(count) {
-            let t = le::u32_at(data, i * 4);
-            if !placed && target < t {
-                le::put_u32(&mut targets, j * 4, target);
-                le::put(&mut vals, j * width, value);
-                j += 1;
-                placed = true;
-            }
-            le::put_u32(&mut targets, j * 4, t);
-            le::put(
-                &mut vals,
-                j * width,
-                le::slice(data, values + i * width, width),
-            );
-            j += 1;
-        }
-        if !placed {
-            le::put_u32(&mut targets, j * 4, target);
-            le::put(&mut vals, j * width, value);
-        }
-        let at = store.take(class);
-        store.write(at, le::slice(&targets, 0, n * 4));
-        if width > 0 {
-            store.write(
-                array::values_of(class, at, width),
-                le::slice(&vals, 0, n * width),
-            );
-        }
-        self.head.tier = Tier::Array {
-            count: u16::try_from(n).unwrap_or(0),
-            class,
-            at,
-        };
-        self.save(store);
+        self.spill(store, target, value);
     }
 }
 
@@ -716,6 +733,117 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node));
         self.save(store);
+    }
+
+    /// Moves the inline edges and the new one, in order, to an array in a new extent.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 1,
+            sits(old(store), node, old(self).place_of()),
+            old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
+            width.size() <= MAX_WIDTH,
+            value@.len() == width.size(),
+            old(self).head_of().fits(old(self).place_of().slot_of()),
+            old(self).head_of().laid(old(self).place_of().slot_of(), width),
+            old(self).head_of().tier is Inline,
+            sorted(old(self).edges_of(width)),
+        ensures
+            final(self).place_of() == old(self).place_of(),
+            final(self).head_of().spec_key() == old(self).head_of().spec_key(),
+            final(self).head_of().fits(final(self).place_of().slot_of()),
+            final(self).head_of().tier is Array,
+            array_ok(final(store), final(self).head_of(), width.size() as int),
+            forall|x: nat| #[trigger] extent_set(final(self).head_of()).contains(x) ==> !old(store).owned().contains_key(x),
+            forall|x: nat| #[trigger] extent_set(final(self).head_of()).contains(x) ==> !in_place(final(self).place_of(), x as int),
+            changed(final(store), old(store), node, *final(self), extent_set(final(self).head_of())),
+            final(store).spare() + 1 >= old(store).spare(),
+            array_edges(final(store), final(self).head_of(), width.size() as int).to_multiset()
+                == old(self).edges_of(width).to_multiset().insert((target, value@)),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "Verus has no `u64::from(usize)` or `u32::try_from(usize)`; an inline bucket holds at most 5 edges"
+    )]
+    fn spill<M: Memory>(&mut self, store: &mut Store<M>, target: u32, value: &[u8]) {
+        let (count, data) = match self.head.tier {
+            Tier::Inline { count, data } => (count, data),
+            Tier::Array { .. } | Tier::Hub { .. } => return,
+        };
+        let width_len = value.len();
+        let n = usize::from(count);
+        let values = self.slot().cap_bytes(width_len);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place.slot_of();
+            self.head.lemma_inline(slot, width);
+            slot.lemma_room(n as int, width_len as int);
+            assert(slot.room() <= DATA);
+            assert(n <= 5);
+            assert((n + 1) * (4 + width_len) <= 120) by (nonlinear_arith)
+                requires n <= 5, width_len <= 16;
+        }
+        let at = seek(&data, n, target, Stop::Above);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = self.head;
+            let ghost slot = self.place.slot_of();
+            let ghost o0 = *store;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_spilled(was, slot, width, at as int, (target, value@));
+        }
+        let Some(class) = Class::fitting((n as u64 + 1) * (4 + width_len as u64)) else {
+            return;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w = width.size() as int;
+            let size = size_of(class.id()) as int;
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(size, 4 + w);
+            assert(n + 1 <= size / (4 + w)) by (nonlinear_arith)
+                requires (n + 1) * (4 + w) <= size, 0 <= w, size == (4 + w) * (size / (4 + w)) + size % (4 + w),
+                    size % (4 + w) < 4 + w;
+            assert(n * width_len == w * n) by (nonlinear_arith)
+                requires w == width_len;
+        }
+        let moved = array::spill_out(
+            store,
+            class,
+            (
+                le::slice(&data, 0, n * 4),
+                le::slice(&data, values, n * width_len),
+            ),
+            (u32::from(count), at as u32),
+            (target, value),
+        );
+        self.head.tier = Tier::Array {
+            count: u16::from(count) + 1,
+            class,
+            at: moved,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.head.lemma_array(slot, width);
+            assert forall|x: nat| #[trigger] Set::<nat>::empty().contains(x) implies !in_place(self.place, x as int) by {}
+            lemma_moved_in(store, &o0, node, *self, Set::empty(), width.size() as int);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *store;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
+        self.save(store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            broadcast use vstd::seq_lib::group_to_multiset_ensures;
+            let region = Set::<nat>::empty() + extent_set(self.head);
+            assert(region =~= extent_set(self.head));
+            lemma_laid_out(store, &mid, &o0, node, *self, region, width.size() as int);
+        }
     }
 
     /// The index of an edge to `target` in an inline bucket, if there is one.
