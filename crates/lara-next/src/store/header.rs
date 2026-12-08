@@ -1,0 +1,268 @@
+//! The header: page 0 of the memory, the store's fixed fields.
+//!
+//! # Layout
+//!
+//! | bytes | holds |
+//! |---|---|
+//! | 0..8 | [`MAGIC`] |
+//! | 8 + 8 i .. 16 + 8 i | field `i` (below [`FIELDS`]), a little-endian `u64` |
+//!
+//! The rest of the page is unused. A store reads every field when it opens and writes one through
+//! whenever its value changes, so the memory always holds the fields the heap holds.
+
+use super::bytes::Bytes;
+use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::bytes::{lemma_auto_spec_u64_to_from_le_bytes, spec_u64_from_le_bytes};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+use super::span::{Span, lemma_written_inside, lemma_written_outside};
+
+/// Bytes 0..8 of a formatted memory: the name and the format version.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const MAGIC: u64 = 0x3154_584E_4152_414C;
+
+/// How many fields the header holds.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const FIELDS: u64 = 21;
+
+/// Bytes per page of the store.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const PAGE: u64 = 4096;
+
+/// The header's fields, each a `u64`.
+pub(crate) mod field {
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::*;
+
+    /// Pages minted: taken from the memory at least once, the header's included.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const MINTED: u64 = 0;
+    /// The first free page, or 0 when none is.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const FREE_HEAD: u64 = 1;
+    /// How many pages are free.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const FREE_COUNT: u64 = 2;
+    /// How many nodes the store holds.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const NODES: u64 = 3;
+    /// The node table's root page.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const NODE_ROOT: u64 = 4;
+    /// The first free extent of slab class `c`: field `SLAB_HEADS + c`.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const SLAB_HEADS: u64 = 5;
+    /// Where slab class `c` carves its next extent: field `SLAB_BUMPS + c`.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const SLAB_BUMPS: u64 = 13;
+}
+
+/// Where field `field` lies.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        field < FIELDS,
+    ensures
+        r == 8 + 8 * field,
+))]
+const fn at(field: u64) -> u64 {
+    8 + 8 * field
+}
+
+/// The header page: its token, and the fields it holds.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Header {
+    #[cfg(verus_keep_ghost)]
+    span: Tracked<Span>,
+    #[cfg(verus_keep_ghost)]
+    values: Ghost<Seq<u64>>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The value field `f` holds in header page bytes `bytes`.
+pub(crate) open spec fn field_at(bytes: Seq<u8>, f: int) -> u64 {
+    spec_u64_from_le_bytes(bytes.subrange(8 + 8 * f, 16 + 8 * f))
+}
+
+impl Header {
+    /// The token owns page 0, and the bytes of each field hold its value.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        &&& self.span@.start() == 0
+        &&& self.span@.bytes().len() == PAGE
+        &&& self.values@.len() == FIELDS
+        &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] field_at(self.span@.bytes(), f) == self.values@[f]
+    }
+
+    /// The value of field `f`.
+    pub(crate) closed spec fn value(&self, f: int) -> u64 {
+        self.values@[f]
+    }
+
+    /// Whether every field outside `[from, to)` holds what it holds in `other`.
+    pub(crate) open spec fn same_outside(&self, other: &Header, from: int, to: int) -> bool {
+        forall|f: int| 0 <= f < FIELDS && !(from <= f < to) ==> #[trigger] self.value(f) == other.value(f)
+    }
+
+    /// A token held beside the header lies past page 0.
+    pub(crate) proof fn apart(tracked &self, tracked other: &mut Span)
+        requires
+            self.wf(),
+            old(other).bytes().len() > 0,
+        ensures
+            *final(other) == *old(other),
+            final(other).start() >= PAGE,
+    {
+        other.disjoint(self.span.borrow());
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Header {
+    /// Formats page 0: the magic, and every field 0.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<Span>
+        requires
+            span.start() == 0,
+            span.bytes().len() == PAGE,
+        ensures
+            r.wf(),
+            forall|f: int| 0 <= f < FIELDS ==> #[trigger] r.value(f) == 0,
+    ))]
+    pub(crate) fn format<M: Memory>(bytes: &Bytes<M>) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked mut span = span;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost blank = span.bytes();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut span));
+        bytes.write_u64(0, MAGIC);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_auto_spec_u64_to_from_le_bytes();
+            assert(vstd::bytes::spec_u64_to_le_bytes(MAGIC).len() == 8);
+            lemma_written_inside(blank, 0, vstd::bytes::spec_u64_to_le_bytes(MAGIC));
+        }
+        let mut field = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                field <= FIELDS,
+                span.start() == 0,
+                span.bytes().len() == PAGE,
+                forall|f: int| 0 <= f < field ==> #[trigger] field_at(span.bytes(), f) == 0,
+            decreases FIELDS - field,
+        ))]
+        while field < FIELDS {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = span.bytes();
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&mut span));
+            bytes.write_u64(at(field), 0);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_auto_spec_u64_to_from_le_bytes();
+                let data = vstd::bytes::spec_u64_to_le_bytes(0);
+                assert(data.len() == 8);
+                assert(spec_u64_from_le_bytes(data) == 0);
+                lemma_written_inside(before, 8 + 8 * field, data);
+                assert(span.at(8 + 8 * field, 8) == data);
+                assert forall|f: int| 0 <= f < field + 1 implies #[trigger] field_at(span.bytes(), f) == 0 by {
+                    if f < field {
+                        assert(field_at(before, f) == 0);
+                        lemma_written_outside(before, 8 + 8 * field, data, 8 + 8 * f, 8);
+                    } else {
+                        assert(span.at(8 + 8 * f, 8) == data);
+                        assert(vstd::bytes::spec_u64_to_le_bytes(0).len() == 8);
+                    }
+                }
+            }
+            field += 1;
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {span: Tracked(span), values: Ghost(Seq::new(FIELDS as nat, |_f: int| 0u64))}
+        Self {
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            span: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            values: erased!(Ghost),
+        }
+    }
+
+    /// Sets `field` to `value`, in the memory too.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+            field < FIELDS,
+        ensures
+            final(self).wf(),
+            final(self).value(field as int) == value,
+            final(self).same_outside(old(self), field as int, field + 1),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "the header's token and values are ghost: only the proofs read them"
+        )
+    )]
+    pub(crate) fn set<M: Memory>(&mut self, bytes: &Bytes<M>, field: u64, value: u64) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.span@.bytes();
+            let ghost was = self.values@;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.span.borrow_mut()));
+        bytes.write_u64(at(field), value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.values@ = self.values@.update(field as int, value);
+            lemma_auto_spec_u64_to_from_le_bytes();
+            let data = vstd::bytes::spec_u64_to_le_bytes(value);
+            lemma_written_inside(before, 8 + 8 * field, data);
+            assert forall|f: int| 0 <= f < FIELDS implies #[trigger] field_at(self.span@.bytes(), f) == self.values@[f] by {
+                if f != field {
+                    assert(field_at(before, f) == was[f]);
+                    lemma_written_outside(before, 8 + 8 * field, data, 8 + 8 * f, 8);
+                } else {
+                    assert(self.span@.at(8 + 8 * f, 8) == data);
+                    assert(vstd::bytes::spec_u64_to_le_bytes(value).len() == 8);
+                }
+            }
+        }
+    }
+}
+
+/// Reopening ([`super::open`]): trusted to be the header a store wrote.
+impl Header {
+    /// The header of a store being reopened.
+    pub(crate) fn adopt() -> Self {
+        Self {
+            #[cfg(verus_keep_ghost)]
+            span: Tracked::assume_new(),
+            #[cfg(verus_keep_ghost)]
+            values: Ghost::assume_new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_magic_spells_the_format() {
+        assert_eq!(MAGIC.to_le_bytes(), *b"LARANXT1");
+    }
+}

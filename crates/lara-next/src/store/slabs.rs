@@ -1,0 +1,854 @@
+//! Slab extents: the store's units below a page, 16 B to 2 KiB, and whole pages as the last
+//! class.
+//!
+//! Class `c` holds extents of `16 << c` bytes. A class below a page carves its extents from a page
+//! of its own, in order (the header holds where it carves next, 0 when it has no page), and
+//! keeps the extents freed in a list linked through them: the first eight bytes of a free extent
+//! hold the next one's offset, 0 ending the list, and the header holds the first. An extent is
+//! taken from the list before any is carved. A page given to a class stays with it.
+//!
+//! # Proof
+//!
+//! Checked by Verus (`just verus-next`), as for [`super::pages`]: `Slabs::wf` says the slabs
+//! hold the token of every extent on a free list and of the rest of every page being carved,
+//! and the free lists are linked through the extents; [`Slabs::take`] and [`Slabs::give`] keep
+//! it, and an extent taken is one held nowhere else.
+
+use super::bytes::Bytes;
+use super::header::{Header, PAGE, field};
+use super::pages::{PageId, Pages};
+use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::bytes::{
+    lemma_auto_spec_u64_to_from_le_bytes, spec_u64_from_le_bytes, spec_u64_to_le_bytes,
+};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+use super::span::{Span, lemma_written_inside, take};
+
+/// Classes below a page: they carve pages into extents.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const SLAB_CLASSES: u8 = 8;
+
+/// The size of an extent: `16 << c` bytes for class `c`, up to a page for class 8.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Class(u8);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The bytes of an extent of class `c`.
+pub(crate) open spec fn size_of(c: int) -> nat {
+    if c == 0 { 16 }
+    else if c == 1 { 32 }
+    else if c == 2 { 64 }
+    else if c == 3 { 128 }
+    else if c == 4 { 256 }
+    else if c == 5 { 512 }
+    else if c == 6 { 1024 }
+    else if c == 7 { 2048 }
+    else { 4096 }
+}
+
+impl Class {
+    /// The class's number.
+    pub(crate) closed spec fn id(self) -> int {
+        self.0 as int
+    }
+
+    /// Whether the class is one there is: 0 to 8.
+    pub(crate) closed spec fn valid(self) -> bool {
+        self.0 <= SLAB_CLASSES
+    }
+}
+
+/// A page is a whole number of extents of any class.
+proof fn lemma_page_divides(c: int)
+    requires
+        0 <= c <= SLAB_CLASSES,
+    ensures
+        (PAGE as nat) % size_of(c) == 0,
+        0 < size_of(c) <= PAGE,
+{
+    if c == 0 {
+        assert(4096nat % 16 == 0);
+    } else if c == 1 {
+        assert(4096nat % 32 == 0);
+    } else if c == 2 {
+        assert(4096nat % 64 == 0);
+    } else if c == 3 {
+        assert(4096nat % 128 == 0);
+    } else if c == 4 {
+        assert(4096nat % 256 == 0);
+    } else if c == 5 {
+        assert(4096nat % 512 == 0);
+    } else if c == 6 {
+        assert(4096nat % 1024 == 0);
+    } else if c == 7 {
+        assert(4096nat % 2048 == 0);
+    } else {
+        assert(4096nat % 4096 == 0);
+    }
+}
+
+/// Carving `size` bytes from the `len` bytes at `at`, which end on a page boundary, leaves a
+/// multiple of `size`, and ends the page exactly when `at + size` is a page boundary.
+proof fn lemma_carve_step(at: int, len: int, size: int)
+    requires
+        0 < size <= PAGE,
+        0 < len <= PAGE,
+        len % size == 0,
+        (at + len) % (PAGE as int) == 0,
+    ensures
+        len >= size,
+        (len - size) % size == 0,
+        ((at + size) % (PAGE as int) == 0) <==> len == size,
+{
+    if len < size {
+        vstd::arithmetic::div_mod::lemma_small_mod(len as nat, size as nat);
+    }
+    vstd::arithmetic::div_mod::lemma_mod_sub_multiples_vanish(len, size);
+}
+
+/// The extent that follows the `i`-th of free list `list`, or 0 after the last.
+pub(crate) open spec fn next_of(list: Seq<u64>, i: int) -> u64 {
+    if i + 1 < list.len() { list[i + 1] } else { 0 }
+}
+
+/// The offset a free extent's first bytes name.
+pub(crate) open spec fn link(span: Span) -> u64 {
+    spec_u64_from_le_bytes(span.bytes().take(8))
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Class {
+    /// The smallest class whose extents hold `bytes`, if one does.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            match r {
+                Some(c) => c.valid() && bytes <= size_of(c.id()),
+                None => bytes > PAGE,
+            },
+    ))]
+    #[cfg_attr(
+        not(any(test, verus_keep_ghost)),
+        expect(
+            dead_code,
+            reason = "the buckets (stage N2) pick a class for their size"
+        )
+    )]
+    pub(crate) fn fitting(bytes: u64) -> Option<Self> {
+        let mut class = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                class <= SLAB_CLASSES,
+                class > 0 ==> bytes > size_of(class - 1),
+            decreases SLAB_CLASSES - class,
+        ))]
+        while class < SLAB_CLASSES && bytes > Self(class).bytes() {
+            class += 1;
+        }
+        if bytes <= Self(class).bytes() {
+            Some(Self(class))
+        } else {
+            None
+        }
+    }
+
+    /// The bytes of the class's extents.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.valid(),
+        ensures
+            r == size_of(self.id()),
+    ))]
+    pub(crate) const fn bytes(self) -> u64 {
+        match self.0 {
+            0 => 16,
+            1 => 32,
+            2 => 64,
+            3 => 128,
+            4 => 256,
+            5 => 512,
+            6 => 1024,
+            7 => 2048,
+            _ => PAGE,
+        }
+    }
+}
+
+/// The slab allocator: for each class below a page, its free list and the page it carves.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Slabs {
+    /// The first free extent of each class, or 0.
+    heads: [u64; 8],
+    /// Where each class carves its next extent, or 0 when it has no page to carve.
+    bumps: [u64; 8],
+    /// Each class's free list, in order.
+    #[cfg(verus_keep_ghost)]
+    lists: Ghost<Seq<Seq<u64>>>,
+    /// The token of each free extent, by class and offset.
+    #[cfg(verus_keep_ghost)]
+    free: Tracked<Map<(int, u64), Span>>,
+    /// The token of the rest of the page each class carves, for a class that has one.
+    #[cfg(verus_keep_ghost)]
+    carved: Tracked<Map<int, Span>>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Slabs {
+    /// Class `c`'s free list agrees with its tokens and the header.
+    pub(crate) closed spec fn list_wf(&self, header: &Header, c: int) -> bool {
+        let list = self.lists@[c];
+        &&& header.value(field::SLAB_HEADS + c) == self.heads[c]
+        &&& list.no_duplicates()
+        &&& self.heads[c] == (if list.len() > 0 { list[0] } else { 0 })
+        &&& forall|i: int| 0 <= i < list.len() ==> {
+            let o = #[trigger] list[i];
+            &&& o >= PAGE
+            &&& self.free@.contains_key((c, o))
+            &&& self.free@[(c, o)].start() == o
+            &&& self.free@[(c, o)].bytes().len() == size_of(c)
+            &&& link(self.free@[(c, o)]) == next_of(list, i)
+        }
+    }
+
+    /// The page class `c` carves agrees with its token and the header.
+    pub(crate) closed spec fn carve_wf(&self, header: &Header, c: int) -> bool {
+        let bump = self.bumps[c];
+        &&& header.value(field::SLAB_BUMPS + c) == bump
+        &&& (bump == 0 <==> !self.carved@.contains_key(c))
+        &&& bump != 0 ==> {
+            let rest = self.carved@[c];
+            &&& rest.start() == bump
+            &&& rest.bytes().len() > 0
+            &&& rest.bytes().len() % size_of(c) == 0
+            &&& rest.bytes().len() <= PAGE
+            &&& rest.end() % (PAGE as nat) == 0
+            &&& rest.end() <= u64::MAX
+            &&& bump >= PAGE
+        }
+    }
+
+    /// Class `c`'s free list and the page it carves agree with their tokens and the header.
+    pub(crate) open spec fn class_wf(&self, header: &Header, c: int) -> bool {
+        self.list_wf(header, c) && self.carve_wf(header, c)
+    }
+
+    /// Every class agrees with its tokens and the header.
+    pub(crate) closed spec fn wf(&self, header: &Header) -> bool {
+        &&& header.wf()
+        &&& self.lists@.len() == SLAB_CLASSES
+        &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] self.class_wf(header, c)
+    }
+
+    /// The slabs stay well formed under a header whose slab fields are the same.
+    pub(crate) proof fn lemma_keeps(&self, a: &Header, b: &Header)
+        requires
+            self.wf(a),
+            b.wf(),
+            forall|f: int| field::SLAB_HEADS <= f < field::SLAB_BUMPS + SLAB_CLASSES ==> #[trigger] b.value(f) == a.value(f),
+        ensures
+            self.wf(b),
+    {
+        assert forall|c: int| 0 <= c < SLAB_CLASSES implies #[trigger] self.class_wf(b, c) by {
+            assert(self.class_wf(a, c));
+            assert(b.value(field::SLAB_HEADS + c) == a.value(field::SLAB_HEADS + c));
+            assert(b.value(field::SLAB_BUMPS + c) == a.value(field::SLAB_BUMPS + c));
+        }
+    }
+
+    /// After class `c` pops the first extent of its free list, the slabs are well formed again.
+    proof fn lemma_popped(&self, before: &Slabs, mid: &Header, header: &Header, c: int)
+        requires
+            0 <= c < SLAB_CLASSES,
+            before.wf(mid),
+            before.lists@[c].len() > 0,
+            header.wf(),
+            header.same_outside(mid, field::SLAB_HEADS + c, field::SLAB_HEADS + c + 1),
+            header.value(field::SLAB_HEADS + c) == self.heads[c],
+            self.lists@ == before.lists@.update(c, before.lists@[c].drop_first()),
+            self.heads[c] == link(before.free@[(c, before.lists@[c][0])]),
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.heads[k] == before.heads[k],
+            self.bumps == before.bumps,
+            self.carved@ == before.carved@,
+            self.free@ == before.free@.remove((c, before.lists@[c][0])),
+        ensures
+            self.wf(header),
+    {
+        let list = before.lists@[c];
+        assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
+            assert(before.class_wf(mid, k));
+            assert(header.value(field::SLAB_BUMPS + k) == mid.value(field::SLAB_BUMPS + k));
+            if k != c {
+                assert(header.value(field::SLAB_HEADS + k) == mid.value(field::SLAB_HEADS + k));
+                let l = self.lists@[k];
+                assert forall|i: int| 0 <= i < l.len() implies {
+                    let o = #[trigger] l[i];
+                    &&& o >= PAGE
+                    &&& self.free@.contains_key((k, o))
+                    &&& self.free@[(k, o)].start() == o
+                    &&& self.free@[(k, o)].bytes().len() == size_of(k)
+                    &&& link(self.free@[(k, o)]) == next_of(l, i)
+                } by {
+                    assert(l[i] == before.lists@[k][i]);
+                }
+            } else {
+                let l = self.lists@[k];
+                assert forall|i: int| 0 <= i < l.len() implies {
+                    let o = #[trigger] l[i];
+                    &&& o >= PAGE
+                    &&& self.free@.contains_key((k, o))
+                    &&& self.free@[(k, o)].start() == o
+                    &&& self.free@[(k, o)].bytes().len() == size_of(k)
+                    &&& link(self.free@[(k, o)]) == next_of(l, i)
+                } by {
+                    assert(list[i + 1] == l[i]);
+                    assert(l[i] != list[0]);
+                }
+                assert(self.heads[c] == (if l.len() > 0 { l[0] } else { 0 })) by {
+                    assert(link(before.free@[(c, list[0])]) == next_of(list, 0));
+                }
+            }
+        }
+    }
+
+    /// After class `c` pushes `offset` on its free list, the slabs are well formed again.
+    proof fn lemma_pushed(&self, before: &Slabs, mid: &Header, header: &Header, c: int, offset: u64)
+        requires
+            0 <= c < SLAB_CLASSES,
+            before.wf(mid),
+            header.wf(),
+            header.same_outside(mid, field::SLAB_HEADS + c, field::SLAB_HEADS + c + 1),
+            header.value(field::SLAB_HEADS + c) == offset,
+            !before.lists@[c].contains(offset),
+            offset >= PAGE,
+            self.lists@ == before.lists@.update(c, seq![offset] + before.lists@[c]),
+            self.heads[c] == offset,
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.heads[k] == before.heads[k],
+            self.bumps == before.bumps,
+            self.carved@ == before.carved@,
+            self.free@ == before.free@.insert((c, offset), self.free@[(c, offset)]),
+            self.free@[(c, offset)].start() == offset,
+            self.free@[(c, offset)].bytes().len() == size_of(c),
+            link(self.free@[(c, offset)]) == before.heads[c],
+        ensures
+            self.wf(header),
+    {
+        assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
+            assert(before.class_wf(mid, k));
+            assert(header.value(field::SLAB_BUMPS + k) == mid.value(field::SLAB_BUMPS + k));
+            if k != c {
+                assert(header.value(field::SLAB_HEADS + k) == mid.value(field::SLAB_HEADS + k));
+                let l = self.lists@[k];
+                assert forall|i: int| 0 <= i < l.len() implies {
+                    let o = #[trigger] l[i];
+                    &&& o >= PAGE
+                    &&& self.free@.contains_key((k, o))
+                    &&& self.free@[(k, o)].start() == o
+                    &&& self.free@[(k, o)].bytes().len() == size_of(k)
+                    &&& link(self.free@[(k, o)]) == next_of(l, i)
+                } by {
+                    assert(l[i] == before.lists@[k][i]);
+                }
+            } else {
+                let old_list = before.lists@[c];
+                let l = self.lists@[c];
+                assert forall|i: int| 0 <= i < l.len() implies {
+                    let o = #[trigger] l[i];
+                    &&& o >= PAGE
+                    &&& self.free@.contains_key((k, o))
+                    &&& self.free@[(k, o)].start() == o
+                    &&& self.free@[(k, o)].bytes().len() == size_of(k)
+                    &&& link(self.free@[(k, o)]) == next_of(l, i)
+                } by {
+                    if i > 0 {
+                        assert(l[i] == old_list[i - 1]);
+                        assert(l[i] != offset);
+                    }
+                }
+                assert(l.no_duplicates()) by {
+                    assert forall|a: int, b: int| 0 <= a < b < l.len() implies l[a] != l[b] by {
+                        assert(l[b] == old_list[b - 1]);
+                        if a > 0 {
+                            assert(l[a] == old_list[a - 1]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// After class `c` carves, with its bump and carved page alone changed and the header changed
+    /// in its bump alone, the slabs are well formed again.
+    proof fn lemma_carved(&self, before: &Slabs, mid: &Header, header: &Header, c: int)
+        requires
+            0 <= c < SLAB_CLASSES,
+            before.wf(mid),
+            header.wf(),
+            header.same_outside(mid, field::SLAB_BUMPS + c, field::SLAB_BUMPS + c + 1),
+            self.lists@ == before.lists@,
+            self.heads == before.heads,
+            self.free@ == before.free@,
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.bumps[k] == before.bumps[k]
+                && (self.carved@.contains_key(k) <==> before.carved@.contains_key(k))
+                && self.carved@[k] == before.carved@[k],
+            self.carve_wf(header, c),
+        ensures
+            self.wf(header),
+    {
+        assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
+            assert(before.class_wf(mid, k));
+            assert(header.value(field::SLAB_HEADS + k) == mid.value(field::SLAB_HEADS + k));
+            if k != c {
+                assert(header.value(field::SLAB_BUMPS + k) == mid.value(field::SLAB_BUMPS + k));
+                assert(self.bumps[k] == before.bumps[k]);
+            }
+        }
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Slabs {
+    /// The slabs of a store being formatted: no free extents, no pages.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            header.wf(),
+            forall|f: int| field::SLAB_HEADS <= f < field::SLAB_BUMPS + SLAB_CLASSES ==> #[trigger] header.value(f) == 0,
+        ensures
+            r.wf(header),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the proofs read the header")
+    )]
+    pub(crate) fn format(header: &Header) -> Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {
+            lists: Ghost(Seq::new(SLAB_CLASSES as nat, |_c: int| Seq::empty())),
+            free: Tracked(Map::tracked_empty()),
+            carved: Tracked(Map::tracked_empty())
+        }
+        Self {
+            heads: [0; 8],
+            bumps: [0; 8],
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            lists: erased!(Ghost),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            free: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            carved: erased!(Tracked),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Slabs {
+    /// Takes an extent of `class`: a free one if the class has any, else one carved, from a new
+    /// page if the class has none to carve.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
+        requires
+            old(self).wf(old(header)),
+            old(pages).wf(old(header), bytes),
+            old(pages).spare() >= 1,
+            class.valid(),
+        ensures
+            final(self).wf(final(header)),
+            final(pages).wf(final(header), bytes),
+            final(header).wf(),
+            forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
+            final(pages).spare() + 1 >= old(pages).spare(),
+            r >= PAGE,
+            extent@.start() == r,
+            extent@.bytes().len() == size_of(class.id()),
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    pub(crate) fn take<M: Memory>(
+        &mut self,
+        bytes: &Bytes<M>,
+        header: &mut Header,
+        pages: &mut Pages,
+        class: Class,
+    ) -> u64 {
+        if class.0 == SLAB_CLASSES {
+            #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+            let page = pages.take(bytes, header);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_keeps(old(header), header);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(|= Tracked(span));
+            page.offset()
+        } else if self.heads[usize::from(class.0)] != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                pages.lemma_keeps(old(header), header, bytes);
+            }
+            #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+            let at = self.pop(bytes, header, class);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                pages.lemma_keeps(old(header), header, bytes);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(|= Tracked(span));
+            at
+        } else {
+            #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+            let at = self.carve(bytes, header, pages, class);
+            #[cfg(verus_keep_ghost)]
+            proof_with!(|= Tracked(span));
+            at
+        }
+    }
+
+    /// Takes the first extent of `class`'s free list.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
+        requires
+            old(self).wf(old(header)),
+            class.valid(),
+            class.id() < SLAB_CLASSES,
+            old(self).heads[class.id()] != 0,
+        ensures
+            final(self).wf(final(header)),
+            final(header).same_outside(old(header), field::SLAB_HEADS + class.id(), field::SLAB_HEADS + class.id() + 1),
+            r >= PAGE,
+            extent@.start() == r,
+            extent@.bytes().len() == size_of(class.id()),
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    fn pop<M: Memory>(&mut self, bytes: &Bytes<M>, header: &mut Header, class: Class) -> u64 {
+        let c = usize::from(class.0);
+        let head = self.heads[c];
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost lists = self.lists@;
+            let ghost list = lists[c as int];
+            let ghost before = *header;
+            assert(self.class_wf(header, c as int));
+            assert(list[0] == head);
+            let tracked span = self.free.borrow_mut().tracked_remove((c as int, head));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&span));
+        let next = bytes.read_u64(head);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(span.at(head as int, 8) =~= span.bytes().take(8));
+            assert(next == link(old(self).free@[(c as int, list[0])]));
+            self.lists@ = lists.update(c as int, list.drop_first());
+        }
+        self.heads[c] = next;
+        header.set(bytes, field::SLAB_HEADS + u64::from(class.0), next);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_popped(old(self), &before, header, c as int);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(span));
+        head
+    }
+
+    /// Carves an extent of `class` from the page it carves, giving it a page first if it has
+    /// none.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
+        requires
+            old(self).wf(old(header)),
+            old(pages).wf(old(header), bytes),
+            old(pages).spare() >= 1,
+            class.valid(),
+            class.id() < SLAB_CLASSES,
+        ensures
+            final(self).wf(final(header)),
+            final(pages).wf(final(header), bytes),
+            final(header).wf(),
+            forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
+            final(pages).spare() + 1 >= old(pages).spare(),
+            r >= PAGE,
+            extent@.start() == r,
+            extent@.bytes().len() == size_of(class.id()),
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    fn carve<M: Memory>(
+        &mut self,
+        bytes: &Bytes<M>,
+        header: &mut Header,
+        pages: &mut Pages,
+        class: Class,
+    ) -> u64 {
+        if self.bumps[usize::from(class.0)] == 0 {
+            self.refill(bytes, header, pages, class);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *header;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(extent)))]
+        let at = self.cut(bytes, header, class);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            pages.lemma_keeps(&mid, header, bytes);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(extent));
+        at
+    }
+
+    /// Gives `class` a page to carve.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(old(header)),
+            old(pages).wf(old(header), bytes),
+            old(pages).spare() >= 1,
+            class.valid(),
+            class.id() < SLAB_CLASSES,
+            old(self).bumps[class.id()] == 0,
+        ensures
+            final(self).wf(final(header)),
+            final(pages).wf(final(header), bytes),
+            final(header).wf(),
+            forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
+            final(pages).spare() + 1 == old(pages).spare(),
+            final(self).bumps[class.id()] != 0,
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    fn refill<M: Memory>(
+        &mut self,
+        bytes: &Bytes<M>,
+        header: &mut Header,
+        pages: &mut Pages,
+        class: Class,
+    ) {
+        let c = usize::from(class.0);
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+        let page = pages.take(bytes, header);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            self.lemma_keeps(old(header), header);
+            let ghost mid = *header;
+            assert(self.class_wf(header, c as int));
+            vstd::arithmetic::div_mod::lemma_mod_multiples_basic(page.id() as int + 1, PAGE as int);
+            assert(span.end() == (page.id() + 1) * PAGE);
+            lemma_page_divides(c as int);
+            self.carved.borrow_mut().tracked_insert(c as int, span);
+        }
+        self.bumps[c] = page.offset();
+        header.set(bytes, field::SLAB_BUMPS + u64::from(class.0), page.offset());
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            pages.lemma_keeps(&mid, header, bytes);
+            assert(self.carve_wf(header, c as int));
+            self.lemma_carved(old(self), &mid, header, c as int);
+        }
+    }
+
+    /// Cuts the next extent of `class` from the page it carves.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
+        requires
+            old(self).wf(old(header)),
+            class.valid(),
+            class.id() < SLAB_CLASSES,
+            old(self).bumps[class.id()] != 0,
+        ensures
+            final(self).wf(final(header)),
+            final(header).same_outside(old(header), field::SLAB_BUMPS + class.id(), field::SLAB_BUMPS + class.id() + 1),
+            r >= PAGE,
+            extent@.start() == r,
+            extent@.bytes().len() == size_of(class.id()),
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    fn cut<M: Memory>(&mut self, bytes: &Bytes<M>, header: &mut Header, class: Class) -> u64 {
+        let c = usize::from(class.0);
+        let at = self.bumps[c];
+        let size = class.bytes();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            assert(self.class_wf(header, c as int));
+            let tracked rest = self.carved.borrow_mut().tracked_remove(c as int);
+            let ghost len = rest.bytes().len();
+            lemma_carve_step(at as int, len as int, size as int);
+            let tracked (extent, left) = rest.split(size as nat);
+        }
+        #[expect(
+            clippy::manual_is_multiple_of,
+            reason = "Verus has no specification of `is_multiple_of`"
+        )]
+        let next = if (at + size) % PAGE == 0 {
+            0
+        } else {
+            at + size
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(next == 0 <==> left.bytes().len() == 0);
+            if next != 0 {
+                self.carved.borrow_mut().tracked_insert(c as int, left);
+            }
+        }
+        self.bumps[c] = next;
+        header.set(bytes, field::SLAB_BUMPS + u64::from(class.0), next);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.carve_wf(header, c as int));
+            self.lemma_carved(old(self), old(header), header, c as int);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(extent));
+        at
+    }
+
+    /// Frees the extent of `class` at `offset`, given its token.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(extent): Tracked<Span>
+        requires
+            old(self).wf(old(header)),
+            old(pages).wf(old(header), bytes),
+            class.valid(),
+            extent.start() == offset,
+            extent.bytes().len() == size_of(class.id()),
+            class.id() == SLAB_CLASSES ==> offset % PAGE == 0,
+        ensures
+            final(self).wf(final(header)),
+            final(pages).wf(final(header), bytes),
+            final(header).wf(),
+            forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
+            final(pages).spare() >= old(pages).spare(),
+    ))]
+    pub(crate) fn give<M: Memory>(
+        &mut self,
+        bytes: &Bytes<M>,
+        header: &mut Header,
+        pages: &mut Pages,
+        class: Class,
+        offset: u64,
+    ) {
+        if class.0 == SLAB_CLASSES {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                bytes.within(&extent);
+                pages.lemma_backed(header, bytes);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(extent));
+            pages.give(bytes, header, PageId::at(offset));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_keeps(old(header), header);
+            }
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                pages.lemma_keeps(old(header), old(header), bytes);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(extent));
+            self.push(bytes, header, class, offset);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                pages.lemma_keeps(old(header), header, bytes);
+            }
+        }
+    }
+
+    /// Puts the extent of `class` at `offset` first on the class's free list.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(extent): Tracked<Span>
+        requires
+            old(self).wf(old(header)),
+            class.valid(),
+            class.id() < SLAB_CLASSES,
+            extent.start() == offset,
+            extent.bytes().len() == size_of(class.id()),
+        ensures
+            final(self).wf(final(header)),
+            final(header).same_outside(old(header), field::SLAB_HEADS + class.id(), field::SLAB_HEADS + class.id() + 1),
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    fn push<M: Memory>(
+        &mut self,
+        bytes: &Bytes<M>,
+        header: &mut Header,
+        class: Class,
+        offset: u64,
+    ) {
+        let c = usize::from(class.0);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked mut extent = extent;
+            let ghost lists = self.lists@;
+            let ghost list = lists[c as int];
+            let ghost before = *header;
+            assert(self.class_wf(header, c as int));
+            header.apart(&mut extent);
+            if list.contains(offset) {
+                let j = choose|j: int| 0 <= j < list.len() && list[j] == offset;
+                assert(self.free@.contains_key((c as int, offset)));
+                extent.disjoint(self.free.borrow().tracked_borrow((c as int, offset)));
+            }
+            let ghost was = extent.bytes();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut extent));
+        bytes.write_u64(offset, self.heads[c]);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_auto_spec_u64_to_from_le_bytes();
+            let data = spec_u64_to_le_bytes(self.heads[c as int]);
+            assert(data.len() == 8);
+            lemma_written_inside(was, 0, data);
+            assert(extent.bytes().take(8) =~= extent.bytes().subrange(0, 8));
+            assert(link(extent) == self.heads[c as int]);
+            self.free.borrow_mut().tracked_insert((c as int, offset), extent);
+            self.lists@ = lists.update(c as int, seq![offset] + list);
+        }
+        self.heads[c] = offset;
+        header.set(bytes, field::SLAB_HEADS + u64::from(class.0), offset);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_pushed(old(self), &before, header, c as int, offset);
+        }
+    }
+}
+
+/// Reopening ([`super::open`]): trusted to be the slabs a store wrote.
+impl Slabs {
+    /// The slabs of a store being reopened, from their header fields.
+    pub(crate) fn adopt(heads: [u64; 8], bumps: [u64; 8]) -> Self {
+        Self {
+            heads,
+            bumps,
+            #[cfg(verus_keep_ghost)]
+            lists: Ghost::assume_new(),
+            #[cfg(verus_keep_ghost)]
+            free: Tracked::assume_new(),
+            #[cfg(verus_keep_ghost)]
+            carved: Tracked::assume_new(),
+        }
+    }
+}
