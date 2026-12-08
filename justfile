@@ -1,6 +1,8 @@
-# Gates for `lara-graph`.
+# Gates for `lara-graph` and its rewrite, `lara-next`.
 
 crate := "lara-graph"
+next := "lara-next"
+crates := "-p lara-graph -p lara-next"
 # The bench crate is a workspace of its own (see its Cargo.toml).
 bench := "--manifest-path crates/lara-graph-bench/Cargo.toml"
 
@@ -8,26 +10,28 @@ bench := "--manifest-path crates/lara-graph-bench/Cargo.toml"
 gate: fmt clippy test doc deslop smells
 
 fmt:
-    cargo fmt -p {{crate}} --check
+    cargo fmt {{crates}} --check
     cargo fmt {{bench}} --check
 
 clippy:
-    cargo clippy -p {{crate}} --all-targets --all-features -- -D warnings
+    cargo clippy {{crates}} --all-targets --all-features -- -D warnings
+    cargo clippy -p {{next}} --all-targets -- -D warnings
     cargo clippy {{bench}} --all-targets --locked -- -D warnings
 
 # The modules' documentation is the specification: every link in it must resolve.
 doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc -p {{crate}} --all-features --document-private-items --no-deps
+    RUSTDOCFLAGS="-D warnings" cargo doc {{crates}} --all-features --document-private-items --no-deps
 
 # Architecture: modules depend one way, stay deep, and keep their fields to themselves
 # (deslop-please: `cargo install deslop-please`).
 deslop:
     deslop-please {{crate}} --all-features
+    deslop-please {{next}} --all-features
 
 # Proofs over every input of the persistent codecs (`#[cfg(kani)] mod proofs`). Needs Kani
 # (`cargo install --locked kani-verifier && cargo kani setup`); not part of the gate.
 kani:
-    cargo kani -p {{crate}}
+    cargo kani {{crates}}
 
 # Verus proofs of the proved core: `bucket::rank` (how an edge's halves pair, and the counts that
 # pair them), `bucket::compact::pick` (a compaction step), `bucket::target_index::bits` (the
@@ -40,6 +44,13 @@ kani:
 # Verus stack (`sh scripts/setup-verus-stack.sh`); not part of the gate.
 verus:
     sh scripts/verus-0.2026.10.18 cargo verus verify -p {{crate}} --features verus -- --triggers-mode silent
+    just verus-next
+
+# Verus proofs of `lara-next`'s store: linear span tokens keep every extent disjoint, the page and
+# slab free lists and the node table match the memory's bytes, and every write is checked for
+# room before it starts. Verifies `lara-graph` first (a dependency of the feature).
+verus-next:
+    sh scripts/verus-0.2026.10.18 cargo verus verify -p {{next}} --features verus -- --triggers-mode silent
 
 # Includes the public API snapshot (`tests/public_api.rs`). The graph tests run again with
 # `--cfg lara_compact`, on graphs whose node records list every bucket in the page store
@@ -47,6 +58,7 @@ verus:
 # first run's.
 test:
     cargo test -p {{crate}} --all-features
+    cargo test -p {{next}} --all-features
     RUSTFLAGS="--cfg lara_compact" CARGO_TARGET_DIR=target/lara-compact cargo test -p {{crate}} --all-features --lib
 
 # Duplication and complexity (thresholds in `.qlty/qlty.toml`). `qlty smells` exits 0 even with

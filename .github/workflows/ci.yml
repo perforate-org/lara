@@ -51,7 +51,7 @@ jobs:
       - uses: model-checking/kani-github-action@v1
         with:
           kani-version: "0.67.0"
-          args: -p lara-graph
+          args: -p lara-graph -p lara-next
 
   verus:
     name: Verus proofs
@@ -65,7 +65,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: .tools/verus-0.2026.10.18.7d82994
-          key: verus-0.2026.10.18.7d82994-${{ runner.os }}-${{ hashFiles('crates/lara-graph/Cargo.toml') }}
+          key: verus-0.2026.10.18.7d82994-${{ runner.os }}-${{ hashFiles('crates/lara-graph/Cargo.toml', 'crates/lara-next/Cargo.toml') }}
       - run: sh scripts/setup-verus-stack.sh
       - run: just verus
 

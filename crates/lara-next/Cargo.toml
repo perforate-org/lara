@@ -1,0 +1,28 @@
+[package]
+name = "lara-next"
+version.workspace = true
+edition.workspace = true
+description = "The next LARA: a labeled multigraph store on paged memory whose buckets stay sorted by target."
+repository = "https://github.com/perforate-org/lara"
+keywords = ["graph", "csr", "dynamic", "stable-memory", "internet-computer"]
+categories = ["data-structures", "no-std"]
+license = "MIT OR Apache-2.0"
+rust-version = "1.88"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Every ic-stable-structures memory is a lara-next memory.
+ic-stable-structures = ["lara-graph/ic-stable-structures"]
+# Verification builds only (`just verus-next`): the real Verus macros and vstd.
+verus = ["dep:vstd", "lara-graph/verus"]
+
+[dependencies]
+lara-graph = { path = "../lara-graph" }
+vstd = { version = "=0.0.0-2026-10-18-0147", optional = true, default-features = false, features = ["alloc"] }
+
+[package.metadata.verus]
+verify = true
