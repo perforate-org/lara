@@ -12,7 +12,7 @@
 //! # The rest: proved
 //!
 //! [`Bytes`] holds the memory and the authority over a ghost map from addresses to bytes, which
-//! it keeps equal to the view. Every [`Span`] is a piece of that map, so whoever holds a span
+//! it keeps equal to the view. Every `Span` is a piece of that map, so whoever holds a span
 //! knows what the memory holds under it: every read takes a span covering what it reads and
 //! returns that span's bytes, and every write takes one covering what it writes, mutably, and
 //! changes its bytes alone.

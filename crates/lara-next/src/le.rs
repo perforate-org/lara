@@ -1,8 +1,8 @@
 //! Little-endian numbers in byte buffers. A read past the end reads 0 and a write past the end
 //! writes nothing: callers size their buffers, and these never panic.
 //!
-//! The proved half: what four or eight bytes spell ([`u32_of`], [`u64_of`]) and the bytes that
-//! spell a number ([`u32_bytes`], [`u64_bytes`]), with the conversions between arrays and
+//! The proved half: what four or eight bytes spell (`u32_of`, `u64_of`) and the bytes that
+//! spell a number (`u32_bytes`, `u64_bytes`), with the conversions between arrays and
 //! numbers that the proofs read and write the memory through.
 
 #[cfg(verus_keep_ghost)]
