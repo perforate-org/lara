@@ -488,6 +488,18 @@ impl Bucket {
         }
     }
 
+    /// The edge at a spot of a right bucket is one it holds.
+    pub(crate) proof fn lemma_spot<M>(self, store: &Store<M>, node: int, spot: Spot, width: Width)
+        requires
+            self.ok(store, node, width),
+            self.spot_in(store, spot, width),
+        ensures
+            self.edges_in(store, width).contains(self.edge_in(store, spot, width)),
+            self.edge_in(store, spot, width).1.len() == width.size(),
+    {
+        lemma_spot_listed(store, node, self, spot, width);
+    }
+
     /// `spot` is one of the bucket's ([`spot_ok`]).
     pub(crate) closed spec fn spot_in<M>(self, store: &Store<M>, spot: Spot, width: Width) -> bool {
         spot_ok(store, self, spot, width)
