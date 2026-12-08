@@ -24,7 +24,7 @@ use lara_graph::Memory;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, lemma_written_inside, lemma_written_outside, take};
+use super::span::{Span, lemma_written_inside, lemma_written_outside, take, written};
 
 /// Bytes of a node record: 24 of edge heads ([`crate::record`]), then 8 for node labels.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -36,6 +36,7 @@ pub(crate) const PER_PAGE: u64 = 128;
 const _: () = assert!(PER_PAGE == PAGE / RECORD);
 
 /// [`RECORD`] as a length.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const RECORD_LEN: usize = 32;
 const _: () = assert!(RECORD < 256 && RECORD_LEN.to_le_bytes()[0] == RECORD.to_le_bytes()[0]);
 
@@ -204,7 +205,7 @@ proof fn lemma_entry_written(before: Span, after: Span, k: int, value: u32)
         0 <= k < FANOUT,
         before.bytes().len() == PAGE,
         after.start() == before.start(),
-        after.bytes() == super::span::written(before.bytes(), 4 * k, u32_bytes(value)),
+        after.bytes() == written(before.bytes(), 4 * k, u32_bytes(value)),
     ensures
         after.bytes().len() == PAGE,
         entry(after, k) == value,
@@ -527,15 +528,200 @@ impl Nodes {
     }
 }
 
-/// Where node records lie, for the graph's unproved reads and writes.
+#[cfg(verus_keep_ghost)]
+verus! {
+
 impl Nodes {
-    /// The offset of node `id`'s record, if there is such a node.
-    pub(crate) fn record(&self, id: u64) -> Option<u64> {
-        if id >= self.count {
-            return None;
+    /// Where node `id`'s record lies.
+    pub(crate) closed spec fn spec_record_at(&self, id: int) -> int {
+        self.pages@[id / PER_PAGE as int].id() * PAGE + (id % PER_PAGE as int) * RECORD
+    }
+
+    /// What node `id`'s record holds.
+    pub(crate) closed spec fn record_bytes(&self, id: int) -> Seq<u8> {
+        let at = (id % PER_PAGE as int) * RECORD as int;
+        self.page_spans@[id / PER_PAGE as int].bytes().subrange(at, at + RECORD as int)
+    }
+
+    /// Node `id`'s record lies in its page, and the page is one the table lists.
+    proof fn lemma_record(&self, header: &Header, id: int, from: int, len: int)
+        requires
+            self.wf(header),
+            0 <= id < self.spec_len(),
+            0 <= from,
+            from + len <= RECORD,
+            0 <= len,
+        ensures
+            id / (PER_PAGE as int) < self.pages@.len(),
+            self.page_spans@.contains_key(id / PER_PAGE as int),
+            self.page_spans@[id / PER_PAGE as int].covers(
+                self.pages@[id / PER_PAGE as int].id() * PAGE + (id % PER_PAGE as int) * RECORD + from,
+                len,
+            ),
+            self.spec_record_at(id) + RECORD <= (MAX_PAGES + 1) * PAGE,
+    {
+        let j = id / PER_PAGE as int;
+        assert(j < self.pages@.len()) by (nonlinear_arith)
+            requires id < self.count, self.count <= self.pages@.len() * 128, j == id / 128, 0 <= id;
+        assert((id % 128) * 32 + from + len <= 4096) by (nonlinear_arith)
+            requires 0 <= id, from + len <= 32, 0 <= from, 0 <= len;
+        assert(self.page_spans@.contains_key(j));
+        self.pages@[j].lemma_fits();
+        assert(self.spec_record_at(id) + RECORD <= (MAX_PAGES + 1) * PAGE) by (nonlinear_arith)
+            requires
+                self.spec_record_at(id) == self.pages@[j].id() * 4096 + (id % 128) * 32,
+                self.pages@[j].id() <= MAX_PAGES,
+                0 <= id;
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Nodes {
+    /// The offset of node `id`'s record.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>
+        requires
+            self.wf(&header),
+            id < self.spec_len(),
+        ensures
+            r == self.spec_record_at(id as int),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::indexing_slicing,
+        reason = "Verus has no `u64::from(usize)` and proves the index in bounds"
+    )]
+    pub(crate) fn record_at(&self, id: u64) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_record(&header, id as int, 0, RECORD as int);
         }
-        let page = self.pages.get(usize::try_from(id / PER_PAGE).ok()?)?;
-        Some(page.offset() + id % PER_PAGE * RECORD)
+        self.pages[(id / PER_PAGE) as usize].offset() + id % PER_PAGE * RECORD
+    }
+
+    /// Fills `buf` with node `id`'s record, at `at`, from byte `from` on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(header): Ghost<Header>, Ghost(id): Ghost<u64>
+        requires
+            self.wf(&header),
+            bytes.serves(header.id()),
+            id < self.spec_len(),
+            at == self.spec_record_at(id as int),
+            from + old(buf)@.len() <= RECORD,
+        ensures
+            final(buf)@ == self.record_bytes(id as int).subrange(from as int, from + old(buf)@.len()),
+    ))]
+    #[expect(clippy::as_conversions, reason = "Verus has no `u64::from(usize)`")]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "the page's token is ghost: only the proofs use it"
+        )
+    )]
+    pub(crate) fn read_record<M: Memory>(
+        &self,
+        bytes: &Bytes<M>,
+        at: u64,
+        from: usize,
+        buf: &mut [u8],
+    ) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_record(&header, id as int, from as int, buf@.len() as int);
+        }
+        let at = at + from as u64;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(
+            self.page_spans
+                .borrow()
+                .tracked_borrow((id / PER_PAGE) as int)
+        ));
+        bytes.read(at, buf);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let span = self.page_spans@[(id / PER_PAGE) as int];
+            let slot = (id % PER_PAGE) as int * RECORD as int;
+            assert(buf@ =~= self.record_bytes(id as int).subrange(from as int, from + buf@.len()));
+        }
+    }
+
+    /// Writes `data` into node `id`'s record, at `at`, from byte `from` on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(header): Ghost<Header>, Ghost(id): Ghost<u64>
+        requires
+            old(self).wf(&header),
+            old(bytes).serves(header.id()),
+            id < old(self).spec_len(),
+            at == old(self).spec_record_at(id as int),
+            from + data@.len() <= RECORD,
+        ensures
+            final(self).wf(&header),
+            final(self).settled() == old(self).settled(),
+            final(self).spec_len() == old(self).spec_len(),
+            final(bytes).kept(old(bytes)),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            final(self).record_bytes(id as int) == written(old(self).record_bytes(id as int), from as int, data@),
+            forall|i: int| 0 <= i < old(self).spec_len() && i != id ==> #[trigger] final(self).record_bytes(i)
+                == old(self).record_bytes(i),
+    ))]
+    #[expect(clippy::as_conversions, reason = "Verus has no `u64::from(usize)`")]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "the page's token is ghost: only the proofs use it"
+        )
+    )]
+    pub(crate) fn write_record<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        at: u64,
+        from: usize,
+        data: &[u8],
+    ) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_record(&header, id as int, from as int, data@.len() as int);
+        }
+        let at = at + from as u64;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost j = (id / PER_PAGE) as int;
+            let tracked mut span = self.page_spans.borrow_mut().tracked_remove(j);
+            let ghost was = span;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut span));
+        bytes.write(at, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.page_spans.borrow_mut().tracked_insert(j, span);
+            let slot = (id % PER_PAGE) as int * RECORD as int;
+            let start = was.start() as int;
+            assert(at - start == slot + from);
+            let pages = self.pages@;
+            assert forall|k: int| 0 <= k < pages.len() implies {
+                &&& #[trigger] self.page_spans@.contains_key(k)
+                &&& self.page_spans@[k].id() == header.id()
+                &&& self.page_spans@[k].start() == pages[k].id() * PAGE
+                &&& self.page_spans@[k].bytes().len() == PAGE
+            } by {
+                assert(old(self).page_spans@.contains_key(k));
+            }
+            assert(self.wf(&header));
+            assert(self.record_bytes(id as int) =~= written(old(self).record_bytes(id as int), from as int, data@));
+            assert forall|i: int| 0 <= i < old(self).spec_len() && i != id implies #[trigger] self.record_bytes(i)
+                == old(self).record_bytes(i) by {
+                old(self).lemma_record(&header, i, 0, RECORD as int);
+                let k = i / PER_PAGE as int;
+                if k == j {
+                    let other = (i % PER_PAGE as int) * RECORD as int;
+                    assert(other + 32 <= slot || slot + 32 <= other) by (nonlinear_arith)
+                        requires i != id, i / 128 == id / 128, other == (i % 128) * 32, slot == (id % 128) * 32, 0 <= i, 0 <= id;
+                    assert(self.record_bytes(i) =~= old(self).record_bytes(i));
+                }
+            }
+        }
     }
 }
 

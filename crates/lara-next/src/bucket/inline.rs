@@ -18,8 +18,8 @@ impl Bucket {
             return;
         };
         let width = value.len();
-        if count < self.slot.cap(width) {
-            let values = self.slot.cap_bytes(width);
+        if count < self.slot().cap(width) {
+            let values = self.slot().cap_bytes(width);
             let n = usize::from(count);
             let at = le::words(le::slice(&data, 0, n * 4))
                 .position(|t| t > target)
@@ -55,7 +55,7 @@ impl Bucket {
         let Some(class) = Class::fitting(u64::try_from(n * (4 + width)).unwrap_or(u64::MAX)) else {
             return;
         };
-        let values = self.slot.cap_bytes(width);
+        let values = self.slot().cap_bytes(width);
         let mut targets = [0; 4 * 6];
         let mut vals = [0; 16 * 6];
         let mut placed = false;
@@ -109,7 +109,7 @@ impl Bucket {
         let (n, i, w) = (usize::from(count), index(i), width.len());
         data.copy_within((i + 1) * 4..n * 4, i * 4);
         if w > 0 {
-            let values = self.slot.cap_bytes(w);
+            let values = self.slot().cap_bytes(w);
             data.copy_within(values + (i + 1) * w..values + n * w, values + i * w);
         }
         self.head.tier = Tier::Inline {

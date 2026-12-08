@@ -12,7 +12,7 @@
 //! A node with out- and in-edges of one label has two heads, so two keys fit the record and one
 //! read finds either bucket.
 
-use crate::bucket::{Bucket, FULL, Head, Slot};
+use crate::bucket::{Bucket, FULL, Head, Place, Slot};
 use crate::edge::{Key, Width};
 use crate::labels::Labels;
 use crate::le;
@@ -41,11 +41,16 @@ pub(crate) struct Record {
 }
 
 impl Record {
-    /// The record at `at`.
-    pub(crate) fn read<M: Memory>(store: &Store<M>, at: u64) -> Self {
+    /// Node `node`'s record, if there is such a node.
+    pub(crate) fn read<M: Memory>(store: &Store<M>, node: u32) -> Option<Self> {
+        let id = u64::from(node);
+        if id >= store.node_count() {
+            return None;
+        }
+        let at = store.record_at(id);
         let mut bytes = [0; RECORD];
-        store.read(at, &mut bytes);
-        Self { at, bytes }
+        store.read_record(at, 0, &mut bytes);
+        Some(Self { at, bytes })
     }
 
     /// The bucket of `key`, if the node has one.
@@ -64,7 +69,7 @@ impl Record {
                     if !Head::names(&bytes, key) {
                         return None;
                     }
-                    Head::decode(Slot::Full, &bytes).map(|h| Bucket::new(at, Slot::Full, h))
+                    Head::decode(Slot::Full, &bytes).map(|h| Bucket::new(Place::Listed { at }, h))
                 })
             }
             _ => None,
@@ -95,8 +100,8 @@ impl Record {
             EMPTY => {
                 self.bytes = [0; RECORD];
                 self.bytes[0] = ONE;
-                store.write(self.at, &self.bytes);
-                Some(Bucket::new(self.at + 1, Slot::Full, fresh))
+                store.write_record(self.at, 0, &self.bytes);
+                Some(Bucket::new(self.place(1, Slot::Full), fresh))
             }
             ONE => {
                 let one = self.any_head(Slot::Full, 1)?;
@@ -111,8 +116,8 @@ impl Record {
                         &one.moved_to(Slot::Compact, width),
                     );
                     put_head(&mut bytes, 12, Slot::Compact, &fresh);
-                    store.write(self.at, &bytes);
-                    Some(Bucket::new(self.at + 12, Slot::Compact, fresh))
+                    store.write_record(self.at, 0, &bytes);
+                    Some(Bucket::new(self.place(12, Slot::Compact), fresh))
                 } else {
                     self.to_list(store, labels, &[one], fresh)
                 }
@@ -152,8 +157,8 @@ impl Record {
         bytes[1] = len + 1;
         bytes[2] = class.index();
         le::put_u64(&mut bytes, 8, base);
-        store.write(self.at, &bytes);
-        Some(Bucket::new(at, Slot::Full, fresh))
+        store.write_record(self.at, 0, &bytes);
+        Some(Bucket::new(Place::Listed { at }, fresh))
     }
 
     /// Appends `fresh` to the list, moving it to a larger extent when it is full.
@@ -177,8 +182,17 @@ impl Record {
         let at = base + u64::from(len) * STRIDE;
         write_full(store, at, &fresh);
         self.bytes[1] = len + 1;
-        store.write(self.at, &self.bytes);
-        Some(Bucket::new(at, Slot::Full, fresh))
+        store.write_record(self.at, 0, &self.bytes);
+        Some(Bucket::new(Place::Listed { at }, fresh))
+    }
+
+    /// Where a head with `slot`'s room from byte `from` of the record is.
+    const fn place(&self, from: u8, slot: Slot) -> Place {
+        Place::Record {
+            from,
+            slot,
+            at: self.at,
+        }
     }
 
     /// The record's shape.
@@ -192,8 +206,9 @@ impl Record {
     }
 
     /// The head of `key` in `slot` at byte `from` of the record, if it is there.
-    fn head(&self, slot: Slot, from: usize, key: Key) -> Option<Bucket> {
-        let bytes = self.bytes.get(from..from + slot.len())?;
+    fn head(&self, slot: Slot, from: u8, key: Key) -> Option<Bucket> {
+        let from_at = usize::from(from);
+        let bytes = self.bytes.get(from_at..from_at + slot.len())?;
         if !Head::names(bytes, key) {
             return None;
         }
@@ -201,10 +216,10 @@ impl Record {
     }
 
     /// The head in `slot` at byte `from` of the record.
-    fn any_head(&self, slot: Slot, from: usize) -> Option<Bucket> {
-        let bytes = self.bytes.get(from..from + slot.len())?;
-        Head::decode(slot, bytes)
-            .map(|h| Bucket::new(self.at + u64::try_from(from).unwrap_or(0), slot, h))
+    fn any_head(&self, slot: Slot, from: u8) -> Option<Bucket> {
+        let from_at = usize::from(from);
+        let bytes = self.bytes.get(from_at..from_at + slot.len())?;
+        Head::decode(slot, bytes).map(|h| Bucket::new(self.place(from, slot), h))
     }
 }
 

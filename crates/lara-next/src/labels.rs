@@ -3,7 +3,7 @@
 
 use crate::edge::{LABELS, Label, Width};
 use crate::error::Error;
-use crate::store::{GRAPH_AREA, Store};
+use crate::store::Store;
 use alloc::vec;
 use alloc::vec::Vec;
 use lara_graph::Memory;
@@ -20,14 +20,14 @@ impl Labels {
     /// An empty table, written to a new store.
     pub(crate) fn format<M: Memory>(store: &mut Store<M>) -> Self {
         let bytes = vec![0; usize::from(LABELS)];
-        store.write(GRAPH_AREA, &bytes);
+        store.write_area(0, &bytes);
         Self { bytes }
     }
 
     /// The table of a reopened store.
     pub(crate) fn load<M: Memory>(store: &Store<M>) -> Self {
         let mut bytes = vec![0; usize::from(LABELS)];
-        store.read(GRAPH_AREA, &mut bytes);
+        store.read_area(0, &mut bytes);
         Self { bytes }
     }
 
@@ -76,7 +76,7 @@ impl Labels {
     fn set<M: Memory>(&mut self, store: &mut Store<M>, label: Label, byte: u8) {
         if let Some(slot) = self.bytes.get_mut(label.index()) {
             *slot = byte;
-            store.write(GRAPH_AREA + u64::from(label.id()), &[byte]);
+            store.write_area(u64::from(label.id()), &[byte]);
         }
     }
 }

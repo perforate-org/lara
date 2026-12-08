@@ -97,13 +97,31 @@ impl Scratch {
 /// Bytes of each scratch buffer: a leaf's targets and values.
 const SCRATCH: usize = 2 * 4096;
 
+/// Where a head is stored, and so the room it has.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Place {
+    /// In the node record at `at`, from byte `from` of it, with `slot`'s room.
+    Record { from: u8, slot: Slot, at: u64 },
+    /// In a list of heads, at offset `at` of an extent the graph took, with [`Slot::Full`]'s
+    /// room.
+    Listed { at: u64 },
+}
+
+impl Place {
+    /// The room a head here has.
+    const fn slot(self) -> Slot {
+        match self {
+            Self::Record { slot, .. } => slot,
+            Self::Listed { .. } => Slot::Full,
+        }
+    }
+}
+
 /// A head and where it is stored.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bucket {
-    /// The offset of the head.
-    at: u64,
-    /// The room the head has.
-    slot: Slot,
+    /// Where the head is.
+    place: Place,
     head: Head,
 }
 
@@ -167,9 +185,14 @@ impl Head {
 }
 
 impl Bucket {
-    /// The head stored at `at` with `slot`'s room.
-    pub(crate) const fn new(at: u64, slot: Slot, head: Head) -> Self {
-        Self { at, slot, head }
+    /// The head stored at `place`.
+    pub(crate) const fn new(place: Place, head: Head) -> Self {
+        Self { place, head }
+    }
+
+    /// The room the head has.
+    const fn slot(&self) -> Slot {
+        self.place.slot()
     }
 
     /// The bucket's key.
@@ -189,14 +212,20 @@ impl Bucket {
 
     /// The head laid out for `slot` (its values, if inline, moved to that slot's room).
     pub(crate) fn moved_to(&self, slot: Slot, width: Width) -> Head {
-        self.head.moved(self.slot, slot, width)
+        self.head.moved(self.slot(), slot, width)
     }
 
     /// Writes the head back.
     fn save<M: Memory>(&self, store: &mut Store<M>) {
         let mut bytes = [0; FULL];
-        let len = self.head.encode(self.slot, &mut bytes);
-        store.write(self.at, le::slice(&bytes, 0, len));
+        let len = self.head.encode(self.slot(), &mut bytes);
+        let bytes = le::slice(&bytes, 0, len);
+        match self.place {
+            Place::Record { from, at, .. } => {
+                store.write_record(at, usize::from(from), bytes);
+            }
+            Place::Listed { at } => store.write(at, bytes),
+        }
     }
 
     /// Inserts an edge to `target` carrying `value` (of the bucket's label's width).
@@ -261,7 +290,7 @@ impl Bucket {
         }
         match (self.head.tier, spot) {
             (Tier::Inline { data, .. }, Spot::Index(i)) => {
-                let cap = self.slot.cap_bytes(width);
+                let cap = self.slot().cap_bytes(width);
                 le::put(out, 0, le::slice(&data, cap + index(i) * width, width));
             }
             (Tier::Array { class, at, .. }, Spot::Index(i)) => {
@@ -291,7 +320,7 @@ impl Bucket {
         }
         match (&mut self.head.tier, spot) {
             (Tier::Inline { data, .. }, Spot::Index(i)) => {
-                let cap = self.slot.cap_bytes(width);
+                let cap = self.place.slot().cap_bytes(width);
                 le::put(data, cap + index(i) * width, value);
                 self.save(store);
             }

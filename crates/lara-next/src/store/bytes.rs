@@ -24,10 +24,10 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::resource::Loc;
 #[cfg(verus_keep_ghost)]
-use vstd::resource::map::GhostMapAuth;
+use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, changes, range, written};
+use super::span::{Span, bytes_of, changes, range, written};
 #[cfg(verus_keep_ghost)]
 use crate::le::{u32_bytes, u32_of, u64_bytes, u64_of};
 
@@ -41,6 +41,74 @@ verus! {
 
 /// The bytes `memory` holds.
 pub(crate) uninterp spec fn view<M>(memory: &M) -> Seq<u8>;
+
+/// Whether `map` has every address of the `len` bytes at `offset`.
+pub(crate) open spec fn owned(map: Map<nat, u8>, offset: int, len: int) -> bool {
+    forall|i: nat| offset <= i < offset + len ==> #[trigger] map.dom().contains(i)
+}
+
+/// `bytes` after a write of `data` at `offset`: as they were when `data` is empty.
+pub(crate) open spec fn after(bytes: Seq<u8>, offset: int, data: Seq<u8>) -> Seq<u8> {
+    if data.len() == 0 { bytes } else { written(bytes, offset, data) }
+}
+
+/// `map` after a write of `data` at `offset`, at addresses it has.
+pub(crate) open spec fn placed_map(map: Map<nat, u8>, offset: int, data: Seq<u8>) -> Map<nat, u8> {
+    Map::new(
+        map.dom(),
+        |a: nat| if offset <= a < offset + data.len() { data[a - offset] } else { map[a] },
+    )
+}
+
+/// Lends the `len` bytes of `region` at `offset` as a span, for a write through it.
+pub(crate) proof fn lend(tracked region: &mut GhostSubmap<nat, u8>, offset: int, len: int) -> (tracked span: Span)
+    requires
+        0 <= offset,
+        0 <= len,
+        owned(old(region)@, offset, len),
+    ensures
+        span.id() == old(region).id(),
+        span.start() == offset,
+        span.bytes() == bytes_of(old(region)@, offset as nat, len as nat),
+        span.covers(offset, len),
+        final(region).id() == old(region).id(),
+        final(region)@ == old(region)@.remove_keys(range(offset as nat, len as nat)),
+{
+    assert(range(offset as nat, len as nat) <= old(region)@.dom());
+    let tracked piece = region.split(range(offset as nat, len as nat));
+    let tracked span = Span::of(piece, offset as nat, len as nat);
+    span
+}
+
+/// Takes back into `region` a span [`lend`] lent from `before`, after a write of `data`
+/// through it.
+pub(crate) proof fn restore(
+    tracked region: &mut GhostSubmap<nat, u8>,
+    tracked span: Span,
+    before: Map<nat, u8>,
+    offset: int,
+    data: Seq<u8>,
+)
+    requires
+        0 <= offset,
+        owned(before, offset, data.len() as int),
+        old(region)@ == before.remove_keys(range(offset as nat, data.len())),
+        span.id() == old(region).id(),
+        span.start() == offset,
+        span.bytes() == written(bytes_of(before, offset as nat, data.len()), 0, data),
+    ensures
+        final(region).id() == old(region).id(),
+        final(region)@ == placed_map(before, offset, data),
+{
+    let len = data.len();
+    let tracked (_, _, map) = span.into_parts();
+    region.combine(map);
+    assert forall|a: nat| #[trigger] region@.dom().contains(a) <==> before.dom().contains(a) by {}
+    assert forall|a: nat| offset <= a < offset + len implies #[trigger] map@[a] == data[a - offset] by {
+        assert(bytes_of(map@, offset as nat, len)[a - offset] == map@[a]);
+    }
+    assert(region@ =~= placed_map(before, offset, data));
+}
 
 /// `bytes` as a map from addresses.
 pub(crate) open spec fn as_map(bytes: Seq<u8>) -> Map<nat, u8> {
@@ -103,10 +171,6 @@ fn read_at<M: Memory, const N: usize>(memory: &M, offset: u64) -> [u8; N] {
     ensures
         final(buf)@ == view(memory).subrange(offset as int, offset + old(buf)@.len()),
 ))]
-#[cfg_attr(
-    not(any(test, verus_keep_ghost)),
-    expect(dead_code, reason = "the buckets (stage N3) read spans")
-)]
 fn read_into<M: Memory>(memory: &M, offset: u64, buf: &mut [u8]) {
     memory.read(offset, buf);
 }
@@ -221,6 +285,30 @@ impl<M> Bytes<M> {
             assert(self.auth@@.contains_key((span.start() + (at + i)) as nat));
         }
         assert(span.at(offset, len) =~= v.subrange(offset, offset + len));
+    }
+
+    /// The bytes a region of this memory owns lie within it.
+    proof fn lemma_region(tracked &self, tracked region: &GhostSubmap<nat, u8>, offset: int, len: int)
+        requires
+            self.wf(),
+            region.id() == self.id(),
+            owned(region@, offset, len),
+            0 <= offset,
+            len > 0,
+        ensures
+            offset + len <= self.backed(),
+            bytes_of(region@, offset as nat, len as nat) == self.contents().subrange(offset, offset + len),
+    {
+        region.agree(self.auth.borrow());
+        assert(region@.dom().contains((offset + len - 1) as nat));
+        assert(self.auth@@.contains_key((offset + len - 1) as nat));
+        let v = self.contents();
+        assert forall|i: int| 0 <= i < len implies #[trigger] bytes_of(region@, offset as nat, len as nat)[i]
+            == v.subrange(offset, offset + len)[i] by {
+            assert(region@.dom().contains((offset + i) as nat));
+            assert(self.auth@@.contains_key((offset + i) as nat));
+        }
+        assert(bytes_of(region@, offset as nat, len as nat) =~= v.subrange(offset, offset + len));
     }
 }
 
@@ -366,10 +454,6 @@ impl<M: Memory> Bytes<M> {
         ensures
             final(buf)@ == span.at(offset as int, old(buf)@.len() as int),
     ))]
-    #[cfg_attr(
-        not(any(test, verus_keep_ghost)),
-        expect(dead_code, reason = "the buckets (stage N3) read spans")
-    )]
     pub(crate) fn read(&self, offset: u64, buf: &mut [u8]) {
         if buf.is_empty() {
             #[cfg(verus_keep_ghost)]
@@ -391,6 +475,7 @@ impl<M: Memory> Bytes<M> {
             old(self).grants(*old(span), offset as int, data@.len() as int),
         ensures
             final(self).wrote(old(self), *final(span), *old(span), offset as int, data@),
+            final(self).contents() == after(old(self).contents(), offset as int, data@),
     ))]
     pub(crate) fn write(&mut self, offset: u64, data: &[u8]) {
         if data.is_empty() {
@@ -412,6 +497,57 @@ impl<M: Memory> Bytes<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_wrote(span, before, offset as int, data@);
+        }
+    }
+
+    /// Fills `buf` with the bytes at `offset`, which `region`, a piece of this memory, owns.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(region): Tracked<&GhostSubmap<nat, u8>>
+        requires
+            self.wf(),
+            region.id() == self.id(),
+            owned(region@, offset as int, old(buf)@.len() as int),
+        ensures
+            final(buf)@ == bytes_of(region@, offset as nat, old(buf)@.len()),
+    ))]
+    pub(crate) fn read_in(&self, offset: u64, buf: &mut [u8]) {
+        if buf.is_empty() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(buf@ =~= bytes_of(region@, offset as nat, 0));
+            }
+            return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_region(region, offset as int, buf@.len() as int);
+        }
+        read_into(&self.memory, offset, buf);
+    }
+
+    /// Writes `data` at `offset`, which `region`, a piece of this memory, owns.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(region): Tracked<&mut GhostSubmap<nat, u8>>
+        requires
+            old(self).wf(),
+            old(region).id() == old(self).id(),
+            owned(old(region)@, offset as int, data@.len() as int),
+        ensures
+            final(self).kept(old(self)),
+            final(self).contents() == after(old(self).contents(), offset as int, data@),
+            final(region).id() == old(region).id(),
+            final(region)@ == placed_map(old(region)@, offset as int, data@),
+    ))]
+    pub(crate) fn write_in(&mut self, offset: u64, data: &[u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = old(region)@;
+            let tracked mut span = lend(region, offset as int, data@.len() as int);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut span));
+        self.write(offset, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            restore(region, span, before, offset as int, data@);
         }
     }
 
@@ -501,21 +637,9 @@ impl<M> Bytes<M> {
 
 } // verus!
 
-/// Reads that need no token, for reopening a store ([`super::open`]), and the node records' and
-/// buckets' reads and writes ([`Store::read`](super::Store::read)), not yet proved: nothing proved
-/// relies on what they return, and they write only inside node records and extents the store
-/// handed out.
+/// A read that needs no token, for the cheap header check of reopening a store
+/// ([`super::open`]): nothing proved relies on what it returns.
 impl<M: Memory> Bytes<M> {
-    /// Reads `buf.len()` bytes at `offset`.
-    pub(crate) fn load(&self, offset: u64, buf: &mut [u8]) {
-        self.memory.read(offset, buf);
-    }
-
-    /// Writes `data` at `offset`.
-    pub(crate) fn store(&self, offset: u64, data: &[u8]) {
-        self.memory.write(offset, data);
-    }
-
     /// The `u64` stored little-endian at `offset`.
     pub(crate) fn peek_u64(&self, offset: u64) -> u64 {
         let mut word = [0; 8];
