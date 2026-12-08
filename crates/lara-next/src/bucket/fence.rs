@@ -14,13 +14,12 @@
 //! - [`entry_for`] returns the last leaf whose fence is not above the target (or the first);
 //! - `lemma_walk_finds`: an edge to the target lies in that leaf or in one reached by walking back
 //!   over fences equal to the target;
-//! - `lemma_insert_keeps`, `lemma_remove_keeps` and `lemma_split_keeps`: inserting into the leaf
-//!   [`entry_for`] names (lowering the first fence if the target is below it), removing, and
-//!   splitting a sorted leaf at its middle with the upper half's least target as its fence keep the
-//!   fences right.
+//! - `lemma_insert_keeps`, `lemma_remove_keeps`, `lemma_fewer_keeps` and `lemma_split_keeps`:
+//!   inserting into the leaf [`entry_for`] names (lowering the first fence if the target is below
+//!   it), removing, keeping only some of a leaf's targets, and splitting a sorted leaf at its
+//!   middle with the upper half's least target as its fence keep the fences right.
 //!
-//! Trusted: that the hub's pages hold what the model says (reads go through `word`, writes are
-//! the hub code's), and that the search's walk back crosses directories in order.
+//! The hub's code ties this model to its pages (`hub::model`).
 
 use super::search::word;
 #[cfg(verus_keep_ghost)]
@@ -89,6 +88,28 @@ pub(super) proof fn lemma_walk_finds(fences: Seq<u32>, leaves: Seq<Seq<u32>>, t:
         assert(fences[m + 1] <= fences[j]);
         if k > 0 {
             assert(fences[j] <= fences[k]);
+        }
+    }
+}
+
+/// The fences stay right when a leaf keeps only some of its targets.
+pub(super) proof fn lemma_fewer_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, x: Seq<u32>)
+    requires
+        fenced(fences, leaves),
+        0 <= k < leaves.len(),
+        forall|t: u32| #[trigger] x.to_multiset().count(t) <= leaves[k].to_multiset().count(t),
+    ensures
+        fenced(fences, leaves.update(k, x)),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    let l = leaves.update(k, x);
+    assert forall|j: int, t: u32| 0 <= j < l.len() && #[trigger] l[j].contains(t) implies {
+        &&& fences[j] <= t
+        &&& (j + 1 < fences.len() ==> t <= fences[j + 1])
+    } by {
+        if j == k {
+            assert(x.to_multiset().count(t) > 0);
+            assert(leaves[k].contains(t));
         }
     }
 }
