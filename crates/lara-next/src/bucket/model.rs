@@ -5,8 +5,8 @@
 use super::array::{array_edges, array_ok, extent_set, lemma_array_frame};
 use super::head::FULL;
 use super::hub::{
-    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_wide,
-    lemma_spot_in, spot_edge,
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_owned,
+    lemma_hub_wide, lemma_spot_in, spot_edge,
 };
 use super::{
     Bucket, Place, Slot, Spot, Tier, changed, in_place, kept_but, lemma_changed, records_kept,
@@ -172,7 +172,7 @@ pub(in crate::bucket) proof fn lemma_saved_in<M>(after: &Store<M>, before: &Stor
 }
 
 /// The head of `b` is written at its place in `store`, for node `node`.
-pub(in crate::bucket) open spec fn stored<M>(store: &Store<M>, node: int, b: Bucket) -> bool {
+pub(crate) open spec fn stored<M>(store: &Store<M>, node: int, b: Bucket) -> bool {
     match b.place_of() {
         Place::Record { from, slot, .. } => {
             &&& from + slot.size() <= store.record_bytes(node).len()
@@ -392,6 +392,87 @@ impl Bucket {
             forall|spot: Spot| #[trigger] self.spot_in(store, spot, width) == spot_ok(store, self, spot, width),
             forall|spot: Spot| #[trigger] self.edge_in(store, spot, width) == spot_of(store, self, spot, width),
     {
+    }
+
+    /// A bucket is its place and its head.
+    pub(crate) proof fn lemma_parts(self)
+        ensures
+            self == Bucket::of(self.place_of(), self.head_of()),
+    {
+    }
+
+    /// What a right bucket is, seen from outside the bucket: its head sits at its place, fits it
+    /// and is laid out for `width`, and it takes bytes of the graph's apart from its head.
+    pub(crate) proof fn lemma_ok<M>(self, store: &Store<M>, node: int, width: Width)
+        requires
+            self.ok(store, node, width),
+        ensures
+            width.size() <= MAX_WIDTH,
+            sits(store, node, self.place_of()),
+            self.head_of().fits(self.place_of().slot_of()),
+            self.head_of().laid(self.place_of().slot_of(), width),
+            forall|x: nat| #[trigger] self.set_in(store).contains(x)
+                ==> store.owned().contains_key(x) && !in_place(self.place_of(), x as int),
+    {
+        match self.head_of().tier {
+            Tier::Array { .. } => {
+                assert forall|x: nat| #[trigger] extent_set(self.head_of()).contains(x)
+                    implies store.owned().contains_key(x) by {
+                    assert(store.owned().dom().contains(x));
+                }
+            }
+            Tier::Hub { .. } => lemma_hub_owned(store, self.head_of(), width.size() as int),
+            Tier::Inline { .. } => {}
+        }
+    }
+
+    /// What [`Self::stored_in`] is.
+    pub(crate) proof fn lemma_stored<M>(self, store: &Store<M>, node: int)
+        ensures
+            self.stored_in(store, node) == stored(store, node, self),
+    {
+    }
+
+    /// A right bucket whose head and bytes are kept is the same bucket ([`lemma_bucket_frame`]).
+    pub(crate) proof fn lemma_frame<M>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
+        requires
+            self.ok(before, node, width),
+            self.stored_in(before, node),
+            after.nodes() == before.nodes(),
+            after.spec_record_at(node) == before.spec_record_at(node),
+            after.record_bytes(node).len() == before.record_bytes(node).len(),
+            self.place_of() matches Place::Record { from, slot, .. } ==> forall|k: int| from <= k < from + slot.size()
+                ==> #[trigger] after.record_bytes(node)[k] == before.record_bytes(node)[k],
+            forall|x: nat| #[trigger] self.set_in(before).contains(x)
+                ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
+            forall|x: nat| #[trigger] in_place(self.place_of(), x as int)
+                ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
+        ensures
+            self.ok(after, node, width),
+            self.stored_in(after, node),
+            self.set_in(after) == self.set_in(before),
+            self.edges_in(after, width) == self.edges_in(before, width),
+    {
+        assert forall|x: nat| #[trigger] bucket_set(before, self).contains(x)
+            implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+            assert(self.set_in(before).contains(x));
+        }
+        lemma_bucket_frame(after, before, node, self, width);
+    }
+
+    /// What an edit where the bucket was leaves, seen from outside the bucket.
+    pub(crate) proof fn lemma_edited_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+        requires
+            self.edited_from(after, before, node, was, width),
+        ensures
+            self.place_of() == was.place_of(),
+            self.head_of().spec_key() == was.head_of().spec_key(),
+            self.ok(after, node, width),
+            self.stored_in(after, node),
+            self.set_in(after) == was.set_in(before),
+            changed(after, before, node, self, was.set_in(before)),
+    {
+        lemma_changed_stored(after, before, node, self, was.set_in(before));
     }
 
     /// `spot` is one of the bucket's ([`spot_ok`]).

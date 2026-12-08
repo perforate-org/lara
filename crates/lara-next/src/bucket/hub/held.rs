@@ -81,6 +81,26 @@ pub(in crate::bucket) proof fn lemma_pages_placed<M>(store: &Store<M>, top: int)
     lemma_pages_set(pages);
 }
 
+/// The bytes of a right hub's pages are the graph's.
+pub(in crate::bucket) proof fn lemma_hub_owned<M>(store: &Store<M>, head: Head, width: int)
+    requires
+        hub_held(store, head, width),
+    ensures
+        forall|x: nat| #[trigger] hub_set(store, head).contains(x) ==> store.owned().contains_key(x),
+{
+    if let Tier::Hub { count, directory } = head.tier {
+        let top = directory as int;
+        let pages = hub_pages(store, top);
+        lemma_pages_placed(store, top);
+        assert forall|x: nat| #[trigger] hub_set(store, head).contains(x) implies store.owned().contains_key(x) by {
+            assert(in_pages(pages, x as int));
+            let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < pages[i] + PAGE;
+            lemma_page_ok(store, top, count as int, width, i);
+            assert(store.owned().dom().contains(x));
+        }
+    }
+}
+
 /// A hub head names a hub that is right, holding as many edges as it says, with values of
 /// `width` bytes.
 pub(in crate::bucket) open spec fn hub_held<M>(store: &Store<M>, head: Head, width: int) -> bool {

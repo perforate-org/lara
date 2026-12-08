@@ -1,0 +1,709 @@
+//! The graph's model: every node's heads, each bucket right and apart from the others, and the
+//! edges the out-buckets hold the same as those the in-buckets hold.
+
+use crate::bucket::{Bucket, Head, Place, changed, in_place, stored};
+use crate::edge::{Direction, Key, Label, Width};
+use crate::labels::Labels;
+use crate::record::{
+    entry_ok, in_list, lemma_place, lemma_places_apart, lemma_places_kept, lemma_tidy, list_ok,
+    places, tidy, width_for,
+};
+use crate::store::Store;
+use vstd::multiset::Multiset;
+use vstd::prelude::*;
+
+verus! {
+
+/// An edge: its source, label, target and value.
+pub(crate) type Edge = (u32, Label, u32, Seq<u8>);
+
+/// The sum of `f(n, j)` for `j < k`.
+pub(super) open spec fn row(f: spec_fn(int, int) -> Multiset<Edge>, n: int, k: int) -> Multiset<Edge>
+    decreases k,
+{
+    if k <= 0 {
+        Multiset::empty()
+    } else {
+        row(f, n, k - 1).add(f(n, k - 1))
+    }
+}
+
+/// The sum of the rows `n < k` of `f`, row `n` of `lens(n)`.
+pub(super) open spec fn rows(f: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(int) -> int, k: int) -> Multiset<Edge>
+    decreases k,
+{
+    if k <= 0 {
+        Multiset::empty()
+    } else {
+        rows(f, lens, k - 1).add(row(f, k - 1, lens(k - 1)))
+    }
+}
+
+/// Changing one term of a row changes the row by as much.
+proof fn lemma_row_swap(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, n: int, k: int, i: int)
+    requires
+        0 <= i < k,
+        forall|j: int| 0 <= j < k && j != i ==> #[trigger] f(n, j) == g(n, j),
+    ensures
+        row(g, n, k).add(f(n, i)) == row(f, n, k).add(g(n, i)),
+    decreases k,
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    if i < k - 1 {
+        lemma_row_swap(f, g, n, k - 1, i);
+        assert(f(n, k - 1) == g(n, k - 1));
+    } else {
+        lemma_row_same(f, g, n, k - 1);
+    }
+    assert(row(g, n, k) == row(g, n, k - 1).add(g(n, k - 1)));
+    assert(row(f, n, k) == row(f, n, k - 1).add(f(n, k - 1)));
+    assert forall|x: Edge| #[trigger] row(g, n, k).add(f(n, i)).count(x) == row(f, n, k).add(g(n, i)).count(x) by {
+        if i < k - 1 {
+            assert(row(g, n, k - 1).add(f(n, i)).count(x) == row(f, n, k - 1).add(g(n, i)).count(x));
+        }
+    }
+    assert(row(g, n, k).add(f(n, i)) =~= row(f, n, k).add(g(n, i)));
+}
+
+/// Rows of equal terms are equal.
+proof fn lemma_row_same(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, n: int, k: int)
+    requires
+        forall|j: int| 0 <= j < k ==> #[trigger] f(n, j) == g(n, j),
+    ensures
+        row(f, n, k) == row(g, n, k),
+    decreases k,
+{
+    if k > 0 {
+        lemma_row_same(f, g, n, k - 1);
+        assert(f(n, k - 1) == g(n, k - 1));
+    }
+}
+
+/// Changing one term of the rows changes their sum by as much.
+pub(super) proof fn lemma_rows_swap(
+    f: spec_fn(int, int) -> Multiset<Edge>,
+    g: spec_fn(int, int) -> Multiset<Edge>,
+    lens: spec_fn(int) -> int,
+    k: int,
+    n: int,
+    i: int,
+)
+    requires
+        0 <= n < k,
+        0 <= i < lens(n),
+        forall|m: int, j: int| 0 <= m < k && 0 <= j < lens(m) && !(m == n && j == i) ==> #[trigger] f(m, j) == g(m, j),
+    ensures
+        rows(g, lens, k).add(f(n, i)) == rows(f, lens, k).add(g(n, i)),
+    decreases k,
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    let m = k - 1;
+    assert forall|j: int| 0 <= j < lens(m) && !(m == n && j == i) implies #[trigger] f(m, j) == g(m, j) by {}
+    if n < m {
+        lemma_rows_swap(f, g, lens, m, n, i);
+        lemma_row_same(f, g, m, lens(m));
+    } else {
+        lemma_rows_same(f, g, lens, m);
+        lemma_row_swap(f, g, m, lens(m), i);
+    }
+    assert(rows(g, lens, k) == rows(g, lens, m).add(row(g, m, lens(m))));
+    assert(rows(f, lens, k) == rows(f, lens, m).add(row(f, m, lens(m))));
+    assert forall|x: Edge| #[trigger] rows(g, lens, k).add(f(n, i)).count(x) == rows(f, lens, k).add(g(n, i)).count(x) by {
+        if n < m {
+            assert(rows(g, lens, m).add(f(n, i)).count(x) == rows(f, lens, m).add(g(n, i)).count(x));
+        } else {
+            assert(row(g, m, lens(m)).add(f(n, i)).count(x) == row(f, m, lens(m)).add(g(n, i)).count(x));
+        }
+    }
+    assert(rows(g, lens, k).add(f(n, i)) =~= rows(f, lens, k).add(g(n, i)));
+}
+
+/// Rows of equal terms sum the same.
+proof fn lemma_rows_same(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(int) -> int, k: int)
+    requires
+        forall|m: int, j: int| 0 <= m < k && 0 <= j < lens(m) ==> #[trigger] f(m, j) == g(m, j),
+    ensures
+        rows(f, lens, k) == rows(g, lens, k),
+    decreases k,
+{
+    if k > 0 {
+        lemma_rows_same(f, g, lens, k - 1);
+        assert forall|j: int| 0 <= j < lens(k - 1) implies #[trigger] f(k - 1, j) == g(k - 1, j) by {}
+        lemma_row_same(f, g, k - 1, lens(k - 1));
+    }
+}
+
+/// An edge of a term is in its row as often, at least.
+proof fn lemma_row_has(f: spec_fn(int, int) -> Multiset<Edge>, n: int, k: int, i: int, x: Edge)
+    requires
+        0 <= i < k,
+    ensures
+        row(f, n, k).count(x) >= f(n, i).count(x),
+    decreases k,
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    if i < k - 1 {
+        lemma_row_has(f, n, k - 1, i, x);
+    }
+}
+
+/// An edge of a term is in the rows as often, at least.
+pub(super) proof fn lemma_rows_has(f: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(int) -> int, k: int, n: int, i: int, x: Edge)
+    requires
+        0 <= n < k,
+        0 <= i < lens(n),
+    ensures
+        rows(f, lens, k).count(x) >= f(n, i).count(x),
+    decreases k,
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    if n < k - 1 {
+        lemma_rows_has(f, lens, k - 1, n, i, x);
+    } else {
+        lemma_row_has(f, n, lens(n), i, x);
+    }
+}
+
+/// An edge in a row is in one of its terms.
+proof fn lemma_row_found(f: spec_fn(int, int) -> Multiset<Edge>, n: int, k: int, x: Edge)
+    requires
+        row(f, n, k).count(x) > 0,
+    ensures
+        exists|j: int| 0 <= j < k && #[trigger] f(n, j).count(x) > 0,
+    decreases k,
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    if k > 0 && f(n, k - 1).count(x) == 0 {
+        lemma_row_found(f, n, k - 1, x);
+    }
+}
+
+/// An edge in the rows is in one of their terms.
+pub(super) proof fn lemma_rows_found(f: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(int) -> int, k: int, x: Edge)
+    requires
+        rows(f, lens, k).count(x) > 0,
+    ensures
+        exists|m: int, j: int| 0 <= m < k && 0 <= j < lens(m) && #[trigger] f(m, j).count(x) > 0,
+    decreases k,
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    if k > 0 {
+        if row(f, k - 1, lens(k - 1)).count(x) > 0 {
+            lemma_row_found(f, k - 1, lens(k - 1), x);
+            let j = choose|j: int| 0 <= j < lens(k - 1) && #[trigger] f(k - 1, j).count(x) > 0;
+            assert(f(k - 1, j).count(x) > 0);
+        } else {
+            lemma_rows_found(f, lens, k - 1, x);
+        }
+    }
+}
+
+/// The edge a bucket of `key` at node `n` holds as `e`.
+pub(super) open spec fn edge_of(n: int, key: Key, e: (u32, Seq<u8>)) -> Edge {
+    match key.direction_of() {
+        Direction::Out => (n as u32, key.label_of(), e.0, e.1),
+        Direction::In => (e.0, key.label_of(), n as u32, e.1),
+    }
+}
+
+/// What a bucket of `key` holds of edge `x`: its other end and value.
+pub(super) open spec fn back(key: Key, x: Edge) -> (u32, Seq<u8>) {
+    match key.direction_of() {
+        Direction::Out => (x.2, x.3),
+        Direction::In => (x.0, x.3),
+    }
+}
+
+/// The edges a bucket of `key` at node `n` holding `es` holds.
+pub(super) open spec fn edges_from(n: int, key: Key, es: Seq<(u32, Seq<u8>)>) -> Multiset<Edge>
+    decreases es.len(),
+{
+    if es.len() == 0 {
+        Multiset::empty()
+    } else {
+        edges_from(n, key, es.drop_last()).insert(edge_of(n, key, es.last()))
+    }
+}
+
+/// How often the edges from `es` hold `x`: as often as `es` holds what a bucket holds of it,
+/// if it is of the bucket's node and key.
+pub(super) proof fn lemma_edges_from(n: int, key: Key, es: Seq<(u32, Seq<u8>)>, x: Edge)
+    ensures
+        edges_from(n, key, es).count(x) == if edge_of(n, key, back(key, x)) == x {
+            es.to_multiset().count(back(key, x))
+        } else {
+            0
+        },
+    decreases es.len(),
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    if es.len() == 0 {
+        assert(es.to_multiset() =~= Multiset::empty());
+    } else {
+        let rest = es.drop_last();
+        lemma_edges_from(n, key, rest, x);
+        assert(rest.push(es.last()) =~= es);
+        assert(es.to_multiset() == rest.to_multiset().insert(es.last()));
+        let e = es.last();
+        assert(back(key, edge_of(n, key, e)) == e);
+    }
+}
+
+/// Edges from sequences that hold the same are the same.
+pub(super) proof fn lemma_edges_same(n: int, key: Key, a: Seq<(u32, Seq<u8>)>, b: Seq<(u32, Seq<u8>)>)
+    requires
+        a.to_multiset() == b.to_multiset(),
+    ensures
+        edges_from(n, key, a) == edges_from(n, key, b),
+{
+    assert forall|x: Edge| edges_from(n, key, a).count(x) == edges_from(n, key, b).count(x) by {
+        lemma_edges_from(n, key, a, x);
+        lemma_edges_from(n, key, b, x);
+    }
+    assert(edges_from(n, key, a) =~= edges_from(n, key, b));
+}
+
+/// Taking `e` out of what a bucket holds takes its edge out of the bucket's edges, and putting
+/// `f` in puts its edge in.
+pub(super) proof fn lemma_edges_swap(
+    n: int,
+    key: Key,
+    a: Seq<(u32, Seq<u8>)>,
+    b: Seq<(u32, Seq<u8>)>,
+    e: (u32, Seq<u8>),
+    f: Option<(u32, Seq<u8>)>,
+)
+    requires
+        b.to_multiset().count(e) > 0,
+        a.to_multiset() == match f {
+            Some(f) => b.to_multiset().remove(e).insert(f),
+            None => b.to_multiset().remove(e),
+        },
+    ensures
+        edges_from(n, key, b).count(edge_of(n, key, e)) > 0,
+        edges_from(n, key, a) == match f {
+            Some(f) => edges_from(n, key, b).remove(edge_of(n, key, e)).insert(edge_of(n, key, f)),
+            None => edges_from(n, key, b).remove(edge_of(n, key, e)),
+        },
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    let x0 = edge_of(n, key, e);
+    assert(back(key, x0) == e);
+    lemma_edges_from(n, key, b, x0);
+    let want = match f {
+        Some(f) => edges_from(n, key, b).remove(x0).insert(edge_of(n, key, f)),
+        None => edges_from(n, key, b).remove(x0),
+    };
+    assert forall|x: Edge| edges_from(n, key, a).count(x) == want.count(x) by {
+        lemma_edges_from(n, key, a, x);
+        lemma_edges_from(n, key, b, x);
+        if let Some(f) = f {
+            assert(back(key, edge_of(n, key, f)) == f);
+        }
+    }
+    assert(edges_from(n, key, a) =~= want);
+}
+
+/// Whether `heads` has a head `i` for node `n`.
+pub(super) open spec fn is_at(heads: Seq<Seq<Head>>, n: int, i: int) -> bool {
+    0 <= n < heads.len() && 0 <= i < heads[n].len()
+}
+
+/// Node `n`'s bucket `i`.
+pub(super) open spec fn bucket_at<M>(store: &Store<M>, heads: Seq<Seq<Head>>, n: int, i: int) -> Bucket {
+    Bucket::of(places(store, n)[i], heads[n][i])
+}
+
+/// The width of the values of node `n`'s bucket `i`.
+pub(super) open spec fn width_at(labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int) -> Width {
+    width_for(labels, heads[n][i])
+}
+
+/// The graph's bytes node `n`'s bucket `i` takes beyond its head.
+pub(super) open spec fn set_at<M>(store: &Store<M>, heads: Seq<Seq<Head>>, n: int, i: int) -> Set<nat> {
+    bucket_at(store, heads, n, i).set_in(store)
+}
+
+/// Whether the graph's byte at `x` is in node `n`'s list of heads.
+pub(super) open spec fn listed_at<M>(store: &Store<M>, n: int, x: int) -> bool {
+    in_list(store.record_bytes(n), x)
+}
+
+/// Node `n`'s heads are tidy and its buckets right.
+pub(super) open spec fn node_ok<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int) -> bool {
+    &&& tidy(store, labels, n, heads[n])
+    &&& forall|i: int| 0 <= i < heads[n].len()
+        ==> #[trigger] bucket_at(store, heads, n, i).ok(store, n, width_at(labels, heads, n, i))
+}
+
+/// No two buckets take a byte, no bucket takes a byte of a list of heads, and no two lists
+/// share one.
+pub(super) open spec fn apart<M>(store: &Store<M>, heads: Seq<Seq<Head>>) -> bool {
+    &&& forall|n1: int, i1: int, n2: int, i2: int, x: nat|
+        is_at(heads, n1, i1) && is_at(heads, n2, i2) && (n1 != n2 || i1 != i2)
+            && #[trigger] set_at(store, heads, n1, i1).contains(x)
+            ==> !#[trigger] set_at(store, heads, n2, i2).contains(x)
+    &&& forall|n1: int, i1: int, n2: int, x: nat|
+        is_at(heads, n1, i1) && 0 <= n2 < heads.len() && #[trigger] set_at(store, heads, n1, i1).contains(x)
+            ==> !#[trigger] listed_at(store, n2, x as int)
+    &&& forall|n1: int, n2: int, x: int|
+        0 <= n1 < heads.len() && 0 <= n2 < heads.len() && n1 != n2 && #[trigger] listed_at(store, n1, x)
+            ==> !#[trigger] listed_at(store, n2, x)
+}
+
+/// The store holds the graph whose nodes have `heads`: each node's buckets right, and apart.
+pub(super) open spec fn sound<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
+    &&& store.wf()
+    &&& heads.len() == store.nodes()
+    &&& store.nodes() <= u32::MAX + 1
+    &&& forall|n: int| 0 <= n < heads.len() ==> #[trigger] node_ok(store, labels, heads, n)
+    &&& apart(store, heads)
+}
+
+/// The edges node `n`'s bucket `i` holds, if its direction is `d`.
+pub(super) open spec fn half_at<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction, n: int, i: int) -> Multiset<Edge> {
+    if heads[n][i].spec_key().direction_of() == d {
+        edges_from(n, heads[n][i].spec_key(), bucket_at(store, heads, n, i).edges_in(store, width_at(labels, heads, n, i)))
+    } else {
+        Multiset::empty()
+    }
+}
+
+/// The edges the buckets of direction `d` hold.
+pub(super) open spec fn half<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction) -> Multiset<Edge> {
+    rows(
+        |n: int, i: int| half_at(store, labels, heads, d, n, i),
+        |n: int| heads[n].len() as int,
+        heads.len() as int,
+    )
+}
+
+/// `heads` with node `n`'s head `i` changed to `h`.
+pub(super) open spec fn edit(heads: Seq<Seq<Head>>, n: int, i: int, h: Head) -> Seq<Seq<Head>> {
+    heads.update(n, heads[n].update(i, h))
+}
+
+/// What an edit of node `n`'s bucket `i` where it was keeps of the store: the nodes, where
+/// their records are, each node's places and lists.
+pub(super) open spec fn edit_kept<M>(after: &Store<M>, before: &Store<M>, heads: Seq<Seq<Head>>) -> bool {
+    &&& after.nodes() == before.nodes()
+    &&& forall|m: int| #[trigger] after.spec_record_at(m) == before.spec_record_at(m)
+    &&& forall|m: int| 0 <= m < heads.len() ==> {
+        &&& #[trigger] places(after, m) == places(before, m)
+        &&& after.record_bytes(m).len() == before.record_bytes(m).len()
+        &&& forall|x: int| #[trigger] listed_at(after, m, x) == listed_at(before, m, x)
+    }
+}
+
+/// An edit of node `n`'s bucket `i` where it was keeps every node's places and lists.
+proof fn lemma_edit_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket)
+    requires
+        sound(before, labels, heads),
+        is_at(heads, n, i),
+        b.place_of() == places(before, n)[i],
+        changed(after, before, n, b, set_at(before, heads, n, i)),
+    ensures
+        edit_kept(after, before, heads),
+{
+    assert(node_ok(before, labels, heads, n));
+    lemma_place(before, labels, n, heads[n], i);
+    assert forall|m: int| 0 <= m < heads.len() implies {
+        &&& #[trigger] places(after, m) == places(before, m)
+        &&& after.record_bytes(m).len() == before.record_bytes(m).len()
+        &&& forall|x: int| #[trigger] listed_at(after, m, x) == listed_at(before, m, x)
+    } by {
+        if m == n {
+            if let Place::Record { .. } = b.place_of() {
+                lemma_places_kept(after, before, n);
+            }
+        }
+    }
+}
+
+/// An edit of node `n`'s bucket `i` where it was keeps every other bucket: right, stored, the
+/// same bytes and edges.
+proof fn lemma_other_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket, m: int, j: int)
+    requires
+        sound(before, labels, heads),
+        is_at(heads, n, i),
+        is_at(heads, m, j),
+        !(m == n && j == i),
+        b.place_of() == places(before, n)[i],
+        changed(after, before, n, b, set_at(before, heads, n, i)),
+        edit_kept(after, before, heads),
+    ensures
+        bucket_at(before, heads, m, j).ok(after, m, width_at(labels, heads, m, j)),
+        bucket_at(before, heads, m, j).stored_in(after, m),
+        bucket_at(before, heads, m, j).set_in(after) == set_at(before, heads, m, j),
+        bucket_at(before, heads, m, j).edges_in(after, width_at(labels, heads, m, j))
+            == bucket_at(before, heads, m, j).edges_in(before, width_at(labels, heads, m, j)),
+{
+    let bm = bucket_at(before, heads, m, j);
+    let w = width_at(labels, heads, m, j);
+    let place = places(before, m)[j];
+    let here = places(before, n)[i];
+    Bucket::lemma_of(place, heads[m][j]);
+    assert(node_ok(before, labels, heads, m));
+    assert(node_ok(before, labels, heads, n));
+    assert(bm.ok(before, m, w));
+    assert(entry_ok(before, labels, m, heads[m], j));
+    lemma_place(before, labels, m, heads[m], j);
+    lemma_place(before, labels, n, heads[n], i);
+    if m == n {
+        lemma_places_apart(before, labels, n, heads[n], i, j);
+    }
+    bm.lemma_stored(before, m);
+    bm.lemma_ok(before, m, w);
+    assert forall|x: nat| #[trigger] bm.set_in(before).contains(x)
+        implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+        assert(set_at(before, heads, m, j).contains(x));
+        assert(!set_at(before, heads, n, i).contains(x));
+        if in_place(here, x as int) {
+            assert(listed_at(before, n, x as int));
+        }
+    }
+    assert forall|x: nat| #[trigger] in_place(place, x as int)
+        implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+        assert(listed_at(before, m, x as int));
+        if set_at(before, heads, n, i).contains(x) {
+            assert(!listed_at(before, m, x as int));
+        }
+        if in_place(here, x as int) {
+            assert(listed_at(before, n, x as int));
+        }
+    }
+    bm.lemma_frame(after, before, m, w);
+}
+
+/// Editing node `n`'s bucket `i` where it was, within the bytes it takes, keeps the graph sound
+/// with the bucket's new head, and every other bucket as it was.
+pub(super) proof fn lemma_edit<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket)
+    requires
+        sound(before, labels, heads),
+        is_at(heads, n, i),
+        b.edited_from(after, before, n, bucket_at(before, heads, n, i), width_at(labels, heads, n, i)),
+    ensures
+        sound(after, labels, edit(heads, n, i, b.head_of())),
+        bucket_at(after, edit(heads, n, i, b.head_of()), n, i) == b,
+        width_at(labels, edit(heads, n, i, b.head_of()), n, i) == width_at(labels, heads, n, i),
+        edit(heads, n, i, b.head_of())[n][i].spec_key() == heads[n][i].spec_key(),
+        forall|m: int, j: int| is_at(heads, m, j) && !(m == n && j == i) ==> {
+            &&& #[trigger] bucket_at(after, edit(heads, n, i, b.head_of()), m, j) == bucket_at(before, heads, m, j)
+            &&& edit(heads, n, i, b.head_of())[m][j] == heads[m][j]
+        },
+        forall|d: Direction| #[trigger] half(after, labels, edit(heads, n, i, b.head_of()), d).add(half_at(before, labels, heads, d, n, i))
+            == half(before, labels, heads, d).add(half_at(after, labels, edit(heads, n, i, b.head_of()), d, n, i)),
+{
+    let hs = edit(heads, n, i, b.head_of());
+    let was = bucket_at(before, heads, n, i);
+    let w = width_at(labels, heads, n, i);
+    Bucket::lemma_of(places(before, n)[i], heads[n][i]);
+    b.lemma_edited_parts(after, before, n, was, w);
+    b.lemma_parts();
+    lemma_edit_kept(after, before, labels, heads, n, i, b);
+    assert(hs.len() == heads.len());
+    assert forall|m: int| 0 <= m < hs.len() implies #[trigger] hs[m].len() == heads[m].len() by {}
+    // Every bucket is the one it was, but the edited one, which is `b`.
+    assert forall|m: int, j: int| is_at(heads, m, j) && !(m == n && j == i) implies {
+        &&& #[trigger] bucket_at(after, hs, m, j) == bucket_at(before, heads, m, j)
+        &&& hs[m][j] == heads[m][j]
+        &&& bucket_at(before, heads, m, j).ok(after, m, width_at(labels, heads, m, j))
+        &&& bucket_at(before, heads, m, j).stored_in(after, m)
+        &&& set_at(after, hs, m, j) == set_at(before, heads, m, j)
+        &&& half_at(after, labels, hs, Direction::Out, m, j) == half_at(before, labels, heads, Direction::Out, m, j)
+        &&& half_at(after, labels, hs, Direction::In, m, j) == half_at(before, labels, heads, Direction::In, m, j)
+    } by {
+        assert(places(after, m) == places(before, m));
+        lemma_other_kept(after, before, labels, heads, n, i, b, m, j);
+    }
+    assert(bucket_at(after, hs, n, i) == b) by {
+        assert(places(after, n) == places(before, n));
+    }
+    lemma_edit_sound(after, before, labels, heads, n, i, b);
+    lemma_edit_half(after, before, labels, heads, n, i, b, Direction::Out);
+    lemma_edit_half(after, before, labels, heads, n, i, b, Direction::In);
+    assert forall|d: Direction| #[trigger] half(after, labels, hs, d).add(half_at(before, labels, heads, d, n, i))
+        == half(before, labels, heads, d).add(half_at(after, labels, hs, d, n, i)) by {
+        match d {
+            Direction::Out => {}
+            Direction::In => {}
+        }
+    }
+}
+
+/// The halves after an edit of node `n`'s bucket `i`, the rest of the graph kept.
+proof fn lemma_edit_half<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket, d: Direction)
+    requires
+        is_at(heads, n, i),
+        forall|m: int| 0 <= m < heads.len() ==> #[trigger] edit(heads, n, i, b.head_of())[m].len() == heads[m].len(),
+        forall|m: int, j: int| is_at(heads, m, j) && !(m == n && j == i)
+            ==> #[trigger] half_at(after, labels, edit(heads, n, i, b.head_of()), d, m, j) == half_at(before, labels, heads, d, m, j),
+    ensures
+        half(after, labels, edit(heads, n, i, b.head_of()), d).add(half_at(before, labels, heads, d, n, i))
+            == half(before, labels, heads, d).add(half_at(after, labels, edit(heads, n, i, b.head_of()), d, n, i)),
+{
+    let hs = edit(heads, n, i, b.head_of());
+    let f = |m: int, j: int| half_at(before, labels, heads, d, m, j);
+    let g = |m: int, j: int| half_at(after, labels, hs, d, m, j);
+    let lens = |m: int| heads[m].len() as int;
+    let lens2 = |m: int| hs[m].len() as int;
+    assert(lens2 =~= lens) by {
+        assert(hs.len() == heads.len());
+        assert forall|m: int| #[trigger] lens2(m) == lens(m) by {
+            if 0 <= m < heads.len() {
+                assert(hs[m].len() == heads[m].len());
+            }
+        }
+    }
+    assert forall|m: int, j: int| 0 <= m < heads.len() && 0 <= j < lens(m) && !(m == n && j == i)
+        implies #[trigger] f(m, j) == g(m, j) by {
+        assert(is_at(heads, m, j));
+    }
+    lemma_rows_swap(f, g, lens, heads.len() as int, n, i);
+    assert(hs.len() == heads.len());
+}
+
+/// An edit of node `n`'s bucket `i`, the rest of the graph kept, leaves it sound.
+proof fn lemma_edit_sound<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket)
+    requires
+        sound(before, labels, heads),
+        is_at(heads, n, i),
+        b.place_of() == places(before, n)[i],
+        b.head_of().spec_key() == heads[n][i].spec_key(),
+        b.ok(after, n, width_at(labels, heads, n, i)),
+        b.stored_in(after, n),
+        b.set_in(after) == set_at(before, heads, n, i),
+        changed(after, before, n, b, set_at(before, heads, n, i)),
+        edit_kept(after, before, heads),
+        bucket_at(after, edit(heads, n, i, b.head_of()), n, i) == b,
+        forall|m: int| 0 <= m < heads.len() ==> #[trigger] edit(heads, n, i, b.head_of())[m].len() == heads[m].len(),
+        forall|m: int, j: int| is_at(heads, m, j) && !(m == n && j == i) ==> {
+            &&& #[trigger] bucket_at(after, edit(heads, n, i, b.head_of()), m, j) == bucket_at(before, heads, m, j)
+            &&& edit(heads, n, i, b.head_of())[m][j] == heads[m][j]
+            &&& bucket_at(before, heads, m, j).ok(after, m, width_at(labels, heads, m, j))
+            &&& bucket_at(before, heads, m, j).stored_in(after, m)
+            &&& set_at(after, edit(heads, n, i, b.head_of()), m, j) == set_at(before, heads, m, j)
+        },
+    ensures
+        sound(after, labels, edit(heads, n, i, b.head_of())),
+{
+    let hs = edit(heads, n, i, b.head_of());
+    assert(hs.len() == heads.len());
+    assert(set_at(after, hs, n, i) == set_at(before, heads, n, i));
+    assert forall|m: int, j: int| is_at(hs, m, j) implies
+        #[trigger] set_at(after, hs, m, j) == set_at(before, heads, m, j) && is_at(heads, m, j) by {
+        assert(hs[m].len() == heads[m].len());
+    }
+    // Each node is right.
+    assert forall|m: int| 0 <= m < hs.len() implies #[trigger] node_ok(after, labels, hs, m) by {
+        assert(node_ok(before, labels, heads, m));
+        assert(hs[m].len() == heads[m].len());
+        lemma_node_kept(after, before, labels, heads, n, i, b, m);
+    }
+    // And apart.
+    assert forall|n1: int, i1: int, n2: int, i2: int, x: nat|
+        is_at(hs, n1, i1) && is_at(hs, n2, i2) && (n1 != n2 || i1 != i2)
+            && #[trigger] set_at(after, hs, n1, i1).contains(x)
+            implies !#[trigger] set_at(after, hs, n2, i2).contains(x) by {
+        assert(set_at(before, heads, n1, i1).contains(x));
+    }
+    assert forall|n1: int, i1: int, n2: int, x: nat|
+        is_at(hs, n1, i1) && 0 <= n2 < hs.len() && #[trigger] set_at(after, hs, n1, i1).contains(x)
+            implies !#[trigger] listed_at(after, n2, x as int) by {
+        assert(set_at(before, heads, n1, i1).contains(x));
+        assert(listed_at(after, n2, x as int) == listed_at(before, n2, x as int));
+    }
+    assert forall|n1: int, n2: int, x: int|
+        0 <= n1 < hs.len() && 0 <= n2 < hs.len() && n1 != n2 && #[trigger] listed_at(after, n1, x)
+            implies !#[trigger] listed_at(after, n2, x) by {
+        assert(listed_at(after, n1, x) == listed_at(before, n1, x));
+        assert(listed_at(after, n2, x) == listed_at(before, n2, x));
+    }
+}
+
+/// Node `m` is right after an edit of node `n`'s bucket `i`, the rest of the graph kept.
+proof fn lemma_node_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket, m: int)
+    requires
+        sound(before, labels, heads),
+        is_at(heads, n, i),
+        0 <= m < heads.len(),
+        b.place_of() == places(before, n)[i],
+        b.head_of().spec_key() == heads[n][i].spec_key(),
+        b.ok(after, n, width_at(labels, heads, n, i)),
+        b.stored_in(after, n),
+        changed(after, before, n, b, set_at(before, heads, n, i)),
+        edit_kept(after, before, heads),
+        bucket_at(after, edit(heads, n, i, b.head_of()), n, i) == b,
+        forall|k: int| 0 <= k < heads.len() ==> #[trigger] edit(heads, n, i, b.head_of())[k].len() == heads[k].len(),
+        forall|k: int, j: int| is_at(heads, k, j) && !(k == n && j == i) ==> {
+            &&& #[trigger] bucket_at(after, edit(heads, n, i, b.head_of()), k, j) == bucket_at(before, heads, k, j)
+            &&& edit(heads, n, i, b.head_of())[k][j] == heads[k][j]
+            &&& bucket_at(before, heads, k, j).ok(after, k, width_at(labels, heads, k, j))
+            &&& bucket_at(before, heads, k, j).stored_in(after, k)
+        },
+    ensures
+        node_ok(after, labels, edit(heads, n, i, b.head_of()), m),
+{
+    let hs = edit(heads, n, i, b.head_of());
+    let rb = before.record_bytes(m);
+    assert(node_ok(before, labels, heads, m));
+    assert(places(after, m) == places(before, m));
+    assert(hs[m].len() == heads[m].len());
+    // The list, if any, is still the graph's.
+    if crate::record::shape_of(after.record_bytes(m)) == crate::record::LIST {
+        assert(crate::record::shape_of(rb) == crate::record::LIST) by {
+            if !(crate::record::shape_of(rb) == crate::record::LIST) {
+                if m == n {
+                    lemma_place(before, labels, n, heads[n], i);
+                }
+                assert(after.record_bytes(m) == rb);
+            }
+        }
+        assert(after.record_bytes(m) == rb) by {
+            if m == n {
+                lemma_place(before, labels, n, heads[n], i);
+            }
+        }
+        assert forall|x: nat| crate::record::base_of(rb) <= x < crate::record::base_of(rb) + crate::store::size_of(rb[2] as int)
+            implies #[trigger] after.owned().dom().contains(x) by {
+            assert(listed_at(before, m, x as int));
+            assert(before.owned().dom().contains(x));
+            if set_at(before, heads, n, i).contains(x) {
+                assert(!listed_at(before, m, x as int));
+            }
+            if in_place(b.place_of(), x as int) {
+                if let Place::Listed { at } = b.place_of() {
+                    assert(after.owns(at as int, crate::bucket::FULL as int));
+                }
+            }
+        }
+    }
+    assert forall|j: int| 0 <= j < hs[m].len() implies #[trigger] entry_ok(after, labels, m, hs[m], j) by {
+        let bm = bucket_at(after, hs, m, j);
+        Bucket::lemma_of(places(after, m)[j], hs[m][j]);
+        assert(width_at(labels, hs, m, j) == width_at(labels, heads, m, j));
+        if m == n && j == i {
+            b.lemma_ok(after, n, width_at(labels, heads, n, i));
+            b.lemma_stored(after, n);
+        } else {
+            assert(is_at(heads, m, j));
+            assert(entry_ok(before, labels, m, heads[m], j));
+            bm.lemma_stored(after, m);
+        }
+    }
+    assert forall|j: int| 0 <= j < hs[m].len() implies
+        #[trigger] bucket_at(after, hs, m, j).ok(after, m, width_at(labels, hs, m, j)) by {
+        if !(m == n && j == i) {
+            assert(is_at(heads, m, j));
+        }
+    }
+    assert forall|a: int, c: int| 0 <= a < c < hs[m].len() implies #[trigger] hs[m][a].spec_key() != #[trigger] hs[m][c].spec_key() by {
+        assert(heads[m][a].spec_key() != heads[m][c].spec_key());
+        assert(hs[m][a].spec_key() == heads[m][a].spec_key());
+        assert(hs[m][c].spec_key() == heads[m][c].spec_key());
+    }
+    lemma_tidy(after, labels, m, hs[m]);
+}
+
+} // verus!

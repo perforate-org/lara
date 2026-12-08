@@ -402,5 +402,7 @@ impl<M: Memory> Graph<M> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+mod model;
 #[cfg(test)]
 mod tests;

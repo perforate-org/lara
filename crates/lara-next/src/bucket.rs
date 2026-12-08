@@ -46,6 +46,8 @@ pub(crate) use head::names_of;
 pub(crate) use head::{FULL, Slot};
 #[cfg(verus_keep_ghost)]
 use model::*;
+#[cfg(verus_keep_ghost)]
+pub(crate) use model::stored;
 pub(crate) use read::Visit;
 
 /// The most edges an array holds; one more makes the bucket a hub.
