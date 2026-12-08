@@ -460,6 +460,32 @@ impl Head {
     }
 }
 
+impl Head {
+    /// What an inline head is: of its key; fitting `slot` and laid out there exactly when its
+    /// count and data are; holding its data's targets and values.
+    pub(in crate::bucket) proof fn lemma_inline(self, slot: Slot, width: Width)
+        requires
+            self.tier is Inline,
+        ensures
+            self.spec_key() == self.key,
+            self.tier matches Tier::Inline { count, data } && {
+                let values = slot.values_at(width.size() as int);
+                &&& self.fits(slot) <==> {
+                    &&& self.key.label_of().number() < LABELS
+                    &&& count as int <= slot.room() / 4
+                    &&& forall|i: int| slot.room() <= i < 20 ==> data[i] == 0
+                }
+                &&& self.laid(slot, width) <==> count * (4 + width.size()) <= slot.room()
+                &&& self.held(slot, width) == Held::Inline {
+                    key: self.key,
+                    targets: data@.subrange(0, 4 * count),
+                    values: data@.subrange(values, values + count * width.size()),
+                }
+            },
+    {
+    }
+}
+
 /// What any head written in `bytes` says about them: the checks [`Head::decode`] makes pass.
 proof fn lemma_held(slot: Slot, bytes: Seq<u8>)
     ensures
