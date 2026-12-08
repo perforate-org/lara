@@ -764,7 +764,7 @@ pub(super) proof fn lemma_key_at<M>(store: &Store<M>, labels: &Labels, heads: Se
 pub(super) proof fn lemma_half_has<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, e: (u32, Seq<u8>))
     requires
         sound(store, labels, heads),
-        0 <= n < heads.len(),
+        0 <= n <= u32::MAX,
     ensures
         half(store, labels, heads, key.direction_of()).count(edge_of(n, key, e)) > 0
             <==> holds_at(store, labels, heads, n, key, e),
@@ -790,12 +790,41 @@ pub(super) proof fn lemma_half_has<M>(store: &Store<M>, labels: &Labels, heads: 
         assert(k.direction_of() == d);
         lemma_edges_from(m, k, es, x);
         assert(edge_of(m, k, back(k, x)) == x);
+        assert(m as u32 == n as u32);
         assert(m == n);
         Key::lemma_named(k, key);
         assert(k == key);
         lemma_key_at(store, labels, heads, n, j);
         assert(es.contains(e));
     }
+}
+
+/// The out-bucket of an edge's label at its source holds it if and only if the in-bucket at its
+/// target does, in a sound graph whose halves hold the same edges: when it is one of its edges.
+pub(super) proof fn lemma_edge<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
+    requires
+        sound(store, labels, heads),
+        half(store, labels, heads, Direction::Out) == half(store, labels, heads, Direction::In),
+    ensures
+        half(store, labels, heads, Direction::Out).count(x) > 0
+            <==> holds_at(store, labels, heads, x.0 as int, Key::of(x.1, Direction::Out), (x.2, x.3)),
+        half(store, labels, heads, Direction::Out).count(x) > 0
+            <==> holds_at(store, labels, heads, x.2 as int, Key::of(x.1, Direction::In), (x.0, x.3)),
+{
+    Key::lemma_of(x.1, Direction::Out);
+    Key::lemma_of(x.1, Direction::In);
+    assert(edge_of(x.0 as int, Key::of(x.1, Direction::Out), (x.2, x.3)) == x);
+    assert(edge_of(x.2 as int, Key::of(x.1, Direction::In), (x.0, x.3)) == x);
+    lemma_half_has(store, labels, heads, x.0 as int, Key::of(x.1, Direction::Out), (x.2, x.3));
+    lemma_half_has(store, labels, heads, x.2 as int, Key::of(x.1, Direction::In), (x.0, x.3));
+}
+
+/// `b` is the bucket where an edge from `s` to `t` of a label would be, and `other` the node to
+/// look for there: the out-bucket of key `out` at `s` and `t`, or the in-bucket of key `into`
+/// at `t` and `s`.
+pub(super) open spec fn on_side<M>(store: &Store<M>, heads: Seq<Seq<Head>>, ends: (int, int), keys: (Key, Key), b: Bucket, other: int) -> bool {
+    ||| has_key(heads, ends.0, keys.0) && b == bucket_at(store, heads, ends.0, key_at(heads, ends.0, keys.0)) && other == ends.1
+    ||| has_key(heads, ends.1, keys.1) && b == bucket_at(store, heads, ends.1, key_at(heads, ends.1, keys.1)) && other == ends.0
 }
 
 } // verus!

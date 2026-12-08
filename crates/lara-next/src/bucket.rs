@@ -207,9 +207,18 @@ pub(crate) enum Spot {
     },
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Head {
     /// How many edges the bucket holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.count_spec(),
+    ))]
     fn count(&self) -> u32 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_count_tier();
+        }
         match self.tier {
             Tier::Inline { count, .. } => u32::from(count),
             Tier::Array { count, .. } => u32::from(count),
@@ -580,8 +589,13 @@ impl Bucket {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
     /// How many edges the bucket holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.head_of().count_spec(),
+    ))]
     pub(crate) fn count(&self) -> u32 {
         self.head.count()
     }

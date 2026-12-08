@@ -910,6 +910,38 @@ pub(in crate::bucket) open spec fn moved_data(data: Seq<u8>, count: int, from: S
         ==> #[trigger] out[i] == 0
 }
 
+impl Head {
+    /// How many edges the head says its bucket holds.
+    pub(crate) closed spec fn count_spec(self) -> u32 {
+        match self.tier {
+            Tier::Inline { count, .. } => count as u32,
+            Tier::Array { count, .. } => count as u32,
+            Tier::Hub { count, .. } => count,
+        }
+    }
+
+    /// What a head counts, by its tier.
+    pub(in crate::bucket) proof fn lemma_count_tier(self)
+        ensures
+            match self.tier {
+                Tier::Inline { count, .. } => self.count_spec() == count as u32,
+                Tier::Array { count, .. } => self.count_spec() == count as u32,
+                Tier::Hub { count, .. } => self.count_spec() == count,
+            },
+    {
+    }
+
+    /// An inline head that fits its slot holds as many edges as it counts.
+    pub(in crate::bucket) proof fn lemma_count(self, slot: Slot, width: Width)
+        requires
+            self.fits(slot),
+            self.tier is Inline,
+        ensures
+            self.held(slot, width).edges(width.size() as int).len() == self.count_spec(),
+    {
+    }
+}
+
 } // verus!
 
 #[cfg(kani)]

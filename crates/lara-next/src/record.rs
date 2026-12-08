@@ -696,7 +696,7 @@ impl Record {
         requires
             store.wf(),
         ensures
-            r matches Some(record) ==> record.read_from(store) && record.node_of() == node,
+            r matches Some(record) ==> record.read_from(store) && record.node_of() == node && node < store.nodes(),
             r is None ==> node >= store.nodes(),
     ))]
     pub(crate) fn read<M: Memory>(store: &Store<M>, node: u32) -> Option<Self> {

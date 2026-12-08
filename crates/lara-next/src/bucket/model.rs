@@ -475,6 +475,19 @@ impl Bucket {
         lemma_changed_stored(after, before, node, self, was.set_in(before));
     }
 
+    /// A right bucket holds as many edges as its head counts.
+    pub(crate) proof fn lemma_count<M>(self, store: &Store<M>, node: int, width: Width)
+        requires
+            self.ok(store, node, width),
+        ensures
+            self.head_of().count_spec() == self.edges_in(store, width).len(),
+    {
+        self.head_of().lemma_count_tier();
+        if self.head_of().tier is Inline {
+            self.head_of().lemma_count(self.place_of().slot_of(), width);
+        }
+    }
+
     /// `spot` is one of the bucket's ([`spot_ok`]).
     pub(crate) closed spec fn spot_in<M>(self, store: &Store<M>, spot: Spot, width: Width) -> bool {
         spot_ok(store, self, spot, width)
