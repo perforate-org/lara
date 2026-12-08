@@ -18,7 +18,7 @@ use bytes::MEMORY_PAGE;
 #[cfg(verus_keep_ghost)]
 use bytes::view;
 #[cfg(verus_keep_ghost)]
-pub(crate) use bytes::{owned, placed_map};
+pub(crate) use bytes::{lemma_inside, lemma_outside, owned, placed_map};
 use claims::Claims;
 use header::GRAPH_AREA;
 use header::Header;
@@ -31,6 +31,8 @@ use nodes::{MAX_NODES, Nodes};
 use pages::{MAX_PAGES, Pages};
 pub(crate) use slabs::Class;
 use slabs::Slabs;
+#[cfg(verus_keep_ghost)]
+pub(crate) use slabs::{SLAB_CLASSES, size_of};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -130,6 +132,19 @@ impl<M> Store<M> {
     /// What node `id`'s record holds.
     pub(crate) closed spec fn record_bytes(&self, id: int) -> Seq<u8> {
         self.nodes.record_bytes(id)
+    }
+
+    /// Bytes the graph owns have addresses that fit a `u64`.
+    pub(crate) proof fn lemma_bounded(tracked &self, offset: int, len: int)
+        requires
+            self.wf(),
+            self.owns(offset, len),
+            0 <= offset,
+            len > 0,
+        ensures
+            offset + len <= u64::MAX,
+    {
+        self.bytes.lemma_bounded(self.graph.borrow(), offset, len);
     }
 
     /// Node `id`'s record is [`NODE_RECORD`] bytes.
@@ -424,8 +439,13 @@ impl<M: Memory> Store<M> {
             final(self).wf(),
             final(self).spare() + 1 >= old(self).spare(),
             r >= PAGE,
-            final(self).owns(r as int, slabs::size_of(class.id()) as int),
+            final(self).owns(r as int, size_of(class.id()) as int),
             old(self).owned() <= final(self).owned(),
+            forall|a: nat| r <= a < r + size_of(class.id()) ==> !#[trigger] old(self).owned().contains_key(a),
+            class.id() == SLAB_CLASSES ==> r % PAGE == 0,
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
     ))]
     pub(crate) fn take(&mut self, class: Class) -> u64 {
         #[cfg(verus_keep_ghost)]
@@ -454,18 +474,21 @@ impl<M: Memory> Store<M> {
         requires
             old(self).wf(),
             class.valid(),
-            old(self).owns(offset as int, slabs::size_of(class.id()) as int),
-            class.id() == slabs::SLAB_CLASSES ==> offset % PAGE == 0,
+            old(self).owns(offset as int, size_of(class.id()) as int),
+            class.id() == SLAB_CLASSES ==> offset % PAGE == 0,
         ensures
             final(self).wf(),
             final(self).spare() >= old(self).spare(),
-            final(self).owned() == old(self).owned().remove_keys(span::range(offset as nat, slabs::size_of(class.id()))),
+            final(self).owned() == old(self).owned().remove_keys(span::range(offset as nat, size_of(class.id()))),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
     ))]
     pub(crate) fn give(&mut self, class: Class, offset: u64) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = self.header;
-            let ghost len = slabs::size_of(class.id());
+            let ghost len = size_of(class.id());
             assert(span::range(offset as nat, len) <= self.graph@@.dom());
             let tracked piece = self.graph.borrow_mut().split(span::range(offset as nat, len));
             let tracked extent = Span::of(piece, offset as nat, len);
@@ -618,6 +641,9 @@ impl<M: Memory> Store<M> {
             final(self).id() == old(self).id(),
             final(self).spare() == old(self).spare(),
             final(self).owned() == placed_map(old(self).owned(), offset as int, data@),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
     ))]
     pub(crate) fn write(&mut self, offset: u64, data: &[u8]) {
         #[cfg(verus_keep_ghost)]

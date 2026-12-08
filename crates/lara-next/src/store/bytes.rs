@@ -60,6 +60,41 @@ pub(crate) open spec fn placed_map(map: Map<nat, u8>, offset: int, data: Seq<u8>
     )
 }
 
+/// A write of `data` at `at` leaves the `len` owned bytes at `from`, outside it, as they were.
+pub(crate) proof fn lemma_outside(map: Map<nat, u8>, at: int, data: Seq<u8>, from: int, len: int)
+    requires
+        0 <= from,
+        0 <= len,
+        owned(map, from, len),
+        from + len <= at || at + data.len() <= from,
+    ensures
+        bytes_of(placed_map(map, at, data), from as nat, len as nat) == bytes_of(map, from as nat, len as nat),
+{
+    assert forall|k: int| 0 <= k < len implies #[trigger] bytes_of(placed_map(map, at, data), from as nat, len as nat)[k]
+        == bytes_of(map, from as nat, len as nat)[k] by {
+        assert(map.dom().contains((from + k) as nat));
+    }
+    assert(bytes_of(placed_map(map, at, data), from as nat, len as nat) =~= bytes_of(map, from as nat, len as nat));
+}
+
+/// After a write of `data` at `at`, the `len` bytes from byte `j` of it are `data`'s.
+pub(crate) proof fn lemma_inside(map: Map<nat, u8>, at: int, data: Seq<u8>, j: int, len: int)
+    requires
+        0 <= at,
+        0 <= j,
+        0 <= len,
+        j + len <= data.len(),
+        owned(map, at, data.len() as int),
+    ensures
+        bytes_of(placed_map(map, at, data), (at + j) as nat, len as nat) == data.subrange(j, j + len),
+{
+    assert forall|k: int| 0 <= k < len implies #[trigger] bytes_of(placed_map(map, at, data), (at + j) as nat, len as nat)[k]
+        == data.subrange(j, j + len)[k] by {
+        assert(map.dom().contains((at + j + k) as nat));
+    }
+    assert(bytes_of(placed_map(map, at, data), (at + j) as nat, len as nat) =~= data.subrange(j, j + len));
+}
+
 /// Lends the `len` bytes of `region` at `offset` as a span, for a write through it.
 pub(crate) proof fn lend(tracked region: &mut GhostSubmap<nat, u8>, offset: int, len: int) -> (tracked span: Span)
     requires
@@ -208,7 +243,8 @@ verus! {
 impl<M> Bytes<M> {
     /// The ghost map is the memory's bytes.
     pub(crate) closed spec fn wf(&self) -> bool {
-        self.auth@@ == as_map(view(&self.memory))
+        &&& self.auth@@ == as_map(view(&self.memory))
+        &&& view(&self.memory).len() <= u64::MAX
     }
 
     /// The authority every span of this memory is a piece of.
@@ -287,6 +323,20 @@ impl<M> Bytes<M> {
         assert(span.at(offset, len) =~= v.subrange(offset, offset + len));
     }
 
+    /// The bytes a region of this memory owns have addresses that fit a `u64`.
+    pub(crate) proof fn lemma_bounded(tracked &self, tracked region: &GhostSubmap<nat, u8>, offset: int, len: int)
+        requires
+            self.wf(),
+            region.id() == self.id(),
+            owned(region@, offset, len),
+            0 <= offset,
+            len > 0,
+        ensures
+            offset + len <= u64::MAX,
+    {
+        self.lemma_region(region, offset, len);
+    }
+
     /// The bytes a region of this memory owns lie within it.
     proof fn lemma_region(tracked &self, tracked region: &GhostSubmap<nat, u8>, offset: int, len: int)
         requires
@@ -328,6 +378,8 @@ impl<M: Memory> Bytes<M> {
     ))]
     pub(crate) fn new(memory: M) -> Self {
         #[cfg(verus_keep_ghost)]
+        let _size = size_of(&memory);
+        #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost v = view(&memory);
             let tracked (auth, map) = GhostMapAuth::<nat, u8>::new(as_map(v));
@@ -358,6 +410,8 @@ impl<M: Memory> Bytes<M> {
             r.backed() == view(&memory).len(),
     ))]
     pub(crate) fn reopen(memory: M) -> Self {
+        #[cfg(verus_keep_ghost)]
+        let _size = size_of(&memory);
         #[cfg(verus_keep_ghost_body)]
         proof_with! {auth: Tracked(auth)}
         Self {
@@ -621,6 +675,7 @@ impl<M> Bytes<M> {
             old(span).covers(offset, data.len() as int),
             old(self).auth@@ == as_map(before),
             offset + data.len() <= before.len(),
+            before.len() <= u64::MAX,
             view(&old(self).memory) == written(before, offset, data),
         ensures
             final(self).wf(),

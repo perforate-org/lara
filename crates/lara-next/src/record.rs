@@ -12,17 +12,23 @@
 //! A node with out- and in-edges of one label has two heads, so two keys fit the record and one
 //! read finds either bucket.
 
-#[cfg(verus_keep_ghost)]
-use crate::bucket::names_of;
 use crate::bucket::{Bucket, FULL, Head, Place, Slot};
-use crate::edge::{Key, Width};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::{Held, names_of};
+use crate::edge::Key;
+#[cfg(verus_keep_ghost)]
+use crate::edge::MAX_WIDTH;
+#[cfg(verus_keep_ghost)]
+use crate::edge::Width;
 use crate::labels::Labels;
 use crate::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{fits, u64_of, window};
+use crate::le::{fits, u64_bytes, u64_of, window};
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{NODE_RECORD, bytes_of};
+use crate::store::{
+    NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_outside, placed_map, size_of,
+};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -36,8 +42,10 @@ pub(crate) const RECORD: usize = 24;
 pub(crate) const STRIDE: u64 = 24;
 
 /// The most heads a list holds: a page of them.
-const MOST: u8 = 170;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const MOST: u8 = 170;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const EMPTY: u8 = 0;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const ONE: u8 = 1;
@@ -98,6 +106,297 @@ pub(crate) open spec fn held<M>(store: &Store<M>, node: int, b: Bucket) -> bool 
     }
 }
 
+/// The places a record's `bytes`, at `at`, names, in order.
+pub(crate) open spec fn places_of(bytes: Seq<u8>, at: u64) -> Seq<Place> {
+    let shape = shape_of(bytes);
+    if shape == ONE {
+        seq![Place::Record { from: 1, slot: Slot::Full, at }]
+    } else if shape == TWO {
+        seq![Place::Record { from: 1, slot: Slot::Compact, at }, Place::Record { from: 12, slot: Slot::Compact, at }]
+    } else if shape == LIST {
+        Seq::new(len_of(bytes) as nat, |i: int| entry_at(base_of(bytes), i))
+    } else {
+        Seq::empty()
+    }
+}
+
+/// The places node `node`'s record names, in order.
+pub(crate) open spec fn places<M>(store: &Store<M>, node: int) -> Seq<Place> {
+    places_of(store.record_bytes(node), store.spec_record_at(node) as u64)
+}
+
+/// The bytes of node `node`'s head at `place`.
+pub(crate) open spec fn bytes_at<M>(store: &Store<M>, node: int, place: Place) -> Seq<u8> {
+    match place {
+        Place::Record { from, slot, .. } => store.record_bytes(node).subrange(from as int, from + slot.size()),
+        Place::Listed { at } => bytes_of(store.owned(), at as nat, FULL as nat),
+    }
+}
+
+/// Where the list a record's `bytes` name lies: its class's extent at its offset.
+pub(crate) open spec fn in_list(bytes: Seq<u8>, a: int) -> bool {
+    &&& shape_of(bytes) == LIST
+    &&& base_of(bytes) <= a < base_of(bytes) + size_of(bytes[2] as int)
+}
+
+/// A list the record's `bytes` name is an extent of its class the graph owns, with room for its
+/// heads.
+pub(crate) open spec fn list_ok<M>(store: &Store<M>, bytes: Seq<u8>) -> bool {
+    shape_of(bytes) == LIST ==> {
+        let class = bytes[2] as int;
+        &&& len_of(bytes) <= MOST
+        &&& class <= SLAB_CLASSES
+        &&& STRIDE * len_of(bytes) <= size_of(class)
+        &&& store.owns(base_of(bytes), size_of(class) as int)
+        &&& class == SLAB_CLASSES ==> base_of(bytes) % PAGE as int == 0
+    }
+}
+
+/// The width of `head`'s values.
+pub(crate) open spec fn width_for(labels: &Labels, head: Head) -> Width {
+    labels.width_of(head.spec_key().label_of())
+}
+
+/// Head `i` of `heads` fits node `node`'s place `i`, is written there and laid out for its
+/// label's width.
+pub(crate) open spec fn entry_ok<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int) -> bool {
+    let place = places(store, node)[i];
+    &&& heads[i].fits(place.slot_of())
+    &&& heads[i].written(place.slot_of(), bytes_at(store, node, place))
+    &&& heads[i].laid(place.slot_of(), width_for(labels, heads[i]))
+}
+
+/// `heads` are node `node`'s: one for each place its record names, in order, each written there
+/// and laid out for its label's width, no two of one key.
+pub(crate) open spec fn tidy<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>) -> bool {
+    &&& 0 <= node < store.nodes()
+    &&& store.record_bytes(node).len() == NODE_RECORD
+    &&& list_ok(store, store.record_bytes(node))
+    &&& heads.len() == places(store, node).len()
+    &&& forall|i: int| 0 <= i < heads.len() ==> #[trigger] entry_ok(store, labels, node, heads, i)
+    &&& forall|i: int, j: int| 0 <= i < j < heads.len() ==> #[trigger] heads[i].spec_key() != #[trigger] heads[j].spec_key()
+}
+
+/// The parts of [`tidy`] give it.
+pub(crate) proof fn lemma_tidy<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>)
+    requires
+        0 <= node < store.nodes(),
+        store.record_bytes(node).len() == NODE_RECORD,
+        list_ok(store, store.record_bytes(node)),
+        heads.len() == places(store, node).len(),
+        forall|i: int| 0 <= i < heads.len() ==> #[trigger] entry_ok(store, labels, node, heads, i),
+        forall|i: int, j: int| 0 <= i < j < heads.len() ==> #[trigger] heads[i].spec_key() != #[trigger] heads[j].spec_key(),
+    ensures
+        tidy(store, labels, node, heads),
+{
+}
+
+/// What node `node`'s `heads` hold, in order.
+pub(crate) open spec fn contents<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>) -> Seq<Held> {
+    Seq::new(heads.len(), |i: int| heads[i].held(places(store, node)[i].slot_of(), width_for(labels, heads[i])))
+}
+
+/// The bytes the graph owned `before` are as they were `after`, but for the list a record's
+/// `bytes` name.
+pub(crate) open spec fn kept_apart(after: Map<nat, u8>, before: Map<nat, u8>, bytes: Seq<u8>) -> bool {
+    forall|a: nat| #[trigger] before.contains_key(a) && !in_list(bytes, a as int)
+        ==> after.contains_key(a) && after[a] == before[a]
+}
+
+/// `head` is an empty bucket's: it fits and is laid out in any slot, and holds nothing.
+pub(crate) open spec fn blank(head: Head) -> bool {
+    head.blank()
+}
+
+/// `moved` are node `node`'s `heads` laid out for `slot`: of the same keys, fitting and laid out
+/// there, holding the same.
+pub(crate) open spec fn moves<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, moved: Seq<Head>, slot: Slot) -> bool {
+    &&& moved.len() == heads.len()
+    &&& forall|i: int| 0 <= i < moved.len() ==> {
+        &&& #[trigger] moved[i].spec_key() == heads[i].spec_key()
+        &&& moved[i].fits(slot)
+        &&& moved[i].laid(slot, width_for(labels, moved[i]))
+        &&& moved[i].held(slot, width_for(labels, moved[i])) == heads[i].held(places(store, node)[i].slot_of(), width_for(labels, heads[i]))
+    }
+}
+
+/// The heads of a pair: the first, then the second if there is one.
+pub(crate) open spec fn listed(pair: (Head, Option<Head>)) -> Seq<Head> {
+    match pair.1 {
+        Some(h) => seq![pair.0, h],
+        None => seq![pair.0],
+    }
+}
+
+/// The `len` bytes at `at` that `before` owned are as they were in `after`, when every address
+/// there is.
+pub(crate) proof fn lemma_kept(after: Map<nat, u8>, before: Map<nat, u8>, at: nat, len: nat)
+    requires
+        forall|a: nat| at <= a < at + len ==> #[trigger] before.contains_key(a) && after[a] == before[a],
+    ensures
+        bytes_of(after, at, len) == bytes_of(before, at, len),
+{
+    assert forall|i: int| 0 <= i < len implies #[trigger] bytes_of(after, at, len)[i] == bytes_of(before, at, len)[i] by {
+        assert(before.contains_key((at + i) as nat));
+    }
+    assert(bytes_of(after, at, len) =~= bytes_of(before, at, len));
+}
+
+/// A node's heads, `moved` to full slots, then `fresh`, written to a new list at `base` of an
+/// extent of `class`, are the node's heads with `fresh` after them.
+pub(crate) proof fn lemma_listed<M>(before: &Store<M>, now: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, moved: (Head, Option<Head>), fresh: Head, list: (u64, int))
+    requires
+        tidy(before, labels, node, heads),
+        moves(before, labels, node, heads, listed(moved), Slot::Full),
+        blank(fresh),
+        lacks(heads, fresh.spec_key()),
+        now.nodes() == before.nodes(),
+        now.record_bytes(node).len() == NODE_RECORD,
+        shape_of(now.record_bytes(node)) == LIST,
+        len_of(now.record_bytes(node)) == heads.len() + 1,
+        now.record_bytes(node)[2] as int == list.1,
+        base_of(now.record_bytes(node)) == list.0,
+        list.1 <= SLAB_CLASSES,
+        STRIDE * (heads.len() + 1) <= size_of(list.1),
+        now.owns(list.0 as int, size_of(list.1) as int),
+        list.1 == SLAB_CLASSES ==> list.0 % PAGE == 0,
+        list.0 + STRIDE * 3 <= u64::MAX,
+        forall|i: int| 0 <= i < listed(moved).len() ==> #[trigger] listed(moved)[i].written(Slot::Full,
+            bytes_of(now.owned(), (list.0 + STRIDE * i) as nat, FULL as nat)),
+        fresh.written(Slot::Full, bytes_of(now.owned(), (list.0 + STRIDE * heads.len()) as nat, FULL as nat)),
+    ensures
+        tidy(now, labels, node, listed(moved).push(fresh)),
+        contents(now, labels, node, listed(moved).push(fresh)) == contents(before, labels, node, heads).push(Held::empty(fresh.spec_key())),
+{
+    let later = listed(moved).push(fresh);
+    let (base, len) = (list.0, heads.len() as int);
+    assert forall|i: int| 0 <= i < later.len() implies #[trigger] entry_ok(now, labels, node, later, i) by {
+        assert(places(now, node)[i] == entry_at(base as int, i));
+        assert(base + STRIDE * i <= base + STRIDE * 3);
+        assert(bytes_at(now, node, places(now, node)[i]) == bytes_of(now.owned(), (base + STRIDE * i) as nat, FULL as nat));
+        if i < len {
+            assert(later[i] == listed(moved)[i]);
+            assert(listed(moved)[i].spec_key() == heads[i].spec_key());
+            assert(listed(moved)[i].written(Slot::Full, bytes_of(now.owned(), (base + STRIDE * i) as nat, FULL as nat)));
+        } else {
+            fresh.lemma_blank(Slot::Full, width_for(labels, fresh));
+        }
+    }
+    assert forall|i: int, j: int| 0 <= i < j < later.len() implies #[trigger] later[i].spec_key() != #[trigger] later[j].spec_key() by {
+        assert(listed(moved)[i].spec_key() == heads[i].spec_key());
+        if j < len {
+            assert(listed(moved)[j].spec_key() == heads[j].spec_key());
+        }
+    }
+    lemma_tidy(now, labels, node, later);
+    assert(contents(now, labels, node, later) =~= contents(before, labels, node, heads).push(Held::empty(fresh.spec_key()))) by {
+        assert forall|i: int| 0 <= i < later.len() implies #[trigger] contents(now, labels, node, later)[i]
+            == contents(before, labels, node, heads).push(Held::empty(fresh.spec_key()))[i] by {
+            if i < len {
+                assert(later[i] == listed(moved)[i]);
+            } else {
+                fresh.lemma_blank(Slot::Full, width_for(labels, fresh));
+            }
+        }
+    }
+}
+
+/// `k` of the `len` bytes `map` holds at `at`, from byte `j`, are the `k` it holds there.
+pub(crate) proof fn lemma_window(map: Map<nat, u8>, at: nat, len: nat, j: nat, k: nat)
+    requires
+        j + k <= len,
+    ensures
+        bytes_of(map, at, len).subrange(j as int, (j + k) as int) == bytes_of(map, at + j, k),
+{
+    assert(bytes_of(map, at, len).subrange(j as int, (j + k) as int) =~= bytes_of(map, at + j, k));
+}
+
+/// A node's list with `fresh` appended, at `base` of an extent of `class`, holds the node's heads
+/// and then `fresh`.
+pub(crate) proof fn lemma_appended<M>(before: &Store<M>, after: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, fresh: Head, list: (u64, int))
+    requires
+        tidy(before, labels, node, heads),
+        shape_of(before.record_bytes(node)) == LIST,
+        heads.len() < MOST,
+        blank(fresh),
+        lacks(heads, fresh.spec_key()),
+        after.nodes() == before.nodes(),
+        after.spec_record_at(node) == before.spec_record_at(node),
+        after.record_bytes(node).len() == NODE_RECORD,
+        shape_of(after.record_bytes(node)) == LIST,
+        len_of(after.record_bytes(node)) == heads.len() + 1,
+        after.record_bytes(node)[2] as int == list.1,
+        base_of(after.record_bytes(node)) == list.0,
+        list.1 <= SLAB_CLASSES,
+        STRIDE * (heads.len() + 1) <= size_of(list.1),
+        after.owns(list.0 as int, size_of(list.1) as int),
+        list.1 == SLAB_CLASSES ==> list.0 % PAGE == 0,
+        list.0 + size_of(list.1) <= u64::MAX,
+        forall|i: int| 0 <= i < heads.len() ==> bytes_at(before, node, places(before, node)[i])
+            == #[trigger] bytes_of(after.owned(), (list.0 + STRIDE * i) as nat, FULL as nat),
+        fresh.written(Slot::Full, bytes_of(after.owned(), (list.0 + STRIDE * heads.len()) as nat, FULL as nat)),
+    ensures
+        tidy(after, labels, node, heads.push(fresh)),
+        contents(after, labels, node, heads.push(fresh)) == contents(before, labels, node, heads).push(Held::empty(fresh.spec_key())),
+        places(after, node).last() == (Place::Listed { at: (list.0 + STRIDE * heads.len()) as u64 }),
+{
+    let later = heads.push(fresh);
+    let n = heads.len() as int;
+    let w = width_for(labels, fresh);
+    fresh.lemma_blank(Slot::Full, w);
+    assert forall|i: int| 0 <= i < later.len() implies #[trigger] entry_ok(after, labels, node, later, i) by {
+        assert(places(after, node)[i] == entry_at(list.0 as int, i));
+        if i < n {
+            assert(later[i] == heads[i]);
+            assert(places(before, node)[i] == entry_at(base_of(before.record_bytes(node)), i));
+            assert(entry_ok(before, labels, node, heads, i));
+            assert(bytes_of(after.owned(), (list.0 + STRIDE * i) as nat, FULL as nat) == bytes_at(before, node, places(before, node)[i]));
+        }
+    }
+    assert forall|i: int, j: int| 0 <= i < j < later.len() implies #[trigger] later[i].spec_key() != #[trigger] later[j].spec_key() by {
+        assert(later[i] == heads[i]);
+        if j < n {
+            assert(later[j] == heads[j]);
+        } else {
+            assert(heads[i].spec_key() != fresh.spec_key());
+        }
+    }
+    lemma_tidy(after, labels, node, later);
+    assert(contents(after, labels, node, later) =~= contents(before, labels, node, heads).push(Held::empty(fresh.spec_key()))) by {
+        assert forall|i: int| 0 <= i < later.len() implies #[trigger] contents(after, labels, node, later)[i]
+            == contents(before, labels, node, heads).push(Held::empty(fresh.spec_key()))[i] by {
+            if i < n {
+                assert(later[i] == heads[i]);
+                assert(places(before, node)[i] == entry_at(base_of(before.record_bytes(node)), i));
+            }
+        }
+    }
+}
+
+/// `key` is none of `heads`' keys.
+pub(crate) open spec fn lacks(heads: Seq<Head>, key: Key) -> bool {
+    forall|i: int| 0 <= i < heads.len() ==> #[trigger] heads[i].spec_key() != key
+}
+
+/// The store `after` node `node`, with `heads`, made the bucket `b`: only the node's record and
+/// list changed, and its heads hold what they held, then `b`'s, which is empty.
+pub(crate) open spec fn made<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket) -> bool {
+    &&& after.wf()
+    &&& after.nodes() == before.nodes()
+    &&& after.spare() + 1 >= before.spare()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| 0 <= i < before.nodes() && i != node ==> #[trigger] after.record_bytes(i) == before.record_bytes(i)
+    &&& after.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
+        == before.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
+    &&& kept_apart(after.owned(), before.owned(), before.record_bytes(node))
+    &&& exists|later: Seq<Head>| {
+        &&& #[trigger] tidy(after, labels, node, later)
+        &&& contents(after, labels, node, later) == contents(before, labels, node, heads).push(Held::empty(b.head_of().spec_key()))
+        &&& later.last() == b.head_of()
+        &&& places(after, node).last() == b.place_of()
+    }
+}
+
 impl Record {
     /// The node whose record it is.
     pub(crate) closed spec fn node_of(&self) -> int {
@@ -107,6 +406,7 @@ impl Record {
     /// Read from the store: node `node_of()`'s record, at its offset.
     pub(crate) closed spec fn read_from<M>(&self, store: &Store<M>) -> bool {
         &&& 0 <= self.node@ < store.nodes()
+        &&& self.node@ <= u32::MAX
         &&& store.record_bytes(self.node@).len() == NODE_RECORD
         &&& self.at == store.spec_record_at(self.node@)
         &&& self.bytes@ == store.record_bytes(self.node@).subrange(0, RECORD as int)
@@ -117,6 +417,53 @@ impl Record {
         shape_of(self.bytes@) == LIST ==> {
             &&& store.owns(base_of(self.bytes@), STRIDE * len_of(self.bytes@))
             &&& base_of(self.bytes@) + STRIDE * len_of(self.bytes@) <= u64::MAX
+        }
+    }
+
+    /// How many heads the record names.
+    pub(crate) closed spec fn count(&self) -> int {
+        places_of(self.bytes@, self.at).len() as int
+    }
+
+    /// Read from the store, the record names as many heads as its node's record does.
+    pub(crate) proof fn lemma_count<M>(&self, store: &Store<M>)
+        requires
+            self.read_from(store),
+        ensures
+            self.count() == places(store, self.node_of()).len(),
+    {
+        let rb = store.record_bytes(self.node@);
+        assert(self.bytes@[0] == rb[0] && self.bytes@[1] == rb[1]);
+    }
+
+    /// Head `i` of a tidy node, in `slot` at byte `from` of its record, is held there, and is the
+    /// only head held there.
+    pub(crate) proof fn lemma_found<M>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>, i: int, from: u8, slot: Slot)
+        requires
+            self.read_from(store),
+            tidy(store, labels, self.node_of(), heads),
+            0 <= i < heads.len(),
+            places(store, self.node_of())[i] == self.place_spec(from, slot),
+            from + slot.size() <= RECORD,
+        ensures
+            Bucket::of(self.place_spec(from, slot), heads[i]).place_of() == self.place_spec(from, slot),
+            held(store, self.node_of(), Bucket::of(self.place_spec(from, slot), heads[i])),
+            heads[i].laid(slot, width_for(labels, heads[i])),
+            forall|b: Bucket| b.place_of() == self.place_spec(from, slot) && #[trigger] held(store, self.node_of(), b)
+                ==> b.head_of() == heads[i],
+    {
+        let place = self.place_spec(from, slot);
+        let node = self.node_of();
+        assert(place == (Place::Record { from, slot, at: self.at }));
+        Bucket::lemma_of(place, heads[i]);
+        let bytes = bytes_at(store, node, place);
+        assert(entry_ok(store, labels, node, heads, i));
+        assert(bytes == store.record_bytes(node).subrange(from as int, from + slot.size()));
+        assert(held(store, node, Bucket::of(place, heads[i])));
+        assert forall|b: Bucket| b.place_of() == place && #[trigger] held(store, node, b)
+            implies b.head_of() == heads[i] by {
+            assert(b.head_of().fits(slot));
+            Head::lemma_unique(b.head_of(), heads[i], slot, bytes);
         }
     }
 
@@ -349,6 +696,7 @@ impl Record {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r.0 as int == len_of(self.bytes@),
+            r.1 == self.bytes@[2],
             r.2 as int == base_of(self.bytes@),
     ))]
     fn list(&self) -> (u8, u8, u64) {
@@ -356,8 +704,15 @@ impl Record {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Record {
     /// Whether the node can take buckets of `missing` keys more.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            missing <= 2,
+        ensures
+            r == (self.count() + missing <= MOST),
+    ))]
     pub(crate) fn has_room_for(&self, missing: usize) -> bool {
         let held = match self.shape() {
             ONE => 1,
@@ -370,6 +725,18 @@ impl Record {
 
     /// Makes an empty bucket of `key`, which the node lacks. The caller made sure the node has
     /// room ([`Self::has_room_for`]) and the store can take a page.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 1,
+            self.read_from(old(store)),
+            tidy(old(store), labels, self.node_of(), heads),
+            heads.len() < MOST,
+            lacks(heads, key),
+        ensures
+            r matches Some(b) && b.head_of().spec_key() == key
+                && made(final(store), old(store), labels, self.node_of(), heads, b),
+    ))]
     pub(crate) fn make<M: Memory>(
         mut self,
         store: &mut Store<M>,
@@ -377,107 +744,645 @@ impl Record {
         key: Key,
     ) -> Option<Bucket> {
         let fresh = Head::empty(key);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.bytes@[0] == store.record_bytes(self.node@)[0]);
+            assert(self.bytes@[1] == store.record_bytes(self.node@)[1]);
+            assert(self.bytes@[2] == store.record_bytes(self.node@)[2]);
+            assert(window(self.bytes@, 8, 8) == window(store.record_bytes(self.node@), 8, 8));
+        }
         match self.shape() {
             EMPTY => {
-                self.bytes = [0; RECORD];
-                self.bytes[0] = ONE;
-                store.write_record(self.at, 0, &self.bytes);
-                Some(Bucket::new(self.place(1, Slot::Full), fresh))
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(heads));
+                let made = self.start(store, labels, fresh);
+                Some(made)
             }
             ONE => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_found(store, labels, heads, 0, 1, Slot::Full);
+                }
                 let one = self.any_head(store, Slot::Full, 1)?;
                 let width = labels.width(one.key().label());
                 if one.compacts(width) {
-                    let mut bytes = [0; RECORD];
-                    bytes[0] = TWO;
-                    put_head(
-                        &mut bytes,
-                        1,
-                        Slot::Compact,
-                        &one.moved_to(Slot::Compact, width),
-                    );
-                    put_head(&mut bytes, 12, Slot::Compact, &fresh);
-                    store.write_record(self.at, 0, &bytes);
-                    Some(Bucket::new(self.place(12, Slot::Compact), fresh))
+                    let moved = one.moved_to(Slot::Compact, width);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(seq![moved][0] == moved);
+                    }
+                    #[cfg(verus_keep_ghost)]
+                    proof_with!(Ghost(heads));
+                    let made = self.pair(store, labels, moved, fresh);
+                    Some(made)
                 } else {
-                    self.to_list(store, labels, &[one], fresh)
+                    let moved = (one.moved_to(Slot::Full, width), None);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(listed(moved)[0] == moved.0);
+                    }
+                    #[cfg(verus_keep_ghost)]
+                    proof_with!(Ghost(heads));
+                    self.to_list(store, labels, moved, fresh)
                 }
             }
             TWO => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_found(store, labels, heads, 0, 1, Slot::Compact);
+                    self.lemma_found(store, labels, heads, 1, 12, Slot::Compact);
+                }
                 let a = self.any_head(store, Slot::Compact, 1)?;
                 let b = self.any_head(store, Slot::Compact, 12)?;
-                self.to_list(store, labels, &[a, b], fresh)
+                let (wa, wb) = (labels.width(a.key().label()), labels.width(b.key().label()));
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    a.head_of().lemma_widens(wa);
+                    b.head_of().lemma_widens(wb);
+                }
+                let (ma, mb) = (a.moved_to(Slot::Full, wa), b.moved_to(Slot::Full, wb));
+                let moved = (ma, Some(mb));
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(listed(moved)[0] == ma && listed(moved)[1] == mb);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(heads));
+                self.to_list(store, labels, moved, fresh)
             }
-            _ => self.push(store, fresh),
+            _ => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let b = self.bytes@[0];
+                    assert(b & 3 <= 3) by (bit_vector);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(heads));
+                self.push(store, labels, fresh)
+            }
         }
     }
 
-    /// Moves `heads` to a new list, with `fresh` after them.
+    /// Moves the node's heads, `moved` to full slots, to a new list, with `fresh` after them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 1,
+            self.read_from(old(store)),
+            tidy(old(store), labels, self.node_of(), heads),
+            shape_of(self.bytes@) == ONE || shape_of(self.bytes@) == TWO,
+            moves(old(store), labels, self.node_of(), heads, listed(moved), Slot::Full),
+            blank(fresh),
+            lacks(heads, fresh.spec_key()),
+        ensures
+            r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, self.node_of(), heads, b),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the labels are for the proofs")
+    )]
     fn to_list<M: Memory>(
         &self,
         store: &mut Store<M>,
         labels: &Labels,
-        heads: &[Bucket],
+        moved: (Head, Option<Head>),
         fresh: Head,
     ) -> Option<Bucket> {
         let class = Class::fitting(STRIDE * 4)?;
-        let base = store.take(class);
-        for (i, bucket) in (0..).zip(heads) {
-            let width: Width = labels.width(bucket.key().label());
-            write_full(
-                store,
-                base + i * STRIDE,
-                &bucket.moved_to(Slot::Full, width),
-            );
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *store;
+            let ghost node = self.node@;
+            let ghost size = size_of(class.id());
+            class.lemma_valid();
         }
-        let len = u8::try_from(heads.len()).ok()?;
+        let base = store.take(class);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            store.lemma_bounded(base as int, size as int);
+            let ghost taken = *store;
+        }
+        let len = lay(store, base, moved, fresh);
         let at = base + u64::from(len) * STRIDE;
-        write_full(store, at, &fresh);
         let mut bytes = [0; RECORD];
         bytes[0] = LIST;
         bytes[1] = len + 1;
         bytes[2] = class.index();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost named = bytes@;
+        }
         le::put_u64(&mut bytes, 8, base);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost laid = *store;
+            assert(bytes@[0] == named[0] && bytes@[1] == named[1] && bytes@[2] == named[2]);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node as u64));
         store.write_record(self.at, 0, &bytes);
-        Some(Bucket::new(Place::Listed { at }, fresh))
+        let place = Place::Listed { at };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let now = *store;
+            let later = listed(moved).push(fresh);
+            let rb = before.record_bytes(node);
+            let after = now.record_bytes(node);
+            assert(after.subrange(0, RECORD as int) =~= bytes@);
+            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
+            assert(shape_of(after) == LIST) by {
+                assert(after[0] == bytes@[0]);
+                assert(LIST & 3 == LIST) by (bit_vector);
+            }
+            assert(len_of(after) == len + 1) by {
+                assert(after[1] == bytes@[1]);
+            }
+            assert(after[2] as int == class.id()) by {
+                assert(after[2] == bytes@[2]);
+            }
+            assert(base_of(after) == base) by {
+                le::lemma_u64();
+                assert(window(after, 8, 8) =~= u64_bytes(base));
+            }
+            assert(heads.len() == len);
+            assert(now.owned() == laid.owned());
+            assert(now.owns(base as int, size as int)) by {
+                assert forall|a: nat| base <= a < base + size implies #[trigger] now.owned().dom().contains(a) by {
+                    assert(taken.owned().dom().contains(a));
+                }
+            }
+            lemma_listed(&before, &now, labels, node, heads, moved, fresh, (base, class.id()));
+            assert(kept_apart(now.owned(), before.owned(), rb)) by {
+                assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_list(rb, a as int)
+                    implies now.owned().contains_key(a) && now.owned()[a] == before.owned()[a] by {
+                    assert(taken.owned().contains_key(a));
+                }
+            }
+        }
+        Some(Bucket::new(place, fresh))
     }
 
     /// Appends `fresh` to the list, moving it to a larger extent when it is full.
-    fn push<M: Memory>(&mut self, store: &mut Store<M>, fresh: Head) -> Option<Bucket> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 1,
+            old(self).read_from(old(store)),
+            tidy(old(store), labels, old(self).node_of(), heads),
+            shape_of(old(self).bytes@) == LIST,
+            heads.len() < MOST,
+            blank(fresh),
+            lacks(heads, fresh.spec_key()),
+        ensures
+            r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the labels are for the proofs")
+    )]
+    fn push<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        labels: &Labels,
+        fresh: Head,
+    ) -> Option<Bucket> {
         let (len, class, base) = self.list();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.bytes@[2] == store.record_bytes(self.node@)[2]);
+        }
         let class = Class::of(class)?;
-        let mut base = base;
-        let mut class = class;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *store;
+            let ghost node = self.node@;
+            let ghost rb = before.record_bytes(node);
+            let ghost old_base = base;
+            assert(self.bytes@[0] == rb[0] && self.bytes@[1] == rb[1]);
+            assert(window(self.bytes@, 8, 8) == window(rb, 8, 8));
+            store.lemma_bounded(base as int, size_of(class.id()) as int);
+            let ghost moved = false;
+        }
+        let (mut base, mut class) = (base, class);
         if u64::from(len) * STRIDE + STRIDE > class.bytes() {
-            let larger = class.larger()?;
-            let moved = store.take(larger);
-            let mut bytes = [0; 4096];
-            let used = bytes.get_mut(..usize::from(len) * 24)?;
-            store.read(base, used);
-            store.write(moved, used);
-            store.give(class, base);
-            (base, class) = (moved, larger);
+            let (to, larger) = relocate(store, (base, class), len)?;
+            base = to;
+            class = larger;
             le::put_u64(&mut self.bytes, 8, base);
             self.bytes[2] = class.index();
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                moved = true;
+                le::lemma_u64();
+                assert(window(self.bytes@, 8, 8) =~= u64_bytes(base));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost relocated = *store;
+            let ghost n = STRIDE * len;
+            let ghost placed = self.bytes@;
+            assert(bytes_of(relocated.owned(), base as nat, n as nat) == bytes_of(before.owned(), old_base as nat, n as nat));
+            assert(base_of(placed) == base);
         }
         let at = base + u64::from(len) * STRIDE;
         write_full(store, at, &fresh);
         self.bytes[1] = len + 1;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node as u64));
         store.write_record(self.at, 0, &self.bytes);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let after = store.record_bytes(node);
+            assert(after.subrange(0, RECORD as int) =~= self.bytes@);
+            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
+            assert(after[0] == self.bytes@[0] && after[1] == self.bytes@[1] && after[2] == self.bytes@[2]);
+            assert(window(after, 8, 8) == window(self.bytes@, 8, 8));
+            assert(window(self.bytes@, 8, 8) =~= window(placed, 8, 8));
+            assert forall|i: int| 0 <= i < len implies bytes_at(&before, node, places(&before, node)[i])
+                == #[trigger] bytes_of(store.owned(), (base + STRIDE * i) as nat, FULL as nat) by {
+                assert(places(&before, node)[i] == entry_at(old_base as int, i));
+                lemma_window(relocated.owned(), base as nat, n as nat, (STRIDE * i) as nat, FULL as nat);
+                lemma_window(before.owned(), old_base as nat, n as nat, (STRIDE * i) as nat, FULL as nat);
+                assert forall|a: nat| (base + STRIDE * i) as nat <= a < (base + STRIDE * i) as nat + (FULL as nat)
+                    implies #[trigger] relocated.owned().contains_key(a) && store.owned()[a] == relocated.owned()[a] by {
+                    assert(relocated.owned().dom().contains(a));
+                }
+                lemma_kept(store.owned(), relocated.owned(), (base + STRIDE * i) as nat, FULL as nat);
+            }
+            lemma_appended(&before, store, labels, node, heads, fresh, (base, class.id()));
+        }
         Some(Bucket::new(Place::Listed { at }, fresh))
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Record {
+    /// Makes the first bucket of a node that has none: `fresh`, alone in the record.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            self.read_from(old(store)),
+            tidy(old(store), labels, self.node_of(), heads),
+            shape_of(self.bytes@) == EMPTY,
+            blank(fresh),
+        ensures
+            r.head_of() == fresh,
+            made(final(store), old(store), labels, self.node_of(), heads, r),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the labels are for the proofs")
+    )]
+    fn start<M: Memory>(&self, store: &mut Store<M>, labels: &Labels, fresh: Head) -> Bucket {
+        let name = fresh.blank_name();
+        let [n0, n1, n2] = name;
+        let mut bytes = [0; RECORD];
+        bytes[0] = ONE;
+        bytes[1] = n0;
+        bytes[2] = n1;
+        bytes[3] = n2;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let held = bytes@.subrange(1, 24);
+            assert(held.subrange(0, 3) =~= name@);
+            assert(fresh.written(Slot::Full, held));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *store;
+            let ghost node = self.node@;
+            assert(bytes@[0] == ONE);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node as u64));
+        store.write_record(self.at, 0, &bytes);
+        let place = self.place(1, Slot::Full);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let rb = before.record_bytes(node);
+            let after = store.record_bytes(node);
+            assert(after.subrange(0, RECORD as int) =~= bytes@);
+            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
+            assert(after.subrange(1, 24) =~= bytes@.subrange(1, 24));
+            assert(shape_of(after) == ONE) by {
+                assert(after[0] == bytes@[0]);
+                assert(ONE & 3 == ONE) by (bit_vector);
+            }
+            assert(shape_of(rb) == EMPTY) by {
+                assert(rb[0] == self.bytes@[0]);
+            }
+            let later = seq![fresh];
+            let w = width_for(labels, fresh);
+            fresh.lemma_blank(Slot::Full, w);
+            assert(places(store, node) == seq![place]);
+            assert(tidy(store, labels, node, later));
+            assert(contents(store, labels, node, later) =~= contents(&before, labels, node, heads).push(Held::empty(fresh.spec_key())));
+            assert(kept_apart(store.owned(), before.owned(), rb));
+        }
+        Bucket::new(place, fresh)
+    }
+
+    /// Makes the second bucket of a node with one: its head `one`, moved to a compact slot, then
+    /// `fresh`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            self.read_from(old(store)),
+            tidy(old(store), labels, self.node_of(), heads),
+            shape_of(self.bytes@) == ONE,
+            moves(old(store), labels, self.node_of(), heads, seq![one], Slot::Compact),
+            blank(fresh),
+            lacks(heads, fresh.spec_key()),
+        ensures
+            r.head_of() == fresh,
+            made(final(store), old(store), labels, self.node_of(), heads, r),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the labels are for the proofs")
+    )]
+    fn pair<M: Memory>(
+        &self,
+        store: &mut Store<M>,
+        labels: &Labels,
+        one: Head,
+        fresh: Head,
+    ) -> Bucket {
+        let mut bytes = [0; RECORD];
+        bytes[0] = TWO;
+        put_head(&mut bytes, 1, Slot::Compact, &one);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost first = bytes@;
+        }
+        let name = fresh.blank_name();
+        let [n0, n1, n2] = name;
+        bytes[12] = n0;
+        bytes[13] = n1;
+        bytes[14] = n2;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let held = bytes@.subrange(12, 23);
+            assert(held.subrange(0, 3) =~= name@);
+            assert forall|i: int| 3 <= i < 11 implies held[i] == 0 by {
+                assert(held[i] == first[12 + i]);
+            }
+            assert(fresh.written(Slot::Compact, held));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *store;
+            let ghost node = self.node@;
+            assert(bytes@[0] == TWO);
+            assert(bytes@.subrange(1, 12) =~= first.subrange(1, 12));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node as u64));
+        store.write_record(self.at, 0, &bytes);
+        let place = self.place(12, Slot::Compact);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let rb = before.record_bytes(node);
+            let after = store.record_bytes(node);
+            assert(after.subrange(0, RECORD as int) =~= bytes@);
+            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
+            assert(after.subrange(1, 12) =~= bytes@.subrange(1, 12));
+            assert(after.subrange(12, 23) =~= bytes@.subrange(12, 23));
+            assert(shape_of(after) == TWO) by {
+                assert(after[0] == bytes@[0]);
+                assert(TWO & 3 == TWO) by (bit_vector);
+            }
+            assert(heads.len() == 1);
+            assert(seq![one][0] == one);
+            let later = seq![one, fresh];
+            assert(seq![one][0].spec_key() == heads[0].spec_key());
+            assert(one.spec_key() != fresh.spec_key());
+            assert(later[0] == one && later[1] == fresh);
+            fresh.lemma_blank(Slot::Compact, width_for(labels, fresh));
+            assert(one.fits(Slot::Compact) && one.laid(Slot::Compact, width_for(labels, one)));
+            assert(places(store, node) == seq![self.place_spec(1, Slot::Compact), place]);
+            assert(tidy(store, labels, node, later));
+            assert(contents(store, labels, node, later) =~= contents(&before, labels, node, heads).push(Held::empty(fresh.spec_key())));
+            assert(kept_apart(store.owned(), before.owned(), rb));
+        }
+        Bucket::new(place, fresh)
+    }
+}
+
+/// Moves the `len` heads of the list at `list` (its offset and class) to a new extent of the next
+/// larger class, giving the old one back; returns the new offset and class.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1,
+        list.1.valid(),
+        old(store).owns(list.0 as int, size_of(list.1.id()) as int),
+        list.0 + size_of(list.1.id()) <= u64::MAX,
+        list.1.id() == SLAB_CLASSES ==> list.0 % PAGE == 0,
+        STRIDE * len <= size_of(list.1.id()),
+        len < MOST,
+        size_of(list.1.id()) < STRIDE * len + STRIDE,
+    ensures
+        final(store).wf(),
+        final(store).spare() + 1 >= old(store).spare(),
+        final(store).nodes() == old(store).nodes(),
+        forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
+        forall|i: int| #[trigger] final(store).record_bytes(i) == old(store).record_bytes(i),
+        r matches Some((to, larger)) && {
+            &&& larger.valid()
+            &&& larger.id() == list.1.id() + 1
+            &&& STRIDE * (len + 1) <= size_of(larger.id())
+            &&& final(store).owns(to as int, size_of(larger.id()) as int)
+            &&& to + size_of(larger.id()) <= u64::MAX
+            &&& larger.id() == SLAB_CLASSES ==> to % PAGE == 0
+            &&& bytes_of(final(store).owned(), to as nat, (STRIDE * len) as nat)
+                == bytes_of(old(store).owned(), list.0 as nat, (STRIDE * len) as nat)
+            &&& forall|a: nat| to <= a < to + size_of(larger.id()) ==> !#[trigger] old(store).owned().contains_key(a)
+        },
+        forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !(list.0 <= a < list.0 + size_of(list.1.id()))
+            ==> final(store).owned().contains_key(a) && final(store).owned()[a] == old(store).owned()[a],
+))]
+fn relocate<M: Memory>(store: &mut Store<M>, list: (u64, Class), len: u8) -> Option<(u64, Class)> {
+    let (base, class) = list;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        class.lemma_valid();
+        assert(class.id() < SLAB_CLASSES);
+    }
+    let larger = class.larger()?;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = store.owned();
+        let ghost size = size_of(class.id());
+        let ghost n = STRIDE * len;
+        assert(size_of(larger.id()) == 2 * size);
+    }
+    let moved = store.take(larger);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost taken = store.owned();
+        assert(before.submap_of(taken));
+        assert forall|a: nat| base <= a < base + size implies #[trigger] taken.dom().contains(a) by {
+            assert(before.dom().contains(a));
+        }
+    }
+    let mut bytes = [0; 4096];
+    let used = bytes.get_mut(..usize::from(len) * 24)?;
+    store.read(base, used);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|a: nat| (base as nat) <= a < (base as nat) + (n as nat) implies #[trigger] before.contains_key(a) && taken[a] == before[a] by {
+            assert(before.dom().contains(a));
+            assert(taken.dom().contains(a));
+        }
+        lemma_kept(taken, before, base as nat, n as nat);
+    }
+    store.write(moved, used);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost copied = store.owned();
+        assert(copied.dom() == taken.dom());
+        lemma_inside(taken, moved as int, used@, 0, n as int);
+        assert(used@.subrange(0, n as int) =~= used@);
+    }
+    store.give(class, base);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|a: nat| moved <= a < moved + n implies #[trigger] copied.contains_key(a)
+            && store.owned()[a] == copied[a] by {
+            assert(!before.contains_key(a));
+        }
+        lemma_kept(store.owned(), copied, moved as nat, n as nat);
+        assert(STRIDE * (len + 1) <= size_of(larger.id())) by {
+            assert(size >= 16);
+        }
+        assert forall|a: nat| #[trigger] before.contains_key(a) && !(base <= a < base + size)
+            implies store.owned().contains_key(a) && store.owned()[a] == before[a] by {
+            assert(before.dom().contains(a));
+            assert(taken.dom().contains(a));
+            assert(taken[a] == before[a]);
+            assert(!(moved <= a < moved + size_of(larger.id())));
+        }
+        assert forall|a: nat| moved <= a < moved + size_of(larger.id()) implies #[trigger] store.owned().dom().contains(a) by {
+            assert(!before.contains_key(a));
+        }
+        store.lemma_bounded(moved as int, size_of(larger.id()) as int);
+    }
+    Some((moved, larger))
+}
+
+/// Writes `moved`'s heads and then `fresh` to a new list at `base`, returning how many came before
+/// `fresh`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        old(store).wf(),
+        old(store).owns(base as int, STRIDE * 3),
+        base + STRIDE * 3 <= u64::MAX,
+    ensures
+        final(store).wf(),
+        final(store).spare() == old(store).spare(),
+        final(store).nodes() == old(store).nodes(),
+        forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
+        forall|i: int| #[trigger] final(store).record_bytes(i) == old(store).record_bytes(i),
+        final(store).owned().dom() == old(store).owned().dom(),
+        r as int == listed(moved).len(),
+        forall|i: int| 0 <= i < listed(moved).len() ==> #[trigger] listed(moved)[i].written(Slot::Full,
+            bytes_of(final(store).owned(), (base + STRIDE * i) as nat, FULL as nat)),
+        fresh.written(Slot::Full, bytes_of(final(store).owned(), (base + STRIDE * r) as nat, FULL as nat)),
+        forall|a: nat| old(store).owned().contains_key(a) && !(base <= a < base + STRIDE * 3)
+            ==> #[trigger] final(store).owned()[a] == old(store).owned()[a],
+))]
+fn lay<M: Memory>(store: &mut Store<M>, base: u64, moved: (Head, Option<Head>), fresh: Head) -> u8 {
+    let (first, second) = moved;
+    write_full(store, base, &first);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost one = store.owned();
+    }
+    let len: u8 = match second {
+        Some(h) => {
+            write_full(store, base + STRIDE, &h);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_kept(store.owned(), one, base as nat, FULL as nat);
+            }
+            2
+        }
+        None => 1,
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost two = store.owned();
+    }
+    write_full(store, base + u64::from(len) * STRIDE, &fresh);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_kept(store.owned(), two, base as nat, FULL as nat);
+        if len == 2 {
+            lemma_kept(store.owned(), two, (base + STRIDE) as nat, FULL as nat);
+        }
+        assert(listed(moved)[0] == first);
+    }
+    len
+}
+
 /// Writes `head` into `bytes` at `at` for `slot`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        at + slot.size() <= RECORD,
+    ensures
+        head.written(slot, final(bytes)@.subrange(at as int, at + slot.size())),
+        forall|i: int| 0 <= i < RECORD && !(at <= i < at + slot.size()) ==> #[trigger] final(bytes)@[i] == old(bytes)@[i],
+))]
 fn put_head(bytes: &mut [u8; RECORD], at: usize, slot: Slot, head: &Head) {
     let mut out = [0; FULL];
     let len = head.encode(slot, &mut out);
-    le::put(bytes, at, le::slice(&out, 0, len));
+    let data = le::slice(&out, 0, len);
+    le::put(bytes, at, data);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(data@ =~= out@.subrange(0, slot.size()));
+        assert(data@.subrange(0, slot.size()) =~= data@);
+        assert(bytes@.subrange(at as int, at + slot.size()) =~= data@);
+        head.lemma_prefix(slot, out@, data@);
+    }
 }
 
-/// Writes `head` as a full head at `at`.
+/// Writes `head` as a full head at `at`, which the graph owns.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(store).wf(),
+        old(store).owns(at as int, FULL as int),
+    ensures
+        final(store).wf(),
+        final(store).spare() == old(store).spare(),
+        final(store).nodes() == old(store).nodes(),
+        forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
+        forall|i: int| #[trigger] final(store).record_bytes(i) == old(store).record_bytes(i),
+        final(store).owned().dom() == old(store).owned().dom(),
+        head.written(Slot::Full, bytes_of(final(store).owned(), at as nat, FULL as nat)),
+        forall|a: nat| old(store).owned().contains_key(a) && !(at <= a < at + FULL)
+            ==> #[trigger] final(store).owned()[a] == old(store).owned()[a],
+))]
 fn write_full<M: Memory>(store: &mut Store<M>, at: u64, head: &Head) {
     let mut out = [0; FULL];
     let len = head.encode(Slot::Full, &mut out);
-    store.write(at, le::slice(&out, 0, len));
+    let data = le::slice(&out, 0, len);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = store.owned();
+        assert(data@ =~= out@.subrange(0, FULL as int));
+    }
+    store.write(at, data);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_inside(before, at as int, data@, 0, FULL as int);
+        assert(data@.subrange(0, FULL as int) =~= data@);
+        head.lemma_prefix(Slot::Full, out@, data@);
+    }
 }

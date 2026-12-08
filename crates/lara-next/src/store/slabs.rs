@@ -316,6 +316,7 @@ impl Class {
             self.valid(),
         ensures
             r matches Some(c) ==> c.id() == self.id() + 1 && c.valid(),
+            r is Some <== self.id() < SLAB_CLASSES,
     ))]
     pub(crate) const fn larger(self) -> Option<Self> {
         Self::of(self.0 + 1)
@@ -754,6 +755,7 @@ impl Slabs {
             final(self).took(final(pages), old(pages), final(header), old(header), final(bytes)),
             final(bytes).kept(old(bytes)),
             extent_of(extent@, r, class.id(), old(header).id()),
+            class.id() == SLAB_CLASSES ==> r % PAGE == 0,
     ))]
     #[expect(
         clippy::indexing_slicing,
