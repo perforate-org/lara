@@ -838,11 +838,18 @@ impl Bucket {
             },
     ))]
     pub(super) fn find_hub<M: Memory>(&self, store: &Store<M>, target: u32) -> Option<Spot> {
-        let Tier::Hub { count, directory } = self.head.tier else {
+        let Tier::Hub { directory, .. } = self.head.tier else {
             return None;
         };
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(count as int), Ghost(width));
+        proof_decl! {
+            let ghost count = match self.head.tier {
+                Tier::Hub { count, .. } => count as int,
+                _ => 0,
+            };
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(count), Ghost(width));
         let found = find(store, directory, target);
         #[cfg(verus_keep_ghost)]
         proof! {

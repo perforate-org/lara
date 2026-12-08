@@ -669,26 +669,19 @@ impl Bucket {
             Tier::Inline { .. } => {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(width));
-                let found = self.find_inline(target);
-                match found {
-                    Some(i) => Some(Spot::Index(i)),
-                    None => None,
-                }
+                let i = self.find_inline(target)?;
+                Some(Spot::Index(i))
             }
             Tier::Array { .. } => {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(width));
-                let found = self.find_array(store, target);
-                match found {
-                    Some(i) => Some(Spot::Index(i)),
-                    None => None,
-                }
+                let i = self.find_array(store, target)?;
+                Some(Spot::Index(i))
             }
             Tier::Hub { .. } => {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(width.size() as int));
-                let found = self.find_hub(store, target);
-                found
+                self.find_hub(store, target)
             }
         }
     }
