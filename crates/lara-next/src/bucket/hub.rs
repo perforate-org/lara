@@ -2725,7 +2725,8 @@ fn merge_tail<M: Memory>(
     proof_decl! {
         let ghost tail0 = tail@;
     }
-    merge::sort_tail(tail);
+    let mut spare = [(0_u32, 0_usize); TAIL_ROOM];
+    merge::sort_tail(tail, &mut spare);
     let first = tail[0].0;
     #[cfg(verus_keep_ghost)]
     proof! {

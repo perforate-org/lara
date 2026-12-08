@@ -543,7 +543,7 @@ pub(super) open spec fn by_target(tail: Seq<(u32, usize)>, from: int, to: int) -
 
 } // verus!
 
-/// Sorts `tail` by target: an insertion sort, as a tail holds at most [`super::TAIL`] entries.
+/// Sorts a short `tail` by target: an insertion sort.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     ensures
@@ -552,7 +552,7 @@ pub(super) open spec fn by_target(tail: Seq<(u32, usize)>, from: int, to: int) -
         by_target(final(tail)@, 0, final(tail)@.len() as int),
 ))]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-pub(super) fn sort_tail(tail: &mut [(u32, usize)]) {
+fn insertion_sort(tail: &mut [(u32, usize)]) {
     let n = tail.len();
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -660,4 +660,214 @@ pub(super) fn gather_tail(bytes: &[u8], run: (usize, usize), tail: &mut [(u32, u
     proof! {
         assert(tail@ =~= Seq::new((to - from) as nat, |j: int| (key_of(bytes@, from + j), (from + j) as usize)));
     }
+}
+
+/// Sorts `tail` by target, with `spare` as room: a merge sort down to runs of eight, which an
+/// insertion sort sorts.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(spare)@.len() >= old(tail)@.len(),
+    ensures
+        final(tail)@.len() == old(tail)@.len(),
+        final(tail)@.to_multiset() == old(tail)@.to_multiset(),
+        by_target(final(tail)@, 0, final(tail)@.len() as int),
+        final(spare)@.len() == old(spare)@.len(),
+    decreases old(tail)@.len(),
+))]
+pub(super) fn sort_tail(tail: &mut [(u32, usize)], spare: &mut [(u32, usize)]) {
+    let n = tail.len();
+    if in_target_order(tail) {
+        return;
+    }
+    if n <= 8 {
+        insertion_sort(tail);
+        return;
+    }
+    let mid = n / 2;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = tail@;
+    }
+    {
+        let (low, high) = tail.split_at_mut(mid);
+        sort_tail(low, spare);
+        sort_tail(high, spare);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        broadcast use vstd::seq_lib::lemma_multiset_commutative;
+        assert(was =~= was.subrange(0, mid as int) + was.subrange(mid as int, n as int));
+        assert(tail@.subrange(0, mid as int) + tail@.subrange(mid as int, n as int) =~= tail@);
+    }
+    merge_halves(tail, mid, spare);
+}
+
+/// Merges the ascending halves of `tail`, split at `mid`, through `spare`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        0 < mid < old(tail)@.len(),
+        old(spare)@.len() >= old(tail)@.len(),
+        by_target(old(tail)@, 0, mid as int),
+        by_target(old(tail)@, mid as int, old(tail)@.len() as int),
+    ensures
+        final(tail)@.len() == old(tail)@.len(),
+        final(tail)@.to_multiset() == old(tail)@.to_multiset(),
+        by_target(final(tail)@, 0, final(tail)@.len() as int),
+        final(spare)@.len() == old(spare)@.len(),
+))]
+#[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+fn merge_halves(tail: &mut [(u32, usize)], mid: usize, spare: &mut [(u32, usize)]) {
+    let n = tail.len();
+    if tail[mid - 1].0 <= tail[mid].0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] tail@[a].0 <= #[trigger] tail@[b].0 by {
+                if a < mid && b >= mid {
+                    assert(tail@[a].0 <= tail@[mid - 1].0);
+                    assert(tail@[mid as int].0 <= tail@[b].0);
+                }
+            }
+        }
+        return;
+    }
+    let (mut i, mut j, mut k) = (0, mid, 0);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        broadcast use vstd::multiset::group_multiset_axioms;
+        assert(spare@.subrange(0, 0) =~= Seq::<(u32, usize)>::empty());
+        assert(tail@.subrange(0, 0) =~= Seq::<(u32, usize)>::empty());
+        assert(tail@.subrange(mid as int, mid as int) =~= Seq::<(u32, usize)>::empty());
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        broadcast use vstd::multiset::group_multiset_properties;
+        assert(Seq::<(u32, usize)>::empty().to_multiset().len() == 0);
+        assert(Seq::<(u32, usize)>::empty().to_multiset() =~= vstd::multiset::Multiset::empty());
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= mid <= j <= n,
+            k == i + (j - mid),
+            n == tail@.len(),
+            n <= spare@.len(),
+            spare@.len() == old(spare)@.len(),
+            by_target(tail@, 0, mid as int),
+            by_target(tail@, mid as int, n as int),
+            spare@.subrange(0, k as int).to_multiset()
+                == tail@.subrange(0, i as int).to_multiset().add(tail@.subrange(mid as int, j as int).to_multiset()),
+            by_target(spare@, 0, k as int),
+            k > 0 && i < mid ==> spare@[k - 1].0 <= tail@[i as int].0,
+            k > 0 && j < n ==> spare@[k - 1].0 <= tail@[j as int].0,
+        decreases (mid - i) + (n - j),
+    ))]
+    while i < mid {
+        let from_low = j == n || tail[i].0 <= tail[j].0;
+        let next = if from_low { tail[i] } else { tail[j] };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = spare@;
+        }
+        spare[k] = next;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            broadcast use vstd::seq_lib::group_to_multiset_ensures;
+            broadcast use vstd::multiset::group_multiset_axioms;
+            assert(spare@.subrange(0, k + 1) =~= before.subrange(0, k as int).push(next));
+            if from_low {
+                assert(tail@.subrange(0, i + 1) =~= tail@.subrange(0, i as int).push(next));
+            } else {
+                assert(tail@.subrange(mid as int, j + 1) =~= tail@.subrange(mid as int, j as int).push(next));
+            }
+        }
+        if from_low {
+            i += 1;
+        } else {
+            j += 1;
+        }
+        k += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost merged = tail@;
+    }
+    if let (Some(to), Some(from)) = (tail.get_mut(..k), spare.get(..k)) {
+        to.copy_from_slice(from);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(tail@ =~= spare@.subrange(0, k as int) + merged.subrange(k as int, n as int));
+        lemma_halves_merged(merged, spare@, tail@, (mid as int, k as int));
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The first `k` of `spare`, the merge of `t`'s halves split at `mid` up to `k`, then the rest of
+/// `t`'s upper half: `t` sorted.
+proof fn lemma_halves_merged(t: Seq<(u32, usize)>, spare: Seq<(u32, usize)>, after: Seq<(u32, usize)>, run: (int, int))
+    requires
+        0 < run.0 <= run.1 <= t.len(),
+        run.1 <= spare.len(),
+        by_target(t, run.0, t.len() as int),
+        by_target(spare, 0, run.1),
+        spare.subrange(0, run.1).to_multiset()
+            == t.subrange(0, run.0).to_multiset().add(t.subrange(run.0, run.1).to_multiset()),
+        run.1 < t.len() ==> spare[run.1 - 1].0 <= t[run.1].0,
+        after == spare.subrange(0, run.1) + t.subrange(run.1, t.len() as int),
+    ensures
+        after.len() == t.len(),
+        after.to_multiset() == t.to_multiset(),
+        by_target(after, 0, after.len() as int),
+{
+    broadcast use vstd::seq_lib::lemma_multiset_commutative;
+    broadcast use vstd::multiset::group_multiset_axioms;
+    let (mid, k) = run;
+    let n = t.len() as int;
+    assert(t.subrange(0, mid) + t.subrange(mid, n) =~= t);
+    assert(t.subrange(mid, k) + t.subrange(k, n) =~= t.subrange(mid, n));
+    assert(after.to_multiset() =~= t.to_multiset());
+    assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] after[a].0 <= #[trigger] after[b].0 by {
+        if a < k && b >= k {
+            assert(after[a].0 <= spare[k - 1].0);
+            assert(t[k].0 <= t[b].0);
+        }
+    }
+}
+
+} // verus!
+
+/// Whether `tail` is in ascending order of target already.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == by_target(tail@, 0, tail@.len() as int),
+))]
+#[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+fn in_target_order(tail: &[(u32, usize)]) -> bool {
+    let n = tail.len();
+    let mut k = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            1 <= k,
+            n == tail@.len(),
+            k <= n || n == 0,
+            by_target(tail@, 0, if k <= n { k as int } else { n as int }),
+        decreases n + 1 - k,
+    ))]
+    while k < n {
+        if tail[k - 1].0 > tail[k].0 {
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|a: int, b: int| 0 <= a <= b < k + 1 implies #[trigger] tail@[a].0 <= #[trigger] tail@[b].0 by {
+                if b == k && a < k {
+                    assert(tail@[a].0 <= tail@[k - 1].0);
+                }
+            }
+        }
+        k += 1;
+    }
+    true
 }
