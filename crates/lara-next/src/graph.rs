@@ -3,7 +3,7 @@
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
 #[cfg(verus_keep_ghost)]
-use crate::record::{held, places};
+use crate::record::{held, lemma_place, places};
 #[cfg(verus_keep_ghost)]
 use model::*;
 #[cfg(verus_keep_ghost)]
@@ -241,40 +241,6 @@ impl<M: Memory> Graph<M> {
             .map_or(0, |b| b.count())
     }
 
-    /// Sets the value of an edge from `source` to `target`, at both ends, returning whether there
-    /// is such an edge.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::WrongWidth`] when `value` is not as wide as `label` declares.
-    pub fn set_edge_value(
-        &mut self,
-        source: NodeId,
-        label: Label,
-        target: NodeId,
-        value: &[u8],
-    ) -> Result<bool, Error> {
-        if value.len() != self.labels.width(label).len() {
-            return Err(Error::WrongWidth);
-        }
-        let Some(mut out) = self.bucket(source, Key::new(label, Direction::Out)) else {
-            return Ok(false);
-        };
-        let Some(spot) = out.find(&self.store, target.index(), Want::Target) else {
-            return Ok(false);
-        };
-        let mut room = [0; 16];
-        let was = room.get_mut(..value.len()).unwrap_or_default();
-        out.read(&self.store, spot, was);
-        out.set(&mut self.store, spot, value);
-        if let Some(mut into) = self.bucket(target, Key::new(label, Direction::In))
-            && let Some(spot) = into.find(&self.store, source.index(), Want::Edge(was))
-        {
-            into.set(&mut self.store, spot, value);
-        }
-        Ok(true)
-    }
-
     /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction`, in
     /// storage order: ascending, except within large buckets, where recent edges follow.
     pub fn visit(
@@ -440,10 +406,16 @@ impl<M: Memory> Graph<M> {
                 .ok(&self.store, n, width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key))),
             width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key)) == self.labels.width_of(key.label_of()),
             n <= u32::MAX,
+            bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)).stored_in(&self.store, n),
     {
         let j = key_at(self.heads@, n, key);
         assert(is_at(self.heads@, n, j) && self.heads@[n][j].spec_key() == key);
         assert(node_ok(&self.store, &self.labels, self.heads@, n));
+        assert(crate::record::entry_ok(&self.store, &self.labels, n, self.heads@[n], j));
+        lemma_place(&self.store, &self.labels, n, self.heads@[n], j);
+        let b = bucket_at(&self.store, self.heads@, n, j);
+        Bucket::lemma_of(places(&self.store, n)[j], self.heads@[n][j]);
+        b.lemma_stored(&self.store, n);
     }
 
     /// An edge is the graph's when the out-bucket of its label at its source holds it, and when
@@ -706,6 +678,152 @@ impl<M: Memory> Graph<M> {
             self.heads@ = edit(h1, t, j, into.head_of());
         }
         true
+    }
+
+    /// Sets the value of an edge from `source` to `target`, at both ends, returning whether there
+    /// is such an edge.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] when `value` is not as wide as `label` declares.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            value@.len() != old(self).width_of(label).size() ==> r == Err::<bool, Error>(Error::WrongWidth),
+            value@.len() == old(self).width_of(label).size() ==> r == Ok::<bool, Error>(old(self).linked(source, label, target)),
+            r == Ok::<bool, Error>(true) ==> exists|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) > 0
+                && final(self).edges() == old(self).edges().remove((source.number(), label, target.number(), v))
+                    .insert((source.number(), label, target.number(), value@)),
+            r != Ok::<bool, Error>(true) ==> final(self).edges() == old(self).edges(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+    ))]
+    pub fn set_edge_value(
+        &mut self,
+        source: NodeId,
+        label: Label,
+        target: NodeId,
+        value: &[u8],
+    ) -> Result<bool, Error> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s = source.number() as int;
+            let ghost t = target.number() as int;
+            let ghost kout = Key::of(label, Direction::Out);
+            let ghost kin = Key::of(label, Direction::In);
+            Key::lemma_of(label, Direction::Out);
+            Key::lemma_of(label, Direction::In);
+        }
+        let width = self.labels.width(label);
+        if value.len() != width.len() {
+            return Err(Error::WrongWidth);
+        }
+        let Some(mut out) = self.bucket(source, Key::new(label, Direction::Out)) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if self.linked(source, label, target) {
+                    let v = choose|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, target.number(), v)) > 0;
+                    self.lemma_linked(source, label, target, v);
+                }
+            }
+            return Ok(false);
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost i = key_at(self.heads@, s, kout);
+            self.lemma_bucket_of(s, kout);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(s), Ghost(width));
+        let found = out.find(&self.store, target.index(), Want::Target);
+        let Some(spot) = found else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if self.linked(source, label, target) {
+                    let v = choose|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, target.number(), v)) > 0;
+                    self.lemma_linked(source, label, target, v);
+                    let es = out.edges_in(&self.store, width);
+                    let k = choose|k: int| 0 <= k < es.len() && es[k] == (target.number(), v);
+                    assert(!Want::Target.admits(es[k], target.number()));
+                }
+            }
+            return Ok(false);
+        };
+        let mut room = [0; 16];
+        let Some(was) = room.get_mut(..width.len()) else {
+            return Ok(false);
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(s), Ghost(width));
+        out.read(&self.store, spot, was);
+        let was: &[u8] = was;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost h0 = self.heads@;
+            let ghost s0 = self.store;
+            let ghost e = out.edge_in(&self.store, spot, width);
+            let ghost x = (source.number(), label, target.number(), was@);
+            let ghost y = (source.number(), label, target.number(), value@);
+            broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(s), Ghost(width));
+        out.set(&mut self.store, spot, value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_edit_edges(&self.store, &s0, &self.labels, h0, (s, i), out, e, Some((e.0, value@)));
+            assert(edge_of(s, kout, e) == x);
+            assert(edge_of(s, kout, (e.0, value@)) == y);
+            self.heads@ = edit(h0, s, i, out.head_of());
+            assert(half(&self.store, &self.labels, self.heads@, Direction::In).count(x) > 0);
+            assert(edge_of(t, kin, (source.number(), was@)) == x);
+            lemma_half_has(&self.store, &self.labels, self.heads@, t, kin, (source.number(), was@));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost h1 = self.heads@;
+            let ghost s1 = self.store;
+        }
+        let Some(mut into) = self.bucket(target, Key::new(label, Direction::In)) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(false);
+            }
+            return Ok(true);
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost j = key_at(h1, t, kin);
+            self.lemma_bucket_of(t, kin);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(t), Ghost(width));
+        let found = into.find(&self.store, source.index(), Want::Edge(was));
+        let Some(spot) = found else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let es = into.edges_in(&self.store, width);
+                let k = choose|k: int| 0 <= k < es.len() && es[k] == (source.number(), was@);
+                assert(!Want::Edge(was).admits(es[k], source.number()));
+            }
+            return Ok(true);
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost e2 = into.edge_in(&self.store, spot, width);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(t), Ghost(width));
+        into.set(&mut self.store, spot, value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_edit_edges(&self.store, &s1, &self.labels, h1, (t, j), into, e2, Some((e2.0, value@)));
+            assert(edge_of(t, kin, e2) == x);
+            assert(edge_of(t, kin, (e2.0, value@)) == y);
+            self.heads@ = edit(h1, t, j, into.head_of());
+        }
+        Ok(true)
     }
 
     /// The cheaper end to search for an edge from `source` to `target`, with the node to look
