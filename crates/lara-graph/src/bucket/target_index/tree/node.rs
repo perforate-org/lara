@@ -4,6 +4,7 @@
 use super::leaf::LEAF_BYTES;
 #[cfg(verus_keep_ghost)]
 use super::model::{count_of, falls_in, first_of, kid_of, len_of, ordered, sums};
+use crate::bucket::target_index::counted::at_or_below;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::target_index::counted::precedes;
 use crate::store::corrupt::corrupt;
@@ -342,17 +343,6 @@ pub(super) fn child_of<M: Memory>(
         }
     }
     low.saturating_sub(1)
-}
-
-/// Whether key `a` is at or below key `b`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r == !precedes(b, a),
-))]
-#[inline]
-const fn at_or_below(a: (u32, u32), b: (u32, u32)) -> bool {
-    a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1)
 }
 
 /// Every child of an internal node.

@@ -8,6 +8,12 @@ use crate::bucket::target_index::bits::{PADDING, Reader, Writer, rice_len};
 use crate::bucket::target_index::bits::{
     byte_bits, lemma_low_bits_equal, low_bits, readable, rice_at, rice_bits,
 };
+use crate::bucket::target_index::counted::at_or_below;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::target_index::counted::{
+    all_before, before, lemma_before_step, lemma_before_stop, lemma_units_step, picks, sorted,
+    units,
+};
 use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -439,21 +445,60 @@ impl Entry {
         count_read(self.c, self.head, i, bits)
     }
 
-    /// Calls `f` with the segment's postings in order, until it returns true.
+    /// Reads the segment's code onto `stack`, zero-padded, when it is short; whether it was.
     #[inline]
-    pub(super) fn walk(&self, read: Read<'_>, mut f: impl FnMut(Posting) -> bool) {
-        // A segment's code is short: read onto the stack, zero-padded, unless it is long.
-        let mut stack = [0u8; STACK_CODE + PADDING];
+    fn onto_stack(&self, read: Read<'_>, stack: &mut [u8; STACK_CODE + PADDING]) -> bool {
         match stack
             .get_mut(..self.len())
             .filter(|_| self.len() <= STACK_CODE)
         {
             Some(code) => {
                 read(self.offset, code);
-                self.scan(&stack, |p, _| f(p));
+                true
             }
-            None => self.scan(&self.padded(read), |p, _| f(p)),
+            None => false,
         }
+    }
+
+    /// Calls `g` with the segment's code, followed by zeros that let a reader load whole words.
+    #[inline]
+    fn with_code<R>(&self, read: Read<'_>, g: impl FnOnce(&[u8]) -> R) -> R {
+        // A segment's code is short: read onto the stack unless it is long.
+        let mut stack = [0u8; STACK_CODE + PADDING];
+        if self.onto_stack(read, &mut stack) {
+            g(&stack)
+        } else {
+            g(&self.padded(read))
+        }
+    }
+
+    /// Calls `f` with the segment's postings in order, until it returns true. Not through
+    /// [`Self::with_code`]: walks through its closure paid 2-3 % more on index reads.
+    #[inline]
+    pub(super) fn walk(&self, read: Read<'_>, mut f: impl FnMut(Posting) -> bool) {
+        let mut stack = [0u8; STACK_CODE + PADDING];
+        if self.onto_stack(read, &mut stack) {
+            self.scan(&stack, |p, _| f(p));
+        } else {
+            self.scan(&self.padded(read), |p, _| f(p));
+        }
+    }
+
+    /// The units of count before `key` in the segment.
+    #[inline]
+    pub(super) fn count_before(&self, read: Read<'_>, key: (u32, u32)) -> u32 {
+        self.with_code(read, |code| {
+            units_before(&mut Scan::new(self), &mut Reader::new(code), key)
+        })
+    }
+
+    /// The posting holding unit `rank` of the segment's count and the unit within it, or the
+    /// segment's units when `rank` is past them.
+    #[inline]
+    pub(super) fn select(&self, read: Read<'_>, rank: u32) -> Result<(Posting, u32), u32> {
+        self.with_code(read, |code| {
+            pick_unit(&mut Scan::new(self), &mut Reader::new(code), rank)
+        })
     }
 
     /// Checks that the recorded length is where the last posting ends (test checks).
@@ -522,6 +567,8 @@ spec fn holds(e: Entry, s: Seq<bool>, ps: Seq<Posting>) -> bool {
     &&& codable(ps, e.k, e.w, e.c, e.head)
     &&& ps.len() == e.n
     &&& e.first == (ps[0].target, ps[0].block)
+    &&& sorted(ps)
+    &&& units(ps) <= u32::MAX
     &&& s.len() < 0x80_0000
     &&& starts(s, ps, e.n as nat, e.k, e.w, e.c)
 }
@@ -589,6 +636,7 @@ impl Scan {
             old(self).i < old(self).n,
         ensures
             final(self).i == old(self).i + 1,
+            final(self).n == old(self).n,
             forall|ps: Seq<Posting>| #[trigger] old(self).reads(*old(reader), ps) ==> final(self).reads(*final(reader), ps)
                 && r == (ps[old(self).i as int], (code_of(ps, final(self).i as nat, old(self).k, old(self).w, old(self).c).len()
                     - old(self).c - old(self).w) as usize),
@@ -659,6 +707,141 @@ impl Scan {
             at,
         )
     }
+}
+
+/// The units of count before `k` in a segment, scanned from its start.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        exists|ps: Seq<Posting>| old(scan).reads(*old(reader), ps),
+        forall|ps: Seq<Posting>| #[trigger] old(scan).reads(*old(reader), ps) ==> sorted(ps) && units(ps) <= u32::MAX,
+        old(scan).i == 0,
+    ensures
+        forall|ps: Seq<Posting>| #[trigger] old(scan).reads(*old(reader), ps) ==> r == before(ps, k),
+))]
+#[inline]
+fn units_before(scan: &mut Scan, reader: &mut Reader<'_>, k: (u32, u32)) -> u32 {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s0 = *scan;
+        let ghost r0 = *reader;
+    }
+    let mut within = 0u32;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            s0 == *old(scan),
+            r0 == *old(reader),
+            exists|ps: Seq<Posting>| s0.reads(r0, ps),
+            forall|ps: Seq<Posting>| #[trigger] s0.reads(r0, ps) ==> sorted(ps) && units(ps) <= u32::MAX,
+            scan.n == s0.n,
+            forall|ps: Seq<Posting>| #[trigger] s0.reads(r0, ps) ==> scan.reads(*reader, ps)
+                && within == before(ps.take(scan.i as int), k) && all_before(ps.take(scan.i as int), k),
+        decreases
+            scan.n - scan.i,
+    ))]
+    while scan.left() {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = *scan;
+            let ghost r1 = *reader;
+        }
+        let (p, _) = scan.next(reader);
+        if at_or_below(k, (p.target, p.block)) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|ps: Seq<Posting>| #[trigger] s0.reads(r0, ps) implies within == before(ps, k) by {
+                    assert(s1.reads(r1, ps));
+                    lemma_before_stop(ps, s1.i as int, k);
+                }
+            }
+            return within;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|ps: Seq<Posting>| #[trigger] s0.reads(r0, ps) implies within + p.count <= u32::MAX
+                && within + p.count == before(ps.take(scan.i as int), k) && all_before(ps.take(scan.i as int), k) by {
+                assert(s1.reads(r1, ps));
+                lemma_before_step(ps, s1.i as int, k);
+            }
+        }
+        within += p.count;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|ps: Seq<Posting>| #[trigger] s0.reads(r0, ps) implies within == before(ps, k) by {
+            assert(ps.take(scan.i as int) =~= ps);
+        }
+    }
+    within
+}
+
+/// The posting of a segment holding unit `rank` of its count, and the unit within it; `None` past
+/// its count, with the units it has.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        exists|ps: Seq<Posting>| old(scan).reads(*old(reader), ps),
+        old(scan).i == 0,
+    ensures
+        forall|ps: Seq<Posting>| #[trigger] old(scan).reads(*old(reader), ps) ==> match r {
+            Ok((p, within)) => picks(ps, rank as nat, p, within as nat),
+            Err(all) => all == units(ps) && units(ps) <= rank,
+        },
+))]
+#[inline]
+fn pick_unit(scan: &mut Scan, reader: &mut Reader<'_>, rank: u32) -> Result<(Posting, u32), u32> {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s0 = *scan;
+        let ghost r0 = *reader;
+    }
+    let mut left = rank;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            s0 == *old(scan),
+            r0 == *old(reader),
+            exists|ps: Seq<Posting>| s0.reads(r0, ps),
+            scan.n == s0.n,
+            forall|ps: Seq<Posting>| #[trigger] s0.reads(r0, ps) ==> scan.reads(*reader, ps)
+                && units(ps.take(scan.i as int)) + left == rank,
+        decreases
+            scan.n - scan.i,
+    ))]
+    while scan.left() {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = *scan;
+            let ghost r1 = *reader;
+        }
+        let (p, _) = scan.next(reader);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|ps: Seq<Posting>| #[trigger] s0.reads(r0, ps) implies ps[s1.i as int] == p
+                && units(ps.take(s1.i + 1)) == units(ps.take(s1.i as int)) + p.count by {
+                assert(s1.reads(r1, ps));
+                lemma_units_step(ps, s1.i as int);
+            }
+        }
+        if left < p.count {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|ps: Seq<Posting>| #[trigger] s0.reads(r0, ps) implies picks(ps, rank as nat, p, left as nat) by {
+                    assert(s1.reads(r1, ps));
+                    assert(ps[s1.i as int] == p);
+                    assert(units(ps.take(s1.i as int)) + left == rank);
+                }
+            }
+            return Ok((p, left));
+        }
+        left -= p.count;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|ps: Seq<Posting>| #[trigger] s0.reads(r0, ps) implies rank - left == units(ps) by {
+            assert(ps.take(scan.i as int) =~= ps);
+        }
+    }
+    Err(rank - left)
 }
 
 /// Segments of [`SEGMENT_TARGET`] postings for `postings`, unless they fit one segment.

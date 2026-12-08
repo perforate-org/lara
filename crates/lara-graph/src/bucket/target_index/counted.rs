@@ -1,11 +1,22 @@
 //! What an index's counts mean, for the proofs: a run of postings in key order, the units of count
 //! before a key, and the posting that holds a given unit. Leaves and the tree are both read
-//! against these; nothing here runs.
+//! against these; only the key comparison runs.
 
 #[cfg(verus_keep_ghost)]
 use super::Posting;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+
+/// Whether key `a` is at or below key `b`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == !precedes(b, a),
+))]
+#[inline]
+pub(super) const fn at_or_below(a: (u32, u32), b: (u32, u32)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1)
+}
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -293,6 +304,57 @@ pub(crate) proof fn lemma_picks_order(s: Seq<Posting>, rank: nat, p: Posting, wi
         lemma_all_before(upto, k);
         assert(upto.drop_last() =~= head);
     }
+}
+
+/// In a sorted run, nothing from the first key not before `k` on counts before it.
+pub(crate) proof fn lemma_before_stop(s: Seq<Posting>, i: int, k: (u32, u32))
+    requires
+        sorted(s),
+        0 <= i < s.len(),
+        !precedes(key(s[i]), k),
+    ensures
+        before(s, k) == before(s.take(i), k),
+{
+    let head = s.take(i);
+    let tail = s.skip(i);
+    assert(s =~= head + tail);
+    assert forall|j: int| 0 <= j < tail.len() implies !precedes(key(#[trigger] tail[j]), k) by {
+        if j > 0 {
+            assert(precedes(key(s[i]), key(s[i + j])));
+        }
+        lemma_precedes_trans(key(s[i + j]), key(s[i]), k);
+    }
+    lemma_none_before(tail, k);
+    lemma_before_add(head, tail, k);
+}
+
+/// Counting on over a run's next posting, a key before `k`: the count before `k` so far grows by
+/// its count, and stays within the run's units.
+pub(crate) proof fn lemma_before_step(s: Seq<Posting>, i: int, k: (u32, u32))
+    requires
+        0 <= i < s.len(),
+        all_before(s.take(i), k),
+        precedes(key(s[i]), k),
+    ensures
+        all_before(s.take(i + 1), k),
+        before(s.take(i + 1), k) == before(s.take(i), k) + s[i].count,
+        before(s.take(i + 1), k) <= units(s),
+{
+    let next = s.take(i + 1);
+    assert(next.drop_last() =~= s.take(i));
+    lemma_all_before(next, k);
+    lemma_units_add(next, s.skip(i + 1));
+    assert(next + s.skip(i + 1) =~= s);
+}
+
+/// Counting on over a run's next posting: its units so far grow by its count.
+pub(crate) proof fn lemma_units_step(s: Seq<Posting>, i: int)
+    requires
+        0 <= i < s.len(),
+    ensures
+        units(s.take(i + 1)) == units(s.take(i)) + s[i].count,
+{
+    assert(s.take(i + 1).drop_last() =~= s.take(i));
 }
 
 } // verus!

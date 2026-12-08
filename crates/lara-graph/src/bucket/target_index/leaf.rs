@@ -312,16 +312,7 @@ pub(super) fn packed(postings: &[Posting]) -> Vec<Image> {
 pub(super) fn count_before(read: Read<'_>, key: (u32, u32), total: Option<u32>) -> u32 {
     let leaf = Leaf::open(read);
     let s = leaf.segment_of(key);
-    let mut within = 0;
-    if let Some(e) = leaf.entry(s) {
-        e.walk(read, |p| {
-            if p.key() >= key {
-                return true;
-            }
-            within += p.count;
-            false
-        });
-    }
+    let within = leaf.entry(s).map_or(0, |e| e.count_before(read, key));
     leaf.before(s, total) + within
 }
 
@@ -330,17 +321,8 @@ pub(super) fn count_before(read: Read<'_>, key: (u32, u32), total: Option<u32>) 
 /// knows it.
 pub(super) fn select(read: Read<'_>, rank: u32, total: Option<u32>) -> Option<(Posting, u32)> {
     let leaf = Leaf::open(read);
-    let (s, mut left) = leaf.locate(rank, total)?;
-    let mut found = None;
-    leaf.entry(s)?.walk(read, |p| {
-        if left < p.count {
-            found = Some((p, left));
-            return true;
-        }
-        left -= p.count;
-        false
-    });
-    found
+    let (s, left) = leaf.locate(rank, total)?;
+    leaf.entry(s)?.select(read, left).ok()
 }
 
 /// Calls `f` with the leaf's postings from `key` on, in order, until it returns true; whether it
