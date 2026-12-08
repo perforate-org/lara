@@ -27,8 +27,8 @@ use crate::le::{fits, u64_bytes, u64_of, window};
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
-    NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_outside, lemma_written_inside,
-    lemma_written_outside, owned, placed_map, size_of,
+    NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_outside, lemma_window,
+    lemma_written_inside, lemma_written_outside, owned, placed_map, size_of,
 };
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
@@ -150,6 +150,7 @@ pub(crate) open spec fn list_ok<M>(store: &Store<M>, bytes: Seq<u8>) -> bool {
         &&& STRIDE * len_of(bytes) <= size_of(class)
         &&& store.owns(base_of(bytes), size_of(class) as int)
         &&& base_of(bytes) + STRIDE * len_of(bytes) <= u64::MAX
+        &&& base_of(bytes) % 16 == 0
         &&& class == SLAB_CLASSES ==> base_of(bytes) % PAGE as int == 0
     }
 }
@@ -262,6 +263,7 @@ pub(crate) proof fn lemma_listed<M>(before: &Store<M>, now: &Store<M>, labels: &
         STRIDE * (heads.len() + 1) <= size_of(list.1),
         now.owns(list.0 as int, size_of(list.1) as int),
         list.1 == SLAB_CLASSES ==> list.0 % PAGE == 0,
+        list.0 % 16 == 0,
         list.0 + STRIDE * 3 <= u64::MAX,
         forall|i: int| 0 <= i < listed(moved).len() ==> #[trigger] listed(moved)[i].written(Slot::Full,
             bytes_of(now.owned(), (list.0 + STRIDE * i) as nat, FULL as nat)),
@@ -303,16 +305,6 @@ pub(crate) proof fn lemma_listed<M>(before: &Store<M>, now: &Store<M>, labels: &
     }
 }
 
-/// `k` of the `len` bytes `map` holds at `at`, from byte `j`, are the `k` it holds there.
-pub(crate) proof fn lemma_window(map: Map<nat, u8>, at: nat, len: nat, j: nat, k: nat)
-    requires
-        j + k <= len,
-    ensures
-        bytes_of(map, at, len).subrange(j as int, (j + k) as int) == bytes_of(map, at + j, k),
-{
-    assert(bytes_of(map, at, len).subrange(j as int, (j + k) as int) =~= bytes_of(map, at + j, k));
-}
-
 /// A node's list with `fresh` appended, at `base` of an extent of `class`, holds the node's heads
 /// and then `fresh`.
 pub(crate) proof fn lemma_appended<M>(before: &Store<M>, after: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, fresh: Head, list: (u64, int))
@@ -333,6 +325,7 @@ pub(crate) proof fn lemma_appended<M>(before: &Store<M>, after: &Store<M>, label
         STRIDE * (heads.len() + 1) <= size_of(list.1),
         after.owns(list.0 as int, size_of(list.1) as int),
         list.1 == SLAB_CLASSES ==> list.0 % PAGE == 0,
+        list.0 % 16 == 0,
         list.0 + size_of(list.1) <= u64::MAX,
         forall|i: int| 0 <= i < heads.len() ==> bytes_at(before, node, places(before, node)[i])
             == #[trigger] bytes_of(after.owned(), (list.0 + STRIDE * i) as nat, FULL as nat),
@@ -1257,6 +1250,7 @@ impl Record {
         old(store).owns(list.0 as int, size_of(list.1.id()) as int),
         list.0 + size_of(list.1.id()) <= u64::MAX,
         list.1.id() == SLAB_CLASSES ==> list.0 % PAGE == 0,
+        list.0 % 16 == 0,
         STRIDE * len <= size_of(list.1.id()),
         len < MOST,
         size_of(list.1.id()) < STRIDE * len + STRIDE,
@@ -1273,6 +1267,7 @@ impl Record {
             &&& final(store).owns(to as int, size_of(larger.id()) as int)
             &&& to + size_of(larger.id()) <= u64::MAX
             &&& larger.id() == SLAB_CLASSES ==> to % PAGE == 0
+            &&& to % 16 == 0
             &&& bytes_of(final(store).owned(), to as nat, (STRIDE * len) as nat)
                 == bytes_of(old(store).owned(), list.0 as nat, (STRIDE * len) as nat)
             &&& forall|a: nat| to <= a < to + size_of(larger.id()) ==> !#[trigger] old(store).owned().contains_key(a)

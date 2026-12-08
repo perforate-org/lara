@@ -95,6 +95,16 @@ pub(crate) proof fn lemma_inside(map: Map<nat, u8>, at: int, data: Seq<u8>, j: i
     assert(bytes_of(placed_map(map, at, data), (at + j) as nat, len as nat) =~= data.subrange(j, j + len));
 }
 
+/// `k` of the `len` bytes `map` holds at `at`, from byte `j`, are the `k` it holds there.
+pub(crate) proof fn lemma_window(map: Map<nat, u8>, at: nat, len: nat, j: nat, k: nat)
+    requires
+        j + k <= len,
+    ensures
+        bytes_of(map, at, len).subrange(j as int, (j + k) as int) == bytes_of(map, at + j, k),
+{
+    assert(bytes_of(map, at, len).subrange(j as int, (j + k) as int) =~= bytes_of(map, at + j, k));
+}
+
 /// Lends the `len` bytes of `region` at `offset` as a span, for a write through it.
 pub(crate) proof fn lend(tracked region: &mut GhostSubmap<nat, u8>, offset: int, len: int) -> (tracked span: Span)
     requires
@@ -333,6 +343,7 @@ impl<M> Bytes<M> {
             len > 0,
         ensures
             offset + len <= u64::MAX,
+            offset + len <= self.backed(),
     {
         self.lemma_region(region, offset, len);
     }

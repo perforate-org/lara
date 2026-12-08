@@ -18,7 +18,7 @@ use bytes::MEMORY_PAGE;
 #[cfg(verus_keep_ghost)]
 use bytes::view;
 #[cfg(verus_keep_ghost)]
-pub(crate) use bytes::{lemma_inside, lemma_outside, owned, placed_map};
+pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_map};
 use claims::Claims;
 use header::GRAPH_AREA;
 use header::Header;
@@ -145,8 +145,10 @@ impl<M> Store<M> {
             len > 0,
         ensures
             offset + len <= u64::MAX,
+            offset + len < 0x1000_0000_0000,
     {
         self.bytes.lemma_bounded(self.graph.borrow(), offset, len);
+        self.pages.lemma_backed(&self.header, &self.bytes);
     }
 
     /// Node `id`'s record is [`NODE_RECORD`] bytes.
@@ -439,11 +441,15 @@ impl<M: Memory> Store<M> {
             class.valid(),
         ensures
             final(self).wf(),
+            final(self).id() == old(self).id(),
             final(self).spare() + 1 >= old(self).spare(),
             r >= PAGE,
+            r % 16 == 0,
             final(self).owns(r as int, size_of(class.id()) as int),
             old(self).owned() <= final(self).owned(),
             forall|a: nat| r <= a < r + size_of(class.id()) ==> !#[trigger] old(self).owned().contains_key(a),
+            forall|a: nat| #[trigger] final(self).owned().contains_key(a)
+                ==> old(self).owned().contains_key(a) || r <= a < r + size_of(class.id()),
             class.id() == SLAB_CLASSES ==> r % PAGE == 0,
             final(self).nodes() == old(self).nodes(),
             forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
@@ -477,9 +483,11 @@ impl<M: Memory> Store<M> {
             old(self).wf(),
             class.valid(),
             old(self).owns(offset as int, size_of(class.id()) as int),
+            offset % 16 == 0,
             class.id() == SLAB_CLASSES ==> offset % PAGE == 0,
         ensures
             final(self).wf(),
+            final(self).id() == old(self).id(),
             final(self).spare() >= old(self).spare(),
             final(self).owned() == old(self).owned().remove_keys(span::range(offset as nat, size_of(class.id()))),
             final(self).nodes() == old(self).nodes(),

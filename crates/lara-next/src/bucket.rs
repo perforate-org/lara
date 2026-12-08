@@ -19,7 +19,10 @@ use crate::le;
 use crate::le::u32_of;
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{NODE_RECORD, bytes_of, placed_map, written};
+use crate::store::{
+    NODE_RECORD, bytes_of, lemma_inside, lemma_written_inside, lemma_written_outside, placed_map,
+    written,
+};
 use alloc::vec;
 use alloc::vec::Vec;
 use lara_graph::Memory;
@@ -268,6 +271,31 @@ impl Bucket {
     }
 }
 
+/// Inserting `edge` at `at`, after every edge not above it and before every one after,
+/// keeps sorted edges sorted.
+pub(crate) proof fn lemma_sorted_insert(edges: Seq<(u32, Seq<u8>)>, at: int, edge: (u32, Seq<u8>))
+    requires
+        sorted(edges),
+        0 <= at <= edges.len(),
+        forall|k: int| 0 <= k < at ==> #[trigger] edges[k].0 <= edge.0,
+        at < edges.len() ==> edge.0 <= edges[at].0,
+    ensures
+        sorted(edges.insert(at, edge)),
+{
+    let r = edges.insert(at, edge);
+    assert forall|a: int, b: int| 0 <= a <= b < r.len() implies #[trigger] r[a].0 <= #[trigger] r[b].0 by {
+        if a < at && b > at {
+            assert(edges[a].0 <= edges[b - 1].0);
+        } else if a == at && b > at {
+            assert(edges[at].0 <= edges[b - 1].0);
+        } else if a > at {
+            assert(edges[a - 1].0 <= edges[b - 1].0);
+        } else if b < at {
+            assert(edges[a].0 <= edges[b].0);
+        }
+    }
+}
+
 /// Whether a head can be written at `place` for node `node`: in the node's record, or in bytes the
 /// graph owns.
 pub(crate) open spec fn sits<M>(store: &Store<M>, node: int, place: Place) -> bool {
@@ -300,6 +328,109 @@ pub(crate) open spec fn rewrote<M>(after: &Store<M>, before: &Store<M>, node: in
         Place::Listed { at } => {
             &&& after.owned() == placed_map(before.owned(), at as int, bytes)
             &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
+        },
+    }
+}
+
+/// `after` has the node records `before` had.
+pub(crate) open spec fn records_kept<M>(after: &Store<M>, before: &Store<M>) -> bool {
+    &&& after.nodes() == before.nodes()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
+}
+
+/// Whether the graph's byte at `a` is one a head at `place` takes: a listed head's.
+pub(crate) open spec fn in_place(place: Place, a: int) -> bool {
+    place matches Place::Listed { at } && at <= a < at + FULL
+}
+
+/// `after` has the graph's bytes `before` had, as they were, but at addresses `region` holds and
+/// those `skip` says; any it has that `before` did not are in `region`.
+pub(crate) open spec fn kept_but<M>(after: &Store<M>, before: &Store<M>, region: Set<nat>, skip: Place) -> bool {
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !region.contains(a) && !in_place(skip, a as int)
+        ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
+    &&& forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) ==> region.contains(a)
+}
+
+/// The store `after` is `before` with bucket `b`'s head written at its place for node `node`, and
+/// the graph's bytes changed only at addresses `region` holds.
+pub(crate) open spec fn changed<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, region: Set<nat>) -> bool {
+    &&& after.wf()
+    &&& after.id() == before.id()
+    &&& after.nodes() == before.nodes()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| 0 <= i < before.nodes() && i != node ==> #[trigger] after.record_bytes(i) == before.record_bytes(i)
+    &&& kept_but(after, before, region, b.place_of())
+    &&& match b.place_of() {
+        Place::Record { from, slot, .. } => {
+            &&& after.record_bytes(node).len() == before.record_bytes(node).len()
+            &&& forall|k: int| 0 <= k < before.record_bytes(node).len() && !(from <= k < from + slot.size())
+                ==> #[trigger] after.record_bytes(node)[k] == before.record_bytes(node)[k]
+            &&& from + slot.size() <= after.record_bytes(node).len()
+            &&& b.head_of().written(slot, after.record_bytes(node).subrange(from as int, from + slot.size()))
+        },
+        Place::Listed { at } => {
+            &&& after.record_bytes(node) == before.record_bytes(node)
+            &&& after.owns(at as int, FULL as int)
+            &&& b.head_of().written(Slot::Full, bytes_of(after.owned(), at as nat, FULL as nat))
+        },
+    }
+}
+
+/// Saving a head leaves the graph's bytes as they were away from its place.
+pub(crate) proof fn lemma_saved_apart<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, region: Set<nat>)
+    requires
+        saved(after, before, node, b),
+        forall|x: nat| #[trigger] region.contains(x) ==> !in_place(b.place_of(), x as int),
+    ensures
+        after.owned().dom() == before.owned().dom(),
+        forall|x: nat| #[trigger] region.contains(x) && before.owned().contains_key(x) ==> after.owned()[x] == before.owned()[x],
+        after.wf(),
+        after.id() == before.id(),
+        after.spare() == before.spare(),
+        after.nodes() == before.nodes(),
+{
+    let bytes = choose|bytes: Seq<u8>| {
+        &&& bytes.len() == b.place_of().slot_of().size()
+        &&& b.head_of().written(b.place_of().slot_of(), bytes)
+        &&& #[trigger] rewrote(after, before, node, b.place_of(), bytes)
+    };
+    assert(after.owned().dom() =~= before.owned().dom());
+}
+
+/// A head saved to a store that changed only in `region` since `before` leaves the store changed
+/// only there and at the head's place.
+pub(crate) proof fn lemma_changed<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, b: Bucket, region: Set<nat>)
+    requires
+        sits(mid, node, b.place_of()),
+        b.place_of() matches Place::Record { .. } ==> mid.record_bytes(node).len() == NODE_RECORD,
+        saved(after, mid, node, b),
+        mid.id() == before.id(),
+        mid.nodes() == before.nodes(),
+        forall|i: int| #[trigger] mid.spec_record_at(i) == before.spec_record_at(i),
+        forall|i: int| #[trigger] mid.record_bytes(i) == before.record_bytes(i),
+        kept_but(mid, before, region, b.place_of()),
+    ensures
+        changed(after, before, node, b, region),
+{
+    let bytes = choose|bytes: Seq<u8>| {
+        &&& bytes.len() == b.place_of().slot_of().size()
+        &&& b.head_of().written(b.place_of().slot_of(), bytes)
+        &&& #[trigger] rewrote(after, mid, node, b.place_of(), bytes)
+    };
+    match b.place_of() {
+        Place::Record { from, slot, .. } => {
+            let rb = mid.record_bytes(node);
+            lemma_written_inside(rb, from as int, bytes);
+            assert forall|k: int| 0 <= k < rb.len() && !(from <= k < from + slot.size())
+                implies #[trigger] after.record_bytes(node)[k] == rb[k] by {
+                lemma_written_outside(rb, from as int, bytes, k, 1);
+                assert(after.record_bytes(node)[k] == after.record_bytes(node).subrange(k, k + 1)[0]);
+            }
+        },
+        Place::Listed { at } => {
+            lemma_inside(mid.owned(), at as int, bytes, 0, FULL as int);
+            assert(bytes.subrange(0, FULL as int) =~= bytes);
         },
     }
 }
@@ -454,9 +585,9 @@ impl Bucket {
         };
         match (self.head.tier, spot) {
             (Tier::Inline { .. }, Spot::Index(i)) => self.remove_inline(store, i, width),
-            (Tier::Array { .. }, _) => self.remove_array(store, scratch, spot, width),
+            (Tier::Array { .. }, Spot::Index(i)) => self.remove_array(store, scratch, i, width),
             (Tier::Hub { .. }, _) => self.remove_hub(store, scratch, spot, width),
-            (Tier::Inline { .. }, Spot::Leaf { .. }) => return false,
+            (Tier::Inline { .. } | Tier::Array { .. }, Spot::Leaf { .. }) => return false,
         }
         true
     }
@@ -477,9 +608,7 @@ impl Bucket {
         }
         match (self.head.tier, spot) {
             (Tier::Inline { .. }, Spot::Index(i)) => self.value_inline(i, out),
-            (Tier::Array { class, at, .. }, Spot::Index(i)) => {
-                store.read(array::value_at(class, at, i, width), out);
-            }
+            (Tier::Array { .. }, Spot::Index(i)) => self.value_array(store, i, out),
             (_, Spot::Leaf { leaf, index, .. }) => {
                 store.read(hub::value_at(leaf, index, width), out);
             }
@@ -504,9 +633,7 @@ impl Bucket {
         }
         match (self.head.tier, spot) {
             (Tier::Inline { .. }, Spot::Index(i)) => self.set_inline(store, i, value),
-            (Tier::Array { class, at, .. }, Spot::Index(i)) => {
-                store.write(array::value_at(class, at, i, width), value);
-            }
+            (Tier::Array { .. }, Spot::Index(i)) => self.set_array(store, i, value),
             (_, Spot::Leaf { leaf, index, .. }) => {
                 store.write(hub::value_at(leaf, index, width), value);
             }
@@ -519,9 +646,7 @@ impl Bucket {
     fn find<M: Memory>(&self, store: &Store<M>, target: u32) -> Option<Spot> {
         match self.head.tier {
             Tier::Inline { .. } => self.find_inline(target).map(Spot::Index),
-            Tier::Array { count, at, .. } => {
-                run::find(store, at, u32::from(count), target).map(Spot::Index)
-            }
+            Tier::Array { .. } => self.find_array(store, target).map(Spot::Index),
             Tier::Hub { directory, .. } => hub::find(store, directory, target),
         }
     }
@@ -559,6 +684,7 @@ const fn index(i: u32) -> usize {
             bytes_of(old(store).owned(), from as nat, len as nat),
         ),
         final(buffer)@.len() == old(buffer)@.len(),
+        records_kept(final(store), old(store)),
 ))]
 fn shift<M: Memory>(store: &mut Store<M>, buffer: &mut [u8], from: u64, to: u64, len: usize) {
     if len == 0 {
