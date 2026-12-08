@@ -870,6 +870,90 @@ pub(super) fn insert_at<M: Memory>(
     }
 }
 
+/// Writes `target` and `value` after the `count` edges of the arrays at `targets` and `values`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(store).wf(),
+        arrays_wf(old(store), arrays, count + 1, edge.1@.len() as int),
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        final(store).owned().dom() == old(store).owned().dom(),
+        records_kept(final(store), old(store)),
+        run_of(final(store), arrays.0 as int, count + 1)
+            == run_of(old(store), arrays.0 as int, count as int).insert(count as int, edge.0),
+        vals_of(final(store), arrays.1 as int, count + 1, edge.1@.len() as int)
+            == vals_of(old(store), arrays.1 as int, count as int, edge.1@.len() as int).insert(count as int, edge.1@),
+        kept_outside(final(store).owned(), old(store).owned(), arrays, count + 1, edge.1@.len() as int),
+))]
+#[expect(clippy::as_conversions, reason = "Verus has no `u64::from(usize)`")]
+pub(super) fn append_at<M: Memory>(
+    store: &mut Store<M>,
+    arrays: (u64, u64),
+    count: u32,
+    edge: (u32, &[u8]),
+) {
+    let ((targets, values), (target, value)) = (arrays, edge);
+    let at = u64::from(count);
+    let width = value.len();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost o0 = store.owned();
+        let ghost t = targets as int;
+    }
+    let word = le::u32_to(target);
+    store.write(targets + at * 4, word.as_slice());
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost o2 = store.owned();
+    }
+    if width > 0 {
+        let w = width as u64;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(at * w + w <= width * (count + 1) && at * w == count * width) by (nonlinear_arith)
+                requires at == count, w == width;
+        }
+        store.write(values + at * w, value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let v = values as int;
+            assert forall|k: int| 0 <= k <= count implies #[trigger] bytes_of(store.owned(), (t + 4 * k) as nat, 4)
+                == bytes_of(o2, (t + 4 * k) as nat, 4) by {
+                lemma_outside(o2, v + count * width, value@, t + 4 * k, 4);
+            }
+            let empty = bytes_of(o2, (v + count * width) as nat, 0);
+            assert(placed_map(o2, v + (count + 1) * width, empty) =~= o2);
+            assert forall|a: nat| v <= a < v + width * (count + 1) implies #[trigger] o2[a] == o0[a] by {}
+            lemma_values_inserted(o0, o2, store.owned(), arrays, (count as int, count as int), value@);
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_u32();
+        let before = run_of(old(store), t, count as int);
+        let after = run_of(store, t, count + 1);
+        assert forall|k: int| 0 <= k <= count implies #[trigger] after[k] == before.insert(count as int, target)[k] by {
+            if k < count {
+                lemma_outside(o0, t + 4 * count, word@, t + 4 * k, 4);
+            } else {
+                lemma_inside(o0, t + 4 * count, word@, 0, 4);
+                assert(word@.subrange(0, 4) =~= u32_bytes(target));
+            }
+        }
+        assert(after =~= before.insert(count as int, target));
+        if width == 0 {
+            let (a, b) = (vals_of(store, values as int, count + 1, 0), vals_of(old(store), values as int, count as int, 0).insert(count as int, value@));
+            assert forall|k: int| 0 <= k <= count implies #[trigger] a[k] == b[k] by {
+                assert(a[k] =~= b[k]);
+            }
+            assert(a =~= b);
+        }
+    }
+}
+
 /// Removes edge `i` of the `count` edges of the arrays at `targets` and `values`, moving the later
 /// ones down.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

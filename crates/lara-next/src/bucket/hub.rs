@@ -20,9 +20,10 @@ use super::fence::{
 };
 #[cfg(verus_keep_ghost)]
 use super::merge::{
-    by_target, copied, holds, in_order, indices, key_of, lemma_key, lemma_map_multiset, named,
+    ascending, by_target, copied, holds, in_order, indices, key_of, lemma_key, lemma_map_multiset,
+    named,
 };
-use super::run::{insert_at, remove_at};
+use super::run::{append_at, remove_at};
 #[cfg(verus_keep_ghost)]
 use super::run::{
     kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of,
@@ -1173,6 +1174,58 @@ proof fn lemma_order_below(order: Seq<usize>, run: (int, int, int), tail: Seq<(u
             let j = choose|j: int| 0 <= j < names.len() && #[trigger] names[j] == x;
             assert(tail[j].1 == x);
         }
+    }
+}
+
+/// What reading a leaf with a tail and sorting the tail give a merge: the tail's entries name
+/// the tail's indices and targets, the targets read are the leaf's, and the values read hold
+/// every edge's.
+proof fn lemma_tail_read<M>(before: &Store<M>, e0: Entry, w: int, read: (Seq<u8>, Seq<u8>), tails: (Seq<(u32, usize)>, Seq<(u32, usize)>))
+    requires
+        leaf_ok(before, e0, w),
+        ({
+            let (s, n) = (e0.sorted as int, e0.sorted + e0.tail);
+            let (t, v) = leaf_arrays(e0.leaf, w);
+            &&& n <= leaf_cap_of(w)
+            &&& read.0 == bytes_of(before.owned(), t as nat, (n * 4) as nat)
+            &&& read.1.len() == n * w
+            &&& w > 0 ==> read.1 == bytes_of(before.owned(), v as nat, (n * w) as nat)
+            &&& tails.0 == Seq::new((n - s) as nat, |j: int| (key_of(read.0, s + j), (s + j) as usize))
+            &&& tails.1.to_multiset() == tails.0.to_multiset()
+        }),
+    ensures
+        ({
+            let (s, n) = (e0.sorted as int, e0.sorted + e0.tail);
+            let (t, v) = leaf_arrays(e0.leaf, w);
+            let tail = tails.1;
+            &&& tail.len() == n - s
+            &&& forall|k: int| 0 <= k < tail.len() ==> s <= #[trigger] tail[k].1 < n && tail[k].0 == key_of(read.0, tail[k].1 as int)
+            &&& named(tail, n - s).to_multiset() == indices(s, n).to_multiset()
+            &&& forall|i: int| 0 <= i < n ==> #[trigger] key_of(read.0, i) == word_of(before, e0.leaf + 4 * i)
+            &&& read.1 == bytes_of(before.owned(), v as nat, (w * n) as nat)
+            &&& forall|k: int| 0 <= k < tail.len() ==> holds(read.1, w, #[trigger] tail[k].1 as int)
+            &&& w * s <= w * n
+            &&& ascending(read.0, 0, s)
+        }),
+{
+    let (s, n) = (e0.sorted as int, e0.sorted + e0.tail);
+    let (targets, values) = read;
+    lemma_leaf(w, n);
+    lemma_tail_named(targets, (s, n), tails.0, tails.1);
+    assert(targets.subrange(0, 4 * n) =~= targets);
+    assert(w * s <= w * n) by (nonlinear_arith) requires s <= n, 0 <= w;
+    assert forall|i: int| 0 <= i < n implies #[trigger] key_of(targets, i) == word_of(before, e0.leaf + 4 * i) by {
+        lemma_read_key(targets, before.owned(), e0.leaf as int, 4 * n, i);
+    }
+    assert forall|a: int, b: int| 0 <= a <= b < s implies #[trigger] key_of(targets, a) <= #[trigger] key_of(targets, b) by {
+        assert(key_of(targets, a) == word_of(before, e0.leaf + 4 * a));
+        assert(key_of(targets, b) == word_of(before, e0.leaf + 4 * b));
+    }
+    assert(n * w == w * n && (w == 0 ==> w * n == 0)) by (nonlinear_arith);
+    assert(values =~= bytes_of(before.owned(), leaf_arrays(e0.leaf, w).1 as nat, (w * n) as nat));
+    assert forall|k: int| 0 <= k < tails.1.len() implies holds(values, w, #[trigger] tails.1[k].1 as int) by {
+        let i = tails.1[k].1 as int;
+        assert(w * i + w <= w * n) by (nonlinear_arith) requires 0 <= i < n, 0 <= w;
     }
 }
 
@@ -2495,7 +2548,7 @@ fn put_in_tail<M: Memory>(
     if entry.tail == TAIL {
         merge_tail(store, scratch, path, entry, value.len());
     }
-    append_tail(store, scratch, path, entry, (target, value));
+    append_tail(store, path, entry, (target, value));
 }
 
 /// Writes `edge` at the end of the tail of the leaf of `path` (whose entry is `entry`), which has
@@ -2504,7 +2557,6 @@ fn put_in_tail<M: Memory>(
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>
     requires
         old(store).wf(),
-        old(scratch).ready(),
         hub_ok(old(store), top, count, edge.1@.len() as int),
         path_ok(old(store), top, path),
         *old(entry) == entry_in(old(store), path.directory as int, path.leaf as int),
@@ -2516,7 +2568,6 @@ fn put_in_tail<M: Memory>(
         final(store).id() == old(store).id(),
         final(store).spare() == old(store).spare(),
         records_kept(final(store), old(store)),
-        final(scratch).ready(),
         hub_ok(final(store), top, count + 1, edge.1@.len() as int),
         hub_edges(final(store), top, edge.1@.len() as int).to_multiset()
             == hub_edges(old(store), top, edge.1@.len() as int).to_multiset().insert((edge.0, edge.1@)),
@@ -2525,13 +2576,7 @@ fn put_in_tail<M: Memory>(
         path_ok(final(store), top, path),
         *final(entry) == entry_in(final(store), path.directory as int, path.leaf as int),
 ))]
-fn append_tail<M: Memory>(
-    store: &mut Store<M>,
-    scratch: &mut Scratch,
-    path: Path,
-    entry: &mut Entry,
-    edge: (u32, &[u8]),
-) {
+fn append_tail<M: Memory>(store: &mut Store<M>, path: Path, entry: &mut Entry, edge: (u32, &[u8])) {
     let width = edge.1.len();
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -2550,7 +2595,7 @@ fn append_tail<M: Memory>(
     }
     let slot = entry.len();
     let arrays = (entry.leaf, values_of(entry.leaf, width));
-    insert_at(store, scratch, arrays, (slot, slot), edge);
+    append_at(store, arrays, slot, edge);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost mid = *store;
@@ -2684,19 +2729,7 @@ fn merge_tail<M: Memory>(
     let first = tail[0].0;
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_tail_named(targets@, (sorted as int, len as int), tail0, tail@);
-        assert(targets@.subrange(0, 4 * n) =~= targets@);
-        assert(w * sorted <= w * n) by (nonlinear_arith) requires sorted <= n, 0 <= w;
-        assert forall|i: int| 0 <= i < n implies #[trigger] key_of(targets@, i) == word_of(&before, e0.leaf + 4 * i) by {
-            lemma_read_key(targets@, before.owned(), e0.leaf as int, 4 * n, i);
-        }
-        assert(w > 0 ==> values@ == bytes_of(before.owned(), leaf_arrays(e0.leaf, w).1 as nat, (len * width) as nat));
-        assert(len * width == w * n && (w == 0 ==> w * n == 0)) by (nonlinear_arith) requires len == n, width == w;
-        assert(values@ =~= bytes_of(before.owned(), leaf_arrays(e0.leaf, w).1 as nat, (w * n) as nat));
-        assert forall|k: int| 0 <= k < tail@.len() implies holds(values@, w, #[trigger] tail@[k].1 as int) by {
-            let i = tail@[k].1 as int;
-            assert(w * i + w <= w * n) by (nonlinear_arith) requires 0 <= i < n, 0 <= w;
-        }
+        lemma_tail_read(&before, e0, w, (targets@, values@), (tail0, tail@));
     }
     let start = merge::first_above(targets, sorted, first);
     #[cfg(verus_keep_ghost)]
