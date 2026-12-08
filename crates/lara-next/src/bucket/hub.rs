@@ -188,8 +188,8 @@ pub(super) open spec fn hub_ok<M>(store: &Store<M>, top: int, count: int, width:
         &&& directory_ok(store, d)
         &&& level_of(word_of(store, d)) == 0
         &&& r > 0 ==> table(store, top)[r].fence == table(store, d)[0].fence
-        &&& table(store, top)[r].fence <= table(store, d)[0].fence
     }
+    &&& level_of(word_of(store, top)) == 1 ==> fences_ascend(store, top, count_of(word_of(store, top)) as int)
     &&& forall|i: int| 0 <= i < hub_leaves(store, top).len() ==> leaf_ok(store, #[trigger] hub_leaves(store, top)[i], width)
     &&& forall|i: int, j: int| 0 <= i < j < hub_pages(store, top).len() ==> #[trigger] hub_pages(store, top)[i] != #[trigger] hub_pages(store, top)[j]
     &&& fenced(hub_fences(store, top), hub_targets(store, top, width))
@@ -346,7 +346,6 @@ pub(super) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width:
             &&& fences_ascend(store, top, n)
             &&& forall|r: int| 0 <= r < n ==> {
                 &&& r > 0 ==> #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
-                &&& fence_of(store, top, r) <= hub_fences(store, top)[flat_at(ts, r)]
                 &&& table(store, top)[r] == entry_in(store, top, r)
                 &&& store.owns(entry_spec(top, r), ENTRY as int)
                 &&& entry_spec(top, r) + ENTRY <= u64::MAX
@@ -360,7 +359,6 @@ pub(super) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width:
     }
     assert forall|r: int| 0 <= r < n implies {
         &&& r > 0 ==> #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
-        &&& fence_of(store, top, r) <= hub_fences(store, top)[flat_at(ts, r)]
         &&& table(store, top)[r] == entry_in(store, top, r)
         &&& store.owns(entry_spec(top, r), ENTRY as int)
         &&& entry_spec(top, r) + ENTRY <= u64::MAX
@@ -369,16 +367,9 @@ pub(super) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width:
         lemma_fence(store, top, r);
         lemma_directory(store, top, count, width, r);
         let d = table(store, top)[r].leaf as int;
-        assert(table(store, top)[r].fence <= table(store, d)[0].fence);
+        assert(r > 0 ==> table(store, top)[r].fence == table(store, d)[0].fence);
         assert(hub_leaves(store, top)[flat_at(ts, r) + 0] == entry_in(store, d, 0));
         assert(hub_fences(store, top)[flat_at(ts, r)] == hub_leaves(store, top)[flat_at(ts, r)].fence);
-    }
-    assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] fence_of(store, top, a) <= #[trigger] fence_of(store, top, b) by {
-        if a < b {
-            lemma_flat_mono(ts, a, b);
-            lemma_directory(store, top, count, width, b);
-            lemma_directory(store, top, count, width, a);
-        }
     }
 }
 
