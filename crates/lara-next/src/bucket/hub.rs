@@ -12,10 +12,12 @@
 //! root page, which lists directories the same way (each with the fence of its first leaf); a
 //! directory page's third byte is its level, 0 for leaves and 1 for directories.
 
+use super::fence::entry_for;
+use super::run::remove_at;
 use super::search::{lower_bound, word};
 use super::{
     Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, index,
-    merge, page_of, remove_at, shift,
+    merge, page_of, shift,
 };
 use crate::edge::Width;
 use crate::le;
@@ -177,21 +179,6 @@ impl Entry {
     pub(super) const fn sorted(&self) -> u32 {
         self.sorted
     }
-}
-
-/// The entry of the directory at `directory` listing `count` where `target` belongs: the last
-/// whose fence is not above it, or the first.
-fn entry_for<M: Memory>(store: &Store<M>, directory: u64, count: u32, target: u32) -> u32 {
-    let (mut low, mut high) = (0, count);
-    while high - low > 1 {
-        let mid = low + (high - low) / 2;
-        if word(store, entry_at(directory, mid)) <= target {
-            low = mid;
-        } else {
-            high = mid;
-        }
-    }
-    low
 }
 
 /// Whether the hub under `top` can take a leaf more: its root has room for a directory more.
