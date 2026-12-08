@@ -466,6 +466,20 @@ pub(crate) open spec fn made<M>(after: &Store<M>, before: &Store<M>, labels: &La
     }
 }
 
+/// Entry `i` of the list a tidy record's bytes `rb` name is the graph's.
+proof fn lemma_entry_owned<M>(store: &Store<M>, rb: Seq<u8>, i: int)
+    requires
+        shape_of(rb) == LIST,
+        list_ok(store, rb),
+        0 <= i < len_of(rb),
+    ensures
+        store.owns(base_of(rb) + STRIDE * i, FULL as int),
+        base_of(rb) + STRIDE * i + FULL <= base_of(rb) + size_of(rb[2] as int),
+{
+    assert(STRIDE * i + FULL <= STRIDE * len_of(rb)) by (nonlinear_arith)
+        requires 0 <= i < len_of(rb), STRIDE == 24, FULL == 23;
+}
+
 impl Record {
     /// The node whose record it is.
     pub(crate) closed spec fn node_of(&self) -> int {
@@ -533,6 +547,60 @@ impl Record {
             implies b.head_of() == heads[i] by {
             assert(b.head_of().fits(slot));
             Head::lemma_unique(b.head_of(), heads[i], slot, bytes);
+        }
+    }
+
+    /// The heads of a tidy node are the buckets its record names and holds: each is named and
+    /// held at its place, and any bucket named and held is one of them.
+    pub(crate) proof fn lemma_heads<M>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>)
+        requires
+            self.read_from(store),
+            tidy(store, labels, self.node_of(), heads),
+        ensures
+            self.lists_owned(store),
+            forall|i: int| 0 <= i < heads.len() ==> {
+                &&& self.names(#[trigger] places(store, self.node_of())[i])
+                &&& held(store, self.node_of(), Bucket::of(places(store, self.node_of())[i], heads[i]))
+            },
+            forall|b: Bucket| self.names(b.place_of()) && #[trigger] held(store, self.node_of(), b)
+                ==> exists|i: int| 0 <= i < heads.len() && places(store, self.node_of())[i] == b.place_of()
+                    && heads[i] == b.head_of(),
+    {
+        let node = self.node@;
+        let rb = store.record_bytes(node);
+        let ps = places(store, node);
+        assert(self.bytes@[0] == rb[0] && self.bytes@[1] == rb[1] && self.bytes@[2] == rb[2]);
+        assert(window(self.bytes@, 8, 8) == window(rb, 8, 8));
+        assert(shape_of(self.bytes@) == shape_of(rb));
+        if shape_of(rb) == LIST {
+            assert(STRIDE * len_of(rb) <= size_of(rb[2] as int));
+        }
+        assert forall|i: int| 0 <= i < heads.len() implies {
+            &&& self.names(#[trigger] places(store, self.node_of())[i])
+            &&& held(store, self.node_of(), Bucket::of(places(store, self.node_of())[i], heads[i]))
+        } by {
+            assert(entry_ok(store, labels, node, heads, i));
+            Bucket::lemma_of(ps[i], heads[i]);
+            if shape_of(rb) == LIST {
+                assert(ps[i] == entry_at(base_of(rb), i));
+                lemma_entry_owned(store, rb, i);
+            }
+        }
+        assert forall|b: Bucket| self.names(b.place_of()) && #[trigger] held(store, node, b)
+            implies exists|i: int| 0 <= i < heads.len() && ps[i] == b.place_of() && heads[i] == b.head_of() by {
+            let place = b.place_of();
+            let i = if shape_of(rb) == LIST {
+                choose|i: int| 0 <= i < len_of(rb) && place == #[trigger] entry_at(base_of(rb), i)
+            } else if shape_of(rb) == TWO && place == (Place::Record { from: 12, slot: Slot::Compact, at: self.at }) {
+                1
+            } else {
+                0
+            };
+            assert(ps[i] == place);
+            assert(entry_ok(store, labels, node, heads, i));
+            let slot = place.slot_of();
+            assert(b.head_of().fits(slot));
+            Head::lemma_unique(b.head_of(), heads[i], slot, bytes_at(store, node, place));
         }
     }
 
