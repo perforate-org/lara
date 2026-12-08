@@ -382,6 +382,69 @@ pub(super) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width:
     }
 }
 
+/// Replacing leaf `l` of directory `r` replaces leaf `flat_at(tables, r) + l` of them all.
+pub(super) proof fn lemma_flat_update<A>(tables: Seq<Seq<A>>, r: int, l: int, x: A)
+    requires
+        0 <= r < tables.len(),
+        0 <= l < tables[r].len(),
+    ensures
+        tables.update(r, tables[r].update(l, x)).flatten()
+            == tables.flatten().update(tables.take(r).flatten().len() + l, x),
+        tables.update(r, tables[r].update(l, x)).take(r).flatten().len() == tables.take(r).flatten().len(),
+    decreases r,
+{
+    let after = tables.update(r, tables[r].update(l, x));
+    if r == 0 {
+        assert(after.drop_first() =~= tables.drop_first());
+        assert(tables.take(0) =~= Seq::<Seq<A>>::empty());
+        assert(after.take(0) =~= Seq::<Seq<A>>::empty());
+        assert(after.flatten() =~= tables.flatten().update(l, x));
+    } else {
+        let rest = tables.drop_first();
+        lemma_flat_update(rest, r - 1, l, x);
+        assert(after.drop_first() =~= rest.update(r - 1, rest[r - 1].update(l, x)));
+        assert(tables.take(r).drop_first() =~= rest.take(r - 1));
+        assert(after.take(r).drop_first() =~= rest.update(r - 1, rest[r - 1].update(l, x)).take(r - 1));
+        assert(after.flatten() =~= tables.flatten().update(tables.take(r).flatten().len() + l, x));
+    }
+}
+
+/// The multiset of the edges of sequences of edges with sequence `i` replaced by `x`.
+pub(super) proof fn lemma_flat_multiset<A>(seqs: Seq<Seq<A>>, i: int, x: Seq<A>)
+    requires
+        0 <= i < seqs.len(),
+    ensures
+        seqs.update(i, x).flatten().to_multiset().add(seqs[i].to_multiset())
+            == seqs.flatten().to_multiset().add(x.to_multiset()),
+    decreases i,
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    let after = seqs.update(i, x);
+    let (rest, rest_after) = (seqs.drop_first(), after.drop_first());
+    assert(seqs.flatten() == seqs[0] + rest.flatten());
+    assert(after.flatten() == after[0] + rest_after.flatten());
+    vstd::seq_lib::lemma_multiset_commutative(seqs[0], rest.flatten());
+    vstd::seq_lib::lemma_multiset_commutative(after[0], rest_after.flatten());
+    let (m0, mr) = (seqs[0].to_multiset(), rest.flatten().to_multiset());
+    if i == 0 {
+        assert(rest_after =~= rest);
+        assert(after.flatten().to_multiset() == x.to_multiset().add(mr));
+        assert(x.to_multiset().add(mr).add(m0) =~= m0.add(mr).add(x.to_multiset()));
+    } else {
+        lemma_flat_multiset(rest, i - 1, x);
+        assert(rest_after =~= rest.update(i - 1, x));
+        let ma = rest_after.flatten().to_multiset();
+        assert(ma.add(rest[i - 1].to_multiset()) == mr.add(x.to_multiset()));
+        assert(after.flatten().to_multiset() == m0.add(ma));
+        assert(rest[i - 1] == seqs[i]);
+        let (ms, mx) = (seqs[i].to_multiset(), x.to_multiset());
+        assert forall|v: A| #[trigger] m0.add(ma).add(ms).count(v) == m0.add(mr).add(mx).count(v) by {
+            assert(ma.add(ms).count(v) == mr.add(mx).count(v));
+        }
+        assert(m0.add(ma).add(ms) =~= m0.add(mr).add(mx));
+    }
+}
+
 /// The fence of entry `i` of a directory is the word that starts it.
 pub(super) proof fn lemma_fence<M>(store: &Store<M>, d: int, i: int)
     requires
