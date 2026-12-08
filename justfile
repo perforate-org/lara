@@ -48,7 +48,8 @@ verus:
 
 # Verus proofs of `lara-next`'s store: linear span tokens keep every extent disjoint, the page and
 # slab free lists and the node table match the memory's bytes, and every write is checked for
-# room before it starts; a hub leaf's merge keeps it sorted and keeps its edges, and searches of a
+# room before it starts, and a checked open that reads them all back proves the store well formed
+# with nothing taken on trust; a hub leaf's merge keeps it sorted and keeps its edges, and searches of a
 # sorted run find the first target not below the one sought; inserting into or removing from a
 # sorted run keeps it ascending and changes its multiset by that edge alone. Verifies `lara-graph` first (a dependency of the feature).
 verus-next:

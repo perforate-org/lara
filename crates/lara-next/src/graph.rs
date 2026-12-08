@@ -56,6 +56,22 @@ impl<M: Memory> Graph<M> {
         Ok(Self::with(store, labels))
     }
 
+    /// The graph a memory holds, checked through: unlike [`Self::open`], nothing is taken on
+    /// trust. Every free list and the node table are read and checked, so a memory that another
+    /// program wrote, or that changed since [`Self::into_memory`] gave it back, opens only if
+    /// the store's structures in it are sound. It reads every page those structures hold, and
+    /// takes one byte of the heap for every 128 of the memory while it runs.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenError::NotAGraph`] when the memory does not hold one, [`OpenError::Corrupt`] when its
+    /// header is inconsistent or its structures overlap, name the header, or run past the memory.
+    pub fn open_checked(memory: M) -> Result<Self, OpenError> {
+        let store = Store::open_checked(memory)?;
+        let labels = Labels::load(&store);
+        Ok(Self::with(store, labels))
+    }
+
     fn with(store: Store<M>, labels: Labels) -> Self {
         Self {
             store,
