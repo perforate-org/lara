@@ -17,6 +17,8 @@ use crate::store::{Class, PAGE, Store};
 use alloc::vec;
 use alloc::vec::Vec;
 use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 mod array;
 mod head;
@@ -24,6 +26,7 @@ mod hub;
 mod inline;
 mod merge;
 mod read;
+mod run;
 mod search;
 
 pub(crate) use head::{FULL, Slot};
@@ -70,6 +73,7 @@ enum Tier {
 }
 
 /// Buffers a write moves bytes through: a bucket's array or a leaf, targets and values.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 pub(crate) struct Scratch {
     one: Vec<u8>,
     two: Vec<u8>,
@@ -305,7 +309,7 @@ impl Bucket {
                 .and_then(|i| u32::try_from(i).ok())
                 .map(Spot::Index),
             Tier::Array { count, at, .. } => {
-                array::find(store, at, u32::from(count), target).map(Spot::Index)
+                run::find(store, at, u32::from(count), target).map(Spot::Index)
             }
             Tier::Hub { directory, .. } => hub::find(store, directory, target),
         }
@@ -324,67 +328,6 @@ fn shift<M: Memory>(store: &mut Store<M>, buffer: &mut [u8], from: u64, to: u64,
     {
         store.read(from, bytes);
         store.write(to, bytes);
-    }
-}
-
-/// Inserts `target` and `value` at index `i` of the `count` edges of the arrays at `targets` and
-/// `values`, moving the later ones up.
-fn insert_at<M: Memory>(
-    store: &mut Store<M>,
-    scratch: &mut Scratch,
-    (targets, values): (u64, u64),
-    (count, i): (u32, u32),
-    (target, value): (u32, &[u8]),
-) {
-    let (from, rest) = (u64::from(i), index(count - i));
-    let width = value.len();
-    shift(
-        store,
-        &mut scratch.one,
-        targets + from * 4,
-        targets + from * 4 + 4,
-        rest * 4,
-    );
-    store.write(targets + from * 4, &target.to_le_bytes());
-    if width > 0 {
-        let w = u64::try_from(width).unwrap_or(0);
-        shift(
-            store,
-            &mut scratch.one,
-            values + from * w,
-            values + (from + 1) * w,
-            rest * width,
-        );
-        store.write(values + from * w, value);
-    }
-}
-
-/// Removes edge `i` of the `count` edges of the arrays at `targets` and `values`, moving the later
-/// ones down.
-fn remove_at<M: Memory>(
-    store: &mut Store<M>,
-    scratch: &mut Scratch,
-    (targets, values): (u64, u64),
-    (count, i): (u32, u32),
-    width: usize,
-) {
-    let (from, rest) = (u64::from(i), index(count - i - 1));
-    shift(
-        store,
-        &mut scratch.one,
-        targets + (from + 1) * 4,
-        targets + from * 4,
-        rest * 4,
-    );
-    if width > 0 {
-        let w = u64::try_from(width).unwrap_or(0);
-        shift(
-            store,
-            &mut scratch.one,
-            values + (from + 1) * w,
-            values + from * w,
-            rest * width,
-        );
     }
 }
 

@@ -1,17 +1,11 @@
 //! Array buckets: a sorted array in one slab extent, `[targets; cap][values; cap]`.
 
-use super::search::{lower_bound, word};
-use super::{ARRAY_MAX, Bucket, Scratch, Spot, Tier, index, insert_at, remove_at};
+use super::run;
+use super::{ARRAY_MAX, Bucket, Scratch, Spot, Tier, index};
 use crate::edge::Width;
 use crate::le;
 use crate::store::{Class, Store};
 use lara_graph::Memory;
-
-/// Arrays this short are read whole when searched.
-const SCAN: u32 = 32;
-
-/// Bytes of [`SCAN`] targets.
-const SCAN_BYTES: usize = 128;
 
 /// How many edges an extent of `class` holds with values of `width` bytes.
 pub(super) fn cap(class: Class, width: usize) -> u32 {
@@ -31,32 +25,6 @@ pub(super) fn value_at(class: Class, at: u64, i: u32, width: usize) -> u64 {
 /// How many edges an array holds before its bucket becomes a hub.
 pub(super) fn most(width: usize) -> u32 {
     ARRAY_MAX.min(cap(Class::PAGE, width))
-}
-
-/// The index of an edge to `target` among the `count` sorted targets at `at`, if there is one.
-pub(super) fn find<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> Option<u32> {
-    if count <= SCAN {
-        let mut bytes = [0; SCAN_BYTES];
-        let bytes = bytes.get_mut(..index(count) * 4)?;
-        store.read(at, bytes);
-        return le::words(bytes)
-            .position(|t| t == target)
-            .and_then(|i| u32::try_from(i).ok());
-    }
-    let i = lower_bound(store, at, count, target);
-    (i < count && word(store, at + u64::from(i) * 4) == target).then_some(i)
-}
-
-/// Where `target` goes among the `count` sorted targets at `at`: after every one not above it.
-fn position_for<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
-    if count <= SCAN {
-        let mut bytes = [0; SCAN_BYTES];
-        let bytes = bytes.get_mut(..index(count) * 4).unwrap_or_default();
-        store.read(at, bytes);
-        let after = le::words(bytes).take_while(|&t| t <= target).count();
-        return u32::try_from(after).unwrap_or(count);
-    }
-    lower_bound(store, at, count, target)
 }
 
 impl Bucket {
@@ -79,13 +47,12 @@ impl Bucket {
             self.insert_hub(store, scratch, target, value);
             return;
         }
-        let i = position_for(store, at, n, target);
         if n < cap(class, width) {
-            insert_at(
+            run::insert_sorted(
                 store,
                 scratch,
                 (at, values_of(class, at, width)),
-                (n, i),
+                n,
                 (target, value),
             );
             self.head.tier = Tier::Array {
@@ -97,6 +64,7 @@ impl Bucket {
             let Some(larger) = class.larger() else {
                 return;
             };
+            let i = run::position_for(store, at, n, target);
             let moved = grown(store, scratch, (class, at, n), larger, (i, target, value));
             store.give(class, at);
             self.head.tier = Tier::Array {
@@ -120,7 +88,7 @@ impl Bucket {
             return;
         };
         let w = width.len();
-        remove_at(
+        run::remove_index(
             store,
             scratch,
             (at, values_of(class, at, w)),

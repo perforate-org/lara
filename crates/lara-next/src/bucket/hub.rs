@@ -12,10 +12,11 @@
 //! root page, which lists directories the same way (each with the fence of its first leaf); a
 //! directory page's third byte is its level, 0 for leaves and 1 for directories.
 
+use super::run::remove_at;
 use super::search::{lower_bound, word};
 use super::{
     Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, index,
-    merge, page_of, remove_at, shift,
+    merge, page_of, shift,
 };
 use crate::edge::Width;
 use crate::le;
