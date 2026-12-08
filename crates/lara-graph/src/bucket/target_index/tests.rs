@@ -94,6 +94,8 @@ fn check_target(
         assert_eq!(rank(view, root, target, block + 1), seen);
     }
     assert_eq!(nth(view, root, target, seen), Nth::Past(seen));
+    // A rank far past the target's units, past the tree's too, is past them.
+    assert_eq!(nth(view, root, target, u32::MAX), Nth::Past(seen));
     assert_eq!(rank(view, root, target, u32::MAX), seen);
     let last = model
         .range((target, 0)..=(target, u32::MAX))

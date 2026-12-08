@@ -17,6 +17,7 @@
 //! only the tree keeps every operation's cost bounded the same way whatever the targets look like.
 
 mod bits;
+mod counted;
 mod leaf;
 mod tree;
 pub(crate) mod young;
@@ -50,6 +51,7 @@ pub(crate) const PAGES_PER_CHANGE: u32 = crate::store::scale::Scale::pick(64, 8)
 
 /// `count` live entries to `target` among the positions of `block`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) struct Posting {
     pub(crate) target: u32,
     pub(crate) block: u32,

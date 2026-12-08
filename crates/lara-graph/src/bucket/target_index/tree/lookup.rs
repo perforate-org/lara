@@ -1,37 +1,97 @@
 //! Reading the tree: rank and selection by count, and walking it whole.
+//!
+//! [`count_before`] and [`select`] are proved by Verus against the postings under the root
+//! (`model`), for a well-formed tree; the leaves' own answers and the reads of a node's fields are
+//! trusted.
 
 use super::Root;
-use super::node::{child_of, children, count_at, each_count, node_len, page_at, read_into};
+#[cfg(verus_keep_ghost)]
+use super::model::{
+    formed, kid_postings, leaf_of, lemma_descend_before, lemma_descend_picks, lemma_kid,
+    lemma_sums, lemma_sums_grow, postings,
+};
+use super::node::{child_of, children, node_len, page_at, pick_child, read_into, sum_to};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::target_index::counted::{
+    before, lemma_before_bound, lemma_picks_bound, picks, units,
+};
 use crate::bucket::target_index::{Posting, leaf};
 use crate::store::memory::Memory;
 use crate::store::page_store::{Extent, PageId, PageStore, Pages};
 #[cfg(test)]
 use alloc::vec::Vec;
-use core::ops::ControlFlow;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// The total count of the postings before `key`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        formed(view.spec_bytes(), root.page.spec_get(), root.depth as nat),
+        units(postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat)) <= u32::MAX,
+    ensures
+        r as nat == before(postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat), key),
+))]
 pub(crate) fn count_before<M: Memory>(view: &Pages<'_, M>, root: Root, key: (u32, u32)) -> u32 {
-    let mut before = 0;
+    let mut sum = 0;
     let mut page = root.page;
     let mut total = None;
-    for _ in 0..root.depth {
+    let mut level = root.depth;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            formed(view.spec_bytes(), page.spec_get(), level as nat),
+            sum as nat + before(postings(view.spec_bytes(), page.spec_get(), level as nat), key)
+                == before(postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat), key),
+            sum as nat + units(postings(view.spec_bytes(), page.spec_get(), level as nat)) <= u32::MAX,
+            total matches Some(t) ==> t as nat == units(postings(view.spec_bytes(), page.spec_get(), level as nat)),
+        decreases
+            level,
+    ))]
+    while level > 0 {
         let n = node_len(view, page);
         let i = child_of(view, page, n, key);
-        each_count(view, page, i + 1, |j, count| {
-            if j < i {
-                before += count;
-            } else {
-                total = Some(count);
-            }
-            ControlFlow::<()>::Continue(())
-        });
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let b = view.spec_bytes();
+            let d = level as nat;
+            lemma_sums(b, page.spec_get(), d, n as nat);
+            lemma_sums_grow(b, page.spec_get(), (i + 1) as nat, n as nat);
+            lemma_descend_before(b, page.spec_get(), d, key, i as int);
+        }
+        let (counted, count) = sum_to(view, page, i);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let b = view.spec_bytes();
+            let d = level as nat;
+            lemma_kid(b, page.spec_get(), d, i as int);
+        }
+        sum += counted;
+        total = Some(count);
         page = page_at(view, page, i);
+        level -= 1;
     }
-    let read = |offset, buf: &mut [u8]| read_into(view, page, offset, buf);
-    before + leaf::count_before(&read, key, total)
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_before_bound(leaf_of(view.spec_bytes(), page.spec_get()), key);
+    }
+    sum + leaf_before(view, page, key, total)
 }
 
 /// The posting holding the `rank`-th unit of count overall (0-based), with the rank within it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        formed(view.spec_bytes(), root.page.spec_get(), root.depth as nat),
+        units(postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat)) <= u32::MAX,
+    ensures
+        r is Some <==> (rank as nat) < units(postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat)),
+        r matches Some((p, within)) ==> picks(
+            postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat),
+            rank as nat,
+            p,
+            within as nat,
+        ),
+))]
 pub(crate) fn select<M: Memory>(
     view: &Pages<'_, M>,
     root: Root,
@@ -40,207 +100,84 @@ pub(crate) fn select<M: Memory>(
     let mut left = rank;
     let mut page = root.page;
     let mut total = None;
-    for _ in 0..root.depth {
+    let mut level = root.depth;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            formed(view.spec_bytes(), page.spec_get(), level as nat),
+            left <= rank,
+            units(postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat)) <= u32::MAX,
+            (rank - left) as nat + units(postings(view.spec_bytes(), page.spec_get(), level as nat))
+                <= units(postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat)),
+            (left as nat) < units(postings(view.spec_bytes(), page.spec_get(), level as nat))
+                <==> (rank as nat) < units(postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat)),
+            forall|p: Posting, w: nat| picks(postings(view.spec_bytes(), page.spec_get(), level as nat), left as nat, p, w)
+                ==> picks(postings(view.spec_bytes(), root.page.spec_get(), root.depth as nat), rank as nat, p, w),
+            total matches Some(t) ==> t as nat == units(postings(view.spec_bytes(), page.spec_get(), level as nat)),
+        decreases
+            level,
+    ))]
+    while level > 0 {
         let n = node_len(view, page);
-        let next = each_count(view, page, n, |i, count| {
-            if left < count {
-                total = Some(count);
-                ControlFlow::Break(i)
-            } else {
-                left -= count;
-                ControlFlow::Continue(())
-            }
-        });
-        page = page_at(view, page, next?);
-    }
-    let read = |offset, buf: &mut [u8]| read_into(view, page, offset, buf);
-    leaf::select(&read, left, total)
-}
-
-/// Where the `k`-th (0-based) unit of count among a target's postings is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Nth {
-    /// In this posting, at this rank within it.
-    At(Posting, u32),
-    /// Past them: the target's postings hold this many units in all.
-    Past(u32),
-}
-
-/// The `k`-th unit of count among `target`'s postings. Usually one descent: the walk of the leaf
-/// where they start, or, for a target with many postings there, the leaf's segment totals; a
-/// target whose postings run on into the next leaf is counted from the root.
-pub(crate) fn nth<M: Memory>(view: &Pages<'_, M>, root: Root, target: u32, k: u32) -> Nth {
-    let mut left = k;
-    let mut found = None;
-    let walked = walk_target(view, root, target, |p| {
-        found = if p.target != target {
-            Some(Nth::Past(k - left))
-        } else if left < p.count {
-            Some(Nth::At(p, left))
-        } else {
-            left -= p.count;
-            None
-        };
-        found.is_some()
-    });
-    let local = match (found, walked) {
-        (Some(nth), _) => Some(nth),
-        (None, Walked::Whole) => Some(Nth::Past(k - left)),
-        (None, Walked::RanOff) => None,
-        (None, Walked::Long(leaf)) => {
-            let read = |offset, buf: &mut [u8]| read_into(view, leaf.page, offset, buf);
-            let first = leaf::count_before(&read, (target, 0), leaf.total);
-            let past =
-                || Nth::Past(leaf::count_before(&read, (target, u32::MAX), leaf.total) - first);
-            match leaf::select(&read, first + k, leaf.total) {
-                Some((p, within)) if p.target == target => Some(Nth::At(p, within)),
-                Some(_) => Some(past()),
-                None => (leaf.after == After::End).then(past),
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_sums(view.spec_bytes(), page.spec_get(), level as nat, n as nat);
+        }
+        let (i, within, count) = pick_child(view, page, n, left)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let b = view.spec_bytes();
+            let d = level as nat;
+            let here = page.spec_get();
+            lemma_sums_grow(b, here, (i + 1) as nat, n as nat);
+            lemma_kid(b, here, d, i as int);
+            assert forall|p: Posting, w: nat| picks(kid_postings(b, here, d, i as int), within as nat, p, w)
+                implies picks(postings(b, root.page.spec_get(), root.depth as nat), rank as nat, p, w) by {
+                lemma_descend_picks(b, here, d, i as int, within as nat, p, w);
             }
         }
-    };
-    local.unwrap_or_else(|| {
-        let first = count_before(view, root, (target, 0));
-        match select(view, root, first + k) {
-            Some((p, within)) if p.target == target => Nth::At(p, within),
-            Some(_) | None => Nth::Past(count_before(view, root, (target, u32::MAX)) - first),
-        }
-    })
-}
-
-/// The units of count among `target`'s postings in blocks before `block`. Usually one descent, as
-/// for [`nth`].
-pub(crate) fn rank<M: Memory>(view: &Pages<'_, M>, root: Root, target: u32, block: u32) -> u32 {
-    let mut sum = 0;
-    let walked = walk_target(view, root, target, |p| {
-        let done = (p.target, p.block) >= (target, block);
-        if !done {
-            sum += p.count;
-        }
-        done
-    });
-    let local = match walked {
-        Walked::Whole => Some(sum),
-        Walked::RanOff => None,
-        Walked::Long(leaf) => {
-            let read = |offset, buf: &mut [u8]| read_into(view, leaf.page, offset, buf);
-            let before = leaf::count_before(&read, (target, block), leaf.total);
-            // All of a leaf before the key, unless it is the last: the key may lie further on.
-            (leaf.after == After::End || leaf.total != Some(before))
-                .then(|| before - leaf::count_before(&read, (target, 0), leaf.total))
-        }
-    };
-    local.unwrap_or_else(|| {
-        count_before(view, root, (target, block)) - count_before(view, root, (target, 0))
-    })
-}
-
-/// The last block where `target` has a unit of count, if any. Usually one descent, as for
-/// [`nth`].
-pub(crate) fn last_block<M: Memory>(view: &Pages<'_, M>, root: Root, target: u32) -> Option<u32> {
-    let mut last = None;
-    let walked = walk_target(view, root, target, |p| {
-        if p.target != target {
-            return true;
-        }
-        if p.count > 0 {
-            last = Some(p.block);
-        }
-        false
-    });
-    let local = match walked {
-        Walked::Whole => Some(last),
-        Walked::RanOff => None,
-        Walked::Long(leaf) => {
-            let read = |offset, buf: &mut [u8]| read_into(view, leaf.page, offset, buf);
-            let end = leaf::count_before(&read, (target, u32::MAX), leaf.total);
-            // All of a leaf before the target's end, unless it is the last: it may go on.
-            (leaf.after == After::End || leaf.total != Some(end)).then(|| {
-                (end > leaf::count_before(&read, (target, 0), leaf.total))
-                    .then(|| leaf::select(&read, end - 1, leaf.total).map(|(p, _)| p.block))
-                    .flatten()
-            })
-        }
-    };
-    local.unwrap_or_else(|| {
-        let end = count_before(view, root, (target, u32::MAX));
-        if end == count_before(view, root, (target, 0)) {
-            return None;
-        }
-        select(view, root, end - 1).map(|(p, _)| p.block)
-    })
-}
-
-/// Postings a walk decodes before it turns to the leaf's segment totals: a full segment's worth.
-/// A target with many postings in a leaf is then found in a few segment reads rather than posting
-/// by posting, which cost about 250K instructions to pair an edge of a hub with 64 targets in turn
-/// (`counterpart_parallel_*`).
-const WALK_POSTINGS: u32 = 48;
-
-/// The leaf where a target's postings start.
-struct InLeaf {
-    page: PageId,
-    /// Its total, when its parent lists it (not for a root leaf).
-    total: Option<u32>,
-    after: After,
-}
-
-/// What follows a leaf in the tree.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum After {
-    /// Nothing: it is the last leaf, so a target's postings end in it.
-    End,
-    /// More leaves, where a target's postings may go on.
-    MoreLeaves,
-}
-
-/// How far a walk of a target's postings got.
-enum Walked {
-    /// `f` stopped it, or the leaf ended and is the last: it saw all it needed.
-    Whole,
-    /// The leaf ended and is not the last: the postings may go on in the next.
-    RanOff,
-    /// It passed [`WALK_POSTINGS`] postings first: the leaf's totals answer faster.
-    Long(InLeaf),
-}
-
-/// Calls `f` with the postings from `target`'s first on, in the leaf where they start, until it
-/// returns true or [`WALK_POSTINGS`] have gone by.
-fn walk_target<M: Memory>(
-    view: &Pages<'_, M>,
-    root: Root,
-    target: u32,
-    mut f: impl FnMut(Posting) -> bool,
-) -> Walked {
-    let key = (target, 0);
-    let mut page = root.page;
-    let mut last = true;
-    // The leaf's place in its parent, to read its total only if the walk turns to the totals.
-    let mut parent = None;
-    for _ in 0..root.depth {
-        let n = node_len(view, page);
-        let i = child_of(view, page, n, key);
-        last &= i + 1 == n;
-        parent = Some((page, i));
+        left = within;
+        total = Some(count);
         page = page_at(view, page, i);
+        level -= 1;
     }
+    leaf_select(view, page, left, total)
+}
+
+/// The leaf's count before `key` (`leaf::count_before`). Trusted: the leaf code.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        total matches Some(t) ==> t as nat == units(leaf_of(view.spec_bytes(), page.spec_get())),
+    ensures
+        r as nat == before(leaf_of(view.spec_bytes(), page.spec_get()), key),
+))]
+pub(super) fn leaf_before<M: Memory>(
+    view: &Pages<'_, M>,
+    page: PageId,
+    key: (u32, u32),
+    total: Option<u32>,
+) -> u32 {
     let read = |offset, buf: &mut [u8]| read_into(view, page, offset, buf);
-    let mut seen = 0;
-    let mut long = false;
-    let stopped = leaf::walk_from(&read, key, |p| {
-        seen += 1;
-        long = seen > WALK_POSTINGS;
-        long || f(p)
-    });
-    match (long, stopped || last) {
-        (true, _) => Walked::Long(InLeaf {
-            page,
-            total: parent.map(|(node, i)| count_at(view, node, i)),
-            after: if last { After::End } else { After::MoreLeaves },
-        }),
-        (false, true) => Walked::Whole,
-        (false, false) => Walked::RanOff,
-    }
+    leaf::count_before(&read, key, total)
+}
+
+/// The leaf's posting holding unit `rank` (`leaf::select`). Trusted: the leaf code.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        total matches Some(t) ==> t as nat == units(leaf_of(view.spec_bytes(), page.spec_get())),
+    ensures
+        r is Some <==> (rank as nat) < units(leaf_of(view.spec_bytes(), page.spec_get())),
+        r matches Some((p, within)) ==> picks(leaf_of(view.spec_bytes(), page.spec_get()), rank as nat, p, within as nat),
+))]
+pub(super) fn leaf_select<M: Memory>(
+    view: &Pages<'_, M>,
+    page: PageId,
+    rank: u32,
+    total: Option<u32>,
+) -> Option<(Posting, u32)> {
+    let read = |offset, buf: &mut [u8]| read_into(view, page, offset, buf);
+    leaf::select(&read, rank, total)
 }
 
 /// Releases every page of the tree.

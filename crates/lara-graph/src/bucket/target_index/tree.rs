@@ -30,7 +30,9 @@ mod blocks;
 mod commit;
 mod lookup;
 mod merge;
+mod model;
 mod node;
+mod target;
 
 use super::Change;
 use super::leaf;
@@ -45,7 +47,7 @@ pub(crate) use commit::{Plan, commit};
 pub(crate) use lookup::extents;
 #[cfg(test)]
 pub(crate) use lookup::postings;
-pub(crate) use lookup::{Nth, last_block, nth, rank, release};
+pub(crate) use lookup::release;
 #[cfg(test)]
 pub(crate) use lookup::{count_before, select, zeros_per_segment};
 pub(crate) use merge::{Merged, merge_step};
@@ -53,9 +55,11 @@ use node::{
     Child, FANOUT, at, child_of, children, count_at, key_at, node_len, page_at, read_into,
     write_child,
 };
+pub(crate) use target::{Nth, last_block, nth, rank};
 
 /// Where a tree is: its root page and how many internal levels lie above the leaves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
 pub(crate) struct Root {
     pub(crate) page: PageId,
     pub(crate) depth: u8,
