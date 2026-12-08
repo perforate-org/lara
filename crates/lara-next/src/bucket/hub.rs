@@ -445,6 +445,123 @@ pub(super) proof fn lemma_flat_multiset<A>(seqs: Seq<Seq<A>>, i: int, x: Seq<A>)
     }
 }
 
+/// Whether entry `e` can be written: its leaf is a page a `u32` names, and its counts fit a
+/// `u16`.
+pub(super) open spec fn entry_fits(e: Entry) -> bool {
+    &&& e.leaf % PAGE == 0
+    &&& e.leaf / PAGE <= u32::MAX
+    &&& e.sorted <= u16::MAX
+    &&& e.tail <= u16::MAX
+}
+
+/// An entry that fits reads back from its bytes as itself.
+pub(super) proof fn lemma_entry(e: Entry)
+    requires
+        entry_fits(e),
+    ensures
+        entry_bytes(e).len() == ENTRY,
+        entry_of(entry_bytes(e)) == e,
+{
+    lemma_u32();
+    le::lemma_u16();
+    let b = entry_bytes(e);
+    assert(u32_bytes(e.fence).len() == 4 && u32_bytes(page_spec(e.leaf)).len() == 4);
+    assert(u16_bytes(e.sorted as u16).len() == 2 && u16_bytes(e.tail as u16).len() == 2);
+    assert(b.subrange(0, 4) =~= u32_bytes(e.fence));
+    assert(b.subrange(4, 8) =~= u32_bytes(page_spec(e.leaf)));
+    assert(b.subrange(8, 10) =~= u16_bytes(e.sorted as u16));
+    assert(b.subrange(10, 12) =~= u16_bytes(e.tail as u16));
+    assert(page_spec(e.leaf) * PAGE == e.leaf);
+}
+
+/// `after` holds the bytes `before` holds in the page at `p`, but those in `skip`.
+pub(super) open spec fn page_kept<M>(after: &Store<M>, before: &Store<M>, p: int, skip: Set<nat>) -> bool {
+    forall|a: nat| p <= a < p + PAGE && !skip.contains(a)
+        ==> after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a]
+}
+
+/// The bytes of entry `i` of the directory at `d`.
+pub(super) open spec fn entry_set(d: int, i: int) -> Set<nat> {
+    Set::<nat>::range(entry_spec(d, i) as nat, (entry_spec(d, i) + ENTRY) as nat)
+}
+
+/// A directory whose page is kept but for entry `l` lists the same entries, with entry `l`
+/// what its bytes now say.
+proof fn lemma_table_kept<M>(after: &Store<M>, before: &Store<M>, d: int, skip: Set<nat>, l: int)
+    requires
+        directory_ok(before, d),
+        page_kept(after, before, d, skip),
+        skip == entry_set(d, l) || skip == Set::<nat>::empty(),
+        0 <= l,
+    ensures
+        word_of(after, d) == word_of(before, d),
+        forall|i: int| 0 <= i < count_of(word_of(before, d)) && (skip == Set::<nat>::empty() || i != l)
+            ==> #[trigger] entry_in(after, d, i) == entry_in(before, d, i),
+{
+    assert(bytes_of(after.owned(), d as nat, 4) =~= bytes_of(before.owned(), d as nat, 4)) by {
+        assert forall|k: int| 0 <= k < 4 implies #[trigger] bytes_of(after.owned(), d as nat, 4)[k] == bytes_of(before.owned(), d as nat, 4)[k] by {
+            assert(!skip.contains((d + k) as nat));
+        }
+    }
+    assert forall|i: int| 0 <= i < count_of(word_of(before, d)) && (skip == Set::<nat>::empty() || i != l)
+        implies #[trigger] entry_in(after, d, i) == entry_in(before, d, i) by {
+        let at = entry_spec(d, i);
+        assert(bytes_of(after.owned(), at as nat, ENTRY as nat) =~= bytes_of(before.owned(), at as nat, ENTRY as nat)) by {
+            assert forall|k: int| 0 <= k < ENTRY implies #[trigger] bytes_of(after.owned(), at as nat, ENTRY as nat)[k]
+                == bytes_of(before.owned(), at as nat, ENTRY as nat)[k] by {
+                assert(!skip.contains((at + k) as nat));
+            }
+        }
+    }
+}
+
+/// Rewriting entry `l` of directory `r` of a right hub, its directory pages otherwise kept,
+/// rewrites that leaf's entry and nothing else of the hub's shape.
+pub(super) proof fn lemma_hub_entry<M>(after: &Store<M>, before: &Store<M>, top: int, count: int, width: int, at: (int, int), e: Entry)
+    requires
+        hub_ok(before, top, count, width),
+        0 <= at.0 < tables(before, top).len(),
+        0 <= at.1 < tables(before, top)[at.0].len(),
+        entry_fits(e),
+        page_kept(after, before, directory_of(before, top, at.0), entry_set(directory_of(before, top, at.0), at.1)),
+        bytes_of(after.owned(), entry_spec(directory_of(before, top, at.0), at.1) as nat, ENTRY as nat) == entry_bytes(e),
+        forall|r: int| 0 <= r < tables(before, top).len() && r != at.0
+            ==> page_kept(after, before, #[trigger] directory_of(before, top, r), Set::empty()),
+        level_of(word_of(before, top)) == 1 ==> page_kept(after, before, top, Set::empty()),
+    ensures
+        word_of(after, top) == word_of(before, top),
+        tables(after, top) == tables(before, top).update(at.0, tables(before, top)[at.0].update(at.1, e)),
+        hub_leaves(after, top) == hub_leaves(before, top).update(flat_at(tables(before, top), at.0) + at.1, e),
+        flat_at(tables(after, top), at.0) == flat_at(tables(before, top), at.0),
+        forall|r: int| 0 <= r < tables(before, top).len() ==> #[trigger] directory_of(after, top, r) == directory_of(before, top, r),
+        level_of(word_of(before, top)) == 1 ==> table(after, top) == table(before, top),
+{
+    let (r, l) = at;
+    let ts = tables(before, top);
+    let d = directory_of(before, top, r);
+    lemma_directory(before, top, count, width, r);
+    lemma_table_kept(after, before, d, entry_set(d, l), l);
+    lemma_entry(e);
+    assert(entry_in(after, d, l) == e);
+    assert(table(after, d) =~= table(before, d).update(l, e));
+    if level_of(word_of(before, top)) == 0 {
+        assert(word_of(after, top) == word_of(before, top));
+        assert(tables(after, top) =~= ts.update(r, ts[r].update(l, e)));
+    } else {
+        lemma_table_kept(after, before, top, Set::empty(), 0);
+        assert(table(after, top) =~= table(before, top));
+        assert forall|k: int| 0 <= k < ts.len() implies #[trigger] tables(after, top)[k] == ts.update(r, ts[r].update(l, e))[k] by {
+            if k != r {
+                lemma_directory(before, top, count, width, k);
+                lemma_table_kept(after, before, directory_of(before, top, k), Set::empty(), 0);
+                assert(table(after, directory_of(before, top, k)) =~= table(before, directory_of(before, top, k)));
+            }
+        }
+        assert(tables(after, top) =~= ts.update(r, ts[r].update(l, e)));
+    }
+    lemma_flat_update(ts, r, l, e);
+}
+
 /// The fence of entry `i` of a directory is the word that starts it.
 pub(super) proof fn lemma_fence<M>(store: &Store<M>, d: int, i: int)
     requires
