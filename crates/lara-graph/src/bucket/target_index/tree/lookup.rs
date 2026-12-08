@@ -143,7 +143,8 @@ pub(crate) fn select<M: Memory>(
     leaf_select(view, page, left, total)
 }
 
-/// The leaf's count before `key` (`leaf::count_before`). Trusted: the leaf code.
+/// The leaf's count before `key` (`leaf::count_before`, proved against the segments its table
+/// lists). Trusted: those segments are `leaf_of`, and the leaf is formed.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
@@ -161,7 +162,8 @@ pub(super) fn leaf_before<M: Memory>(
     leaf::count_before(&read, key, total)
 }
 
-/// The leaf's posting holding unit `rank` (`leaf::select`). Trusted: the leaf code.
+/// The leaf's posting holding unit `rank` (`leaf::select`, proved against the segments its
+/// table lists). Trusted: those segments are `leaf_of`, and the leaf is formed.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires

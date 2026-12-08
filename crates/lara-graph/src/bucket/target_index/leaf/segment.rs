@@ -3,22 +3,21 @@
 use super::{ENTRY_BYTES, Read};
 use crate::bucket::target_index::Change;
 use crate::bucket::target_index::Posting;
-use crate::bucket::target_index::bits::{PADDING, Reader, Writer, rice_len};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::target_index::bits::{
-    byte_bits, lemma_low_bits_equal, low_bits, readable, rice_at, rice_bits,
-};
+use crate::bucket::target_index::bits::byte_bits;
+use crate::bucket::target_index::bits::{PADDING, Reader, Writer, rice_len};
 use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
-use model::{
-    bare, codable, code_of, gap_of, lemma_code_prefix, lemma_parts, lemma_unzigzag, starts, zigzag,
-};
+use model::{code_of, lemma_code_prefix, lemma_unzigzag, zigzag};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 mod model;
 mod patch;
+mod scan;
+
+use scan::{Scan, count_read, each, pick_unit, units_before};
 
 pub(super) use patch::{Lowered, Patched, lower, lower_one, raise, raise_each};
 
@@ -422,15 +421,14 @@ impl Entry {
     /// Calls `f` with each posting of `code` (from [`Self::padded`]) in order and the bit its
     /// count starts at, until it returns true.
     #[inline]
-    fn scan(&self, code: &[u8], mut f: impl FnMut(Posting, usize) -> bool) {
-        let mut reader = Reader::new(code);
-        let mut postings = Scan::new(self);
-        while postings.left() {
-            let (p, at) = postings.next(&mut reader);
-            if f(p, at) {
-                return;
-            }
-        }
+    fn scan(&self, code: &[u8], f: impl FnMut(Posting, usize) -> bool) {
+        each(self.start(), code, f);
+    }
+
+    /// A scan of the segment from its first posting.
+    #[inline]
+    const fn start(&self) -> Scan {
+        Scan::new(self.first, self.n, (self.k, self.w, self.c), self.head)
     }
 
     /// The count of posting `i`, whose count bits read `bits`.
@@ -439,21 +437,60 @@ impl Entry {
         count_read(self.c, self.head, i, bits)
     }
 
-    /// Calls `f` with the segment's postings in order, until it returns true.
+    /// Reads the segment's code onto `stack`, zero-padded, when it is short; whether it was.
     #[inline]
-    pub(super) fn walk(&self, read: Read<'_>, mut f: impl FnMut(Posting) -> bool) {
-        // A segment's code is short: read onto the stack, zero-padded, unless it is long.
-        let mut stack = [0u8; STACK_CODE + PADDING];
+    fn onto_stack(&self, read: Read<'_>, stack: &mut [u8; STACK_CODE + PADDING]) -> bool {
         match stack
             .get_mut(..self.len())
             .filter(|_| self.len() <= STACK_CODE)
         {
             Some(code) => {
                 read(self.offset, code);
-                self.scan(&stack, |p, _| f(p));
+                true
             }
-            None => self.scan(&self.padded(read), |p, _| f(p)),
+            None => false,
         }
+    }
+
+    /// Calls `g` with the segment's code, followed by zeros that let a reader load whole words.
+    #[inline]
+    fn with_code<R>(&self, read: Read<'_>, g: impl FnOnce(&[u8]) -> R) -> R {
+        // A segment's code is short: read onto the stack unless it is long.
+        let mut stack = [0u8; STACK_CODE + PADDING];
+        if self.onto_stack(read, &mut stack) {
+            g(&stack)
+        } else {
+            g(&self.padded(read))
+        }
+    }
+
+    /// Calls `f` with the segment's postings in order, until it returns true. Not through
+    /// [`Self::with_code`]: walks through its closure paid 2-3 % more on index reads.
+    #[inline]
+    pub(super) fn walk(&self, read: Read<'_>, mut f: impl FnMut(Posting) -> bool) {
+        let mut stack = [0u8; STACK_CODE + PADDING];
+        if self.onto_stack(read, &mut stack) {
+            self.scan(&stack, |p, _| f(p));
+        } else {
+            self.scan(&self.padded(read), |p, _| f(p));
+        }
+    }
+
+    /// The units of count before `key` in the segment.
+    #[inline]
+    pub(super) fn count_before(&self, read: Read<'_>, key: (u32, u32)) -> u32 {
+        self.with_code(read, |code| {
+            units_before(&mut self.start(), &mut Reader::new(code), key)
+        })
+    }
+
+    /// The posting holding unit `rank` of the segment's count and the unit within it, or the
+    /// segment's units when `rank` is past them.
+    #[inline]
+    pub(super) fn select(&self, read: Read<'_>, rank: u32) -> Result<(Posting, u32), u32> {
+        self.with_code(read, |code| {
+            pick_unit(&mut self.start(), &mut Reader::new(code), rank)
+        })
     }
 
     /// Checks that the recorded length is where the last posting ends (test checks).
@@ -477,187 +514,6 @@ impl Entry {
             false
         });
         out
-    }
-}
-
-/// The count of a segment's posting `i` whose count bits (`c` of them) read `bits`: without
-/// count bits, one, or zero for a first posting marked so.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        c == 0 ==> r == bare(head, i as int),
-        c != 0 ==> r == bits,
-))]
-#[inline]
-const fn count_read(c: u32, head: Head, i: usize, bits: u32) -> u32 {
-    if c != 0 {
-        bits
-    } else if i == 0 && matches!(head, Head::Zero) {
-        0
-    } else {
-        1
-    }
-}
-
-/// Reads a segment's postings in order, each with the bit its count starts at.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-struct Scan {
-    /// The last target read: the first posting's before any.
-    target: u32,
-    base: u32,
-    /// Postings read.
-    i: usize,
-    n: usize,
-    k: u32,
-    w: u32,
-    c: u32,
-    head: Head,
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-
-/// `s` begins with the code of `ps` as `e` describes it, followed by eight bytes.
-spec fn holds(e: Entry, s: Seq<bool>, ps: Seq<Posting>) -> bool {
-    &&& codable(ps, e.k, e.w, e.c, e.head)
-    &&& ps.len() == e.n
-    &&& e.first == (ps[0].target, ps[0].block)
-    &&& s.len() < 0x80_0000
-    &&& starts(s, ps, e.n as nat, e.k, e.w, e.c)
-}
-
-impl Scan {
-    /// The scan has read the first `i` postings of `ps` from `s`, which begins with a code of
-    /// all of them.
-    spec fn on_track(&self, s: Seq<bool>, ps: Seq<Posting>) -> bool {
-        &&& codable(ps, self.k, self.w, self.c, self.head)
-        &&& ps.len() == self.n
-        &&& self.i <= self.n
-        &&& self.base == ps[0].block
-        &&& self.target == ps[if self.i == 0 { 0 } else { self.i - 1 }].target
-        &&& s.len() < 0x80_0000
-        &&& starts(s, ps, self.n as nat, self.k, self.w, self.c)
-    }
-
-    /// As [`Self::on_track`], with `reader` at the next posting.
-    spec fn reads(&self, reader: Reader<'_>, ps: Seq<Posting>) -> bool {
-        &&& self.on_track(reader.stream(), ps)
-        &&& reader.sound()
-        &&& reader.spec_at() == code_of(ps, self.i as nat, self.k, self.w, self.c).len()
-    }
-}
-
-} // verus!
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Scan {
-    /// A scan of the segment `e` describes, from its first posting: on track for any code that
-    /// holds it, read from the start.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r.i == 0,
-            forall|s: Seq<bool>, ps: Seq<Posting>| #[trigger] holds(*e, s, ps) ==> r.on_track(s, ps),
-    ))]
-    #[inline]
-    const fn new(e: &Entry) -> Self {
-        Self {
-            target: e.first.0,
-            base: e.first.1,
-            i: 0,
-            n: e.n,
-            k: e.k,
-            w: e.w,
-            c: e.c,
-            head: e.head,
-        }
-    }
-
-    /// Whether postings are left to read.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == (self.i < self.n),
-    ))]
-    #[inline]
-    const fn left(&self) -> bool {
-        self.i < self.n
-    }
-
-    /// The next posting and the bit its count starts at, while [`Self::left`].
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            exists|ps: Seq<Posting>| old(self).reads(*old(reader), ps),
-            old(self).i < old(self).n,
-        ensures
-            final(self).i == old(self).i + 1,
-            forall|ps: Seq<Posting>| #[trigger] old(self).reads(*old(reader), ps) ==> final(self).reads(*final(reader), ps)
-                && r == (ps[old(self).i as int], (code_of(ps, final(self).i as nat, old(self).k, old(self).w, old(self).c).len()
-                    - old(self).c - old(self).w) as usize),
-    ))]
-    #[expect(
-        clippy::inline_always,
-        reason = "measured: as a call, reading a hub's parallel edges paid 3 % more"
-    )]
-    #[inline(always)]
-    fn next(&mut self, reader: &mut Reader<'_>) -> (Posting, usize) {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost ps0 = choose|ps: Seq<Posting>| self.reads(*reader, ps);
-            let ghost r0 = *reader;
-            let ghost before = *self;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|ps: Seq<Posting>| #[trigger] before.reads(r0, ps) implies ({
-                let at = code_of(ps, before.i as nat, before.k, before.w, before.c).len() as int;
-                let g = gap_of(ps, before.i as int, before.k).len() as int;
-                let p = ps[before.i as int];
-                &&& before.i > 0 ==> rice_at(r0.stream(), at, (p.target - ps[before.i - 1].target) as u32, before.k)
-                &&& readable(r0.stream(), at + g, before.c as int)
-                &&& r0.stream().subrange(at + g, at + g + before.c) == low_bits(p.count as u64, before.c as nat)
-                &&& readable(r0.stream(), at + g + before.c, before.w as int)
-                &&& r0.stream().subrange(at + g + before.c, at + g + before.c + before.w)
-                    == low_bits(zigzag(p.block, ps[0].block) as u64, before.w as nat)
-                &&& at + g + before.c + before.w == code_of(ps, (before.i + 1) as nat, before.k, before.w, before.c).len()
-                &&& at + g + before.c + before.w + 64 <= r0.stream().len()
-            }) by {
-                lemma_parts(r0.stream(), ps, before.i as nat, before.n as nat, before.k, before.w, before.c);
-                lemma_code_prefix(ps, (before.i + 1) as nat, before.n as nat, before.k, before.w, before.c);
-            }
-        }
-        if self.i > 0 {
-            self.target += reader.rice(self.k);
-        }
-        let at = reader.position();
-        // Counts of one, the usual case, have no bits to read.
-        let bits = if self.c == 0 { 0 } else { reader.fixed(self.c) };
-        let count = count_read(self.c, self.head, self.i, bits);
-        let code = reader.fixed(self.w);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let p = ps0[before.i as int];
-            lemma_low_bits_equal(code as u64, zigzag(p.block, ps0[0].block) as u64, self.w as nat);
-        }
-        let block = block_of(code, self.base);
-        self.i += 1;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|ps: Seq<Posting>| #[trigger] before.reads(r0, ps) implies self.reads(*reader, ps) && ps[before.i as int]
-                == (Posting { target: self.target, block, count }) by {
-                let p = ps[before.i as int];
-                if before.c != 0 {
-                    lemma_low_bits_equal(bits as u64, p.count as u64, before.c as nat);
-                }
-                lemma_low_bits_equal(code as u64, zigzag(p.block, ps[0].block) as u64, before.w as nat);
-            }
-        }
-        (
-            Posting {
-                target: self.target,
-                block,
-                count,
-            },
-            at,
-        )
     }
 }
 
