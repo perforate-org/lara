@@ -27,7 +27,8 @@ pub trait Memory {
     /// Current size in pages.
     fn size(&self) -> u64;
 
-    /// Grows by `pages` pages and returns the previous size in pages.
+    /// Grows by `pages` pages and returns the previous size in pages. The new pages read as
+    /// zeros.
     ///
     /// # Errors
     ///

@@ -11,11 +11,13 @@
 //! whenever its value changes, so the memory always holds the fields the heap holds.
 
 use super::bytes::Bytes;
+#[cfg(verus_keep_ghost)]
+use crate::le::{lemma_u64, u64_bytes, u64_of};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
-use vstd::bytes::{lemma_auto_spec_u64_to_from_le_bytes, spec_u64_from_le_bytes};
-#[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, lemma_written_inside, lemma_written_outside};
@@ -90,7 +92,7 @@ verus! {
 
 /// The value field `f` holds in header page bytes `bytes`.
 pub(crate) open spec fn field_at(bytes: Seq<u8>, f: int) -> u64 {
-    spec_u64_from_le_bytes(bytes.subrange(8 + 8 * f, 16 + 8 * f))
+    u64_of(bytes.subrange(8 + 8 * f, 16 + 8 * f))
 }
 
 impl Header {
@@ -107,9 +109,15 @@ impl Header {
         self.values@[f]
     }
 
+    /// The authority of the memory the header lies in.
+    pub(crate) closed spec fn id(&self) -> Loc {
+        self.span@.id()
+    }
+
     /// Whether every field outside `[from, to)` holds what it holds in `other`.
     pub(crate) open spec fn same_outside(&self, other: &Header, from: int, to: int) -> bool {
-        forall|f: int| 0 <= f < FIELDS && !(from <= f < to) ==> #[trigger] self.value(f) == other.value(f)
+        &&& self.id() == other.id()
+        &&& forall|f: int| 0 <= f < FIELDS && !(from <= f < to) ==> #[trigger] self.value(f) == other.value(f)
     }
 
     /// The header differs from `other` in field `f` at most.
@@ -121,9 +129,10 @@ impl Header {
     pub(crate) proof fn apart(tracked &self, tracked other: &mut Span)
         requires
             self.wf(),
+            old(other).id() == self.id(),
             old(other).bytes().len() > 0,
         ensures
-            *final(other) == *old(other),
+            final(other).same(*old(other)),
             final(other).start() >= PAGE,
     {
         other.disjoint(self.span.borrow());
@@ -137,13 +146,16 @@ impl Header {
     /// Formats page 0: the magic, and every field 0.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<Span>
         requires
+            old(bytes).serves(span.id()),
             span.start() == 0,
             span.bytes().len() == PAGE,
         ensures
+            final(bytes).kept(old(bytes)),
             r.wf(),
+            r.id() == old(bytes).id(),
             forall|f: int| 0 <= f < FIELDS ==> #[trigger] r.value(f) == 0,
     ))]
-    pub(crate) fn format<M: Memory>(bytes: &Bytes<M>) -> Self {
+    pub(crate) fn format<M: Memory>(bytes: &mut Bytes<M>) -> Self {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked mut span = span;
@@ -157,14 +169,16 @@ impl Header {
         bytes.write_u64(0, MAGIC);
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_auto_spec_u64_to_from_le_bytes();
-            assert(vstd::bytes::spec_u64_to_le_bytes(MAGIC).len() == 8);
-            lemma_written_inside(blank, 0, vstd::bytes::spec_u64_to_le_bytes(MAGIC));
+            lemma_u64();
+            assert(u64_bytes(MAGIC).len() == 8);
+            lemma_written_inside(blank, 0, u64_bytes(MAGIC));
         }
         let mut field = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 field <= FIELDS,
+                bytes.kept(old(bytes)),
+                span.id() == bytes.id(),
                 span.start() == 0,
                 span.bytes().len() == PAGE,
                 forall|f: int| 0 <= f < field ==> #[trigger] field_at(span.bytes(), f) == 0,
@@ -180,10 +194,10 @@ impl Header {
             bytes.write_u64(at(field), 0);
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_auto_spec_u64_to_from_le_bytes();
-                let data = vstd::bytes::spec_u64_to_le_bytes(0);
+                lemma_u64();
+                let data = u64_bytes(0);
                 assert(data.len() == 8);
-                assert(spec_u64_from_le_bytes(data) == 0);
+                assert(u64_of(data) == 0);
                 lemma_written_inside(before, 8 + 8 * field, data);
                 assert(span.at(8 + 8 * field, 8) == data);
                 assert forall|f: int| 0 <= f < field + 1 implies #[trigger] field_at(span.bytes(), f) == 0 by {
@@ -192,7 +206,7 @@ impl Header {
                         lemma_written_outside(before, 8 + 8 * field, data, 8 + 8 * f, 8);
                     } else {
                         assert(span.at(8 + 8 * f, 8) == data);
-                        assert(vstd::bytes::spec_u64_to_le_bytes(0).len() == 8);
+                        assert(u64_bytes(0).len() == 8);
                     }
                 }
             }
@@ -212,8 +226,10 @@ impl Header {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).wf(),
+            old(bytes).serves(old(self).id()),
             field < FIELDS,
         ensures
+            final(bytes).kept(old(bytes)),
             final(self).wf(),
             final(self).value(field as int) == value,
             final(self).same_outside(old(self), field as int, field + 1),
@@ -225,7 +241,7 @@ impl Header {
             reason = "the header's token and values are ghost: only the proofs read them"
         )
     )]
-    pub(crate) fn set<M: Memory>(&mut self, bytes: &Bytes<M>, field: u64, value: u64) {
+    pub(crate) fn set<M: Memory>(&mut self, bytes: &mut Bytes<M>, field: u64, value: u64) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = self.span@.bytes();
@@ -237,8 +253,8 @@ impl Header {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.values@ = self.values@.update(field as int, value);
-            lemma_auto_spec_u64_to_from_le_bytes();
-            let data = vstd::bytes::spec_u64_to_le_bytes(value);
+            lemma_u64();
+            let data = u64_bytes(value);
             lemma_written_inside(before, 8 + 8 * field, data);
             assert forall|f: int| 0 <= f < FIELDS implies #[trigger] field_at(self.span@.bytes(), f) == self.values@[f] by {
                 if f != field {
@@ -246,7 +262,7 @@ impl Header {
                     lemma_written_outside(before, 8 + 8 * field, data, 8 + 8 * f, 8);
                 } else {
                     assert(self.span@.at(8 + 8 * f, 8) == data);
-                    assert(vstd::bytes::spec_u64_to_le_bytes(value).len() == 8);
+                    assert(u64_bytes(value).len() == 8);
                 }
             }
         }

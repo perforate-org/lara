@@ -22,11 +22,9 @@
 use super::bytes::{Bytes, MEMORY_PAGE};
 use super::header::{Header, PAGE, field};
 use crate::error::Error;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
-use vstd::bytes::{
-    lemma_auto_spec_u32_to_from_le_bytes, spec_u32_from_le_bytes, spec_u32_to_le_bytes,
-};
+use crate::le::{lemma_u32, u32_bytes, u32_of};
+use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -128,7 +126,7 @@ pub(crate) open spec fn next_of(list: Seq<u32>, i: int) -> u32 {
 
 /// The page a free page's first bytes name.
 pub(crate) open spec fn link(span: Span) -> u32 {
-    spec_u32_from_le_bytes(span.bytes().take(4))
+    u32_of(span.bytes().take(4))
 }
 
 /// A list of distinct pages, none 0, is no longer than there are ids.
@@ -158,8 +156,16 @@ proof fn lemma_list_bound(list: Seq<u32>)
 
 impl Pages {
     /// The allocator agrees with its tokens, the memory and the header.
-    pub(crate) closed spec fn wf<M>(&self, header: &Header, bytes: &Bytes<M>) -> bool {
+    pub(crate) open spec fn wf<M>(&self, header: &Header, bytes: &Bytes<M>) -> bool {
         &&& header.wf()
+        &&& bytes.wf()
+        &&& bytes.id() == header.id()
+        &&& self.inner_wf(header, bytes)
+    }
+
+    /// The allocator agrees with its tokens, the memory and the header's page fields.
+    pub(crate) closed spec fn inner_wf<M>(&self, header: &Header, bytes: &Bytes<M>) -> bool {
+        &&& self.fresh@.id() == header.id()
         &&& header.value(field::MINTED as int) == self.minted
         &&& header.value(field::FREE_HEAD as int) == self.free_head
         &&& header.value(field::FREE_COUNT as int) == self.free_count
@@ -174,20 +180,24 @@ impl Pages {
         &&& forall|i: int| 0 <= i < self.list@.len() ==> {
             let p = #[trigger] self.list@[i];
             &&& p != 0
+            &&& self.free@[p].id() == header.id()
             &&& self.free@[p].start() == p * PAGE
             &&& self.free@[p].bytes().len() == PAGE
             &&& link(self.free@[p]) == next_of(self.list@, i)
         }
     }
 
-    /// The allocator stays well formed under a header whose page fields are the same.
-    pub(crate) proof fn lemma_keeps<M>(&self, a: &Header, b: &Header, bytes: &Bytes<M>)
+    /// The allocator stays well formed under a header whose page fields are the same, over a
+    /// memory written outside its pages.
+    pub(crate) proof fn lemma_keeps<M>(&self, a: &Header, b: &Header, x: &Bytes<M>, y: &Bytes<M>)
         requires
-            self.wf(a, bytes),
+            self.wf(a, x),
             b.wf(),
+            b.id() == a.id(),
+            y.kept(x),
             forall|f: int| 0 <= f < 3 ==> #[trigger] b.value(f) == a.value(f),
         ensures
-            self.wf(b, bytes),
+            self.wf(b, y),
     {
         assert(b.value(field::MINTED as int) == a.value(field::MINTED as int));
         assert(b.value(field::FREE_HEAD as int) == a.value(field::FREE_HEAD as int));
@@ -218,18 +228,21 @@ impl Pages {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(fresh): Tracked<Span>
         requires
             old(header).wf(),
+            old(bytes).serves(old(header).id()),
             forall|f: int| 0 <= f < 3 ==> #[trigger] old(header).value(f) == 0,
+            fresh.id() == old(header).id(),
             fresh.start() == PAGE,
-            fresh.end() == bytes.backed(),
-            2 * PAGE <= bytes.backed() <= MAX_PAGES * PAGE,
-            bytes.backed() % (PAGE as nat) == 0,
+            fresh.end() == old(bytes).backed(),
+            2 * PAGE <= old(bytes).backed() <= MAX_PAGES * PAGE,
+            old(bytes).backed() % (PAGE as nat) == 0,
         ensures
-            r.wf(final(header), bytes),
+            final(bytes).kept(old(bytes)),
+            r.wf(final(header), final(bytes)),
             r.spare() >= 1,
             final(header).wf(),
             final(header).same_outside(old(header), 0, 3),
     ))]
-    pub(crate) fn format<M: Memory>(bytes: &Bytes<M>, header: &mut Header) -> Self {
+    pub(crate) fn format<M: Memory>(bytes: &mut Bytes<M>, header: &mut Header) -> Self {
         header.set(bytes, field::MINTED, 1);
         let backed = bytes.len() / PAGE;
         #[cfg(verus_keep_ghost_body)]
@@ -265,6 +278,7 @@ impl Pages {
             count <= MAX_PAGES,
         ensures
             final(self).wf(header, final(bytes)),
+            final(bytes).id() == old(bytes).id(),
             r is Ok ==> final(self).spare() >= count,
             final(self).spare() >= old(self).spare(),
     ))]
@@ -323,19 +337,21 @@ impl Pages {
     /// Takes a page: a free one if any is, else a fresh one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> page: Tracked<Span>
         requires
-            old(self).wf(old(header), bytes),
+            old(self).wf(old(header), old(bytes)),
             old(self).spare() >= 1,
         ensures
-            final(self).wf(final(header), bytes),
+            final(bytes).kept(old(bytes)),
+            final(self).wf(final(header), final(bytes)),
             final(header).wf(),
             final(self).spare() == old(self).spare() - 1,
             final(header).same_outside(old(header), 0, 3),
             r.id() != 0,
             r.id() <= MAX_PAGES,
+            page@.id() == old(header).id(),
             page@.start() == r.id() * PAGE,
             page@.bytes().len() == PAGE,
     ))]
-    pub(crate) fn take<M: Memory>(&mut self, bytes: &Bytes<M>, header: &mut Header) -> PageId {
+    pub(crate) fn take<M: Memory>(&mut self, bytes: &mut Bytes<M>, header: &mut Header) -> PageId {
         if self.free_head != 0 {
             let page = PageId(self.free_head);
             #[cfg(verus_keep_ghost)]
@@ -365,6 +381,7 @@ impl Pages {
                 assert forall|i: int| 0 <= i < self.list@.len() implies {
                     let p = #[trigger] self.list@[i];
                     &&& p != 0
+                    &&& self.free@[p].id() == header.id()
                     &&& self.free@[p].start() == p * PAGE
                     &&& self.free@[p].bytes().len() == PAGE
                     &&& link(self.free@[p]) == next_of(self.list@, i)
@@ -399,16 +416,23 @@ impl Pages {
     /// Frees `page`, given its token.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<Span>
         requires
-            old(self).wf(old(header), bytes),
+            old(self).wf(old(header), old(bytes)),
+            span.id() == old(header).id(),
             span.start() == page.id() * PAGE,
             span.bytes().len() == PAGE,
         ensures
-            final(self).wf(final(header), bytes),
+            final(bytes).kept(old(bytes)),
+            final(self).wf(final(header), final(bytes)),
             final(header).wf(),
             final(self).spare() == old(self).spare() + 1,
             final(header).same_outside(old(header), 0, 3),
     ))]
-    pub(crate) fn give<M: Memory>(&mut self, bytes: &Bytes<M>, header: &mut Header, page: PageId) {
+    pub(crate) fn give<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+        page: PageId,
+    ) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked mut span = span;
@@ -431,8 +455,8 @@ impl Pages {
         bytes.write_u32(page.offset(), self.free_head);
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_auto_spec_u32_to_from_le_bytes();
-            let data = spec_u32_to_le_bytes(self.free_head);
+            lemma_u32();
+            let data = u32_bytes(self.free_head);
             assert(data.len() == 4);
             lemma_written_inside(before, 0, data);
             assert(span.bytes().take(4) =~= span.bytes().subrange(0, 4));
@@ -455,6 +479,7 @@ impl Pages {
             assert forall|i: int| 0 <= i < self.list@.len() implies {
                 let p = #[trigger] self.list@[i];
                 &&& p != 0
+                &&& self.free@[p].id() == header.id()
                 &&& self.free@[p].start() == p * PAGE
                 &&& self.free@[p].bytes().len() == PAGE
                 &&& link(self.free@[p]) == next_of(self.list@, i)

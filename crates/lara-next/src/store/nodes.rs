@@ -15,12 +15,10 @@
 use super::bytes::Bytes;
 use super::header::{Header, PAGE, field};
 use super::pages::{PageId, Pages};
+#[cfg(verus_keep_ghost)]
+use crate::le::{lemma_u32, u32_bytes, u32_of};
 use alloc::vec::Vec;
 use lara_graph::Memory;
-#[cfg(verus_keep_ghost)]
-use vstd::bytes::{
-    lemma_auto_spec_u32_to_from_le_bytes, spec_u32_from_le_bytes, spec_u32_to_le_bytes,
-};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -74,7 +72,7 @@ verus! {
 
 /// Entry `k` of a root or table page whose token is `span`.
 pub(crate) open spec fn entry(span: Span, k: int) -> u32 {
-    spec_u32_from_le_bytes(span.bytes().subrange(4 * k, 4 * k + 4))
+    u32_of(span.bytes().subrange(4 * k, 4 * k + 4))
 }
 
 impl Nodes {
@@ -85,6 +83,7 @@ impl Nodes {
         &&& header.wf()
         &&& header.value(field::NODES as int) == self.count
         &&& header.value(field::NODE_ROOT as int) == self.root.id()
+        &&& self.root_span@.id() == header.id()
         &&& self.root_span@.start() == self.root.id() * PAGE
         &&& self.root_span@.bytes().len() == PAGE
         &&& self.count <= pages.len() * PER_PAGE <= self.count + PER_PAGE
@@ -92,12 +91,14 @@ impl Nodes {
         &&& tables.len() <= FANOUT
         &&& forall|t: int| 0 <= t < tables.len() ==> {
             &&& #[trigger] self.table_spans@.contains_key(t)
+            &&& self.table_spans@[t].id() == header.id()
             &&& self.table_spans@[t].start() == tables[t].id() * PAGE
             &&& self.table_spans@[t].bytes().len() == PAGE
             &&& entry(self.root_span@, t) == tables[t].id()
         }
         &&& forall|j: int| 0 <= j < pages.len() ==> {
             &&& #[trigger] self.page_spans@.contains_key(j)
+            &&& self.page_spans@[j].id() == header.id()
             &&& self.page_spans@[j].start() == pages[j].id() * PAGE
             &&& self.page_spans@[j].bytes().len() == PAGE
         }
@@ -110,11 +111,21 @@ impl Nodes {
         requires
             self.wf(a),
             b.wf(),
+            b.id() == a.id(),
             b.value(field::NODES as int) == a.value(field::NODES as int),
             b.value(field::NODE_ROOT as int) == a.value(field::NODE_ROOT as int),
         ensures
             self.wf(b),
     {
+        let (tables, pages) = (self.tables@, self.pages@);
+        assert forall|t: int| 0 <= t < tables.len() implies #[trigger] self.table_spans@.contains_key(t)
+            && self.table_spans@[t].id() == b.id() by {
+            assert(self.table_spans@.contains_key(t));
+        }
+        assert forall|j: int| 0 <= j < pages.len() implies #[trigger] self.page_spans@.contains_key(j)
+            && self.page_spans@[j].id() == b.id() by {
+            assert(self.page_spans@.contains_key(j));
+        }
     }
 
     /// The table's sizes are within its two levels.
@@ -154,14 +165,14 @@ proof fn lemma_entry_written(before: Span, after: Span, k: int, value: u32)
         0 <= k < FANOUT,
         before.bytes().len() == PAGE,
         after.start() == before.start(),
-        after.bytes() == super::span::written(before.bytes(), 4 * k, spec_u32_to_le_bytes(value)),
+        after.bytes() == super::span::written(before.bytes(), 4 * k, u32_bytes(value)),
     ensures
         after.bytes().len() == PAGE,
         entry(after, k) == value,
         forall|i: int| 0 <= i < FANOUT && i != k ==> #[trigger] entry(after, i) == entry(before, i),
 {
-    lemma_auto_spec_u32_to_from_le_bytes();
-    let data = spec_u32_to_le_bytes(value);
+    lemma_u32();
+    let data = u32_bytes(value);
     assert(data.len() == 4);
     lemma_written_inside(before.bytes(), 4 * k, data);
     assert forall|i: int| 0 <= i < FANOUT && i != k implies #[trigger] entry(after, i) == entry(before, i) by {
@@ -177,19 +188,20 @@ impl Nodes {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(header).wf(),
-            old(pages).wf(old(header), bytes),
+            old(pages).wf(old(header), old(bytes)),
             old(pages).spare() >= 1,
             old(header).value(field::NODES as int) == 0,
         ensures
             r.wf(final(header)),
             final(header).wf(),
             r.spec_len() == 0,
-            final(pages).wf(final(header), bytes),
+            final(pages).wf(final(header), final(bytes)),
+            final(bytes).kept(old(bytes)),
             final(pages).spare() + 1 == old(pages).spare(),
             final(header).same_outside(old(header), 0, field::NODE_ROOT + 1),
     ))]
     pub(crate) fn format<M: Memory>(
-        bytes: &Bytes<M>,
+        bytes: &mut Bytes<M>,
         header: &mut Header,
         pages: &mut Pages,
     ) -> Self {
@@ -198,11 +210,12 @@ impl Nodes {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost mid = *header;
+            let ghost mid_bytes = *bytes;
         }
         header.set(bytes, field::NODE_ROOT, root.offset() / PAGE);
         #[cfg(verus_keep_ghost)]
         proof! {
-            pages.lemma_keeps(&mid, header, bytes);
+            pages.lemma_keeps(&mid, header, &mid_bytes, bytes);
             vstd::arithmetic::div_mod::lemma_div_multiples_vanish(root.id() as int, PAGE as int);
         }
         #[cfg(verus_keep_ghost_body)]
@@ -262,13 +275,14 @@ impl Nodes {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).wf(old(header)),
-            old(pages).wf(old(header), bytes),
+            old(pages).wf(old(header), old(bytes)),
             old(pages).spare() >= old(self).spec_needs(),
             old(self).spec_len() < MAX_NODES,
         ensures
             final(self).wf(final(header)),
             final(header).wf(),
-            final(pages).wf(final(header), bytes),
+            final(pages).wf(final(header), final(bytes)),
+            final(bytes).kept(old(bytes)),
             final(pages).spare() + old(self).spec_needs() == old(pages).spare(),
             r == old(self).spec_len(),
             final(self).spec_len() == old(self).spec_len() + 1,
@@ -280,7 +294,7 @@ impl Nodes {
     )]
     pub(crate) fn add<M: Memory>(
         &mut self,
-        bytes: &Bytes<M>,
+        bytes: &mut Bytes<M>,
         header: &mut Header,
         pages: &mut Pages,
     ) -> u64 {
@@ -298,12 +312,13 @@ impl Nodes {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost mid = *header;
+            let ghost mid_bytes = *bytes;
         }
         self.count = id + 1;
         header.set(bytes, field::NODES, self.count);
         #[cfg(verus_keep_ghost)]
         proof! {
-            pages.lemma_keeps(&mid, header, bytes);
+            pages.lemma_keeps(&mid, header, &mid_bytes, bytes);
         }
         id
     }
@@ -312,13 +327,14 @@ impl Nodes {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).wf(old(header)),
-            old(pages).wf(old(header), bytes),
+            old(pages).wf(old(header), old(bytes)),
             old(pages).spare() >= 1,
             old(self).pages@.len() == old(self).tables@.len() * FANOUT,
             old(self).tables@.len() < FANOUT,
         ensures
             final(self).wf(final(header)),
-            final(pages).wf(final(header), bytes),
+            final(pages).wf(final(header), final(bytes)),
+            final(bytes).kept(old(bytes)),
             final(pages).spare() + 1 == old(pages).spare(),
             final(self).count == old(self).count,
             final(self).pages@ == old(self).pages@,
@@ -329,19 +345,26 @@ impl Nodes {
         clippy::as_conversions,
         reason = "Verus has no `u64::from(usize)`: lengths below 2^20, proved"
     )]
-    fn add_table<M: Memory>(&mut self, bytes: &Bytes<M>, header: &mut Header, pages: &mut Pages) {
+    fn add_table<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+        pages: &mut Pages,
+    ) {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
         let page = pages.take(bytes, header);
         let t = self.tables.len();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = self.root_span@;
+            let ghost mid_bytes = *bytes;
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.root_span.borrow_mut()));
         bytes.write_u32(self.root.offset() + 4 * t as u64, page.get());
         #[cfg(verus_keep_ghost)]
         proof! {
+            pages.lemma_keeps(header, header, &mid_bytes, bytes);
             lemma_entry_written(before, self.root_span@, t as int, page.id() as u32);
             self.table_spans.borrow_mut().tracked_insert(t as int, span);
         }
@@ -352,13 +375,14 @@ impl Nodes {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).wf(old(header)),
-            old(pages).wf(old(header), bytes),
+            old(pages).wf(old(header), old(bytes)),
             old(pages).spare() >= 1,
             old(self).count == old(self).pages@.len() * PER_PAGE,
             old(self).pages@.len() < old(self).tables@.len() * FANOUT,
         ensures
             final(self).wf(final(header)),
-            final(pages).wf(final(header), bytes),
+            final(pages).wf(final(header), final(bytes)),
+            final(bytes).kept(old(bytes)),
             final(pages).spare() + 1 == old(pages).spare(),
             final(self).count == old(self).count,
             final(self).pages@.len() == old(self).pages@.len() + 1,
@@ -370,7 +394,12 @@ impl Nodes {
         clippy::indexing_slicing,
         reason = "Verus has no `u64::from(usize)` and proves the index in bounds"
     )]
-    fn add_page<M: Memory>(&mut self, bytes: &Bytes<M>, header: &mut Header, pages: &mut Pages) {
+    fn add_page<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+        pages: &mut Pages,
+    ) {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
         let page = pages.take(bytes, header);
         let j = self.pages.len();
@@ -385,12 +414,14 @@ impl Nodes {
             assert(self.table_spans@.contains_key(t as int));
             let tracked mut slot = self.table_spans.borrow_mut().tracked_remove(t as int);
             let ghost before = slot;
+            let ghost mid_bytes = *bytes;
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut slot));
         bytes.write_u32(table.offset() + 4 * k as u64, page.get());
         #[cfg(verus_keep_ghost)]
         proof! {
+            pages.lemma_keeps(header, header, &mid_bytes, bytes);
             lemma_entry_written(before, slot, k as int, page.id() as u32);
             self.table_spans.borrow_mut().tracked_insert(t as int, slot);
             self.page_spans.borrow_mut().tracked_insert(j as int, span);
@@ -404,6 +435,7 @@ impl Nodes {
                 requires self.count == j * 128, pages_now.len() == j + 1;
             assert forall|i: int| 0 <= i < pages_now.len() implies {
                 &&& #[trigger] self.page_spans@.contains_key(i)
+                &&& self.page_spans@[i].id() == header.id()
                 &&& self.page_spans@[i].start() == pages_now[i].id() * PAGE
                 &&& self.page_spans@[i].bytes().len() == PAGE
             } by {
@@ -420,6 +452,16 @@ impl Nodes {
                     assert(b != k);
                 }
             }
+            assert forall|u: int| 0 <= u < self.tables@.len() implies {
+                &&& #[trigger] self.table_spans@.contains_key(u)
+                &&& self.table_spans@[u].id() == header.id()
+                &&& self.table_spans@[u].start() == self.tables@[u].id() * PAGE
+                &&& self.table_spans@[u].bytes().len() == PAGE
+                &&& entry(self.root_span@, u) == self.tables@[u].id()
+            } by {
+                assert(old(self).table_spans@.contains_key(u));
+            }
+            assert(self.wf(header));
         }
     }
 }

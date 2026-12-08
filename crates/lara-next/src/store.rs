@@ -1,8 +1,9 @@
 //! The store: one memory in 4 KiB pages, a header, the page and slab allocators, and the node
 //! table.
 //!
-//! Layers, each using only those before it: `span` (the proofs' tokens), `bytes` (the memory,
-//! trusted), `header`, `pages`, then `slabs` and `nodes` side by side.
+//! Layers, each using only those before it: `span` (the proofs' tokens), `bytes` (the memory:
+//! only the [`Memory`] contract it states is trusted), `header`, `pages`, then `slabs` and `nodes`
+//! side by side.
 
 use crate::error::{Error, OpenError};
 use bytes::Bytes;
@@ -20,6 +21,8 @@ pub(crate) use slabs::Class;
 use slabs::Slabs;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
 use span::Span;
@@ -70,6 +73,11 @@ impl<M> Store<M> {
         &&& self.nodes.wf(&self.header)
     }
 
+    /// The authority of the store's memory: every token it hands out is a piece of it.
+    pub(crate) closed spec fn id(&self) -> Loc {
+        self.header.id()
+    }
+
     /// Pages that can be taken without growing the memory.
     pub(crate) closed spec fn spare(&self) -> nat {
         self.pages.spare()
@@ -116,15 +124,15 @@ impl<M: Memory> Store<M> {
             let tracked (first, rest) = whole.split(PAGE as nat);
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
-        let mut header = Header::format(&bytes);
+        let mut header = Header::format(&mut bytes);
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(rest)))]
-        let mut pages = Pages::format(&bytes, &mut header);
+        let mut pages = Pages::format(&mut bytes, &mut header);
         let slabs = Slabs::format(&header);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = header;
         }
-        let nodes = Nodes::format(&bytes, &mut header, &mut pages);
+        let nodes = Nodes::format(&mut bytes, &mut header, &mut pages);
         #[cfg(verus_keep_ghost)]
         proof! {
             slabs.lemma_keeps(&before, &header);
@@ -185,7 +193,7 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).spare() + 1 >= old(self).spare(),
-            slabs::extent_of(extent@, r, class.id()),
+            slabs::extent_of(extent@, r, class.id(), final(self).id()),
     ))]
     pub(crate) fn take(&mut self, class: Class) -> u64 {
         #[cfg(verus_keep_ghost)]
@@ -195,7 +203,7 @@ impl<M: Memory> Store<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(extent)))]
         let at = self
             .slabs
-            .take(&self.bytes, &mut self.header, &mut self.pages, class);
+            .take(&mut self.bytes, &mut self.header, &mut self.pages, class);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
@@ -212,6 +220,7 @@ impl<M: Memory> Store<M> {
         requires
             old(self).wf(),
             class.valid(),
+            extent.id() == old(self).id(),
             extent.start() == offset,
             extent.bytes().len() == slabs::size_of(class.id()),
             class.id() == slabs::SLAB_CLASSES ==> offset % PAGE == 0,
@@ -227,7 +236,7 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(extent));
         self.slabs.give(
-            &self.bytes,
+            &mut self.bytes,
             &mut self.header,
             &mut self.pages,
             class,
@@ -273,7 +282,7 @@ impl<M: Memory> Store<M> {
         }
         let id = self
             .nodes
-            .add(&self.bytes, &mut self.header, &mut self.pages);
+            .add(&mut self.bytes, &mut self.header, &mut self.pages);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.slabs.lemma_keeps(&before, &self.header);
