@@ -14,6 +14,8 @@
 use crate::edge::{Key, Width};
 use crate::le;
 use crate::store::{Class, PAGE, Store};
+#[cfg(verus_keep_ghost)]
+use crate::store::{bytes_of, placed_map};
 use alloc::vec;
 use alloc::vec::Vec;
 use lara_graph::Memory;
@@ -78,14 +80,31 @@ pub(in crate::bucket) enum Tier {
 }
 
 /// Buffers a write moves bytes through: a bucket's array or a leaf, targets and values.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Scratch {
     one: Vec<u8>,
     two: Vec<u8>,
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Scratch {
+    /// Each buffer holds [`SCRATCH`] bytes.
+    pub(crate) closed spec fn ready(&self) -> bool {
+        self.one@.len() == SCRATCH && self.two@.len() == SCRATCH
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Scratch {
     /// Buffers for any bucket.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.ready(),
+    ))]
     pub(crate) fn new() -> Self {
         Self {
             one: vec![0; SCRATCH],
@@ -95,6 +114,7 @@ impl Scratch {
 }
 
 /// Bytes of each scratch buffer: a leaf's targets and values.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const SCRATCH: usize = 2 * 4096;
 
 /// Where a head is stored, and so the room it has.
@@ -351,15 +371,47 @@ impl Bucket {
 }
 
 /// A count or index as a buffer index.
-fn index(i: u32) -> usize {
-    usize::try_from(i).unwrap_or(usize::MAX)
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == i,
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "Verus has no specification of `usize::try_from(u32)`; usize has at least 32 bits"
+)]
+const fn index(i: u32) -> usize {
+    i as usize
 }
 
 /// Moves `len` bytes at `from` to `to` (they may overlap), through `buffer`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(store).wf(),
+        old(store).owns(from as int, len as int),
+        old(store).owns(to as int, len as int),
+        len <= old(buffer)@.len(),
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        final(store).owned() == placed_map(
+            old(store).owned(),
+            to as int,
+            bytes_of(old(store).owned(), from as nat, len as nat),
+        ),
+        final(buffer)@.len() == old(buffer)@.len(),
+))]
 fn shift<M: Memory>(store: &mut Store<M>, buffer: &mut [u8], from: u64, to: u64, len: usize) {
-    if let Some(bytes) = buffer.get_mut(..len)
-        && len > 0
-    {
+    if len == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(store.owned() =~= placed_map(store.owned(), to as int, bytes_of(store.owned(), from as nat, 0)));
+        }
+        return;
+    }
+    if let Some(bytes) = buffer.get_mut(..len) {
         store.read(from, bytes);
         store.write(to, bytes);
     }

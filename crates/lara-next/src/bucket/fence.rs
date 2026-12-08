@@ -216,6 +216,8 @@ pub(super) proof fn lemma_split_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
+        store.wf(),
+        store.owns(directory as int, DIRECTORY_HEADER + ENTRY * count),
         count >= 1,
         directory + DIRECTORY_HEADER + ENTRY * count <= u64::MAX,
         fences_ascend(store, directory as int, count as int),
@@ -233,6 +235,8 @@ pub(super) fn entry_for<M: Memory>(
     let (mut low, mut high) = (0, count);
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
+            store.wf(),
+            store.owns(directory as int, DIRECTORY_HEADER + ENTRY * count),
             low < high <= count,
             directory + DIRECTORY_HEADER + ENTRY * count <= u64::MAX,
             fences_ascend(store, directory as int, count as int),
