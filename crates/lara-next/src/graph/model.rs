@@ -1071,6 +1071,86 @@ pub(super) proof fn lemma_edit_edges<M>(
     lemma_add_same(half(after, labels, hs, o), half(before, labels, heads, o), Multiset::empty());
 }
 
+/// Node `m`'s bucket `j` has room in `after`, as `hs`'s, exactly when it had in `before`.
+pub(super) open spec fn roomy_kept<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, m: int, j: int) -> bool {
+    bucket_at(after, hs, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
+}
+
+/// The heads `hs` after an insert of `key` at node `n` are `heads`: the same but for node `n`,
+/// whose buckets keep their keys, with one more of `key` at most, and every bucket but `n`'s of
+/// `key` has room as it had.
+pub(super) open spec fn stays<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, n: int, key: Key) -> bool {
+    &&& hs.len() == heads.len()
+    &&& forall|m: int| 0 <= m < heads.len() && m != n ==> #[trigger] hs[m] == heads[m]
+    &&& heads[n].len() <= hs[n].len() <= heads[n].len() + 1
+    &&& forall|j: int| heads[n].len() <= j < hs[n].len() ==> #[trigger] hs[n][j].spec_key() == key
+    &&& forall|j: int| 0 <= j < heads[n].len() ==> #[trigger] hs[n][j].spec_key() == heads[n][j].spec_key()
+    &&& forall|m: int, j: int| is_at(heads, m, j) && !(m == n && heads[m][j].spec_key() == key)
+        ==> #[trigger] roomy_kept(after, before, hs, heads, m, j)
+}
+
+/// Two steps that each [`stays`], the second adding no bucket, [`stays`].
+pub(super) proof fn lemma_stays_then<M>(
+    stores: (&Store<M>, &Store<M>, &Store<M>),
+    hs: (Seq<Seq<Head>>, Seq<Seq<Head>>, Seq<Seq<Head>>),
+    n: int,
+    key: Key,
+)
+    requires
+        0 <= n < hs.0.len(),
+        stays(stores.1, stores.0, hs.1, hs.0, n, key),
+        stays(stores.2, stores.1, hs.2, hs.1, n, key),
+        hs.2[n].len() == hs.1[n].len(),
+    ensures
+        stays(stores.2, stores.0, hs.2, hs.0, n, key),
+{
+    assert forall|j: int| 0 <= j < hs.0[n].len() implies #[trigger] hs.2[n][j].spec_key() == hs.0[n][j].spec_key() by {
+        assert(hs.1[n][j].spec_key() == hs.0[n][j].spec_key());
+    }
+    assert forall|j: int| hs.0[n].len() <= j < hs.2[n].len() implies #[trigger] hs.2[n][j].spec_key() == key by {
+        assert(hs.1[n][j].spec_key() == key);
+    }
+    assert forall|m: int, j: int| is_at(hs.0, m, j) && !(m == n && hs.0[m][j].spec_key() == key)
+        implies #[trigger] roomy_kept(stores.2, stores.0, hs.2, hs.0, m, j) by {
+        assert(roomy_kept(stores.1, stores.0, hs.1, hs.0, m, j));
+        if m != n {
+            assert(hs.1[m] == hs.0[m]);
+        } else {
+            assert(hs.1[n][j].spec_key() == hs.0[n][j].spec_key());
+        }
+        assert(is_at(hs.1, m, j));
+        assert(roomy_kept(stores.2, stores.1, hs.2, hs.1, m, j));
+    }
+}
+
+/// What an insert into node `n`'s bucket `i` keeps, as [`stays`] says.
+proof fn lemma_took_stays<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, e: (u32, Seq<u8>))
+    requires
+        sound(before, labels, heads),
+        is_at(heads, at.0, at.1),
+        b.took(after, before, at.0, bucket_at(before, heads, at.0, at.1), width_at(labels, heads, at.0, at.1), e),
+        forall|m: int, j: int| is_at(heads, m, j) && !(m == at.0 && j == at.1) ==> {
+            &&& #[trigger] bucket_at(after, edit(heads, at.0, at.1, b.head_of()), m, j) == bucket_at(before, heads, m, j)
+            &&& edit(heads, at.0, at.1, b.head_of())[m][j] == heads[m][j]
+            &&& bucket_at(before, heads, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
+        },
+        edit(heads, at.0, at.1, b.head_of())[at.0][at.1].spec_key() == heads[at.0][at.1].spec_key(),
+    ensures
+        stays(after, before, edit(heads, at.0, at.1, b.head_of()), heads, at.0, heads[at.0][at.1].spec_key()),
+{
+    let (n, i) = (at.0, at.1);
+    let hs = edit(heads, n, i, b.head_of());
+    assert forall|j: int| 0 <= j < heads[n].len() implies #[trigger] hs[n][j].spec_key() == heads[n][j].spec_key() by {
+        if j != i {
+            assert(is_at(heads, n, j));
+        }
+    }
+    assert forall|m: int, j: int| is_at(heads, m, j) && !(m == n && heads[m][j].spec_key() == heads[n][i].spec_key())
+        implies #[trigger] roomy_kept(after, before, hs, heads, m, j) by {
+        assert(!(m == n && j == i));
+    }
+}
+
 /// Putting `e` into what a bucket holds puts its edge into the bucket's edges.
 proof fn lemma_edges_insert(n: int, key: Key, a: Seq<(u32, Seq<u8>)>, b: Seq<(u32, Seq<u8>)>, e: (u32, Seq<u8>))
     requires
@@ -1136,6 +1216,7 @@ pub(super) proof fn lemma_took<M>(after: &Store<M>, before: &Store<M>, labels: &
                 .insert(edge_of(at.0, heads[at.0][at.1].spec_key(), e)),
         half(after, labels, edit(heads, at.0, at.1, b.head_of()), flip(heads[at.0][at.1].spec_key().direction_of()))
             == half(before, labels, heads, flip(heads[at.0][at.1].spec_key().direction_of())),
+        stays(after, before, edit(heads, at.0, at.1, b.head_of()), heads, at.0, heads[at.0][at.1].spec_key()),
 {
     let (n, i) = (at.0, at.1);
     let hs = edit(heads, n, i, b.head_of());
@@ -1152,6 +1233,7 @@ pub(super) proof fn lemma_took<M>(after: &Store<M>, before: &Store<M>, labels: &
         }
     }
     lemma_grow(after, before, labels, heads, (n, i), b, r);
+    lemma_took_stays(after, before, labels, heads, at, b, e);
     let old_es = was.edges_in(before, w);
     let new_es = b.edges_in(after, w);
     lemma_edges_insert(n, key, new_es, old_es, e);
@@ -1545,6 +1627,8 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
             && after.record_bytes(m) == before.record_bytes(m),
         half(after, labels, heads.update(n, later), Direction::Out) == half(before, labels, heads, Direction::Out),
         half(after, labels, heads.update(n, later), Direction::In) == half(before, labels, heads, Direction::In),
+        stays(after, before, heads.update(n, later), heads, n, b.head_of().spec_key()),
+        later[heads[n].len() as int].spec_key() == b.head_of().spec_key(),
 {
     let hs = heads.update(n, later);
     let k = heads[n].len() as int;
@@ -1654,6 +1738,15 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
     }
     lemma_made_halves(after, before, labels, heads, n, later, Direction::Out);
     lemma_made_halves(after, before, labels, heads, n, later, Direction::In);
+    assert forall|j: int| 0 <= j < heads[n].len() implies #[trigger] hs[n][j].spec_key() == heads[n][j].spec_key() by {
+        assert(is_at(heads, n, j));
+        assert(carried(after, before, labels, hs, heads, n, j));
+    }
+    assert forall|m: int, j: int| is_at(heads, m, j) && !(m == n && heads[m][j].spec_key() == b.head_of().spec_key())
+        implies #[trigger] roomy_kept(after, before, hs, heads, m, j) by {
+        assert(carried(after, before, labels, hs, heads, m, j));
+    }
+    assert forall|m: int| 0 <= m < heads.len() && m != n implies #[trigger] hs[m] == heads[m] by {}
 }
 
 /// A node other than the one that made a bucket is right as it was.
