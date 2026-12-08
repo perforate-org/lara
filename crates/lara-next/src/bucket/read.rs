@@ -97,7 +97,7 @@ impl Bucket {
     ) {
         match self.head.tier {
             Tier::Inline { count, data } => {
-                let values = self.slot.cap_bytes(width);
+                let values = self.slot().cap_bytes(width);
                 for i in 0..usize::from(count) {
                     f(
                         le::u32_at(&data, i * 4),

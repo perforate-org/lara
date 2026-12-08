@@ -20,7 +20,7 @@ use vstd::prelude::*;
 use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, lemma_written_inside, lemma_written_outside};
+use super::span::{Span, lemma_written_inside, lemma_written_outside, written};
 
 /// Bytes 0..8 of a formatted memory: the name and the format version.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -36,6 +36,7 @@ pub(crate) const PAGE: u64 = 4096;
 
 /// Where the header page's second half starts: the store leaves it to the graph (its label
 /// table).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const GRAPH_AREA: u64 = 2048;
 
 /// The header's fields, each a `u64`.
@@ -268,6 +269,80 @@ impl Header {
         }
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Header {
+    /// What the header page's second half, the graph's area, holds.
+    pub(crate) closed spec fn area(&self) -> Seq<u8> {
+        self.span@.bytes().subrange(GRAPH_AREA as int, PAGE as int)
+    }
+
+    /// The header page's token, which a read of the graph's area goes through.
+    pub(crate) proof fn page(tracked &self) -> (tracked r: &Span)
+        requires
+            self.wf(),
+        ensures
+            r.id() == self.id(),
+            r.start() == 0,
+            r.bytes().len() == PAGE,
+            r.bytes().subrange(GRAPH_AREA as int, PAGE as int) == self.area(),
+    {
+        self.span.borrow()
+    }
+
+    /// Lends the header page's token for a write into the graph's area, leaving the header
+    /// [`Self::lent`] until [`Self::restore`] takes it back.
+    pub(crate) proof fn lend(tracked &mut self) -> (tracked r: Span)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).lent(*old(self), r),
+            r.id() == old(self).id(),
+            r.start() == 0,
+            r.bytes().len() == PAGE,
+    {
+        let tracked mut page = self.span.borrow().empty();
+        vstd::modes::tracked_swap(self.span.borrow_mut(), &mut page);
+        page
+    }
+
+    /// The header `before` with its page's token, `page`, lent out.
+    pub(crate) closed spec fn lent(&self, before: Header, page: Span) -> bool {
+        &&& self.values == before.values
+        &&& page == before.span@
+    }
+
+    /// Takes back the page's token [`Self::lend`] lent from `before`, after a write of `data` into
+    /// the graph's area from byte `from` of it on: the fields hold what they held.
+    pub(crate) proof fn restore(tracked &mut self, before: Header, was: Span, tracked page: Span, from: int, data: Seq<u8>)
+        requires
+            before.wf(),
+            old(self).lent(before, was),
+            0 <= from,
+            from + data.len() <= PAGE - GRAPH_AREA,
+            page.id() == was.id(),
+            page.start() == was.start(),
+            page.bytes() == written(was.bytes(), GRAPH_AREA + from, data),
+        ensures
+            final(self).wf(),
+            final(self).id() == before.id(),
+            forall|f: int| 0 <= f < FIELDS ==> #[trigger] final(self).value(f) == before.value(f),
+            final(self).area() == written(before.area(), from, data),
+    {
+        let ghost bytes = was.bytes();
+        let tracked mut page = page;
+        vstd::modes::tracked_swap(self.span.borrow_mut(), &mut page);
+        assert forall|f: int| 0 <= f < FIELDS implies #[trigger] field_at(self.span@.bytes(), f) == self.values@[f] by {
+            assert(field_at(bytes, f) == self.values@[f]);
+            lemma_written_outside(bytes, GRAPH_AREA + from, data, 8 + 8 * f, 8);
+        }
+        assert(self.area() =~= written(before.area(), from, data));
+    }
+}
+
+} // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Header {

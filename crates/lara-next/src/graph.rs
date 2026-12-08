@@ -101,9 +101,8 @@ impl<M: Memory> Graph<M> {
     pub fn add_node(&mut self) -> Result<NodeId, Error> {
         let id = self.store.add_node()?;
         let node = u32::try_from(id).map_err(|_| Error::NodeIdsExhausted)?;
-        if let Some(at) = self.store.record(id) {
-            self.store.write(at, &[0; NODE_RECORD]);
-        }
+        let at = self.store.record_at(id);
+        self.store.write_record(at, 0, &[0; NODE_RECORD]);
         Ok(NodeId::new(node))
     }
 
@@ -362,9 +361,7 @@ impl<M: Memory> Graph<M> {
 
     /// `node`'s record, if it is a node.
     fn record(&self, node: NodeId) -> Option<Record> {
-        self.store
-            .record(u64::from(node.index()))
-            .map(|at| Record::read(&self.store, at))
+        Record::read(&self.store, node.index())
     }
 
     /// The bucket of `key` at `node`, if there is one.

@@ -18,10 +18,11 @@ use bytes::MEMORY_PAGE;
 #[cfg(verus_keep_ghost)]
 use bytes::{owned, placed_map, view};
 use claims::Claims;
+use header::GRAPH_AREA;
 use header::Header;
+pub(crate) use header::PAGE;
 #[cfg(verus_keep_ghost)]
 use header::field;
-pub(crate) use header::{GRAPH_AREA, PAGE};
 use lara_graph::Memory;
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
@@ -36,7 +37,7 @@ use vstd::resource::Loc;
 use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
-use span::{Span, bytes_of};
+use span::{Span, bytes_of, written};
 
 /// A ghost or tracked field's value in the build that erases proofs: Verus compiles a crate twice,
 /// verifying with `verus_keep_ghost_body` and then building without it, and a constructor's
@@ -125,9 +126,24 @@ impl<M> Store<M> {
         self.graph@@
     }
 
-    /// The bytes the memory holds.
-    pub(crate) closed spec fn contents(&self) -> Seq<u8> {
-        self.bytes.contents()
+    /// How many nodes there are.
+    pub(crate) closed spec fn nodes(&self) -> nat {
+        self.nodes.spec_len()
+    }
+
+    /// Where node `id`'s record lies.
+    pub(crate) closed spec fn spec_record_at(&self, id: int) -> int {
+        self.nodes.spec_record_at(id)
+    }
+
+    /// What node `id`'s record holds.
+    pub(crate) closed spec fn record_bytes(&self, id: int) -> Seq<u8> {
+        self.nodes.record_bytes(id)
+    }
+
+    /// What the graph's area of the header page holds.
+    pub(crate) closed spec fn area(&self) -> Seq<u8> {
+        self.header.area()
     }
 
     /// The authority of the store's memory: every token it hands out is a piece of it.
@@ -469,6 +485,113 @@ impl<M: Memory> Store<M> {
         }
     }
 
+    /// The offset of node `id`'s record, for [`Self::read_record`] and [`Self::write_record`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+            id < self.nodes(),
+        ensures
+            r == self.spec_record_at(id as int),
+    ))]
+    pub(crate) fn record_at(&self, id: u64) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.header));
+        self.nodes.record_at(id)
+    }
+
+    /// Fills `buf` with node `id`'s record, at `at`, from byte `from` on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(id): Ghost<u64>
+        requires
+            self.wf(),
+            id < self.nodes(),
+            at == self.spec_record_at(id as int),
+            from + old(buf)@.len() <= NODE_RECORD,
+        ensures
+            final(buf)@ == self.record_bytes(id as int).subrange(from as int, from + old(buf)@.len()),
+    ))]
+    pub(crate) fn read_record(&self, at: u64, from: usize, buf: &mut [u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.header), Ghost(id));
+        self.nodes.read_record(&self.bytes, at, from, buf);
+    }
+
+    /// Writes `data` into node `id`'s record, at `at`, from byte `from` on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(id): Ghost<u64>
+        requires
+            old(self).wf(),
+            id < old(self).nodes(),
+            at == old(self).spec_record_at(id as int),
+            from + data@.len() <= NODE_RECORD,
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).spare() == old(self).spare(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).owned() == old(self).owned(),
+            final(self).area() == old(self).area(),
+            final(self).record_bytes(id as int) == written(old(self).record_bytes(id as int), from as int, data@),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| 0 <= i < old(self).nodes() && i != id ==> #[trigger] final(self).record_bytes(i)
+                == old(self).record_bytes(i),
+    ))]
+    pub(crate) fn write_record(&mut self, at: u64, from: usize, data: &[u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.header), Ghost(id));
+        self.nodes.write_record(&mut self.bytes, at, from, data);
+    }
+
+    /// Fills `buf` with the graph's area of the header page from byte `from` of it on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.wf(),
+            from + old(buf)@.len() <= PAGE - GRAPH_AREA,
+        ensures
+            final(buf)@ == self.area().subrange(from as int, from + old(buf)@.len()),
+    ))]
+    pub(crate) fn read_area(&self, from: u64, buf: &mut [u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.header.page()));
+        self.bytes.read(GRAPH_AREA + from, buf);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(buf@ =~= self.area().subrange(from as int, from + buf@.len()));
+        }
+    }
+
+    /// Writes `data` into the graph's area of the header page from byte `from` of it on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+            from + data@.len() <= PAGE - GRAPH_AREA,
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).spare() == old(self).spare(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).owned() == old(self).owned(),
+            forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            final(self).area() == written(old(self).area(), from as int, data@),
+    ))]
+    pub(crate) fn write_area(&mut self, from: u64, data: &[u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.header;
+            let ghost before_bytes = self.bytes;
+            let tracked mut page = self.header.lend();
+            let ghost was = page;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut page));
+        self.bytes.write(GRAPH_AREA + from, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.header.restore(before, was, page, from as int, data@);
+            self.pages.lemma_keeps(&before, &self.header, &before_bytes, &self.bytes);
+            self.nodes.lemma_keeps(&before, &self.header);
+            self.slabs.lemma_keeps(&before, &self.header);
+        }
+    }
+
     /// Fills `buf` with the bytes at `offset`, which the graph owns.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
@@ -538,12 +661,5 @@ impl<M: Memory> Store<M> {
             self.slabs.lemma_keeps(&before, &self.header);
         }
         Ok(id)
-    }
-}
-
-impl<M: Memory> Store<M> {
-    /// The offset of node `id`'s record, if there is such a node.
-    pub(crate) fn record(&self, id: u64) -> Option<u64> {
-        self.nodes.record(id)
     }
 }

@@ -60,6 +60,56 @@ pub(crate) open spec fn placed_map(map: Map<nat, u8>, offset: int, data: Seq<u8>
     )
 }
 
+/// Lends the `len` bytes of `region` at `offset` as a span, for a write through it.
+pub(crate) proof fn lend(tracked region: &mut GhostSubmap<nat, u8>, offset: int, len: int) -> (tracked span: Span)
+    requires
+        0 <= offset,
+        0 <= len,
+        owned(old(region)@, offset, len),
+    ensures
+        span.id() == old(region).id(),
+        span.start() == offset,
+        span.bytes() == bytes_of(old(region)@, offset as nat, len as nat),
+        span.covers(offset, len),
+        final(region).id() == old(region).id(),
+        final(region)@ == old(region)@.remove_keys(range(offset as nat, len as nat)),
+{
+    assert(range(offset as nat, len as nat) <= old(region)@.dom());
+    let tracked piece = region.split(range(offset as nat, len as nat));
+    let tracked span = Span::of(piece, offset as nat, len as nat);
+    span
+}
+
+/// Takes back into `region` a span [`lend`] lent from `before`, after a write of `data`
+/// through it.
+pub(crate) proof fn restore(
+    tracked region: &mut GhostSubmap<nat, u8>,
+    tracked span: Span,
+    before: Map<nat, u8>,
+    offset: int,
+    data: Seq<u8>,
+)
+    requires
+        0 <= offset,
+        owned(before, offset, data.len() as int),
+        old(region)@ == before.remove_keys(range(offset as nat, data.len())),
+        span.id() == old(region).id(),
+        span.start() == offset,
+        span.bytes() == written(bytes_of(before, offset as nat, data.len()), 0, data),
+    ensures
+        final(region).id() == old(region).id(),
+        final(region)@ == placed_map(before, offset, data),
+{
+    let len = data.len();
+    let tracked (_, _, map) = span.into_parts();
+    region.combine(map);
+    assert forall|a: nat| #[trigger] region@.dom().contains(a) <==> before.dom().contains(a) by {}
+    assert forall|a: nat| offset <= a < offset + len implies #[trigger] map@[a] == data[a - offset] by {
+        assert(bytes_of(map@, offset as nat, len)[a - offset] == map@[a]);
+    }
+    assert(region@ =~= placed_map(before, offset, data));
+}
+
 /// `bytes` as a map from addresses.
 pub(crate) open spec fn as_map(bytes: Seq<u8>) -> Map<nat, u8> {
     Map::new(Set::<nat>::range(0, bytes.len()), |i: nat| bytes[i as int])
@@ -404,13 +454,6 @@ impl<M: Memory> Bytes<M> {
         ensures
             final(buf)@ == span.at(offset as int, old(buf)@.len() as int),
     ))]
-    #[cfg_attr(
-        not(any(test, verus_keep_ghost)),
-        expect(
-            dead_code,
-            reason = "the store reads its own structures through the other reads"
-        )
-    )]
     pub(crate) fn read(&self, offset: u64, buf: &mut [u8]) {
         if buf.is_empty() {
             #[cfg(verus_keep_ghost)]
@@ -494,34 +537,17 @@ impl<M: Memory> Bytes<M> {
             final(region)@ == placed_map(old(region)@, offset as int, data@),
     ))]
     pub(crate) fn write_in(&mut self, offset: u64, data: &[u8]) {
-        if data.is_empty() {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(placed_map(region@, offset as int, data@) =~= region@);
-            }
-            return;
-        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost len = data@.len();
-            let ghost dom = old(region)@.dom();
             let ghost before = old(region)@;
-            assert(range(offset as nat, len) <= dom);
-            let tracked piece = region.split(range(offset as nat, len));
-            let tracked mut span = Span::of(piece, offset as nat, len);
+            let tracked mut span = lend(region, offset as int, data@.len() as int);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut span));
         self.write(offset, data);
         #[cfg(verus_keep_ghost)]
         proof! {
-            let tracked (_, _, map) = span.into_parts();
-            region.combine(map);
-            assert forall|a: nat| #[trigger] region@.dom().contains(a) <==> before.dom().contains(a) by {}
-            assert forall|a: nat| offset <= a < offset + len implies #[trigger] map@[a] == data@[a - offset] by {
-                assert(bytes_of(map@, offset as nat, len)[a - offset] == map@[a]);
-            }
-            assert(region@ =~= placed_map(before, offset as int, data@));
+            restore(region, span, before, offset as int, data@);
         }
     }
 
