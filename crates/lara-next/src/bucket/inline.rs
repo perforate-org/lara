@@ -1,6 +1,6 @@
 //! Inline buckets: the edges in the head itself.
 
-use super::{Bucket, Slot, Spot, Tier, array, index};
+use super::{Bucket, Spot, Tier, array, index};
 use crate::edge::Width;
 use crate::le;
 use crate::store::{Class, Store};
@@ -118,15 +118,4 @@ impl Bucket {
         };
         self.save(store);
     }
-}
-
-/// Inline `data` holding `count` edges laid out for slot `from`, laid out for slot `to`: the
-/// targets stay, the values move to the end of the targets' new room.
-pub(super) fn relaid(data: &[u8; 20], count: u8, from: Slot, to: Slot, width: usize) -> [u8; 20] {
-    let n = usize::from(count);
-    let mut out = [0; 20];
-    le::put(&mut out, 0, le::slice(data, 0, n * 4));
-    let (old, new) = (from.cap_bytes(width), to.cap_bytes(width));
-    le::put(&mut out, new, le::slice(data, old, n * width));
-    out
 }

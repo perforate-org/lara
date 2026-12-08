@@ -21,7 +21,7 @@ use crate::le;
 use crate::le::{lemma_u32, u32_bytes, u32_of};
 use crate::store::Store;
 #[cfg(verus_keep_ghost)]
-use crate::store::{bytes_of, owned, placed_map};
+use crate::store::{bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -103,41 +103,6 @@ proof fn lemma_remove_ascending(s: Seq<u32>, i: int)
         let (x, y) = (if a < i { a } else { a + 1 }, if b < i { b } else { b + 1 });
         assert(s[x] <= s[y]);
     }
-}
-
-/// A write of `data` at `at` leaves the `len` owned bytes at `from`, outside it, as they were.
-proof fn lemma_outside(map: Map<nat, u8>, at: int, data: Seq<u8>, from: int, len: int)
-    requires
-        0 <= from,
-        0 <= len,
-        owned(map, from, len),
-        from + len <= at || at + data.len() <= from,
-    ensures
-        bytes_of(placed_map(map, at, data), from as nat, len as nat) == bytes_of(map, from as nat, len as nat),
-{
-    assert forall|k: int| 0 <= k < len implies #[trigger] bytes_of(placed_map(map, at, data), from as nat, len as nat)[k]
-        == bytes_of(map, from as nat, len as nat)[k] by {
-        assert(map.dom().contains((from + k) as nat));
-    }
-    assert(bytes_of(placed_map(map, at, data), from as nat, len as nat) =~= bytes_of(map, from as nat, len as nat));
-}
-
-/// After a write of `data` at `at`, the `len` bytes from byte `j` of it are `data`'s.
-proof fn lemma_inside(map: Map<nat, u8>, at: int, data: Seq<u8>, j: int, len: int)
-    requires
-        0 <= at,
-        0 <= j,
-        0 <= len,
-        j + len <= data.len(),
-        owned(map, at, data.len() as int),
-    ensures
-        bytes_of(placed_map(map, at, data), (at + j) as nat, len as nat) == data.subrange(j, j + len),
-{
-    assert forall|k: int| 0 <= k < len implies #[trigger] bytes_of(placed_map(map, at, data), (at + j) as nat, len as nat)[k]
-        == data.subrange(j, j + len)[k] by {
-        assert(map.dom().contains((at + j + k) as nat));
-    }
-    assert(bytes_of(placed_map(map, at, data), (at + j) as nat, len as nat) =~= data.subrange(j, j + len));
 }
 
 /// Four of the `len` bytes `map` holds at `at`, from byte `j`, are the four it holds there.

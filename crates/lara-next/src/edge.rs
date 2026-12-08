@@ -10,6 +10,7 @@ pub const LABELS: u16 = 2048;
 
 /// The widest value an edge can carry, in bytes. Wider properties belong in the key-value store
 /// beside the graph.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const MAX_WIDTH: u8 = 16;
 
 /// A node's id: nodes are numbered from 0 in the order they were added.
@@ -59,6 +60,10 @@ impl Label {
     }
 
     /// The label's place in the label table.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.number(),
+    ))]
     pub(crate) fn index(self) -> usize {
         usize::from(self.0)
     }
@@ -104,14 +109,28 @@ impl Direction {
 }
 
 /// The bytes each edge of a label carries, 0 to [`MAX_WIDTH`].
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Width(u8);
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Width {
     /// No value.
-    pub const NONE: Self = Self(0);
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.size() == 0,
+    ))]
+    #[must_use]
+    pub const fn none() -> Self {
+        Self(0)
+    }
 
     /// The width of `bytes` bytes, if it is at most [`MAX_WIDTH`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(w) ==> w.size() == bytes,
+            r is Some <==> bytes <= MAX_WIDTH,
+    ))]
     #[must_use]
     pub const fn new(bytes: u8) -> Option<Self> {
         if bytes <= MAX_WIDTH {
@@ -122,17 +141,29 @@ impl Width {
     }
 
     /// The width in bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.size(),
+    ))]
     #[must_use]
     pub const fn bytes(self) -> u8 {
         self.0
     }
 
     /// The width in bytes, as a length.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.size(),
+    ))]
     pub(crate) fn len(self) -> usize {
         usize::from(self.0)
     }
 
     /// Bytes per edge in a bucket: the target and the value.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == 4 + self.size(),
+    ))]
     pub(crate) fn stride(self) -> usize {
         4 + usize::from(self.0)
     }
@@ -162,8 +193,13 @@ impl Key {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.label_of(),
+            r.number() < LABELS,
     ))]
     pub(crate) const fn label(self) -> Label {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            use_type_invariant(&self.label);
+        }
         self.label
     }
 
@@ -186,10 +222,36 @@ impl Label {
         self.0
     }
 
+    /// A label is below [`LABELS`].
+    #[verifier::type_invariant]
+    closed spec fn below(self) -> bool {
+        self.0 < LABELS
+    }
+
     /// Labels with the same number are the same.
     pub proof fn lemma_numbered(a: Self, b: Self)
         ensures
             a.number() == b.number() ==> a == b,
+    {
+    }
+}
+
+impl Width {
+    /// The width in bytes.
+    pub closed spec fn size(self) -> u8 {
+        self.0
+    }
+
+    /// The width of `bytes` bytes.
+    pub closed spec fn of_size(bytes: u8) -> Self {
+        Self(bytes)
+    }
+
+    /// A width's size is its bytes, and a width is the width of its size.
+    pub proof fn lemma_of_size(bytes: u8)
+        ensures
+            Self::of_size(bytes).size() == bytes,
+            forall|w: Self| #[trigger] Self::of_size(w.size()) == w,
     {
     }
 }

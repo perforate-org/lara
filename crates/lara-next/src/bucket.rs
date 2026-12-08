@@ -11,6 +11,8 @@
 //!
 //! Parallel edges are a multiset: a bucket holds a target as often as there are such edges.
 
+#[cfg(verus_keep_ghost)]
+use crate::edge::MAX_WIDTH;
 use crate::edge::{Key, Width};
 use crate::le;
 use crate::store::{Class, PAGE, Store};
@@ -130,8 +132,13 @@ pub(crate) enum Place {
     Listed { at: u64 },
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Place {
     /// The room a head here has.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.slot_of(),
+    ))]
     const fn slot(self) -> Slot {
         match self {
             Self::Record { slot, .. } => slot,
@@ -168,17 +175,6 @@ enum Spot {
 }
 
 impl Head {
-    /// An empty bucket of `key`.
-    pub(crate) const fn empty(key: Key) -> Self {
-        Self {
-            key,
-            tier: Tier::Inline {
-                count: 0,
-                data: [0; 20],
-            },
-        }
-    }
-
     /// How many edges the bucket holds.
     fn count(&self) -> u32 {
         match self.tier {
@@ -187,31 +183,51 @@ impl Head {
             Tier::Hub { count, .. } => count,
         }
     }
-
-    /// Whether the head fits a compact slot with values of `width`.
-    fn compacts(&self, width: Width) -> bool {
-        match self.tier {
-            Tier::Inline { count, .. } => {
-                usize::from(count) * width.stride() <= Slot::Compact.data()
-            }
-            Tier::Array { .. } | Tier::Hub { .. } => true,
-        }
-    }
-
-    /// The head moved from a slot of `from` room to one of `to`: inline values move to the end of
-    /// the targets' new room.
-    fn moved(mut self, from: Slot, to: Slot, width: Width) -> Self {
-        if let Tier::Inline { count, data } = &mut self.tier {
-            *data = inline::relaid(data, *count, from, to, width.len());
-        }
-        self
-    }
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// What a head holds, whichever slot holds it: an inline bucket's targets and values, or where
+/// the other tiers keep their edges.
+pub(crate) enum Held {
+    /// Edges in the head: targets (4 bytes each) and values.
+    Inline { key: Key, targets: Seq<u8>, values: Seq<u8> },
+    /// An array's or hub's head, the same in every slot.
+    Other { head: Head },
+}
+
+impl Held {
+    /// An empty bucket of `key`.
+    pub(crate) open spec fn empty(key: Key) -> Self {
+        Held::Inline { key, targets: Seq::empty(), values: Seq::empty() }
+    }
+}
+
+impl Place {
+    /// The room a head here has.
+    pub(crate) open spec fn slot_of(self) -> Slot {
+        match self {
+            Place::Record { slot, .. } => slot,
+            Place::Listed { .. } => Slot::Full,
+        }
+    }
+}
+
 impl Bucket {
+    /// The bucket of `head` at `place`.
+    pub(crate) closed spec fn of(place: Place, head: Head) -> Self {
+        Bucket { place, head }
+    }
+
+    /// A bucket made of a place and a head has them.
+    pub(crate) proof fn lemma_of(place: Place, head: Head)
+        ensures
+            Self::of(place, head).place_of() == place,
+            Self::of(place, head).head_of() == head,
+    {
+    }
+
     /// Where the head is.
     pub(crate) closed spec fn place_of(self) -> Place {
         self.place
@@ -245,27 +261,49 @@ impl Bucket {
     pub(crate) const fn key(&self) -> Key {
         self.head.key()
     }
-}
 
-impl Bucket {
     /// The room the head has.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.place_of().slot_of(),
+    ))]
     const fn slot(&self) -> Slot {
         self.place.slot()
     }
 
-    /// How many edges the bucket holds.
-    pub(crate) fn count(&self) -> u32 {
-        self.head.count()
-    }
-
     /// Whether the head fits a compact slot with values of `width`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+        ensures
+            r == self.head_of().laid(Slot::Compact, width),
+    ))]
     pub(crate) fn compacts(&self, width: Width) -> bool {
         self.head.compacts(width)
     }
 
     /// The head laid out for `slot` (its values, if inline, moved to that slot's room).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+            self.head_of().fits(self.place_of().slot_of()),
+            self.head_of().laid(self.place_of().slot_of(), width),
+            self.head_of().laid(slot, width),
+        ensures
+            r.spec_key() == self.head_of().spec_key(),
+            r.fits(slot),
+            r.laid(slot, width),
+            r.held(slot, width) == self.head_of().held(self.place_of().slot_of(), width),
+    ))]
     pub(crate) fn moved_to(&self, slot: Slot, width: Width) -> Head {
         self.head.moved(self.slot(), slot, width)
+    }
+}
+
+impl Bucket {
+    /// How many edges the bucket holds.
+    pub(crate) fn count(&self) -> u32 {
+        self.head.count()
     }
 
     /// Writes the head back.

@@ -8,12 +8,14 @@
 //!   (five);
 //! - hub: the count (four bytes) and the directory's page (four).
 
-#[cfg(verus_keep_ghost)]
-use super::page_spec;
 use super::{Head, Tier, page_of};
 #[cfg(verus_keep_ghost)]
+use super::{Held, page_spec};
+#[cfg(verus_keep_ghost)]
 use crate::edge::LABELS;
-use crate::edge::{Direction, Key, Label};
+#[cfg(verus_keep_ghost)]
+use crate::edge::MAX_WIDTH;
+use crate::edge::{Direction, Key, Label, Width};
 use crate::le;
 #[cfg(verus_keep_ghost)]
 use crate::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
@@ -92,9 +94,11 @@ impl Slot {
     }
 
     /// Where an inline bucket's values start: after the room for its targets.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             width <= 16,
+        ensures
+            r as int == self.values_at(width as int),
     ))]
     pub(crate) const fn cap_bytes(self, width: usize) -> usize {
         self.data() / (4 + width) * 4
@@ -116,6 +120,41 @@ impl Slot {
     /// Bytes for an inline bucket's targets and values.
     pub(crate) open spec fn room(self) -> int {
         self.size() - 3
+    }
+
+    /// Where an inline bucket's values start with values of `width`: after the room for its
+    /// targets.
+    pub(crate) open spec fn values_at(self, width: int) -> int {
+        self.room() / (4 + width) * 4
+    }
+
+    /// `count` edges with values of `width` fit the slot's room: their targets lie before
+    /// [`Self::values_at`], and their values after it, within the room.
+    pub(crate) proof fn lemma_room(self, count: int, width: int)
+        requires
+            0 <= count,
+            0 <= width <= 16,
+            count * (4 + width) <= self.room(),
+        ensures
+            4 * count <= self.values_at(width),
+            self.values_at(width) + count * width <= self.room(),
+    {
+        let f = self.room() / (4 + width);
+        assert(count <= f) by (nonlinear_arith)
+            requires
+                count * (4 + width) <= self.room(),
+                f == self.room() / (4 + width),
+                0 <= width,
+                0 <= count;
+        assert(f * (4 + width) <= self.room()) by (nonlinear_arith)
+            requires
+                f == self.room() / (4 + width),
+                0 <= width,
+                self.room() >= 0;
+        assert(4 * f + count * width <= f * (4 + width)) by (nonlinear_arith)
+            requires
+                count <= f,
+                0 <= width;
     }
 }
 
@@ -255,6 +294,26 @@ impl Head {
         }
     }
 
+    /// Whether a head is written in some bytes depends only on the slot's first bytes of them.
+    pub(crate) proof fn lemma_prefix(self, slot: Slot, bytes: Seq<u8>, other: Seq<u8>)
+        requires
+            bytes.len() >= slot.size(),
+            other.len() >= slot.size(),
+            bytes.subrange(0, slot.size()) == other.subrange(0, slot.size()),
+        ensures
+            self.written(slot, bytes) == self.written(slot, other),
+    {
+        let n = slot.size();
+        assert forall|a: int, b: int| 0 <= a <= b <= n implies #[trigger] bytes.subrange(a, b) == other.subrange(a, b) by {
+            assert(bytes.subrange(a, b) =~= bytes.subrange(0, n).subrange(a, b));
+            assert(other.subrange(a, b) =~= other.subrange(0, n).subrange(a, b));
+        }
+        assert(bytes[2] == bytes.subrange(0, n)[2]);
+        assert(other[2] == other.subrange(0, n)[2]);
+        assert(bytes[5] == bytes.subrange(0, n)[5]);
+        assert(other[5] == other.subrange(0, n)[5]);
+    }
+
     /// Two heads that fit `slot` and are written in the same bytes are the same head.
     pub(crate) proof fn lemma_unique(a: Self, b: Self, slot: Slot, bytes: Seq<u8>)
         requires
@@ -302,6 +361,101 @@ impl Head {
                 assert(page_spec(p) == page_spec(q));
             },
             _ => {},
+        }
+    }
+}
+
+impl Head {
+    /// Whether an inline bucket's edges, with values of `width`, fit `slot`'s room.
+    pub(crate) closed spec fn laid(self, slot: Slot, width: Width) -> bool {
+        match self.tier {
+            Tier::Inline { count, .. } => count * (4 + width.size()) <= slot.room(),
+            _ => true,
+        }
+    }
+
+    /// What the head holds in `slot`, with values of `width`.
+    pub(crate) closed spec fn held(self, slot: Slot, width: Width) -> Held {
+        match self.tier {
+            Tier::Inline { count, data } => {
+                let values = slot.values_at(width.size() as int);
+                Held::Inline {
+                    key: self.key,
+                    targets: data@.subrange(0, 4 * count),
+                    values: data@.subrange(values, values + count * width.size()),
+                }
+            },
+            _ => Held::Other { head: self },
+        }
+    }
+
+    /// A head laid out for a compact slot is laid out for a full one.
+    pub(crate) proof fn lemma_widens(self, width: Width)
+        requires
+            self.laid(Slot::Compact, width),
+        ensures
+            self.laid(Slot::Full, width),
+    {
+    }
+
+    /// The head is an empty bucket's, of a label below [`LABELS`].
+    pub(crate) closed spec fn blank(self) -> bool {
+        &&& self.key.label_of().number() < LABELS
+        &&& self.tier matches Tier::Inline { count, data } && count == 0
+            && forall|i: int| 0 <= i < 20 ==> data@[i] == 0
+    }
+
+    /// An empty bucket's head fits and is laid out in any slot, and holds nothing.
+    pub(crate) proof fn lemma_blank(self, slot: Slot, width: Width)
+        requires
+            self.blank(),
+        ensures
+            self.fits(slot),
+            self.laid(slot, width),
+            self.held(slot, width) == Held::empty(self.spec_key()),
+    {
+        self.lemma_empty(slot, width);
+    }
+
+    /// The empty head of `key` fits and is laid out in any slot, and holds nothing.
+    pub(in crate::bucket) proof fn lemma_empty(self, slot: Slot, width: Width)
+        requires
+            self.key.label_of().number() < LABELS,
+            self.tier matches Tier::Inline { count, data } && count == 0
+                && forall|i: int| 0 <= i < 20 ==> data@[i] == 0,
+        ensures
+            self.fits(slot),
+            self.laid(slot, width),
+            self.held(slot, width) == Held::empty(self.key),
+    {
+        let values = slot.values_at(width.size() as int);
+        assert(0 <= values <= slot.room()) by (nonlinear_arith)
+            requires values == slot.room() / (4 + width.size()) * 4, slot.room() >= 0, width.size() >= 0;
+        if let Tier::Inline { data, .. } = self.tier {
+            assert(data@.subrange(0, 0) =~= Seq::<u8>::empty());
+            assert(data@.subrange(values, values) =~= Seq::<u8>::empty());
+        }
+    }
+
+    /// An inline head whose data `relaid` moved from `from` to `to` holds the same, fits `to`
+    /// and is laid out there.
+    pub(in crate::bucket) proof fn lemma_moved(self, was: Self, from: Slot, to: Slot, width: Width)
+        requires
+            width.size() <= MAX_WIDTH,
+            was.fits(from),
+            was.laid(from, width),
+            was.laid(to, width),
+            self.key == was.key,
+            was.tier matches Tier::Inline { count, data } && self.tier matches Tier::Inline { count: c, data: d }
+                && c == count && moved_data(data@, count as int, from, d@, to, width.size() as int),
+        ensures
+            self.fits(to),
+            self.laid(to, width),
+            self.held(to, width) == was.held(from, width),
+    {
+        if let (Tier::Inline { count, data }, Tier::Inline { data: d, .. }) = (was.tier, self.tier) {
+            to.lemma_room(count as int, width.size() as int);
+            assert(count as int <= to.room() / 4);
         }
     }
 }
@@ -354,6 +508,122 @@ impl Head {
     ))]
     pub(crate) const fn key(&self) -> Key {
         self.key
+    }
+
+    /// An empty bucket of `key`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.spec_key() == key,
+            r.blank(),
+    ))]
+    pub(crate) const fn empty(key: Key) -> Self {
+        #[cfg(verus_keep_ghost)]
+        let _label = key.label();
+        let head = Self {
+            key,
+            tier: Tier::Inline {
+                count: 0,
+                data: [0; 20],
+            },
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(head.blank());
+        }
+        head
+    }
+
+    /// Whether the head fits a compact slot with values of `width`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+        ensures
+            r == self.laid(Slot::Compact, width),
+    ))]
+    pub(in crate::bucket) fn compacts(&self, width: Width) -> bool {
+        match self.tier {
+            Tier::Inline { count, .. } => {
+                let stride = width.stride();
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(count * stride <= 255 * 20) by (nonlinear_arith)
+                        requires count <= 255, stride <= 20;
+                }
+                usize::from(count) * stride <= Slot::Compact.data()
+            }
+            Tier::Array { .. } | Tier::Hub { .. } => true,
+        }
+    }
+
+    /// The head moved from a slot of `from` room to one of `to`: inline values move to the end of
+    /// the targets' new room.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+            self.fits(from),
+            self.laid(from, width),
+            self.laid(to, width),
+        ensures
+            r.spec_key() == self.spec_key(),
+            r.fits(to),
+            r.laid(to, width),
+            r.held(to, width) == self.held(from, width),
+    ))]
+    pub(in crate::bucket) fn moved(self, from: Slot, to: Slot, width: Width) -> Self {
+        match self.tier {
+            Tier::Inline { count, data } => {
+                let data = relaid(&data, count, from, to, width.len());
+                let head = Self {
+                    key: self.key,
+                    tier: Tier::Inline { count, data },
+                };
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    head.lemma_moved(self, from, to, width);
+                }
+                head
+            }
+            Tier::Array { .. } | Tier::Hub { .. } => self,
+        }
+    }
+
+    /// An empty bucket's head's first three bytes: its label, direction and tier. The rest of
+    /// its bytes, in any slot, are zeros.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.blank(),
+        ensures
+            forall|slot: Slot, bytes: Seq<u8>| bytes.len() >= slot.size() && bytes.subrange(0, 3) == r@
+                && (forall|i: int| 3 <= i < slot.size() ==> bytes[i] == 0) ==> #[trigger] self.written(slot, bytes),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no specification of `u16::to_le_bytes`; each cast keeps the 8 bits masked"
+    )]
+    pub(crate) fn blank_name(&self) -> [u8; 3] {
+        let id = self.key.label().id();
+        let name = [
+            (id & 0xff) as u8,
+            ((id >> 8) & 0xff) as u8,
+            self.key.direction().bit() | INLINE << 1,
+        ];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_flag_bits();
+            let d = self.key.direction_of().bit_of();
+            assert(d | INLINE << 1 == flag_bits(d, INLINE, 0)) by {
+                assert(d | 1u8 << 1 == d | 1u8 << 1 | 0u8 << 3) by (bit_vector);
+            }
+            assert forall|slot: Slot, bytes: Seq<u8>| bytes.len() >= slot.size() && bytes.subrange(0, 3) == name@
+                && (forall|i: int| 3 <= i < slot.size() ==> bytes[i] == 0) implies #[trigger] self.written(slot, bytes) by {
+                assert(bytes[0] == name@[0] && bytes[1] == name@[1] && bytes[2] == name@[2]);
+                assert(bytes.subrange(0, 2) =~= u16_bytes(self.key.label_of().number()));
+                if let Tier::Inline { data, .. } = self.tier {
+                    assert(bytes.subrange(3, slot.size()) =~= data@.take(slot.room()));
+                }
+            }
+        }
+        name
     }
 
     /// Writes the head into `out` (at least [`FULL`] bytes) for `slot`, returning its length.
@@ -519,6 +789,65 @@ impl Head {
         Some(Self { key, tier })
     }
 }
+
+/// Inline `data` holding `count` edges laid out for slot `from`, laid out for slot `to`: the
+/// targets stay, the values move to the end of the targets' new room.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        width <= 16,
+        count * (4 + width) <= from.room(),
+        count * (4 + width) <= to.room(),
+    ensures
+        moved_data(data@, count as int, from, r@, to, width as int),
+))]
+fn relaid(data: &[u8; 20], count: u8, from: Slot, to: Slot, width: usize) -> [u8; 20] {
+    let n = usize::from(count);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        from.lemma_room(n as int, width as int);
+        to.lemma_room(n as int, width as int);
+        assert(n * width <= 20) by (nonlinear_arith)
+            requires n * (4 + width) <= 20, width <= 16;
+    }
+    let mut out = [0; 20];
+    le::put(&mut out, 0, le::slice(data, 0, n * 4));
+    let (old, new) = (from.cap_bytes(width), to.cap_bytes(width));
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost targets = out@;
+    }
+    le::put(&mut out, new, le::slice(data, old, n * width));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(out@.subrange(0, 4 * n as int) =~= data@.subrange(0, 4 * n as int)) by {
+            assert forall|i: int| 0 <= i < 4 * n implies out@[i] == data@[i] by {
+                assert(out@[i] == targets[i]);
+            }
+        }
+        assert(out@.subrange(new as int, new + n * width) =~= data@.subrange(old as int, old + n * width));
+        assert forall|i: int| 0 <= i < 20 && !(i < 4 * n) && !(new <= i < new + n * width) implies out@[i] == 0 by {
+            assert(out@[i] == targets[i]);
+        }
+    }
+    out
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// `out`, for slot `to`, holds the `count` edges that `data` holds for slot `from`, with values of
+/// `width`, and nothing else.
+pub(in crate::bucket) open spec fn moved_data(data: Seq<u8>, count: int, from: Slot, out: Seq<u8>, to: Slot, width: int) -> bool {
+    &&& out.len() == 20
+    &&& out.subrange(0, 4 * count) == data.subrange(0, 4 * count)
+    &&& out.subrange(to.values_at(width), to.values_at(width) + count * width)
+        == data.subrange(from.values_at(width), from.values_at(width) + count * width)
+    &&& forall|i: int| 0 <= i < 20 && !(i < 4 * count) && !(to.values_at(width) <= i < to.values_at(width) + count * width)
+        ==> #[trigger] out[i] == 0
+}
+
+} // verus!
 
 #[cfg(kani)]
 mod proofs {
