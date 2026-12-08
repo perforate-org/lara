@@ -610,6 +610,7 @@ impl<M: Memory> Store<M> {
             final(self).spare() == old(self).spare(),
             final(self).nodes() == old(self).nodes(),
             final(self).owned() == old(self).owned(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
             final(self).area() == written(old(self).area(), from as int, data@),
     ))]

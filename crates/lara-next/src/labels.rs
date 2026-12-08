@@ -35,6 +35,28 @@ impl Labels {
             Width::of_size(0)
         }
     }
+
+    /// The table has a byte for every label.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        self.bytes@.len() == LABELS
+    }
+
+    /// Whether edges of `label` were added, so that its width is fixed.
+    pub(crate) closed spec fn used(&self, label: Label) -> bool {
+        let n = label.number() as int;
+        n < self.bytes@.len() && self.bytes@[n] & USED != 0
+    }
+}
+
+/// The store `after` is `before` with only its label area written.
+pub(crate) open spec fn area_written<M>(after: &Store<M>, before: &Store<M>) -> bool {
+    &&& after.wf()
+    &&& after.id() == before.id()
+    &&& after.spare() == before.spare()
+    &&& after.nodes() == before.nodes()
+    &&& after.owned() == before.owned()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
 
 } // verus!
@@ -96,12 +118,28 @@ impl Labels {
         store.read_area(0, &mut bytes);
         Self { bytes }
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Labels {
     /// Declares the width of `label`'s values.
     ///
     /// # Errors
     ///
     /// [`Error::LabelInUse`] when edges of `label` were added with another width.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(store).wf(),
+            old(self).wf(),
+        ensures
+            area_written(final(store), old(store)),
+            final(self).wf(),
+            r is Ok ==> final(self).width_of(label) == width,
+            r is Err ==> r == Err::<(), Error>(Error::LabelInUse) && old(self).used(label),
+            forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            forall|l: Label| #[trigger] final(self).used(l) == old(self).used(l),
+            old(self).used(label) ==> final(self).width_of(label) == old(self).width_of(label),
+    ))]
     pub(crate) fn declare<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -109,30 +147,99 @@ impl Labels {
         width: Width,
     ) -> Result<(), Error> {
         let byte = self.byte(label);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            Width::lemma_of_size(0);
+            assert(0u8 & 0x80u8 == 0) by (bit_vector);
+        }
         if byte & USED != 0 {
-            return if self.width(label) == width {
+            return if self.width(label).bytes() == width.bytes() {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(Width::of_size(width.size()) == width);
+                    assert(Width::of_size(self.width_of(label).size()) == self.width_of(label));
+                }
                 Ok(())
             } else {
                 Err(Error::LabelInUse)
             };
         }
-        self.set(store, label, width.bytes());
+        let bits = width.bytes();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(bits & USED == 0 && bits & !USED == bits) by (bit_vector)
+                requires bits <= 16u8;
+        }
+        self.set(store, label, bits);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.bytes@[label.number() as int] == bits);
+            assert(Width::of_size(width.size()) == width);
+            assert forall|l: Label| l != label implies #[trigger] self.width_of(l) == old(self).width_of(l) by {
+                Label::lemma_numbered(l, label);
+            }
+            assert forall|l: Label| #[trigger] self.used(l) == old(self).used(l) by {
+                Label::lemma_numbered(l, label);
+            }
+        }
         Ok(())
     }
 
     /// Records that edges of `label` were added, fixing its width.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+        ensures
+            area_written(final(store), old(store)),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            forall|l: Label| l != label ==> #[trigger] final(self).used(l) == old(self).used(l),
+            old(self).wf() ==> final(self).wf() && final(self).used(label),
+    ))]
     pub(crate) fn use_label<M: Memory>(&mut self, store: &mut Store<M>, label: Label) {
         let byte = self.byte(label);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(0u8 & 0x80u8 == 0) by (bit_vector);
+        }
         if byte & USED == 0 {
-            self.set(store, label, byte | USED);
+            let marked = byte | USED;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(marked & !USED == byte & !USED && marked & USED != 0) by (bit_vector)
+                    requires marked == byte | USED;
+            }
+            self.set(store, label, marked);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if old(self).wf() {
+                    assert(self.bytes@[label.number() as int] == marked);
+                }
+                assert forall|l: Label| l != label implies #[trigger] self.used(l) == old(self).used(l) by {
+                    Label::lemma_numbered(l, label);
+                }
+                assert forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l) by {
+                    Label::lemma_numbered(l, label);
+                }
+            }
         }
     }
 
     /// Sets `label`'s byte, in the heap and the store.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+        ensures
+            area_written(final(store), old(store)),
+            final(self).bytes@.len() == old(self).bytes@.len(),
+            (label.number() as int) < old(self).bytes@.len() ==> final(self).bytes@ == old(self).bytes@.update(label.number() as int, byte),
+            (label.number() as int) >= old(self).bytes@.len() ==> final(self).bytes@ == old(self).bytes@,
+            label.number() < LABELS,
+    ))]
     fn set<M: Memory>(&mut self, store: &mut Store<M>, label: Label, byte: u8) {
-        if let Some(slot) = self.bytes.get_mut(label.index()) {
+        let id = label.id();
+        if let Some(slot) = self.bytes.get_mut(usize::from(id)) {
             *slot = byte;
-            store.write_area(u64::from(label.id()), &[byte]);
+            store.write_area(u64::from(id), &[byte]);
         }
     }
 }

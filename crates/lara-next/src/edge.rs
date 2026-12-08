@@ -63,9 +63,14 @@ impl Label {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.number(),
+            r < LABELS,
     ))]
     #[must_use]
     pub const fn id(self) -> u16 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            use_type_invariant(&self);
+        }
         self.0
     }
 
@@ -154,9 +159,14 @@ impl Width {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.size(),
+            r <= MAX_WIDTH,
     ))]
     #[must_use]
     pub const fn bytes(self) -> u8 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            use_type_invariant(&self);
+        }
         self.0
     }
 
@@ -258,6 +268,12 @@ impl Width {
     /// The width in bytes.
     pub closed spec fn size(self) -> u8 {
         self.0
+    }
+
+    /// A width is at most [`MAX_WIDTH`].
+    #[verifier::type_invariant]
+    closed spec fn narrow(self) -> bool {
+        self.0 <= MAX_WIDTH
     }
 
     /// The width of `bytes` bytes.
