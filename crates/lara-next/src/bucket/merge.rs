@@ -6,18 +6,34 @@
 //! target before it being at most the tail's least; [`merge_order`] lists each index of the
 //! sorted part from there and each index the sorted tail names, once each (as multisets), in
 //! ascending order of target, the sorted part first among equals. Together: the leaf stays
-//! sorted and keeps its edges. Trusted: [`key`], which reads the target at an index, and
-//! [`put`], which copies the edge at an index to a [`Sink`] in the order it is called.
+//! sorted and keeps its edges. [`key`] reads the target at an index. Trusted: [`put`], which
+//! copies the edge at an index to a [`Sink`] in the order it is called.
 
 use crate::le;
+#[cfg(verus_keep_ghost)]
+use crate::le::{fits, u32_of, window};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// The target at index `i` of a leaf's targets `bytes`.
-pub(super) uninterp spec fn key_of(bytes: Seq<u8>, i: int) -> u32;
+/// The target at index `i` of a leaf's targets `bytes`: 0 past their end.
+pub(super) closed spec fn key_of(bytes: Seq<u8>, i: int) -> u32 {
+    if fits(bytes, 4 * i, 4) { u32_of(window(bytes, 4 * i, 4)) } else { 0 }
+}
+
+/// Target `i` of `bytes` is what `word`, their four bytes there, spell.
+pub(super) proof fn lemma_key(bytes: Seq<u8>, i: int, word: Seq<u8>)
+    requires
+        0 <= i,
+        4 * i + 4 <= bytes.len(),
+        word == seq![bytes[4 * i], bytes[4 * i + 1], bytes[4 * i + 2], bytes[4 * i + 3]],
+    ensures
+        key_of(bytes, i) == u32_of(word),
+{
+    assert(window(bytes, 4 * i, 4) =~= word);
+}
 
 /// The indices `from..to`.
 pub(super) open spec fn indices(from: int, to: int) -> Seq<usize> {
@@ -53,14 +69,21 @@ pub(super) open spec fn in_order(bytes: Seq<u8>, out: Seq<usize>) -> bool {
 } // verus!
 
 /// The target at index `i` of `bytes`.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r == key_of(bytes@, i as int),
 ))]
 #[inline]
 fn key(bytes: &[u8], i: usize) -> u32 {
-    le::u32_at(bytes, i.saturating_mul(4))
+    let at = i.saturating_mul(4);
+    #[cfg(verus_keep_ghost)]
+    let _len = bytes.len();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(at == 4 * i || !fits(bytes@, 4 * i, 4));
+    }
+    le::u32_at(bytes, at)
 }
 
 /// The first index below `sorted` whose target is above `bound`, or `sorted`: where merging a

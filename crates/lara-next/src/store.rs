@@ -16,7 +16,9 @@ use bytes::Bytes;
 #[cfg(verus_keep_ghost)]
 use bytes::MEMORY_PAGE;
 #[cfg(verus_keep_ghost)]
-use bytes::{owned, placed_map, view};
+use bytes::view;
+#[cfg(verus_keep_ghost)]
+pub(crate) use bytes::{owned, placed_map};
 use claims::Claims;
 use header::GRAPH_AREA;
 use header::Header;
@@ -37,7 +39,9 @@ use vstd::resource::Loc;
 use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
-use span::{Span, bytes_of, written};
+pub(crate) use span::bytes_of;
+#[cfg(verus_keep_ghost)]
+use span::{Span, written};
 
 /// A ghost or tracked field's value in the build that erases proofs: Verus compiles a crate twice,
 /// verifying with `verus_keep_ghost_body` and then building without it, and a constructor's
