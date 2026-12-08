@@ -31,12 +31,13 @@ kani:
 
 # Verus proofs of the proved core: `bucket::rank` (how an edge's halves pair, and the counts that
 # pair them), `bucket::compact::pick` (a compaction step), `bucket::target_index::bits` (the
-# index's Rice and fixed-width codes round-trip), `node::label_bucket_list::filter::rank` (where
-# an exact key map places an entry), `bucket::paged::holes` (the index's hole counts),
-# `store::page_store::layout` (where pages lie), `store::page_store::allocator` (allocation
-# and release keep the directory well formed) and `store::page_store::directory` (the directory
-# in the memory's bytes). Needs the pinned Verus stack
-# (`sh scripts/setup-verus-stack.sh`); not part of the gate.
+# index's Rice and fixed-width codes round-trip), `bucket::target_index::tree` (the index tree's
+# counts, selections and per-target queries, against the postings its leaves hold),
+# `node::label_bucket_list::filter::rank` (where an exact key map places an entry),
+# `bucket::paged::holes` (the index's hole counts), `store::page_store::layout` (where pages
+# lie), `store::page_store::allocator` (allocation and release keep the directory well formed)
+# and `store::page_store::directory` (the directory in the memory's bytes). Needs the pinned
+# Verus stack (`sh scripts/setup-verus-stack.sh`); not part of the gate.
 verus:
     sh scripts/verus-0.2026.10.18 cargo verus verify -p {{crate}} --features verus -- --triggers-mode silent
 
