@@ -407,7 +407,21 @@ pub(in crate::bucket) proof fn lemma_hub_frame<M>(after: &Store<M>, before: &Sto
         hub_held(after, head, width),
         hub_set(after, head) == hub_set(before, head),
         hub_edges_of(after, head, width) == hub_edges_of(before, head, width),
+        hub_roomy(after, head) == hub_roomy(before, head),
 {
+    if let Tier::Hub { count, directory } = head.tier {
+        let top = directory as int;
+        lemma_pages_placed(before, top);
+        assert(hub_pages(before, top)[0] == top);
+        assert forall|a: nat| top <= a < top + 4 implies #[trigger] before.owned().contains_key(a)
+            && after.owned()[a] == before.owned()[a] by {
+            assert(in_pages(hub_pages(before, top), a as int));
+            assert(hub_set(before, head).contains(a));
+            lemma_hub_owned(before, head, width);
+        }
+        crate::record::lemma_kept(after.owned(), before.owned(), top as nat, 4);
+        assert(word_of(after, top) == word_of(before, top));
+    }
     if let Tier::Hub { count, directory } = head.tier {
         let top = directory as int;
         let pages = hub_pages(before, top);

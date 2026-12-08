@@ -461,6 +461,37 @@ impl Head {
 }
 
 impl Head {
+    /// Heads holding the same are of one key, both inline or neither, and the same head unless
+    /// inline.
+    pub(in crate::bucket) proof fn lemma_held_same(self, other: Self, slots: (Slot, Slot), widths: (Width, Width))
+        requires
+            self.held(slots.0, widths.0) == other.held(slots.1, widths.1),
+        ensures
+            self.spec_key() == other.spec_key(),
+            (self.tier is Inline) == (other.tier is Inline),
+            !(self.tier is Inline) ==> self == other,
+    {
+    }
+
+    /// Heads holding the same are of one key.
+    pub(crate) proof fn lemma_held_key(self, other: Self, slots: (Slot, Slot), widths: (Width, Width))
+        requires
+            self.held(slots.0, widths.0) == other.held(slots.1, widths.1),
+        ensures
+            self.spec_key() == other.spec_key(),
+    {
+        self.lemma_held_same(other, slots, widths);
+    }
+
+    /// A head that is not inline holds itself.
+    pub(in crate::bucket) proof fn lemma_held_other(self, slot: Slot, width: Width)
+        requires
+            !(self.tier is Inline),
+        ensures
+            self.held(slot, width) == (Held::Other { head: self }),
+    {
+    }
+
     /// What an inline head is: of its key; fitting `slot` and laid out there exactly when its
     /// count and data are; holding its data's targets and values.
     pub(in crate::bucket) proof fn lemma_inline(self, slot: Slot, width: Width)
