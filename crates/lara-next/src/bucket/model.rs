@@ -236,7 +236,7 @@ pub(in crate::bucket) proof fn lemma_bucket_frame<M>(after: &Store<M>, before: &
     requires
         bucket_ok(before, node, b, width),
         stored(before, node, b),
-        after.nodes() == before.nodes(),
+        after.nodes() >= before.nodes(),
         after.spec_record_at(node) == before.spec_record_at(node),
         after.record_bytes(node).len() == before.record_bytes(node).len(),
         b.place_of() matches Place::Record { from, slot, .. } ==> forall|k: int| from <= k < from + slot.size()
@@ -438,7 +438,7 @@ impl Bucket {
         requires
             self.ok(before, node, width),
             self.stored_in(before, node),
-            after.nodes() == before.nodes(),
+            after.nodes() >= before.nodes(),
             after.spec_record_at(node) == before.spec_record_at(node),
             after.record_bytes(node).len() == before.record_bytes(node).len(),
             self.place_of() matches Place::Record { from, slot, .. } ==> forall|k: int| from <= k < from + slot.size()

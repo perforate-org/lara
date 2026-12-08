@@ -119,26 +119,6 @@ impl<M: Memory> Graph<M> {
         self.store.into_memory()
     }
 
-    /// How many nodes there are.
-    #[must_use]
-    pub const fn node_count(&self) -> u64 {
-        self.store.node_count()
-    }
-
-    /// Adds a node, returning its id.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::NodeIdsExhausted`] when every id is taken, [`Error::OutOfMemory`] when the memory
-    /// cannot grow.
-    pub fn add_node(&mut self) -> Result<NodeId, Error> {
-        let id = self.store.add_node()?;
-        let node = u32::try_from(id).map_err(|_| Error::NodeIdsExhausted)?;
-        let at = self.store.record_at(id);
-        self.store.write_record(at, 0, &[0; NODE_RECORD]);
-        Ok(NodeId::new(node))
-    }
-
     /// The width of `label`'s values.
     #[must_use]
     pub fn width(&self, label: Label) -> Width {
@@ -368,6 +348,11 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// How many nodes there are.
+    pub closed spec fn nodes(&self) -> nat {
+        self.store.nodes()
+    }
+
     /// The width of `label`'s values.
     pub closed spec fn width_of(&self, label: Label) -> Width {
         self.labels.width_of(label)
@@ -470,6 +455,80 @@ impl<M: Memory> Graph<M> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
+    /// How many nodes there are.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.nodes(),
+    ))]
+    #[must_use]
+    pub const fn node_count(&self) -> u64 {
+        self.store.node_count()
+    }
+
+    /// Adds a node, returning its id.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NodeIdsExhausted`] when every id is taken, [`Error::OutOfMemory`] when the memory
+    /// cannot grow.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            r matches Ok(id) ==> id.number() == old(self).nodes() && final(self).nodes() == old(self).nodes() + 1,
+            r is Err ==> final(self).nodes() == old(self).nodes(),
+    ))]
+    pub fn add_node(&mut self) -> Result<NodeId, Error> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = self.store;
+        }
+        let added = self.store.add_node();
+        let id = match added {
+            Ok(id) => id,
+            Err(e) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_store_kept(&self.store, &s0, &self.labels, self.heads@);
+                }
+                return Err(e);
+            }
+        };
+        #[expect(
+            clippy::as_conversions,
+            reason = "the store's ids fit a u32 (proved); Verus has no `u32::try_from`"
+        )]
+        let node = id as u32;
+        let at = self.store.record_at(id);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = self.store;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(id));
+        self.store.write_record(at, 0, &[0; NODE_RECORD]);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            s1.lemma_record_len(id as int);
+            self.store.lemma_record_len(id as int);
+            assert(self.store.record_bytes(id as int)[0] == 0);
+            assert(0u8 & 3u8 == 0) by (bit_vector);
+            lemma_node_added(&self.store, &s0, &self.labels, self.heads@);
+            let h0 = self.heads@;
+            self.heads@ = h0.push(Seq::empty());
+            assert forall|n: int, i: int| is_at(self.heads@, n, i)
+                implies #[trigger] self.labels.used(self.heads@[n][i].spec_key().label_of()) by {
+                assert(n < h0.len());
+                assert(self.heads@[n] == h0[n]);
+                assert(is_at(h0, n, i));
+            }
+        }
+        Ok(NodeId::new(node))
+    }
+
     /// Whether there is an edge from `source` to `target`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires

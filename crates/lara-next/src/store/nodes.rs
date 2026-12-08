@@ -330,6 +330,8 @@ impl Nodes {
             r == old(self).spec_len(),
             final(self).spec_len() == old(self).spec_len() + 1,
             final(header).same_outside(old(header), 0, field::NODES + 1),
+            forall|i: int| 0 <= i < old(self).spec_len() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| 0 <= i < old(self).spec_len() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
     ))]
     #[expect(
         clippy::as_conversions,
@@ -380,6 +382,12 @@ impl Nodes {
                     requires nt == ot + 1, op == ot * 1024, np == op + 1;
             }
             assert(self.settled());
+            assert(id <= op * PER_PAGE);
+            assert forall|i: int| 0 <= i < id implies #[trigger] self.record_bytes(i) == old(self).record_bytes(i) by {
+                assert(i / 128 < op) by (nonlinear_arith)
+                    requires 0 <= i < id, id <= op * 128;
+                assert(self.page_spans@[i / 128] == old(self).page_spans@[i / 128]);
+            }
         }
         id
     }
@@ -399,6 +407,7 @@ impl Nodes {
             final(pages).spare() + 1 == old(pages).spare(),
             final(self).count == old(self).count,
             final(self).pages@ == old(self).pages@,
+            final(self).page_spans@ == old(self).page_spans@,
             final(header).same_outside(old(header), 0, 3),
             final(self).tables@.len() == old(self).tables@.len() + 1,
     ))]
@@ -448,6 +457,8 @@ impl Nodes {
             final(self).count == old(self).count,
             final(self).pages@.len() == old(self).pages@.len() + 1,
             final(self).tables@ == old(self).tables@,
+            forall|i: int| 0 <= i < old(self).pages@.len() ==> #[trigger] final(self).pages@[i] == old(self).pages@[i],
+            forall|i: int| 0 <= i < old(self).pages@.len() ==> #[trigger] final(self).page_spans@[i] == old(self).page_spans@[i],
             final(header).same_outside(old(header), 0, 3),
     ))]
     #[expect(

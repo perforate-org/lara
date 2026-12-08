@@ -687,6 +687,13 @@ impl<M: Memory> Store<M> {
             old(self).wf(),
         ensures
             final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).owned() == old(self).owned(),
+            forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            r is Ok ==> final(self).nodes() <= MAX_NODES && MAX_NODES < u32::MAX,
+            r matches Ok(id) ==> id == old(self).nodes() && final(self).nodes() == old(self).nodes() + 1,
+            r is Err ==> final(self).nodes() == old(self).nodes(),
     ))]
     pub(crate) fn add_node(&mut self) -> Result<u64, Error> {
         if self.nodes.len() >= MAX_NODES {
