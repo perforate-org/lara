@@ -858,7 +858,7 @@ impl Bucket {
         }
         let last = word(store, entry.leaf + u64::from(entry.sorted - 1) * 4);
         if path.leaf + 1 == path.leaves && target > last {
-            append_leaf(store, path, target, value);
+            append_leaf(store, scratch, path, (target, value));
             Room::Inserted
         } else {
             split_leaf(store, scratch, path, entry, width);
@@ -1343,22 +1343,105 @@ fn put_merged<M: Memory>(
     }
 }
 
-/// Adds a leaf holding just `target` after the last of the directory of `path`.
-fn append_leaf<M: Memory>(store: &mut Store<M>, path: Path, target: u32, value: &[u8]) {
-    let (directory, leaves) = (path.directory, path.leaves);
-    let leaf = store.take(Class::PAGE);
-    store.write(leaf, &target.to_le_bytes());
-    if !value.is_empty() {
-        store.write(values_of(leaf, value.len()), value);
+/// Adds a leaf holding just `edge` after the last leaf of the directory of `path`, past all of
+/// whose targets it is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1,
+        old(scratch).ready(),
+        hub_ok(old(store), top, count, edge.1@.len() as int),
+        path_ok(old(store), top, path),
+        path.leaf + 1 == path.leaves < DIRECTORY_MAX,
+        leaf_for(hub_fences(old(store), top), edge.0, path_pos(old(store), top, path)),
+        hub_fences(old(store), top)[path_pos(old(store), top, path)] <= edge.0,
+        forall|x: u32| #[trigger] hub_targets(old(store), top, edge.1@.len() as int)[path_pos(old(store), top, path)].contains(x)
+            ==> x < edge.0,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 1 >= old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), top, count + 1, edge.1@.len() as int),
+        hub_edges(final(store), top, edge.1@.len() as int).to_multiset()
+            == hub_edges(old(store), top, edge.1@.len() as int).to_multiset().insert((edge.0, edge.1@)),
+        hub_grown(final(store), old(store), (top, top)),
+))]
+fn append_leaf<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    path: Path,
+    edge: (u32, &[u8]),
+) {
+    let (target, value) = edge;
+    let width = value.len();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        let ghost w = width as int;
     }
-    Entry {
+    let leaf = store.take(Class::page());
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost m0 = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        store.lemma_bounded(leaf as int, PAGE as int);
+        lemma_leaf(w, 0);
+        lemma_leaf(w, 1);
+        lemma_u32();
+        assert(u32_bytes(target).len() == 4);
+    }
+    store.write(leaf, &le::u32_to(target));
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost m1 = *store;
+    }
+    if width > 0 {
+        store.write(values_of(leaf, width), value);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mid = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let arrays = leaf_arrays(leaf, w);
+        lemma_inside(m0.owned(), leaf as int, u32_bytes(target), 0, 4);
+        assert(u32_bytes(target).subrange(0, 4) =~= u32_bytes(target));
+        if w > 0 {
+            lemma_outside(m1.owned(), arrays.1 as int, value@, leaf as int, 4);
+            lemma_inside(m1.owned(), arrays.1 as int, value@, 0, w);
+            assert(value@.subrange(0, w) =~= value@);
+        } else {
+            assert(bytes_of(mid.owned(), arrays.1 as nat, 0) =~= value@);
+        }
+        assert(fresh_page(&mid, &before, leaf as int));
+        lemma_path(&before, top, count, w, path);
+        lemma_directory(&before, top, count, w, path_r(path));
+        lemma_fresh_kept(&mid, &before, leaf as int, path.directory as int);
+        lemma_directory_kept(&mid, &before, path.directory as int);
+    }
+    let entry = Entry {
         fence: target,
         leaf,
         sorted: 1,
         tail: 0,
+    };
+    insert_entry(
+        store,
+        scratch,
+        (path.directory, path.leaves, path.leaves),
+        0,
+        &entry,
+    );
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_leaf_appended(store, &mid, &before, (top, count, w), path, (target, value@), leaf);
     }
-    .write(store, directory, leaves);
-    set_header(store, directory, leaves + 1, 0);
 }
 
 /// Splits the full, merged leaf of `path` in half, the upper half moving to a new leaf
