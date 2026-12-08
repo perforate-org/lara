@@ -193,58 +193,154 @@ pub(crate) const fn u64_to(x: u64) -> [u8; 8] {
     r
 }
 
-/// The `u16` at `at`.
-pub(crate) fn u16_at(bytes: &[u8], at: usize) -> u16 {
-    bytes
-        .get(at..)
-        .and_then(<[u8]>::first_chunk::<2>)
-        .map_or(0, |b| u16::from_le_bytes(*b))
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// `bytes`' `len` bytes from `at`, or none when they run past the end.
+pub(crate) open spec fn window(bytes: Seq<u8>, at: int, len: int) -> Seq<u8> {
+    if fits(bytes, at, len) { bytes.subrange(at, at + len) } else { Seq::empty() }
 }
 
-/// The `u32` at `at`.
-pub(crate) fn u32_at(bytes: &[u8], at: usize) -> u32 {
-    bytes
-        .get(at..)
-        .and_then(<[u8]>::first_chunk::<4>)
-        .map_or(0, |b| u32::from_le_bytes(*b))
+/// Whether `bytes` hold `len` bytes from `at`.
+pub(crate) open spec fn fits(bytes: Seq<u8>, at: int, len: int) -> bool {
+    0 <= at && 0 <= len && at + len <= bytes.len()
 }
 
-/// The `u64` at `at`.
-pub(crate) fn u64_at(bytes: &[u8], at: usize) -> u64 {
-    bytes
-        .get(at..)
-        .and_then(<[u8]>::first_chunk::<8>)
-        .map_or(0, |b| u64::from_le_bytes(*b))
+/// `bytes` with `data` written at `at`, or as they were when it would run past the end.
+pub(crate) open spec fn placed(bytes: Seq<u8>, at: int, data: Seq<u8>) -> Seq<u8> {
+    if fits(bytes, at, data.len() as int) { bytes.take(at) + data + bytes.skip(at + data.len()) } else { bytes }
 }
 
-/// Writes `value` at `at`.
-pub(crate) fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
-    put(bytes, at, &value.to_le_bytes());
+/// The `u16` that `s`'s first two bytes spell, least significant first.
+pub(crate) open spec fn u16_of(s: Seq<u8>) -> u16 {
+    (s[0] as u16) | (s[1] as u16) << 8
 }
 
-/// Writes `value` at `at`.
-pub(crate) fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
-    put(bytes, at, &value.to_le_bytes());
+/// The two bytes that spell `x`, least significant first.
+pub(crate) open spec fn u16_bytes(x: u16) -> Seq<u8> {
+    seq![(x & 0xff) as u8, ((x >> 8) & 0xff) as u8]
 }
 
-/// Writes `value` at `at`.
-pub(crate) fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
-    put(bytes, at, &value.to_le_bytes());
+} // verus!
+
+/// The bytes at `at..at + len`, or none past the end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r@ == window(bytes@, at as int, len as int),
+))]
+pub(crate) fn slice(bytes: &[u8], at: usize, len: usize) -> &[u8] {
+    let found = match bytes.get(at..) {
+        Some(rest) => rest.get(..len),
+        None => None,
+    };
+    match found {
+        Some(r) => r,
+        None => &[],
+    }
 }
 
-/// Writes `data` at `at`.
+/// Writes `data` at `at`; nothing when it would run past the end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures
+        final(bytes)@ == placed(old(bytes)@, at as int, data@),
+))]
 pub(crate) fn put(bytes: &mut [u8], at: usize, data: &[u8]) {
-    if let Some(dst) = bytes.get_mut(at..).and_then(|b| b.get_mut(..data.len())) {
+    let found = match bytes.get_mut(at..) {
+        Some(rest) => rest.get_mut(..data.len()),
+        None => None,
+    };
+    if let Some(dst) = found {
         dst.copy_from_slice(data);
     }
 }
 
-/// The bytes at `at..at + len`, or none past the end.
-pub(crate) fn slice(bytes: &[u8], at: usize, len: usize) -> &[u8] {
-    bytes
-        .get(at..)
-        .and_then(|b| b.get(..len))
-        .unwrap_or_default()
+/// The `u16` at `at`, or 0 past the end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (if fits(bytes@, at as int, 2) { u16_of(window(bytes@, at as int, 2)) } else { 0 }),
+))]
+pub(crate) fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    match bytes.get(at..) {
+        Some(rest) => match rest.get(..2) {
+            Some(&[b0, b1]) => u16::from(b0) | u16::from(b1) << 8,
+            _ => 0,
+        },
+        None => 0,
+    }
+}
+
+/// The `u32` at `at`, or 0 past the end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (if fits(bytes@, at as int, 4) { u32_of(window(bytes@, at as int, 4)) } else { 0 }),
+))]
+pub(crate) fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    match bytes.get(at..) {
+        Some(rest) => match rest.get(..4) {
+            Some(&[b0, b1, b2, b3]) => u32_from([b0, b1, b2, b3]),
+            _ => 0,
+        },
+        None => 0,
+    }
+}
+
+/// The `u64` at `at`, or 0 past the end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (if fits(bytes@, at as int, 8) { u64_of(window(bytes@, at as int, 8)) } else { 0 }),
+))]
+pub(crate) fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    match bytes.get(at..) {
+        Some(rest) => match rest.get(..8) {
+            Some(&[b0, b1, b2, b3, b4, b5, b6, b7]) => u64_from([b0, b1, b2, b3, b4, b5, b6, b7]),
+            _ => 0,
+        },
+        None => 0,
+    }
+}
+
+/// Writes `value` at `at`; nothing when it would run past the end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures
+        final(bytes)@ == placed(old(bytes)@, at as int, u16_bytes(value)),
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "Verus has no specification of `u16::to_le_bytes`; each cast keeps the 8 bits masked"
+)]
+pub(crate) fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
+    let data = [(value & 0xff) as u8, ((value >> 8) & 0xff) as u8];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(data@ =~= u16_bytes(value));
+    }
+    put(bytes, at, &data);
+}
+
+/// Writes `value` at `at`; nothing when it would run past the end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures
+        final(bytes)@ == placed(old(bytes)@, at as int, u32_bytes(value)),
+))]
+pub(crate) fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
+    put(bytes, at, &u32_to(value));
+}
+
+/// Writes `value` at `at`; nothing when it would run past the end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures
+        final(bytes)@ == placed(old(bytes)@, at as int, u64_bytes(value)),
+))]
+pub(crate) fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
+    put(bytes, at, &u64_to(value));
 }
 
 /// The targets in `bytes`, four bytes each.
