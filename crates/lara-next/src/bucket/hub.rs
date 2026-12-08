@@ -541,8 +541,13 @@ fn merge_tail<M: Memory>(
     let first = tail.first().map_or(0, |&(target, _)| target);
     let start = merge::first_above(targets, sorted, first);
     let (out_targets, out_values) = scratch.two.split_at_mut(4096);
-    let mut sink = merge::Sink::new((targets, values), (out_targets, out_values), width);
-    let written = merge::merge_order(targets, start, sorted, tail, &mut sink);
+    let written = merge::merge_order(
+        merge::Leaf::new(targets, values, width),
+        (start, sorted),
+        tail,
+        out_targets,
+        out_values,
+    );
     let start = u64::try_from(start).unwrap_or(0);
     store.write(
         entry.leaf + start * 4,
