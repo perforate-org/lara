@@ -19,7 +19,7 @@ use super::fence::{fence_of, fenced, fences_ascend, leaf_for, lemma_walk_finds};
 use super::merge::{key_of, lemma_key};
 use super::run::remove_at;
 #[cfg(verus_keep_ghost)]
-use super::run::{lemma_read_key, run_edges};
+use super::run::{lemma_read_key, lemma_same_edges, run_edges};
 use super::search::{lower_bound, word};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
@@ -551,6 +551,39 @@ pub(super) proof fn lemma_hub_entry<M>(after: &Store<M>, before: &Store<M>, top:
         assert(tables(after, top) =~= ts.update(r, ts[r].update(l, e)));
     }
     lemma_flat_update(ts, r, l, e);
+}
+
+/// A leaf whose page is kept holds the same edges, and is still right.
+pub(super) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Store<M>, e: Entry, width: int)
+    requires
+        leaf_ok(before, e, width),
+        page_kept(after, before, e.leaf as int, Set::empty()),
+    ensures
+        leaf_edges(after, e, width) == leaf_edges(before, e, width),
+        leaf_ok(after, e, width),
+{
+    let n = e.sorted + e.tail;
+    lemma_leaf(width, n as int);
+    let arrays = leaf_arrays(e.leaf, width);
+    assert forall|x: nat| arrays.0 <= x < arrays.0 + 4 * n implies #[trigger] after.owned()[x] == before.owned()[x] by {
+        assert(!Set::<nat>::empty().contains(x));
+    }
+    assert forall|x: nat| arrays.1 <= x < arrays.1 + width * n implies #[trigger] after.owned()[x] == before.owned()[x] by {
+        assert(!Set::<nat>::empty().contains(x));
+    }
+    lemma_same_edges(after, before, arrays, n as int, width);
+    assert forall|a: nat| e.leaf <= a < e.leaf + PAGE implies #[trigger] after.owned().dom().contains(a) by {
+        assert(!Set::<nat>::empty().contains(a));
+        assert(after.owned()[a] == before.owned()[a]);
+    }
+    assert forall|k: int| 0 <= k < e.sorted implies #[trigger] word_of(after, e.leaf + 4 * k) == word_of(before, e.leaf + 4 * k) by {
+        assert(bytes_of(after.owned(), (e.leaf + 4 * k) as nat, 4) =~= bytes_of(before.owned(), (e.leaf + 4 * k) as nat, 4)) by {
+            assert forall|j: int| 0 <= j < 4 implies #[trigger] bytes_of(after.owned(), (e.leaf + 4 * k) as nat, 4)[j]
+                == bytes_of(before.owned(), (e.leaf + 4 * k) as nat, 4)[j] by {
+                assert(!Set::<nat>::empty().contains((e.leaf + 4 * k + j) as nat));
+            }
+        }
+    }
 }
 
 /// The fence of entry `i` of a directory is the word that starts it.
