@@ -1,0 +1,674 @@
+//! Hub buckets: 4 KiB leaves under a directory page of fences.
+//!
+//! A leaf is `[targets; L][values; L]` with `L = 4096 / (4 + width)`: a sorted part, then an
+//! unsorted tail of up to [`TAIL`] edges, merged into the sorted part when it fills. The
+//! directory lists the leaves in order, each with its fence (no target of the leaf is below it,
+//! and none of a later leaf is below the later fence), its page, and its sorted and tail counts.
+//! A leaf that fills splits in half, or, when it is the last and the new target is past all of
+//! it, gets a new leaf after it. Copies of a target equal to a fence can stay in the leaf before
+//! it.
+//!
+//! A directory lists up to [`DIRECTORY_MAX`] leaves. When one fills, it splits in half under a
+//! root page, which lists directories the same way (each with the fence of its first leaf); a
+//! directory page's third byte is its level, 0 for leaves and 1 for directories.
+
+use super::{
+    Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, index,
+    lower_bound, page_of, remove_at, shift, word,
+};
+use crate::edge::Width;
+use crate::le;
+use crate::store::{Class, PAGE, Store};
+use alloc::vec::Vec;
+use lara_graph::Memory;
+
+/// How many edges a leaf holds with values of `width` bytes.
+pub(super) fn leaf_cap(width: usize) -> u32 {
+    u32::try_from(PAGE / u64::try_from(4 + width).unwrap_or(u64::MAX)).unwrap_or(0)
+}
+
+/// Where the value of edge `i` of the leaf at `leaf` is.
+pub(super) fn value_at(leaf: u64, i: u32, width: usize) -> u64 {
+    values_of(leaf, width) + u64::from(i) * u64::try_from(width).unwrap_or(0)
+}
+
+/// Where the values of the leaf at `leaf` start.
+fn values_of(leaf: u64, width: usize) -> u64 {
+    leaf + u64::from(leaf_cap(width)) * 4
+}
+
+/// How many entries the directory at `directory` lists, and its level.
+fn header<M: Memory>(store: &Store<M>, directory: u64) -> (u32, u8) {
+    let word = word(store, directory);
+    (word & 0xFFFF, u8::try_from(word >> 16 & 0xFF).unwrap_or(0))
+}
+
+/// Writes the directory's header: `count` entries of `level`.
+fn set_header<M: Memory>(store: &mut Store<M>, directory: u64, count: u32, level: u8) {
+    store.write(directory, &(count | u32::from(level) << 16).to_le_bytes());
+}
+
+/// Where a leaf's entry is: its directory, the root above that, if any, and its index.
+#[derive(Clone, Copy, Debug)]
+struct Path {
+    /// The root, the directory's index in it, and how many it lists.
+    root: Option<(u64, u32, u32)>,
+    /// The directory listing the leaf.
+    directory: u64,
+    /// How many leaves the directory lists.
+    leaves: u32,
+    /// The leaf's index in it.
+    leaf: u32,
+}
+
+impl Path {
+    /// The path to the leaf where `target` belongs in the hub under `top`.
+    fn to<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Self {
+        let (count, level) = header(store, top);
+        let (root, directory) = if level == 0 {
+            (None, top)
+        } else {
+            let r = entry_for(store, top, count, target);
+            (Some((top, r, count)), Entry::read(store, top, r).leaf)
+        };
+        Self::within(store, root, directory, target)
+    }
+
+    /// The path to the leaf of `directory` (under `root`) where `target` belongs.
+    fn within<M: Memory>(
+        store: &Store<M>,
+        root: Option<(u64, u32, u32)>,
+        directory: u64,
+        target: u32,
+    ) -> Self {
+        let leaves = header(store, directory).0;
+        Self {
+            root,
+            directory,
+            leaves,
+            leaf: entry_for(store, directory, leaves, target),
+        }
+    }
+
+    /// The path to the leaf before, if there is one.
+    fn back<M: Memory>(self, store: &Store<M>) -> Option<Self> {
+        if self.leaf > 0 {
+            return Some(Self {
+                leaf: self.leaf - 1,
+                ..self
+            });
+        }
+        let (root, r, count) = self.root?;
+        let r = r.checked_sub(1)?;
+        let directory = Entry::read(store, root, r).leaf;
+        let leaves = header(store, directory).0;
+        Some(Self {
+            root: Some((root, r, count)),
+            directory,
+            leaves,
+            leaf: leaves.checked_sub(1)?,
+        })
+    }
+}
+
+/// Where directory entry `i` is.
+fn entry_at(directory: u64, i: u32) -> u64 {
+    directory + DIRECTORY_HEADER + u64::from(i) * ENTRY
+}
+
+/// A directory entry.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Entry {
+    /// No target of the leaf is below this.
+    fence: u32,
+    /// The leaf page's offset.
+    leaf: u64,
+    /// Edges in the sorted part.
+    sorted: u32,
+    /// Edges in the tail after it.
+    tail: u32,
+}
+
+impl Entry {
+    /// Entry `i` of the directory at `directory`.
+    pub(super) fn read<M: Memory>(store: &Store<M>, directory: u64, i: u32) -> Self {
+        let mut bytes = [0; 12];
+        store.read(entry_at(directory, i), &mut bytes);
+        Self::decode(&bytes)
+    }
+
+    /// The entry in `bytes`.
+    pub(super) fn decode(bytes: &[u8]) -> Self {
+        Self {
+            fence: le::u32_at(bytes, 0),
+            leaf: u64::from(le::u32_at(bytes, 4)) * PAGE,
+            sorted: u32::from(le::u16_at(bytes, 8)),
+            tail: u32::from(le::u16_at(bytes, 10)),
+        }
+    }
+
+    /// The entry's bytes.
+    fn encode(&self) -> [u8; 12] {
+        let mut bytes = [0; 12];
+        le::put_u32(&mut bytes, 0, self.fence);
+        le::put_u32(&mut bytes, 4, page_of(self.leaf));
+        le::put_u16(&mut bytes, 8, u16::try_from(self.sorted).unwrap_or(0));
+        le::put_u16(&mut bytes, 10, u16::try_from(self.tail).unwrap_or(0));
+        bytes
+    }
+
+    /// Writes the entry as entry `i`.
+    fn write<M: Memory>(&self, store: &mut Store<M>, directory: u64, i: u32) {
+        store.write(entry_at(directory, i), &self.encode());
+    }
+
+    /// The leaf page's offset.
+    pub(super) const fn leaf(&self) -> u64 {
+        self.leaf
+    }
+
+    /// How many edges the leaf holds.
+    pub(super) const fn len(&self) -> u32 {
+        self.sorted + self.tail
+    }
+
+    /// How many edges the leaf's sorted part holds.
+    pub(super) const fn sorted(&self) -> u32 {
+        self.sorted
+    }
+}
+
+/// The entry of the directory at `directory` listing `count` where `target` belongs: the last
+/// whose fence is not above it, or the first.
+fn entry_for<M: Memory>(store: &Store<M>, directory: u64, count: u32, target: u32) -> u32 {
+    let (mut low, mut high) = (0, count);
+    while high - low > 1 {
+        let mid = low + (high - low) / 2;
+        if word(store, entry_at(directory, mid)) <= target {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// Whether the hub under `top` can take a leaf more: its root has room for a directory more.
+pub(super) fn has_room<M: Memory>(store: &Store<M>, top: u64) -> bool {
+    let (count, level) = header(store, top);
+    level == 0 || count < DIRECTORY_MAX
+}
+
+/// Where an edge to `target` is in the hub under `top`, if there is one.
+pub(super) fn find<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Option<Spot> {
+    let mut path = Path::to(store, top, target);
+    loop {
+        let entry = Entry::read(store, path.directory, path.leaf);
+        if let Some(index) = find_in_leaf(store, &entry, target) {
+            return Some(Spot::Leaf {
+                directory: path.directory,
+                entry: path.leaf,
+                leaf: entry.leaf,
+                index,
+            });
+        }
+        if entry.fence != target {
+            return None;
+        }
+        path = path.back(store)?;
+    }
+}
+
+/// Calls `f` with the entry of each leaf of the hub under `top`, in order, and a buffer of two
+/// pages.
+pub(super) fn each_leaf<M: Memory>(
+    store: &Store<M>,
+    top: u64,
+    buffer: &mut Vec<u8>,
+    mut f: impl FnMut(&Entry, &mut [u8]),
+) {
+    let page = 4096;
+    if buffer.len() < 3 * page {
+        buffer.resize(3 * page, 0);
+    }
+    let (table, rest) = buffer.split_at_mut(page);
+    let (count, level) = header(store, top);
+    let mut each = |directory: u64| {
+        let leaves = header(store, directory).0;
+        let table = table.get_mut(..index(leaves) * 12).unwrap_or_default();
+        store.read(directory + DIRECTORY_HEADER, table);
+        for bytes in table.as_chunks::<12>().0 {
+            f(&Entry::decode(bytes), rest);
+        }
+    };
+    if level == 0 {
+        each(top);
+    } else {
+        for r in 0..count {
+            each(Entry::read(store, top, r).leaf);
+        }
+    }
+}
+
+/// The index of an edge to `target` in the leaf of `entry`, if there is one.
+fn find_in_leaf<M: Memory>(store: &Store<M>, entry: &Entry, target: u32) -> Option<u32> {
+    let i = lower_bound(store, entry.leaf, entry.sorted, target);
+    if i < entry.sorted && word(store, entry.leaf + u64::from(i) * 4) == target {
+        return Some(i);
+    }
+    if entry.tail == 0 {
+        return None;
+    }
+    let mut bytes = [0; 4 * TAIL_ROOM];
+    let bytes = bytes.get_mut(..index(entry.tail) * 4)?;
+    store.read(entry.leaf + u64::from(entry.sorted) * 4, bytes);
+    le::words(bytes)
+        .position(|t| t == target)
+        .and_then(|k| u32::try_from(k).ok())
+        .map(|k| entry.sorted + k)
+}
+
+/// What making room in a full leaf did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    /// Made room: the insert starts again.
+    Made,
+    /// Inserted the edge in a new leaf.
+    Inserted,
+}
+
+impl Bucket {
+    /// Copies the `n` edges of the array whose targets are at `at` and values at `values` into a
+    /// hub of one leaf.
+    pub(super) fn make_hub<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        (at, array_values, n): (u64, u64, u32),
+        width: usize,
+    ) {
+        let leaf = store.take(Class::PAGE);
+        let directory = store.take(Class::PAGE);
+        let len = index(n);
+        if let Some(bytes) = scratch.one.get_mut(..len * 4) {
+            store.read(at, bytes);
+            store.write(leaf, bytes);
+        }
+        if width > 0
+            && let Some(bytes) = scratch.one.get_mut(..len * width)
+        {
+            store.read(array_values, bytes);
+            store.write(values_of(leaf, width), bytes);
+        }
+        let fence = word(store, leaf);
+        set_header(store, directory, 1, 0);
+        Entry {
+            fence,
+            leaf,
+            sorted: n,
+            tail: 0,
+        }
+        .write(store, directory, 0);
+        self.head.tier = Tier::Hub {
+            count: n,
+            directory,
+        };
+    }
+
+    /// Inserts into the tail of the leaf where `target` belongs, making room first when the
+    /// leaf is full.
+    pub(super) fn insert_hub<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        target: u32,
+        value: &[u8],
+    ) {
+        let Tier::Hub { directory: top, .. } = self.head.tier else {
+            return;
+        };
+        let path = Path::to(store, top, target);
+        let mut entry = Entry::read(store, path.directory, path.leaf);
+        if entry.len() < leaf_cap(value.len()) {
+            put_in_tail(store, scratch, path, &mut entry, (target, value));
+        } else if self.make_room(store, scratch, path, &mut entry, (target, value)) == Room::Made {
+            self.insert_hub(store, scratch, target, value);
+            return;
+        }
+        if let Tier::Hub { count, directory } = self.head.tier {
+            self.head.tier = Tier::Hub {
+                count: count + 1,
+                directory,
+            };
+            self.save(store);
+        }
+    }
+
+    /// Makes room in the full leaf of `path` (whose entry is `entry`) for `target`: merges its
+    /// tail, then splits its directory if that is full, appends a leaf of just the edge when it
+    /// is past the last, or splits the leaf.
+    fn make_room<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        path: Path,
+        entry: &mut Entry,
+        (target, value): (u32, &[u8]),
+    ) -> Room {
+        let width = value.len();
+        merge_tail(store, scratch, path, entry, width);
+        if path.leaves == DIRECTORY_MAX {
+            self.split_directory(store, scratch, path);
+            return Room::Made;
+        }
+        let last = word(store, entry.leaf + u64::from(entry.sorted - 1) * 4);
+        if path.leaf + 1 == path.leaves && target > last {
+            append_leaf(store, path, target, value);
+            Room::Inserted
+        } else {
+            split_leaf(store, scratch, path, entry, width);
+            Room::Made
+        }
+    }
+
+    /// Splits the full directory of `path` in half, the upper half moving to a new directory
+    /// listed after it in the root, which is made when there is none.
+    fn split_directory<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        path: Path,
+    ) {
+        let moved_to = store.take(Class::PAGE);
+        let half = path.leaves / 2;
+        let moved = path.leaves - half;
+        shift(
+            store,
+            &mut scratch.one,
+            entry_at(path.directory, half),
+            entry_at(moved_to, 0),
+            index(moved) * 12,
+        );
+        set_header(store, moved_to, moved, 0);
+        set_header(store, path.directory, half, 0);
+        let fence = word(store, entry_at(moved_to, 0));
+        let listed = |page: u64, fence: u32| Entry {
+            fence,
+            leaf: page,
+            sorted: 0,
+            tail: 0,
+        };
+        match path.root {
+            None => {
+                let root = store.take(Class::PAGE);
+                listed(path.directory, word(store, entry_at(path.directory, 0)))
+                    .write(store, root, 0);
+                listed(moved_to, fence).write(store, root, 1);
+                set_header(store, root, 2, 1);
+                if let Tier::Hub { count, .. } = self.head.tier {
+                    self.head.tier = Tier::Hub {
+                        count,
+                        directory: root,
+                    };
+                    self.save(store);
+                }
+            }
+            Some((root, r, count)) => {
+                let after = entry_at(root, r + 1);
+                shift(
+                    store,
+                    &mut scratch.one,
+                    after,
+                    after + ENTRY,
+                    index(count - r - 1) * 12,
+                );
+                listed(moved_to, fence).write(store, root, r + 1);
+                set_header(store, root, count + 1, 1);
+            }
+        }
+    }
+
+    /// Removes the edge at `spot`: a tail edge is replaced by the tail's last, a sorted one closes
+    /// the gap.
+    pub(super) fn remove_hub<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        spot: Spot,
+        width: Width,
+    ) {
+        let (
+            Tier::Hub {
+                count,
+                directory: top,
+            },
+            Spot::Leaf {
+                directory,
+                entry: i,
+                leaf,
+                index,
+            },
+        ) = (self.head.tier, spot)
+        else {
+            return;
+        };
+        let mut entry = Entry::read(store, directory, i);
+        remove_in_leaf(store, scratch, &mut entry, (leaf, index), width.len());
+        entry.write(store, directory, i);
+        self.head.tier = Tier::Hub {
+            count: count - 1,
+            directory: top,
+        };
+        self.save(store);
+    }
+}
+
+/// Writes `target` and `value` at the end of the tail of the leaf of `path` (whose entry is
+/// `entry`), merging the tail first when it is full.
+fn put_in_tail<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    path: Path,
+    entry: &mut Entry,
+    (target, value): (u32, &[u8]),
+) {
+    let width = value.len();
+    if entry.tail == TAIL {
+        merge_tail(store, scratch, path, entry, width);
+    }
+    let slot = entry.len();
+    store.write(entry.leaf + u64::from(slot) * 4, &target.to_le_bytes());
+    if width > 0 {
+        store.write(value_at(entry.leaf, slot, width), value);
+    }
+    entry.tail += 1;
+    if path.leaf == 0 && target < entry.fence {
+        entry.fence = target;
+    }
+    entry.write(store, path.directory, path.leaf);
+}
+
+/// Removes edge `index` of the leaf at `leaf` (whose entry is `entry`): a tail edge is replaced by
+/// the tail's last, a sorted one closes the gap.
+fn remove_in_leaf<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    entry: &mut Entry,
+    (leaf, index): (u64, u32),
+    width: usize,
+) {
+    if index < entry.sorted {
+        remove_at(
+            store,
+            scratch,
+            (leaf, values_of(leaf, width)),
+            (entry.len(), index),
+            width,
+        );
+        entry.sorted -= 1;
+        return;
+    }
+    let last = entry.len() - 1;
+    if index != last {
+        let (from, to) = (u64::from(last), u64::from(index));
+        shift(store, &mut scratch.one, leaf + from * 4, leaf + to * 4, 4);
+        shift(
+            store,
+            &mut scratch.one,
+            value_at(leaf, last, width),
+            value_at(leaf, index, width),
+            width,
+        );
+    }
+    entry.tail -= 1;
+}
+
+/// Sorts the tail of the leaf of `path` (whose entry is `entry`) into its sorted part.
+fn merge_tail<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    path: Path,
+    entry: &mut Entry,
+    width: usize,
+) {
+    if entry.tail == 0 {
+        return;
+    }
+    let (sorted, len) = (index(entry.sorted), index(entry.len()));
+    let (targets, values) = scratch.one.split_at_mut(4096);
+    let (targets, values) = (
+        targets.get_mut(..len * 4).unwrap_or_default(),
+        values.get_mut(..len * width).unwrap_or_default(),
+    );
+    store.read(entry.leaf, targets);
+    if width > 0 {
+        store.read(values_of(entry.leaf, width), values);
+    }
+    let mut room = [(0_u32, 0_usize); TAIL_ROOM];
+    let tail = room.get_mut(..len - sorted).unwrap_or_default();
+    for (slot, at) in tail.iter_mut().zip(sorted..len) {
+        *slot = (le::u32_at(targets, at * 4), at);
+    }
+    tail.sort_unstable_by_key(|&(target, _)| target);
+    let first = tail.first().map_or(0, |&(target, _)| target);
+    let start = le::words(le::slice(targets, 0, sorted * 4))
+        .position(|target| target > first)
+        .unwrap_or(sorted);
+    let order = Merged {
+        sorted: start..sorted,
+        tail: tail.iter().peekable(),
+        targets,
+    };
+    let (out_targets, out_values) = scratch.two.split_at_mut(4096);
+    let mut written = 0;
+    for from in order {
+        le::put(out_targets, written * 4, le::slice(targets, from * 4, 4));
+        le::put(
+            out_values,
+            written * width,
+            le::slice(values, from * width, width),
+        );
+        written += 1;
+    }
+    let start = u64::try_from(start).unwrap_or(0);
+    store.write(
+        entry.leaf + start * 4,
+        le::slice(out_targets, 0, written * 4),
+    );
+    if width > 0 {
+        let at = values_of(entry.leaf, width) + start * u64::try_from(width).unwrap_or(0);
+        store.write(at, le::slice(out_values, 0, written * width));
+    }
+    entry.sorted += entry.tail;
+    entry.tail = 0;
+    entry.write(store, path.directory, path.leaf);
+}
+
+/// The indices of a leaf's edges from `sorted` and the sorted `tail`, in ascending order of target.
+struct Merged<'a, T: Iterator<Item = &'a (u32, usize)>> {
+    sorted: core::ops::Range<usize>,
+    tail: core::iter::Peekable<T>,
+    targets: &'a [u8],
+}
+
+impl<'a, T: Iterator<Item = &'a (u32, usize)>> Iterator for Merged<'a, T> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let next = self.sorted.clone().next();
+        let target = next.map(|at| le::u32_at(self.targets, at * 4));
+        match (target, self.tail.peek()) {
+            (Some(a), Some(&&(t, _))) if t < a => self.tail.next().map(|&(_, at)| at),
+            (Some(_), _) => self.sorted.next(),
+            (None, _) => self.tail.next().map(|&(_, at)| at),
+        }
+    }
+}
+
+/// Adds a leaf holding just `target` after the last of the directory of `path`.
+fn append_leaf<M: Memory>(store: &mut Store<M>, path: Path, target: u32, value: &[u8]) {
+    let (directory, leaves) = (path.directory, path.leaves);
+    let leaf = store.take(Class::PAGE);
+    store.write(leaf, &target.to_le_bytes());
+    if !value.is_empty() {
+        store.write(values_of(leaf, value.len()), value);
+    }
+    Entry {
+        fence: target,
+        leaf,
+        sorted: 1,
+        tail: 0,
+    }
+    .write(store, directory, leaves);
+    set_header(store, directory, leaves + 1, 0);
+}
+
+/// Splits the full, merged leaf of `path` in half, the upper half moving to a new leaf
+/// listed after it.
+fn split_leaf<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    path: Path,
+    entry: &mut Entry,
+    width: usize,
+) {
+    let (directory, i, leaves) = (path.directory, path.leaf, path.leaves);
+    let leaf = store.take(Class::PAGE);
+    let half = entry.sorted / 2;
+    let moved = entry.sorted - half;
+    let (from, len) = (u64::from(half), index(moved));
+    shift(
+        store,
+        &mut scratch.one,
+        entry.leaf + from * 4,
+        leaf,
+        len * 4,
+    );
+    if width > 0 {
+        shift(
+            store,
+            &mut scratch.one,
+            value_at(entry.leaf, half, width),
+            values_of(leaf, width),
+            len * width,
+        );
+    }
+    entry.sorted = half;
+    entry.write(store, directory, i);
+    let after = entry_at(directory, i + 1);
+    shift(
+        store,
+        &mut scratch.one,
+        after,
+        after + ENTRY,
+        index(leaves - i - 1) * 12,
+    );
+    Entry {
+        fence: word(store, leaf),
+        leaf,
+        sorted: moved,
+        tail: 0,
+    }
+    .write(store, directory, i + 1);
+    set_header(store, directory, leaves + 1, 0);
+}

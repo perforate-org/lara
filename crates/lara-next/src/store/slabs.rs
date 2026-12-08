@@ -147,13 +147,6 @@ impl Class {
                 None => bytes > PAGE,
             },
     ))]
-    #[cfg_attr(
-        not(any(test, verus_keep_ghost)),
-        expect(
-            dead_code,
-            reason = "the buckets (stage N2) pick a class for their size"
-        )
-    )]
     pub(crate) fn fitting(bytes: u64) -> Option<Self> {
         let mut class = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -191,6 +184,31 @@ impl Class {
             7 => 2048,
             _ => PAGE,
         }
+    }
+}
+
+/// Classes as the graph records them: one byte each.
+impl Class {
+    /// A whole page.
+    pub(crate) const PAGE: Self = Self(SLAB_CLASSES);
+
+    /// The class's number, 0 to 8.
+    pub(crate) const fn index(self) -> u8 {
+        self.0
+    }
+
+    /// The class numbered `index`, if there is one.
+    pub(crate) const fn of(index: u8) -> Option<Self> {
+        if index <= SLAB_CLASSES {
+            Some(Self(index))
+        } else {
+            None
+        }
+    }
+
+    /// The next larger class, if there is one.
+    pub(crate) const fn larger(self) -> Option<Self> {
+        Self::of(self.0 + 1)
     }
 }
 

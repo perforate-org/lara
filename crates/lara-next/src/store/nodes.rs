@@ -420,6 +420,18 @@ impl Nodes {
     }
 }
 
+/// Where node records lie, for the graph's unproved reads and writes.
+impl Nodes {
+    /// The offset of node `id`'s record, if there is such a node.
+    pub(crate) fn record(&self, id: u64) -> Option<u64> {
+        if id >= self.count {
+            return None;
+        }
+        let page = self.pages.get(usize::try_from(id / PER_PAGE).ok()?)?;
+        Some(page.offset() + id % PER_PAGE * RECORD)
+    }
+}
+
 /// Reopening ([`super::open`]): trusted to be the table a store wrote.
 impl Nodes {
     /// The table of a store being reopened, from the header and the pages it lists.
