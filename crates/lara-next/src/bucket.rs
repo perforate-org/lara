@@ -21,6 +21,7 @@ use lara_graph::Memory;
 use vstd::prelude::*;
 
 mod array;
+mod fence;
 mod head;
 mod hub;
 mod inline;
@@ -42,9 +43,11 @@ const TAIL: u32 = 64;
 const TAIL_ROOM: usize = 64;
 
 /// Bytes of a directory page before its entries: the number of leaves.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const DIRECTORY_HEADER: u64 = 4;
 
 /// Bytes of a directory entry: the leaf's fence, page, sorted and tail counts.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const ENTRY: u64 = 12;
 
 /// The most entries a directory (or root) lists.
