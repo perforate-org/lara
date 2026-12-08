@@ -201,16 +201,7 @@ pub(super) proof fn lemma_split_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k
     let f = fences.insert(k + 1, fence);
     let l = leaves.update(k, s.take(h)).insert(k + 1, s.skip(h));
     assert(s.contains(fence));
-    assert forall|a: int, b: int| 0 <= a <= b < f.len() implies #[trigger] f[a] <= #[trigger] f[b] by {
-        let (x, y) = (if a <= k { a } else { a - 1 }, if b <= k { b } else { b - 1 });
-        if a != k + 1 && b != k + 1 {
-            assert(fences[x] <= fences[y]);
-        } else if a == k + 1 && b != k + 1 {
-            assert(fences[k + 1] <= fences[y]);
-        } else if a != k + 1 {
-            assert(fences[x] <= fences[k]);
-        }
-    }
+    lemma_fence_inserted(fences, k, fence);
     assert forall|j: int, x: u32| 0 <= j < l.len() && #[trigger] l[j].contains(x) implies {
         &&& f[j] <= x
         &&& (j + 1 < f.len() ==> x <= f[j + 1])
@@ -246,16 +237,7 @@ pub(super) proof fn lemma_append_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, 
 {
     let f = fences.insert(k + 1, t);
     let l = leaves.insert(k + 1, seq![t]);
-    assert forall|a: int, b: int| 0 <= a <= b < f.len() implies #[trigger] f[a] <= #[trigger] f[b] by {
-        let (x, y) = (if a <= k { a } else { a - 1 }, if b <= k { b } else { b - 1 });
-        if a != k + 1 && b != k + 1 {
-            assert(fences[x] <= fences[y]);
-        } else if a == k + 1 && b != k + 1 {
-            assert(fences[k + 1] <= fences[y]);
-        } else if a != k + 1 {
-            assert(fences[x] <= fences[k]);
-        }
-    }
+    lemma_fence_inserted(fences, k, t);
     assert forall|j: int, x: u32| 0 <= j < l.len() && #[trigger] l[j].contains(x) implies {
         &&& f[j] <= x
         &&& (j + 1 < f.len() ==> x <= f[j + 1])
@@ -267,6 +249,30 @@ pub(super) proof fn lemma_append_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, 
             let o = if j <= k { j } else { j - 1 };
             assert(l[j] == leaves[o]);
             assert(leaves[o].contains(x));
+        }
+    }
+}
+
+/// A fence listed after fence `k`, not below it nor above the next, keeps the fences ascending.
+proof fn lemma_fence_inserted(fences: Seq<u32>, k: int, t: u32)
+    requires
+        0 <= k < fences.len(),
+        forall|a: int, b: int| 0 <= a <= b < fences.len() ==> #[trigger] fences[a] <= #[trigger] fences[b],
+        fences[k] <= t,
+        k + 1 < fences.len() ==> t <= fences[k + 1],
+    ensures
+        forall|a: int, b: int| 0 <= a <= b < fences.insert(k + 1, t).len()
+            ==> #[trigger] fences.insert(k + 1, t)[a] <= #[trigger] fences.insert(k + 1, t)[b],
+{
+    let f = fences.insert(k + 1, t);
+    assert forall|a: int, b: int| 0 <= a <= b < f.len() implies #[trigger] f[a] <= #[trigger] f[b] by {
+        let (x, y) = (if a <= k { a } else { a - 1 }, if b <= k { b } else { b - 1 });
+        if a != k + 1 && b != k + 1 {
+            assert(fences[x] <= fences[y]);
+        } else if a == k + 1 && b != k + 1 {
+            assert(fences[k + 1] <= fences[y]);
+        } else if a != k + 1 {
+            assert(fences[x] <= fences[k]);
         }
     }
 }
