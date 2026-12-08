@@ -37,9 +37,8 @@ mod regroup;
 #[cfg(verus_keep_ghost)]
 mod shape;
 
-use super::array;
 #[cfg(verus_keep_ghost)]
-use super::array::{array_edges, array_ok, cap_of, extent_set, lemma_arrays};
+use super::array::{array_edges, array_ok, arrays_of, cap_of, extent_set, lemma_arrays};
 use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
 use super::fence::{
@@ -746,8 +745,8 @@ const TAIL_BYTES: usize = 256;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
-    /// Copies the edges of an array into a hub of one leaf and gives the array's extent back,
-    /// leaving the head unsaved.
+    /// Copies the edges of an array, whose values start at `values`, into a hub of one leaf and
+    /// gives the array's extent back, leaving the head unsaved.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
@@ -756,6 +755,7 @@ impl Bucket {
             width <= MAX_WIDTH,
             old(self).head_of().fits(old(self).place_of().slot_of()),
             array_ok(old(store), old(self).head_of(), width as int),
+            values == arrays_of(old(self).head_of(), width as int).1,
         ensures
             final(self).place_of() == old(self).place_of(),
             final(self).head_of().spec_key() == old(self).head_of().spec_key(),
@@ -782,6 +782,7 @@ impl Bucket {
         &mut self,
         store: &mut Store<M>,
         scratch: &mut Scratch,
+        values: u64,
         width: usize,
     ) {
         let Tier::Array { count, class, at } = self.head.tier else {
@@ -803,13 +804,7 @@ impl Bucket {
                     leaf_cap_of(w) == 4096int / (4 + w);
         }
         let n = u32::from(count);
-        let directory = new_hub(
-            store,
-            scratch,
-            (at, array::values_of(class, at, width)),
-            n,
-            width,
-        );
+        let directory = new_hub(store, scratch, (at, values), n, width);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost made = *store;

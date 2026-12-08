@@ -526,7 +526,7 @@ impl Bucket {
         target: u32,
         value: &[u8],
     ) {
-        let Tier::Array { count, class, .. } = self.head.tier else {
+        let Tier::Array { count, class, at } = self.head.tier else {
             return;
         };
         let (width_len, n) = (value.len(), u32::from(count));
@@ -543,7 +543,7 @@ impl Bucket {
             assert(bucket_set(old(store), was) == extent);
         }
         if n >= most(width_len) {
-            self.make_hub(store, scratch, width_len);
+            self.make_hub(store, scratch, values_of(class, at, width_len), width_len);
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost mid = *store;
