@@ -827,4 +827,147 @@ pub(super) open spec fn on_side<M>(store: &Store<M>, heads: Seq<Seq<Head>>, ends
     ||| has_key(heads, ends.1, keys.1) && b == bucket_at(store, heads, ends.1, key_at(heads, ends.1, keys.1)) && other == ends.0
 }
 
+/// The other direction.
+pub(super) open spec fn flip(d: Direction) -> Direction {
+    match d {
+        Direction::Out => Direction::In,
+        Direction::In => Direction::Out,
+    }
+}
+
+/// `m` with one `x` taken out and `y`, if any, put in.
+pub(super) open spec fn swapped(m: Multiset<Edge>, x: Edge, y: Option<Edge>) -> Multiset<Edge> {
+    match y {
+        Some(y) => m.remove(x).insert(y),
+        None => m.remove(x),
+    }
+}
+
+/// What a bucket of `key` at node `n` holds as `f`, if any.
+pub(super) open spec fn edge_opt(n: int, key: Key, f: Option<(u32, Seq<u8>)>) -> Option<Edge> {
+    match f {
+        Some(f) => Some(edge_of(n, key, f)),
+        None => None,
+    }
+}
+
+/// How often `z` is in `m` with one `x` taken out and `y`, if any, put in.
+proof fn lemma_swapped(m: Multiset<Edge>, x: Edge, y: Option<Edge>, z: Edge)
+    ensures
+        swapped(m, x, y).count(z) == (if z == x && m.count(x) > 0 { m.count(z) - 1 } else { m.count(z) as int })
+            + (if y == Some(z) { 1int } else { 0 }),
+{
+    use vstd::multiset::{axiom_multiset_add, axiom_multiset_singleton, axiom_multiset_singleton_different, axiom_multiset_sub};
+    axiom_multiset_singleton(x);
+    axiom_multiset_singleton_different(x, z);
+    axiom_multiset_sub(m, Multiset::singleton(x), z);
+    if let Some(y) = y {
+        axiom_multiset_singleton(y);
+        axiom_multiset_singleton_different(y, z);
+        axiom_multiset_add(m.remove(x), Multiset::singleton(y), z);
+    }
+}
+
+/// Sums that differ by a swap in one term differ by it.
+proof fn lemma_add_cancel(a: Multiset<Edge>, b: Multiset<Edge>, c: Multiset<Edge>, x: Edge, y: Option<Edge>)
+    requires
+        c.count(x) > 0,
+        b.count(x) > 0,
+        a.add(c) == b.add(swapped(c, x, y)),
+    ensures
+        a == swapped(b, x, y),
+{
+    use vstd::multiset::axiom_multiset_add;
+    broadcast use vstd::multiset::group_multiset_axioms;
+    assert forall|z: Edge| #[trigger] a.count(z) == swapped(b, x, y).count(z) by {
+        axiom_multiset_add(a, c, z);
+        axiom_multiset_add(b, swapped(c, x, y), z);
+        axiom_multiset_add(a, c, x);
+        axiom_multiset_add(b, swapped(c, x, y), x);
+        assert(a.add(c).count(z) == b.add(swapped(c, x, y)).count(z));
+        assert(a.add(c).count(x) == b.add(swapped(c, x, y)).count(x));
+        lemma_swapped(c, x, y, z);
+        lemma_swapped(c, x, y, x);
+        lemma_swapped(b, x, y, z);
+    }
+    assert(a =~= swapped(b, x, y));
+}
+
+/// Sums that differ in no term are the same.
+proof fn lemma_add_same(a: Multiset<Edge>, b: Multiset<Edge>, c: Multiset<Edge>)
+    requires
+        a.add(c) == b.add(c),
+    ensures
+        a == b,
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    assert forall|z: Edge| #[trigger] a.count(z) == b.count(z) by {
+        vstd::multiset::axiom_multiset_add(a, c, z);
+        vstd::multiset::axiom_multiset_add(b, c, z);
+        assert(a.add(c).count(z) == b.add(c).count(z));
+    }
+    assert(a =~= b);
+}
+
+/// An edit of node `n`'s bucket `i` that took one `e` out of its edges and put `f`, if any, in
+/// keeps the graph sound and changes the half of its direction by as much, the other not.
+pub(super) proof fn lemma_edit_edges<M>(
+    after: &Store<M>,
+    before: &Store<M>,
+    labels: &Labels,
+    heads: Seq<Seq<Head>>,
+    at: (int, int),
+    b: Bucket,
+    e: (u32, Seq<u8>),
+    f: Option<(u32, Seq<u8>)>,
+)
+    requires
+        sound(before, labels, heads),
+        is_at(heads, at.0, at.1),
+        b.edited_from(after, before, at.0, bucket_at(before, heads, at.0, at.1), width_at(labels, heads, at.0, at.1)),
+        bucket_at(before, heads, at.0, at.1).edges_in(before, width_at(labels, heads, at.0, at.1)).to_multiset().count(e) > 0,
+        b.edges_in(after, width_at(labels, heads, at.0, at.1)).to_multiset() == match f {
+            Some(f) => bucket_at(before, heads, at.0, at.1).edges_in(before, width_at(labels, heads, at.0, at.1)).to_multiset().remove(e).insert(f),
+            None => bucket_at(before, heads, at.0, at.1).edges_in(before, width_at(labels, heads, at.0, at.1)).to_multiset().remove(e),
+        },
+    ensures
+        sound(after, labels, edit(heads, at.0, at.1, b.head_of())),
+        bucket_at(after, edit(heads, at.0, at.1, b.head_of()), at.0, at.1) == b,
+        edit(heads, at.0, at.1, b.head_of())[at.0][at.1].spec_key() == heads[at.0][at.1].spec_key(),
+        width_at(labels, edit(heads, at.0, at.1, b.head_of()), at.0, at.1) == width_at(labels, heads, at.0, at.1),
+        half(before, labels, heads, heads[at.0][at.1].spec_key().direction_of())
+            .count(edge_of(at.0, heads[at.0][at.1].spec_key(), e)) > 0,
+        half(after, labels, edit(heads, at.0, at.1, b.head_of()), heads[at.0][at.1].spec_key().direction_of())
+            == swapped(half(before, labels, heads, heads[at.0][at.1].spec_key().direction_of()),
+                edge_of(at.0, heads[at.0][at.1].spec_key(), e), edge_opt(at.0, heads[at.0][at.1].spec_key(), f)),
+        half(after, labels, edit(heads, at.0, at.1, b.head_of()), flip(heads[at.0][at.1].spec_key().direction_of()))
+            == half(before, labels, heads, flip(heads[at.0][at.1].spec_key().direction_of())),
+{
+    let (n, i) = (at.0, at.1);
+    let hs = edit(heads, n, i, b.head_of());
+    let key = heads[n][i].spec_key();
+    let d = key.direction_of();
+    let w = width_at(labels, heads, n, i);
+    lemma_edit(after, before, labels, heads, n, i, b);
+    let old_es = bucket_at(before, heads, n, i).edges_in(before, w);
+    let new_es = b.edges_in(after, w);
+    lemma_edges_swap(n, key, new_es, old_es, e, f);
+    assert(half_at(before, labels, heads, d, n, i) == edges_from(n, key, old_es));
+    assert(half_at(after, labels, hs, d, n, i) == edges_from(n, key, new_es));
+    assert(half_at(after, labels, hs, d, n, i)
+        == swapped(half_at(before, labels, heads, d, n, i), edge_of(n, key, e), edge_opt(n, key, f)));
+    assert(half(after, labels, hs, d).add(half_at(before, labels, heads, d, n, i))
+        == half(before, labels, heads, d).add(half_at(after, labels, hs, d, n, i)));
+    lemma_rows_has(|m: int, j: int| half_at(before, labels, heads, d, m, j), |m: int| heads[m].len() as int,
+        heads.len() as int, n, i, edge_of(n, key, e));
+    lemma_add_cancel(half(after, labels, hs, d), half(before, labels, heads, d), half_at(before, labels, heads, d, n, i),
+        edge_of(n, key, e), edge_opt(n, key, f));
+    let o = flip(d);
+    assert(half_at(before, labels, heads, o, n, i) == Multiset::<Edge>::empty());
+    assert(half_at(after, labels, hs, o, n, i) == Multiset::<Edge>::empty());
+    assert(half(after, labels, hs, o).add(half_at(before, labels, heads, o, n, i))
+        == half(before, labels, heads, o).add(half_at(after, labels, hs, o, n, i)));
+    lemma_add_same(half(after, labels, hs, o), half(before, labels, heads, o), Multiset::empty());
+}
+
 } // verus!
