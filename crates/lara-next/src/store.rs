@@ -192,7 +192,7 @@ impl<M: Memory> Store<M> {
     /// when the memory holds more bytes than page ids reach.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r matches Ok(store) ==> store.wf(),
+            r matches Ok(store) ==> store.wf() && store.nodes() == 0,
     ))]
     pub(crate) fn format(memory: M) -> Result<Self, Error> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]

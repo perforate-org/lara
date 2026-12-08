@@ -45,6 +45,15 @@ pub struct Graph<M: Memory> {
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 struct Buffer(Cell<Vec<u8>>);
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Buffer {
+    /// An empty buffer.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    const fn new() -> Self {
+        Self(Cell::new(Vec::new()))
+    }
+}
+
 /// How [`Graph::change_edge`] changes an edge.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
@@ -60,17 +69,6 @@ enum Change<'a> {
 const SMALL_SIDE: u32 = 32;
 
 impl<M: Memory> Graph<M> {
-    /// An empty graph in `memory`, which it formats.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::OutOfMemory`] when an empty memory cannot grow to its first page.
-    pub fn new(memory: M) -> Result<Self, Error> {
-        let mut store = Store::format(memory)?;
-        let labels = Labels::format(&mut store);
-        Ok(Self::with(store, labels))
-    }
-
     /// The graph a memory holds: one that [`Self::into_memory`] gave back, unchanged since.
     ///
     /// The proofs take that as a precondition rather than check it: they hand what the graph saved
@@ -108,7 +106,7 @@ impl<M: Memory> Graph<M> {
             store,
             labels,
             scratch: Scratch::new(),
-            buffer: Buffer(Cell::new(Vec::new())),
+            buffer: Buffer::new(),
             #[cfg(verus_keep_ghost)]
             heads: Ghost::assume_new_fallback(|| unreachable!()),
         }
@@ -375,6 +373,32 @@ impl<M: Memory> Graph<M> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
+    /// An empty graph in `memory`, which it formats.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfMemory`] when an empty memory cannot grow to its first page,
+    /// [`Error::AddressSpaceExhausted`] when the memory holds more bytes than page ids reach.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Ok(g) ==> g.inv() && g.nodes() == 0 && g.edges() == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
+    ))]
+    pub fn new(memory: M) -> Result<Self, Error> {
+        let mut store = Store::format(memory)?;
+        let labels = Labels::format(&mut store);
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {heads: Ghost(Seq::empty())}
+        let graph = Self {
+            store,
+            labels,
+            scratch: Scratch::new(),
+            buffer: Buffer::new(),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            heads: erased!(Ghost),
+        };
+        Ok(graph)
+    }
+
     /// How many nodes there are.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures

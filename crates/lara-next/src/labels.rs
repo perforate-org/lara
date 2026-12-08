@@ -117,13 +117,6 @@ impl Labels {
 }
 
 impl Labels {
-    /// An empty table, written to a new store.
-    pub(crate) fn format<M: Memory>(store: &mut Store<M>) -> Self {
-        let bytes = vec![0; usize::from(LABELS)];
-        store.write_area(0, &bytes);
-        Self { bytes }
-    }
-
     /// The table of a reopened store.
     pub(crate) fn load<M: Memory>(store: &Store<M>) -> Self {
         let mut bytes = vec![0; usize::from(LABELS)];
@@ -134,6 +127,20 @@ impl Labels {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Labels {
+    /// An empty table, written to a new store.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(store).wf(),
+        ensures
+            area_written(final(store), old(store)),
+            r.wf(),
+    ))]
+    pub(crate) fn format<M: Memory>(store: &mut Store<M>) -> Self {
+        let bytes = vec![0; usize::from(LABELS)];
+        store.write_area(0, &bytes);
+        Self { bytes }
+    }
+
     /// Declares the width of `label`'s values.
     ///
     /// # Errors
