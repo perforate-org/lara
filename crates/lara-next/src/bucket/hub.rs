@@ -14,7 +14,7 @@
 
 use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
-use super::fence::{fence_of, fenced};
+use super::fence::{fence_of, fenced, fences_ascend};
 #[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
 use super::run::remove_at;
@@ -153,6 +153,7 @@ pub(super) open spec fn hub_edges<M>(store: &Store<M>, top: int, width: int) -> 
 
 /// The page at `p` is the graph's.
 pub(super) open spec fn page_ok<M>(store: &Store<M>, p: int) -> bool {
+    &&& 0 <= p
     &&& p % PAGE as int == 0
     &&& store.owns(p, PAGE as int)
     &&& p + PAGE <= u64::MAX
@@ -253,6 +254,128 @@ proof fn lemma_flat_prefix<A>(tables: Seq<Seq<A>>, r: int)
         let rest = tables.drop_first();
         lemma_flat_prefix(rest, r - 1);
         assert(tables.take(r).drop_first() =~= rest.take(r - 1));
+    }
+}
+
+/// The directory holding the hub's leaves of index `r` in [`tables`]: the top, or the root's
+/// entry `r`.
+pub(super) open spec fn directory_of<M>(store: &Store<M>, top: int, r: int) -> int {
+    if level_of(word_of(store, top)) == 0 { top } else { table(store, top)[r].leaf as int }
+}
+
+/// What a right hub's directory `r` holds: its entries are the leaves from [`flat_at`] on, the
+/// graph's, with fences that ascend.
+pub(super) proof fn lemma_directory<M>(store: &Store<M>, top: int, count: int, width: int, r: int)
+    requires
+        hub_ok(store, top, count, width),
+        0 <= r < tables(store, top).len(),
+    ensures
+        ({
+            let (d, ts) = (directory_of(store, top, r), tables(store, top));
+            let n = count_of(word_of(store, d)) as int;
+            &&& ts[r] == table(store, d)
+            &&& directory_ok(store, d)
+            &&& n == ts[r].len()
+            &&& store.owns(d, DIRECTORY_HEADER + ENTRY * n)
+            &&& d + DIRECTORY_HEADER + ENTRY * n <= u64::MAX
+            &&& flat_at(ts, r) + n <= hub_leaves(store, top).len()
+            &&& flat_at(ts, r + 1) == flat_at(ts, r) + n
+            &&& fences_ascend(store, d, n)
+            &&& forall|l: int| 0 <= l < n ==> {
+                &&& #[trigger] hub_leaves(store, top)[flat_at(ts, r) + l] == entry_in(store, d, l)
+                &&& hub_fences(store, top)[flat_at(ts, r) + l] == fence_of(store, d, l)
+                &&& store.owns(entry_spec(d, l), ENTRY as int)
+                &&& entry_spec(d, l) + ENTRY <= u64::MAX
+            }
+        }),
+{
+    let (d, ts) = (directory_of(store, top, r), tables(store, top));
+    let n = count_of(word_of(store, d)) as int;
+    if level_of(word_of(store, top)) == 1 {
+        assert(directory_ok(store, table(store, top)[r].leaf as int));
+    }
+    assert(ts[r] =~= table(store, d));
+    assert forall|a: nat| d <= a < d + DIRECTORY_HEADER + ENTRY * n implies #[trigger] store.owned().dom().contains(a) by {}
+    lemma_flat(ts, r, 0);
+    let fa = flat_at(ts, r);
+    assert forall|l: int| 0 <= l < n implies {
+        &&& #[trigger] hub_leaves(store, top)[fa + l] == entry_in(store, d, l)
+        &&& hub_fences(store, top)[fa + l] == fence_of(store, d, l)
+        &&& store.owns(entry_spec(d, l), ENTRY as int)
+        &&& entry_spec(d, l) + ENTRY <= u64::MAX
+    } by {
+        lemma_flat(ts, r, l);
+        assert forall|a: nat| entry_spec(d, l) <= a < entry_spec(d, l) + ENTRY implies #[trigger] store.owned().dom().contains(a) by {}
+        lemma_fence(store, d, l);
+    }
+    assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] fence_of(store, d, a) <= #[trigger] fence_of(store, d, b) by {
+        assert(hub_leaves(store, top)[fa + a] == entry_in(store, d, a));
+        assert(hub_leaves(store, top)[fa + b] == entry_in(store, d, b));
+        assert(hub_fences(store, top)[fa + a] <= hub_fences(store, top)[fa + b]);
+    }
+}
+
+/// Later directories' leaves come later.
+pub(super) proof fn lemma_flat_mono<A>(tables: Seq<Seq<A>>, a: int, b: int)
+    requires
+        0 <= a < b <= tables.len(),
+        forall|k: int| 0 <= k < tables.len() ==> #[trigger] tables[k].len() >= 1,
+    ensures
+        tables.take(a).flatten().len() + tables[a].len() <= tables.take(b).flatten().len(),
+    decreases b - a,
+{
+    lemma_flat_push(tables, b - 1);
+    if a < b - 1 {
+        lemma_flat_mono(tables, a, b - 1);
+    }
+}
+
+/// What a right hub's root holds: an entry for each directory, whose fence is that of the
+/// directory's first leaf, and fences that ascend.
+pub(super) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width: int)
+    requires
+        hub_ok(store, top, count, width),
+        level_of(word_of(store, top)) == 1,
+    ensures
+        ({
+            let (n, ts) = (count_of(word_of(store, top)) as int, tables(store, top));
+            &&& ts.len() == n
+            &&& store.owns(top, DIRECTORY_HEADER + ENTRY * n)
+            &&& top + DIRECTORY_HEADER + ENTRY * n <= u64::MAX
+            &&& fences_ascend(store, top, n)
+            &&& forall|r: int| 0 <= r < n ==> {
+                &&& #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
+                &&& table(store, top)[r] == entry_in(store, top, r)
+                &&& store.owns(entry_spec(top, r), ENTRY as int)
+                &&& entry_spec(top, r) + ENTRY <= u64::MAX
+            }
+        }),
+{
+    let (n, ts) = (count_of(word_of(store, top)) as int, tables(store, top));
+    assert forall|a: nat| top <= a < top + DIRECTORY_HEADER + ENTRY * n implies #[trigger] store.owned().dom().contains(a) by {}
+    assert forall|k: int| 0 <= k < ts.len() implies #[trigger] ts[k].len() >= 1 by {
+        lemma_directory(store, top, count, width, k);
+    }
+    assert forall|r: int| 0 <= r < n implies {
+        &&& #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
+        &&& table(store, top)[r] == entry_in(store, top, r)
+        &&& store.owns(entry_spec(top, r), ENTRY as int)
+        &&& entry_spec(top, r) + ENTRY <= u64::MAX
+    } by {
+        assert forall|a: nat| entry_spec(top, r) <= a < entry_spec(top, r) + ENTRY implies #[trigger] store.owned().dom().contains(a) by {}
+        lemma_fence(store, top, r);
+        lemma_directory(store, top, count, width, r);
+        let d = table(store, top)[r].leaf as int;
+        assert(table(store, top)[r].fence == table(store, d)[0].fence);
+        assert(hub_leaves(store, top)[flat_at(ts, r) + 0] == entry_in(store, d, 0));
+        assert(hub_fences(store, top)[flat_at(ts, r)] == hub_leaves(store, top)[flat_at(ts, r)].fence);
+    }
+    assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] fence_of(store, top, a) <= #[trigger] fence_of(store, top, b) by {
+        if a < b {
+            lemma_flat_mono(ts, a, b);
+            lemma_directory(store, top, count, width, b);
+            lemma_directory(store, top, count, width, a);
+        }
     }
 }
 
