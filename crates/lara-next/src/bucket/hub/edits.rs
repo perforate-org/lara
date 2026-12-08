@@ -599,6 +599,7 @@ pub(super) proof fn lemma_merge_done<M>(after: &Store<M>, before: &Store<M>, hub
             &&& hub_pages(after, top) == hub_pages(before, top)
             &&& hub_fences(after, top) == hub_fences(before, top)
             &&& path_ok(after, top, path)
+            &&& path_pos(after, top, path) == path_pos(before, top, path)
             &&& entry_in(after, d, l) == merged_entry(entry_in(before, d, l))
         }),
 {
@@ -926,5 +927,70 @@ pub(super) proof fn lemma_leaf_removed<M>(after: &Store<M>, mid: &Store<M>, befo
     }
 }
 
+
+/// A full leaf of a right hub, its tail merged, holds two edges or more, the last of which is
+/// its greatest target and not below its fence.
+pub(super) proof fn lemma_full_leaf<M>(store: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+    requires
+        hub_ok(store, hub.0, hub.1, hub.2),
+        path_ok(store, hub.0, path),
+        e == entry_in(store, path.directory as int, path.leaf as int),
+        e.tail == 0,
+        e.sorted >= leaf_cap_of(hub.2),
+    ensures
+        2 <= e.sorted <= leaf_cap_of(hub.2),
+        leaf_ok(store, e, hub.2),
+        store.owns(e.leaf + 4 * (e.sorted - 1), 4),
+        e.leaf + 4 * e.sorted <= u64::MAX,
+        hub_fences(store, hub.0)[path_pos(store, hub.0, path)] <= word_of(store, e.leaf + 4 * (e.sorted - 1)),
+        forall|x: u32| #[trigger] hub_targets(store, hub.0, hub.2)[path_pos(store, hub.0, path)].contains(x)
+            ==> x <= word_of(store, e.leaf + 4 * (e.sorted - 1)),
+{
+    let (top, count, w) = hub;
+    let pos = path_pos(store, top, path);
+    let n = e.sorted as int;
+    lemma_path(store, top, count, w, path);
+    assert(leaf_ok(store, e, w));
+    lemma_leaf(w, n);
+    vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(PAGE as int, 4 + w, 20);
+    assert(PAGE as int / 20 == 204) by (compute);
+    assert(store.owns(e.leaf + 4 * (n - 1), 4)) by {
+        assert forall|a: nat| e.leaf + 4 * (n - 1) <= a < e.leaf + 4 * (n - 1) + 4 implies #[trigger] store.owned().dom().contains(a) by {
+            assert(e.leaf <= a < e.leaf + PAGE);
+        }
+    }
+    lemma_leaf_word(store, e, w);
+    let last = word_of(store, e.leaf + 4 * (n - 1));
+    let ts = hub_targets(store, top, w)[pos];
+    assert(ts == leaf_edges(store, e, w).map_values(|x: (u32, Seq<u8>)| x.0));
+    assert(ts[n - 1] == last);
+    assert(ts.contains(last));
+    assert forall|x: u32| #[trigger] ts.contains(x) implies x <= last by {
+        let k = choose|k: int| 0 <= k < ts.len() && ts[k] == x;
+        assert(ts[k] == word_of(store, e.leaf + 4 * k));
+    }
+}
+
+/// A leaf split after `k` with fence `f` for its upper half: `t`, which went to `k`, goes to the
+/// upper half when not below `f`, else to the lower.
+pub(in crate::bucket) proof fn lemma_split_for(fences: Seq<u32>, t: u32, k: int, f: u32)
+    requires
+        leaf_for(fences, t, k),
+    ensures
+        t >= f ==> leaf_for(fences.insert(k + 1, f), t, k + 1),
+        t < f ==> leaf_for(fences.insert(k + 1, f), t, k),
+{
+    let g = fences.insert(k + 1, f);
+    assert forall|j: int| k + 1 < j < g.len() implies #[trigger] g[j] > t by {
+        assert(g[j] == fences[j - 1]);
+    }
+    if t < f {
+        assert forall|j: int| k < j < g.len() implies #[trigger] g[j] > t by {
+            if j > k + 1 {
+                assert(g[j] == fences[j - 1]);
+            }
+        }
+    }
+}
 
 } // verus!

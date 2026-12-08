@@ -112,6 +112,7 @@ pub(in crate::bucket) open spec fn regrouped_pages<M>(before: &Store<M>, top: in
 /// to the page at `pages.1`, listed after it in a root at `pages.0` whose first fence is 0 and
 /// whose others are their directories' first, every leaf page kept, and the pages apart. The
 /// root's fences ascend as the leaves' do.
+#[verifier::opaque]
 pub(super) open spec fn regrouped<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (int, int), pages: (int, int)) -> bool {
     let top = hub.0;
     let ts = tables(before, top);
@@ -160,7 +161,7 @@ pub(super) proof fn lemma_regrouped_shape<M>(after: &Store<M>, before: &Store<M>
         forall|k: int| 0 <= k < tables(before, hub.0).len() + 1 ==> #[trigger] directory_of(after, pages.0, k)
             == dirs_of(before, hub.0).insert(at.0 + 1, pages.1)[k],
 {
-    let (top, count, w) = hub;
+    reveal(regrouped);    let (top, count, w) = hub;
     let ts = tables(before, top);
     let (r, h) = at;
     let ts2 = cut_tables(ts, r, h);
@@ -193,7 +194,7 @@ pub(super) proof fn lemma_regrouped_root<M>(after: &Store<M>, before: &Store<M>,
         root_ok(after, pages.0),
         directory_ok(after, pages.0),
 {
-    reveal(root_ok);
+    reveal(regrouped);    reveal(root_ok);
     let (top, count, w) = hub;
     let ts = tables(before, top);
     let (r, h) = at;
@@ -282,7 +283,7 @@ pub(super) proof fn lemma_regrouped_leaves<M>(after: &Store<M>, before: &Store<M
         hub_targets(after, pages.0, hub.2) == hub_targets(before, hub.0, hub.2),
         hub_fences(after, pages.0) == hub_fences(before, hub.0),
 {
-    let (top, count, w) = hub;
+    reveal(regrouped);    let (top, count, w) = hub;
     let leaves = hub_leaves(before, top);
     lemma_regrouped_shape(after, before, hub, at, pages);
     assert forall|i: int| 0 <= i < leaves.len() implies {
@@ -317,7 +318,7 @@ pub(super) proof fn lemma_regrouped<M>(after: &Store<M>, before: &Store<M>, hub:
         forall|k: int| 0 <= k < tables(before, hub.0).len() + 1 ==> #[trigger] directory_of(after, pages.0, k)
             == dirs_of(before, hub.0).insert(at.0 + 1, pages.1)[k],
 {
-    let (top, count, w) = hub;
+    reveal(hub_grown);    reveal(regrouped);    let (top, count, w) = hub;
     let (r, h) = at;
     lemma_regrouped_shape(after, before, hub, at, pages);
     lemma_regrouped_root(after, before, hub, at, pages);
@@ -637,7 +638,7 @@ pub(super) proof fn lemma_root_grown<M>(after: &Store<M>, cut: &Store<M>, before
     ensures
         regrouped(after, before, hub, (path_r(path), (path.leaves / 2) as int), (hub.0, moved_to)),
 {
-    reveal(root_ok);
+    reveal(regrouped);    reveal(root_ok);
     let (top, count, w) = hub;
     let d = path.directory as int;
     let r = path_r(path);
@@ -753,7 +754,7 @@ pub(super) proof fn lemma_root_made<M>(after: &Store<M>, cut: &Store<M>, before:
     ensures
         regrouped(after, before, hub, (0, (path.leaves / 2) as int), (root, moved_to)),
 {
-    let (top, count, w) = hub;
+    reveal(regrouped);    let (top, count, w) = hub;
     let d = path.directory as int;
     let ts = tables(before, top);
     let h = (path.leaves / 2) as int;
@@ -867,7 +868,7 @@ pub(super) proof fn lemma_path_moved<M>(after: &Store<M>, before: &Store<M>, hub
         new.leaves < path.leaves,
         entry_in(after, new.directory as int, new.leaf as int) == entry_in(before, path.directory as int, path.leaf as int),
 {
-    let (top, count, w) = hub;
+    reveal(regrouped);    let (top, count, w) = hub;
     let (r, h) = at;
     let ts = tables(before, top);
     let ts2 = cut_tables(ts, r, h);

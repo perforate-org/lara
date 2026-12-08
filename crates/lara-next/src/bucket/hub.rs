@@ -865,10 +865,27 @@ impl Bucket {
     }
 }
 
-/// Inserts `edge` into the hub under `top`, making room first when the leaf it goes to is full:
-/// its tail is merged, then its directory split if that is full, then a leaf of just the edge
-/// appended when the leaf is the last and the edge past it, or else the leaf split. Returns the
-/// hub's top.
+/// Inserts `edge` into the hub under `top`, making room first when the leaf it goes to is full
+/// ([`insert_in_full`]). Returns the hub's top.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 3,
+        old(scratch).ready(),
+        hub_ok(old(store), top as int, count, edge.1@.len() as int),
+        level_of(word_of(old(store), top as int)) == 0 || count_of(word_of(old(store), top as int)) < DIRECTORY_MAX,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 3 >= old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), r as int, count + 1, edge.1@.len() as int),
+        hub_edges(final(store), r as int, edge.1@.len() as int).to_multiset()
+            == hub_edges(old(store), top as int, edge.1@.len() as int).to_multiset().insert((edge.0, edge.1@)),
+        hub_grown(final(store), old(store), (r as int, top as int)),
+))]
 fn insert_in_hub<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
@@ -877,45 +894,219 @@ fn insert_in_hub<M: Memory>(
 ) -> u64 {
     let (target, value) = edge;
     let width = value.len();
-    let mut top = top;
-    let mut path = Path::to(store, top, target);
-    let mut entry = Entry::read(store, path.directory, path.leaf);
-    if entry.len() >= leaf_cap(width) {
-        merge_tail(store, scratch, path, &mut entry, width);
-        if path.leaves == DIRECTORY_MAX {
-            let split = split_directory(store, scratch, path);
-            top = split.0;
-            path = split.1;
-        }
-        let last = word(store, entry.leaf + u64::from(entry.sorted - 1) * 4);
-        if path.leaf + 1 == path.leaves && target > last {
-            append_leaf(store, scratch, path, edge);
-            return top;
-        }
-        let upper = split_leaf(store, scratch, path, &mut entry, width);
-        path.leaves += 1;
-        if target >= upper.fence {
-            path.leaf += 1;
-            entry = upper;
-        }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost w = width as int;
     }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(count), Ghost(w));
+    let path = Path::to(store, top, target);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_path(store, top as int, count, w, path);
+    }
+    let mut entry = Entry::read(store, path.directory, path.leaf);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(leaf_ok(store, entry, w));
+    }
+    if entry.len() >= leaf_cap(width) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(hub_ok(store, top as int, count, w));
+            assert(path_ok(store, top as int, path));
+            assert(entry == entry_in(store, path.directory as int, path.leaf as int));
+            assert(entry.sorted + entry.tail >= leaf_cap_of(w));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(count));
+        let grown = insert_in_full(store, scratch, (top, path), entry, edge);
+        return grown;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost t = top as int;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(t), Ghost(count));
     put_in_tail(store, scratch, path, &mut entry, edge);
     top
 }
 
-/// Writes `target` and `value` at the end of the tail of the leaf of `path` (whose entry is
-/// `entry`), merging the tail first when it is full.
+/// Inserts `edge` into the hub under `hub.0`, whose leaf at `hub.1` (with entry `entry`) it goes
+/// to is full: the tail is merged, then the directory split if that is full, then a leaf of just
+/// the edge appended when the leaf is the last and the edge past it, or else the leaf split.
+/// Returns the hub's top.
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 3,
+        old(scratch).ready(),
+        hub_ok(old(store), hub.0 as int, count, edge.1@.len() as int),
+        level_of(word_of(old(store), hub.0 as int)) == 0 || count_of(word_of(old(store), hub.0 as int)) < DIRECTORY_MAX,
+        path_ok(old(store), hub.0 as int, hub.1),
+        leaf_for(hub_fences(old(store), hub.0 as int), edge.0, path_pos(old(store), hub.0 as int, hub.1)),
+        entry == entry_in(old(store), hub.1.directory as int, hub.1.leaf as int),
+        entry.sorted + entry.tail >= leaf_cap_of(edge.1@.len() as int),
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 3 >= old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), r as int, count + 1, edge.1@.len() as int),
+        hub_edges(final(store), r as int, edge.1@.len() as int).to_multiset()
+            == hub_edges(old(store), hub.0 as int, edge.1@.len() as int).to_multiset().insert((edge.0, edge.1@)),
+        hub_grown(final(store), old(store), (r as int, hub.0 as int)),
+))]
+fn insert_in_full<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    hub: (u64, Path),
+    entry: Entry,
+    edge: (u32, &[u8]),
+) -> u64 {
+    let (mut top, mut path) = hub;
+    let mut entry = entry;
+    let (target, value) = edge;
+    let width = value.len();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        let ghost w = width as int;
+        let ghost top0 = top as int;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(top0), Ghost(count));
+    merge_tail(store, scratch, path, &mut entry, width);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost merged = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_frame_grown(&merged, &before, top0);
+    }
+    if path.leaves == DIRECTORY_MAX {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(top0), Ghost(count), Ghost(w));
+        let split = split_directory(store, scratch, path);
+        top = split.0;
+        path = split.1;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_grown_twice(store, &merged, &before, (top as int, top0, top0));
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost roomy = *store;
+        let ghost t = top as int;
+        let ghost pos = path_pos(store, t, path);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_full_leaf(store, (t, count, w), path, entry);
+        lemma_directory(store, t, count, w, path_r(path));
+        assert(path.leaves < DIRECTORY_MAX);
+    }
+    let last = word(store, entry.leaf + u64::from(entry.sorted - 1) * 4);
+    if path.leaf + 1 == path.leaves && target > last {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(t), Ghost(count));
+        append_leaf(store, scratch, path, edge);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_grown_twice(store, &roomy, &before, (t, t, top0));
+        }
+        return top;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(t), Ghost(count));
+    let upper = split_leaf(store, scratch, path, &mut entry, width);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_grown_twice(store, &roomy, &before, (t, t, top0));
+        lemma_split_for(hub_fences(&roomy, t), target, pos, upper.fence);
+    }
+    path.leaves += 1;
+    if target >= upper.fence {
+        path.leaf += 1;
+        entry = upper;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost split = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(t), Ghost(count));
+    put_in_tail(store, scratch, path, &mut entry, edge);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_grown_twice(store, &split, &before, (t, t, top0));
+    }
+    top
+}
+
+/// Writes `edge` at the end of the tail of the leaf of `path` (whose entry is `entry`), merging
+/// the tail first when it is full.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>
+    requires
+        old(store).wf(),
+        old(scratch).ready(),
+        hub_ok(old(store), top, count, edge.1@.len() as int),
+        path_ok(old(store), top, path),
+        *old(entry) == entry_in(old(store), path.directory as int, path.leaf as int),
+        old(entry).sorted + old(entry).tail < leaf_cap_of(edge.1@.len() as int),
+        leaf_for(hub_fences(old(store), top), edge.0, path_pos(old(store), top, path)),
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), top, count + 1, edge.1@.len() as int),
+        hub_edges(final(store), top, edge.1@.len() as int).to_multiset()
+            == hub_edges(old(store), top, edge.1@.len() as int).to_multiset().insert((edge.0, edge.1@)),
+        hub_grown(final(store), old(store), (top, top)),
+))]
 fn put_in_tail<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
     path: Path,
     entry: &mut Entry,
-    (target, value): (u32, &[u8]),
+    edge: (u32, &[u8]),
 ) {
-    if entry.tail == TAIL {
-        merge_tail(store, scratch, path, entry, value.len());
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
     }
-    append_tail(store, path, entry, (target, value));
+    if entry.tail == TAIL {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(top), Ghost(count));
+        merge_tail(store, scratch, path, entry, edge.1.len());
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mid = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_frame_grown(&mid, &before, top);
+        lemma_path(&mid, top, count, edge.1@.len() as int, path);
+        assert(leaf_ok(&mid, *entry, edge.1@.len() as int));
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(top), Ghost(count));
+    append_tail(store, path, entry, edge);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_frame_grown(store, &mid, top);
+        lemma_grown_twice(store, &mid, &before, (top, top, top));
+    }
 }
 
 /// Writes `edge` at the end of the tail of the leaf of `path` (whose entry is `entry`), which has
@@ -1119,6 +1310,7 @@ fn remove_in_leaf<M: Memory>(
         hub_pages(final(store), top) == hub_pages(old(store), top),
         hub_fences(final(store), top) == hub_fences(old(store), top),
         path_ok(final(store), top, path),
+        path_pos(final(store), top, path) == path_pos(old(store), top, path),
         *final(entry) == entry_in(final(store), path.directory as int, path.leaf as int),
         *final(entry) == merged_entry(*old(entry)),
 ))]
@@ -1427,6 +1619,7 @@ fn make_root<M: Memory>(
 /// Splits the full directory of `path` in half, the upper half moving to a new directory listed
 /// after it in the hub's root, which is made when there is none; returns the hub's top and the
 /// path to the same leaf.
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
     requires
@@ -1559,6 +1752,7 @@ fn split_directory<M: Memory>(
 
 /// Adds a leaf holding just `edge` after the last leaf of the directory of `path`, past all of
 /// whose targets it is.
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>
     requires
