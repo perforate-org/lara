@@ -71,27 +71,34 @@
 //! ---------------------------------------- <- Code length
 //! ```
 
+mod model;
 mod segment;
+mod table;
 mod write;
 
 use super::Change;
 use super::Posting;
 use crate::store::corrupt::corrupt;
 use alloc::vec::Vec;
-use core::ops::{ControlFlow, Range};
+use core::ops::Range;
 use segment::{Entry, Lowered, Patched, merge, raise_each, rebuild};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 use write::{Split, Touched, gather, in_place, pack};
 
 pub(super) const LEAF_BYTES: usize = 4096;
 /// Bytes a leaf may use: a page; tests use less so that trees grow deep early.
 const CAPACITY: usize = crate::store::scale::Scale::pick(1024, LEAF_BYTES);
 const HEAD_BYTES: usize = 4;
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const ENTRY_BYTES: usize = 20;
 
 /// How a leaf's page is read: fills the buffer from the offset.
 pub(super) type Read<'a> = &'a dyn Fn(usize, &mut [u8]);
 
-/// A leaf's header; its table entries and slots are read as they are needed.
+/// A leaf's header; its table entries and slots are read as they are needed. The proofs see it
+/// through the segments its table lists (`model`).
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 struct Leaf<'r> {
     read: Read<'r>,
     n: usize,
@@ -110,10 +117,6 @@ impl<'r> Leaf<'r> {
         }
     }
 
-    const fn len(&self) -> usize {
-        self.n
-    }
-
     /// The raw table entries `range`, with one read.
     fn raw(&self, range: Range<usize>) -> Vec<u8> {
         let range = range.start.min(self.n)..range.end.min(self.n);
@@ -130,129 +133,7 @@ impl<'r> Leaf<'r> {
         (self.read)(table_end(i), &mut bytes);
         Some(Entry::from_bytes(bytes))
     }
-
-    /// The first key of segment `i`, reading only it.
-    fn first(&self, i: usize) -> Option<(u32, u32)> {
-        if i >= self.n {
-            return None;
-        }
-        let mut bytes = [0u8; 8];
-        (self.read)(table_end(i), &mut bytes);
-        let [t0, t1, t2, t3, b0, b1, b2, b3] = bytes;
-        Some((
-            u32::from_le_bytes([t0, t1, t2, t3]),
-            u32::from_le_bytes([b0, b1, b2, b3]),
-        ))
-    }
-
-    /// Calls `f` with the total count of each segment in `range`, in order (from the back when
-    /// `from` is [`End::Back`]), until it breaks: the table read a stack window at a time, not into the heap.
-    fn each_total<B>(
-        &self,
-        range: Range<usize>,
-        from: End,
-        mut f: impl FnMut(usize, u32) -> ControlFlow<B>,
-    ) -> Option<B> {
-        let range = range.start.min(self.n)..range.end.min(self.n);
-        let mut window = [0u8; TOTALS_WINDOW * ENTRY_BYTES];
-        let mut done = 0;
-        while done < range.len() {
-            let len = (range.len() - done).min(TOTALS_WINDOW);
-            let start = match from {
-                End::Front => range.start + done,
-                End::Back => range.end - done - len,
-            };
-            let bytes = window.get_mut(..len * ENTRY_BYTES).unwrap_or(&mut []);
-            (self.read)(table_end(start), bytes);
-            let totals = bytes.as_chunks::<ENTRY_BYTES>().0.iter().map(
-                |&[_, _, _, _, _, _, _, _, c0, c1, c2, c3, ..]| {
-                    u32::from_le_bytes([c0, c1, c2, c3])
-                },
-            );
-            let found = match from {
-                End::Front => totals
-                    .zip(start..start + len)
-                    .try_for_each(|(t, i)| f(i, t)),
-                End::Back => totals
-                    .zip(start..start + len)
-                    .rev()
-                    .try_for_each(|(t, i)| f(i, t)),
-            };
-            if let ControlFlow::Break(b) = found {
-                return Some(b);
-            }
-            done += len;
-        }
-        None
-    }
-
-    /// The sum of the totals of segments `range`.
-    fn sum_totals(&self, range: Range<usize>) -> u32 {
-        let mut sum = 0u32;
-        self.each_total(range, End::Front, |_, t| {
-            sum += t;
-            ControlFlow::<()>::Continue(())
-        });
-        sum
-    }
-
-    /// The segment a key falls in: the last that starts at or below it (or the first). Probes
-    /// the table entry by entry: reading the table at once and searching it in memory cost more
-    /// on the IC, where a read's bytes cost more than its call (hub removals 6-13 %).
-    fn segment_of(&self, key: (u32, u32)) -> usize {
-        let (mut low, mut high) = (0, self.n);
-        while low < high {
-            let mid = low + (high - low) / 2;
-            if self.first(mid).is_some_and(|f| f <= key) {
-                low = mid + 1;
-            } else {
-                high = mid;
-            }
-        }
-        low.saturating_sub(1)
-    }
-
-    /// The total count of the segments before `s`, summed from whichever end is nearer when the
-    /// leaf's total is known.
-    fn before(&self, s: usize, total: Option<u32>) -> u32 {
-        match total {
-            Some(total) if 2 * s > self.n => total - self.sum_totals(s..self.n),
-            Some(_) | None => self.sum_totals(0..s),
-        }
-    }
-
-    /// The segment holding the `rank`-th unit of count and the rank within it; counted from the
-    /// end when the rank is in the second half of a known `total`.
-    fn locate(&self, rank: u32, total: Option<u32>) -> Option<(usize, u32)> {
-        let find = |from: End, mut left: u32| {
-            self.each_total(0..self.n, from, |i, t| {
-                if left < t {
-                    ControlFlow::Break((i, t, left))
-                } else {
-                    left -= t;
-                    ControlFlow::Continue(())
-                }
-            })
-        };
-        match total {
-            Some(total) if rank < total && 2 * rank >= total => {
-                let (s, t, back) = find(End::Back, total - 1 - rank)?;
-                Some((s, t - 1 - back))
-            }
-            Some(_) | None => find(End::Front, rank).map(|(s, _, left)| (s, left)),
-        }
-    }
 }
-
-/// Which end of a leaf's table [`Leaf::each_total`] starts from.
-#[derive(Clone, Copy)]
-enum End {
-    Front,
-    Back,
-}
-
-/// Table entries [`Leaf::each_total`] reads at once: 320 bytes on the stack.
-const TOTALS_WINDOW: usize = 16;
 
 const fn table_end(segments: usize) -> usize {
     HEAD_BYTES + segments * ENTRY_BYTES
@@ -310,19 +191,14 @@ pub(super) fn packed(postings: &[Posting]) -> Vec<Image> {
 /// The total count of the postings before `key`, decoding part of one segment. `total` is the
 /// leaf's total when its parent knows it.
 pub(super) fn count_before(read: Read<'_>, key: (u32, u32), total: Option<u32>) -> u32 {
-    let leaf = Leaf::open(read);
-    let s = leaf.segment_of(key);
-    let within = leaf.entry(s).map_or(0, |e| e.count_before(read, key));
-    leaf.before(s, total) + within
+    Leaf::open(read).count_before(key, total)
 }
 
 /// The posting holding the `rank`-th unit of count (0-based) and the rank within it, decoding
 /// part of one segment; `None` past the leaf's total. `total` is the leaf's total when its parent
 /// knows it.
 pub(super) fn select(read: Read<'_>, rank: u32, total: Option<u32>) -> Option<(Posting, u32)> {
-    let leaf = Leaf::open(read);
-    let (s, left) = leaf.locate(rank, total)?;
-    leaf.entry(s)?.select(read, left).ok()
+    Leaf::open(read).select(rank, total)
 }
 
 /// Calls `f` with the leaf's postings from `key` on, in order, until it returns true; whether it
