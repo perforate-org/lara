@@ -191,9 +191,21 @@ impl<M: Memory> Bytes<M> {
     }
 }
 
-/// Reads that need no token, for reopening a store ([`super::open`]): nothing proved relies on
-/// what they return.
+/// Reads that need no token, for reopening a store ([`super::open`]), and the node records' and
+/// buckets' reads and writes ([`Store::read`](super::Store::read)), not yet proved: nothing proved
+/// relies on what they return, and they write only inside node records and extents the store
+/// handed out.
 impl<M: Memory> Bytes<M> {
+    /// Reads `buf.len()` bytes at `offset`.
+    pub(crate) fn load(&self, offset: u64, buf: &mut [u8]) {
+        self.memory.read(offset, buf);
+    }
+
+    /// Writes `data` at `offset`.
+    pub(crate) fn store(&self, offset: u64, data: &[u8]) {
+        self.memory.write(offset, data);
+    }
+
     /// The `u32` stored little-endian at `offset`.
     pub(crate) fn peek_u32(&self, offset: u64) -> u32 {
         let mut word = [0; 4];

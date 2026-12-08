@@ -32,6 +32,10 @@ pub(crate) const FIELDS: u64 = 21;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const PAGE: u64 = 4096;
 
+/// Where the header page's second half starts: the store leaves it to the graph (its label
+/// table).
+pub(crate) const GRAPH_AREA: u64 = 2048;
+
 /// The header's fields, each a `u64`.
 pub(crate) mod field {
     #[cfg(verus_keep_ghost)]

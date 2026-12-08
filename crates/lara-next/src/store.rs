@@ -8,13 +8,16 @@ use crate::error::{Error, OpenError};
 use bytes::Bytes;
 #[cfg(verus_keep_ghost)]
 use bytes::MEMORY_PAGE;
+use header::Header;
 #[cfg(verus_keep_ghost)]
 use header::field;
-use header::{Header, PAGE};
+pub(crate) use header::{GRAPH_AREA, PAGE};
 use lara_graph::Memory;
+pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
 use pages::{MAX_PAGES, Pages};
-use slabs::{Class, Slabs};
+pub(crate) use slabs::Class;
+use slabs::Slabs;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -169,10 +172,6 @@ impl<M: Memory> Store<M> {
             r is Ok ==> final(self).spare() >= count,
             final(self).spare() >= old(self).spare(),
     ))]
-    #[cfg_attr(
-        not(any(test, verus_keep_ghost)),
-        expect(dead_code, reason = "the buckets (stage N2) make sure of their pages")
-    )]
     pub(crate) fn ensure(&mut self, count: u64) -> Result<(), Error> {
         self.pages.ensure(&mut self.bytes, &self.header, count)
     }
@@ -188,10 +187,6 @@ impl<M: Memory> Store<M> {
             final(self).spare() + 1 >= old(self).spare(),
             slabs::extent_of(extent@, r, class.id()),
     ))]
-    #[cfg_attr(
-        not(any(test, verus_keep_ghost)),
-        expect(dead_code, reason = "the buckets (stage N2) hold extents")
-    )]
     pub(crate) fn take(&mut self, class: Class) -> u64 {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -224,10 +219,6 @@ impl<M: Memory> Store<M> {
             final(self).wf(),
             final(self).spare() >= old(self).spare(),
     ))]
-    #[cfg_attr(
-        not(any(test, verus_keep_ghost)),
-        expect(dead_code, reason = "the buckets (stage N2) hold extents")
-    )]
     pub(crate) fn give(&mut self, class: Class, offset: u64) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -288,5 +279,25 @@ impl<M: Memory> Store<M> {
             self.slabs.lemma_keeps(&before, &self.header);
         }
         Ok(id)
+    }
+}
+
+/// The graph's reads and writes: node records, the extents it took, and the header's
+/// [`GRAPH_AREA`]. Not yet proved (the buckets' proofs come with them); trusted to stay inside
+/// what the graph holds.
+impl<M: Memory> Store<M> {
+    /// Reads `buf.len()` bytes at `offset`.
+    pub(crate) fn read(&self, offset: u64, buf: &mut [u8]) {
+        self.bytes.load(offset, buf);
+    }
+
+    /// Writes `data` at `offset`.
+    pub(crate) fn write(&mut self, offset: u64, data: &[u8]) {
+        self.bytes.store(offset, data);
+    }
+
+    /// The offset of node `id`'s record, if there is such a node.
+    pub(crate) fn record(&self, id: u64) -> Option<u64> {
+        self.nodes.record(id)
     }
 }

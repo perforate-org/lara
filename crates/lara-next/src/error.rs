@@ -16,6 +16,18 @@ pub enum Error {
     AddressSpaceExhausted,
     /// Every node id is taken.
     NodeIdsExhausted,
+    /// An edge's end is not a node.
+    UnknownNode,
+    /// A value is not as wide as its label declares.
+    WrongWidth,
+    /// A node has buckets of as many keys (label and direction) as it can.
+    TooManyKeys,
+    /// A bucket can grow no more: its hub's directory is full.
+    BucketFull,
+    /// A label's width cannot change: edges of it were added.
+    LabelInUse,
+    /// The graph's bytes are not what it wrote.
+    Corrupt,
 }
 
 /// Why a memory could not be opened as a graph.
@@ -46,6 +58,12 @@ impl fmt::Display for Error {
             Self::OutOfMemory(failed) => write!(f, "the memory could not grow: {failed}"),
             Self::AddressSpaceExhausted => f.write_str("the store's page ids are exhausted"),
             Self::NodeIdsExhausted => f.write_str("every node id is taken"),
+            Self::UnknownNode => f.write_str("an edge's end is not a node"),
+            Self::WrongWidth => f.write_str("a value is not as wide as its label declares"),
+            Self::TooManyKeys => f.write_str("a node has as many buckets as it can"),
+            Self::BucketFull => f.write_str("a bucket can grow no more"),
+            Self::LabelInUse => f.write_str("edges of the label were added with another width"),
+            Self::Corrupt => f.write_str("the graph's bytes are not what it wrote"),
         }
     }
 }
