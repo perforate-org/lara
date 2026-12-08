@@ -14,7 +14,7 @@
 
 use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
-use super::fence::{fence_of, fenced, fences_ascend};
+use super::fence::{fence_of, fenced, fences_ascend, leaf_for, lemma_walk_finds};
 #[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
 use super::run::remove_at;
@@ -487,6 +487,7 @@ fn set_header<M: Memory>(store: &mut Store<M>, directory: u64, count: u32, level
 }
 
 /// Where a leaf's entry is: its directory, the root above that, if any, and its index.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug)]
 struct Path {
     /// The root, the directory's index in it, and how many it lists.
@@ -499,52 +500,174 @@ struct Path {
     leaf: u32,
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The index of the path's directory in [`tables`].
+spec fn path_r(p: Path) -> int {
+    match p.root {
+        None => 0,
+        Some(x) => x.1 as int,
+    }
+}
+
+/// The index of the path's leaf among the hub's leaves.
+spec fn path_pos<M>(store: &Store<M>, top: int, p: Path) -> int {
+    flat_at(tables(store, top), path_r(p)) + p.leaf
+}
+
+/// The path names a leaf of the hub under `top`.
+spec fn path_ok<M>(store: &Store<M>, top: int, p: Path) -> bool {
+    &&& 0 <= path_r(p) < tables(store, top).len()
+    &&& p.directory == directory_of(store, top, path_r(p))
+    &&& p.leaves == count_of(word_of(store, p.directory as int))
+    &&& p.leaf < p.leaves
+    &&& match p.root {
+        None => level_of(word_of(store, top)) == 0,
+        Some(x) => level_of(word_of(store, top)) == 1 && x.0 == top && x.2 == count_of(word_of(store, top)),
+    }
+}
+
+/// A right hub has a directory per [`tables`] entry, and its leaves are theirs.
+proof fn lemma_tables<M>(store: &Store<M>, top: int, count: int, width: int)
+    requires
+        hub_ok(store, top, count, width),
+    ensures
+        tables(store, top).len() == if level_of(word_of(store, top)) == 0 { 1 } else { count_of(word_of(store, top)) as int },
+        flat_at(tables(store, top), tables(store, top).len() as int) == hub_leaves(store, top).len(),
+        flat_at(tables(store, top), 0) == 0,
+{
+    let ts = tables(store, top);
+    assert(ts.take(ts.len() as int) =~= ts);
+    assert(ts.take(0) =~= Seq::<Seq<Entry>>::empty());
+}
+
+/// The path names leaf [`path_pos`] of the hub, whose entry is in its directory.
+proof fn lemma_path<M>(store: &Store<M>, top: int, count: int, width: int, p: Path)
+    requires
+        hub_ok(store, top, count, width),
+        path_ok(store, top, p),
+    ensures
+        0 <= path_pos(store, top, p) < hub_leaves(store, top).len(),
+        hub_leaves(store, top)[path_pos(store, top, p)] == entry_in(store, p.directory as int, p.leaf as int),
+        store.owns(entry_spec(p.directory as int, p.leaf as int), ENTRY as int),
+        entry_spec(p.directory as int, p.leaf as int) + ENTRY <= u64::MAX,
+{
+    lemma_directory(store, top, count, width, path_r(p));
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Path {
     /// The path to the leaf where `target` belongs in the hub under `top`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+        requires
+            store.wf(),
+            hub_ok(store, top as int, count, width),
+        ensures
+            path_ok(store, top as int, r),
+            leaf_for(hub_fences(store, top as int), target, path_pos(store, top as int, r)),
+    ))]
     fn to<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Self {
-        let (count, level) = header(store, top);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_tables(store, top as int, count, width);
+        }
+        let (count_top, level) = header(store, top);
         let (root, directory) = if level == 0 {
             (None, top)
         } else {
-            let r = entry_for(store, top, count, target);
-            (Some((top, r, count)), Entry::read(store, top, r).leaf)
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_root(store, top as int, count, width);
+            }
+            let r = entry_for(store, top, count_top, target);
+            (Some((top, r, count_top)), Entry::read(store, top, r).leaf)
         };
-        Self::within(store, root, directory, target)
-    }
-
-    /// The path to the leaf of `directory` (under `root`) where `target` belongs.
-    fn within<M: Memory>(
-        store: &Store<M>,
-        root: Option<(u64, u32, u32)>,
-        directory: u64,
-        target: u32,
-    ) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost r: int = match root {
+                None => 0,
+                Some(x) => x.1 as int,
+            };
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_directory(store, top as int, count, width, r);
+        }
         let leaves = header(store, directory).0;
-        Self {
+        let leaf = entry_for(store, directory, leaves, target);
+        let path = Self {
             root,
             directory,
             leaves,
-            leaf: entry_for(store, directory, leaves, target),
+            leaf,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let (ts, fences, t) = (tables(store, top as int), hub_fences(store, top as int), top as int);
+            let pos = path_pos(store, t, path);
+            let fa = flat_at(ts, r);
+            assert(hub_leaves(store, t)[fa + leaf] == entry_in(store, directory as int, leaf as int));
+            if leaf == 0 && r > 0 {
+                assert(hub_leaves(store, t)[fa + 0] == entry_in(store, directory as int, 0));
+            }
+            assert forall|j: int| pos < j < fences.len() implies #[trigger] fences[j] > target by {
+                if j < fa + leaves {
+                    assert(hub_leaves(store, t)[fa + (j - fa)] == entry_in(store, directory as int, j - fa));
+                } else {
+                    lemma_directory(store, t, count, width, r + 1);
+                    let fb = flat_at(ts, r + 1);
+                    assert(hub_leaves(store, t)[fb + 0] == entry_in(store, directory_of(store, t, r + 1), 0));
+                    assert(fences[fb] <= fences[j]);
+                    assert(fence_of(store, t, r + 1) == fences[fb]);
+                }
+            }
         }
+        path
     }
 
     /// The path to the leaf before, if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+        requires
+            store.wf(),
+            hub_ok(store, top, count, width),
+            path_ok(store, top, self),
+        ensures
+            match r {
+                Some(p) => path_ok(store, top, p) && path_pos(store, top, p) == path_pos(store, top, self) - 1,
+                None => path_pos(store, top, self) == 0,
+            },
+    ))]
     fn back<M: Memory>(self, store: &Store<M>) -> Option<Self> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_tables(store, top, count, width);
+        }
         if self.leaf > 0 {
             return Some(Self {
                 leaf: self.leaf - 1,
                 ..self
             });
         }
-        let (root, r, count) = self.root?;
-        let r = r.checked_sub(1)?;
+        let (root, r, count_top) = self.root?;
+        if r == 0 {
+            return None;
+        }
+        let r = r - 1;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_root(store, top, count, width);
+            lemma_directory(store, top, count, width, r as int);
+        }
         let directory = Entry::read(store, root, r).leaf;
         let leaves = header(store, directory).0;
         Some(Self {
-            root: Some((root, r, count)),
+            root: Some((root, r, count_top)),
             directory,
             leaves,
-            leaf: leaves.checked_sub(1)?,
+            leaf: leaves - 1,
         })
     }
 }
@@ -692,11 +815,62 @@ pub(super) fn has_room<M: Memory>(store: &Store<M>, top: u64) -> bool {
 }
 
 /// Where an edge to `target` is in the hub under `top`, if there is one.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+    requires
+        store.wf(),
+        hub_ok(store, top as int, count, width),
+    ensures
+        match r {
+            Some(Spot::Leaf { directory, entry, leaf, index }) => {
+                let e = entry_in(store, directory as int, entry as int);
+                &&& e.leaf == leaf
+                &&& index < e.sorted + e.tail
+                &&& leaf_edges(store, e, width)[index as int].0 == target
+                &&& exists|i: int| 0 <= i < hub_leaves(store, top as int).len() && #[trigger] hub_leaves(store, top as int)[i] == e
+            },
+            Some(Spot::Index(_)) => false,
+            None => forall|i: int| 0 <= i < hub_leaves(store, top as int).len()
+                ==> !(#[trigger] hub_targets(store, top as int, width)[i]).contains(target),
+        },
+))]
 pub(super) fn find<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Option<Spot> {
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(count), Ghost(width));
     let mut path = Path::to(store, top, target);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost t = top as int;
+        let ghost k = path_pos(store, t, path);
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            store.wf(),
+            hub_ok(store, t, count, width),
+            t == top,
+            path_ok(store, t, path),
+            leaf_for(hub_fences(store, t), target, k),
+            path_pos(store, t, path) <= k,
+            forall|j: int| path_pos(store, t, path) < j <= k ==> {
+                &&& hub_fences(store, t)[j] == target
+                &&& !(#[trigger] hub_targets(store, t, width)[j]).contains(target)
+            },
+        decreases path_pos(store, t, path),
+    ))]
     loop {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_path(store, t, count, width, path);
+        }
         let entry = Entry::read(store, path.directory, path.leaf);
-        if let Some(index) = find_in_leaf(store, &entry, target) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost pos = path_pos(store, t, path);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(width));
+        let found = find_in_leaf(store, &entry, target);
+        if let Some(index) = found {
             return Some(Spot::Leaf {
                 directory: path.directory,
                 entry: path.leaf,
@@ -704,10 +878,47 @@ pub(super) fn find<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Option
                 index,
             });
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let targets = hub_targets(store, t, width);
+            assert(targets[pos] =~= leaf_edges(store, entry, width).map_values(|x: (u32, Seq<u8>)| x.0));
+            if targets[pos].contains(target) {
+                let k2 = choose|k2: int| 0 <= k2 < targets[pos].len() && targets[pos][k2] == target;
+                assert(leaf_edges(store, entry, width)[k2].0 == target);
+            }
+            assert(hub_fences(store, t)[pos] == entry.fence);
+        }
         if entry.fence != target {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let (fences, targets) = (hub_fences(store, t), hub_targets(store, t, width));
+                assert forall|m: int| 0 <= m < hub_leaves(store, t).len() implies !(#[trigger] targets[m]).contains(target) by {
+                    if targets[m].contains(target) {
+                        lemma_walk_finds(fences, targets, target, k, m);
+                        if m < pos {
+                            assert(fences[pos] == target);
+                        }
+                    }
+                }
+            }
             return None;
         }
-        path = path.back(store)?;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(t), Ghost(count), Ghost(width));
+        let back = path.back(store);
+        let Some(earlier) = back else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let (fences, targets) = (hub_fences(store, t), hub_targets(store, t, width));
+                assert forall|m: int| 0 <= m < hub_leaves(store, t).len() implies !(#[trigger] targets[m]).contains(target) by {
+                    if targets[m].contains(target) {
+                        lemma_walk_finds(fences, targets, target, k, m);
+                    }
+                }
+            }
+            return None;
+        };
+        path = earlier;
     }
 }
 

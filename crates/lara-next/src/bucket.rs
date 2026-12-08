@@ -165,6 +165,7 @@ pub(crate) struct Bucket {
 }
 
 /// Where one edge of a bucket is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug)]
 enum Spot {
     /// At this index of an inline or array bucket.
