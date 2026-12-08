@@ -580,6 +580,28 @@ impl Record {
         places_of(self.bytes@, self.at).len() as int
     }
 
+    /// Read from a store that keeps its node's record where it was, it is read from that too.
+    pub(crate) proof fn lemma_read_kept<M>(&self, after: &Store<M>, before: &Store<M>)
+        requires
+            self.read_from(before),
+            after.nodes() == before.nodes(),
+            after.spec_record_at(self.node_of()) == before.spec_record_at(self.node_of()),
+            after.record_bytes(self.node_of()) == before.record_bytes(self.node_of()),
+        ensures
+            self.read_from(after),
+    {
+    }
+
+    /// The record read is a node's.
+    pub(crate) proof fn lemma_node<M>(&self, store: &Store<M>)
+        requires
+            self.read_from(store),
+        ensures
+            0 <= self.node_of() < store.nodes(),
+            self.node_of() <= u32::MAX,
+    {
+    }
+
     /// Read from the store, the record names as many heads as its node's record does.
     pub(crate) proof fn lemma_count<M>(&self, store: &Store<M>)
         requires

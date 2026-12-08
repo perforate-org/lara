@@ -242,6 +242,13 @@ impl NodeId {
     pub closed spec fn number(self) -> u32 {
         self.0
     }
+
+    /// Nodes with the same number are the same.
+    pub proof fn lemma_numbered(a: Self, b: Self)
+        ensures
+            a.number() == b.number() ==> a == b,
+    {
+    }
 }
 
 impl Label {

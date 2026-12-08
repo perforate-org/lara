@@ -78,9 +78,10 @@ const ENTRY: u64 = 12;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const DIRECTORY_MAX: u32 = 341;
 
-/// The pages one edge's two halves can take at most: per half, a list of heads, an array, and a
-/// hub's leaf and directory.
-pub(crate) const PAGES_PER_EDGE: u64 = 8;
+/// The pages one edge's two halves can take at most: per half, one for a new list of heads and
+/// five for the insert ([`Bucket::insert`]).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const PAGES_PER_EDGE: u64 = 12;
 
 /// A bucket's head: its key and where its edges are.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

@@ -41,6 +41,18 @@ impl Labels {
         self.bytes@.len() == LABELS
     }
 
+    /// Every label's width is at most [`MAX_WIDTH`].
+    pub(crate) proof fn lemma_narrow(&self, label: Label)
+        ensures
+            self.width_of(label).size() <= MAX_WIDTH,
+    {
+        Width::lemma_of_size(0);
+        let n = label.number() as int;
+        if n < self.bytes@.len() && self.bytes@[n] & !USED <= MAX_WIDTH {
+            Width::lemma_of_size(self.bytes@[n] & !USED);
+        }
+    }
+
     /// Whether edges of `label` were added, so that its width is fixed.
     pub(crate) closed spec fn used(&self, label: Label) -> bool {
         let n = label.number() as int;

@@ -1089,6 +1089,51 @@ pub(super) open spec fn stays<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Se
         ==> #[trigger] roomy_kept(after, before, hs, heads, m, j)
 }
 
+/// After an insert of `keys.0` at node `n`, node `m` has a bucket of `keys.1` when it had, the
+/// same one, with room as it had.
+pub(super) proof fn lemma_next_half<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, hs: (Seq<Seq<Head>>, Seq<Seq<Head>>), n: int, keys: (Key, Key), m: int)
+    requires
+        sound(before, labels, hs.1),
+        sound(after, labels, hs.0),
+        0 <= n < hs.1.len(),
+        0 <= m < hs.1.len(),
+        keys.0 != keys.1,
+        stays(after, before, hs.0, hs.1, n, keys.0),
+        m != n ==> places(after, m) == places(before, m),
+    ensures
+        has_key(hs.0, m, keys.1) == has_key(hs.1, m, keys.1),
+        has_key(hs.1, m, keys.1) ==> key_at(hs.0, m, keys.1) == key_at(hs.1, m, keys.1)
+            && bucket_at(after, hs.0, m, key_at(hs.0, m, keys.1)).roomy_in(after)
+                == bucket_at(before, hs.1, m, key_at(hs.1, m, keys.1)).roomy_in(before),
+        has_key(hs.1, m, keys.1) && m != n
+            ==> bucket_at(after, hs.0, m, key_at(hs.0, m, keys.1)) == bucket_at(before, hs.1, m, key_at(hs.1, m, keys.1)),
+{
+    let (h, h0) = (hs.0, hs.1);
+    let key = keys.1;
+    if has_key(h0, m, key) {
+        let j = key_at(h0, m, key);
+        assert(is_at(h0, m, j) && h0[m][j].spec_key() == key);
+        if m != n {
+            assert(h[m] == h0[m]);
+        }
+        assert(h[m][j].spec_key() == key);
+        lemma_key_at(after, labels, h, m, j);
+        assert(roomy_kept(after, before, h, h0, m, j));
+    } else if has_key(h, m, key) {
+        let j = key_at(h, m, key);
+        assert(is_at(h, m, j) && h[m][j].spec_key() == key);
+        if m != n {
+            assert(h[m] == h0[m]);
+            assert(is_at(h0, m, j));
+        } else if j < h0[n].len() {
+            assert(h[n][j].spec_key() == h0[n][j].spec_key());
+            assert(is_at(h0, m, j));
+        } else {
+            assert(h[n][j].spec_key() == keys.0);
+        }
+    }
+}
+
 /// Two steps that each [`stays`], the second adding no bucket, [`stays`].
 pub(super) proof fn lemma_stays_then<M>(
     stores: (&Store<M>, &Store<M>, &Store<M>),
@@ -1264,6 +1309,8 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
         sound(after, labels, heads),
         half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
         half(after, labels, heads, Direction::In) == half(before, labels, heads, Direction::In),
+        forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] roomy_kept(after, before, heads, heads, m, j)
+            && bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j),
 {
     assert forall|m: int| 0 <= m < heads.len() implies places(after, m) == places(before, m) by {
         assert(after.record_bytes(m) == before.record_bytes(m));
@@ -1304,6 +1351,19 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
         assert(after.record_bytes(m) == before.record_bytes(m));
     }
     assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] set_at(after, heads, m, j) == set_at(before, heads, m, j) by {}
+    assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] roomy_kept(after, before, heads, heads, m, j)
+        && bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j) by {
+        let b = bucket_at(before, heads, m, j);
+        assert(bucket_at(after, heads, m, j) == b);
+        assert(node_ok(before, labels, heads, m));
+        assert(entry_ok(before, labels, m, heads[m], j));
+        lemma_place(before, labels, m, heads[m], j);
+        Bucket::lemma_of(places(before, m)[j], heads[m][j]);
+        b.lemma_stored(before, m);
+        assert(b.ok(before, m, width_at(labels, heads, m, j)));
+        b.lemma_ok(before, m, width_at(labels, heads, m, j));
+        b.lemma_frame(after, before, m, width_at(labels, heads, m, j));
+    }
     assert(apart(after, heads));
     assert forall|d: Direction| #[trigger] half(after, labels, heads, d) == half(before, labels, heads, d) by {
         let f = |m: int, j: int| half_at(before, labels, heads, d, m, j);

@@ -9,8 +9,8 @@ use super::hub::{
     lemma_hub_wide, lemma_spot_in, spot_edge,
 };
 use super::{
-    Bucket, Held, Place, Slot, Spot, Tier, changed, in_place, kept_but, lemma_changed, records_kept,
-    saved, sits, sorted,
+    Bucket, Held, Place, Slot, Spot, Tier, changed, in_place, kept_but, lemma_changed,
+    records_kept, saved, sits, sorted,
 };
 use crate::edge::{MAX_WIDTH, Width};
 use crate::store::{NODE_RECORD, Store, bytes_of};
