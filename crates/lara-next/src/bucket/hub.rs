@@ -453,6 +453,7 @@ pub(super) fn has_room<M: Memory>(store: &Store<M>, top: u64) -> bool {
                 &&& index < e.sorted + e.tail
                 &&& leaf_edges(store, e, width)[index as int].0 == target
                 &&& exists|i: int| 0 <= i < hub_leaves(store, top as int).len() && #[trigger] hub_leaves(store, top as int)[i] == e
+                &&& leads_to(store, top as int, directory, entry)
             },
             Some(Spot::Index(_)) => false,
             None => forall|i: int| 0 <= i < hub_leaves(store, top as int).len()
@@ -496,6 +497,10 @@ pub(super) fn find<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Option
         proof_with!(Ghost(width));
         let found = find_in_leaf(store, &entry, target);
         if let Some(index) = found {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_leads_to(store, t, path);
+            }
             return Some(Spot::Leaf {
                 directory: path.directory,
                 entry: path.leaf,

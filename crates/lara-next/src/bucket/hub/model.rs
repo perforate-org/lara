@@ -1110,4 +1110,30 @@ pub(super) proof fn lemma_path_to<M>(store: &Store<M>, hub: (int, int, int), pat
     }
 }
 
+/// Some path of the hub under `top` names entry `entry` of the directory at `directory`.
+pub(in crate::bucket) closed spec fn leads_to<M>(store: &Store<M>, top: int, directory: u64, entry: u32) -> bool {
+    exists|p: Path| #[trigger] path_ok(store, top, p) && p.directory == directory && p.leaf == entry
+}
+
+/// A path leads to its entry.
+pub(super) proof fn lemma_leads_to<M>(store: &Store<M>, top: int, p: Path)
+    requires
+        path_ok(store, top, p),
+    ensures
+        leads_to(store, top, p.directory, p.leaf),
+{
+}
+
+/// The path to an entry some path leads to.
+pub(super) proof fn lemma_path_of<M>(store: &Store<M>, top: int, directory: u64, entry: u32) -> (p: Path)
+    requires
+        leads_to(store, top, directory, entry),
+    ensures
+        path_ok(store, top, p),
+        p.directory == directory,
+        p.leaf == entry,
+{
+    choose|p: Path| #[trigger] path_ok(store, top, p) && p.directory == directory && p.leaf == entry
+}
+
 } // verus!
