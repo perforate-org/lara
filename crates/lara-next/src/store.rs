@@ -43,19 +43,6 @@ pub(crate) use span::bytes_of;
 #[cfg(verus_keep_ghost)]
 use span::{Span, written};
 
-/// A ghost or tracked field's value in the build that erases proofs: Verus compiles a crate twice,
-/// verifying with `verus_keep_ghost_body` and then building without it, and a constructor's
-/// `proof_with!` fields are dropped from the second build.
-#[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-macro_rules! erased {
-    (Tracked) => {
-        vstd::prelude::Tracked::assume_new_fallback(|| unreachable!())
-    };
-    (Ghost) => {
-        vstd::prelude::Ghost::assume_new_fallback(|| unreachable!())
-    };
-}
-
 mod bytes;
 mod claims;
 mod header;
@@ -143,6 +130,17 @@ impl<M> Store<M> {
     /// What node `id`'s record holds.
     pub(crate) closed spec fn record_bytes(&self, id: int) -> Seq<u8> {
         self.nodes.record_bytes(id)
+    }
+
+    /// Node `id`'s record is [`NODE_RECORD`] bytes.
+    pub(crate) proof fn lemma_record_len(&self, id: int)
+        requires
+            self.wf(),
+            0 <= id < self.nodes(),
+        ensures
+            self.record_bytes(id).len() == NODE_RECORD,
+    {
+        self.nodes.lemma_record_len(&self.header, id);
     }
 
     /// What the graph's area of the header page holds.
@@ -628,6 +626,10 @@ impl<M: Memory> Store<M> {
     }
 
     /// How many nodes there are.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.nodes(),
+    ))]
     pub(crate) const fn node_count(&self) -> u64 {
         self.nodes.len()
     }

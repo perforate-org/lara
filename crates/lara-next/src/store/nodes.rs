@@ -543,6 +543,17 @@ impl Nodes {
         self.page_spans@[id / PER_PAGE as int].bytes().subrange(at, at + RECORD as int)
     }
 
+    /// Node `id`'s record is [`RECORD`] bytes.
+    pub(crate) proof fn lemma_record_len(&self, header: &Header, id: int)
+        requires
+            self.wf(header),
+            0 <= id < self.spec_len(),
+        ensures
+            self.record_bytes(id).len() == RECORD,
+    {
+        self.lemma_record(header, id, 0, RECORD as int);
+    }
+
     /// Node `id`'s record lies in its page, and the page is one the table lists.
     proof fn lemma_record(&self, header: &Header, id: int, from: int, len: int)
         requires

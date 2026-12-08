@@ -15,6 +15,19 @@ extern crate alloc;
 #[cfg(feature = "verus")]
 use vstd as _;
 
+/// A ghost or tracked field's value in the build that erases proofs: Verus compiles a crate twice,
+/// verifying with `verus_keep_ghost_body` and then building without it, and a constructor's
+/// `proof_with!` fields are dropped from the second build.
+#[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+macro_rules! erased {
+    (Tracked) => {
+        vstd::prelude::Tracked::assume_new_fallback(|| unreachable!())
+    };
+    (Ghost) => {
+        vstd::prelude::Ghost::assume_new_fallback(|| unreachable!())
+    };
+}
+
 mod bucket;
 mod edge;
 mod error;
