@@ -7,7 +7,8 @@
 //! sorted part from there and each index the sorted tail names, once each (as multisets), in
 //! ascending order of target, the sorted part first among equals. Together: the leaf stays
 //! sorted and keeps its edges; and the output buffers hold those edges, targets and values, in
-//! that order. [`key`] reads the target at an index, [`put`] copies an edge.
+//! that order. [`key`] reads the target at an index, [`put`] copies an edge. [`sort_tail`] sorts
+//! the tail (a merge sort) keeping its entries, and [`gather_tail`] lists them.
 
 use crate::le;
 #[cfg(verus_keep_ghost)]

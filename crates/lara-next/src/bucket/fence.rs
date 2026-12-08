@@ -14,13 +14,12 @@
 //! - [`entry_for`] returns the last leaf whose fence is not above the target (or the first);
 //! - `lemma_walk_finds`: an edge to the target lies in that leaf or in one reached by walking back
 //!   over fences equal to the target;
-//! - `lemma_insert_keeps`, `lemma_remove_keeps` and `lemma_split_keeps`: inserting into the leaf
-//!   [`entry_for`] names (lowering the first fence if the target is below it), removing, and
-//!   splitting a sorted leaf at its middle with the upper half's least target as its fence keep the
-//!   fences right.
+//! - `lemma_insert_keeps`, `lemma_remove_keeps`, `lemma_fewer_keeps` and `lemma_split_keeps`:
+//!   inserting into the leaf [`entry_for`] names (lowering the first fence if the target is below
+//!   it), removing, keeping only some of a leaf's targets, and splitting a sorted leaf at its
+//!   middle with the upper half's least target as its fence keep the fences right.
 //!
-//! Trusted: that the hub's pages hold what the model says (reads go through `word`, writes are
-//! the hub code's), and that the search's walk back crosses directories in order.
+//! The hub's code ties this model to its pages (`hub::model`).
 
 use super::search::word;
 #[cfg(verus_keep_ghost)]

@@ -11,6 +11,16 @@
 //! A directory lists up to [`DIRECTORY_MAX`] leaves. When one fills, it splits in half under a
 //! root page, which lists directories the same way (each with the fence of its first leaf); a
 //! directory page's third byte is its level, 0 for leaves and 1 for directories.
+//!
+//! # Proof
+//!
+//! Checked by Verus (`just verus-next`) against `model`: a hub is its directories' entries,
+//! flattened into its leaves, and holds the multiset of its leaves' edges; `hub_ok` keeps its
+//! pages the graph's and apart, each leaf's sorted part ascending, and the fences right. [`find`]
+//! finds an edge to the target when the hub holds one; `append_tail`, `merge_tail` and
+//! `remove_in_leaf` keep the hub right and add, keep or remove one edge of the multiset, touching
+//! only the hub's pages (`edits`). Not yet checked: splitting leaves and directories, making a
+//! hub, and the bucket's insert and remove that drive them.
 
 #[cfg(verus_keep_ghost)]
 mod edits;
