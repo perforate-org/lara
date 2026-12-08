@@ -26,6 +26,8 @@
 mod edits;
 #[cfg(verus_keep_ghost)]
 mod model;
+#[cfg(verus_keep_ghost)]
+mod shape;
 
 use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
@@ -67,6 +69,8 @@ use edits::*;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use model::*;
+#[cfg(verus_keep_ghost)]
+use shape::*;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -143,8 +147,98 @@ fn header<M: Memory>(store: &Store<M>, directory: u64) -> (u32, u8) {
 }
 
 /// Writes the directory's header: `count` entries of `level`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(store).wf(),
+        old(store).owns(directory as int, 4),
+        count <= 0xFFFF,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(store).owned() == placed_map(old(store).owned(), directory as int, u32_bytes(header_word(count, level))),
+        count_of(header_word(count, level)) == count,
+        level_of(header_word(count, level)) == level,
+        word_of(final(store), directory as int) == header_word(count, level),
+))]
 fn set_header<M: Memory>(store: &mut Store<M>, directory: u64, count: u32, level: u8) {
-    store.write(directory, &(count | u32::from(level) << 16).to_le_bytes());
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = store.owned();
+    }
+    let word = count | u32::from(level) << 16;
+    store.write(directory, &le::u32_to(word));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_header_word(count, level);
+        lemma_header_written(store, before, directory as int, word);
+    }
+}
+
+/// Lists `entry` as entry `k` of the directory at `directory`, which lists `n` (`place` is the
+/// three): the entries from `k` on move one up, and the header counts one more, at `level`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(store).wf(),
+        old(scratch).ready(),
+        page_ok(old(store), place.0 as int),
+        count_of(word_of(old(store), place.0 as int)) == place.2,
+        place.1 <= place.2 < DIRECTORY_MAX,
+        entry_fits(*entry),
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        only_page(final(store), old(store), place.0 as int),
+        table(final(store), place.0 as int) == table(old(store), place.0 as int).insert(place.1 as int, *entry),
+        level_of(word_of(final(store), place.0 as int)) == level,
+))]
+fn insert_entry<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    place: (u64, u32, u32),
+    level: u8,
+    entry: &Entry,
+) {
+    let (directory, k, n) = place;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        let ghost d = directory as int;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_entry_place(d, n as int);
+        lemma_entry_place(d, k as int);
+        assert(store.owns(entry_spec(d, k as int), ENTRY * (n - k) + ENTRY));
+    }
+    let after = entry_at(directory, k);
+    shift(
+        store,
+        scratch.one.as_mut_slice(),
+        after,
+        after + ENTRY,
+        index(n - k) * 12,
+    );
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost m1 = store.owned();
+    }
+    entry.write(store, directory, k);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost m2 = store.owned();
+    }
+    set_header(store, directory, n + 1, level);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_entry_inserted(store, &before, d, (k as int, n as int), *entry, (m1, m2), header_word((n + 1) as u32, level));
+    }
 }
 
 /// Where a leaf's entry is: its directory, the root above that, if any, and its index.
