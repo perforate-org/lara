@@ -954,11 +954,9 @@ pub(super) proof fn lemma_leaf_apart<M>(store: &Store<M>, hub: (int, int, int), 
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
     ensures
-        ({
-            let (d, l) = (path.directory as int, path.leaf as int);
-            let leaf = entry_in(store, d, l).leaf;
-            forall|a: nat| leaf <= a < leaf + PAGE ==> !#[trigger] entry_set(d, l).contains(a)
-        }),
+        forall|a: nat| entry_in(store, path.directory as int, path.leaf as int).leaf <= a
+            < entry_in(store, path.directory as int, path.leaf as int).leaf + PAGE
+            ==> !#[trigger] entry_set(path.directory as int, path.leaf as int).contains(a),
 {
     let (top, count, w) = hub;
     let (d, l) = (path.directory as int, path.leaf as int);
