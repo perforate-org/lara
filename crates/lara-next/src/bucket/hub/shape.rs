@@ -739,6 +739,44 @@ pub(in crate::bucket) proof fn lemma_other_page<M>(after: &Store<M>, mid: &Store
     }
 }
 
+/// `after` holds the bytes `before` holds outside the page at `d` as they were, and any it has
+/// that `before` did not are in the page at `fresh`.
+pub(in crate::bucket) open spec fn kept_off<M>(after: &Store<M>, before: &Store<M>, d: int, fresh: int) -> bool {
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a)
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < d + PAGE)
+        ==> after.owned()[a] == before.owned()[a]
+    &&& forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) ==> fresh <= a < fresh + PAGE
+}
+
+/// A hub whose bytes changed only in its page at `pages[k]` and a fresh page added to its pages
+/// at `j` grew by that page.
+pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Store<M>, tops: (int, int), at: (int, int), fresh: int)
+    requires
+        0 <= at.0 < hub_pages(before, tops.1).len(),
+        0 <= at.1 <= hub_pages(before, tops.1).len(),
+        hub_pages(after, tops.0) == hub_pages(before, tops.1).insert(at.1, fresh),
+        kept_off(after, before, hub_pages(before, tops.1)[at.0], fresh),
+    ensures
+        hub_grown(after, before, tops),
+{
+    let (pages, pages2) = (hub_pages(before, tops.1), hub_pages(after, tops.0));
+    let (k, j) = at;
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(pages, a as int)
+        implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+        if pages[k] <= a < pages[k] + PAGE {
+            assert(pages[k] <= a < pages[k] + PAGE);
+        }
+    }
+    assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
+        implies in_pages(pages2, a as int) by {
+        assert(pages2[j] == fresh);
+    }
+    assert forall|i: int| 0 <= i < pages.len() implies pages2.contains(#[trigger] pages[i]) by {
+        let x = if i < j { i } else { i + 1 };
+        assert(pages2[x] == pages[i]);
+    }
+}
+
 /// What [`lemma_leaf_appended`] asks: a fresh page at `leaf` holding just `edge` (`mid`), then
 /// listed after the last leaf of the directory of `path` with `edge.0` as its fence (`after`).
 pub(super) open spec fn leaf_appended<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>), leaf: u64) -> bool {
@@ -860,21 +898,422 @@ pub(super) proof fn lemma_leaf_appended<M>(after: &Store<M>, mid: &Store<M>, bef
         assert(ma.add(m0).count(v) == mb.add(m0).add(Multiset::singleton(edge)).count(v));
     }
     assert(ma =~= mb.insert(edge));
-    let pages2 = hub_pages(after, top);
-    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(pages, a as int)
-        implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
-        if d <= a < d + PAGE {
-            assert(pages[di] <= a < pages[di] + PAGE);
+    assert(kept_off(after, before, d, leaf as int));
+    lemma_grown_by(after, before, (top, top), (di, 1 + below + pos + 1), leaf as int);
+}
+
+/// A run whose `m` targets and values are copies of another run's from its edge `h` on holds
+/// that run's edges from `h` on.
+pub(in crate::bucket) proof fn lemma_moved_run<M>(after: &Store<M>, before: &Store<M>, arrays: ((u64, u64), (u64, u64)), at: (int, int), w: int)
+    requires
+        0 <= at.0,
+        0 <= at.1,
+        0 <= w,
+        bytes_of(after.owned(), arrays.1.0 as nat, (4 * at.1) as nat)
+            == bytes_of(before.owned(), (arrays.0.0 + 4 * at.0) as nat, (4 * at.1) as nat),
+        bytes_of(after.owned(), arrays.1.1 as nat, (w * at.1) as nat)
+            == bytes_of(before.owned(), (arrays.0.1 + w * at.0) as nat, (w * at.1) as nat),
+    ensures
+        run_edges(after, arrays.1, at.1, w) == run_edges(before, arrays.0, at.0 + at.1, w).skip(at.0),
+{
+    let (from, to) = arrays;
+    let (h, m) = at;
+    let (ta, tb) = (bytes_of(after.owned(), to.0 as nat, (4 * m) as nat), bytes_of(before.owned(), (from.0 + 4 * h) as nat, (4 * m) as nat));
+    let (va, vb) = (bytes_of(after.owned(), to.1 as nat, (w * m) as nat), bytes_of(before.owned(), (from.1 + w * h) as nat, (w * m) as nat));
+    assert forall|k: int| 0 <= k < m implies #[trigger] run_edges(after, to, m, w)[k] == run_edges(before, from, h + m, w).skip(h)[k] by {
+        assert(bytes_of(after.owned(), (to.0 + 4 * k) as nat, 4) =~= ta.subrange(4 * k, 4 * k + 4));
+        assert(bytes_of(before.owned(), (from.0 + 4 * (h + k)) as nat, 4) =~= tb.subrange(4 * k, 4 * k + 4));
+        assert(w * (h + k) == w * h + w * k && 0 <= w * k && w * k + w <= w * m) by (nonlinear_arith)
+            requires 0 <= k < m, 0 <= w, 0 <= h;
+        assert(bytes_of(after.owned(), (to.1 + w * k) as nat, w as nat) =~= va.subrange(w * k, w * k + w));
+        assert(bytes_of(before.owned(), (from.1 + w * (h + k)) as nat, w as nat) =~= vb.subrange(w * k, w * k + w));
+    }
+    assert(run_edges(after, to, m, w) =~= run_edges(before, from, h + m, w).skip(h));
+}
+
+/// The bytes `after` holds from `at` on are those `before` holds when no write since touched
+/// them.
+pub(in crate::bucket) proof fn lemma_same_bytes(after: Map<nat, u8>, before: Map<nat, u8>, at: int, len: int)
+    requires
+        0 <= at,
+        0 <= len,
+        forall|a: nat| at <= a < at + len ==> #[trigger] after[a] == before[a],
+    ensures
+        bytes_of(after, at as nat, len as nat) == bytes_of(before, at as nat, len as nat),
+{
+    assert forall|k: int| 0 <= k < len implies #[trigger] bytes_of(after, at as nat, len as nat)[k] == bytes_of(before, at as nat, len as nat)[k] by {
+        assert(after[(at + k) as nat] == before[(at + k) as nat]);
+    }
+    assert(bytes_of(after, at as nat, len as nat) =~= bytes_of(before, at as nat, len as nat));
+}
+
+/// A write of an entry of the directory at `d` changes only its page.
+pub(in crate::bucket) proof fn lemma_entry_written<M>(after: &Store<M>, before: &Store<M>, d: int, l: int, e: Entry)
+    requires
+        page_ok(before, d),
+        0 <= l < DIRECTORY_MAX,
+        entry_fits(e),
+        after.owned() == placed_map(before.owned(), entry_spec(d, l), entry_bytes(e)),
+    ensures
+        only_page(after, before, d),
+        page_kept(after, before, d, entry_set(d, l)),
+        entry_in(after, d, l) == e,
+        page_ok(after, d),
+{
+    lemma_entry(e);
+    lemma_entry_place(d, l);
+    lemma_inside(before.owned(), entry_spec(d, l), entry_bytes(e), 0, ENTRY as int);
+    assert(entry_bytes(e).subrange(0, ENTRY as int) =~= entry_bytes(e));
+    assert(after.owned().dom() =~= before.owned().dom());
+    assert forall|a: nat| d <= a < d + PAGE && !entry_set(d, l).contains(a)
+        implies after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a] by {
+        assert(before.owned().dom().contains(a));
+    }
+}
+
+/// What [`lemma_leaf_split`] asks: the upper part, from `h` on, of the merged leaf of `path`
+/// copied to a fresh page at `leaf` (`mid`), its entry rewritten to keep the lower part
+/// (`rewritten`), and the new leaf listed after it with its least target as fence (`after`).
+pub(super) open spec fn leaf_split<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64)) -> bool {
+    let top = hub.0;
+    let w = hub.2;
+    let d = path.directory as int;
+    let l = path.leaf as int;
+    let e0 = entry_in(before, d, l);
+    let (h, leaf) = cut;
+    let m = e0.sorted - h;
+    let (a0, a2) = (leaf_arrays(e0.leaf, w), leaf_arrays(leaf, w));
+    &&& hub_ok(before, top, hub.1, w)
+    &&& path_ok(before, top, path)
+    &&& path.leaves < DIRECTORY_MAX
+    &&& e0.tail == 0
+    &&& 0 < h < e0.sorted
+    &&& leaf % PAGE == 0
+    &&& fresh_page(mid, before, leaf as int)
+    &&& bytes_of(mid.owned(), a2.0 as nat, (4 * m) as nat) == bytes_of(before.owned(), (a0.0 + 4 * h) as nat, (4 * m) as nat)
+    &&& bytes_of(mid.owned(), a2.1 as nat, (w * m) as nat) == bytes_of(before.owned(), (a0.1 + w * h) as nat, (w * m) as nat)
+    &&& rewritten.owned() == placed_map(mid.owned(), entry_spec(d, l), entry_bytes(Entry { sorted: h as u32, ..e0 }))
+    &&& only_page(after, rewritten, d)
+    &&& table(after, d) == table(rewritten, d).insert(l + 1, Entry { fence: word_of(mid, leaf as int), leaf, sorted: m as u32, tail: 0 })
+    &&& level_of(word_of(after, d)) == 0
+}
+
+/// The upper part, from `h` on, of the leaf of `e0` copied to the fresh page at `leaf`: its
+/// targets (`m1`), then its values (`mid`); the bytes `before` held are as they were.
+pub(super) proof fn lemma_split_moved<M>(mid: &Store<M>, m1: &Store<M>, m0: &Store<M>, before: &Store<M>, at: (Entry, u64), hw: (int, int))
+    requires
+        ({
+            let (e0, leaf) = at;
+            let (h, w) = hw;
+            let m = e0.sorted - h;
+            let (a0, a2) = (leaf_arrays(e0.leaf, w), leaf_arrays(leaf, w));
+            &&& 0 <= w <= MAX_WIDTH
+            &&& 0 <= h <= e0.sorted <= leaf_cap_of(w)
+            &&& page_ok(before, e0.leaf as int)
+            &&& leaf % PAGE == 0
+            &&& leaf + PAGE <= u64::MAX
+            &&& before.owned() <= m0.owned()
+            &&& m0.owns(leaf as int, PAGE as int)
+            &&& forall|a: nat| #[trigger] m0.owned().contains_key(a) ==> before.owned().contains_key(a) || leaf <= a < leaf + PAGE
+            &&& forall|a: nat| leaf <= a < leaf + PAGE ==> !#[trigger] before.owned().contains_key(a)
+            &&& m1.owned() == placed_map(m0.owned(), leaf as int, bytes_of(m0.owned(), (e0.leaf + 4 * h) as nat, (4 * m) as nat))
+            &&& w > 0 ==> mid.owned() == placed_map(m1.owned(), a2.1 as int, bytes_of(m1.owned(), (a0.1 + w * h) as nat, (w * m) as nat))
+            &&& w == 0 ==> mid.owned() == m1.owned()
+        }),
+    ensures
+        ({
+            let (e0, leaf) = at;
+            let (h, w) = hw;
+            let m = e0.sorted - h;
+            let (a0, a2) = (leaf_arrays(e0.leaf, w), leaf_arrays(leaf, w));
+            &&& fresh_page(mid, before, leaf as int)
+            &&& bytes_of(mid.owned(), a2.0 as nat, (4 * m) as nat) == bytes_of(before.owned(), (a0.0 + 4 * h) as nat, (4 * m) as nat)
+            &&& bytes_of(mid.owned(), a2.1 as nat, (w * m) as nat) == bytes_of(before.owned(), (a0.1 + w * h) as nat, (w * m) as nat)
+        }),
+{
+    let (e0, leaf) = at;
+    let (h, w) = hw;
+    let n = e0.sorted as int;
+    let m = n - h;
+    let (a0, a2) = (leaf_arrays(e0.leaf, w), leaf_arrays(leaf, w));
+    lemma_leaf(w, n);
+    lemma_leaf(w, m);
+    assert(w * m + w * h == w * n && 0 <= w * h && 0 <= w * m) by (nonlinear_arith)
+        requires m + h == n, 0 <= h, 0 <= m, 0 <= w;
+    let t = bytes_of(m0.owned(), (e0.leaf + 4 * h) as nat, (4 * m) as nat);
+    assert forall|a: nat| e0.leaf + 4 * h <= a < e0.leaf + 4 * h + 4 * m implies #[trigger] m0.owned()[a] == before.owned()[a] by {
+        assert(before.owned().dom().contains(a));
+        assert(before.owned().submap_of(m0.owned()));
+        assert(m0.owned().dom().contains(a));
+    }
+    lemma_same_bytes(m0.owned(), before.owned(), e0.leaf + 4 * h, 4 * m);
+    lemma_inside(m0.owned(), leaf as int, t, 0, 4 * m);
+    assert(t.subrange(0, 4 * m) =~= t);
+    if w > 0 {
+        let v = bytes_of(m1.owned(), (a0.1 + w * h) as nat, (w * m) as nat);
+        assert forall|a: nat| a0.1 + w * h <= a < a0.1 + w * h + w * m implies #[trigger] m1.owned()[a] == before.owned()[a] by {
+            assert(before.owned().dom().contains(a));
         }
+        lemma_same_bytes(m1.owned(), before.owned(), a0.1 + w * h, w * m);
+        lemma_outside(m1.owned(), a2.1 as int, v, leaf as int, 4 * m);
+        lemma_inside(m1.owned(), a2.1 as int, v, 0, w * m);
+        assert(v.subrange(0, w * m) =~= v);
+    } else {
+        assert(bytes_of(mid.owned(), a2.1 as nat, 0) =~= bytes_of(before.owned(), (a0.1 + w * h) as nat, 0));
     }
-    assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
-        implies in_pages(pages2, a as int) by {
-        assert(pages2[1 + below + pos + 1] == leaf);
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) implies mid.owned().contains_key(a) && mid.owned()[a] == before.owned()[a] by {
+        assert(before.owned().submap_of(m0.owned()));
+        assert(m0.owned().dom().contains(a));
+        assert(m0.owned()[a] == before.owned()[a]);
     }
-    assert forall|i: int| 0 <= i < pages.len() implies pages2.contains(#[trigger] pages[i]) by {
-        let j = if i < 1 + below + pos + 1 { i } else { i + 1 };
-        assert(pages2[j] == pages[i]);
+}
+
+/// Bytes owned before the graph took more are owned after, as they were.
+pub(in crate::bucket) proof fn lemma_owns_grown<M>(after: &Store<M>, before: &Store<M>, at: int, len: int)
+    requires
+        before.owned() <= after.owned(),
+        before.owns(at, len),
+    ensures
+        after.owns(at, len),
+        forall|a: nat| at <= a < at + len ==> #[trigger] after.owned()[a] == before.owned()[a],
+{
+    assert forall|a: nat| at <= a < at + len implies #[trigger] after.owned().dom().contains(a) by {
+        assert(before.owned().dom().contains(a));
+        assert(before.owned().contains_key(a));
+        assert(before.owned().submap_of(after.owned()));
     }
+    assert forall|a: nat| at <= a < at + len implies #[trigger] after.owned()[a] == before.owned()[a] by {
+        assert(before.owned().dom().contains(a));
+        assert(before.owned().submap_of(after.owned()));
+        assert(after.owned().dom().contains(a));
+    }
+}
+
+/// The directory of `path` still lists as many leaves, in its page, after the fresh page of
+/// [`fresh_page`] and a rewrite of the leaf's entry.
+pub(super) proof fn lemma_entry_rewritten<M>(rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: (Entry, int))
+    requires
+        hub_ok(before, hub.0, hub.1, hub.2),
+        path_ok(before, hub.0, path),
+        fresh_page(mid, before, e.1),
+        entry_fits(e.0),
+        rewritten.owned() == placed_map(mid.owned(), entry_spec(path.directory as int, path.leaf as int), entry_bytes(e.0)),
+    ensures
+        page_ok(rewritten, path.directory as int),
+        count_of(word_of(rewritten, path.directory as int)) == path.leaves,
+        only_page(rewritten, mid, path.directory as int),
+        entry_in(rewritten, path.directory as int, path.leaf as int) == e.0,
+{
+    let d = path.directory as int;
+    lemma_path(before, hub.0, hub.1, hub.2, path);
+    lemma_directory(before, hub.0, hub.1, hub.2, path_r(path));
+    lemma_fresh_kept(mid, before, e.1, d);
+    lemma_directory_kept(mid, before, d);
+    lemma_entry_written(rewritten, mid, d, path.leaf as int, e.0);
+    lemma_table_kept(rewritten, mid, d, entry_set(d, path.leaf as int), path.leaf as int);
+}
+
+/// The entries of the halves of a split leaf.
+pub(super) open spec fn halves<M>(mid: &Store<M>, e0: Entry, cut: (int, u64)) -> (Entry, Entry) {
+    (Entry { sorted: cut.0 as u32, ..e0 }, Entry { fence: word_of(mid, cut.1 as int), leaf: cut.1, sorted: (e0.sorted - cut.0) as u32, tail: 0 })
+}
+
+/// After [`leaf_split`], every page of the hub but the directory is kept, the new leaf is kept
+/// from `mid`, and the directory lists the halves.
+#[verifier::rlimit(40)]
+pub(super) proof fn lemma_split_pages<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
+    requires
+        leaf_split(after, rewritten, mid, before, hub, path, cut),
+    ensures
+        forall|i: int| 0 <= i < hub_pages(before, hub.0).len() && hub_pages(before, hub.0)[i] != path.directory
+            ==> page_kept(after, before, #[trigger] hub_pages(before, hub.0)[i], Set::empty()),
+        cut.1 as int != path.directory,
+        page_ok(after, path.directory as int),
+        page_kept(after, mid, cut.1 as int, Set::empty()),
+        table(after, path.directory as int) == table(before, path.directory as int)
+            .update(path.leaf as int, halves(mid, entry_in(before, path.directory as int, path.leaf as int), cut).0)
+            .insert(path.leaf + 1, halves(mid, entry_in(before, path.directory as int, path.leaf as int), cut).1),
+{
+    let (top, count, w) = hub;
+    let (d, l) = (path.directory as int, path.leaf as int);
+    let pages = hub_pages(before, top);
+    let leaf = cut.1;
+    let e0 = entry_in(before, d, l);
+    let (e1, e2) = halves(mid, e0, cut);
+    lemma_path(before, top, count, w, path);
+    lemma_pages(before, top, count, w);
+    lemma_directory(before, top, count, w, path_r(path));
+    let di = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + path_r(path) };
+    assert(pages[di] == d);
+    lemma_page_ok(before, top, count, w, di);
+    lemma_fresh_kept(mid, before, leaf as int, d);
+    lemma_entry_in_fits(before, d, l);
+    lemma_entry_written(rewritten, mid, d, l, e1);
+    assert forall|i: int| 0 <= i < pages.len() && pages[i] != d implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
+        lemma_page_ok(before, top, count, w, i);
+        lemma_fresh_kept(mid, before, leaf as int, pages[i]);
+        lemma_other_page(rewritten, mid, d, pages[i]);
+        lemma_kept_twice(rewritten, mid, before, pages[i]);
+        assert(page_ok(rewritten, pages[i]));
+        lemma_other_page(after, rewritten, d, pages[i]);
+        lemma_kept_twice(after, rewritten, before, pages[i]);
+    }
+    assert(leaf as int != d) by {
+        assert(before.owned().dom().contains(d as nat));
+    }
+    lemma_other_page(rewritten, mid, d, leaf as int);
+    assert(page_ok(rewritten, leaf as int));
+    lemma_other_page(after, rewritten, d, leaf as int);
+    lemma_kept_twice(after, rewritten, mid, leaf as int);
+    // The directory: entry `l` rewritten from `mid` on, the rest as `before` had it.
+    lemma_directory_kept(mid, before, d);
+    lemma_table_kept(rewritten, mid, d, entry_set(d, l), l);
+    assert(table(rewritten, d) =~= table(before, d).update(l, e1));
+}
+
+/// After [`leaf_split`], the halves hold the merged leaf's edges below and from the cut, are
+/// right, and the upper half's fence is its least target.
+#[verifier::rlimit(40)]
+pub(super) proof fn lemma_split_edges<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
+    requires
+        leaf_split(after, rewritten, mid, before, hub, path, cut),
+    ensures
+        ({
+            let e0 = entry_in(before, path.directory as int, path.leaf as int);
+            let (e1, e2) = halves(mid, e0, cut);
+            let x0 = leaf_edges(before, e0, hub.2);
+            &&& leaf_edges(after, e1, hub.2) == x0.take(cut.0)
+            &&& leaf_edges(after, e2, hub.2) == x0.skip(cut.0)
+            &&& leaf_ok(after, e1, hub.2)
+            &&& leaf_ok(after, e2, hub.2)
+            &&& e2.fence == x0[cut.0].0
+            &&& forall|a: int, b: int| 0 <= a <= b < x0.len() ==> #[trigger] x0[a].0 <= #[trigger] x0[b].0
+        }),
+{
+    let (top, count, w) = hub;
+    let (d, l) = (path.directory as int, path.leaf as int);
+    let (h, leaf) = cut;
+    let e0 = entry_in(before, d, l);
+    let (e1, e2) = halves(mid, e0, cut);
+    let n = e0.sorted as int;
+    let m = n - h;
+    let x0 = leaf_edges(before, e0, w);
+    lemma_split_pages(after, rewritten, mid, before, hub, path, cut);
+    lemma_path(before, top, count, w, path);
+    lemma_pages(before, top, count, w);
+    let ts = tables(before, top);
+    let pos = path_pos(before, top, path);
+    let below = if level_of(word_of(before, top)) == 0 { 0 } else { ts.len() as int };
+    assert(hub_pages(before, top)[1 + below + pos] == e0.leaf);
+    assert(leaf_ok(before, e0, w));
+    lemma_leaf_kept(after, before, e0, w);
+    assert(leaf_edges(after, e1, w) =~= leaf_edges(after, e0, w).take(h));
+    assert(leaf_ok(after, e1, w));
+    lemma_leaf(w, n);
+    lemma_leaf(w, m);
+    let (a0, a2) = (leaf_arrays(e0.leaf, w), leaf_arrays(leaf, w));
+    assert(0 <= w * m && w * m + 4 * leaf_cap_of(w) <= PAGE);
+    lemma_same_bytes(after.owned(), mid.owned(), a2.0 as int, 4 * m);
+    lemma_same_bytes(after.owned(), mid.owned(), a2.1 as int, w * m);
+    lemma_moved_run(after, before, (a0, a2), (h, m), w);
+    assert(leaf_edges(after, e2, w) =~= x0.skip(h));
+    lemma_leaf_word(before, e0, w);
+    assert forall|a: int, b: int| 0 <= a <= b < x0.len() implies #[trigger] x0[a].0 <= #[trigger] x0[b].0 by {
+        assert(word_of(before, e0.leaf + 4 * a) <= word_of(before, e0.leaf + 4 * b));
+    }
+    // The upper half's fence is its first target.
+    assert(bytes_of(mid.owned(), leaf as nat, 4) =~= bytes_of(mid.owned(), a2.0 as nat, (4 * m) as nat).subrange(0, 4));
+    assert(bytes_of(before.owned(), (e0.leaf + 4 * h) as nat, 4) =~= bytes_of(before.owned(), (a0.0 + 4 * h) as nat, (4 * m) as nat).subrange(0, 4));
+    assert(e2.fence == x0[h].0);
+    // The upper half ascends.
+    lemma_leaf_word(after, e2, w);
+    assert forall|a: int, b: int| 0 <= a <= b < m implies #[trigger] word_of(after, leaf + 4 * a) <= #[trigger] word_of(after, leaf + 4 * b) by {
+        assert(leaf_edges(after, e2, w)[a] == x0[h + a]);
+        assert(leaf_edges(after, e2, w)[b] == x0[h + b]);
+    }
+    assert forall|a: nat| leaf <= a < leaf + PAGE implies #[trigger] after.owned().dom().contains(a) by {
+        assert(!Set::<nat>::empty().contains(a));
+        assert(after.owned()[a] == mid.owned()[a]);
+    }
+}
+
+/// After [`leaf_split`], only the directory's bytes changed, and new ones are the new leaf's.
+pub(super) proof fn lemma_split_kept_off<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
+    requires
+        leaf_split(after, rewritten, mid, before, hub, path, cut),
+    ensures
+        kept_off(after, before, path.directory as int, cut.1 as int),
+{
+    let (d, l) = (path.directory as int, path.leaf as int);
+    let e1 = halves(mid, entry_in(before, d, l), cut).0;
+    lemma_path(before, hub.0, hub.1, hub.2, path);
+    lemma_entry_place(d, l);
+    lemma_entry_in_fits(before, d, l);
+    lemma_entry(e1);
+    assert(rewritten.owned().dom() =~= mid.owned().dom());
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < d + PAGE)
+        implies after.owned()[a] == before.owned()[a] by {
+        assert(rewritten.owned()[a] == mid.owned()[a]);
+    }
+}
+
+/// Splitting the merged leaf of `path` at `cut.0` into a new leaf at `cut.1` listed after it
+/// ([`leaf_split`]) keeps the hub right and its edges.
+#[verifier::rlimit(40)]
+pub(super) proof fn lemma_leaf_split<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
+    requires
+        leaf_split(after, rewritten, mid, before, hub, path, cut),
+    ensures
+        hub_ok(after, hub.0, hub.1, hub.2),
+        hub_edges(after, hub.0, hub.2).to_multiset() == hub_edges(before, hub.0, hub.2).to_multiset(),
+        hub_grown(after, before, (hub.0, hub.0)),
+        hub_fences(after, hub.0) == hub_fences(before, hub.0)
+            .insert(path_pos(before, hub.0, path) + 1, halves(mid, entry_in(before, path.directory as int, path.leaf as int), cut).1.fence),
+        leaf_inserted(after, before, hub, path, halves(mid, entry_in(before, path.directory as int, path.leaf as int), cut)),
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    let (top, count, w) = hub;
+    let (d, l) = (path.directory as int, path.leaf as int);
+    let (h, leaf) = cut;
+    let pos = path_pos(before, top, path);
+    let pages = hub_pages(before, top);
+    let e0 = entry_in(before, d, l);
+    let es = halves(mid, e0, cut);
+    let x0 = leaf_edges(before, e0, w);
+    lemma_split_pages(after, rewritten, mid, before, hub, path, cut);
+    lemma_split_edges(after, rewritten, mid, before, hub, path, cut);
+    lemma_path(before, top, count, w, path);
+    lemma_pages(before, top, count, w);
+    let ts = tables(before, top);
+    let below = if level_of(word_of(before, top)) == 0 { 0 } else { ts.len() as int };
+    let di = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + path_r(path) };
+    lemma_directory(before, top, count, w, path_r(path));
+    assert(pages[1 + below + pos] == e0.leaf && pages[di] == d);
+    assert(leaf_inserted(after, before, hub, path, es));
+    // The fences.
+    let (f, t) = (hub_fences(before, top), hub_targets(before, top, w));
+    let s = t[pos];
+    assert(s =~= x0.map_values(|x: (u32, Seq<u8>)| x.0));
+    lemma_split_keeps(f, t, pos, h);
+    assert(f.update(pos, es.0.fence) =~= f);
+    assert(leaf_edges(after, es.0, w).map_values(|x: (u32, Seq<u8>)| x.0) =~= s.take(h));
+    assert(leaf_edges(after, es.1, w).map_values(|x: (u32, Seq<u8>)| x.0) =~= s.skip(h));
+    lemma_leaf_inserted(after, before, hub, path, es);
+    lemma_inserted_edges(after, before, hub, path, es);
+    // The edges.
+    assert(x0.take(h) + x0.skip(h) =~= x0);
+    vstd::seq_lib::lemma_multiset_commutative(x0.take(h), x0.skip(h));
+    let (ma, mb, m0) = (hub_edges(after, top, w).to_multiset(), hub_edges(before, top, w).to_multiset(), x0.to_multiset());
+    assert forall|v| #[trigger] ma.count(v) == mb.count(v) by {
+        assert(ma.add(m0).count(v) == mb.add(x0.take(h).to_multiset()).add(x0.skip(h).to_multiset()).count(v));
+    }
+    assert(ma =~= mb);
+    assert(x0.len() == x0.take(h).len() + x0.skip(h).len());
+    // What changed.
+    lemma_inserted_shape(after, before, hub, path, es);
+    lemma_split_kept_off(after, rewritten, mid, before, hub, path, cut);
+    lemma_grown_by(after, before, (top, top), (di, 1 + below + pos + 1), leaf as int);
 }
 
 } // verus!
