@@ -139,15 +139,6 @@ impl<M: Memory> Graph<M> {
         Ok(NodeId::new(node))
     }
 
-    /// Declares that `label`'s edges carry values of `width` bytes (none until declared).
-    ///
-    /// # Errors
-    ///
-    /// [`Error::LabelInUse`] when edges of `label` were added with another width.
-    pub fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
-        self.labels.declare(&mut self.store, label, width)
-    }
-
     /// The width of `label`'s values.
     #[must_use]
     pub fn width(&self, label: Label) -> Width {
@@ -356,6 +347,8 @@ impl<M: Memory> Graph<M> {
         &&& half(&self.store, &self.labels, self.heads@, Direction::Out)
             == half(&self.store, &self.labels, self.heads@, Direction::In)
         &&& self.scratch.ready()
+        &&& self.labels.wf()
+        &&& labeled(&self.labels, self.heads@)
     }
 
     /// The edges, as often as each was added and not removed: source, label, target and value.
@@ -838,6 +831,7 @@ impl<M: Memory> Graph<M> {
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
+            labeled(&old(self).labels, old(self).heads@) ==> labeled(&final(self).labels, final(self).heads@),
             half(&old(self).store, &old(self).labels, old(self).heads@, key.direction_of())
                 .count(edge_of(node, key, bucket.edge_in(&old(self).store, spot, old(self).labels.width_of(key.label_of())))) > 0,
             half(&final(self).store, &final(self).labels, final(self).heads@, key.direction_of())
@@ -876,6 +870,13 @@ impl<M: Memory> Graph<M> {
         proof! {
             lemma_edit_edges(&self.store, &s0, &self.labels, h0, (node, i), bucket, e, change.after_of(e));
             self.heads@ = edit(h0, node, i, bucket.head_of());
+            if labeled(&self.labels, h0) {
+                assert forall|n: int, j: int| is_at(self.heads@, n, j)
+                    implies #[trigger] self.labels.used(self.heads@[n][j].spec_key().label_of()) by {
+                    assert(is_at(h0, n, j));
+                    assert(self.heads@[n][j].spec_key() == h0[n][j].spec_key());
+                }
+            }
         }
     }
 
@@ -901,6 +902,44 @@ impl<M: Memory> Graph<M> {
             }
             None => 0,
         }
+    }
+
+    /// Declares that `label`'s edges carry values of `width` bytes (none until declared).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::LabelInUse`] when edges of `label` were added with another width.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            r is Ok ==> final(self).width_of(label) == width,
+            r is Err ==> r == Err::<(), Error>(Error::LabelInUse) && final(self).width_of(label) == old(self).width_of(label),
+            forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+    ))]
+    pub fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = self.store;
+            let ghost l0 = self.labels;
+        }
+        let declared = self.labels.declare(&mut self.store, label, width);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let heads = self.heads@;
+            lemma_store_kept(&self.store, &s0, &l0, heads);
+            assert forall|m: int, j: int| is_at(heads, m, j)
+                implies #[trigger] width_at(&self.labels, heads, m, j) == width_at(&l0, heads, m, j) by {
+                assert(l0.used(heads[m][j].spec_key().label_of()));
+            }
+            lemma_labels_kept(&self.store, &self.labels, &l0, heads);
+            assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] self.labels.used(heads[n][i].spec_key().label_of()) by {
+                assert(l0.used(heads[n][i].spec_key().label_of()));
+            }
+        }
+        declared
     }
 
     /// The cheaper end to search for an edge from `source` to `target`, with the node to look

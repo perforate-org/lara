@@ -352,6 +352,11 @@ pub(super) open spec fn apart<M>(store: &Store<M>, heads: Seq<Seq<Head>>) -> boo
             ==> !#[trigger] listed_at(store, n2, x)
 }
 
+/// Every bucket's label is one the table marks used.
+pub(super) open spec fn labeled(labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
+    forall|n: int, i: int| is_at(heads, n, i) ==> #[trigger] labels.used(heads[n][i].spec_key().label_of())
+}
+
 /// The store holds the graph whose nodes have `heads`: each node's buckets right, and apart.
 pub(super) open spec fn sound<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
     &&& store.wf()
@@ -978,7 +983,7 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
         after.owned() == before.owned(),
         after.nodes() == before.nodes(),
         forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
-        forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i),
+        forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.record_bytes(i) == before.record_bytes(i),
     ensures
         sound(after, labels, heads),
         half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
@@ -1018,7 +1023,7 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
         }
         lemma_tidy(after, labels, m, heads[m]);
     }
-    assert forall|m: int, x: int| #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
+    assert forall|m: int, x: int| 0 <= m < heads.len() implies #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
         assert(after.record_bytes(m) == before.record_bytes(m));
     }
     assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] set_at(after, heads, m, j) == set_at(before, heads, m, j) by {}
@@ -1040,24 +1045,24 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
 pub(super) proof fn lemma_labels_kept<M>(store: &Store<M>, after: &Labels, before: &Labels, heads: Seq<Seq<Head>>)
     requires
         sound(store, before, heads),
-        forall|l: Label| #[trigger] after.width_of(l) == before.width_of(l),
+        forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] width_at(after, heads, m, j) == width_at(before, heads, m, j),
     ensures
         sound(store, after, heads),
         half(store, after, heads, Direction::Out) == half(store, before, heads, Direction::Out),
         half(store, after, heads, Direction::In) == half(store, before, heads, Direction::In),
 {
-    assert forall|h: Head| #[trigger] width_for(after, h) == width_for(before, h) by {
-        assert(after.width_of(h.spec_key().label_of()) == before.width_of(h.spec_key().label_of()));
+    assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] width_for(after, heads[m][j]) == width_for(before, heads[m][j]) by {
+        assert(width_at(after, heads, m, j) == width_at(before, heads, m, j));
     }
     assert forall|m: int| 0 <= m < heads.len() implies #[trigger] node_ok(store, after, heads, m) by {
         assert(node_ok(store, before, heads, m));
         assert forall|j: int| 0 <= j < heads[m].len() implies #[trigger] entry_ok(store, after, m, heads[m], j) by {
             assert(entry_ok(store, before, m, heads[m], j));
-            assert(width_for(after, heads[m][j]) == width_for(before, heads[m][j]));
+            assert(is_at(heads, m, j));
         }
         assert forall|j: int| 0 <= j < heads[m].len()
             implies #[trigger] bucket_at(store, heads, m, j).ok(store, m, width_at(after, heads, m, j)) by {
-            assert(width_for(after, heads[m][j]) == width_for(before, heads[m][j]));
+            assert(is_at(heads, m, j));
             assert(bucket_at(store, heads, m, j).ok(store, m, width_at(before, heads, m, j)));
         }
         lemma_tidy(store, after, m, heads[m]);
@@ -1067,7 +1072,7 @@ pub(super) proof fn lemma_labels_kept<M>(store: &Store<M>, after: &Labels, befor
         let g = |m: int, j: int| half_at(store, after, heads, d, m, j);
         let lens = |m: int| heads[m].len() as int;
         assert forall|m: int, j: int| 0 <= m < heads.len() && 0 <= j < lens(m) implies #[trigger] f(m, j) == g(m, j) by {
-            assert(width_for(after, heads[m][j]) == width_for(before, heads[m][j]));
+            assert(is_at(heads, m, j));
         }
         lemma_rows_same(f, g, lens, heads.len() as int);
     }
