@@ -688,6 +688,9 @@ proof fn lemma_rewrite_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, 
         }
     }
     assert(hub_pages(after, top) =~= pages);
+    assert(directory_of(after, top, r) == d);
+    assert(word_of(after, d) == word_of(before, d));
+    assert(path_ok(after, top, path));
 }
 
 /// The edges, fences and targets of a hub whose leaf `pos` was replaced by `e`, every other
@@ -819,6 +822,95 @@ pub(super) proof fn lemma_page_apart(p: int, q: int, a: int)
 {
     assert(p == q) by (nonlinear_arith)
         requires p % 4096 == 0, q % 4096 == 0, p <= a < p + 4096, q <= a < q + 4096;
+}
+
+/// Every page of a right hub is aligned, the graph's, and below the top of memory.
+proof fn lemma_page_ok<M>(store: &Store<M>, top: int, count: int, width: int, i: int)
+    requires
+        hub_ok(store, top, count, width),
+        0 <= i < hub_pages(store, top).len(),
+    ensures
+        page_ok(store, hub_pages(store, top)[i]),
+{
+    lemma_pages(store, top, count, width);
+    let (pages, ts) = (hub_pages(store, top), tables(store, top));
+    let below = if level_of(word_of(store, top)) == 0 { 0 } else { ts.len() as int };
+    if i >= 1 + below {
+        assert(hub_leaves(store, top)[i - 1 - below].leaf == pages[i]);
+        assert(leaf_ok(store, hub_leaves(store, top)[i - 1 - below], width));
+    } else if i >= 1 {
+        lemma_directory(store, top, count, width, i - 1);
+        assert(directory_of(store, top, i - 1) == pages[i]);
+    }
+}
+
+/// What a write to one leaf and its entry leaves of `before`: its bytes changed only in the
+/// page at `leaf` and in entry `l` of the directory at `d`, which now spells `e`.
+spec fn touched_leaf<M>(after: &Store<M>, before: &Store<M>, at: (int, int, int), e: Entry) -> bool {
+    let (leaf, d, l) = at;
+    &&& after.owned().dom() == before.owned().dom()
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(leaf <= a < leaf + PAGE)
+        && !entry_set(d, l).contains(a) ==> after.owned()[a] == before.owned()[a]
+    &&& bytes_of(after.owned(), entry_spec(d, l) as nat, ENTRY as nat) == entry_bytes(e)
+}
+
+/// A write to just the leaf of `path` and its entry rewrites the leaf in the sense of
+/// [`lemma_leaf_rewrite`] and keeps the graph outside the hub's pages.
+proof fn lemma_touched_leaf<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+    requires
+        hub_ok(before, hub.0, hub.1, hub.2),
+        path_ok(before, hub.0, path),
+        e.leaf == entry_in(before, path.directory as int, path.leaf as int).leaf,
+        entry_fits(e),
+        touched_leaf(after, before, (e.leaf as int, path.directory as int, path.leaf as int), e),
+    ensures
+        rewrote_leaf(after, before, hub, path, e),
+        hub_frame(after, before, hub.0),
+{
+    let (top, count, width) = hub;
+    let (d, l) = (path.directory as int, path.leaf as int);
+    let (pages, ts) = (hub_pages(before, top), tables(before, top));
+    let pos = path_pos(before, top, path);
+    lemma_path(before, top, count, width, path);
+    lemma_pages(before, top, count, width);
+    lemma_directory(before, top, count, width, path_r(path));
+    let below = if level_of(word_of(before, top)) == 0 { 0 } else { ts.len() as int };
+    let di = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + path_r(path) };
+    let li = 1 + below + pos;
+    assert(pages[di] == d && pages[li] == e.leaf);
+    assert(di != li);
+    assert(d != e.leaf);
+    assert(entry_spec(d, l) + ENTRY <= d + PAGE);
+    assert forall|a: nat| d <= a < d + PAGE && !entry_set(d, l).contains(a)
+        implies after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a] by {
+        assert(before.owned().dom().contains(a));
+        if e.leaf <= a < e.leaf + PAGE {
+            lemma_page_apart(d, e.leaf as int, a as int);
+        }
+    }
+    assert forall|i: int| 0 <= i < pages.len() && pages[i] != d && pages[i] != e.leaf
+        implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
+        lemma_page_ok(before, top, count, width, i);
+        assert forall|a: nat| pages[i] <= a < pages[i] + PAGE && !Set::<nat>::empty().contains(a)
+            implies after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a] by {
+            assert(before.owned().dom().contains(a));
+            if e.leaf <= a < e.leaf + PAGE {
+                lemma_page_apart(pages[i], e.leaf as int, a as int);
+            }
+            if entry_set(d, l).contains(a) {
+                lemma_page_apart(pages[i], d, a as int);
+            }
+        }
+    }
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(pages, a as int)
+        implies after.owned()[a] == before.owned()[a] by {
+        if e.leaf <= a < e.leaf + PAGE {
+            assert(pages[li] <= a < pages[li] + PAGE);
+        }
+        if entry_set(d, l).contains(a) {
+            assert(pages[di] <= a < pages[di] + PAGE);
+        }
+    }
 }
 
 /// The fence of entry `i` of a directory is the word that starts it.
