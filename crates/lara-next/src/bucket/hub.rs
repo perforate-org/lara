@@ -14,6 +14,8 @@
 
 use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
+use super::fence::{fence_of, fenced};
+#[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
 use super::run::remove_at;
 #[cfg(verus_keep_ghost)]
@@ -113,6 +115,157 @@ pub(super) proof fn lemma_leaf_word<M>(store: &Store<M>, e: Entry, width: int)
         forall|k: int| 0 <= k < e.sorted + e.tail
             ==> #[trigger] leaf_edges(store, e, width)[k].0 == word_of(store, e.leaf + 4 * k),
 {
+}
+
+/// The entries of the directory at `d`.
+pub(super) open spec fn table<M>(store: &Store<M>, d: int) -> Seq<Entry> {
+    Seq::new(count_of(word_of(store, d)) as nat, |i: int| entry_in(store, d, i))
+}
+
+/// The leaf entries of the hub under `top`, by directory.
+pub(super) open spec fn tables<M>(store: &Store<M>, top: int) -> Seq<Seq<Entry>> {
+    if level_of(word_of(store, top)) == 0 {
+        seq![table(store, top)]
+    } else {
+        table(store, top).map_values(|e: Entry| table(store, e.leaf as int))
+    }
+}
+
+/// The leaf entries of the hub under `top`, in order.
+pub(super) open spec fn hub_leaves<M>(store: &Store<M>, top: int) -> Seq<Entry> {
+    tables(store, top).flatten()
+}
+
+/// The fences of the hub's leaves, in order.
+pub(super) open spec fn hub_fences<M>(store: &Store<M>, top: int) -> Seq<u32> {
+    hub_leaves(store, top).map_values(|e: Entry| e.fence)
+}
+
+/// The targets of each of the hub's leaves, in order.
+pub(super) open spec fn hub_targets<M>(store: &Store<M>, top: int, width: int) -> Seq<Seq<u32>> {
+    hub_leaves(store, top).map_values(|e: Entry| leaf_edges(store, e, width).map_values(|x: (u32, Seq<u8>)| x.0))
+}
+
+/// The edges of the hub under `top`, with values of `width` bytes: each leaf's in order.
+pub(super) open spec fn hub_edges<M>(store: &Store<M>, top: int, width: int) -> Seq<(u32, Seq<u8>)> {
+    hub_leaves(store, top).map_values(|e: Entry| leaf_edges(store, e, width)).flatten()
+}
+
+/// The page at `p` is the graph's.
+pub(super) open spec fn page_ok<M>(store: &Store<M>, p: int) -> bool {
+    &&& p % PAGE as int == 0
+    &&& store.owns(p, PAGE as int)
+    &&& p + PAGE <= u64::MAX
+}
+
+/// The directory at `d` is a page of the graph's listing between one and [`DIRECTORY_MAX`]
+/// entries.
+pub(super) open spec fn directory_ok<M>(store: &Store<M>, d: int) -> bool {
+    &&& page_ok(store, d)
+    &&& 1 <= count_of(word_of(store, d)) <= DIRECTORY_MAX
+}
+
+/// The pages of the hub under `top`: its top, the directories under a root, then its leaves.
+pub(super) open spec fn hub_pages<M>(store: &Store<M>, top: int) -> Seq<int> {
+    let below = if level_of(word_of(store, top)) == 0 {
+        Seq::empty()
+    } else {
+        table(store, top).map_values(|e: Entry| e.leaf as int)
+    };
+    seq![top] + below + hub_leaves(store, top).map_values(|e: Entry| e.leaf as int)
+}
+
+/// The hub under `top` holds `count` edges with values of `width` bytes: its pages are the
+/// graph's and apart, its directories list one or more entries, a root's fences are its
+/// directories' first, every leaf is right, and the fences are right for the leaves.
+pub(super) open spec fn hub_ok<M>(store: &Store<M>, top: int, count: int, width: int) -> bool {
+    &&& 0 <= width <= MAX_WIDTH
+    &&& directory_ok(store, top)
+    &&& level_of(word_of(store, top)) <= 1
+    &&& level_of(word_of(store, top)) == 1 ==> forall|r: int| 0 <= r < count_of(word_of(store, top)) ==> {
+        let d = #[trigger] table(store, top)[r].leaf as int;
+        &&& directory_ok(store, d)
+        &&& level_of(word_of(store, d)) == 0
+        &&& table(store, top)[r].fence == table(store, d)[0].fence
+    }
+    &&& forall|i: int| 0 <= i < hub_leaves(store, top).len() ==> leaf_ok(store, #[trigger] hub_leaves(store, top)[i], width)
+    &&& forall|i: int, j: int| 0 <= i < j < hub_pages(store, top).len() ==> #[trigger] hub_pages(store, top)[i] != #[trigger] hub_pages(store, top)[j]
+    &&& fenced(hub_fences(store, top), hub_targets(store, top, width))
+    &&& count == hub_edges(store, top, width).len()
+}
+
+/// Leaf `l` of directory `r` is leaf `flat_at(tables, r) + l` of them all.
+pub(super) open spec fn flat_at(tables: Seq<Seq<Entry>>, r: int) -> int {
+    tables.take(r).flatten().len() as int
+}
+
+/// Leaf `l` of directory `r` is at `flat_at(tables, r) + l` of them all, and the directories
+/// before and after it hold the leaves before and after.
+pub(super) proof fn lemma_flat(tables: Seq<Seq<Entry>>, r: int, l: int)
+    requires
+        0 <= r < tables.len(),
+        0 <= l < tables[r].len(),
+    ensures
+        flat_at(tables, r) + tables[r].len() <= tables.flatten().len(),
+        flat_at(tables, r + 1) == flat_at(tables, r) + tables[r].len(),
+        tables.flatten()[flat_at(tables, r) + l] == tables[r][l],
+{
+    lemma_flat_push(tables, r);
+    lemma_flat_prefix(tables, r + 1);
+    assert(tables.flatten()[flat_at(tables, r) + l] == tables.take(r + 1).flatten()[flat_at(tables, r) + l]);
+}
+
+/// The first `r + 1` directories' leaves are the first `r`'s, then directory `r`'s.
+proof fn lemma_flat_push<A>(tables: Seq<Seq<A>>, r: int)
+    requires
+        0 <= r < tables.len(),
+    ensures
+        tables.take(r + 1).flatten() == tables.take(r).flatten() + tables[r],
+    decreases r,
+{
+    if r == 0 {
+        assert(tables.take(1).drop_first() =~= Seq::<Seq<A>>::empty());
+        assert(tables.take(0) =~= Seq::<Seq<A>>::empty());
+        assert(tables.take(1).flatten() =~= tables[0]);
+    } else {
+        let rest = tables.drop_first();
+        lemma_flat_push(rest, r - 1);
+        assert(tables.take(r + 1).drop_first() =~= rest.take(r));
+        assert(tables.take(r).drop_first() =~= rest.take(r - 1));
+        assert(rest[r - 1] == tables[r]);
+        assert(tables.take(r + 1).flatten() =~= tables.take(r).flatten() + tables[r]);
+    }
+}
+
+/// The first `r` directories' leaves start the leaves of them all.
+proof fn lemma_flat_prefix<A>(tables: Seq<Seq<A>>, r: int)
+    requires
+        0 <= r <= tables.len(),
+    ensures
+        tables.take(r).flatten().len() <= tables.flatten().len(),
+        forall|i: int| 0 <= i < tables.take(r).flatten().len()
+            ==> #[trigger] tables.flatten()[i] == tables.take(r).flatten()[i],
+    decreases r,
+{
+    if r == 0 {
+        assert(tables.take(0) =~= Seq::<Seq<A>>::empty());
+    } else {
+        let rest = tables.drop_first();
+        lemma_flat_prefix(rest, r - 1);
+        assert(tables.take(r).drop_first() =~= rest.take(r - 1));
+    }
+}
+
+/// The fence of entry `i` of a directory is the word that starts it.
+pub(super) proof fn lemma_fence<M>(store: &Store<M>, d: int, i: int)
+    requires
+        store.owns(entry_spec(d, i), ENTRY as int),
+        entry_spec(d, i) >= 0,
+    ensures
+        entry_in(store, d, i).fence == fence_of(store, d, i),
+{
+    let bytes = bytes_of(store.owned(), entry_spec(d, i) as nat, ENTRY as nat);
+    assert(bytes.subrange(0, 4) =~= bytes_of(store.owned(), entry_spec(d, i) as nat, 4));
 }
 
 /// A leaf's arrays fit its page: edge `i` below its capacity has its target and value in it.
