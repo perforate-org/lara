@@ -17,7 +17,7 @@ use super::fence::entry_for;
 use super::fence::{fence_of, fenced, fences_ascend, leaf_for, lemma_insert_keeps, lemma_walk_finds};
 #[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
-use super::run::remove_at;
+use super::run::{insert_at, remove_at};
 #[cfg(verus_keep_ghost)]
 use super::run::{kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of};
 use super::search::{lower_bound, word};
@@ -2012,20 +2012,83 @@ fn put_in_tail<M: Memory>(
     entry: &mut Entry,
     (target, value): (u32, &[u8]),
 ) {
-    let width = value.len();
     if entry.tail == TAIL {
-        merge_tail(store, scratch, path, entry, width);
+        merge_tail(store, scratch, path, entry, value.len());
+    }
+    append_tail(store, scratch, path, entry, (target, value));
+}
+
+/// Writes `edge` at the end of the tail of the leaf of `path` (whose entry is `entry`), which has
+/// room for it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>
+    requires
+        old(store).wf(),
+        old(scratch).ready(),
+        hub_ok(old(store), top, count, edge.1@.len() as int),
+        path_ok(old(store), top, path),
+        *old(entry) == entry_in(old(store), path.directory as int, path.leaf as int),
+        old(entry).sorted + old(entry).tail < leaf_cap_of(edge.1@.len() as int),
+        old(entry).tail < TAIL,
+        leaf_for(hub_fences(old(store), top), edge.0, path_pos(old(store), top, path)),
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), top, count + 1, edge.1@.len() as int),
+        hub_edges(final(store), top, edge.1@.len() as int).to_multiset()
+            == hub_edges(old(store), top, edge.1@.len() as int).to_multiset().insert((edge.0, edge.1@)),
+        hub_frame(final(store), old(store), top),
+        hub_pages(final(store), top) == hub_pages(old(store), top),
+        path_ok(final(store), top, path),
+        *final(entry) == entry_in(final(store), path.directory as int, path.leaf as int),
+))]
+fn append_tail<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    path: Path,
+    entry: &mut Entry,
+    edge: (u32, &[u8]),
+) {
+    let width = edge.1.len();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        let ghost w = width as int;
+        let ghost n = entry.sorted + entry.tail;
+        let ghost hub = (top, count, w);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_path(store, top, count, w, path);
+        lemma_leaf(w, n + 1);
+        assert(leaf_ok(store, *entry, w));
+        assert(store.owns(entry.leaf as int, 4 * (n + 1)));
+        assert(w > 0 ==> store.owns(leaf_arrays(entry.leaf, w).1 as int, w * (n + 1)));
     }
     let slot = entry.len();
-    store.write(entry.leaf + u64::from(slot) * 4, &target.to_le_bytes());
-    if width > 0 {
-        store.write(value_at(entry.leaf, slot, width), value);
+    let arrays = (entry.leaf, values_of(entry.leaf, width));
+    insert_at(store, scratch, arrays, (slot, slot), edge);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mid = *store;
     }
     entry.tail += 1;
-    if path.leaf == 0 && target < entry.fence {
-        entry.fence = target;
+    if path.leaf == 0 && edge.0 < entry.fence {
+        entry.fence = edge.0;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_entry_in_fits(&before, path.directory as int, path.leaf as int);
     }
     entry.write(store, path.directory, path.leaf);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(*entry == tail_grown(entry_in(&before, path.directory as int, path.leaf as int), edge.0, path.leaf == 0));
+        lemma_tail_put(store, &mid, &before, hub, path, (edge.0, edge.1@));
+    }
 }
 
 /// Removes edge `index` of the leaf at `leaf` (whose entry is `entry`): a tail edge is replaced by
