@@ -428,6 +428,12 @@ impl<M: Memory> Store<M> {
             final(self).wf(),
             r is Ok ==> final(self).spare() >= count,
             final(self).spare() >= old(self).spare(),
+            final(self).id() == old(self).id(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).area() == old(self).area(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
     ))]
     pub(crate) fn ensure(&mut self, count: u64) -> Result<(), Error> {
         self.pages.ensure(&mut self.bytes, &self.header, count)

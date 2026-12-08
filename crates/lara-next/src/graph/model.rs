@@ -119,7 +119,7 @@ pub(super) proof fn lemma_rows_swap(
 }
 
 /// Rows of equal terms sum the same.
-proof fn lemma_rows_same(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(int) -> int, k: int)
+pub(super) proof fn lemma_rows_same(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(int) -> int, k: int)
     requires
         forall|m: int, j: int| 0 <= m < k && 0 <= j < lens(m) ==> #[trigger] f(m, j) == g(m, j),
     ensures
@@ -968,6 +968,111 @@ pub(super) proof fn lemma_edit_edges<M>(
     assert(half(after, labels, hs, o).add(half_at(before, labels, heads, o, n, i))
         == half(before, labels, heads, o).add(half_at(after, labels, hs, o, n, i)));
     lemma_add_same(half(after, labels, hs, o), half(before, labels, heads, o), Multiset::empty());
+}
+
+/// A store that keeps the graph's bytes and the node records holds the same graph.
+pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
+    requires
+        sound(before, labels, heads),
+        after.wf(),
+        after.owned() == before.owned(),
+        after.nodes() == before.nodes(),
+        forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
+        forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i),
+    ensures
+        sound(after, labels, heads),
+        half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
+        half(after, labels, heads, Direction::In) == half(before, labels, heads, Direction::In),
+{
+    assert forall|m: int| 0 <= m < heads.len() implies places(after, m) == places(before, m) by {
+        assert(after.record_bytes(m) == before.record_bytes(m));
+    }
+    assert forall|m: int, j: int| is_at(heads, m, j) implies {
+        &&& #[trigger] bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j)
+        &&& bucket_at(before, heads, m, j).ok(after, m, width_at(labels, heads, m, j))
+        &&& bucket_at(before, heads, m, j).set_in(after) == bucket_at(before, heads, m, j).set_in(before)
+        &&& bucket_at(before, heads, m, j).edges_in(after, width_at(labels, heads, m, j))
+            == bucket_at(before, heads, m, j).edges_in(before, width_at(labels, heads, m, j))
+    } by {
+        let b = bucket_at(before, heads, m, j);
+        assert(places(after, m) == places(before, m));
+        assert(node_ok(before, labels, heads, m));
+        assert(entry_ok(before, labels, m, heads[m], j));
+        lemma_place(before, labels, m, heads[m], j);
+        Bucket::lemma_of(places(before, m)[j], heads[m][j]);
+        b.lemma_stored(before, m);
+        b.lemma_ok(before, m, width_at(labels, heads, m, j));
+        b.lemma_frame(after, before, m, width_at(labels, heads, m, j));
+    }
+    assert forall|m: int| 0 <= m < heads.len() implies #[trigger] node_ok(after, labels, heads, m) by {
+        assert(node_ok(before, labels, heads, m));
+        assert(after.record_bytes(m) == before.record_bytes(m));
+        assert(places(after, m) == places(before, m));
+        assert forall|j: int| 0 <= j < heads[m].len() implies #[trigger] entry_ok(after, labels, m, heads[m], j) by {
+            assert(entry_ok(before, labels, m, heads[m], j));
+            assert(is_at(heads, m, j));
+        }
+        assert forall|j: int| 0 <= j < heads[m].len()
+            implies #[trigger] bucket_at(after, heads, m, j).ok(after, m, width_at(labels, heads, m, j)) by {
+            assert(is_at(heads, m, j));
+        }
+        lemma_tidy(after, labels, m, heads[m]);
+    }
+    assert forall|m: int, x: int| #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
+        assert(after.record_bytes(m) == before.record_bytes(m));
+    }
+    assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] set_at(after, heads, m, j) == set_at(before, heads, m, j) by {}
+    assert(apart(after, heads));
+    assert forall|d: Direction| #[trigger] half(after, labels, heads, d) == half(before, labels, heads, d) by {
+        let f = |m: int, j: int| half_at(before, labels, heads, d, m, j);
+        let g = |m: int, j: int| half_at(after, labels, heads, d, m, j);
+        let lens = |m: int| heads[m].len() as int;
+        assert forall|m: int, j: int| 0 <= m < heads.len() && 0 <= j < lens(m) implies #[trigger] f(m, j) == g(m, j) by {
+            assert(is_at(heads, m, j));
+        }
+        lemma_rows_same(f, g, lens, heads.len() as int);
+    }
+    assert(half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out));
+    assert(half(after, labels, heads, Direction::In) == half(before, labels, heads, Direction::In));
+}
+
+/// A label table that gives every label the width it did holds the same graph.
+pub(super) proof fn lemma_labels_kept<M>(store: &Store<M>, after: &Labels, before: &Labels, heads: Seq<Seq<Head>>)
+    requires
+        sound(store, before, heads),
+        forall|l: Label| #[trigger] after.width_of(l) == before.width_of(l),
+    ensures
+        sound(store, after, heads),
+        half(store, after, heads, Direction::Out) == half(store, before, heads, Direction::Out),
+        half(store, after, heads, Direction::In) == half(store, before, heads, Direction::In),
+{
+    assert forall|h: Head| #[trigger] width_for(after, h) == width_for(before, h) by {
+        assert(after.width_of(h.spec_key().label_of()) == before.width_of(h.spec_key().label_of()));
+    }
+    assert forall|m: int| 0 <= m < heads.len() implies #[trigger] node_ok(store, after, heads, m) by {
+        assert(node_ok(store, before, heads, m));
+        assert forall|j: int| 0 <= j < heads[m].len() implies #[trigger] entry_ok(store, after, m, heads[m], j) by {
+            assert(entry_ok(store, before, m, heads[m], j));
+            assert(width_for(after, heads[m][j]) == width_for(before, heads[m][j]));
+        }
+        assert forall|j: int| 0 <= j < heads[m].len()
+            implies #[trigger] bucket_at(store, heads, m, j).ok(store, m, width_at(after, heads, m, j)) by {
+            assert(width_for(after, heads[m][j]) == width_for(before, heads[m][j]));
+            assert(bucket_at(store, heads, m, j).ok(store, m, width_at(before, heads, m, j)));
+        }
+        lemma_tidy(store, after, m, heads[m]);
+    }
+    assert forall|d: Direction| #[trigger] half(store, after, heads, d) == half(store, before, heads, d) by {
+        let f = |m: int, j: int| half_at(store, before, heads, d, m, j);
+        let g = |m: int, j: int| half_at(store, after, heads, d, m, j);
+        let lens = |m: int| heads[m].len() as int;
+        assert forall|m: int, j: int| 0 <= m < heads.len() && 0 <= j < lens(m) implies #[trigger] f(m, j) == g(m, j) by {
+            assert(width_for(after, heads[m][j]) == width_for(before, heads[m][j]));
+        }
+        lemma_rows_same(f, g, lens, heads.len() as int);
+    }
+    assert(half(store, after, heads, Direction::Out) == half(store, before, heads, Direction::Out));
+    assert(half(store, after, heads, Direction::In) == half(store, before, heads, Direction::In));
 }
 
 } // verus!
