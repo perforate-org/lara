@@ -567,7 +567,7 @@ pub(super) open spec fn arrays_wf<M>(store: &Store<M>, arrays: (u64, u64), count
 
 /// Target `k` of `bytes`, whose first `len` bytes were read from `map` at `at`, is the `u32`
 /// `map` holds at `at + 4 * k`.
-proof fn lemma_read_key(bytes: Seq<u8>, map: Map<nat, u8>, at: int, len: int, k: int)
+pub(super) proof fn lemma_read_key(bytes: Seq<u8>, map: Map<nat, u8>, at: int, len: int, k: int)
     requires
         0 <= at,
         0 <= k,

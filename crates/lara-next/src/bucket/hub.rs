@@ -13,37 +13,196 @@
 //! directory page's third byte is its level, 0 for leaves and 1 for directories.
 
 use super::fence::entry_for;
+#[cfg(verus_keep_ghost)]
+use super::merge::{key_of, lemma_key};
 use super::run::remove_at;
+#[cfg(verus_keep_ghost)]
+use super::run::{lemma_read_key, run_edges};
 use super::search::{lower_bound, word};
+#[cfg(verus_keep_ghost)]
+use super::search::{run_ascending, word_of};
 use super::{
     Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, index,
     merge, page_of, shift,
 };
+#[cfg(verus_keep_ghost)]
+use super::{page_spec, records_kept};
+#[cfg(verus_keep_ghost)]
+use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
 use crate::le;
+#[cfg(verus_keep_ghost)]
+use crate::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
 use crate::store::{Class, PAGE, Store};
+#[cfg(verus_keep_ghost)]
+use crate::store::{bytes_of, placed_map};
 use alloc::vec::Vec;
 use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// How many entries a directory whose header word is `word` lists.
+pub(super) open spec fn count_of(word: u32) -> u32 {
+    word & 0xFFFF
+}
+
+/// The level of a directory whose header word is `word`.
+pub(super) open spec fn level_of(word: u32) -> u8 {
+    ((word >> 16) & 0xFF) as u8
+}
+
+/// Where entry `i` of the directory at `directory` is.
+pub(super) open spec fn entry_spec(directory: int, i: int) -> int {
+    directory + DIRECTORY_HEADER + ENTRY * i
+}
+
+/// The entry `bytes` spell.
+pub(super) open spec fn entry_of(bytes: Seq<u8>) -> Entry {
+    Entry {
+        fence: u32_of(bytes.subrange(0, 4)),
+        leaf: (u32_of(bytes.subrange(4, 8)) * PAGE) as u64,
+        sorted: u16_of(bytes.subrange(8, 10)) as u32,
+        tail: u16_of(bytes.subrange(10, 12)) as u32,
+    }
+}
+
+/// The bytes of entry `e`.
+pub(super) open spec fn entry_bytes(e: Entry) -> Seq<u8> {
+    u32_bytes(e.fence) + u32_bytes(page_spec(e.leaf)) + u16_bytes(e.sorted as u16) + u16_bytes(e.tail as u16)
+}
+
+/// Entry `i` of the directory at `directory`, as the store holds it.
+pub(super) open spec fn entry_in<M>(store: &Store<M>, directory: int, i: int) -> Entry {
+    entry_of(bytes_of(store.owned(), entry_spec(directory, i) as nat, ENTRY as nat))
+}
+
 
 /// How many edges a leaf holds with values of `width` bytes.
+pub(super) open spec fn leaf_cap_of(width: int) -> int {
+    PAGE as int / (4 + width)
+}
+
+/// The arrays of the leaf at `leaf` with values of `width` bytes: its targets, then its values.
+pub(super) open spec fn leaf_arrays(leaf: u64, width: int) -> (u64, u64) {
+    (leaf, (leaf + 4 * leaf_cap_of(width)) as u64)
+}
+
+/// The edges the leaf of `e` holds, with values of `width` bytes: its sorted part, then its tail.
+pub(super) open spec fn leaf_edges<M>(store: &Store<M>, e: Entry, width: int) -> Seq<(u32, Seq<u8>)> {
+    run_edges(store, leaf_arrays(e.leaf, width), e.sorted + e.tail, width)
+}
+
+/// The leaf of `e` is the graph's page, holds at most a leaf of edges and a tail of at most
+/// [`TAIL`], and its sorted part ascends.
+pub(super) open spec fn leaf_ok<M>(store: &Store<M>, e: Entry, width: int) -> bool {
+    &&& 0 <= width <= MAX_WIDTH
+    &&& e.leaf % PAGE == 0
+    &&& store.owns(e.leaf as int, PAGE as int)
+    &&& e.leaf + PAGE <= u64::MAX
+    &&& e.sorted + e.tail <= leaf_cap_of(width)
+    &&& e.tail <= TAIL
+    &&& run_ascending(store, e.leaf as int, e.sorted as int)
+}
+
+/// The target of edge `k` of a leaf is the word at its place in the targets.
+pub(super) proof fn lemma_leaf_word<M>(store: &Store<M>, e: Entry, width: int)
+    ensures
+        forall|k: int| 0 <= k < e.sorted + e.tail
+            ==> #[trigger] leaf_edges(store, e, width)[k].0 == word_of(store, e.leaf + 4 * k),
+{
+}
+
+/// A leaf's arrays fit its page: edge `i` below its capacity has its target and value in it.
+pub(super) proof fn lemma_leaf(width: int, i: int)
+    requires
+        0 <= width <= MAX_WIDTH,
+        0 <= i <= leaf_cap_of(width),
+    ensures
+        1 <= leaf_cap_of(width) <= 1024,
+        4 * leaf_cap_of(width) + width * i <= PAGE,
+        4 * i <= 4 * leaf_cap_of(width),
+{
+    let cap = leaf_cap_of(width);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(PAGE as int, 4 + width);
+    assert(4 * cap + width * i <= PAGE && 1 <= cap <= 1024) by (nonlinear_arith)
+        requires PAGE == (4 + width) * cap + PAGE as int % (4 + width), 0 <= PAGE as int % (4 + width) < 4 + width,
+            0 <= width <= 16, 0 <= i <= cap, PAGE == 4096;
+}
+} // verus!
+
+/// How many edges a leaf holds with values of `width` bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        width <= MAX_WIDTH,
+    ensures
+        r == leaf_cap_of(width as int),
+))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Verus has no `u64::from(usize)` or `u32::try_from(u64)`; both are below 4097"
+)]
 pub(super) fn leaf_cap(width: usize) -> u32 {
-    u32::try_from(PAGE / u64::try_from(4 + width).unwrap_or(u64::MAX)).unwrap_or(0)
+    (PAGE / (4 + width as u64)) as u32
 }
 
 /// Where the value of edge `i` of the leaf at `leaf` is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        width <= MAX_WIDTH,
+        leaf + PAGE <= u64::MAX,
+        i < leaf_cap_of(width as int),
+    ensures
+        r == leaf_arrays(leaf, width as int).1 + width * i,
+))]
+#[expect(clippy::as_conversions, reason = "Verus has no `u64::from(usize)`")]
 pub(super) fn value_at(leaf: u64, i: u32, width: usize) -> u64 {
-    values_of(leaf, width) + u64::from(i) * u64::try_from(width).unwrap_or(0)
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_leaf(width as int, i as int);
+        assert(i * width == width * i) by (nonlinear_arith);
+    }
+    values_of(leaf, width) + u64::from(i) * width as u64
 }
 
 /// Where the values of the leaf at `leaf` start.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        width <= MAX_WIDTH,
+        leaf + PAGE <= u64::MAX,
+    ensures
+        r == leaf_arrays(leaf, width as int).1,
+))]
 fn values_of(leaf: u64, width: usize) -> u64 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_leaf(width as int, 0);
+    }
     leaf + u64::from(leaf_cap(width)) * 4
 }
 
 /// How many entries the directory at `directory` lists, and its level.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(directory as int, 4),
+    ensures
+        r == (count_of(word_of(store, directory as int)), level_of(word_of(store, directory as int))),
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "Verus has no specification of `u8::try_from(u32)`; the level is masked to 8 bits"
+)]
 fn header<M: Memory>(store: &Store<M>, directory: u64) -> (u32, u8) {
     let word = word(store, directory);
-    (word & 0xFFFF, u8::try_from(word >> 16 & 0xFF).unwrap_or(0))
+    (word & 0xFFFF, (word >> 16 & 0xFF) as u8)
 }
 
 /// Writes the directory's header: `count` entries of `level`.
@@ -115,25 +274,42 @@ impl Path {
 }
 
 /// Where directory entry `i` is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        entry_spec(directory as int, i as int) + ENTRY <= u64::MAX,
+    ensures
+        r == entry_spec(directory as int, i as int),
+))]
 fn entry_at(directory: u64, i: u32) -> u64 {
     directory + DIRECTORY_HEADER + u64::from(i) * ENTRY
 }
 
 /// A directory entry.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Entry {
     /// No target of the leaf is below this.
-    fence: u32,
+    pub(in crate::bucket) fence: u32,
     /// The leaf page's offset.
-    leaf: u64,
+    pub(in crate::bucket) leaf: u64,
     /// Edges in the sorted part.
-    sorted: u32,
+    pub(in crate::bucket) sorted: u32,
     /// Edges in the tail after it.
-    tail: u32,
+    pub(in crate::bucket) tail: u32,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Entry {
     /// Entry `i` of the directory at `directory`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            store.owns(entry_spec(directory as int, i as int), ENTRY as int),
+            entry_spec(directory as int, i as int) + ENTRY <= u64::MAX,
+        ensures
+            r == entry_in(store, directory as int, i as int),
+    ))]
     pub(super) fn read<M: Memory>(store: &Store<M>, directory: u64, i: u32) -> Self {
         let mut bytes = [0; 12];
         store.read(entry_at(directory, i), &mut bytes);
@@ -141,7 +317,21 @@ impl Entry {
     }
 
     /// The entry in `bytes`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            bytes@.len() == ENTRY,
+        ensures
+            r == entry_of(bytes@),
+    ))]
     pub(super) fn decode(bytes: &[u8]) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(window(bytes@, 0, 4) == bytes@.subrange(0, 4));
+            assert(window(bytes@, 4, 4) == bytes@.subrange(4, 8));
+            assert(window(bytes@, 8, 2) == bytes@.subrange(8, 10));
+            assert(window(bytes@, 10, 2) == bytes@.subrange(10, 12));
+            lemma_u32();
+        }
         Self {
             fence: le::u32_at(bytes, 0),
             leaf: u64::from(le::u32_at(bytes, 4)) * PAGE,
@@ -151,16 +341,48 @@ impl Entry {
     }
 
     /// The entry's bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.sorted <= u16::MAX,
+            self.tail <= u16::MAX,
+        ensures
+            r@ == entry_bytes(*self),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "Verus has no specification of `u16::try_from(u32)`; both counts fit, as required"
+    )]
     fn encode(&self) -> [u8; 12] {
         let mut bytes = [0; 12];
         le::put_u32(&mut bytes, 0, self.fence);
         le::put_u32(&mut bytes, 4, page_of(self.leaf));
-        le::put_u16(&mut bytes, 8, u16::try_from(self.sorted).unwrap_or(0));
-        le::put_u16(&mut bytes, 10, u16::try_from(self.tail).unwrap_or(0));
+        le::put_u16(&mut bytes, 8, self.sorted as u16);
+        le::put_u16(&mut bytes, 10, self.tail as u16);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_u32();
+            assert(u32_bytes(self.fence).len() == 4 && u32_bytes(page_spec(self.leaf)).len() == 4);
+            assert(bytes@ =~= entry_bytes(*self));
+        }
         bytes
     }
 
     /// Writes the entry as entry `i`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+            old(store).owns(entry_spec(directory as int, i as int), ENTRY as int),
+            entry_spec(directory as int, i as int) + ENTRY <= u64::MAX,
+            self.sorted <= u16::MAX,
+            self.tail <= u16::MAX,
+        ensures
+            final(store).wf(),
+            final(store).id() == old(store).id(),
+            final(store).spare() == old(store).spare(),
+            records_kept(final(store), old(store)),
+            final(store).owned() == placed_map(old(store).owned(), entry_spec(directory as int, i as int), entry_bytes(*self)),
+    ))]
     fn write<M: Memory>(&self, store: &mut Store<M>, directory: u64, i: u32) {
         store.write(entry_at(directory, i), &self.encode());
     }
@@ -171,6 +393,12 @@ impl Entry {
     }
 
     /// How many edges the leaf holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.sorted + self.tail <= u32::MAX,
+        ensures
+            r == self.sorted + self.tail,
+    ))]
     pub(super) const fn len(&self) -> u32 {
         self.sorted + self.tail
     }
@@ -239,22 +467,134 @@ pub(super) fn each_leaf<M: Memory>(
 }
 
 /// The index of an edge to `target` in the leaf of `entry`, if there is one.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "Verus has no specification of `u32::try_from(usize)`; a tail holds at most 64 edges"
+)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
+    requires
+        store.wf(),
+        leaf_ok(store, *entry, width),
+    ensures
+        match r {
+            Some(i) => i < entry.sorted + entry.tail && leaf_edges(store, *entry, width)[i as int].0 == target,
+            None => forall|k: int| 0 <= k < entry.sorted + entry.tail
+                ==> #[trigger] leaf_edges(store, *entry, width)[k].0 != target,
+        },
+))]
 fn find_in_leaf<M: Memory>(store: &Store<M>, entry: &Entry, target: u32) -> Option<u32> {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_leaf(width, (entry.sorted + entry.tail) as int);
+        assert forall|a: nat| entry.leaf <= a < entry.leaf + 4 * (entry.sorted + entry.tail)
+            implies #[trigger] store.owned().dom().contains(a) by {}
+    }
     let i = lower_bound(store, entry.leaf, entry.sorted, target);
     if i < entry.sorted && word(store, entry.leaf + u64::from(i) * 4) == target {
         return Some(i);
     }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_leaf_word(store, *entry, width);
+        assert forall|k: int| 0 <= k < entry.sorted implies #[trigger] word_of(store, entry.leaf + 4 * k) != target by {
+            if k > i {
+                assert(word_of(store, entry.leaf + 4 * i) <= word_of(store, entry.leaf + 4 * k));
+            }
+        }
+    }
     if entry.tail == 0 {
         return None;
     }
-    let mut bytes = [0; 4 * TAIL_ROOM];
-    let bytes = bytes.get_mut(..index(entry.tail) * 4)?;
-    store.read(entry.leaf + u64::from(entry.sorted) * 4, bytes);
-    le::words(bytes)
-        .position(|t| t == target)
-        .and_then(|k| u32::try_from(k).ok())
-        .map(|k| entry.sorted + k)
+    let mut bytes = [0; TAIL_BYTES];
+    let len = index(entry.tail) * 4;
+    let from = entry.leaf + u64::from(entry.sorted) * 4;
+    if let Some(part) = bytes.get_mut(..len) {
+        store.read(from, part);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(bytes@.subrange(0, len as int) == part@);
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|k: int| 0 <= k < entry.tail implies #[trigger] key_of(bytes@, k) == word_of(store, from + 4 * k) by {
+            lemma_read_key(bytes@, store.owned(), from as int, len as int, k);
+        }
+    }
+    let Some(found) = tail_position(&bytes, index(entry.tail), target) else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|k: int| entry.sorted <= k < entry.sorted + entry.tail
+                implies #[trigger] word_of(store, entry.leaf + 4 * k) != target by {
+                assert(key_of(bytes@, k - entry.sorted) == word_of(store, from + 4 * (k - entry.sorted)));
+            }
+        }
+        return None;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(key_of(bytes@, found as int) == word_of(store, from + 4 * found));
+    }
+    Some(entry.sorted + found as u32)
 }
+
+/// The first of the `n` targets in `bytes` equal to `target`, if one is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        4 * n <= TAIL_BYTES,
+    ensures
+        match r {
+            Some(k) => k < n && key_of(bytes@, k as int) == target,
+            None => forall|k: int| 0 <= k < n ==> #[trigger] key_of(bytes@, k) != target,
+        },
+))]
+fn tail_position(bytes: &[u8; TAIL_BYTES], n: usize, target: u32) -> Option<usize> {
+    let mut k = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= n,
+            4 * n <= TAIL_BYTES,
+            forall|j: int| 0 <= j < k ==> #[trigger] key_of(bytes@, j) != target,
+        decreases n - k,
+    ))]
+    while k < n {
+        if tail_word(bytes, k) == target {
+            return Some(k);
+        }
+        k += 1;
+    }
+    None
+}
+
+/// Target `k` of a tail read whole.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        4 * k + 4 <= TAIL_BYTES,
+    ensures
+        r == key_of(bytes@, k as int),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "in bounds, as Verus proves; the compiler drops the checks"
+)]
+#[inline]
+fn tail_word(bytes: &[u8; TAIL_BYTES], k: usize) -> u32 {
+    let at = k * 4;
+    let word = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_key(bytes@, k as int, word@);
+    }
+    le::u32_from(word)
+}
+
+/// Bytes of a leaf's tail read whole.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const TAIL_BYTES: usize = 256;
 
 /// What making room in a full leaf did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -48,9 +48,11 @@ pub(crate) use read::Visit;
 const ARRAY_MAX: u32 = 256;
 
 /// The most edges a leaf's unsorted tail holds before it is merged into the sorted part.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const TAIL: u32 = 64;
 
 /// [`TAIL`], as a buffer length.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const TAIL_ROOM: usize = 64;
 
 /// Bytes of a directory page before its entries: the number of leaves.
@@ -62,6 +64,7 @@ const DIRECTORY_HEADER: u64 = 4;
 const ENTRY: u64 = 12;
 
 /// The most entries a directory (or root) lists.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const DIRECTORY_MAX: u32 = 341;
 
 /// The pages one edge's two halves can take at most: per half, a list of heads, an array, and a
