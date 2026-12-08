@@ -16,7 +16,7 @@ use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
 use super::fence::{fence_of, fenced, fences_ascend, leaf_for, lemma_insert_keeps, lemma_walk_finds};
 #[cfg(verus_keep_ghost)]
-use super::merge::{key_of, lemma_key};
+use super::merge::{by_target, copied, in_order, indices, key_of, lemma_key, lemma_map_multiset, named};
 use super::run::{insert_at, remove_at};
 #[cfg(verus_keep_ghost)]
 use super::run::{kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of};
@@ -37,7 +37,7 @@ use crate::le;
 use crate::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{bytes_of, placed_map};
+use crate::store::{bytes_of, owned, placed_map};
 use alloc::vec::Vec;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
@@ -1104,6 +1104,274 @@ proof fn lemma_tail_put<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, 
     }
 }
 
+/// The entry of a leaf whose tail merged into its sorted part.
+spec fn merged_entry(e: Entry) -> Entry {
+    Entry { sorted: (e.sorted + e.tail) as u32, tail: 0, ..e }
+}
+
+/// Index `k` of a leaf whose tail merged from `start` on, in `order`: the edge it held before.
+spec fn merged_index(order: Seq<usize>, start: int, k: int) -> int {
+    if k < start { k } else { order[k - start] as int }
+}
+
+/// The tail of a leaf whose targets `bytes` were read, its `n - s` entries from `s` on sorted:
+/// each holds the target at the index it names, and they name `s..n` once each.
+proof fn lemma_tail_named(bytes: Seq<u8>, run: (int, int), tail0: Seq<(u32, usize)>, tail: Seq<(u32, usize)>)
+    requires
+        0 <= run.0 <= run.1 <= usize::MAX,
+        tail0 == Seq::new((run.1 - run.0) as nat, |j: int| (key_of(bytes, run.0 + j), (run.0 + j) as usize)),
+        tail.to_multiset() == tail0.to_multiset(),
+    ensures
+        tail.len() == run.1 - run.0,
+        forall|k: int| 0 <= k < tail.len() ==> run.0 <= #[trigger] tail[k].1 < run.1 && tail[k].0 == key_of(bytes, tail[k].1 as int),
+        named(tail, run.1 - run.0).to_multiset() == indices(run.0, run.1).to_multiset(),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    let (s, n) = run;
+    assert(tail.to_multiset().len() == tail0.len());
+    assert forall|k: int| 0 <= k < tail.len() implies run.0 <= #[trigger] tail[k].1 < run.1 && tail[k].0 == key_of(bytes, tail[k].1 as int) by {
+        assert(tail.contains(tail[k]));
+        assert(tail0.to_multiset().count(tail[k]) > 0);
+        assert(tail0.contains(tail[k]));
+    }
+    lemma_map_multiset(tail, tail0, |e: (u32, usize)| e.1);
+    assert(named(tail, n - s) =~= tail.map_values(|e: (u32, usize)| e.1));
+    assert(tail0.map_values(|e: (u32, usize)| e.1) =~= indices(s, n));
+}
+
+/// What a merge's writes are: `out`'s targets written from target `start` of the `n` at
+/// `at.0`, and (for `at.2 > 0` bytes a value) its values from value `start` of those at `at.1`.
+spec fn merge_wrote(after: Map<nat, u8>, before: Map<nat, u8>, at: (int, int, int), run: (int, int), out: (Seq<u8>, Seq<u8>)) -> bool {
+    let (t, v, w) = at;
+    let (start, n) = run;
+    let wrote = placed_map(before, t + 4 * start, window(out.0, 0, 4 * (n - start)));
+    &&& 4 * (n - start) <= out.0.len()
+    &&& w * (n - start) <= out.1.len()
+    &&& after == if w > 0 { placed_map(wrote, v + w * start, window(out.1, 0, w * (n - start))) } else { wrote }
+}
+
+/// The leaf's arrays at `at` after a merge's writes in `order`: each target is the one at its
+/// [`merged_index`] before, and the bytes outside the arrays are as they were.
+proof fn lemma_merge_targets(after: Map<nat, u8>, before: Map<nat, u8>, at: (int, int, int), run: (int, int), m: (Seq<usize>, Seq<u8>, Seq<u8>))
+    requires
+        0 <= run.0 <= run.1,
+        0 <= at.0,
+        0 <= at.2,
+        at.0 + 4 * run.1 <= at.1,
+        owned(before, at.0, 4 * run.1),
+        at.2 > 0 ==> owned(before, at.1, at.2 * run.1),
+        m.0.len() == run.1 - run.0,
+        forall|p: int| 0 <= p < m.0.len() ==> #[trigger] m.0[p] < run.1,
+        copied((m.1, m.2), (bytes_of(before, at.0 as nat, (4 * run.1) as nat), bytes_of(before, at.1 as nat, (at.2 * run.1) as nat)), at.2, m.0),
+        merge_wrote(after, before, at, run, (m.1, m.2)),
+    ensures
+        forall|k: int| 0 <= k < run.1 ==> #[trigger] bytes_of(after, (at.0 + 4 * k) as nat, 4)
+            == bytes_of(before, (at.0 + 4 * merged_index(m.0, run.0, k)) as nat, 4),
+{
+    let (t, v, w) = at;
+    let (start, n) = run;
+    let (order, out_t, out_v) = m;
+    let dt = window(out_t, 0, 4 * (n - start));
+    let wrote = placed_map(before, t + 4 * start, dt);
+    let tb = bytes_of(before, t as nat, (4 * n) as nat);
+    assert(dt.len() == 4 * (n - start));
+    assert forall|k: int| 0 <= k < n implies #[trigger] bytes_of(after, (t + 4 * k) as nat, 4)
+        == bytes_of(before, (t + 4 * merged_index(order, start, k)) as nat, 4) by {
+        if k < start {
+            crate::store::lemma_outside(before, t + 4 * start, dt, t + 4 * k, 4);
+        } else {
+            let p = k - start;
+            let o = order[p] as int;
+            crate::store::lemma_inside(before, t + 4 * start, dt, 4 * p, 4);
+            assert(dt.subrange(4 * p, 4 * p + 4) =~= window(out_t, 4 * p, 4));
+            assert(window(tb, 4 * o, 4) =~= bytes_of(before, (t + 4 * o) as nat, 4));
+            assert(t + 4 * start + 4 * p == t + 4 * k);
+        }
+        if w > 0 {
+            assert(owned(wrote, t + 4 * k, 4));
+            crate::store::lemma_outside(wrote, v + w * start, window(out_v, 0, w * (n - start)), t + 4 * k, 4);
+        }
+    }
+}
+
+/// The values after a merge's writes in `order`: each is the one at its [`merged_index`]
+/// before; and the bytes outside the arrays are as they were.
+proof fn lemma_merge_values(after: Map<nat, u8>, before: Map<nat, u8>, at: (int, int, int), run: (int, int), m: (Seq<usize>, Seq<u8>, Seq<u8>))
+    requires
+        0 <= run.0 <= run.1,
+        0 <= at.0,
+        0 <= at.2,
+        at.0 + 4 * run.1 <= at.1,
+        owned(before, at.0, 4 * run.1),
+        at.2 > 0 ==> owned(before, at.1, at.2 * run.1),
+        m.0.len() == run.1 - run.0,
+        forall|p: int| 0 <= p < m.0.len() ==> #[trigger] m.0[p] < run.1,
+        copied((m.1, m.2), (bytes_of(before, at.0 as nat, (4 * run.1) as nat), bytes_of(before, at.1 as nat, (at.2 * run.1) as nat)), at.2, m.0),
+        merge_wrote(after, before, at, run, (m.1, m.2)),
+    ensures
+        forall|k: int| 0 <= k < run.1 ==> #[trigger] bytes_of(after, (at.1 + at.2 * k) as nat, at.2 as nat)
+            == bytes_of(before, (at.1 + at.2 * merged_index(m.0, run.0, k)) as nat, at.2 as nat),
+        after.dom() == before.dom(),
+        forall|a: nat| #[trigger] before.contains_key(a) && !(at.0 <= a < at.0 + 4 * run.1) && !(at.1 <= a < at.1 + at.2 * run.1)
+            ==> after[a] == before[a],
+{
+    let (t, v, w) = at;
+    let (start, n) = run;
+    let (order, out_t, out_v) = m;
+    let dt = window(out_t, 0, 4 * (n - start));
+    let dv = window(out_v, 0, w * (n - start));
+    let wrote = placed_map(before, t + 4 * start, dt);
+    let vb = bytes_of(before, v as nat, (w * n) as nat);
+    assert(dt.len() == 4 * (n - start));
+    assert(dv.len() == w * (n - start));
+    assert forall|k: int| 0 <= k < n implies #[trigger] bytes_of(after, (v + w * k) as nat, w as nat)
+        == bytes_of(before, (v + w * merged_index(order, start, k)) as nat, w as nat) by {
+        if w > 0 {
+            assert(w * k + w <= w * n && 0 <= w * k) by (nonlinear_arith) requires 0 <= k < n, 0 < w;
+            assert(0 <= w * start && w * start + w * (n - start) == w * n) by (nonlinear_arith) requires 0 <= start <= n, 0 < w;
+            assert(owned(before, v + w * k, w));
+            assert(owned(wrote, v + w * start, w * (n - start)));
+            crate::store::lemma_outside(before, t + 4 * start, dt, v + w * k, w);
+            if k < start {
+                assert(w * k + w <= w * start) by (nonlinear_arith) requires 0 <= k < start, 0 < w;
+                crate::store::lemma_outside(wrote, v + w * start, dv, v + w * k, w);
+            } else {
+                let p = k - start;
+                let o = order[p] as int;
+                assert(w * start + w * p == w * k && w * p + w <= w * (n - start) && 0 <= w * p
+                    && w * o + w <= w * n && 0 <= w * o) by (nonlinear_arith)
+                    requires p == k - start, start <= k < n, 0 <= o < n, 0 < w;
+                crate::store::lemma_inside(wrote, v + w * start, dv, w * p, w);
+                assert(window(out_t, 4 * p, 4) == window(bytes_of(before, t as nat, (4 * n) as nat), 4 * o, 4));
+                assert(dv.subrange(w * p, w * p + w) =~= window(out_v, w * p, w));
+                assert(window(vb, w * o, w) =~= bytes_of(before, (v + w * o) as nat, w as nat));
+            }
+        } else {
+            assert(bytes_of(after, (v + w * k) as nat, w as nat) =~= bytes_of(before, (v + w * merged_index(order, start, k)) as nat, w as nat));
+        }
+    }
+    assert forall|a: nat| #[trigger] before.contains_key(a) && !(t <= a < t + 4 * n) && !(v <= a < v + w * n)
+        implies after[a] == before[a] by {
+        if w > 0 {
+            assert(w * start + w * (n - start) == w * n) by (nonlinear_arith);
+            assert(0 <= w * start) by (nonlinear_arith) requires 0 <= start, 0 < w;
+        }
+    }
+}
+
+/// A leaf whose tail merged: its targets ascend, and it holds the same edges.
+proof fn lemma_merged_leaf<M>(after: &Store<M>, before: &Store<M>, e0: Entry, w: int, m: (int, Seq<usize>, Seq<(u32, usize)>))
+    requires
+        leaf_ok(before, e0, w),
+        e0.tail > 0,
+        ({
+            let (start, order, tail) = m;
+            let (s, n) = (e0.sorted as int, e0.sorted + e0.tail);
+            let (t, v) = leaf_arrays(e0.leaf, w);
+            let tb = bytes_of(before.owned(), t as nat, (4 * n) as nat);
+            &&& n <= leaf_cap_of(w)
+            &&& tail.len() == n - s
+            &&& forall|k: int| 0 <= k < tail.len() ==> s <= #[trigger] tail[k].1 < n && tail[k].0 == key_of(tb, tail[k].1 as int)
+            &&& named(tail, n - s).to_multiset() == indices(s, n).to_multiset()
+            &&& by_target(tail, 0, n - s)
+            &&& 0 <= start <= s
+            &&& forall|a: int| 0 <= a < start ==> #[trigger] key_of(tb, a) <= tail[0].0
+            &&& order.len() == n - start
+            &&& in_order(tb, order)
+            &&& order.to_multiset() == indices(start, s).to_multiset().add(named(tail, n - s).to_multiset())
+            &&& forall|k: int| 0 <= k < n ==> #[trigger] bytes_of(after.owned(), (t + 4 * k) as nat, 4)
+                == bytes_of(before.owned(), (t + 4 * merged_index(order, start, k)) as nat, 4)
+            &&& forall|k: int| 0 <= k < n ==> #[trigger] bytes_of(after.owned(), (v + w * k) as nat, w as nat)
+                == bytes_of(before.owned(), (v + w * merged_index(order, start, k)) as nat, w as nat)
+        }),
+    ensures
+        ({
+            let e = merged_entry(e0);
+            &&& run_ascending(after, e0.leaf as int, e.sorted as int)
+            &&& leaf_edges(after, e, w).to_multiset() == leaf_edges(before, e0, w).to_multiset()
+            &&& leaf_edges(after, e, w).map_values(|x: (u32, Seq<u8>)| x.0).to_multiset()
+                == leaf_edges(before, e0, w).map_values(|x: (u32, Seq<u8>)| x.0).to_multiset()
+        }),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    broadcast use vstd::multiset::group_multiset_axioms;
+    broadcast use vstd::seq_lib::lemma_multiset_commutative;
+    let (start, order, tail) = m;
+    let (s, n) = (e0.sorted as int, e0.sorted + e0.tail);
+    let (t, v) = leaf_arrays(e0.leaf, w);
+    let arrays = leaf_arrays(e0.leaf, w);
+    let tb = bytes_of(before.owned(), t as nat, (4 * n) as nat);
+    let e = merged_entry(e0);
+    lemma_leaf(w, n);
+    assert(tb.subrange(0, 4 * n) =~= tb);
+    // Every index the merge copied is the sorted part's from `start` or the tail's.
+    assert forall|p: int| 0 <= p < order.len() implies {
+        ||| start <= #[trigger] order[p] < s
+        ||| exists|j: int| 0 <= j < tail.len() && tail[j].1 == order[p]
+    } by {
+        assert(order.contains(order[p]));
+        let x = order[p];
+        if !(start <= x < s) {
+            assert(indices(start, s).to_multiset().count(x) == 0) by {
+                if indices(start, s).contains(x) {
+                    let i = choose|i: int| 0 <= i < indices(start, s).len() && #[trigger] indices(start, s)[i] == x;
+                }
+            }
+            assert(order.to_multiset().count(x) > 0);
+            assert(named(tail, n - s).to_multiset().count(x) > 0);
+            assert(named(tail, n - s).contains(x));
+            let j = choose|j: int| 0 <= j < named(tail, n - s).len() && #[trigger] named(tail, n - s)[j] == x;
+            assert(tail[j].1 == x);
+        }
+    }
+    let perm = indices(0, start) + order;
+    assert forall|k: int| 0 <= k < n implies #[trigger] perm[k] == merged_index(order, start, k) && 0 <= perm[k] < n by {
+        if k >= start {
+            let p = k - start;
+            if !(start <= order[p] < s) {
+                let j = choose|j: int| 0 <= j < tail.len() && #[trigger] tail[j].1 == order[p];
+            }
+        }
+    }
+    // The words at the leaf's indices are the targets read.
+    assert forall|i: int| 0 <= i < n implies #[trigger] key_of(tb, i) == word_of(before, t + 4 * i) by {
+        lemma_read_key(tb, before.owned(), t as int, 4 * n, i);
+    }
+    let old_edges = leaf_edges(before, e0, w);
+    let new_edges = leaf_edges(after, e, w);
+    let f = |i: usize| old_edges[i as int];
+    let g = |i: usize| old_edges[i as int].0;
+    assert(new_edges =~= perm.map_values(f)) by {
+        assert forall|k: int| 0 <= k < n implies #[trigger] new_edges[k] == perm.map_values(f)[k] by {
+            let i = merged_index(order, start, k);
+            assert(word_of(after, t + 4 * k) == word_of(before, t + 4 * i));
+        }
+    }
+    assert(indices(0, start) + indices(start, s) + indices(s, n) =~= indices(0, n));
+    assert(perm.to_multiset() =~= indices(0, n).to_multiset());
+    lemma_map_multiset(perm, indices(0, n), f);
+    lemma_map_multiset(perm, indices(0, n), g);
+    assert(indices(0, n).map_values(f) =~= old_edges);
+    assert(indices(0, n).map_values(g) =~= old_edges.map_values(|x: (u32, Seq<u8>)| x.0));
+    assert(new_edges.map_values(|x: (u32, Seq<u8>)| x.0) =~= perm.map_values(g));
+    // The merged targets ascend.
+    assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] word_of(after, t + 4 * a) <= #[trigger] word_of(after, t + 4 * b) by {
+        let (ia, ib) = (merged_index(order, start, a), merged_index(order, start, b));
+        assert(word_of(after, t + 4 * a) == key_of(tb, ia));
+        assert(word_of(after, t + 4 * b) == key_of(tb, ib));
+        if b < start {
+            assert(word_of(before, t + 4 * a) <= word_of(before, t + 4 * b));
+        } else if a >= start {
+            assert(key_of(tb, order[a - start] as int) <= key_of(tb, order[b - start] as int));
+        } else if start <= ib < s {
+            assert(word_of(before, t + 4 * a) <= word_of(before, t + 4 * ib));
+        } else {
+            let j = choose|j: int| 0 <= j < tail.len() && #[trigger] tail[j].1 == order[b - start];
+            assert(tail[0].0 <= tail[j].0);
+        }
+    }
+}
+
 /// The fence of entry `i` of a directory is the word that starts it.
 pub(super) proof fn lemma_fence<M>(store: &Store<M>, d: int, i: int)
     requires
@@ -1281,6 +1549,49 @@ proof fn lemma_path<M>(store: &Store<M>, top: int, count: int, width: int, p: Pa
     lemma_directory(store, top, count, width, path_r(p));
 }
 
+/// A path whose directory entries are the last with fences not above `target` leads where
+/// `target` belongs.
+proof fn lemma_path_to<M>(store: &Store<M>, hub: (int, int, int), path: Path, target: u32)
+    requires
+        hub_ok(store, hub.0, hub.1, hub.2),
+        path_ok(store, hub.0, path),
+        path.leaf == 0 || fence_of(store, path.directory as int, path.leaf as int) <= target,
+        forall|j: int| path.leaf < j < path.leaves ==> #[trigger] fence_of(store, path.directory as int, j) > target,
+        path.root matches Some(x) ==> {
+            &&& (x.1 == 0 || fence_of(store, hub.0, x.1 as int) <= target)
+            &&& forall|j: int| x.1 < j < x.2 ==> #[trigger] fence_of(store, hub.0, j) > target
+        },
+    ensures
+        leaf_for(hub_fences(store, hub.0), target, path_pos(store, hub.0, path)),
+{
+    let (t, count, width) = hub;
+    let (ts, fences) = (tables(store, t), hub_fences(store, t));
+    let r = path_r(path);
+    let (directory, leaf, leaves) = (path.directory, path.leaf, path.leaves);
+    lemma_tables(store, t, count, width);
+    lemma_directory(store, t, count, width, r);
+    if level_of(word_of(store, t)) == 1 {
+        lemma_root(store, t, count, width);
+    }
+    let pos = path_pos(store, t, path);
+    let fa = flat_at(ts, r);
+    assert(hub_leaves(store, t)[fa + leaf] == entry_in(store, directory as int, leaf as int));
+    if leaf == 0 && r > 0 {
+        assert(hub_leaves(store, t)[fa + 0] == entry_in(store, directory as int, 0));
+    }
+    assert forall|j: int| pos < j < fences.len() implies #[trigger] fences[j] > target by {
+        if j < fa + leaves {
+            assert(hub_leaves(store, t)[fa + (j - fa)] == entry_in(store, directory as int, j - fa));
+        } else {
+            lemma_directory(store, t, count, width, r + 1);
+            let fb = flat_at(ts, r + 1);
+            assert(hub_leaves(store, t)[fb + 0] == entry_in(store, directory_of(store, t, r + 1), 0));
+            assert(fences[fb] <= fences[j]);
+            assert(fence_of(store, t, r + 1) == fences[fb]);
+        }
+    }
+}
+
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -1331,24 +1642,7 @@ impl Path {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            let (ts, fences, t) = (tables(store, top as int), hub_fences(store, top as int), top as int);
-            let pos = path_pos(store, t, path);
-            let fa = flat_at(ts, r);
-            assert(hub_leaves(store, t)[fa + leaf] == entry_in(store, directory as int, leaf as int));
-            if leaf == 0 && r > 0 {
-                assert(hub_leaves(store, t)[fa + 0] == entry_in(store, directory as int, 0));
-            }
-            assert forall|j: int| pos < j < fences.len() implies #[trigger] fences[j] > target by {
-                if j < fa + leaves {
-                    assert(hub_leaves(store, t)[fa + (j - fa)] == entry_in(store, directory as int, j - fa));
-                } else {
-                    lemma_directory(store, t, count, width, r + 1);
-                    let fb = flat_at(ts, r + 1);
-                    assert(hub_leaves(store, t)[fb + 0] == entry_in(store, directory_of(store, t, r + 1), 0));
-                    assert(fences[fb] <= fences[j]);
-                    assert(fence_of(store, t, r + 1) == fences[fb]);
-                }
-            }
+            lemma_path_to(store, (top as int, count, width), path, target);
         }
         path
     }

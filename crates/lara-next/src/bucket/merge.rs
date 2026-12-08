@@ -75,7 +75,7 @@ pub(super) open spec fn in_order(bytes: Seq<u8>, out: Seq<usize>) -> bool {
         r == key_of(bytes@, i as int),
 ))]
 #[inline]
-fn key(bytes: &[u8], i: usize) -> u32 {
+pub(super) fn key(bytes: &[u8], i: usize) -> u32 {
     let at = i.saturating_mul(4);
     #[cfg(verus_keep_ghost)]
     let _len = bytes.len();
@@ -504,9 +504,8 @@ pub(super) fn merge_order(
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// Sequences of the same indices, as multisets, name the same items of any sequence `f` maps
-/// them to.
-pub(super) proof fn lemma_map_multiset<A>(a: Seq<usize>, b: Seq<usize>, f: spec_fn(usize) -> A)
+/// Sequences of the same items, as multisets, map to the same items, as multisets.
+pub(super) proof fn lemma_map_multiset<T, A>(a: Seq<T>, b: Seq<T>, f: spec_fn(T) -> A)
     requires
         a.to_multiset() == b.to_multiset(),
     ensures
