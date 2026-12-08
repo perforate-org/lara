@@ -819,6 +819,43 @@ proof fn lemma_bits_equal(a: u64, b: u64)
     ;
 }
 
+/// Two values below `2^n` with the same low `n` bits are equal.
+pub(super) proof fn lemma_low_bits_equal(a: u64, b: u64, n: nat)
+    requires
+        n <= 64,
+        a >> (n as u64) == 0,
+        b >> (n as u64) == 0,
+        low_bits(a, n) == low_bits(b, n),
+    ensures
+        a == b,
+{
+    assert forall|j: u64| j < 64 implies ((a >> j) & 1 == 1) == ((b >> j) & 1 == 1) by {
+        let m = n as u64;
+        if (j as nat) < n {
+            let i = j as int;
+            assert(0 <= i < n);
+            assert(low_bits(a, n)[i] == bit(a, i));
+            assert(low_bits(b, n)[i] == bit(b, i));
+            assert(bit(a, i) == bit(b, i));
+            assert(((j as int) as u64) == j);
+        } else {
+            assert((a >> j) & 1 == 0) by (bit_vector)
+                requires
+                    a >> m == 0,
+                    j >= m,
+                    j < 64,
+            ;
+            assert((b >> j) & 1 == 0) by (bit_vector)
+                requires
+                    b >> m == 0,
+                    j >= m,
+                    j < 64,
+            ;
+        }
+    }
+    lemma_bits_equal(a, b);
+}
+
 /// A value is its quotient shifted back above its remainder.
 proof fn lemma_quotient_and_rest(v: u32, k: u32)
     requires
@@ -857,6 +894,7 @@ impl<'a> Reader<'a> {
         ensures
             r.stream() == byte_bits(bytes@),
             r.spec_at() == 0,
+            bytes@.len() < 0x10_0000 ==> r.sound(),
     ))]
     pub(super) const fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, at: 0 }
@@ -996,6 +1034,7 @@ impl<'a> Reader<'a> {
             k < 32,
             old(self).spec_at() + 64 < 0x1000_0000,
         ensures
+            final(self).sound(),
             final(self).stream() == old(self).stream(),
             forall|v: u32| #[trigger] rice_at(old(self).stream(), old(self).spec_at(), v, k) ==> r == v
                 && final(self).spec_at() == old(self).spec_at() + rice_bits(v, k).len(),
