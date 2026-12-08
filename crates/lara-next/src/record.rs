@@ -14,7 +14,7 @@
 
 use crate::bucket::{Bucket, FULL, Head, Place, Slot};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::{Held, names_of};
+use crate::bucket::{Held, names_of, rewrote, saved};
 use crate::edge::Key;
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
@@ -27,7 +27,8 @@ use crate::le::{fits, u64_bytes, u64_of, window};
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
-    NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_outside, placed_map, size_of,
+    NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_outside, lemma_written_inside,
+    lemma_written_outside, owned, placed_map, size_of,
 };
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
@@ -148,6 +149,7 @@ pub(crate) open spec fn list_ok<M>(store: &Store<M>, bytes: Seq<u8>) -> bool {
         &&& class <= SLAB_CLASSES
         &&& STRIDE * len_of(bytes) <= size_of(class)
         &&& store.owns(base_of(bytes), size_of(class) as int)
+        &&& base_of(bytes) + STRIDE * len_of(bytes) <= u64::MAX
         &&& class == SLAB_CLASSES ==> base_of(bytes) % PAGE as int == 0
     }
 }
@@ -371,6 +373,80 @@ pub(crate) proof fn lemma_appended<M>(before: &Store<M>, after: &Store<M>, label
             }
         }
     }
+}
+
+/// A node's head `i` rewritten at its place by `b`, of the same key, fitting there and laid out
+/// for its label's width: the node stays tidy with only that head changed.
+pub(crate) proof fn lemma_saved<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, b: Bucket)
+    requires
+        tidy(before, labels, node, heads),
+        0 <= i < heads.len(),
+        b.place_of() == places(before, node)[i],
+        b.head_of().spec_key() == heads[i].spec_key(),
+        b.head_of().fits(b.place_of().slot_of()),
+        b.head_of().laid(b.place_of().slot_of(), width_for(labels, b.head_of())),
+        saved(after, before, node, b),
+    ensures
+        places(after, node) == places(before, node),
+        tidy(after, labels, node, heads.update(i, b.head_of())),
+        contents(after, labels, node, heads.update(i, b.head_of())) == contents(before, labels, node, heads).update(
+            i,
+            b.head_of().held(b.place_of().slot_of(), width_for(labels, b.head_of())),
+        ),
+{
+    let bytes = choose|bytes: Seq<u8>| {
+        &&& bytes.len() == b.place_of().slot_of().size()
+        &&& b.head_of().written(b.place_of().slot_of(), bytes)
+        &&& #[trigger] rewrote(after, before, node, b.place_of(), bytes)
+    };
+    let later = heads.update(i, b.head_of());
+    let rb = before.record_bytes(node);
+    let named = places(before, node);
+    match b.place_of() {
+        Place::Record { from, slot, .. } => {
+            lemma_written_outside(rb, from as int, bytes, 0, 1);
+            assert(after.record_bytes(node)[0] == rb.subrange(0, 1)[0]);
+            assert(places(after, node) =~= named);
+            assert forall|j: int| 0 <= j < later.len() implies #[trigger] entry_ok(after, labels, node, later, j) by {
+                assert(entry_ok(before, labels, node, heads, j));
+                if j == i {
+                    lemma_written_inside(rb, from as int, bytes);
+                } else if let Place::Record { from: f, slot: s, .. } = named[j] {
+                    lemma_written_outside(rb, from as int, bytes, f as int, s.size());
+                }
+            }
+        },
+        Place::Listed { at } => {
+            let base = base_of(rb);
+            assert(places(after, node) =~= named);
+            assert(at == base + STRIDE * i);
+            assert forall|j: int| 0 <= j < later.len() implies #[trigger] entry_ok(after, labels, node, later, j) by {
+                assert(entry_ok(before, labels, node, heads, j));
+                assert(named[j] == entry_at(base, j));
+                assert(base + STRIDE * j + FULL <= base + STRIDE * len_of(rb));
+                assert(bytes.len() == FULL);
+                assert(owned(before.owned(), base + STRIDE * j, FULL as int));
+                let p = (base + STRIDE * j) as nat;
+                assert(bytes_at(after, node, named[j]) == bytes_of(after.owned(), p, FULL as nat));
+                if j == i {
+                    lemma_inside(before.owned(), at as int, bytes, 0, FULL as int);
+                    assert(bytes_of(after.owned(), p, FULL as nat) == bytes);
+                } else {
+                    lemma_outside(before.owned(), at as int, bytes, base + STRIDE * j, FULL as int);
+                    assert(bytes_of(after.owned(), p, FULL as nat) == bytes_at(before, node, named[j]));
+                    assert(later[j] == heads[j]);
+                }
+            }
+        },
+    }
+    assert forall|j: int, k: int| 0 <= j < k < later.len() implies #[trigger] later[j].spec_key() != #[trigger] later[k].spec_key() by {
+        assert(heads[j].spec_key() != heads[k].spec_key());
+    }
+    lemma_tidy(after, labels, node, later);
+    assert(contents(after, labels, node, later) =~= contents(before, labels, node, heads).update(
+        i,
+        b.head_of().held(b.place_of().slot_of(), width_for(labels, b.head_of())),
+    ));
 }
 
 /// `key` is none of `heads`' keys.

@@ -41,9 +41,11 @@ use vstd::resource::Loc;
 use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
+use span::Span;
+#[cfg(verus_keep_ghost)]
 pub(crate) use span::bytes_of;
 #[cfg(verus_keep_ghost)]
-use span::{Span, written};
+pub(crate) use span::{lemma_written_inside, lemma_written_outside, written};
 
 mod bytes;
 mod claims;

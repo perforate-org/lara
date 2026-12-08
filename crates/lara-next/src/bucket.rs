@@ -15,9 +15,11 @@
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Key, Width};
 use crate::le;
+#[cfg(verus_keep_ghost)]
+use crate::le::u32_of;
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{bytes_of, placed_map};
+use crate::store::{NODE_RECORD, bytes_of, placed_map, written};
 use alloc::vec;
 use alloc::vec::Vec;
 use lara_graph::Memory;
@@ -202,6 +204,28 @@ impl Held {
     pub(crate) open spec fn empty(key: Key) -> Self {
         Held::Inline { key, targets: Seq::empty(), values: Seq::empty() }
     }
+
+    /// The edges an inline bucket holds, with values of `width` bytes, in order.
+    pub(crate) open spec fn edges(self, width: int) -> Seq<(u32, Seq<u8>)> {
+        match self {
+            Held::Inline { targets, values, .. } => pairs(targets, values, width),
+            Held::Other { .. } => Seq::empty(),
+        }
+    }
+}
+
+/// The edges whose targets (4 bytes each) are `targets` and whose values (`width` bytes each)
+/// are `values`, in order.
+pub(crate) open spec fn pairs(targets: Seq<u8>, values: Seq<u8>, width: int) -> Seq<(u32, Seq<u8>)> {
+    Seq::new(
+        (targets.len() / 4) as nat,
+        |k: int| (u32_of(targets.subrange(4 * k, 4 * k + 4)), values.subrange(width * k, width * k + width)),
+    )
+}
+
+/// The edges are in ascending order of their targets.
+pub(crate) open spec fn sorted(edges: Seq<(u32, Seq<u8>)>) -> bool {
+    forall|a: int, b: int| 0 <= a <= b < edges.len() ==> #[trigger] edges[a].0 <= #[trigger] edges[b].0
 }
 
 impl Place {
@@ -236,6 +260,57 @@ impl Bucket {
     /// The head.
     pub(crate) closed spec fn head_of(self) -> Head {
         self.head
+    }
+
+    /// The edges an inline bucket holds, with values of `width`, in order.
+    pub(crate) open spec fn edges_of(self, width: Width) -> Seq<(u32, Seq<u8>)> {
+        self.head_of().held(self.place_of().slot_of(), width).edges(width.size() as int)
+    }
+}
+
+/// Whether a head can be written at `place` for node `node`: in the node's record, or in bytes the
+/// graph owns.
+pub(crate) open spec fn sits<M>(store: &Store<M>, node: int, place: Place) -> bool {
+    match place {
+        Place::Record { from, slot, at } => {
+            &&& 0 <= node < store.nodes()
+            &&& node <= u32::MAX
+            &&& at == store.spec_record_at(node)
+            &&& from + slot.size() <= NODE_RECORD
+        },
+        Place::Listed { at } => store.owns(at as int, FULL as int),
+    }
+}
+
+/// The store `after` is `before` with `bytes` written at `place` of node `node`, and nothing else
+/// changed.
+pub(crate) open spec fn rewrote<M>(after: &Store<M>, before: &Store<M>, node: int, place: Place, bytes: Seq<u8>) -> bool {
+    &&& after.wf()
+    &&& after.id() == before.id()
+    &&& after.spare() == before.spare()
+    &&& after.nodes() == before.nodes()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& match place {
+        Place::Record { from, .. } => {
+            &&& after.owned() == before.owned()
+            &&& after.record_bytes(node) == written(before.record_bytes(node), from as int, bytes)
+            &&& forall|i: int| 0 <= i < before.nodes() && i != node ==> #[trigger] after.record_bytes(i)
+                == before.record_bytes(i)
+        },
+        Place::Listed { at } => {
+            &&& after.owned() == placed_map(before.owned(), at as int, bytes)
+            &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
+        },
+    }
+}
+
+/// The store `after` is `before` with bucket `b`'s head written at its place for node `node`, and
+/// nothing else changed.
+pub(crate) open spec fn saved<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket) -> bool {
+    exists|bytes: Seq<u8>| {
+        &&& bytes.len() == b.place_of().slot_of().size()
+        &&& b.head_of().written(b.place_of().slot_of(), bytes)
+        &&& #[trigger] rewrote(after, before, node, b.place_of(), bytes)
     }
 }
 
@@ -298,25 +373,45 @@ impl Bucket {
     pub(crate) fn moved_to(&self, slot: Slot, width: Width) -> Head {
         self.head.moved(self.slot(), slot, width)
     }
+
+    /// Writes the head back.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
+        requires
+            old(store).wf(),
+            sits(old(store), node, self.place_of()),
+            self.head_of().fits(self.place_of().slot_of()),
+        ensures
+            saved(final(store), old(store), node, *self),
+    ))]
+    fn save<M: Memory>(&self, store: &mut Store<M>) {
+        let mut buf = [0; FULL];
+        let len = self.head.encode(self.slot(), &mut buf);
+        let bytes = le::slice(&buf, 0, len);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place.slot_of();
+            assert(bytes@.subrange(0, slot.size()) =~= buf@.subrange(0, slot.size()));
+            self.head.lemma_prefix(slot, buf@, bytes@);
+        }
+        match self.place {
+            Place::Record { from, at, .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node as u64));
+                store.write_record(at, usize::from(from), bytes);
+            }
+            Place::Listed { at } => store.write(at, bytes),
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(rewrote(store, old(store), node, self.place, bytes@));
+        }
+    }
 }
 
 impl Bucket {
     /// How many edges the bucket holds.
     pub(crate) fn count(&self) -> u32 {
         self.head.count()
-    }
-
-    /// Writes the head back.
-    fn save<M: Memory>(&self, store: &mut Store<M>) {
-        let mut bytes = [0; FULL];
-        let len = self.head.encode(self.slot(), &mut bytes);
-        let bytes = le::slice(&bytes, 0, len);
-        match self.place {
-            Place::Record { from, at, .. } => {
-                store.write_record(at, usize::from(from), bytes);
-            }
-            Place::Listed { at } => store.write(at, bytes),
-        }
     }
 
     /// Inserts an edge to `target` carrying `value` (of the bucket's label's width).
@@ -357,10 +452,11 @@ impl Bucket {
         let Some(spot) = self.find(store, target) else {
             return false;
         };
-        match self.head.tier {
-            Tier::Inline { .. } => self.remove_inline(store, spot, width),
-            Tier::Array { .. } => self.remove_array(store, scratch, spot, width),
-            Tier::Hub { .. } => self.remove_hub(store, scratch, spot, width),
+        match (self.head.tier, spot) {
+            (Tier::Inline { .. }, Spot::Index(i)) => self.remove_inline(store, i, width),
+            (Tier::Array { .. }, _) => self.remove_array(store, scratch, spot, width),
+            (Tier::Hub { .. }, _) => self.remove_hub(store, scratch, spot, width),
+            (Tier::Inline { .. }, Spot::Leaf { .. }) => return false,
         }
         true
     }
@@ -380,10 +476,7 @@ impl Bucket {
             return true;
         }
         match (self.head.tier, spot) {
-            (Tier::Inline { data, .. }, Spot::Index(i)) => {
-                let cap = self.slot().cap_bytes(width);
-                le::put(out, 0, le::slice(&data, cap + index(i) * width, width));
-            }
+            (Tier::Inline { .. }, Spot::Index(i)) => self.value_inline(i, out),
             (Tier::Array { class, at, .. }, Spot::Index(i)) => {
                 store.read(array::value_at(class, at, i, width), out);
             }
@@ -409,14 +502,10 @@ impl Bucket {
         if width == 0 {
             return true;
         }
-        match (&mut self.head.tier, spot) {
-            (Tier::Inline { data, .. }, Spot::Index(i)) => {
-                let cap = self.place.slot().cap_bytes(width);
-                le::put(data, cap + index(i) * width, value);
-                self.save(store);
-            }
+        match (self.head.tier, spot) {
+            (Tier::Inline { .. }, Spot::Index(i)) => self.set_inline(store, i, value),
             (Tier::Array { class, at, .. }, Spot::Index(i)) => {
-                store.write(array::value_at(*class, *at, i, width), value);
+                store.write(array::value_at(class, at, i, width), value);
             }
             (_, Spot::Leaf { leaf, index, .. }) => {
                 store.write(hub::value_at(leaf, index, width), value);
@@ -429,10 +518,7 @@ impl Bucket {
     /// Where an edge to `target` is, if there is one.
     fn find<M: Memory>(&self, store: &Store<M>, target: u32) -> Option<Spot> {
         match self.head.tier {
-            Tier::Inline { count, data } => le::words(le::slice(&data, 0, usize::from(count) * 4))
-                .position(|t| t == target)
-                .and_then(|i| u32::try_from(i).ok())
-                .map(Spot::Index),
+            Tier::Inline { .. } => self.find_inline(target).map(Spot::Index),
             Tier::Array { count, at, .. } => {
                 run::find(store, at, u32::from(count), target).map(Spot::Index)
             }

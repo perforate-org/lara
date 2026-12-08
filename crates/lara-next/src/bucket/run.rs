@@ -183,7 +183,7 @@ fn read_run<M: Memory>(store: &Store<M>, at: u64, count: u32, bytes: &mut [u8; S
 /// Where a scan of a run read whole stops.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
-enum Stop {
+pub(super) enum Stop {
     /// At the first target equal to the one sought.
     Equal,
     /// At the first target above the one sought.
@@ -195,7 +195,7 @@ verus! {
 
 impl Stop {
     /// Whether the scan stops at `key` when it seeks `target`.
-    closed spec fn spec_at(self, key: u32, target: u32) -> bool {
+    pub(super) open spec fn spec_at(self, key: u32, target: u32) -> bool {
         match self {
             Stop::Equal => key == target,
             Stop::Above => key > target,
@@ -213,7 +213,7 @@ impl Stop {
             r == self.spec_at(key, target),
     ))]
     #[inline]
-    const fn at(self, key: u32, target: u32) -> bool {
+    pub(super) const fn at(self, key: u32, target: u32) -> bool {
         match self {
             Self::Equal => key == target,
             Self::Above => key > target,
