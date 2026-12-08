@@ -15,8 +15,8 @@
 use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
 use super::fence::{
-    fence_of, fenced, fences_ascend, leaf_for, lemma_insert_keeps, lemma_permute_keeps,
-    lemma_walk_finds,
+    fence_of, fenced, fences_ascend, leaf_for, lemma_fewer_keeps, lemma_insert_keeps,
+    lemma_permute_keeps, lemma_walk_finds,
 };
 #[cfg(verus_keep_ghost)]
 use super::merge::{
@@ -26,7 +26,7 @@ use super::merge::{
 use super::run::{append_at, remove_at};
 #[cfg(verus_keep_ghost)]
 use super::run::{
-    kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of,
+    kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of, zip,
 };
 use super::search::{lower_bound, word};
 #[cfg(verus_keep_ghost)]
@@ -45,7 +45,7 @@ use crate::le;
 use crate::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{bytes_of, owned, placed_map};
+use crate::store::{bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use alloc::vec::Vec;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
@@ -1036,7 +1036,7 @@ proof fn lemma_tail_leaf<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>,
     }
     lemma_entry(e);
     assert(bytes_of(after.owned(), entry_spec(d, l) as nat, ENTRY as nat) =~= entry_bytes(e)) by {
-        crate::store::lemma_inside(mid.owned(), entry_spec(d, l), entry_bytes(e), 0, ENTRY as int);
+        lemma_inside(mid.owned(), entry_spec(d, l), entry_bytes(e), 0, ENTRY as int);
         assert(entry_bytes(e).subrange(0, ENTRY as int) =~= entry_bytes(e));
     }
 }
@@ -1268,18 +1268,18 @@ proof fn lemma_merge_targets(after: Map<nat, u8>, before: Map<nat, u8>, at: (int
     assert forall|k: int| 0 <= k < n implies #[trigger] bytes_of(after, (t + 4 * k) as nat, 4)
         == bytes_of(before, (t + 4 * merged_index(order, start, k)) as nat, 4) by {
         if k < start {
-            crate::store::lemma_outside(before, t + 4 * start, dt, t + 4 * k, 4);
+            lemma_outside(before, t + 4 * start, dt, t + 4 * k, 4);
         } else {
             let p = k - start;
             let o = order[p] as int;
-            crate::store::lemma_inside(before, t + 4 * start, dt, 4 * p, 4);
+            lemma_inside(before, t + 4 * start, dt, 4 * p, 4);
             assert(dt.subrange(4 * p, 4 * p + 4) =~= window(out_t, 4 * p, 4));
             assert(window(tb, 4 * o, 4) =~= bytes_of(before, (t + 4 * o) as nat, 4));
             assert(t + 4 * start + 4 * p == t + 4 * k);
         }
         if w > 0 {
             assert(owned(wrote, t + 4 * k, 4));
-            crate::store::lemma_outside(wrote, v + w * start, window(out_v, 0, w * (n - start)), t + 4 * k, 4);
+            lemma_outside(wrote, v + w * start, window(out_v, 0, w * (n - start)), t + 4 * k, 4);
         }
     }
 }
@@ -1321,17 +1321,17 @@ proof fn lemma_merge_values(after: Map<nat, u8>, before: Map<nat, u8>, at: (int,
             assert(0 <= w * start && w * start + w * (n - start) == w * n) by (nonlinear_arith) requires 0 <= start <= n, 0 < w;
             assert(owned(before, v + w * k, w));
             assert(owned(wrote, v + w * start, w * (n - start)));
-            crate::store::lemma_outside(before, t + 4 * start, dt, v + w * k, w);
+            lemma_outside(before, t + 4 * start, dt, v + w * k, w);
             if k < start {
                 assert(w * k + w <= w * start) by (nonlinear_arith) requires 0 <= k < start, 0 < w;
-                crate::store::lemma_outside(wrote, v + w * start, dv, v + w * k, w);
+                lemma_outside(wrote, v + w * start, dv, v + w * k, w);
             } else {
                 let p = k - start;
                 let o = order[p] as int;
                 assert(w * start + w * p == w * k && w * p + w <= w * (n - start) && 0 <= w * p
                     && w * o + w <= w * n && 0 <= w * o) by (nonlinear_arith)
                     requires p == k - start, start <= k < n, 0 <= o < n, 0 < w;
-                crate::store::lemma_inside(wrote, v + w * start, dv, w * p, w);
+                lemma_inside(wrote, v + w * start, dv, w * p, w);
                 assert(window(out_t, 4 * p, 4) == window(bytes_of(before, t as nat, (4 * n) as nat), 4 * o, 4));
                 assert(dv.subrange(w * p, w * p + w) =~= window(out_v, w * p, w));
                 assert(window(vb, w * o, w) =~= bytes_of(before, (v + w * o) as nat, w as nat));
@@ -1590,7 +1590,7 @@ proof fn lemma_merge_done<M>(after: &Store<M>, before: &Store<M>, hub: (int, int
     lemma_merged_leaf(after, before, e0, w, (start, order, tail));
     assert(leaf_ok(after, e, w));
     assert(bytes_of(after.owned(), entry_spec(d, l) as nat, ENTRY as nat) =~= entry_bytes(e)) by {
-        crate::store::lemma_inside(mid, entry_spec(d, l), entry_bytes(e), 0, ENTRY as int);
+        lemma_inside(mid, entry_spec(d, l), entry_bytes(e), 0, ENTRY as int);
         assert(entry_bytes(e).subrange(0, ENTRY as int) =~= entry_bytes(e));
     }
     assert(touched_leaf(after, before, (e.leaf as int, d, l), e));
@@ -1607,6 +1607,266 @@ proof fn lemma_merge_done<M>(after: &Store<M>, before: &Store<M>, hub: (int, int
     assert(m2 =~= m0) by {
         assert forall|x: (u32, Seq<u8>)| #[trigger] m2.count(x) == m0.count(x) by {
             assert(m2.add(mo).count(x) == m0.add(mo).count(x));
+        }
+    }
+}
+
+/// `s` without item `i`: a sorted one (below `sorted`) or the last closes the gap, any other
+/// takes the last's place.
+pub(super) open spec fn removed<A>(s: Seq<A>, i: int, sorted: int) -> Seq<A> {
+    if i < sorted || i == s.len() - 1 { s.remove(i) } else { s.update(i, s.last()).drop_last() }
+}
+
+/// [`removed`] takes item `i` out of the multiset.
+proof fn lemma_removed<A>(s: Seq<A>, i: int, sorted: int)
+    requires
+        0 <= i < s.len(),
+    ensures
+        removed(s, i, sorted).to_multiset() == s.to_multiset().remove(s[i]),
+        removed(s, i, sorted).len() == s.len() - 1,
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    broadcast use vstd::multiset::group_multiset_axioms;
+    if !(i < sorted || i == s.len() - 1) {
+        let u = s.update(i, s.last());
+        assert(u.drop_last() =~= u.remove(u.len() - 1));
+        assert(u.to_multiset() == s.to_multiset().insert(s.last()).remove(s[i]));
+        assert(u.drop_last().to_multiset() == u.to_multiset().remove(s.last()));
+        assert(s.to_multiset().count(s[i]) > 0) by {
+            assert(s.contains(s[i]));
+        }
+        assert(u.drop_last().to_multiset() =~= s.to_multiset().remove(s[i]));
+    }
+}
+
+/// The entry of a leaf without edge `i`.
+spec fn removed_entry(e: Entry, i: int) -> Entry {
+    if i < e.sorted { Entry { sorted: (e.sorted - 1) as u32, ..e } } else { Entry { tail: (e.tail - 1) as u32, ..e } }
+}
+
+/// The leaf's arrays after its last edge took the place of edge `run.1` of its `run.0`.
+proof fn lemma_swap_last<M>(after: &Store<M>, before: &Store<M>, arrays: (u64, u64), run: (int, int), w: int)
+    requires
+        0 <= run.1 < run.0 - 1,
+        0 <= w,
+        arrays.0 + 4 * run.0 <= arrays.1,
+        owned(before.owned(), arrays.0 as int, 4 * run.0),
+        w > 0 ==> owned(before.owned(), arrays.1 as int, w * run.0),
+        ({
+            let (t, v) = (arrays.0 as int, arrays.1 as int);
+            let (n, i) = run;
+            let o1 = placed_map(before.owned(), t + 4 * i, bytes_of(before.owned(), (t + 4 * (n - 1)) as nat, 4));
+            after.owned() == placed_map(o1, v + w * i, bytes_of(o1, (v + w * (n - 1)) as nat, w as nat))
+        }),
+    ensures
+        run_of(after, arrays.0 as int, run.0 - 1)
+            == run_of(before, arrays.0 as int, run.0).update(run.1, run_of(before, arrays.0 as int, run.0).last()).drop_last(),
+        vals_of(after, arrays.1 as int, run.0 - 1, w)
+            == vals_of(before, arrays.1 as int, run.0, w).update(run.1, vals_of(before, arrays.1 as int, run.0, w).last()).drop_last(),
+        kept_outside(after.owned(), before.owned(), arrays, run.0, w),
+{
+    let (t, v) = (arrays.0 as int, arrays.1 as int);
+    let (n, i) = run;
+    let o0 = before.owned();
+    let moved = bytes_of(o0, (t + 4 * (n - 1)) as nat, 4);
+    let o1 = placed_map(o0, t + 4 * i, moved);
+    let mv = bytes_of(o1, (v + w * (n - 1)) as nat, w as nat);
+    assert(0 <= w * i && w * i + w <= w * (n - 1) && w * (n - 1) + w == w * n) by (nonlinear_arith)
+        requires 0 <= i < n - 1, 0 <= w;
+    assert forall|k: int| 0 <= k < n - 1 implies #[trigger] bytes_of(after.owned(), (t + 4 * k) as nat, 4)
+        == bytes_of(o0, (t + 4 * (if k == i { n - 1 } else { k })) as nat, 4) by {
+        if w > 0 {
+            lemma_outside(o1, v + w * i, mv, t + 4 * k, 4);
+        } else {
+            assert(mv.len() == 0);
+            assert(after.owned() =~= o1);
+        }
+        if k == i {
+            lemma_inside(o0, t + 4 * i, moved, 0, 4);
+            assert(moved.subrange(0, 4) =~= moved);
+        } else {
+            lemma_outside(o0, t + 4 * i, moved, t + 4 * k, 4);
+        }
+    }
+    let (ra, rb) = (run_of(after, t, n - 1), run_of(before, t, n));
+    assert(ra =~= rb.update(i, rb.last()).drop_last()) by {
+        assert forall|k: int| 0 <= k < n - 1 implies #[trigger] ra[k] == rb.update(i, rb.last()).drop_last()[k] by {
+            assert(bytes_of(after.owned(), (t + 4 * k) as nat, 4) == bytes_of(o0, (t + 4 * (if k == i { n - 1 } else { k })) as nat, 4));
+        }
+    }
+    let (va, vb) = (vals_of(after, v, n - 1, w), vals_of(before, v, n, w));
+    assert(va =~= vb.update(i, vb.last()).drop_last()) by {
+        assert forall|k: int| 0 <= k < n - 1 implies #[trigger] va[k] == vb.update(i, vb.last()).drop_last()[k] by {
+            assert(0 <= w * k && w * k + w <= w * (n - 1)) by (nonlinear_arith) requires 0 <= k < n - 1, 0 <= w;
+            if w > 0 {
+                lemma_outside(o0, t + 4 * i, moved, v + w * k, w);
+                if k == i {
+                    lemma_outside(o0, t + 4 * i, moved, v + w * (n - 1), w);
+                    lemma_inside(o1, v + w * i, mv, 0, w);
+                    assert(mv.subrange(0, w) =~= mv);
+                } else {
+                    assert(w * k + w <= w * i || w * i + w <= w * k) by (nonlinear_arith) requires k != i, 0 <= k, 0 <= i, 0 < w;
+                    lemma_outside(o1, v + w * i, mv, v + w * k, w);
+                }
+            } else {
+                assert(va[k] =~= vb.update(i, vb.last()).drop_last()[k]);
+            }
+        }
+    }
+    assert forall|a: nat| #[trigger] o0.contains_key(a) && !(t <= a < t + 4 * n) && !(v <= a < v + w * n)
+        implies after.owned()[a] == o0[a] by {
+        if w == 0 {
+            assert(after.owned() =~= o1);
+        }
+    }
+}
+
+/// What [`lemma_leaf_removed`] asks: the arrays of the leaf of `at.0` without edge `at.1`, then
+/// its entry rewritten.
+spec fn leaf_removed<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int)) -> bool {
+    let (top, count, w) = hub;
+    let (path, i) = at;
+    let (d, l) = (path.directory as int, path.leaf as int);
+    let e0 = entry_in(before, d, l);
+    let n = e0.sorted + e0.tail;
+    let (t, v) = leaf_arrays(e0.leaf, w);
+    &&& hub_ok(before, top, count, w)
+    &&& path_ok(before, top, path)
+    &&& 0 <= i < n
+    &&& run_of(mid, t as int, n - 1) == removed(run_of(before, t as int, n), i, e0.sorted as int)
+    &&& vals_of(mid, v as int, n - 1, w) == removed(vals_of(before, v as int, n, w), i, e0.sorted as int)
+    &&& kept_outside(mid.owned(), before.owned(), leaf_arrays(e0.leaf, w), n, w)
+    &&& after.owned() == placed_map(mid.owned(), entry_spec(d, l), entry_bytes(removed_entry(e0, i)))
+}
+
+/// The leaf after [`leaf_removed`]: right, holding its edges but the one removed, and the only
+/// page written but for its entry.
+proof fn lemma_removed_leaf<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int))
+    requires
+        leaf_removed(after, mid, before, hub, at),
+    ensures
+        ({
+            let (path, i) = at;
+            let (d, l) = (path.directory as int, path.leaf as int);
+            let e0 = entry_in(before, d, l);
+            let e = removed_entry(e0, i);
+            &&& entry_fits(e)
+            &&& leaf_ok(after, e, hub.2)
+            &&& leaf_edges(after, e, hub.2) == removed(leaf_edges(before, e0, hub.2), i, e0.sorted as int)
+            &&& touched_leaf(after, before, (e.leaf as int, d, l), e)
+        }),
+{
+    let (top, count, w) = hub;
+    let (path, i) = at;
+    let (d, l) = (path.directory as int, path.leaf as int);
+    let e0 = entry_in(before, d, l);
+    let e = removed_entry(e0, i);
+    let (s, n) = (e0.sorted as int, e0.sorted + e0.tail);
+    let arrays = leaf_arrays(e0.leaf, w);
+    let (t, v) = arrays;
+    lemma_path(before, top, count, w, path);
+    lemma_entry_in_fits(before, d, l);
+    lemma_entry(e);
+    assert(leaf_ok(before, e0, w));
+    lemma_leaf(w, n);
+    lemma_leaf_apart(before, hub, path);
+    assert(w * (n - 1) <= w * n && 0 <= w * n) by (nonlinear_arith) requires 0 <= w, 1 <= n;
+    assert forall|x: nat| t <= x < t + 4 * (n - 1) implies #[trigger] after.owned()[x] == mid.owned()[x] by {
+        assert(e0.leaf <= x < e0.leaf + PAGE);
+        assert(!entry_set(d, l).contains(x));
+        assert(before.owned().dom().contains(x));
+    }
+    assert forall|x: nat| v <= x < v + w * (n - 1) implies #[trigger] after.owned()[x] == mid.owned()[x] by {
+        assert(e0.leaf <= x < e0.leaf + PAGE);
+        assert(!entry_set(d, l).contains(x));
+        assert(before.owned().dom().contains(x));
+    }
+    lemma_same_edges(after, mid, arrays, n - 1, w);
+    let (ro, vo) = (run_of(before, t as int, n), vals_of(before, v as int, n, w));
+    assert(leaf_edges(after, e, w) =~= removed(leaf_edges(before, e0, w), i, s)) by {
+        assert(zip(ro, vo) == leaf_edges(before, e0, w));
+        assert(leaf_edges(after, e, w) == zip(removed(ro, i, s), removed(vo, i, s)));
+    }
+    let ra = run_of(after, t as int, n - 1);
+    assert(ra =~= run_of(mid, t as int, n - 1)) by {
+        assert forall|k: int| 0 <= k < n - 1 implies #[trigger] ra[k] == run_of(mid, t as int, n - 1)[k] by {
+            assert(run_edges(after, arrays, n - 1, w)[k] == run_edges(mid, arrays, n - 1, w)[k]);
+        }
+    }
+    assert forall|a: int, b: int| 0 <= a <= b < e.sorted implies #[trigger] word_of(after, e.leaf + 4 * a) <= #[trigger] word_of(after, e.leaf + 4 * b) by {
+        assert(word_of(after, t + 4 * a) == ra[a] && word_of(after, t + 4 * b) == ra[b]);
+        if i < s {
+            let (a2, b2) = (if a < i { a } else { a + 1 }, if b < i { b } else { b + 1 });
+            assert(ra[a] == ro[a2] && ra[b] == ro[b2]);
+            assert(word_of(before, t + 4 * a2) <= word_of(before, t + 4 * b2));
+        } else {
+            assert(ra[a] == ro[a] && ra[b] == ro[b]);
+            assert(word_of(before, t + 4 * a) <= word_of(before, t + 4 * b));
+        }
+    }
+    assert(bytes_of(after.owned(), entry_spec(d, l) as nat, ENTRY as nat) =~= entry_bytes(e)) by {
+        lemma_inside(mid.owned(), entry_spec(d, l), entry_bytes(e), 0, ENTRY as int);
+        assert(entry_bytes(e).subrange(0, ENTRY as int) =~= entry_bytes(e));
+    }
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(e.leaf <= a < e.leaf + PAGE)
+        && !entry_set(d, l).contains(a) implies after.owned()[a] == before.owned()[a] by {
+        assert(!(t <= a < t + 4 * n));
+        assert(!(v <= a < v + w * n));
+    }
+}
+
+/// After [`leaf_removed`] the hub is right and holds one edge fewer, the one removed.
+proof fn lemma_leaf_removed<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int))
+    requires
+        leaf_removed(after, mid, before, hub, at),
+    ensures
+        ({
+            let (top, count, w) = hub;
+            let (path, i) = at;
+            let (d, l) = (path.directory as int, path.leaf as int);
+            let e0 = entry_in(before, d, l);
+            &&& hub_ok(after, top, count - 1, w)
+            &&& hub_edges(after, top, w).to_multiset() == hub_edges(before, top, w).to_multiset().remove(leaf_edges(before, e0, w)[i])
+            &&& hub_frame(after, before, top)
+            &&& hub_pages(after, top) == hub_pages(before, top)
+            &&& path_ok(after, top, path)
+            &&& entry_in(after, d, l) == removed_entry(e0, i)
+        }),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    broadcast use vstd::multiset::group_multiset_axioms;
+    let (top, count, w) = hub;
+    let (path, i) = at;
+    let (d, l) = (path.directory as int, path.leaf as int);
+    let e0 = entry_in(before, d, l);
+    let e = removed_entry(e0, i);
+    let s = e0.sorted as int;
+    let pos = path_pos(before, top, path);
+    lemma_removed_leaf(after, mid, before, hub, at);
+    lemma_path(before, top, count, w, path);
+    lemma_entry(e);
+    let old_edges = leaf_edges(before, e0, w);
+    let news = leaf_edges(after, e, w).map_values(|x: (u32, Seq<u8>)| x.0);
+    let olds = old_edges.map_values(|x: (u32, Seq<u8>)| x.0);
+    lemma_removed(old_edges, i, s);
+    lemma_removed(olds, i, s);
+    assert(news =~= removed(olds, i, s));
+    lemma_touched_leaf(after, before, hub, path, e);
+    let fences = hub_fences(before, top);
+    let targets = hub_targets(before, top, w);
+    assert(fences[pos] == e0.fence);
+    assert(targets[pos] == olds);
+    lemma_fewer_keeps(fences, targets, pos, news);
+    assert(fences =~= fences.update(pos, e.fence));
+    lemma_leaf_rewrite(after, before, hub, path, e);
+    let (m2, m0, mo) = (hub_edges(after, top, w).to_multiset(), hub_edges(before, top, w).to_multiset(), old_edges.to_multiset());
+    let x = old_edges[i];
+    assert(mo.count(x) > 0) by {
+        assert(old_edges.contains(x));
+    }
+    assert(m2 =~= m0.remove(x)) by {
+        assert forall|y: (u32, Seq<u8>)| #[trigger] m2.count(y) == m0.remove(x).count(y) by {
+            assert(m2.add(mo).count(y) == m0.add(mo.remove(x)).count(y));
         }
     }
 }
@@ -2526,8 +2786,13 @@ impl Bucket {
             return;
         };
         let mut entry = Entry::read(store, directory, i);
-        remove_in_leaf(store, scratch, &mut entry, (leaf, index), width.len());
-        entry.write(store, directory, i);
+        remove_in_leaf(
+            store,
+            scratch,
+            &mut entry,
+            (directory, i, index),
+            width.len(),
+        );
         self.head.tier = Tier::Hub {
             count: count - 1,
             directory: top,
@@ -2616,15 +2881,60 @@ fn append_tail<M: Memory>(store: &mut Store<M>, path: Path, entry: &mut Entry, e
     }
 }
 
-/// Removes edge `index` of the leaf at `leaf` (whose entry is `entry`): a tail edge is replaced by
-/// the tail's last, a sorted one closes the gap.
+/// Removes edge `at.2` of the leaf listed as entry `at.1` of the directory at `at.0` (whose
+/// entry is `entry`), then rewrites the entry: a tail edge is replaced by the tail's last, a sorted
+/// one closes the gap.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(path): Ghost<Path>
+    requires
+        old(store).wf(),
+        old(scratch).ready(),
+        hub_ok(old(store), top, count, width as int),
+        path_ok(old(store), top, path),
+        path.directory == at.0,
+        path.leaf == at.1,
+        *old(entry) == entry_in(old(store), at.0 as int, at.1 as int),
+        at.2 < old(entry).sorted + old(entry).tail,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), top, count - 1, width as int),
+        hub_edges(final(store), top, width as int).to_multiset()
+            == hub_edges(old(store), top, width as int).to_multiset().remove(leaf_edges(old(store), *old(entry), width as int)[at.2 as int]),
+        hub_frame(final(store), old(store), top),
+        hub_pages(final(store), top) == hub_pages(old(store), top),
+        path_ok(final(store), top, path),
+        *final(entry) == entry_in(final(store), at.0 as int, at.1 as int),
+))]
 fn remove_in_leaf<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
     entry: &mut Entry,
-    (leaf, index): (u64, u32),
+    at: (u64, u32, u32),
     width: usize,
 ) {
+    let (directory, i, index) = at;
+    let leaf = entry.leaf;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        let ghost e0 = *entry;
+        let ghost w = width as int;
+        let ghost n = e0.sorted + e0.tail;
+        let ghost arrays = leaf_arrays(leaf, w);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_path(store, top, count, w, path);
+        lemma_leaf(w, n);
+        assert(leaf_ok(store, e0, w));
+        assert(0 <= w * n);
+        assert(store.owns(leaf as int, 4 * n));
+        assert(w > 0 ==> store.owns(arrays.1 as int, w * n));
+    }
     if index < entry.sorted {
         remove_at(
             store,
@@ -2634,21 +2944,56 @@ fn remove_in_leaf<M: Memory>(
             width,
         );
         entry.sorted -= 1;
-        return;
+    } else {
+        let last = entry.len() - 1;
+        if index != last {
+            let (from, to) = (u64::from(last), u64::from(index));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(w * last + w <= w * n && 0 <= w * index && w * index + w <= w * n) by (nonlinear_arith)
+                    requires last == n - 1, index < n, 0 <= w;
+            }
+            shift(
+                store,
+                scratch.one.as_mut_slice(),
+                leaf + from * 4,
+                leaf + to * 4,
+                4,
+            );
+            shift(
+                store,
+                scratch.one.as_mut_slice(),
+                value_at(leaf, last, width),
+                value_at(leaf, index, width),
+                width,
+            );
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_swap_last(store, &before, arrays, (n as int, index as int), w);
+            }
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(run_of(store, leaf as int, n - 1) =~= run_of(store, leaf as int, n as int).remove(index as int));
+                assert(vals_of(store, arrays.1 as int, n - 1, w) =~= vals_of(store, arrays.1 as int, n as int, w).remove(index as int));
+            }
+        }
+        entry.tail -= 1;
     }
-    let last = entry.len() - 1;
-    if index != last {
-        let (from, to) = (u64::from(last), u64::from(index));
-        shift(store, &mut scratch.one, leaf + from * 4, leaf + to * 4, 4);
-        shift(
-            store,
-            &mut scratch.one,
-            value_at(leaf, last, width),
-            value_at(leaf, index, width),
-            width,
-        );
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mid = *store;
     }
-    entry.tail -= 1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_entry_in_fits(&before, directory as int, i as int);
+        assert(*entry == removed_entry(e0, index as int));
+    }
+    entry.write(store, directory, i);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_leaf_removed(store, &mid, &before, (top, count, w), (path, index as int));
+    }
 }
 
 /// Sorts the tail of the leaf of `path` (whose entry is `entry`) into its sorted part.
