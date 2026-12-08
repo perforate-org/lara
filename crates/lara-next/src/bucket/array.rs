@@ -825,6 +825,7 @@ impl Bucket {
             array_ok(final(store), final(self).head_of(), width.size() as int),
             changed(final(store), old(store), node, *final(self), extent_set(old(self).head_of())),
             final(store).spare() == old(store).spare(),
+            final(scratch).ready(),
             array_edges(final(store), final(self).head_of(), width.size() as int)
                 == array_edges(old(store), old(self).head_of(), width.size() as int).remove(i as int),
     ))]
@@ -960,7 +961,9 @@ impl Bucket {
             final(store).id() == old(store).id(),
             final(store).spare() == old(store).spare(),
             records_kept(final(store), old(store)),
-            kept_but(final(store), old(store), extent_set(self.head_of()), self.place_of()),
+            final(store).owned().dom() == old(store).owned().dom(),
+            forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !extent_set(self.head_of()).contains(a)
+                ==> final(store).owned()[a] == old(store).owned()[a],
             array_ok(final(store), self.head_of(), width.size() as int),
             ({
                 let before = array_edges(old(store), self.head_of(), width.size() as int);

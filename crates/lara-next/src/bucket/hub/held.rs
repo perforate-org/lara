@@ -1,14 +1,14 @@
 //! How a bucket holds a hub: its head names the hub's top and edge count, and the bytes of the
 //! hub's pages are the ones an edit of it may change.
 
-use super::Entry;
 use super::model::*;
 use super::regroup;
 use super::shape::*;
+use super::{Entry, Path};
 use crate::bucket::head::FULL;
 use crate::bucket::search::word_of;
 use crate::bucket::{DIRECTORY_MAX, Head, Place, Spot, Tier, in_place, kept_but};
-use crate::store::{PAGE, Store};
+use crate::store::{PAGE, Store, bytes_of};
 use vstd::prelude::*;
 
 verus! {
@@ -107,9 +107,10 @@ pub(in crate::bucket) open spec fn hub_roomy<M>(store: &Store<M>, head: Head) ->
 
 /// A spot in a hub head's hub: an edge of a leaf some path leads to.
 pub(in crate::bucket) open spec fn hub_spot<M>(store: &Store<M>, head: Head, spot: Spot) -> bool {
-    head.tier matches Tier::Hub { directory: top, .. } && spot matches Spot::Leaf { directory, entry, index, .. } && {
+    head.tier matches Tier::Hub { directory: top, .. } && spot matches Spot::Leaf { directory, entry, leaf, index } && {
         let e = entry_in(store, directory as int, entry as int);
         &&& leads_to(store, top as int, directory, entry)
+        &&& e.leaf == leaf
         &&& index < e.sorted + e.tail
     }
 }
@@ -298,6 +299,61 @@ pub(in crate::bucket) proof fn lemma_hub_given<M>(after: &Store<M>, before: &Sto
         }
     }
     regroup::lemma_hub_kept(after, before, hub);
+}
+
+/// The leaf of a spot in a right hub: a path leads to it, it is right, and the spot's value lies
+/// in its page.
+pub(super) proof fn lemma_spot_leaf<M>(store: &Store<M>, head: Head, spot: Spot, width: int) -> (path: Path)
+    requires
+        hub_held(store, head, width),
+        hub_spot(store, head, spot),
+    ensures
+        head.tier matches Tier::Hub { directory: top, .. } && spot matches Spot::Leaf { directory, entry, leaf, index } && {
+            let e = entry_in(store, directory as int, entry as int);
+            &&& path_ok(store, top as int, path)
+            &&& path.directory == directory
+            &&& path.leaf == entry
+            &&& leaf_ok(store, e, width)
+            &&& index < leaf_cap_of(width)
+            &&& leaf + PAGE <= u64::MAX
+            &&& store.owns((leaf_arrays(leaf, width).1 + width * index) as int, width)
+            &&& spot_edge(store, spot, width).1 == bytes_of(store.owned(), (leaf_arrays(leaf, width).1 + width * index) as nat, width as nat)
+        },
+{
+    if let (Tier::Hub { count, directory: top }, Spot::Leaf { directory, entry, leaf, index }) = (head.tier, spot) {
+        let path = lemma_path_of(store, top as int, directory, entry);
+        lemma_path(store, top as int, count as int, width, path);
+        let e = entry_in(store, directory as int, entry as int);
+        let n = e.sorted + e.tail;
+        lemma_leaf(width, n);
+        crate::bucket::run::lemma_item_bounds(leaf_arrays(leaf, width), n, width, index as int);
+        let at = leaf_arrays(leaf, width).1 + width * index;
+        assert forall|x: nat| at <= x < at + width implies #[trigger] store.owned().dom().contains(x) by {
+            assert(leaf <= x < leaf + PAGE);
+        }
+        path
+    } else {
+        arbitrary()
+    }
+}
+
+/// Every value a hub holds is `width` bytes.
+pub(in crate::bucket) proof fn lemma_hub_wide<M>(store: &Store<M>, top: int, width: int)
+    requires
+        0 <= width,
+    ensures
+        forall|k: int| 0 <= k < hub_edges(store, top, width).len() ==> (#[trigger] hub_edges(store, top, width)[k]).1.len() == width,
+{
+    let leaves = hub_leaves(store, top);
+    let seqs = leaves.map_values(|f: Entry| leaf_edges(store, f, width));
+    assert forall|k: int| 0 <= k < hub_edges(store, top, width).len() implies (#[trigger] hub_edges(store, top, width)[k]).1.len() == width by {
+        let x = hub_edges(store, top, width)[k];
+        assert(seqs.flatten().contains(x));
+        lemma_flat_has(seqs, x);
+        let i = choose|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x);
+        let j = choose|j: int| 0 <= j < seqs[i].len() && seqs[i][j] == x;
+        assert(seqs[i] == leaf_edges(store, leaves[i], width));
+    }
 }
 
 } // verus!

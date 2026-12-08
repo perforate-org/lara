@@ -3,13 +3,14 @@
 //! ([`bucket_set`]).
 
 use super::array::{array_edges, array_ok, extent_set};
-use super::hub::{hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, spot_edge};
+use super::head::FULL;
+use super::hub::{hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_wide, spot_edge};
 use super::{
-    Bucket, Place, Spot, Tier, changed, in_place, kept_but, lemma_changed, records_kept, saved,
-    sits, sorted,
+    Bucket, Place, Slot, Spot, Tier, changed, in_place, kept_but, lemma_changed, records_kept,
+    saved, sits, sorted,
 };
 use crate::edge::{MAX_WIDTH, Width};
-use crate::store::{NODE_RECORD, Store};
+use crate::store::{NODE_RECORD, Store, bytes_of};
 use vstd::prelude::*;
 
 verus! {
@@ -167,6 +168,109 @@ pub(in crate::bucket) proof fn lemma_saved_in<M>(after: &Store<M>, before: &Stor
     lemma_changed_sits(after, before, node, b, r);
 }
 
+/// The head of `b` is written at its place in `store`, for node `node`.
+pub(in crate::bucket) open spec fn stored<M>(store: &Store<M>, node: int, b: Bucket) -> bool {
+    match b.place_of() {
+        Place::Record { from, slot, .. } => {
+            &&& from + slot.size() <= store.record_bytes(node).len()
+            &&& b.head_of().written(slot, store.record_bytes(node).subrange(from as int, from + slot.size()))
+        },
+        Place::Listed { at } => b.head_of().written(Slot::Full, bytes_of(store.owned(), at as nat, FULL as nat)),
+    }
+}
+
+/// The bucket `bs.0` is `bs.1` edited where it was: the head at its place, of its key, the bucket
+/// right, and the store changed only in the bytes it took, which it still takes.
+pub(in crate::bucket) open spec fn edited<M>(after: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width) -> bool {
+    &&& bs.0.place_of() == bs.1.place_of()
+    &&& bs.0.head_of().spec_key() == bs.1.head_of().spec_key()
+    &&& bucket_ok(after, node, bs.0, width)
+    &&& changed(after, before, node, bs.0, bucket_set(before, bs.1))
+    &&& bucket_set(after, bs.0) == bucket_set(before, bs.1)
+}
+
+/// A store changed in `r` alone, which holds no byte of a stored head's place, is changed only
+/// there with the head as it was.
+pub(in crate::bucket) proof fn lemma_kept_changed<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
+    requires
+        stored(before, node, b),
+        sits(before, node, b.place_of()),
+        after.wf(),
+        after.id() == before.id(),
+        records_kept(after, before),
+        after.owned().dom() == before.owned().dom(),
+        forall|a: nat| #[trigger] before.owned().contains_key(a) && !r.contains(a) ==> after.owned()[a] == before.owned()[a],
+        forall|x: nat| #[trigger] r.contains(x) ==> !in_place(b.place_of(), x as int),
+    ensures
+        changed(after, before, node, b, r),
+        stored(after, node, b),
+{
+    if let Place::Listed { at } = b.place_of() {
+        assert(bytes_of(after.owned(), at as nat, FULL as nat) =~= bytes_of(before.owned(), at as nat, FULL as nat)) by {
+            assert forall|k: int| 0 <= k < FULL implies #[trigger] after.owned()[(at + k) as nat] == before.owned()[(at + k) as nat] by {
+                assert(before.owned().dom().contains((at + k) as nat));
+                assert(in_place(b.place_of(), at + k));
+            }
+        }
+        assert forall|k: nat| at <= k < at + FULL implies #[trigger] after.owned().dom().contains(k) by {
+            assert(before.owned().dom().contains(k));
+        }
+    }
+}
+
+/// A store changed around a head has it stored.
+pub(in crate::bucket) proof fn lemma_changed_stored<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
+    requires
+        changed(after, before, node, b, r),
+    ensures
+        stored(after, node, b),
+{
+}
+
+/// Every value a right bucket holds is `width` bytes.
+pub(in crate::bucket) proof fn lemma_values_wide<M>(store: &Store<M>, node: int, b: Bucket, width: Width)
+    requires
+        bucket_ok(store, node, b, width),
+    ensures
+        forall|k: int| 0 <= k < bucket_edges(store, b, width).len()
+            ==> (#[trigger] bucket_edges(store, b, width)[k]).1.len() == width.size(),
+{
+    let w = width.size() as int;
+    match b.head_of().tier {
+        Tier::Inline { count, .. } => {
+            let slot = b.place_of().slot_of();
+            b.head_of().lemma_inline(slot, width);
+            slot.lemma_room(count as int, w);
+            let edges = bucket_edges(store, b, width);
+            assert forall|k: int| 0 <= k < edges.len() implies (#[trigger] edges[k]).1.len() == w by {
+                assert(0 <= w * k && w * k + w <= count * w) by (nonlinear_arith)
+                    requires 0 <= k < count, 0 <= w;
+            }
+        },
+        Tier::Array { .. } => {},
+        Tier::Hub { directory, .. } => {
+            lemma_hub_wide(store, directory as int, w);
+        },
+    }
+}
+
+/// Removing an edge keeps sorted edges sorted.
+pub(in crate::bucket) proof fn lemma_sorted_remove(edges: Seq<(u32, Seq<u8>)>, i: int)
+    requires
+        sorted(edges),
+        0 <= i < edges.len(),
+    ensures
+        sorted(edges.remove(i)),
+{
+    let after = edges.remove(i);
+    assert forall|a: int, b: int| 0 <= a <= b < after.len() implies #[trigger] after[a].0 <= #[trigger] after[b].0 by {
+        let a2 = if a < i { a } else { a + 1 };
+        let b2 = if b < i { b } else { b + 1 };
+        assert(after[a] == edges[a2] && after[b] == edges[b2]);
+        assert(edges[a2].0 <= edges[b2].0);
+    }
+}
+
 impl Bucket {
     /// The bucket is right, at node `node` with values of `width` ([`bucket_ok`]).
     pub(crate) closed spec fn ok<M>(self, store: &Store<M>, node: int, width: Width) -> bool {
@@ -200,6 +304,25 @@ impl Bucket {
             self.edges_in(store, width) == bucket_edges(store, self, width),
             self.set_in(store) == bucket_set(store, self),
             self.roomy_in(store) == roomy(store, self),
+    {
+    }
+
+    /// The head is written at its place in `store` ([`stored`]).
+    pub(crate) closed spec fn stored_in<M>(self, store: &Store<M>, node: int) -> bool {
+        stored(store, node, self)
+    }
+
+    /// The bucket is `was` edited where it was, as [`edited`] says.
+    pub(crate) closed spec fn edited_from<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width) -> bool {
+        edited(after, before, node, (self, was), width)
+    }
+
+    /// What [`Self::stored_in`] and [`Self::edited_from`] are.
+    pub(in crate::bucket) proof fn lemma_edited<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+        ensures
+            self.stored_in(after, node) == stored(after, node, self),
+            was.stored_in(before, node) == stored(before, node, was),
+            self.edited_from(after, before, node, was, width) == edited(after, before, node, (self, was), width),
     {
     }
 

@@ -67,7 +67,7 @@ use super::{
 };
 #[cfg(verus_keep_ghost)]
 use super::{
-    Place, changed, in_place, lemma_changed, lemma_saved_apart, page_spec, records_kept, sits,
+    Head, Place, changed, in_place, lemma_changed, lemma_saved_apart, page_spec, records_kept, sits,
 };
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
@@ -89,7 +89,9 @@ use grow::{insert_in_hub, new_hub};
 #[cfg(verus_keep_ghost)]
 use held::*;
 #[cfg(verus_keep_ghost)]
-pub(super) use held::{hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, spot_edge};
+pub(super) use held::{
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_wide, spot_edge,
+};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 pub(super) use model::leaf_cap_of;
@@ -1115,6 +1117,72 @@ impl Bucket {
             lemma_saved_apart(store, &mid, node, *self, region);
             lemma_hub_apart(store, &mid, (top as int, count - 1, w));
             lemma_changed(store, &mid, old(store), node, *self, region);
+        }
+    }
+}
+
+/// Reads the value of the edge at `spot` of the hub of `head` into `out`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(head): Ghost<Head>, Ghost(width): Ghost<int>
+    requires
+        store.wf(),
+        hub_held(store, head, width),
+        hub_spot(store, head, spot),
+        old(out)@.len() == width,
+    ensures
+        final(out)@ == spot_edge(store, spot, width).1,
+))]
+pub(super) fn read_spot<M: Memory>(store: &Store<M>, spot: Spot, out: &mut [u8]) {
+    let Spot::Leaf { leaf, index, .. } = spot else {
+        return;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_spot_leaf(store, head, spot, width);
+    }
+    store.read(value_at(leaf, index, out.len()), out);
+}
+
+/// Writes `value` to the edge at `spot` of the hub of `head`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(head): Ghost<Head>, Ghost(width): Ghost<int>
+    requires
+        old(store).wf(),
+        hub_held(old(store), head, width),
+        hub_spot(old(store), head, spot),
+        value@.len() == width,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        hub_held(final(store), head, width),
+        hub_set(final(store), head) == hub_set(old(store), head),
+        final(store).owned().dom() == old(store).owned().dom(),
+        forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !hub_set(old(store), head).contains(a)
+            ==> final(store).owned()[a] == old(store).owned()[a],
+        hub_edges_of(final(store), head, width).to_multiset()
+            == hub_edges_of(old(store), head, width).to_multiset()
+                .remove(spot_edge(old(store), spot, width))
+                .insert((spot_edge(old(store), spot, width).0, value@)),
+))]
+pub(super) fn write_spot<M: Memory>(store: &mut Store<M>, spot: Spot, value: &[u8]) {
+    let Spot::Leaf { leaf, index, .. } = spot else {
+        return;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost path = lemma_spot_leaf(store, head, spot, width);
+    }
+    store.write(value_at(leaf, index, value.len()), value);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if let Tier::Hub { count, directory: top } = head.tier {
+            let hub = (top as int, count as int, width);
+            lemma_leaf_set(store, old(store), hub, (path, index as int), value@);
+            lemma_pages_placed(old(store), top as int);
+            assert forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !hub_set(old(store), head).contains(a)
+                implies store.owned()[a] == old(store).owned()[a] by {}
         }
     }
 }
