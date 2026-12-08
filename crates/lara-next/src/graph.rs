@@ -499,6 +499,7 @@ impl<M: Memory> Graph<M> {
         };
         #[expect(
             clippy::as_conversions,
+            clippy::cast_possible_truncation,
             reason = "the store's ids fit a u32 (proved); Verus has no `u32::try_from`"
         )]
         let node = id as u32;
