@@ -291,6 +291,31 @@ impl Header {
         }
     }
 
+    /// The header of a memory opened with nothing saved: the token of page 0, whose fields are
+    /// what it holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<Span>
+        requires
+            span.start() == 0,
+            span.bytes().len() == PAGE,
+        ensures
+            r.wf(),
+            r.id() == span.id(),
+    ))]
+    pub(crate) fn adopt() -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost values = Seq::new(FIELDS as nat, |f: int| field_at(span.bytes(), f));
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {span: Tracked(span), values: Ghost(values)}
+        Self {
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            span: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            values: erased!(Ghost),
+        }
+    }
+
     /// The first eight bytes of the header, which name the format ([`MAGIC`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires

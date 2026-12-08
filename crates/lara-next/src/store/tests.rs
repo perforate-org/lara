@@ -120,7 +120,11 @@ fn run(seed: u64, steps: u32) {
             }
             _ => {
                 let memory = store.into_memory();
-                store = Store::open(memory).unwrap();
+                store = if rng.below(2) == 0 {
+                    Store::open(memory).unwrap()
+                } else {
+                    Store::open_checked(memory).unwrap()
+                };
                 assert_eq!(store.node_count(), nodes);
             }
         }
@@ -164,6 +168,9 @@ fn many_nodes_span_table_pages_and_survive_reopening() {
     }
     let pages = store.nodes.page_ids().to_vec();
     let store = Store::open(store.into_memory()).unwrap();
+    assert_eq!(store.node_count(), count);
+    assert_eq!(store.nodes.page_ids(), pages);
+    let store = Store::open_checked(store.into_memory()).unwrap();
     assert_eq!(store.node_count(), count);
     assert_eq!(store.nodes.page_ids(), pages);
 }
@@ -222,4 +229,81 @@ fn classes_fit_the_smallest_extent_that_holds() {
     assert_eq!(Class::fitting(2049).unwrap().bytes(), PAGE);
     assert_eq!(Class::fitting(PAGE).unwrap().bytes(), PAGE);
     assert!(Class::fitting(PAGE + 1).is_none());
+}
+
+/// Where header field `field` lies.
+fn field_at(field: u64) -> u64 {
+    8 + 8 * field
+}
+
+/// A store with a node, two free pages and a free extent of the smallest class, and the
+/// offsets of the pages (the list's head first) and of the extent.
+fn with_free_lists() -> (VecMemory, [u64; 2], u64) {
+    let mut store = Store::format(VecMemory::new()).unwrap();
+    store.add_node().unwrap();
+    store.ensure(3).unwrap();
+    let page = Class::fitting(PAGE).unwrap();
+    let small = Class::fitting(16).unwrap();
+    let (a, b) = (store.take(page), store.take(page));
+    let extent = store.take(small);
+    store.give(page, a);
+    store.give(page, b);
+    store.give(small, extent);
+    let memory = store.into_memory();
+    (memory, [b, a], extent)
+}
+
+/// Opens `memory` checked, expecting it refused as corrupt.
+fn refused(memory: VecMemory) {
+    assert!(matches!(
+        Store::open_checked(memory),
+        Err(OpenError::Corrupt)
+    ));
+}
+
+#[test]
+fn a_checked_open_accepts_what_the_store_wrote() {
+    let (memory, _, _) = with_free_lists();
+    let store = Store::open_checked(memory).unwrap();
+    assert_eq!(store.node_count(), 1);
+}
+
+#[test]
+fn a_checked_open_refuses_a_free_list_that_names_a_page_twice() {
+    let (memory, [head, last], _) = with_free_lists();
+    // The list's last page links back to its head, and the header counts one page more.
+    memory.write(last, &u32::try_from(head / PAGE).unwrap().to_le_bytes());
+    memory.write(field_at(2), &3_u64.to_le_bytes());
+    refused(memory);
+}
+
+#[test]
+fn a_checked_open_refuses_a_free_list_longer_than_it_says() {
+    let (memory, _, _) = with_free_lists();
+    memory.write(field_at(2), &1_u64.to_le_bytes());
+    refused(memory);
+}
+
+#[test]
+fn a_checked_open_refuses_an_extent_in_the_header() {
+    let (memory, _, extent) = with_free_lists();
+    memory.write(extent, &64_u64.to_le_bytes());
+    refused(memory);
+}
+
+#[test]
+fn a_checked_open_refuses_an_extent_inside_a_free_page() {
+    let (memory, [head, _], extent) = with_free_lists();
+    memory.write(extent, &(head + 64).to_le_bytes());
+    refused(memory);
+}
+
+#[test]
+fn a_checked_open_refuses_a_node_table_naming_a_free_page() {
+    let (memory, [head, _], _) = with_free_lists();
+    let mut root = [0; 8];
+    memory.read(field_at(4), &mut root);
+    let root = u64::from_le_bytes(root) * PAGE;
+    memory.write(root, &u32::try_from(head / PAGE).unwrap().to_le_bytes());
+    refused(memory);
 }

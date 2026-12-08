@@ -20,6 +20,7 @@
 //! token for it could not be held beside the allocator's.
 
 use super::bytes::{Bytes, MEMORY_PAGE};
+use super::claims::Claims;
 use super::header::{Header, PAGE, field};
 use crate::error::Error;
 #[cfg(verus_keep_ghost)]
@@ -27,9 +28,13 @@ use crate::le::{lemma_u32, u32_bytes, u32_of};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, lemma_written_inside, take};
+#[cfg(verus_keep_ghost)]
+use vstd::modes::tracked_swap;
 
 /// Store pages per page of the memory.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -134,6 +139,71 @@ pub(crate) open spec fn next_of(list: Seq<u32>, i: int) -> u32 {
 /// The page a free page's first bytes name.
 pub(crate) open spec fn link(span: Span) -> u32 {
     u32_of(span.bytes().take(4))
+}
+
+/// Entry `j` of a free list read so far: a page other than 0, taken in `claims`, whose token is
+/// in `free`, of authority `id`, linked to the next entry.
+spec fn walked_at(list: Seq<u32>, free: Map<u32, Span>, claims: Claims, id: Loc, j: int) -> bool {
+    let p = list[j];
+    &&& p != 0
+    &&& p * 256 < claims.len() / 16
+    &&& claims.taken(p * 256)
+    &&& free[p].id() == id
+    &&& free[p].start() == p * PAGE
+    &&& free[p].bytes().len() == PAGE
+    &&& j + 1 < list.len() ==> link(free[p]) == list[j + 1]
+}
+
+/// A free list read so far: `list`'s pages are distinct and each entry is as
+/// `walked_at` says, with a token in `free` for each and nothing else.
+spec fn walked(list: Seq<u32>, free: Map<u32, Span>, claims: Claims, id: Loc) -> bool {
+    &&& list.no_duplicates()
+    &&& forall|k: u32| #[trigger] free.contains_key(k) <==> list.contains(k)
+    &&& forall|j: int| #![trigger list[j]] 0 <= j < list.len() ==> walked_at(list, free, claims, id, j)
+}
+
+/// Reading page `p`, which the last page links to, whose units `claims` took and `before` had
+/// not, extends the list.
+proof fn lemma_walk(list: Seq<u32>, free: Map<u32, Span>, before: Claims, claims: Claims, id: Loc, p: u32, span: Span)
+    requires
+        walked(list, free, before, id),
+        claims.grew(&before),
+        p != 0,
+        p * 256 < before.len() / 16,
+        !before.taken(p * 256),
+        claims.taken(p * 256),
+        list.len() > 0 ==> link(free[list.last()]) == p,
+        span.id() == id,
+        span.start() == p * PAGE,
+        span.bytes().len() == PAGE,
+    ensures
+        walked(list.push(p), free.insert(p, span), claims, id),
+{
+    let (l, f) = (list.push(p), free.insert(p, span));
+    assert(!list.contains(p)) by {
+        if list.contains(p) {
+            let j = choose|j: int| 0 <= j < list.len() && list[j] == p;
+            assert(before.taken(list[j] * 256));
+        }
+    }
+    assert forall|k: u32| #[trigger] f.contains_key(k) <==> l.contains(k) by {
+        if k == p {
+            assert(l[list.len() as int] == p);
+        } else if list.contains(k) {
+            let j = choose|j: int| 0 <= j < list.len() && list[j] == k;
+            assert(l[j] == k);
+        } else if l.contains(k) {
+            let j = choose|j: int| 0 <= j < l.len() && l[j] == k;
+            assert(l[j] == list[j]);
+        }
+    }
+    assert forall|j: int| #![trigger l[j]] 0 <= j < l.len() implies walked_at(l, f, claims, id, j) by {
+        if j < list.len() {
+            assert(l[j] == list[j]);
+            assert(list[j] != p);
+            assert(before.taken(list[j] * 256));
+        }
+    }
 }
 
 /// A list of distinct pages, none 0, is no longer than there are ids.
@@ -561,6 +631,194 @@ impl Pages {
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             fresh: erased!(Tracked),
         }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Pages {
+    /// The allocator of a memory opened with nothing saved, read from the header and the free
+    /// list, taking from `claims` the token of every free page and of the pages not yet minted.
+    /// `None` when the fields contradict the memory's size, or the list names a page twice, the
+    /// header, a page past those minted, or does not end where its length says.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            header.wf(),
+            bytes.serves(header.id()),
+            old(claims).wf(),
+            old(claims).id() == header.id(),
+            old(claims).len() == bytes.backed(),
+        ensures
+            final(claims).grew(old(claims)),
+            r matches Some(pages) ==> pages.inner_wf(header, bytes.backed()),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the header holds these as u64; checked below u32::MAX"
+    )]
+    pub(crate) fn check<M: Memory>(
+        bytes: &Bytes<M>,
+        header: &Header,
+        claims: &mut Claims,
+    ) -> Option<Self> {
+        let len = bytes.len();
+        let backed = len / PAGE;
+        let minted = header.get(bytes, field::MINTED);
+        let free_head = header.get(bytes, field::FREE_HEAD);
+        let free_count = header.get(bytes, field::FREE_COUNT);
+        if minted == 0 || minted > backed || backed > MAX_PAGES || free_head > MAX_PAGES {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(len == backed * PAGE) by (nonlinear_arith)
+                requires len % 65536 == 0, backed == len / 4096;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(fresh)))]
+        let claimed = claims.claim(minted * PAGE, (backed - minted) * PAGE);
+        if !claimed {
+            return None;
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {list: Ghost(Seq::empty()), free: Tracked(Map::tracked_empty()), fresh: Tracked(fresh)}
+        let mut pages = Self {
+            minted: minted as u32,
+            backed,
+            free_head: free_head as u32,
+            free_count,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            list: erased!(Ghost),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            free: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            fresh: erased!(Tracked),
+        };
+        if pages.check_list(bytes, header, claims) {
+            Some(pages)
+        } else {
+            None
+        }
+    }
+
+    /// Reads the free list into the allocator, which holds none of it yet, taking each page's
+    /// token from `claims`; false when it names a page twice, the header, a page held elsewhere,
+    /// or does not end where its length says.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            header.wf(),
+            bytes.serves(header.id()),
+            old(claims).wf(),
+            old(claims).id() == header.id(),
+            old(claims).len() == bytes.backed(),
+            old(self).list@ == Seq::<u32>::empty(),
+            old(self).free@ == Map::<u32, Span>::empty(),
+            old(self).free_head <= MAX_PAGES,
+        ensures
+            final(claims).grew(old(claims)),
+            final(self).minted == old(self).minted,
+            final(self).backed == old(self).backed,
+            final(self).free_head == old(self).free_head,
+            final(self).free_count == old(self).free_count,
+            final(self).fresh == old(self).fresh,
+            r ==> {
+                let l = final(self).list@;
+                &&& l.len() == final(self).free_count
+                &&& l.no_duplicates()
+                &&& final(self).free_head == (if l.len() > 0 { l[0] } else { 0 })
+                &&& forall|k: u32| #[trigger] final(self).free@.contains_key(k) <==> l.contains(k)
+                &&& forall|j: int| 0 <= j < l.len() ==> {
+                    let p = #[trigger] l[j];
+                    &&& p != 0
+                    &&& final(self).free@[p].id() == header.id()
+                    &&& final(self).free@[p].start() == p * PAGE
+                    &&& final(self).free@[p].bytes().len() == PAGE
+                    &&& link(final(self).free@[p]) == next_of(l, j)
+                }
+            },
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the proofs read the header")
+    )]
+    fn check_list<M: Memory>(
+        &mut self,
+        bytes: &Bytes<M>,
+        header: &Header,
+        claims: &mut Claims,
+    ) -> bool {
+        let (free_head, free_count) = (u64::from(self.free_head), self.free_count);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mut list: Seq<u32> = Seq::empty();
+            let tracked mut free: Map<u32, Span> = Map::tracked_empty();
+            tracked_swap(self.free.borrow_mut(), &mut free);
+        }
+        let mut next = free_head;
+        let mut i: u64 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                header.wf(),
+                bytes.serves(header.id()),
+                claims.grew(old(claims)),
+                claims.id() == header.id(),
+                claims.len() == bytes.backed(),
+                self.minted == old(self).minted,
+                self.backed == old(self).backed,
+                self.free_head == old(self).free_head,
+                self.free_count == old(self).free_count,
+                self.fresh == old(self).fresh,
+                free_head == self.free_head,
+                free_count == self.free_count,
+                i <= free_count,
+                next <= MAX_PAGES,
+                list.len() == i,
+                i == 0 ==> next == free_head,
+                i > 0 ==> list[0] == free_head,
+                i > 0 ==> link(free[list[i - 1]]) == next,
+                walked(list, free, *claims, header.id()),
+            decreases free_count - i,
+        ))]
+        while i < free_count {
+            if next == 0 {
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = *claims;
+            }
+            #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+            let claimed = claims.claim(next * PAGE, PAGE);
+            if !claimed {
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&span));
+            let after = bytes.read_u32(next * PAGE);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let p = next as u32;
+                assert(span.at(next * PAGE, 4) =~= span.bytes().take(4));
+                assert((next * PAGE) / 16 == p * 256 && p * 256 < before.len() / 16) by (nonlinear_arith)
+                    requires p == next, p * 4096 + 4096 <= before.len();
+                assert(claims.taken(p * 256) && !before.taken(p * 256));
+                lemma_walk(list, free, before, *claims, header.id(), p, span);
+                list = list.push(p);
+                free.tracked_insert(p, span);
+            }
+            next = u64::from(after);
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.list = Ghost(list);
+            tracked_swap(self.free.borrow_mut(), &mut free);
+            if next == 0 {
+                assert forall|j: int| 0 <= j < list.len() implies #[trigger] list[j] != 0
+                    && link(self.free@[list[j]]) == next_of(list, j) by {
+                }
+            }
+        }
+        next == 0
     }
 }
 

@@ -2,8 +2,14 @@
 //! table.
 //!
 //! Layers, each using only those before it: `span` (the proofs' tokens), `bytes` (the memory:
-//! only the [`Memory`] contract it states is trusted), `header`, `pages`, then `slabs` and `nodes`
-//! side by side.
+//! only the [`Memory`] contract it states is trusted), `claims` (the bytes a checked open has
+//! handed out), `header`, `pages`, then `slabs` and `nodes` side by side.
+//!
+//! A store opens two ways. [`Store::open`] takes back what [`Store::into_memory`] saved, as its
+//! precondition, and checks only the header. [`Store::open_checked`] takes nothing on trust: it
+//! cuts every part's tokens from the one token of the whole memory as it reads the free lists and
+//! the node table, refusing any part that overlaps another, so the store it opens is proved well
+//! formed for any bytes the memory holds.
 
 use crate::error::{Error, OpenError};
 use bytes::Bytes;
@@ -11,6 +17,7 @@ use bytes::Bytes;
 use bytes::MEMORY_PAGE;
 #[cfg(verus_keep_ghost)]
 use bytes::view;
+use claims::Claims;
 use header::Header;
 #[cfg(verus_keep_ghost)]
 use header::field;
@@ -45,6 +52,7 @@ macro_rules! erased {
 }
 
 mod bytes;
+mod claims;
 mod header;
 mod nodes;
 mod open;
@@ -222,6 +230,81 @@ impl<M: Memory> Store<M> {
             slabs,
             nodes,
         })
+    }
+
+    /// Opens the store in `memory` with nothing taken on trust: every structure is read and
+    /// checked, so that what is opened is proved well formed. Reading every table and free list
+    /// page, it costs time in their number, and one byte of the heap for every 128 of the memory
+    /// while it runs.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenError::NotAGraph`] when the memory does not start with a store's header,
+    /// [`OpenError::Corrupt`] when its fields contradict each other or the memory's size, or its
+    /// free lists or node table name bytes twice, the header, or past the memory.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Ok(store) ==> store.wf(),
+    ))]
+    pub(crate) fn open_checked(memory: M) -> Result<Self, OpenError> {
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
+        let bytes = Bytes::new(memory);
+        let len = bytes.len();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(len % claims::WORD_BYTES == 0) by (nonlinear_arith)
+                requires len % 65536 == 0;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(whole)))]
+        let mut claims = Claims::new(len);
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(first)))]
+        let claimed = claims.claim(0, PAGE);
+        if !claimed {
+            return Err(OpenError::NotAGraph);
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
+        let header = Header::adopt();
+        if header.magic(&bytes) != header::MAGIC {
+            return Err(OpenError::NotAGraph);
+        }
+        open::check(&bytes)?;
+        let (pages, slabs, nodes) =
+            Self::check_parts(&bytes, &header, &mut claims).ok_or(OpenError::Corrupt)?;
+        Ok(Self {
+            bytes,
+            header,
+            pages,
+            slabs,
+            nodes,
+        })
+    }
+
+    /// The page and slab allocators and the node table of a memory opened with nothing saved,
+    /// as [`Self::open_checked`] reads them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            header.wf(),
+            bytes.serves(header.id()),
+            old(claims).wf(),
+            old(claims).id() == header.id(),
+            old(claims).len() == bytes.backed(),
+        ensures
+            r matches Some((pages, slabs, nodes)) ==> {
+                &&& pages.inner_wf(header, bytes.backed())
+                &&& slabs.wf(header)
+                &&& nodes.wf(header)
+                &&& nodes.settled()
+            },
+    ))]
+    fn check_parts(
+        bytes: &Bytes<M>,
+        header: &Header,
+        claims: &mut Claims,
+    ) -> Option<(Pages, Slabs, Nodes)> {
+        let pages = Pages::check(bytes, header, claims)?;
+        let slabs = Slabs::check(bytes, header, claims)?;
+        let nodes = Nodes::check(bytes, header, claims)?;
+        Some((pages, slabs, nodes))
     }
 
     /// The memory back, and what the store saves of itself to reopen it ([`Self::open`]).

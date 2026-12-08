@@ -91,7 +91,7 @@ impl Span {
     }
 
     /// The token's parts: its range and its piece.
-    proof fn into_parts(tracked self) -> (tracked r: (Ghost<nat>, Ghost<nat>, GhostSubmap<nat, u8>))
+    pub(crate) proof fn into_parts(tracked self) -> (tracked r: (Ghost<nat>, Ghost<nat>, GhostSubmap<nat, u8>))
         ensures
             r.0@ == self.start(),
             r.1@ == self.bytes().len(),
