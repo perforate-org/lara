@@ -29,12 +29,16 @@
 mod edits;
 mod grow;
 #[cfg(verus_keep_ghost)]
+mod held;
+#[cfg(verus_keep_ghost)]
 mod model;
 #[cfg(verus_keep_ghost)]
 mod regroup;
 #[cfg(verus_keep_ghost)]
 mod shape;
 
+#[cfg(verus_keep_ghost)]
+use super::array::{array_edges, array_ok, arrays_of, cap_of, extent_set, lemma_arrays};
 use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
 use super::fence::{
@@ -42,38 +46,55 @@ use super::fence::{
     lemma_walk_finds,
 };
 #[cfg(verus_keep_ghost)]
+use super::head::FULL;
+#[cfg(verus_keep_ghost)]
 use super::merge::{
     ascending, by_target, copied, holds, in_order, indices, key_of, lemma_key, lemma_map_multiset,
     named,
 };
-use super::run::{append_at, remove_at};
+use super::run::{self, append_at, remove_at};
 #[cfg(verus_keep_ghost)]
 use super::run::{
-    kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of, zip,
+    edge_at, kept_outside, lemma_arrays_prefix, lemma_read_key, lemma_same_edges, lemma_zip,
+    run_edges, run_of, vals_of, zip,
 };
 use super::search::{lower_bound, word};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
 use super::{
-    Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, index,
-    merge, page_of, shift,
+    Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, Want,
+    index, merge, page_of, shift,
 };
 #[cfg(verus_keep_ghost)]
-use super::{page_spec, records_kept};
+use super::{
+    Head, Place, changed, in_place, lemma_changed, lemma_saved_apart, page_spec, records_kept, sits,
+};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
 use crate::le;
 #[cfg(verus_keep_ghost)]
 use crate::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
-use crate::store::{Class, PAGE, Store};
+#[cfg(verus_keep_ghost)]
+use crate::store::{NODE_RECORD, size_of};
+use crate::store::{PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use edits::*;
-use grow::insert_in_hub;
+#[cfg(verus_keep_ghost)]
+use grow::*;
+use grow::{insert_in_hub, new_hub};
+#[cfg(verus_keep_ghost)]
+use held::*;
+#[cfg(verus_keep_ghost)]
+pub(super) use held::{
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_wide, lemma_spot_in, spot_edge,
+};
 use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+pub(super) use model::leaf_cap_of;
 #[cfg(verus_keep_ghost)]
 use model::*;
 #[cfg(verus_keep_ghost)]
@@ -433,33 +454,50 @@ impl Entry {
     }
 }
 
-/// Whether the hub under `top` can take a leaf more: its root has room for a directory more.
-pub(super) fn has_room<M: Memory>(store: &Store<M>, top: u64) -> bool {
+/// Whether the hub under `top`, of `edges` edges, can take an edge more: it can count one more,
+/// and its root has room for a directory more.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(top as int, 4),
+    ensures
+        r == (edges < u32::MAX && (level_of(word_of(store, top as int)) == 0
+            || count_of(word_of(store, top as int)) < DIRECTORY_MAX)),
+))]
+fn has_room<M: Memory>(store: &Store<M>, top: u64, edges: u32) -> bool {
     let (count, level) = header(store, top);
-    level == 0 || count < DIRECTORY_MAX
+    edges < u32::MAX && (level == 0 || count < DIRECTORY_MAX)
 }
 
-/// Where an edge to `target` is in the hub under `top`, if there is one.
+/// Where an edge `want` admits to `target` is in the hub under `top`, if there is one.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
     requires
         store.wf(),
         hub_ok(store, top as int, count, width),
+        want.wide(width),
     ensures
         match r {
             Some(Spot::Leaf { directory, entry, leaf, index }) => {
                 let e = entry_in(store, directory as int, entry as int);
                 &&& e.leaf == leaf
                 &&& index < e.sorted + e.tail
-                &&& leaf_edges(store, e, width)[index as int].0 == target
+                &&& want.admits(leaf_edges(store, e, width)[index as int], target)
                 &&& exists|i: int| 0 <= i < hub_leaves(store, top as int).len() && #[trigger] hub_leaves(store, top as int)[i] == e
+                &&& leads_to(store, top as int, directory, entry)
             },
             Some(Spot::Index(_)) => false,
             None => forall|i: int| 0 <= i < hub_leaves(store, top as int).len()
-                ==> !(#[trigger] hub_targets(store, top as int, width)[i]).contains(target),
+                ==> #[trigger] lacks_wanted(store, hub_leaves(store, top as int)[i], width, want, target),
         },
 ))]
-pub(super) fn find<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Option<Spot> {
+pub(super) fn find<M: Memory>(
+    store: &Store<M>,
+    top: u64,
+    target: u32,
+    want: Want<'_>,
+) -> Option<Spot> {
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(count), Ghost(width));
     let mut path = Path::to(store, top, target);
@@ -472,13 +510,14 @@ pub(super) fn find<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Option
         invariant
             store.wf(),
             hub_ok(store, t, count, width),
+            want.wide(width),
             t == top,
             path_ok(store, t, path),
             leaf_for(hub_fences(store, t), target, k),
             path_pos(store, t, path) <= k,
             forall|j: int| path_pos(store, t, path) < j <= k ==> {
                 &&& hub_fences(store, t)[j] == target
-                &&& !(#[trigger] hub_targets(store, t, width)[j]).contains(target)
+                &&& #[trigger] lacks_wanted(store, hub_leaves(store, t)[j], width, want, target)
             },
         decreases path_pos(store, t, path),
     ))]
@@ -494,8 +533,12 @@ pub(super) fn find<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Option
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(width));
-        let found = find_in_leaf(store, &entry, target);
+        let found = find_in_leaf(store, &entry, target, want);
         if let Some(index) = found {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_leads_to(store, t, path);
+            }
             return Some(Spot::Leaf {
                 directory: path.directory,
                 entry: path.leaf,
@@ -505,23 +548,20 @@ pub(super) fn find<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Option
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            let targets = hub_targets(store, t, width);
-            assert(targets[pos] =~= leaf_edges(store, entry, width).map_values(|x: (u32, Seq<u8>)| x.0));
-            if targets[pos].contains(target) {
-                let k2 = choose|k2: int| 0 <= k2 < targets[pos].len() && targets[pos][k2] == target;
-                assert(leaf_edges(store, entry, width)[k2].0 == target);
-            }
+            assert(hub_leaves(store, t)[pos] == entry);
+            assert(lacks_wanted(store, hub_leaves(store, t)[pos], width, want, target));
             assert(hub_fences(store, t)[pos] == entry.fence);
         }
         if entry.fence != target {
             #[cfg(verus_keep_ghost)]
             proof! {
-                let (fences, targets) = (hub_fences(store, t), hub_targets(store, t, width));
-                assert forall|m: int| 0 <= m < hub_leaves(store, t).len() implies !(#[trigger] targets[m]).contains(target) by {
-                    if targets[m].contains(target) {
-                        lemma_walk_finds(fences, targets, target, k, m);
+                assert forall|m: int| 0 <= m < hub_leaves(store, t).len()
+                    implies #[trigger] lacks_wanted(store, hub_leaves(store, t)[m], width, want, target) by {
+                    if !lacks_wanted(store, hub_leaves(store, t)[m], width, want, target) {
+                        lemma_wanted_targets(store, t, width, want, target, m);
+                        lemma_walk_finds(hub_fences(store, t), hub_targets(store, t, width), target, k, m);
                         if m < pos {
-                            assert(fences[pos] == target);
+                            assert(hub_fences(store, t)[pos] == target);
                         }
                     }
                 }
@@ -534,10 +574,11 @@ pub(super) fn find<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Option
         let Some(earlier) = back else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                let (fences, targets) = (hub_fences(store, t), hub_targets(store, t, width));
-                assert forall|m: int| 0 <= m < hub_leaves(store, t).len() implies !(#[trigger] targets[m]).contains(target) by {
-                    if targets[m].contains(target) {
-                        lemma_walk_finds(fences, targets, target, k, m);
+                assert forall|m: int| 0 <= m < hub_leaves(store, t).len()
+                    implies #[trigger] lacks_wanted(store, hub_leaves(store, t)[m], width, want, target) by {
+                    if !lacks_wanted(store, hub_leaves(store, t)[m], width, want, target) {
+                        lemma_wanted_targets(store, t, width, want, target, m);
+                        lemma_walk_finds(hub_fences(store, t), hub_targets(store, t, width), target, k, m);
                     }
                 }
             }
@@ -589,19 +630,31 @@ pub(super) fn each_leaf<M: Memory>(
     requires
         store.wf(),
         leaf_ok(store, *entry, width),
+        want.wide(width),
     ensures
         match r {
-            Some(i) => i < entry.sorted + entry.tail && leaf_edges(store, *entry, width)[i as int].0 == target,
+            Some(i) => i < entry.sorted + entry.tail && want.admits(leaf_edges(store, *entry, width)[i as int], target),
             None => forall|k: int| 0 <= k < entry.sorted + entry.tail
-                ==> #[trigger] leaf_edges(store, *entry, width)[k].0 != target,
+                ==> !want.admits(#[trigger] leaf_edges(store, *entry, width)[k], target),
         },
 ))]
-fn find_in_leaf<M: Memory>(store: &Store<M>, entry: &Entry, target: u32) -> Option<u32> {
+fn find_in_leaf<M: Memory>(
+    store: &Store<M>,
+    entry: &Entry,
+    target: u32,
+    want: Want<'_>,
+) -> Option<u32> {
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_leaf(width, (entry.sorted + entry.tail) as int);
         assert forall|a: nat| entry.leaf <= a < entry.leaf + 4 * (entry.sorted + entry.tail)
             implies #[trigger] store.owned().dom().contains(a) by {}
+    }
+    if let Want::Edge(value) = want {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(width));
+        let found = find_edge_in_leaf(store, entry, target, value);
+        return found;
     }
     let i = lower_bound(store, entry.leaf, entry.sorted, target);
     if i < entry.sorted && word(store, entry.leaf + u64::from(i) * 4) == target {
@@ -650,6 +703,54 @@ fn find_in_leaf<M: Memory>(store: &Store<M>, entry: &Entry, target: u32) -> Opti
         assert(key_of(bytes@, found as int) == word_of(store, from + 4 * found));
     }
     Some(entry.sorted + found as u32)
+}
+
+/// The index of an edge to `target` carrying `value` in the leaf of `entry`, if there is one.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
+    requires
+        store.wf(),
+        leaf_ok(store, *entry, width),
+        value@.len() == width,
+    ensures
+        match r {
+            Some(i) => i < entry.sorted + entry.tail && leaf_edges(store, *entry, width)[i as int] == (target, value@),
+            None => forall|k: int| 0 <= k < entry.sorted + entry.tail
+                ==> #[trigger] leaf_edges(store, *entry, width)[k] != (target, value@),
+        },
+))]
+fn find_edge_in_leaf<M: Memory>(
+    store: &Store<M>,
+    entry: &Entry,
+    target: u32,
+    value: &[u8],
+) -> Option<u32> {
+    let arrays = (entry.leaf, values_of(entry.leaf, value.len()));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_leaf_arrays(store, *entry, width);
+        lemma_arrays_prefix(store, arrays, (entry.sorted + entry.tail) as int, entry.sorted as int, width);
+    }
+    if let Some(k) = run::find_edge(store, arrays, entry.sorted, target, value) {
+        return Some(k);
+    }
+    let found = run::seek_edge(
+        store,
+        arrays,
+        (entry.sorted, entry.sorted + entry.tail),
+        target,
+        value,
+    );
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if found.is_none() {
+            assert forall|k: int| 0 <= k < entry.sorted + entry.tail
+                implies #[trigger] leaf_edges(store, *entry, width)[k] != (target, value@) by {
+                assert(leaf_edges(store, *entry, width)[k] == edge_at(store, arrays, k, width));
+            }
+        }
+    }
+    found
 }
 
 /// The first of the `n` targets in `bytes` equal to `target`, if one is.
@@ -708,46 +809,218 @@ fn tail_word(bytes: &[u8; TAIL_BYTES], k: usize) -> u32 {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const TAIL_BYTES: usize = 256;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
-    /// Copies the `n` edges of the array whose targets are at `at` and values at `values` into a
-    /// hub of one leaf.
+    /// Copies the edges of an array, whose values start at `values`, into a hub of one leaf and
+    /// gives the array's extent back, leaving the head unsaved.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+            old(store).spare() >= 2,
+            old(scratch).ready(),
+            width <= MAX_WIDTH,
+            old(self).head_of().fits(old(self).place_of().slot_of()),
+            array_ok(old(store), old(self).head_of(), width as int),
+            values == arrays_of(old(self).head_of(), width as int).1,
+        ensures
+            final(self).place_of() == old(self).place_of(),
+            final(self).head_of().spec_key() == old(self).head_of().spec_key(),
+            final(self).head_of().fits(final(self).place_of().slot_of()),
+            final(self).head_of().tier matches Tier::Hub { count, .. }
+                && old(self).head_of().tier matches Tier::Array { count: n, .. } && count == n,
+            hub_held(final(store), final(self).head_of(), width as int),
+            hub_roomy(final(store), final(self).head_of()),
+            hub_edges_of(final(store), final(self).head_of(), width as int)
+                == array_edges(old(store), old(self).head_of(), width as int),
+            final(store).wf(),
+            final(store).id() == old(store).id(),
+            final(store).spare() + 2 >= old(store).spare(),
+            records_kept(final(store), old(store)),
+            final(scratch).ready(),
+            forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !extent_set(old(self).head_of()).contains(a)
+                ==> final(store).owned().contains_key(a) && final(store).owned()[a] == old(store).owned()[a],
+            forall|a: nat| #[trigger] final(store).owned().contains_key(a) && !old(store).owned().contains_key(a)
+                ==> hub_set(final(store), final(self).head_of()).contains(a),
+            forall|a: nat| #[trigger] hub_set(final(store), final(self).head_of()).contains(a)
+                ==> !old(store).owned().contains_key(a),
+    ))]
     pub(super) fn make_hub<M: Memory>(
         &mut self,
         store: &mut Store<M>,
         scratch: &mut Scratch,
-        (at, array_values, n): (u64, u64, u32),
+        values: u64,
         width: usize,
     ) {
-        let leaf = store.take(Class::PAGE);
-        let directory = store.take(Class::PAGE);
-        let len = index(n);
-        if let Some(bytes) = scratch.one.get_mut(..len * 4) {
-            store.read(at, bytes);
-            store.write(leaf, bytes);
+        let Tier::Array { count, class, at } = self.head.tier else {
+            return;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = self.head;
+            let ghost w = width as int;
         }
-        if width > 0
-            && let Some(bytes) = scratch.one.get_mut(..len * width)
-        {
-            store.read(array_values, bytes);
-            store.write(values_of(leaf, width), bytes);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            was.lemma_array(self.place.slot_of(), Width::of_size(0));
+            class.lemma_valid();
+            lemma_arrays(store, was, w, count as int);
+            let size = size_of(class.id()) as int;
+            assert(cap_of(class.id(), w) <= leaf_cap_of(w)) by (nonlinear_arith)
+                requires size <= 4096, size >= 0, w >= 0, cap_of(class.id(), w) == size / (4 + w),
+                    leaf_cap_of(w) == 4096int / (4 + w);
         }
-        let fence = word(store, leaf);
-        set_header(store, directory, 1, 0);
-        Entry {
-            fence,
-            leaf,
-            sorted: n,
-            tail: 0,
+        let n = u32::from(count);
+        let directory = new_hub(store, scratch, (at, values), n, width);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost made = *store;
+            let ghost pages = hub_pages(store, directory as int);
         }
-        .write(store, directory, 0);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_pages_placed(store, directory as int);
+            lemma_page_ok(store, directory as int, n as int, w, 0);
+            lemma_pages(store, directory as int, n as int, w);
+            store.lemma_bounded(directory as int, PAGE as int);
+            assert(directory / PAGE <= u32::MAX) by (nonlinear_arith)
+                requires directory + 4096 < 0x1000_0000_0000;
+            assert forall|x: nat| #[trigger] extent_set(was).contains(x) implies !pages_set(pages).contains(x) by {
+                assert(old(store).owned().dom().contains(x));
+                if pages_set(pages).contains(x) {
+                    let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < pages[i] + PAGE;
+                    assert(fresh_off(old(store), pages[i]));
+                }
+            }
+            assert forall|x: nat| at <= x < at + size_of(class.id()) implies #[trigger] store.owned().dom().contains(x) by {
+                assert(old(store).owned().dom().contains(x));
+            }
+        }
+        store.give(class, at);
         self.head.tier = Tier::Hub {
             count: n,
             directory,
         };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place.slot_of();
+            self.head.lemma_hub(slot);
+            assert(store.owned() =~= made.owned().remove_keys(extent_set(was)));
+            lemma_hub_given(store, &made, (directory as int, n as int, w), extent_set(was));
+            assert forall|x: nat| directory <= x < directory + 4 implies #[trigger] pages_set(pages).contains(x) by {
+                assert(pages[0] <= x < pages[0] + PAGE);
+            }
+            assert(bytes_of(store.owned(), directory as nat, 4) =~= bytes_of(made.owned(), directory as nat, 4));
+            assert forall|a: nat| #[trigger] hub_set(store, self.head).contains(a) implies !old(store).owned().contains_key(a) by {
+                let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= a < pages[i] + PAGE;
+                assert(fresh_off(old(store), pages[i]));
+            }
+            assert forall|a: nat| #[trigger] store.owned().contains_key(a) && !old(store).owned().contains_key(a)
+                implies hub_set(store, self.head).contains(a) by {
+                assert(made.owned().contains_key(a));
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
+    /// Where an edge `want` admits to `target` is in a hub, if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
+        requires
+            store.wf(),
+            hub_held(store, self.head_of(), width),
+            want.wide(width),
+        ensures
+            match r {
+                Some(spot) => {
+                    &&& hub_spot(store, self.head_of(), spot)
+                    &&& want.admits(spot_edge(store, spot, width), target)
+                    &&& hub_edges_of(store, self.head_of(), width).contains(spot_edge(store, spot, width))
+                },
+                None => forall|k: int| 0 <= k < hub_edges_of(store, self.head_of(), width).len()
+                    ==> !want.admits(#[trigger] hub_edges_of(store, self.head_of(), width)[k], target),
+            },
+    ))]
+    #[inline]
+    pub(super) fn find_hub<M: Memory>(
+        &self,
+        store: &Store<M>,
+        target: u32,
+        want: Want<'_>,
+    ) -> Option<Spot> {
+        let Tier::Hub { directory, .. } = self.head.tier else {
+            return None;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost count = match self.head.tier {
+                Tier::Hub { count, .. } => count as int,
+                _ => 0,
+            };
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(count), Ghost(width));
+        let found = find(store, directory, target, want);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            match found {
+                Some(spot) => lemma_spot_held(store, directory as int, spot, width),
+                None => lemma_none_held(store, directory as int, width, want, target),
+            }
+        }
+        found
+    }
+
+    /// Whether a hub can count an edge more and take a leaf more.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
+        requires
+            store.wf(),
+            hub_held(store, self.head_of(), width),
+        ensures
+            r == hub_roomy(store, self.head_of()),
+    ))]
+    pub(super) fn hub_room<M: Memory>(&self, store: &Store<M>) -> bool {
+        let Tier::Hub { count, directory } = self.head.tier else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_page_ok(store, directory as int, count as int, width, 0);
+            lemma_pages(store, directory as int, count as int, width);
+        }
+        has_room(store, directory, count)
     }
 
     /// Inserts into the tail of the leaf where `target` belongs, making room first when the
     /// leaf is full.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 3,
+            old(scratch).ready(),
+            sits(old(store), node, old(self).place_of()),
+            old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
+            old(self).head_of().fits(old(self).place_of().slot_of()),
+            hub_held(old(store), old(self).head_of(), value@.len() as int),
+            hub_roomy(old(store), old(self).head_of()),
+            forall|x: nat| #[trigger] hub_set(old(store), old(self).head_of()).contains(x)
+                ==> !in_place(old(self).place_of(), x as int),
+        ensures
+            final(self).place_of() == old(self).place_of(),
+            final(self).head_of().spec_key() == old(self).head_of().spec_key(),
+            final(self).head_of().fits(final(self).place_of().slot_of()),
+            hub_held(final(store), final(self).head_of(), value@.len() as int),
+            forall|x: nat| #[trigger] hub_set(final(store), final(self).head_of()).contains(x)
+                ==> !in_place(final(self).place_of(), x as int),
+            changed(final(store), old(store), node, *final(self), hub_set(final(store), final(self).head_of())),
+            hub_set(old(store), old(self).head_of()).subset_of(hub_set(final(store), final(self).head_of())),
+            forall|x: nat| #[trigger] hub_set(final(store), final(self).head_of()).contains(x)
+                ==> hub_set(old(store), old(self).head_of()).contains(x) || !old(store).owned().contains_key(x),
+            final(store).spare() + 3 >= old(store).spare(),
+            final(scratch).ready(),
+            hub_edges_of(final(store), final(self).head_of(), value@.len() as int).to_multiset()
+                == hub_edges_of(old(store), old(self).head_of(), value@.len() as int).to_multiset().insert((target, value@)),
+    ))]
     pub(super) fn insert_hub<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -758,16 +1031,77 @@ impl Bucket {
         let Tier::Hub { count, directory } = self.head.tier else {
             return;
         };
-        let directory = insert_in_hub(store, scratch, directory, (target, value));
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = self.head;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(count as int));
+        let grown = insert_in_hub(store, scratch, directory, (target, value));
         self.head.tier = Tier::Hub {
             count: count + 1,
-            directory,
+            directory: grown,
         };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *store;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place.slot_of();
+            was.lemma_hub(slot);
+            self.head.lemma_hub(slot);
+            store.lemma_bounded(grown as int, PAGE as int);
+            assert(grown / PAGE <= u32::MAX) by (nonlinear_arith)
+                requires grown + 4096 < 0x1000_0000_0000;
+            assert(hub_set(old(store), was) == pages_set(hub_pages(old(store), directory as int)));
+            lemma_grown_place(&mid, old(store), (grown as int, directory as int), self.place);
+            if let Place::Listed { at } = self.place {
+                reveal(hub_grown);
+                assert forall|i: nat| at <= i < at + FULL implies #[trigger] mid.owned().dom().contains(i) by {
+                    assert(old(store).owned().dom().contains(i));
+                }
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
         self.save(store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w = value@.len() as int;
+            let region = hub_set(&mid, self.head);
+            lemma_saved_apart(store, &mid, node, *self, region);
+            lemma_hub_apart(store, &mid, (grown as int, count + 1, w));
+            lemma_changed(store, &mid, old(store), node, *self, region);
+        }
     }
 
     /// Removes the edge at `spot`: a tail edge is replaced by the tail's last, a sorted one closes
     /// the gap.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
+        requires
+            old(store).wf(),
+            old(scratch).ready(),
+            sits(old(store), node, old(self).place_of()),
+            old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
+            old(self).head_of().fits(old(self).place_of().slot_of()),
+            hub_held(old(store), old(self).head_of(), width.size() as int),
+            hub_spot(old(store), old(self).head_of(), spot),
+            forall|x: nat| #[trigger] hub_set(old(store), old(self).head_of()).contains(x)
+                ==> !in_place(old(self).place_of(), x as int),
+        ensures
+            final(self).place_of() == old(self).place_of(),
+            final(self).head_of().spec_key() == old(self).head_of().spec_key(),
+            final(self).head_of().fits(final(self).place_of().slot_of()),
+            hub_held(final(store), final(self).head_of(), width.size() as int),
+            hub_set(final(store), final(self).head_of()) == hub_set(old(store), old(self).head_of()),
+            changed(final(store), old(store), node, *final(self), hub_set(old(store), old(self).head_of())),
+            final(store).spare() == old(store).spare(),
+            final(scratch).ready(),
+            hub_edges_of(final(store), final(self).head_of(), width.size() as int).to_multiset()
+                == hub_edges_of(old(store), old(self).head_of(), width.size() as int).to_multiset()
+                    .remove(spot_edge(old(store), spot, width.size() as int)),
+    ))]
     pub(super) fn remove_hub<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -790,7 +1124,21 @@ impl Bucket {
         else {
             return;
         };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = self.head;
+            let ghost w = width.size() as int;
+            let ghost path: Path = choose|p: Path| path_ok(store, top as int, p) && p.directory == directory && p.leaf == i;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let p = lemma_path_of(store, top as int, directory, i);
+            assert(path_ok(store, top as int, p) && p.directory == directory && p.leaf == i);
+            lemma_path(store, top as int, count as int, w, path);
+        }
         let mut entry = Entry::read(store, directory, i);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(top as int), Ghost(count as int), Ghost(path));
         remove_in_leaf(
             store,
             scratch,
@@ -802,7 +1150,108 @@ impl Bucket {
             count: count - 1,
             directory: top,
         };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *store;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place.slot_of();
+            was.lemma_hub(slot);
+            self.head.lemma_hub(slot);
+            let region = hub_set(old(store), was);
+            lemma_pages_placed(old(store), top as int);
+            assert forall|x: nat| #[trigger] old(store).owned().contains_key(x) && !region.contains(x) && !in_place(self.place, x as int)
+                implies mid.owned().contains_key(x) && mid.owned()[x] == old(store).owned()[x] by {
+                assert(old(store).owned().dom().contains(x));
+            }
+            assert forall|x: nat| #[trigger] mid.owned().contains_key(x) && !old(store).owned().contains_key(x)
+                implies region.contains(x) by {
+                assert(mid.owned().dom().contains(x));
+            }
+            if let Place::Listed { at } = self.place {
+                assert forall|k: nat| at <= k < at + FULL implies #[trigger] mid.owned().dom().contains(k) by {
+                    assert(old(store).owned().dom().contains(k));
+                }
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
         self.save(store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let region = hub_set(old(store), was);
+            assert(hub_set(&mid, self.head) == region);
+            lemma_saved_apart(store, &mid, node, *self, region);
+            lemma_hub_apart(store, &mid, (top as int, count - 1, w));
+            lemma_changed(store, &mid, old(store), node, *self, region);
+        }
+    }
+}
+
+/// Reads the value of the edge at `spot` of the hub of `head` into `out`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(head): Ghost<Head>, Ghost(width): Ghost<int>
+    requires
+        store.wf(),
+        hub_held(store, head, width),
+        hub_spot(store, head, spot),
+        old(out)@.len() == width,
+    ensures
+        final(out)@ == spot_edge(store, spot, width).1,
+))]
+pub(super) fn read_spot<M: Memory>(store: &Store<M>, spot: Spot, out: &mut [u8]) {
+    let Spot::Leaf { leaf, index, .. } = spot else {
+        return;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_spot_leaf(store, head, spot, width);
+    }
+    store.read(value_at(leaf, index, out.len()), out);
+}
+
+/// Writes `value` to the edge at `spot` of the hub of `head`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(head): Ghost<Head>, Ghost(width): Ghost<int>
+    requires
+        old(store).wf(),
+        hub_held(old(store), head, width),
+        hub_spot(old(store), head, spot),
+        value@.len() == width,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        hub_held(final(store), head, width),
+        hub_set(final(store), head) == hub_set(old(store), head),
+        final(store).owned().dom() == old(store).owned().dom(),
+        forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !hub_set(old(store), head).contains(a)
+            ==> final(store).owned()[a] == old(store).owned()[a],
+        hub_edges_of(final(store), head, width).to_multiset()
+            == hub_edges_of(old(store), head, width).to_multiset()
+                .remove(spot_edge(old(store), spot, width))
+                .insert((spot_edge(old(store), spot, width).0, value@)),
+))]
+pub(super) fn write_spot<M: Memory>(store: &mut Store<M>, spot: Spot, value: &[u8]) {
+    let Spot::Leaf { leaf, index, .. } = spot else {
+        return;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost path = lemma_spot_leaf(store, head, spot, width);
+    }
+    store.write(value_at(leaf, index, value.len()), value);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if let Tier::Hub { count, directory: top } = head.tier {
+            let hub = (top as int, count as int, width);
+            lemma_leaf_set(store, old(store), hub, (path, index as int), value@);
+            lemma_pages_placed(old(store), top as int);
+            assert forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !hub_set(old(store), head).contains(a)
+                implies store.owned()[a] == old(store).owned()[a] by {}
+        }
     }
 }
 

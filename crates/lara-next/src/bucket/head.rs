@@ -504,6 +504,23 @@ impl Head {
             self.held(slot, width) == (Held::Other { head: self }),
     {
     }
+
+    /// What a hub's head is: of its key; fitting a slot when its directory is page-aligned below
+    /// 2^32 pages; laid out in any slot, and holding itself.
+    pub(in crate::bucket) proof fn lemma_hub(self, slot: Slot)
+        requires
+            self.tier is Hub,
+        ensures
+            self.spec_key() == self.key,
+            self.tier matches Tier::Hub { directory, .. } && (self.fits(slot) <==> {
+                &&& self.key.label_of().number() < LABELS
+                &&& directory % PAGE == 0
+                &&& directory / PAGE <= u32::MAX as u64
+            }),
+            forall|width: Width| #[trigger] self.laid(slot, width),
+            forall|width: Width| #[trigger] self.held(slot, width) == (Held::Other { head: self }),
+    {
+    }
 }
 
 /// What any head written in `bytes` says about them: the checks [`Head::decode`] makes pass.
@@ -941,7 +958,7 @@ mod tests {
                 key: key(2047, Direction::Out),
                 tier: Tier::Array {
                     count: 256,
-                    class: Class::PAGE,
+                    class: Class::page(),
                     at: 0xFFFF_FFFF * PAGE,
                 },
             },

@@ -993,4 +993,175 @@ pub(in crate::bucket) proof fn lemma_split_for(fences: Seq<u32>, t: u32, k: int,
     }
 }
 
+/// Twelve bytes are the bytes of the entry they hold.
+pub(super) proof fn lemma_entry_bytes(bytes: Seq<u8>)
+    requires
+        bytes.len() == ENTRY,
+    ensures
+        entry_bytes(entry_of(bytes)) == bytes,
+{
+    lemma_u32();
+    le::lemma_u16();
+    let e = entry_of(bytes);
+    let page = u32_of(bytes.subrange(4, 8));
+    assert((page as int * 4096) / 4096 == page as int) by (nonlinear_arith)
+        requires 0 <= page as int;
+    assert(page_spec(e.leaf) == page);
+    assert(e.sorted as u16 == u16_of(bytes.subrange(8, 10)));
+    assert(e.tail as u16 == u16_of(bytes.subrange(10, 12)));
+    assert(bytes =~= bytes.subrange(0, 4) + bytes.subrange(4, 8) + bytes.subrange(8, 10) + bytes.subrange(10, 12));
+}
+
+/// What [`lemma_leaf_set`] asks: a write of `value` over value `at.1` of the leaf of `at.0`.
+pub(super) open spec fn leaf_set<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int), value: Seq<u8>) -> bool {
+    &&& hub_ok(before, hub.0, hub.1, hub.2)
+    &&& path_ok(before, hub.0, at.0)
+    &&& 0 <= at.1 < entry_in(before, at.0.directory as int, at.0.leaf as int).sorted
+        + entry_in(before, at.0.directory as int, at.0.leaf as int).tail
+    &&& value.len() == hub.2
+    &&& after.owned() == placed_map(
+        before.owned(),
+        leaf_arrays(entry_in(before, at.0.directory as int, at.0.leaf as int).leaf, hub.2).1 + hub.2 * at.1,
+        value,
+    )
+}
+
+/// The leaf after [`leaf_set`]: right, its edge's value replaced, and the only page written.
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+proof fn lemma_set_leaf<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int), value: Seq<u8>)
+    requires
+        leaf_set(after, before, hub, at, value),
+    ensures
+        entry_fits(entry_in(before, at.0.directory as int, at.0.leaf as int)),
+        leaf_ok(after, entry_in(before, at.0.directory as int, at.0.leaf as int), hub.2),
+        leaf_edges(after, entry_in(before, at.0.directory as int, at.0.leaf as int), hub.2)
+            == leaf_edges(before, entry_in(before, at.0.directory as int, at.0.leaf as int), hub.2).update(
+                at.1,
+                (leaf_edges(before, entry_in(before, at.0.directory as int, at.0.leaf as int), hub.2)[at.1].0, value),
+            ),
+        touched_leaf(
+            after,
+            before,
+            (
+                entry_in(before, at.0.directory as int, at.0.leaf as int).leaf as int,
+                at.0.directory as int,
+                at.0.leaf as int,
+            ),
+            entry_in(before, at.0.directory as int, at.0.leaf as int),
+        ),
+{
+    let top = hub.0;
+    let count = hub.1;
+    let w = hub.2;
+    let path = at.0;
+    let i = at.1;
+    let d = path.directory as int;
+    let l = path.leaf as int;
+    let e = entry_in(before, d, l);
+    let n = e.sorted + e.tail;
+    let arrays = leaf_arrays(e.leaf, w);
+    let t = arrays.0;
+    let v = arrays.1;
+    lemma_path(before, top, count, w, path);
+    lemma_entry_in_fits(before, d, l);
+    assert(leaf_ok(before, e, w));
+    lemma_leaf(w, n);
+    lemma_leaf_apart(before, hub, path);
+    assert(0 <= w * i && w * i + w <= w * n && 0 <= w * n) by (nonlinear_arith)
+        requires 0 <= w, 0 <= i < n;
+    assert(before.owns(t as int, 4 * n));
+    assert(w > 0 ==> before.owns(v as int, w * n));
+    crate::bucket::run::lemma_set_value(before, after, arrays, n, w, i, value);
+    let l0 = leaf_edges(before, e, w);
+    let l1 = leaf_edges(after, e, w);
+    assert(after.owned().dom() =~= before.owned().dom());
+    lemma_leaf_word(before, e, w);
+    lemma_leaf_word(after, e, w);
+    assert forall|a: int, b: int| 0 <= a <= b < e.sorted implies #[trigger] word_of(after, e.leaf + 4 * a) <= #[trigger] word_of(after, e.leaf + 4 * b) by {
+        assert(l1[a].0 == l0[a].0 && l1[b].0 == l0[b].0);
+        assert(word_of(before, e.leaf + 4 * a) <= word_of(before, e.leaf + 4 * b));
+    }
+    let entry = bytes_of(before.owned(), entry_spec(d, l) as nat, ENTRY as nat);
+    lemma_directory(before, top, count, w, path_r(path));
+    assert(entry_spec(d, l) + ENTRY <= d + PAGE);
+    let wat = v + w * i;
+    if w == 0 {
+        assert(after.owned() =~= before.owned());
+    } else {
+        let ea = entry_spec(d, l);
+        assert(e.leaf <= wat && wat + w <= e.leaf + PAGE);
+        if !(ea + ENTRY <= wat || wat + w <= ea) {
+            let p: nat = if ea <= wat { wat as nat } else { ea as nat };
+            assert(e.leaf <= p < e.leaf + PAGE);
+            assert(entry_set(d, l).contains(p));
+            assert(false);
+        }
+        lemma_outside(before.owned(), wat, value, ea, ENTRY as int);
+    }
+    lemma_entry_bytes(entry);
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(e.leaf <= a < e.leaf + PAGE)
+        && !entry_set(d, l).contains(a) implies after.owned()[a] == before.owned()[a] by {}
+}
+
+/// After [`leaf_set`] the hub is right, with the same pages, and the edge's value is replaced
+/// in its multiset.
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+pub(super) proof fn lemma_leaf_set<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int), value: Seq<u8>)
+    requires
+        leaf_set(after, before, hub, at, value),
+    ensures
+        hub_ok(after, hub.0, hub.1, hub.2),
+        hub_edges(after, hub.0, hub.2).to_multiset() == hub_edges(before, hub.0, hub.2).to_multiset()
+            .remove(leaf_edges(before, entry_in(before, at.0.directory as int, at.0.leaf as int), hub.2)[at.1])
+            .insert((leaf_edges(before, entry_in(before, at.0.directory as int, at.0.leaf as int), hub.2)[at.1].0, value)),
+        hub_frame(after, before, hub.0),
+        hub_pages(after, hub.0) == hub_pages(before, hub.0),
+{
+    let top = hub.0;
+    let count = hub.1;
+    let w = hub.2;
+    let path = at.0;
+    let i = at.1;
+    let e = entry_in(before, path.directory as int, path.leaf as int);
+    lemma_set_leaf(after, before, hub, at, value);
+    lemma_path(before, top, count, w, path);
+    lemma_touched_leaf(after, before, hub, path, e);
+    let pos = path_pos(before, top, path);
+    let l0 = leaf_edges(before, e, w);
+    let l1 = leaf_edges(after, e, w);
+    let fences = hub_fences(before, top);
+    let targets = hub_targets(before, top, w);
+    let news = l1.map_values(|x: (u32, Seq<u8>)| x.0);
+    assert(targets[pos] == l0.map_values(|x: (u32, Seq<u8>)| x.0));
+    assert(news =~= targets[pos]);
+    assert(targets.update(pos, news) =~= targets);
+    assert(fences.update(pos, e.fence) =~= fences);
+    lemma_leaf_rewrite(after, before, hub, path, e);
+    assert(hub_leaves(before, top)[pos] == e);
+    let m2 = hub_edges(after, top, w).to_multiset();
+    let m0 = hub_edges(before, top, w).to_multiset();
+    let old = l0[i];
+    let new = (l0[i].0, value);
+    let leaves = hub_leaves(before, top);
+    let seqs = leaves.map_values(|f: Entry| leaf_edges(before, f, w));
+    assert(seqs[pos] == l0);
+    assert(l0[i] == old);
+    assert(seqs[pos].contains(old));
+    lemma_flat_has(seqs, old);
+    assert(hub_edges(before, top, w).contains(old));
+    assert(m2 =~= m0.remove(old).insert(new)) by {
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        broadcast use vstd::multiset::group_multiset_axioms;
+        assert(l0.contains(old));
+        assert(m0.count(old) > 0);
+        assert(l1.to_multiset() == l0.to_multiset().insert(new).remove(old));
+        assert(m2.add(l0.to_multiset()) == m0.add(l1.to_multiset()));
+        assert forall|y: (u32, Seq<u8>)| #[trigger] m2.count(y) == m0.remove(old).insert(new).count(y) by {
+            assert(m2.add(l0.to_multiset()).count(y) == m0.add(l1.to_multiset()).count(y));
+            if y == old {
+                assert(l0.to_multiset().count(old) > 0);
+            }
+        }
+    }
+}
 } // verus!

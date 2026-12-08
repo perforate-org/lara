@@ -954,4 +954,72 @@ pub(in crate::bucket) proof fn lemma_cut_frame<M>(cut: &Store<M>, taken: &Store<
     }
 }
 
+/// A right hub whose pages are all kept is still right, with the same leaves, pages and edges.
+#[verifier::rlimit(40)]
+pub(in crate::bucket) proof fn lemma_hub_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int))
+    requires
+        hub_ok(before, hub.0, hub.1, hub.2),
+        forall|i: int| 0 <= i < hub_pages(before, hub.0).len()
+            ==> page_kept(after, before, #[trigger] hub_pages(before, hub.0)[i], Set::empty()),
+    ensures
+        hub_ok(after, hub.0, hub.1, hub.2),
+        hub_leaves(after, hub.0) == hub_leaves(before, hub.0),
+        hub_pages(after, hub.0) == hub_pages(before, hub.0),
+        hub_edges(after, hub.0, hub.2) == hub_edges(before, hub.0, hub.2),
+{
+    reveal(root_ok);
+    let (top, count, w) = hub;
+    let pages = hub_pages(before, top);
+    let ts = tables(before, top);
+    let leaves = hub_leaves(before, top);
+    lemma_pages(before, top, count, w);
+    lemma_tables(before, top, count, w);
+    assert(page_kept(after, before, pages[0], Set::empty()));
+    lemma_directory_kept(after, before, top);
+    let below = if level_of(word_of(before, top)) == 0 { 0 } else { ts.len() as int };
+    if level_of(word_of(before, top)) == 1 {
+        assert forall|k: int| 0 <= k < ts.len() implies #[trigger] tables(after, top)[k] == ts[k] by {
+            lemma_directory(before, top, count, w, k);
+            let d = directory_of(before, top, k);
+            assert(pages[1 + k] == d);
+            assert(page_kept(after, before, pages[1 + k], Set::empty()));
+            lemma_directory_kept(after, before, d);
+        }
+        assert forall|k: int| 0 <= k < ts.len() implies {
+            let d = #[trigger] table(after, top)[k].leaf as int;
+            &&& directory_ok(after, d)
+            &&& level_of(word_of(after, d)) == 0
+            &&& table(after, d) == table(before, d)
+        } by {
+            lemma_directory(before, top, count, w, k);
+            let d = directory_of(before, top, k);
+            assert(pages[1 + k] == d);
+            assert(page_kept(after, before, pages[1 + k], Set::empty()));
+            lemma_directory_kept(after, before, d);
+        }
+        assert forall|a: int, b: int| 0 <= a <= b < ts.len() implies
+            #[trigger] fence_of(after, top, a) <= #[trigger] fence_of(after, top, b) by {
+            assert(fence_of(before, top, a) <= fence_of(before, top, b));
+        }
+    }
+    assert(tables(after, top) =~= ts);
+    assert(hub_leaves(after, top) == leaves);
+    assert forall|i: int| 0 <= i < leaves.len() implies {
+        &&& #[trigger] leaf_edges(after, leaves[i], w) == leaf_edges(before, leaves[i], w)
+        &&& leaf_ok(after, leaves[i], w)
+    } by {
+        assert(pages[1 + below + i] == leaves[i].leaf);
+        assert(page_kept(after, before, pages[1 + below + i], Set::empty()));
+        assert(leaf_ok(before, leaves[i], w));
+        lemma_leaf_kept(after, before, leaves[i], w);
+    }
+    assert forall|i: int| 0 <= i < leaves.len() implies leaf_ok(after, #[trigger] hub_leaves(after, top)[i], w) by {
+        assert(leaf_edges(after, leaves[i], w) == leaf_edges(before, leaves[i], w));
+    }
+    assert(hub_pages(after, top) =~= pages);
+    assert(leaves.map_values(|e: Entry| leaf_edges(after, e, w)) =~= leaves.map_values(|e: Entry| leaf_edges(before, e, w)));
+    assert(hub_targets(after, top, w) =~= hub_targets(before, top, w));
+    assert(hub_fences(after, top) =~= hub_fences(before, top));
+}
+
 } // verus!

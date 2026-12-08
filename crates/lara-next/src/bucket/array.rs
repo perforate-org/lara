@@ -2,12 +2,19 @@
 
 #[cfg(verus_keep_ghost)]
 use super::head::FULL;
+use super::hub;
+#[cfg(verus_keep_ghost)]
+use super::hub::{hub_set, leaf_cap_of};
+#[cfg(verus_keep_ghost)]
+use super::model::{
+    bucket_ok, bucket_set, lemma_changed_in, lemma_changed_sits, lemma_changed_then, took_edge,
+};
 #[cfg(verus_keep_ghost)]
 use super::pairs;
 use super::run;
 #[cfg(verus_keep_ghost)]
 use super::run::{arrays_wf, lemma_same_edges, run_edges};
-use super::{ARRAY_MAX, Bucket, Scratch, Tier};
+use super::{ARRAY_MAX, Bucket, Scratch, Tier, Want};
 #[cfg(verus_keep_ghost)]
 use super::{
     Head, Place, changed, in_place, kept_but, lemma_changed, lemma_saved_apart,
@@ -323,9 +330,18 @@ pub(super) fn value_at(class: Class, at: u64, i: u32, width: usize) -> u64 {
     values_of(class, at, width) + u64::from(i) * width as u64
 }
 
-/// How many edges an array holds before its bucket becomes a hub.
+/// How many edges an array holds before its bucket becomes a hub: as many as fit a leaf, at
+/// most [`ARRAY_MAX`].
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        width <= MAX_WIDTH,
+    ensures
+        r <= ARRAY_MAX,
+        r <= leaf_cap_of(width as int),
+))]
 pub(super) fn most(width: usize) -> u32 {
-    ARRAY_MAX.min(cap(Class::PAGE, width))
+    ARRAY_MAX.min(hub::leaf_cap(width))
 }
 
 /// Copies the `from.2` edges of the array of class `from.0` at `from.1`, with `edge` inserted at
@@ -486,9 +502,23 @@ pub(super) fn spill_out<M: Memory>(
     moved
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
     /// Inserts in order, moving to a larger extent when the array is full, or to a hub when it
     /// is as large as arrays get.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 5,
+            old(scratch).ready(),
+            value@.len() == width.size(),
+            bucket_ok(old(store), node, *old(self), width),
+            old(self).head_of().tier is Array,
+        ensures
+            final(store).spare() + 5 >= old(store).spare(),
+            final(scratch).ready(),
+            took_edge(final(store), old(store), node, (*final(self), *old(self)), width, (target, value@)),
+    ))]
     pub(super) fn insert_array<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -499,18 +529,93 @@ impl Bucket {
         let Tier::Array { count, class, at } = self.head.tier else {
             return;
         };
-        let (width, n) = (value.len(), u32::from(count));
-        if n >= most(width) {
-            self.make_hub(store, scratch, (at, values_of(class, at, width), n), width);
-            store.give(class, at);
+        let (width_len, n) = (value.len(), u32::from(count));
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = *self;
+            let ghost extent = extent_set(was.head);
+            let ghost w = width.size() as int;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.head.lemma_array(self.place.slot_of(), width);
+            class.lemma_valid();
+            assert(bucket_set(old(store), was) == extent);
+        }
+        if n >= most(width_len) {
+            self.make_hub(store, scratch, values_of(class, at, width_len), width_len);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost mid = *store;
+                let ghost made = *self;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_arrays(old(store), was.head, w, count as int);
+                if let Place::Listed { at } = self.place {
+                    assert forall|i: nat| at <= i < at + FULL implies #[trigger] mid.owned().dom().contains(i) by {
+                        assert(old(store).owned().dom().contains(i));
+                        assert(!extent.contains(i));
+                    }
+                }
+                assert forall|x: nat| #[trigger] hub_set(&mid, made.head).contains(x) implies !in_place(self.place, x as int) by {
+                    if let Place::Listed { at } = self.place {
+                        if at <= x < at + FULL {
+                            assert(old(store).owned().dom().contains(x));
+                        }
+                    }
+                }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node));
             self.insert_hub(store, scratch, target, value);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let h1 = hub_set(&mid, made.head);
+                let hf = hub_set(store, self.head);
+                self.head.lemma_hub(self.place.slot_of());
+                assert forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !(extent + h1).contains(a)
+                    && !in_place(self.place, a as int) implies mid.owned().contains_key(a) && mid.owned()[a] == old(store).owned()[a] by {}
+                assert forall|a: nat| #[trigger] mid.owned().contains_key(a) && !old(store).owned().contains_key(a)
+                    implies (extent + h1).contains(a) by {}
+                lemma_changed_then(store, &mid, old(store), node, *self, (extent + h1, hf));
+                assert((extent + h1 + hf).subset_of(extent + hf));
+                lemma_changed_in(store, old(store), node, *self, extent + h1 + hf, extent + hf);
+                lemma_changed_sits(store, old(store), node, *self, extent + hf);
+                assert forall|x: nat| #[trigger] hf.contains(x) implies extent.contains(x) || !old(store).owned().contains_key(x) by {
+                    if !h1.contains(x) && old(store).owned().contains_key(x) && !extent.contains(x) {
+                        assert(mid.owned().contains_key(x));
+                    }
+                }
+            }
             return;
         }
-        if n < cap(class, width) {
+        if n < cap(class, width_len) {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(width));
             self.add_array(store, scratch, target, value);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.head.lemma_array(self.place.slot_of(), width);
+                lemma_changed_in(store, old(store), node, *self, extent, extent + extent);
+                lemma_changed_sits(store, old(store), node, *self, extent + extent);
+            }
             return;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if class.id() == SLAB_CLASSES {
+                assert(cap_of(class.id(), w) == leaf_cap_of(w));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
         self.grow_array(store, scratch, target, value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.head.lemma_array(self.place.slot_of(), width);
+            lemma_changed_sits(store, old(store), node, *self, extent + extent_set(self.head));
+        }
     }
 }
 
@@ -538,6 +643,7 @@ impl Bucket {
             array_ok(final(store), final(self).head_of(), width.size() as int),
             changed(final(store), old(store), node, *final(self), extent_set(old(self).head_of())),
             final(store).spare() == old(store).spare(),
+            final(scratch).ready(),
             array_edges(final(store), final(self).head_of(), width.size() as int).to_multiset()
                 == array_edges(old(store), old(self).head_of(), width.size() as int).to_multiset().insert((target, value@)),
     ))]
@@ -719,6 +825,7 @@ impl Bucket {
             array_ok(final(store), final(self).head_of(), width.size() as int),
             changed(final(store), old(store), node, *final(self), extent_set(old(self).head_of())),
             final(store).spare() == old(store).spare(),
+            final(scratch).ready(),
             array_edges(final(store), final(self).head_of(), width.size() as int)
                 == array_edges(old(store), old(self).head_of(), width.size() as int).remove(i as int),
     ))]
@@ -788,23 +895,30 @@ impl Bucket {
         }
     }
 
-    /// The index of an edge to `target` in an array, if there is one.
+    /// The index of an edge `want` admits to `target` in an array, if there is one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>
         requires
             store.wf(),
             array_ok(store, self.head_of(), width.size() as int),
+            want.wide(width.size() as int),
         ensures
             ({
                 let edges = array_edges(store, self.head_of(), width.size() as int);
                 match r {
-                    Some(k) => k < edges.len() && edges[k as int].0 == target,
-                    None => forall|k: int| 0 <= k < edges.len() ==> #[trigger] edges[k].0 != target,
+                    Some(k) => k < edges.len() && want.admits(edges[k as int], target),
+                    None => forall|k: int| 0 <= k < edges.len() ==> !want.admits(#[trigger] edges[k], target),
                 }
             }),
     ))]
-    pub(super) fn find_array<M: Memory>(&self, store: &Store<M>, target: u32) -> Option<u32> {
-        let (count, at) = match self.head.tier {
-            Tier::Array { count, at, .. } => (count, at),
+    #[inline]
+    pub(super) fn find_array<M: Memory>(
+        &self,
+        store: &Store<M>,
+        target: u32,
+        want: Want<'_>,
+    ) -> Option<u32> {
+        let (count, class, at) = match self.head.tier {
+            Tier::Array { count, class, at } => (count, class, at),
             Tier::Inline { .. } | Tier::Hub { .. } => return None,
         };
         #[cfg(verus_keep_ghost)]
@@ -813,7 +927,21 @@ impl Bucket {
             lemma_arrays(store, self.head, w, count as int);
             run::lemma_sorted_run(store, arrays_of(self.head, w), count as int, w);
         }
-        run::find(store, at, u32::from(count), target)
+        match want {
+            Want::Target => run::find(store, at, u32::from(count), target),
+            Want::Edge(value) => {
+                let arrays = (at, values_of(class, at, value.len()));
+                let found = run::find_edge(store, arrays, u32::from(count), target, value);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let edges = array_edges(store, self.head, width.size() as int);
+                    assert(arrays == arrays_of(self.head, width.size() as int));
+                    assert forall|k: int| 0 <= k < count
+                        implies #[trigger] edges[k] == run::edge_at(store, arrays, k, width.size() as int) by {}
+                }
+                found
+            }
+        }
     }
 
     /// Reads the value of edge `i` of an array into `out`.
@@ -854,7 +982,9 @@ impl Bucket {
             final(store).id() == old(store).id(),
             final(store).spare() == old(store).spare(),
             records_kept(final(store), old(store)),
-            kept_but(final(store), old(store), extent_set(self.head_of()), self.place_of()),
+            final(store).owned().dom() == old(store).owned().dom(),
+            forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !extent_set(self.head_of()).contains(a)
+                ==> final(store).owned()[a] == old(store).owned()[a],
             array_ok(final(store), self.head_of(), width.size() as int),
             ({
                 let before = array_edges(old(store), self.head_of(), width.size() as int);

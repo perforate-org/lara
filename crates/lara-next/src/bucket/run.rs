@@ -15,7 +15,7 @@ use super::merge::{key_of, lemma_key};
 use super::search::{lower_bound, word};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
-use super::{Scratch, index, shift};
+use super::{MAX_VALUE, Scratch, index, same, shift};
 #[cfg(verus_keep_ghost)]
 use super::{pairs, records_kept, sorted};
 use crate::le;
@@ -582,6 +582,25 @@ pub(super) proof fn lemma_read_key(bytes: Seq<u8>, map: Map<nat, u8>, at: int, l
     assert(read[4 * k] == bytes[4 * k] && read[4 * k + 1] == bytes[4 * k + 1]);
     assert(read[4 * k + 2] == bytes[4 * k + 2] && read[4 * k + 3] == bytes[4 * k + 3]);
     assert(bytes_of(map, (at + 4 * k) as nat, 4) =~= word);
+}
+
+/// Edge `k` of the run whose targets are at `arrays.0` and values, `width` bytes each, at
+/// `arrays.1`.
+pub(super) open spec fn edge_at<M>(store: &Store<M>, arrays: (u64, u64), k: int, width: int) -> (u32, Seq<u8>) {
+    (word_of(store, arrays.0 + 4 * k), bytes_of(store.owned(), (arrays.1 + width * k) as nat, width as nat))
+}
+
+/// The first `len` of a run's `count` edges are a run too.
+pub(super) proof fn lemma_arrays_prefix<M>(store: &Store<M>, arrays: (u64, u64), count: int, len: int, width: int)
+    requires
+        arrays_wf(store, arrays, count, width),
+        0 <= len <= count,
+        0 <= width,
+    ensures
+        arrays_wf(store, arrays, len, width),
+{
+    assert(width * len <= width * count) by (nonlinear_arith)
+        requires 0 <= width, 0 <= len <= count;
 }
 
 } // verus!
@@ -1302,6 +1321,168 @@ pub(super) fn remove_index<M: Memory>(
         lemma_zip(before, values, place.1 as int, (0, Seq::empty()));
         lemma_zip(before.remove(place.1 as int), values.remove(place.1 as int), 0, (0, Seq::empty()));
     }
+}
+
+/// The first index in `span` of the run at `arrays` whose edge is `target` carrying `value`, if
+/// one is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        value@.len() <= MAX_VALUE,
+        arrays_wf(store, arrays, span.1 as int, value@.len() as int),
+    ensures
+        match r {
+            Some(k) => span.0 <= k < span.1
+                && edge_at(store, arrays, k as int, value@.len() as int) == (target, value@),
+            None => forall|k: int| span.0 <= k < span.1
+                ==> #[trigger] edge_at(store, arrays, k, value@.len() as int) != (target, value@),
+        },
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 17"
+)]
+pub(super) fn seek_edge<M: Memory>(
+    store: &Store<M>,
+    arrays: (u64, u64),
+    span: (u32, u32),
+    target: u32,
+    value: &[u8],
+) -> Option<u32> {
+    let w = value.len();
+    let mut room = [0; MAX_VALUE];
+    let got = room.get_mut(..w)?;
+    let mut k = span.0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            store.wf(),
+            arrays_wf(store, arrays, span.1 as int, w as int),
+            w == value@.len(),
+            got@.len() == w,
+            span.0 <= k,
+            span.0 <= span.1 ==> k <= span.1,
+            forall|j: int| span.0 <= j < k && j < span.1
+                ==> #[trigger] edge_at(store, arrays, j, w as int) != (target, value@),
+        decreases span.1 - k,
+    ))]
+    while k < span.1 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_item_in(w as int, k as int, span.1 as int);
+            lemma_item_in(4, k as int, span.1 as int);
+            assert(k * w == w * k) by (nonlinear_arith);
+        }
+        if word(store, arrays.0 + u64::from(k) * 4) == target {
+            if w > 0 {
+                store.read(arrays.1 + u64::from(k) * w as u64, got);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if w == 0 {
+                    assert(got@ =~= bytes_of(store.owned(), (arrays.1 + w * k) as nat, w as nat));
+                } else {
+                    assert(k * w == w * k) by (nonlinear_arith);
+                }
+            }
+            if same(got, value) {
+                return Some(k);
+            }
+        }
+        k += 1;
+    }
+    None
+}
+
+/// The index of an edge to `target` carrying `value` among the `count` edges at `arrays`,
+/// whose targets ascend, if there is one.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        value@.len() <= MAX_VALUE,
+        arrays_wf(store, arrays, count as int, value@.len() as int),
+        run_ascending(store, arrays.0 as int, count as int),
+    ensures
+        match r {
+            Some(k) => k < count && edge_at(store, arrays, k as int, value@.len() as int) == (target, value@),
+            None => forall|k: int| 0 <= k < count
+                ==> #[trigger] edge_at(store, arrays, k, value@.len() as int) != (target, value@),
+        },
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "Verus has no specification of `u64::try_from(usize)`; widths are below 17"
+)]
+pub(super) fn find_edge<M: Memory>(
+    store: &Store<M>,
+    arrays: (u64, u64),
+    count: u32,
+    target: u32,
+    value: &[u8],
+) -> Option<u32> {
+    let low = lower_bound(store, arrays.0, count, target);
+    let w = value.len();
+    let mut room = [0; MAX_VALUE];
+    let got = room.get_mut(..w)?;
+    let mut k = low;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            store.wf(),
+            arrays_wf(store, arrays, count as int, w as int),
+            run_ascending(store, arrays.0 as int, count as int),
+            w == value@.len(),
+            got@.len() == w,
+            low <= k <= count,
+            forall|j: int| 0 <= j < low ==> #[trigger] word_of(store, arrays.0 + 4 * j) < target,
+            low < count ==> word_of(store, arrays.0 + 4 * low) >= target,
+            forall|j: int| low <= j < k ==> #[trigger] edge_at(store, arrays, j, w as int) != (target, value@),
+        decreases count - k,
+    ))]
+    while k < count {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_item_in(w as int, k as int, count as int);
+            lemma_item_in(4, k as int, count as int);
+            assert(k * w == w * k) by (nonlinear_arith);
+        }
+        if word(store, arrays.0 + u64::from(k) * 4) != target {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(word_of(store, arrays.0 + 4 * low) <= word_of(store, arrays.0 + 4 * k));
+                assert forall|j: int| 0 <= j < count
+                    implies #[trigger] edge_at(store, arrays, j, w as int) != (target, value@) by {
+                    if j >= k {
+                        assert(word_of(store, arrays.0 + 4 * k) <= word_of(store, arrays.0 + 4 * j));
+                    }
+                }
+            }
+            return None;
+        }
+        if w > 0 {
+            store.read(arrays.1 + u64::from(k) * w as u64, got);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if w == 0 {
+                assert(got@ =~= bytes_of(store.owned(), (arrays.1 + w * k) as nat, w as nat));
+            }
+        }
+        if same(got, value) {
+            return Some(k);
+        }
+        k += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j: int| 0 <= j < count
+            implies #[trigger] edge_at(store, arrays, j, w as int) != (target, value@) by {
+            if j < low {
+                assert(word_of(store, arrays.0 + 4 * j) < target);
+            }
+        }
+    }
+    None
 }
 
 /// The index of an edge to `target` among the `count` ascending targets at `at`, if there is

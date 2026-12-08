@@ -12,10 +12,11 @@ use crate::bucket::merge::{
     named,
 };
 use crate::bucket::run::{
-    kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of, zip,
+    arrays_wf, kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of,
+    vals_of, zip,
 };
 use crate::bucket::search::{run_ascending, word_of};
-use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, page_spec};
+use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, Want, page_spec};
 use crate::edge::MAX_WIDTH;
 use crate::le;
 use crate::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
@@ -954,11 +955,9 @@ pub(super) proof fn lemma_leaf_apart<M>(store: &Store<M>, hub: (int, int, int), 
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
     ensures
-        ({
-            let (d, l) = (path.directory as int, path.leaf as int);
-            let leaf = entry_in(store, d, l).leaf;
-            forall|a: nat| leaf <= a < leaf + PAGE ==> !#[trigger] entry_set(d, l).contains(a)
-        }),
+        forall|a: nat| entry_in(store, path.directory as int, path.leaf as int).leaf <= a
+            < entry_in(store, path.directory as int, path.leaf as int).leaf + PAGE
+            ==> !#[trigger] entry_set(path.directory as int, path.leaf as int).contains(a),
 {
     let (top, count, w) = hub;
     let (d, l) = (path.directory as int, path.leaf as int);
@@ -1013,6 +1012,35 @@ pub(in crate::bucket) proof fn lemma_leaf(width: int, i: int)
             0 <= width <= 16, 0 <= i <= cap, PAGE == 4096;
 }
 
+
+/// No edge of the leaf of `e` is one `want` admits for `target`.
+pub(in crate::bucket) open spec fn lacks_wanted<M>(store: &Store<M>, e: Entry, width: int, want: Want<'_>, target: u32) -> bool {
+    forall|i: int| 0 <= i < e.sorted + e.tail ==> !want.admits(#[trigger] leaf_edges(store, e, width)[i], target)
+}
+
+/// A leaf holding an edge `want` admits for `target` holds `target`.
+pub(in crate::bucket) proof fn lemma_wanted_targets<M>(store: &Store<M>, top: int, width: int, want: Want<'_>, target: u32, m: int)
+    requires
+        0 <= m < hub_leaves(store, top).len(),
+        !lacks_wanted(store, hub_leaves(store, top)[m], width, want, target),
+    ensures
+        hub_targets(store, top, width)[m].contains(target),
+{
+    let e = hub_leaves(store, top)[m];
+    let i = choose|i: int| 0 <= i < e.sorted + e.tail && want.admits(#[trigger] leaf_edges(store, e, width)[i], target);
+    let ts = hub_targets(store, top, width)[m];
+    assert(ts[i] == leaf_edges(store, e, width)[i].0);
+}
+
+/// The leaf of `e` holds a run of its edges.
+pub(in crate::bucket) proof fn lemma_leaf_arrays<M>(store: &Store<M>, e: Entry, width: int)
+    requires
+        leaf_ok(store, e, width),
+    ensures
+        arrays_wf(store, leaf_arrays(e.leaf, width), e.sorted + e.tail, width),
+{
+    lemma_leaf(width, e.sorted + e.tail);
+}
 
 /// The index of the path's directory in [`tables`].
 pub(super) open spec fn path_r(p: Path) -> int {
@@ -1106,6 +1134,69 @@ pub(super) proof fn lemma_path_to<M>(store: &Store<M>, hub: (int, int, int), pat
             assert(hub_leaves(store, t)[fb + 0] == entry_in(store, directory_of(store, t, r + 1), 0));
             assert(fences[fb] <= fences[j]);
             assert(fence_of(store, t, r + 1) == fences[fb]);
+        }
+    }
+}
+
+/// Some path of the hub under `top` names entry `entry` of the directory at `directory`.
+pub(in crate::bucket) closed spec fn leads_to<M>(store: &Store<M>, top: int, directory: u64, entry: u32) -> bool {
+    exists|p: Path| #[trigger] path_ok(store, top, p) && p.directory == directory && p.leaf == entry
+}
+
+/// A path leads to its entry.
+pub(super) proof fn lemma_leads_to<M>(store: &Store<M>, top: int, p: Path)
+    requires
+        path_ok(store, top, p),
+    ensures
+        leads_to(store, top, p.directory, p.leaf),
+{
+}
+
+/// The path to an entry some path leads to.
+pub(super) proof fn lemma_path_of<M>(store: &Store<M>, top: int, directory: u64, entry: u32) -> (p: Path)
+    requires
+        leads_to(store, top, directory, entry),
+    ensures
+        path_ok(store, top, p),
+        p.directory == directory,
+        p.leaf == entry,
+{
+    choose|p: Path| #[trigger] path_ok(store, top, p) && p.directory == directory && p.leaf == entry
+}
+
+/// An element of one of `seqs` is in their flattening, and only those are.
+pub(in crate::bucket) proof fn lemma_flat_has<A>(seqs: Seq<Seq<A>>, x: A)
+    ensures
+        seqs.flatten().contains(x) <==> exists|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x),
+    decreases seqs.len(),
+{
+    if seqs.len() > 0 {
+        let rest = seqs.drop_first();
+        lemma_flat_has(rest, x);
+        assert(seqs.flatten() == seqs[0] + rest.flatten());
+        if seqs.flatten().contains(x) {
+            let k = choose|k: int| 0 <= k < seqs.flatten().len() && seqs.flatten()[k] == x;
+            if k < seqs[0].len() {
+                assert(seqs[0][k] == x);
+                assert(seqs[0].contains(x));
+            } else {
+                assert(rest.flatten()[k - seqs[0].len()] == x);
+                assert(rest.flatten().contains(x));
+                let i = choose|i: int| 0 <= i < rest.len() && #[trigger] rest[i].contains(x);
+                assert(seqs[i + 1] == rest[i]);
+            }
+        }
+        if exists|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x) {
+            let i = choose|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x);
+            let j = choose|j: int| 0 <= j < seqs[i].len() && seqs[i][j] == x;
+            if i == 0 {
+                assert(seqs.flatten()[j] == x);
+            } else {
+                assert(rest[i - 1] == seqs[i]);
+                assert(rest.flatten().contains(x));
+                let k = choose|k: int| 0 <= k < rest.flatten().len() && rest.flatten()[k] == x;
+                assert(seqs.flatten()[seqs[0].len() + k] == x);
+            }
         }
     }
 }
