@@ -783,6 +783,11 @@ impl<M: Memory> Graph<M> {
             !r ==> final(self).edges() == old(self).edges(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
     ))]
+    #[expect(
+        clippy::inline_always,
+        reason = "inlined into each caller, the change folds away: set_edge_value is 1.3 % cheaper (canbench)"
+    )]
+    #[inline(always)]
     fn change_edge(
         &mut self,
         source: NodeId,
@@ -901,6 +906,7 @@ impl<M: Memory> Graph<M> {
                 None => !self.linked(source, label, target),
             },
     ))]
+    #[inline]
     fn find_out(&self, source: NodeId, label: Label, target: NodeId) -> Option<(Bucket, Spot)> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -965,6 +971,7 @@ impl<M: Memory> Graph<M> {
             half(&final(self).store, &final(self).labels, final(self).heads@, flip(key.direction_of()))
                 == half(&old(self).store, &old(self).labels, old(self).heads@, flip(key.direction_of())),
     ))]
+    #[inline]
     fn apply(&mut self, bucket: Bucket, spot: Spot, change: Change<'_>) {
         let mut bucket = bucket;
         #[cfg(verus_keep_ghost)]
@@ -1129,6 +1136,7 @@ impl<M: Memory> Graph<M> {
                 && b == bucket_at(&self.store, self.heads@, record.node_of(), key_at(self.heads@, record.node_of(), key)),
             r is None ==> !has_key(self.heads@, record.node_of(), key),
     ))]
+    #[inline]
     fn find_key(&self, record: &Record, key: Key) -> Option<Bucket> {
         #[cfg(verus_keep_ghost)]
         proof! {
