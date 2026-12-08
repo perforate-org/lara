@@ -571,7 +571,7 @@ impl Bucket {
     /// directory.
     pub(crate) fn has_room<M: Memory>(&self, store: &Store<M>) -> bool {
         match self.head.tier {
-            Tier::Hub { directory, .. } => hub::has_room(store, directory),
+            Tier::Hub { count, directory } => hub::has_room(store, directory, count),
             Tier::Inline { .. } | Tier::Array { .. } => true,
         }
     }

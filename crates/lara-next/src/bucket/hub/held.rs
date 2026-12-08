@@ -1,0 +1,207 @@
+//! How a bucket holds a hub: its head names the hub's top and edge count, and the bytes of the
+//! hub's pages are the ones an edit of it may change.
+
+use super::model::*;
+use super::regroup;
+use super::shape::*;
+use crate::bucket::head::FULL;
+use crate::bucket::search::word_of;
+use crate::bucket::{DIRECTORY_MAX, Head, Place, Spot, Tier, in_place, kept_but};
+use crate::store::{PAGE, Store};
+use vstd::prelude::*;
+
+verus! {
+
+/// The bytes of `pages`.
+pub(in crate::bucket) open spec fn pages_set(pages: Seq<int>) -> Set<nat>
+    decreases pages.len(),
+{
+    if pages.len() == 0 {
+        Set::empty()
+    } else {
+        pages_set(pages.drop_last()) + Set::<nat>::range(pages.last() as nat, (pages.last() + PAGE) as nat)
+    }
+}
+
+/// The bytes of `pages` are those in one of them.
+pub(in crate::bucket) proof fn lemma_pages_set(pages: Seq<int>)
+    requires
+        forall|i: int| 0 <= i < pages.len() ==> 0 <= #[trigger] pages[i],
+    ensures
+        forall|a: nat| #[trigger] pages_set(pages).contains(a) <==> in_pages(pages, a as int),
+    decreases pages.len(),
+{
+    if pages.len() > 0 {
+        let rest = pages.drop_last();
+        let last = Set::<nat>::range(pages.last() as nat, (pages.last() + PAGE) as nat);
+        assert(pages_set(pages) == pages_set(rest) + last);
+        assert(forall|i: int| 0 <= i < rest.len() ==> rest[i] == pages[i]);
+        lemma_pages_set(rest);
+        assert forall|a: nat| #[trigger] pages_set(pages).contains(a) <==> in_pages(pages, a as int) by {
+            if in_pages(rest, a as int) {
+                let i = choose|i: int| 0 <= i < rest.len() && #[trigger] rest[i] <= a < rest[i] + PAGE;
+                assert(pages[i] == rest[i]);
+            }
+            if in_pages(pages, a as int) {
+                let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= a < pages[i] + PAGE;
+                if i < rest.len() {
+                    assert(rest[i] == pages[i]);
+                }
+            }
+            if pages.last() <= a < pages.last() + PAGE {
+                assert(pages[pages.len() - 1] == pages.last());
+                assert(last.contains(a));
+            }
+            if last.contains(a) {
+                assert(pages[pages.len() - 1] == pages.last());
+            }
+        }
+    }
+}
+
+/// The bytes of the pages of a hub head's hub.
+pub(in crate::bucket) open spec fn hub_set<M>(store: &Store<M>, head: Head) -> Set<nat> {
+    match head.tier {
+        Tier::Hub { directory, .. } => pages_set(hub_pages(store, directory as int)),
+        _ => Set::empty(),
+    }
+}
+
+/// The pages of a hub under a top at a nonnegative address are at nonnegative addresses.
+pub(in crate::bucket) proof fn lemma_pages_placed<M>(store: &Store<M>, top: int)
+    requires
+        0 <= top,
+    ensures
+        forall|i: int| 0 <= i < hub_pages(store, top).len() ==> 0 <= #[trigger] hub_pages(store, top)[i],
+        forall|a: nat| #[trigger] pages_set(hub_pages(store, top)).contains(a) <==> in_pages(hub_pages(store, top), a as int),
+{
+    let pages = hub_pages(store, top);
+    assert forall|i: int| 0 <= i < pages.len() implies 0 <= #[trigger] pages[i] by {}
+    lemma_pages_set(pages);
+}
+
+/// A hub head names a hub that is right, holding as many edges as it says, with values of
+/// `width` bytes.
+pub(in crate::bucket) open spec fn hub_held<M>(store: &Store<M>, head: Head, width: int) -> bool {
+    head.tier matches Tier::Hub { count, directory } && hub_ok(store, directory as int, count as int, width)
+}
+
+/// The edges a hub head's hub holds, with values of `width` bytes.
+pub(in crate::bucket) open spec fn hub_edges_of<M>(store: &Store<M>, head: Head, width: int) -> Seq<(u32, Seq<u8>)> {
+    match head.tier {
+        Tier::Hub { directory, .. } => hub_edges(store, directory as int, width),
+        _ => Seq::empty(),
+    }
+}
+
+/// A hub head can count one edge more, and its hub can take a leaf more: its top is a directory
+/// of leaves, or a root with room for a directory more.
+pub(in crate::bucket) open spec fn hub_roomy<M>(store: &Store<M>, head: Head) -> bool {
+    head.tier matches Tier::Hub { count, directory } && {
+        &&& count < u32::MAX
+        &&& level_of(word_of(store, directory as int)) == 0
+            || count_of(word_of(store, directory as int)) < DIRECTORY_MAX
+    }
+}
+
+/// A spot in a hub head's hub: an edge of a leaf some path leads to.
+pub(in crate::bucket) open spec fn hub_spot<M>(store: &Store<M>, head: Head, spot: Spot) -> bool {
+    head.tier matches Tier::Hub { directory: top, .. } && spot matches Spot::Leaf { directory, entry, index, .. } && {
+        let e = entry_in(store, directory as int, entry as int);
+        &&& leads_to(store, top as int, directory, entry)
+        &&& index < e.sorted + e.tail
+    }
+}
+
+/// The edge at a spot in a hub, with values of `width` bytes.
+pub(in crate::bucket) open spec fn spot_edge<M>(store: &Store<M>, spot: Spot, width: int) -> (u32, Seq<u8>) {
+    match spot {
+        Spot::Leaf { directory, entry, index, .. } =>
+            leaf_edges(store, entry_in(store, directory as int, entry as int), width)[index as int],
+        Spot::Index(_) => (0, Seq::empty()),
+    }
+}
+
+/// A head at `place` takes only bytes `before` holds.
+pub(in crate::bucket) open spec fn place_held<M>(before: &Store<M>, place: Place) -> bool {
+    place matches Place::Listed { at } ==> before.owns(at as int, FULL as int)
+}
+
+/// A hub grown from the one under `tops.1` to the one under `tops.0` changed only the bytes of
+/// the pages it has now, none of them a head's at `place` when none of the pages it had were.
+pub(in crate::bucket) proof fn lemma_grown_place<M>(after: &Store<M>, before: &Store<M>, tops: (int, int), place: Place)
+    requires
+        0 <= tops.0,
+        0 <= tops.1,
+        hub_grown(after, before, tops),
+        place_held(before, place),
+        forall|x: nat| #[trigger] pages_set(hub_pages(before, tops.1)).contains(x) ==> !in_place(place, x as int),
+    ensures
+        kept_but(after, before, pages_set(hub_pages(after, tops.0)), place),
+        forall|x: nat| #[trigger] pages_set(hub_pages(after, tops.0)).contains(x) ==> !in_place(place, x as int),
+{
+    reveal(hub_grown);
+    let old_pages = hub_pages(before, tops.1);
+    let pages = hub_pages(after, tops.0);
+    lemma_pages_placed(before, tops.1);
+    lemma_pages_placed(after, tops.0);
+    assert forall|x: nat| #[trigger] before.owned().contains_key(x) && !pages_set(pages).contains(x) && !in_place(place, x as int)
+        implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+        if in_pages(old_pages, x as int) {
+            let i = choose|i: int| 0 <= i < old_pages.len() && #[trigger] old_pages[i] <= x < old_pages[i] + PAGE;
+            assert(pages.contains(old_pages[i]));
+            assert(pages.contains(old_pages[i]));
+            let j = choose|j: int| 0 <= j < pages.len() && pages[j] == old_pages[i];
+            assert(pages[j] <= x < pages[j] + PAGE);
+            assert(in_pages(pages, x as int));
+        }
+    }
+    assert forall|x: nat| #[trigger] pages_set(pages).contains(x) implies !in_place(place, x as int) by {
+        let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < pages[i] + PAGE;
+        if old_pages.contains(pages[i]) {
+            let j = choose|j: int| 0 <= j < old_pages.len() && old_pages[j] == pages[i];
+            assert(old_pages[j] <= x < old_pages[j] + PAGE);
+            assert(in_pages(old_pages, x as int));
+            assert(pages_set(old_pages).contains(x));
+        } else {
+            assert(fresh_off(before, pages[i]));
+            assert(!before.owned().contains_key(x));
+            if let Place::Listed { at } = place {
+                if at <= x < at + FULL {
+                    assert(before.owned().dom().contains(x));
+                }
+            }
+        }
+    }
+}
+
+/// A right hub stays the same hub through a write that keeps the graph's bytes and the bytes of
+/// its pages.
+pub(in crate::bucket) proof fn lemma_hub_apart<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int))
+    requires
+        0 <= hub.0,
+        hub_ok(before, hub.0, hub.1, hub.2),
+        after.owned().dom() == before.owned().dom(),
+        forall|x: nat| #[trigger] pages_set(hub_pages(before, hub.0)).contains(x) && before.owned().contains_key(x)
+            ==> after.owned()[x] == before.owned()[x],
+    ensures
+        hub_ok(after, hub.0, hub.1, hub.2),
+        hub_pages(after, hub.0) == hub_pages(before, hub.0),
+        hub_edges(after, hub.0, hub.2) == hub_edges(before, hub.0, hub.2),
+        pages_set(hub_pages(after, hub.0)) == pages_set(hub_pages(before, hub.0)),
+{
+    let pages = hub_pages(before, hub.0);
+    lemma_pages_placed(before, hub.0);
+    assert forall|i: int| 0 <= i < pages.len() implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
+        lemma_page_ok(before, hub.0, hub.1, hub.2, i);
+        assert forall|a: nat| pages[i] <= a < pages[i] + PAGE && !Set::<nat>::empty().contains(a)
+            implies after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a] by {
+            assert(before.owned().dom().contains(a));
+            assert(in_pages(pages, a as int));
+            assert(pages_set(pages).contains(a));
+        }
+    }
+    regroup::lemma_hub_kept(after, before, hub);
+}
+
+} // verus!

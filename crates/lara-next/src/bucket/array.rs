@@ -501,7 +501,7 @@ impl Bucket {
         };
         let (width, n) = (value.len(), u32::from(count));
         if n >= most(width) {
-            self.make_hub(store, scratch, (at, values_of(class, at, width), n), width);
+            self.make_hub(store, scratch, width);
             store.give(class, at);
             self.insert_hub(store, scratch, target, value);
             return;
