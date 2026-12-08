@@ -437,3 +437,32 @@ impl Claims {
         }
     }
 }
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Claims {
+    /// Gives up the claims, returning the bytes no token covers: once every structure has
+    /// claimed what it owns, what the graph owns.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with -> rest: Tracked<GhostSubmap<nat, u8>>
+        ensures
+            rest@.id() == self.id(),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "it gives up the claims; the rest is ghost"
+        )
+    )]
+    pub(crate) fn into_rest(self) {
+        #[cfg(verus_keep_ghost)]
+        let Self { rest, .. } = self;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked rest = rest.get();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(rest));
+        #[cfg(verus_keep_ghost)]
+        {}
+    }
+}

@@ -16,7 +16,7 @@ use bytes::Bytes;
 #[cfg(verus_keep_ghost)]
 use bytes::MEMORY_PAGE;
 #[cfg(verus_keep_ghost)]
-use bytes::view;
+use bytes::{owned, placed_map, view};
 use claims::Claims;
 use header::Header;
 #[cfg(verus_keep_ghost)]
@@ -33,10 +33,10 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::resource::Loc;
 #[cfg(verus_keep_ghost)]
-use vstd::resource::map::GhostMapAuth;
+use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
-use span::Span;
+use span::{Span, bytes_of};
 
 /// A ghost or tracked field's value in the build that erases proofs: Verus compiles a crate twice,
 /// verifying with `verus_keep_ghost_body` and then building without it, and a constructor's
@@ -71,6 +71,9 @@ pub(crate) struct Store<M> {
     pages: Pages,
     slabs: Slabs,
     nodes: Nodes,
+    /// The bytes the graph owns: the extents it took.
+    #[cfg(verus_keep_ghost)]
+    graph: Tracked<GhostSubmap<nat, u8>>,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -84,6 +87,7 @@ pub(crate) tracked struct Saved {
     tracked pages: Pages,
     tracked slabs: Slabs,
     tracked nodes: Nodes,
+    tracked graph: GhostSubmap<nat, u8>,
 }
 
 impl Saved {
@@ -96,6 +100,7 @@ impl Saved {
         &&& self.slabs.wf(&self.header)
         &&& self.nodes.wf(&self.header)
         &&& self.nodes.settled()
+        &&& self.graph.id() == self.auth.id()
     }
 }
 
@@ -107,6 +112,22 @@ impl<M> Store<M> {
         &&& self.slabs.wf(&self.header)
         &&& self.nodes.wf(&self.header)
         &&& self.nodes.settled()
+        &&& self.graph@.id() == self.header.id()
+    }
+
+    /// Whether the graph owns the `len` bytes at `offset`.
+    pub(crate) open spec fn owns(&self, offset: int, len: int) -> bool {
+        owned(self.owned(), offset, len)
+    }
+
+    /// The graph's bytes, by address.
+    pub(crate) closed spec fn owned(&self) -> Map<nat, u8> {
+        self.graph@@
+    }
+
+    /// The bytes the memory holds.
+    pub(crate) closed spec fn contents(&self) -> Seq<u8> {
+        self.bytes.contents()
     }
 
     /// The authority of the store's memory: every token it hands out is a piece of it.
@@ -158,6 +179,8 @@ impl<M: Memory> Store<M> {
             assert(bytes.backed() >= MEMORY_PAGE);
             assert(bytes.backed() % (PAGE as nat) == 0);
             let tracked (first, rest) = whole.split(PAGE as nat);
+            let tracked nothing = first.empty();
+            let tracked (_, _, graph) = nothing.into_parts();
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let mut header = Header::format(&mut bytes);
@@ -173,13 +196,18 @@ impl<M: Memory> Store<M> {
         proof! {
             slabs.lemma_keeps(&before, &header);
         }
-        Ok(Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {graph: Tracked(graph)}
+        let store = Self {
             bytes,
             header,
             pages,
             slabs,
             nodes,
-        })
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            graph: erased!(Tracked),
+        };
+        Ok(store)
     }
 
     /// Reopens the store in `memory`, which [`Self::into_memory`] gave back with `saved`.
@@ -202,7 +230,7 @@ impl<M: Memory> Store<M> {
     pub(crate) fn open(memory: M) -> Result<Self, OpenError> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let tracked Saved { auth, header, pages, slabs, nodes } = saved;
+            let tracked Saved { auth, header, pages, slabs, nodes, graph } = saved;
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(auth));
@@ -223,13 +251,18 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(nodes));
         let nodes = Nodes::reopen(&bytes, &header);
-        Ok(Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {graph: Tracked(graph)}
+        let store = Self {
             bytes,
             header,
             pages,
             slabs,
             nodes,
-        })
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            graph: erased!(Tracked),
+        };
+        Ok(store)
     }
 
     /// Opens the store in `memory` with nothing taken on trust: every structure is read and
@@ -270,13 +303,20 @@ impl<M: Memory> Store<M> {
         open::check(&bytes)?;
         let (pages, slabs, nodes) =
             Self::check_parts(&bytes, &header, &mut claims).ok_or(OpenError::Corrupt)?;
-        Ok(Self {
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(graph)))]
+        let () = claims.into_rest();
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {graph: Tracked(graph)}
+        let store = Self {
             bytes,
             header,
             pages,
             slabs,
             nodes,
-        })
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            graph: erased!(Tracked),
+        };
+        Ok(store)
     }
 
     /// The page and slab allocators and the node table of a memory opened with nothing saved,
@@ -289,6 +329,7 @@ impl<M: Memory> Store<M> {
             old(claims).id() == header.id(),
             old(claims).len() == bytes.backed(),
         ensures
+            final(claims).id() == old(claims).id(),
             r matches Some((pages, slabs, nodes)) ==> {
                 &&& pages.inner_wf(header, bytes.backed())
                 &&& slabs.wf(header)
@@ -322,6 +363,7 @@ impl<M: Memory> Store<M> {
             pages,
             slabs,
             nodes,
+            graph,
         } = self;
         #[cfg(not(verus_keep_ghost))]
         let Self { bytes, .. } = self;
@@ -329,7 +371,7 @@ impl<M: Memory> Store<M> {
         let memory = bytes.into_memory();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let tracked saved = Saved { auth, header, pages, slabs, nodes };
+            let tracked saved = Saved { auth, header, pages, slabs, nodes, graph: graph.get() };
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(saved));
@@ -354,8 +396,8 @@ impl<M: Memory> Store<M> {
         self.pages.ensure(&mut self.bytes, &self.header, count)
     }
 
-    /// Takes an extent of `class`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
+    /// Takes an extent of `class` for the graph, which owns it from then on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).wf(),
             old(self).spare() >= 1,
@@ -363,7 +405,9 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).spare() + 1 >= old(self).spare(),
-            slabs::extent_of(extent@, r, class.id(), final(self).id()),
+            r >= PAGE,
+            final(self).owns(r as int, slabs::size_of(class.id()) as int),
+            old(self).owned() <= final(self).owned(),
     ))]
     pub(crate) fn take(&mut self, class: Class) -> u64 {
         #[cfg(verus_keep_ghost)]
@@ -379,29 +423,34 @@ impl<M: Memory> Store<M> {
             assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
             assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
             self.nodes.lemma_keeps(&before, &self.header);
+            let ghost owned = self.graph@@;
+            let tracked (_, _, map) = extent.into_parts();
+            self.graph.borrow_mut().combine(map);
+            assert(owned <= self.graph@@);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(|= Tracked(extent));
         at
     }
 
-    /// Frees the extent of `class` at `offset`, given its token.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(extent): Tracked<Span>
+    /// Gives back the extent of `class` at `offset`, which the graph owns and owns no longer.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).wf(),
             class.valid(),
-            extent.id() == old(self).id(),
-            extent.start() == offset,
-            extent.bytes().len() == slabs::size_of(class.id()),
+            old(self).owns(offset as int, slabs::size_of(class.id()) as int),
             class.id() == slabs::SLAB_CLASSES ==> offset % PAGE == 0,
         ensures
             final(self).wf(),
             final(self).spare() >= old(self).spare(),
+            final(self).owned() == old(self).owned().remove_keys(span::range(offset as nat, slabs::size_of(class.id()))),
     ))]
     pub(crate) fn give(&mut self, class: Class, offset: u64) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = self.header;
+            let ghost len = slabs::size_of(class.id());
+            assert(span::range(offset as nat, len) <= self.graph@@.dom());
+            let tracked piece = self.graph.borrow_mut().split(span::range(offset as nat, len));
+            let tracked extent = Span::of(piece, offset as nat, len);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(extent));
@@ -418,6 +467,37 @@ impl<M: Memory> Store<M> {
             assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
             self.nodes.lemma_keeps(&before, &self.header);
         }
+    }
+
+    /// Fills `buf` with the bytes at `offset`, which the graph owns.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.wf(),
+            self.owns(offset as int, old(buf)@.len() as int),
+        ensures
+            final(buf)@ == bytes_of(self.owned(), offset as nat, old(buf)@.len()),
+    ))]
+    pub(crate) fn read(&self, offset: u64, buf: &mut [u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.graph.borrow()));
+        self.bytes.read_in(offset, buf);
+    }
+
+    /// Writes `data` at `offset`, which the graph owns.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+            old(self).owns(offset as int, data@.len() as int),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).spare() == old(self).spare(),
+            final(self).owned() == placed_map(old(self).owned(), offset as int, data@),
+    ))]
+    pub(crate) fn write(&mut self, offset: u64, data: &[u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.graph.borrow_mut()));
+        self.bytes.write_in(offset, data);
     }
 
     /// How many nodes there are.
@@ -461,20 +541,7 @@ impl<M: Memory> Store<M> {
     }
 }
 
-/// The graph's reads and writes: node records, the extents it took, and the header's
-/// [`GRAPH_AREA`]. Not yet proved (the buckets' proofs come with them); trusted to stay inside
-/// what the graph holds.
 impl<M: Memory> Store<M> {
-    /// Reads `buf.len()` bytes at `offset`.
-    pub(crate) fn read(&self, offset: u64, buf: &mut [u8]) {
-        self.bytes.load(offset, buf);
-    }
-
-    /// Writes `data` at `offset`.
-    pub(crate) fn write(&mut self, offset: u64, data: &[u8]) {
-        self.bytes.store(offset, data);
-    }
-
     /// The offset of node `id`'s record, if there is such a node.
     pub(crate) fn record(&self, id: u64) -> Option<u64> {
         self.nodes.record(id)
