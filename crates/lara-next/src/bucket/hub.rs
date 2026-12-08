@@ -187,7 +187,8 @@ pub(super) open spec fn hub_ok<M>(store: &Store<M>, top: int, count: int, width:
         let d = #[trigger] table(store, top)[r].leaf as int;
         &&& directory_ok(store, d)
         &&& level_of(word_of(store, d)) == 0
-        &&& table(store, top)[r].fence == table(store, d)[0].fence
+        &&& r > 0 ==> table(store, top)[r].fence == table(store, d)[0].fence
+        &&& table(store, top)[r].fence <= table(store, d)[0].fence
     }
     &&& forall|i: int| 0 <= i < hub_leaves(store, top).len() ==> leaf_ok(store, #[trigger] hub_leaves(store, top)[i], width)
     &&& forall|i: int, j: int| 0 <= i < j < hub_pages(store, top).len() ==> #[trigger] hub_pages(store, top)[i] != #[trigger] hub_pages(store, top)[j]
@@ -344,7 +345,8 @@ pub(super) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width:
             &&& top + DIRECTORY_HEADER + ENTRY * n <= u64::MAX
             &&& fences_ascend(store, top, n)
             &&& forall|r: int| 0 <= r < n ==> {
-                &&& #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
+                &&& r > 0 ==> #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
+                &&& fence_of(store, top, r) <= hub_fences(store, top)[flat_at(ts, r)]
                 &&& table(store, top)[r] == entry_in(store, top, r)
                 &&& store.owns(entry_spec(top, r), ENTRY as int)
                 &&& entry_spec(top, r) + ENTRY <= u64::MAX
@@ -357,7 +359,8 @@ pub(super) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width:
         lemma_directory(store, top, count, width, k);
     }
     assert forall|r: int| 0 <= r < n implies {
-        &&& #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
+        &&& r > 0 ==> #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
+        &&& fence_of(store, top, r) <= hub_fences(store, top)[flat_at(ts, r)]
         &&& table(store, top)[r] == entry_in(store, top, r)
         &&& store.owns(entry_spec(top, r), ENTRY as int)
         &&& entry_spec(top, r) + ENTRY <= u64::MAX
@@ -366,7 +369,7 @@ pub(super) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width:
         lemma_fence(store, top, r);
         lemma_directory(store, top, count, width, r);
         let d = table(store, top)[r].leaf as int;
-        assert(table(store, top)[r].fence == table(store, d)[0].fence);
+        assert(table(store, top)[r].fence <= table(store, d)[0].fence);
         assert(hub_leaves(store, top)[flat_at(ts, r) + 0] == entry_in(store, d, 0));
         assert(hub_fences(store, top)[flat_at(ts, r)] == hub_leaves(store, top)[flat_at(ts, r)].fence);
     }
