@@ -386,6 +386,8 @@ fn put(leaf: Leaf<'_>, out_targets: &mut [u8], out_values: &mut [u8], edge: (usi
     ensures
         r == run.1 - run.0 + tail.len(),
         order@.len() == r,
+        final(out_targets)@.len() == old(out_targets)@.len(),
+        final(out_values)@.len() == old(out_values)@.len(),
         copied((final(out_targets)@, final(out_values)@), (leaf.targets(), leaf.view()), leaf.spec_width(), order@),
         in_order(leaf.targets(), order@),
         order@.to_multiset() == indices(run.0 as int, run.1 as int).to_multiset().add(
@@ -549,10 +551,7 @@ pub(super) open spec fn by_target(tail: Seq<(u32, usize)>, from: int, to: int) -
         final(tail)@.to_multiset() == old(tail)@.to_multiset(),
         by_target(final(tail)@, 0, final(tail)@.len() as int),
 ))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "Verus proves the index in bounds, and has no specification for `swap`"
-)]
+#[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
 pub(super) fn sort_tail(tail: &mut [(u32, usize)]) {
     let n = tail.len();
     let mut i = 0;
@@ -565,39 +564,44 @@ pub(super) fn sort_tail(tail: &mut [(u32, usize)]) {
         decreases n - i,
     ))]
     while i < n {
+        let lower = tail[i];
         let mut j = i;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(tail@.update(j as int, lower) =~= tail@);
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 j <= i < n,
                 n == tail@.len(),
-                tail@.to_multiset() == old(tail)@.to_multiset(),
-                by_target(tail@, 0, j as int),
-                by_target(tail@, j as int, i + 1),
-                forall|a: int, b: int| 0 <= a < j < b <= i ==> #[trigger] tail@[a].0 <= #[trigger] tail@[b].0,
+                tail@.update(j as int, lower).to_multiset() == old(tail)@.to_multiset(),
+                by_target(tail@.update(j as int, lower), 0, j as int),
+                by_target(tail@.update(j as int, lower), j as int, i + 1),
+                forall|a: int, b: int| 0 <= a < j < b <= i ==> #[trigger] tail@.update(j as int, lower)[a].0
+                    <= #[trigger] tail@.update(j as int, lower)[b].0,
             decreases j,
         ))]
-        while j > 0 && tail[j - 1].0 > tail[j].0 {
+        while j > 0 && tail[j - 1].0 > lower.0 {
             #[cfg(verus_keep_ghost)]
             proof_decl! {
-                let ghost was = tail@;
+                let ghost was = tail@.update(j as int, lower);
             }
-            let lower = tail[j];
             tail[j] = tail[j - 1];
-            tail[j - 1] = lower;
             #[cfg(verus_keep_ghost)]
             proof! {
                 broadcast use vstd::seq_lib::group_to_multiset_ensures;
                 broadcast use vstd::multiset::group_multiset_axioms;
-                assert(tail@ == was.update(j as int, was[j - 1]).update(j - 1, was[j as int]));
-                assert(tail@.to_multiset() =~= was.to_multiset());
-                assert forall|a: int, b: int| j - 1 <= a <= b < i + 1 implies #[trigger] tail@[a].0 <= #[trigger] tail@[b].0 by {
+                let now = tail@.update(j - 1, lower);
+                assert(now =~= was.update(j as int, was[j - 1]).update(j - 1, was[j as int]));
+                assert(now.to_multiset() =~= was.to_multiset());
+                assert forall|a: int, b: int| j - 1 <= a <= b < i + 1 implies #[trigger] now[a].0 <= #[trigger] now[b].0 by {
                     if a == j - 1 && b > j {
                         assert(was[j as int].0 <= was[b].0);
                     } else if a == j && b > j {
                         assert(was[j - 1].0 <= was[b].0);
                     }
                 }
-                assert forall|a: int, b: int| 0 <= a < j - 1 < b <= i implies #[trigger] tail@[a].0 <= #[trigger] tail@[b].0 by {
+                assert forall|a: int, b: int| 0 <= a < j - 1 < b <= i implies #[trigger] now[a].0 <= #[trigger] now[b].0 by {
                     if b == j {
                         assert(was[a].0 <= was[j - 1].0);
                     } else if b == j - 1 {
@@ -608,6 +612,7 @@ pub(super) fn sort_tail(tail: &mut [(u32, usize)]) {
             }
             j -= 1;
         }
+        tail[j] = lower;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|a: int, b: int| 0 <= a <= b < i + 1 implies #[trigger] tail@[a].0 <= #[trigger] tail@[b].0 by {
@@ -619,5 +624,40 @@ pub(super) fn sort_tail(tail: &mut [(u32, usize)]) {
             }
         }
         i += 1;
+    }
+}
+
+/// Fills `tail` with the targets `run.0..run.1` of `bytes`, each with its index.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(tail)@.len() == run.1 - run.0,
+        run.0 <= run.1,
+    ensures
+        final(tail)@ == Seq::new((run.1 - run.0) as nat, |j: int| (key_of(bytes@, run.0 + j), (run.0 + j) as usize)),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the index in bounds, and has no specification for `iter_mut`"
+)]
+pub(super) fn gather_tail(bytes: &[u8], run: (usize, usize), tail: &mut [(u32, usize)]) {
+    let (from, to) = run;
+    let n = to - from;
+    let mut k = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= n,
+            n == to - from,
+            tail@.len() == n,
+            forall|j: int| 0 <= j < k ==> #[trigger] tail@[j] == (key_of(bytes@, from + j), (from + j) as usize),
+        decreases n - k,
+    ))]
+    while k < n {
+        tail[k] = (key(bytes, from + k), from + k);
+        k += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(tail@ =~= Seq::new((to - from) as nat, |j: int| (key_of(bytes@, from + j), (from + j) as usize)));
     }
 }
