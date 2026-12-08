@@ -16,7 +16,7 @@ use crate::edge::LABELS;
 use crate::edge::{Direction, Key, Label};
 use crate::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of};
+use crate::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
 use crate::store::{Class, PAGE};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -172,7 +172,20 @@ spec fn count_of(tier: Tier) -> u8 {
     }
 }
 
+/// Whether `bytes` name a head of `key`: its label and direction.
+pub(crate) open spec fn names_of(bytes: Seq<u8>, key: Key) -> bool {
+    &&& fits(bytes, 0, 2)
+    &&& u16_of(window(bytes, 0, 2)) == key.label_of().number()
+    &&& bytes.len() > 2
+    &&& bytes[2] & 1 == key.direction_of().bit_of()
+}
+
 impl Head {
+    /// The head's key.
+    pub(crate) closed spec fn spec_key(self) -> Key {
+        self.key
+    }
+
     /// The head's flags byte.
     spec fn flags(self) -> u8 {
         flag_bits(self.key.direction_of().bit_of(), code_of(self.tier), count_of(self.tier))
@@ -217,6 +230,28 @@ impl Head {
                 &&& directory % PAGE == 0
                 &&& directory / PAGE <= u32::MAX as u64
             },
+        }
+    }
+
+    /// A head that fits `slot` and is written in `bytes` is of `key` exactly when `bytes` name
+    /// it.
+    pub(crate) proof fn lemma_names(self, slot: Slot, bytes: Seq<u8>, key: Key)
+        requires
+            self.fits(slot),
+            self.written(slot, bytes),
+        ensures
+            names_of(bytes, key) <==> self.spec_key() == key,
+    {
+        lemma_flag_bits();
+        le::lemma_u16();
+        let n = self.key.label_of().number();
+        assert(u16_bytes(n).len() == 2);
+        assert(window(bytes, 0, 2) == bytes.subrange(0, 2));
+        Label::lemma_numbered(self.key.label_of(), key.label_of());
+        Key::lemma_named(self.key, key);
+        assert(count_of(self.tier) < 32);
+        if names_of(bytes, key) {
+            assert(self.key.direction_of().bit_of() == key.direction_of().bit_of());
         }
     }
 
@@ -312,6 +347,15 @@ proof fn lemma_u40_take(x: u64)
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Head {
+    /// The head's key.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_key(),
+    ))]
+    pub(crate) const fn key(&self) -> Key {
+        self.key
+    }
+
     /// Writes the head into `out` (at least [`FULL`] bytes) for `slot`, returning its length.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
@@ -385,10 +429,14 @@ impl Head {
     }
 
     /// Whether `bytes` hold a head of `key`: a check before decoding the head.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == names_of(bytes@, key),
+    ))]
     pub(crate) fn names(bytes: &[u8], key: Key) -> bool {
         le::u16_at(bytes, 0) == key.label().id()
             && match bytes.get(2) {
-                Some(&flags) => flags & 1 == key.direction().bit(),
+                Some(flags) => *flags & 1 == key.direction().bit(),
                 None => false,
             }
     }

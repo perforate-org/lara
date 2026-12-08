@@ -32,6 +32,8 @@ mod read;
 mod run;
 mod search;
 
+#[cfg(verus_keep_ghost)]
+pub(crate) use head::names_of;
 pub(crate) use head::{FULL, Slot};
 pub(crate) use read::Visit;
 
@@ -118,6 +120,7 @@ impl Scratch {
 const SCRATCH: usize = 2 * 4096;
 
 /// Where a head is stored, and so the room it has.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Place {
     /// In the node record at `at`, from byte `from` of it, with `slot`'s room.
@@ -138,6 +141,7 @@ impl Place {
 }
 
 /// A head and where it is stored.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bucket {
     /// Where the head is.
@@ -204,20 +208,49 @@ impl Head {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Bucket {
+    /// Where the head is.
+    pub(crate) closed spec fn place_of(self) -> Place {
+        self.place
+    }
+
+    /// The head.
+    pub(crate) closed spec fn head_of(self) -> Head {
+        self.head
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
     /// The head stored at `place`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.place_of() == place,
+            r.head_of() == head,
+    ))]
     pub(crate) const fn new(place: Place, head: Head) -> Self {
         Self { place, head }
     }
 
+    /// The bucket's key.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.head_of().spec_key(),
+    ))]
+    pub(crate) const fn key(&self) -> Key {
+        self.head.key()
+    }
+}
+
+impl Bucket {
     /// The room the head has.
     const fn slot(&self) -> Slot {
         self.place.slot()
-    }
-
-    /// The bucket's key.
-    pub(crate) const fn key(&self) -> Key {
-        self.head.key
     }
 
     /// How many edges the bucket holds.
