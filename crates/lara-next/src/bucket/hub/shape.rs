@@ -384,6 +384,7 @@ pub(in crate::bucket) proof fn lemma_hub_table<M>(after: &Store<M>, before: &Sto
             }
         }),
 {
+    reveal(root_ok);
     let (top, count, w) = hub;
     let ts = tables(before, top);
     lemma_tables(before, top, count, w);
@@ -561,6 +562,7 @@ pub(super) proof fn lemma_inserted_pages<M>(after: &Store<M>, before: &Store<M>,
             &&& level_of(word_of(after, top)) == 1 ==> fences_ascend(after, top, count_of(word_of(after, top)) as int)
         }),
 {
+    reveal(root_ok);
     let (top, count, w) = hub;
     let (ts, pages) = (tables(before, top), hub_pages(before, top));
     let (r, l, d) = (path_r(path), path.leaf as int, path.directory as int);
@@ -646,6 +648,7 @@ pub(super) proof fn lemma_leaf_inserted<M>(after: &Store<M>, before: &Store<M>, 
                 == hub_edges(before, top, w).to_multiset().add(x1.to_multiset()).add(x2.to_multiset())
         }),
 {
+    reveal(root_ok);
     let (top, count, w) = hub;
     let pos = path_pos(before, top, path);
     let leaves = hub_leaves(before, top);

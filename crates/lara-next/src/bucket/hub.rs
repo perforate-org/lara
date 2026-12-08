@@ -1565,8 +1565,8 @@ fn split_leaf<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_entry_in_fits(&before, directory as int, i as int);
-        lemma_fresh_kept(&mid, &before, leaf as int, directory as int);
         lemma_directory(&before, top, count, w, path_r(path));
+        lemma_fresh_kept(&mid, &before, leaf as int, directory as int);
         assert(*entry == (Entry { sorted: half, ..e0 }));
         lemma_entry_place(directory as int, i as int);
     }
