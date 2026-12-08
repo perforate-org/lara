@@ -63,6 +63,11 @@ impl Class {
     pub(crate) closed spec fn valid(self) -> bool {
         self.0 <= SLAB_CLASSES
     }
+
+    /// Whether the class is one of the slabs' own, below whole pages.
+    pub(crate) open spec fn slab(self) -> bool {
+        self.valid() && self.id() < SLAB_CLASSES
+    }
 }
 
 /// A page is a whole number of extents of any class.
@@ -121,6 +126,13 @@ pub(crate) open spec fn next_of(list: Seq<u64>, i: int) -> u64 {
 /// The offset a free extent's first bytes name.
 pub(crate) open spec fn link(span: Span) -> u64 {
     spec_u64_from_le_bytes(span.bytes().take(8))
+}
+
+/// `extent` is a whole extent of class `c` at `at`, past the header page.
+pub(crate) open spec fn extent_of(extent: Span, at: u64, c: int) -> bool {
+    &&& at >= PAGE
+    &&& extent.start() == at
+    &&& extent.bytes().len() == size_of(c)
 }
 
 } // verus!
@@ -210,14 +222,17 @@ impl Slabs {
         &&& header.value(field::SLAB_HEADS + c) == self.heads[c]
         &&& list.no_duplicates()
         &&& self.heads[c] == (if list.len() > 0 { list[0] } else { 0 })
-        &&& forall|i: int| 0 <= i < list.len() ==> {
-            let o = #[trigger] list[i];
-            &&& o >= PAGE
-            &&& self.free@.contains_key((c, o))
-            &&& self.free@[(c, o)].start() == o
-            &&& self.free@[(c, o)].bytes().len() == size_of(c)
-            &&& link(self.free@[(c, o)]) == next_of(list, i)
-        }
+        &&& forall|i: int| #![trigger list[i]] 0 <= i < list.len() ==> self.entry_wf(c, list, i)
+    }
+
+    /// Entry `i` of `list`, class `c`'s free list, is a free extent of the class that links to
+    /// the next entry.
+    closed spec fn entry_wf(&self, c: int, list: Seq<u64>, i: int) -> bool {
+        let o = list[i];
+        &&& o >= PAGE
+        &&& self.free@.contains_key((c, o))
+        &&& extent_of(self.free@[(c, o)], o, c)
+        &&& link(self.free@[(c, o)]) == next_of(list, i)
     }
 
     /// The page class `c` carves agrees with its token and the header.
@@ -290,26 +305,12 @@ impl Slabs {
             if k != c {
                 assert(header.value(field::SLAB_HEADS + k) == mid.value(field::SLAB_HEADS + k));
                 let l = self.lists@[k];
-                assert forall|i: int| 0 <= i < l.len() implies {
-                    let o = #[trigger] l[i];
-                    &&& o >= PAGE
-                    &&& self.free@.contains_key((k, o))
-                    &&& self.free@[(k, o)].start() == o
-                    &&& self.free@[(k, o)].bytes().len() == size_of(k)
-                    &&& link(self.free@[(k, o)]) == next_of(l, i)
-                } by {
+                assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(k, l, i) by {
                     assert(l[i] == before.lists@[k][i]);
                 }
             } else {
                 let l = self.lists@[k];
-                assert forall|i: int| 0 <= i < l.len() implies {
-                    let o = #[trigger] l[i];
-                    &&& o >= PAGE
-                    &&& self.free@.contains_key((k, o))
-                    &&& self.free@[(k, o)].start() == o
-                    &&& self.free@[(k, o)].bytes().len() == size_of(k)
-                    &&& link(self.free@[(k, o)]) == next_of(l, i)
-                } by {
+                assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(k, l, i) by {
                     assert(list[i + 1] == l[i]);
                     assert(l[i] != list[0]);
                 }
@@ -348,27 +349,13 @@ impl Slabs {
             if k != c {
                 assert(header.value(field::SLAB_HEADS + k) == mid.value(field::SLAB_HEADS + k));
                 let l = self.lists@[k];
-                assert forall|i: int| 0 <= i < l.len() implies {
-                    let o = #[trigger] l[i];
-                    &&& o >= PAGE
-                    &&& self.free@.contains_key((k, o))
-                    &&& self.free@[(k, o)].start() == o
-                    &&& self.free@[(k, o)].bytes().len() == size_of(k)
-                    &&& link(self.free@[(k, o)]) == next_of(l, i)
-                } by {
+                assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(k, l, i) by {
                     assert(l[i] == before.lists@[k][i]);
                 }
             } else {
                 let old_list = before.lists@[c];
                 let l = self.lists@[c];
-                assert forall|i: int| 0 <= i < l.len() implies {
-                    let o = #[trigger] l[i];
-                    &&& o >= PAGE
-                    &&& self.free@.contains_key((k, o))
-                    &&& self.free@[(k, o)].start() == o
-                    &&& self.free@[(k, o)].bytes().len() == size_of(k)
-                    &&& link(self.free@[(k, o)]) == next_of(l, i)
-                } by {
+                assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(k, l, i) by {
                     if i > 0 {
                         assert(l[i] == old_list[i - 1]);
                         assert(l[i] != offset);
@@ -467,9 +454,7 @@ impl Slabs {
             final(header).wf(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() + 1 >= old(pages).spare(),
-            r >= PAGE,
-            extent@.start() == r,
-            extent@.bytes().len() == size_of(class.id()),
+            extent_of(extent@, r, class.id()),
     ))]
     #[expect(
         clippy::indexing_slicing,
@@ -519,15 +504,12 @@ impl Slabs {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
         requires
             old(self).wf(old(header)),
-            class.valid(),
-            class.id() < SLAB_CLASSES,
+            class.slab(),
             old(self).heads[class.id()] != 0,
         ensures
             final(self).wf(final(header)),
-            final(header).same_outside(old(header), field::SLAB_HEADS + class.id(), field::SLAB_HEADS + class.id() + 1),
-            r >= PAGE,
-            extent@.start() == r,
-            extent@.bytes().len() == size_of(class.id()),
+            final(header).same_but(old(header), field::SLAB_HEADS + class.id()),
+            extent_of(extent@, r, class.id()),
     ))]
     #[expect(
         clippy::indexing_slicing,
@@ -572,17 +554,14 @@ impl Slabs {
             old(self).wf(old(header)),
             old(pages).wf(old(header), bytes),
             old(pages).spare() >= 1,
-            class.valid(),
-            class.id() < SLAB_CLASSES,
+            class.slab(),
         ensures
             final(self).wf(final(header)),
             final(pages).wf(final(header), bytes),
             final(header).wf(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() + 1 >= old(pages).spare(),
-            r >= PAGE,
-            extent@.start() == r,
-            extent@.bytes().len() == size_of(class.id()),
+            extent_of(extent@, r, class.id()),
     ))]
     #[expect(
         clippy::indexing_slicing,
@@ -619,8 +598,7 @@ impl Slabs {
             old(self).wf(old(header)),
             old(pages).wf(old(header), bytes),
             old(pages).spare() >= 1,
-            class.valid(),
-            class.id() < SLAB_CLASSES,
+            class.slab(),
             old(self).bumps[class.id()] == 0,
         ensures
             final(self).wf(final(header)),
@@ -668,15 +646,12 @@ impl Slabs {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
         requires
             old(self).wf(old(header)),
-            class.valid(),
-            class.id() < SLAB_CLASSES,
+            class.slab(),
             old(self).bumps[class.id()] != 0,
         ensures
             final(self).wf(final(header)),
-            final(header).same_outside(old(header), field::SLAB_BUMPS + class.id(), field::SLAB_BUMPS + class.id() + 1),
-            r >= PAGE,
-            extent@.start() == r,
-            extent@.bytes().len() == size_of(class.id()),
+            final(header).same_but(old(header), field::SLAB_BUMPS + class.id()),
+            extent_of(extent@, r, class.id()),
     ))]
     #[expect(
         clippy::indexing_slicing,
@@ -778,13 +753,12 @@ impl Slabs {
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(extent): Tracked<Span>
         requires
             old(self).wf(old(header)),
-            class.valid(),
-            class.id() < SLAB_CLASSES,
+            class.slab(),
             extent.start() == offset,
             extent.bytes().len() == size_of(class.id()),
         ensures
             final(self).wf(final(header)),
-            final(header).same_outside(old(header), field::SLAB_HEADS + class.id(), field::SLAB_HEADS + class.id() + 1),
+            final(header).same_but(old(header), field::SLAB_HEADS + class.id()),
     ))]
     #[expect(
         clippy::indexing_slicing,

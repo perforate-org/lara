@@ -108,6 +108,11 @@ impl Header {
         forall|f: int| 0 <= f < FIELDS && !(from <= f < to) ==> #[trigger] self.value(f) == other.value(f)
     }
 
+    /// The header differs from `other` in field `f` at most.
+    pub(crate) open spec fn same_but(&self, other: &Header, f: int) -> bool {
+        self.same_outside(other, f, f + 1)
+    }
+
     /// A token held beside the header lies past page 0.
     pub(crate) proof fn apart(tracked &self, tracked other: &mut Span)
         requires

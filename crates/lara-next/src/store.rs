@@ -186,9 +186,7 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).spare() + 1 >= old(self).spare(),
-            r >= PAGE,
-            extent@.start() == r,
-            extent@.bytes().len() == slabs::size_of(class.id()),
+            slabs::extent_of(extent@, r, class.id()),
     ))]
     #[cfg_attr(
         not(any(test, verus_keep_ghost)),

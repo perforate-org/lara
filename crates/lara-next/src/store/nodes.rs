@@ -395,6 +395,18 @@ impl Nodes {
         #[cfg(verus_keep_ghost)]
         proof! {
             let pages_now = self.pages@;
+            assert(pages_now.len() == j + 1);
+            assert(self.count <= pages_now.len() * PER_PAGE <= self.count + PER_PAGE) by (nonlinear_arith)
+                requires self.count == j * 170, pages_now.len() == j + 1;
+            assert forall|i: int| 0 <= i < pages_now.len() implies {
+                &&& #[trigger] self.page_spans@.contains_key(i)
+                &&& self.page_spans@[i].start() == pages_now[i].id() * PAGE
+                &&& self.page_spans@[i].bytes().len() == PAGE
+            } by {
+                if i < j {
+                    assert(pages_now[i] == old(self).pages@[i]);
+                }
+            }
             assert forall|a: int, b: int| 0 <= a < self.tables@.len() && 0 <= b < FANOUT && a * FANOUT + b < pages_now.len()
                 implies #[trigger] entry(self.table_spans@[a], b) == pages_now[a * FANOUT + b].id() by {
                 if a * FANOUT + b == j {
