@@ -1,5 +1,7 @@
 //! The graph: nodes, and labeled edges kept in buckets sorted by their other end.
 
+#[cfg(verus_keep_ghost)]
+use crate::bucket::Head;
 use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Visit, Want};
 use crate::edge::{Direction, Key, Label, NodeId, Width};
 use crate::error::{Error, OpenError};
@@ -9,6 +11,8 @@ use crate::store::{NODE_RECORD, Store};
 use alloc::vec::Vec;
 use core::cell::Cell;
 use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// A labeled multigraph on one memory.
 ///
@@ -17,13 +21,23 @@ use lara_graph::Memory;
 /// multiset: removing an edge removes one of them. Edges have no ids or positions; a caller that
 /// tells parallel edges apart keeps that apart (a key-value store, or a discriminator at the start
 /// of the edge's value).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(M))]
 pub struct Graph<M: Memory> {
     store: Store<M>,
     labels: Labels,
     scratch: Scratch,
-    /// Pages a read moves leaves through, taken while a read runs.
-    buffer: Cell<Vec<u8>>,
+    buffer: Buffer,
+    /// Each node's heads, in the order its record names them.
+    #[cfg(verus_keep_ghost)]
+    heads: Ghost<Seq<Seq<Head>>>,
 }
+
+/// Pages a read moves leaves through, taken while a read runs.
+///
+/// Opaque to the proofs, which nothing they check reads: a read only borrows it as room.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+struct Buffer(Cell<Vec<u8>>);
 
 /// Out-buckets this small are searched without reading the target's record.
 const SMALL_SIDE: u32 = 32;
@@ -77,7 +91,9 @@ impl<M: Memory> Graph<M> {
             store,
             labels,
             scratch: Scratch::new(),
-            buffer: Cell::new(Vec::new()),
+            buffer: Buffer(Cell::new(Vec::new())),
+            #[cfg(verus_keep_ghost)]
+            heads: Ghost::assume_new_fallback(|| unreachable!()),
         }
     }
 
@@ -365,9 +381,9 @@ impl<M: Memory> Graph<M> {
     /// Runs `f` on the bucket of `key` at `node`, if there is one, with the read buffer.
     fn read(&self, node: NodeId, key: Key, f: impl FnOnce(&Bucket, &Store<M>, &mut Vec<u8>)) {
         if let Some(bucket) = self.bucket(node, key) {
-            let mut buffer = self.buffer.take();
+            let mut buffer = self.buffer.0.take();
             f(&bucket, &self.store, &mut buffer);
-            self.buffer.set(buffer);
+            self.buffer.0.set(buffer);
         }
     }
 
