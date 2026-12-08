@@ -1,12 +1,12 @@
 //! The graph's model: every node's heads, each bucket right and apart from the others, and the
 //! edges the out-buckets hold the same as those the in-buckets hold.
 
-use crate::bucket::{Bucket, Head, Place, changed, in_place, stored};
-use crate::edge::{Direction, Key, Label, Width};
+use crate::bucket::{Bucket, FULL, Head, Held, Place, changed, in_place, sits, stored};
+use crate::edge::{Direction, Key, Label, MAX_WIDTH, Width};
 use crate::labels::Labels;
 use crate::record::{
-    entry_ok, in_list, lemma_place, lemma_places_apart, lemma_places_kept, lemma_tidy, list_ok,
-    places, tidy, width_for,
+    contents, entry_ok, fresh_list, in_list, kept_apart, lemma_place, lemma_places_apart,
+    lemma_places_kept, lemma_tidy, list_ok, made, places, tidy, width_for,
 };
 use crate::store::Store;
 use vstd::multiset::Multiset;
@@ -788,7 +788,7 @@ proof fn lemma_node_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
             }
             if in_place(b.place_of(), x as int) {
                 if let Place::Listed { at } = b.place_of() {
-                    assert(after.owns(at as int, crate::bucket::FULL as int));
+                    assert(after.owns(at as int, FULL as int));
                 }
             }
         }
@@ -1367,6 +1367,381 @@ pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, lab
     }
     assert(half(after, labels, hs, Direction::Out) == half(before, labels, heads, Direction::Out));
     assert(half(after, labels, hs, Direction::In) == half(before, labels, heads, Direction::In));
+}
+
+/// What node `m`'s bucket `j` of `heads`, at `before`, is as bucket `j` of `hs`, at `after`: of
+/// the same key and width, right, taking the same bytes, holding the same edges, with room as it
+/// had.
+pub(super) open spec fn carried<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, m: int, j: int) -> bool {
+    &&& hs[m][j].spec_key() == heads[m][j].spec_key()
+    &&& width_at(labels, hs, m, j) == width_at(labels, heads, m, j)
+    &&& bucket_at(after, hs, m, j).ok(after, m, width_at(labels, heads, m, j))
+    &&& bucket_at(after, hs, m, j).stored_in(after, m)
+    &&& set_at(after, hs, m, j) == set_at(before, heads, m, j)
+    &&& bucket_at(after, hs, m, j).edges_in(after, width_at(labels, heads, m, j))
+        == bucket_at(before, heads, m, j).edges_in(before, width_at(labels, heads, m, j))
+    &&& bucket_at(after, hs, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
+}
+
+/// A tidy node's place `j` is one a head sits at.
+proof fn lemma_sits<M>(store: &Store<M>, labels: &Labels, hn: Seq<Head>, n: int, j: int)
+    requires
+        store.wf(),
+        tidy(store, labels, n, hn),
+        0 <= j < hn.len(),
+        n <= u32::MAX,
+    ensures
+        sits(store, n, places(store, n)[j]),
+        Bucket::of(places(store, n)[j], hn[j]).stored_in(store, n),
+        Bucket::of(places(store, n)[j], hn[j]).place_of() == places(store, n)[j],
+        Bucket::of(places(store, n)[j], hn[j]).head_of() == hn[j],
+{
+    lemma_place(store, labels, n, hn, j);
+    store.lemma_record_len(n);
+    assert(entry_ok(store, labels, n, hn, j));
+    let b = Bucket::of(places(store, n)[j], hn[j]);
+    Bucket::lemma_of(places(store, n)[j], hn[j]);
+    b.lemma_stored(store, n);
+    if let Place::Listed { at } = places(store, n)[j] {
+        assert forall|a: nat| at <= a < at + FULL implies #[trigger] store.owned().dom().contains(a) by {
+            assert(in_place(places(store, n)[j], a as int));
+        }
+    }
+}
+
+/// A bucket of a node other than the one that made a bucket is carried as it was.
+proof fn lemma_made_other<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, at: (int, int))
+    requires
+        sound(before, labels, heads),
+        0 <= n < heads.len(),
+        made(after, before, labels, n, heads[n], b),
+        is_at(heads, at.0, at.1),
+        at.0 != n,
+    ensures
+        bucket_at(after, heads, at.0, at.1) == bucket_at(before, heads, at.0, at.1),
+        carried(after, before, labels, heads, heads, at.0, at.1),
+{
+    let (m, j) = (at.0, at.1);
+    let bm = bucket_at(before, heads, m, j);
+    let w = width_at(labels, heads, m, j);
+    let place = places(before, m)[j];
+    assert(after.record_bytes(m) == before.record_bytes(m));
+    assert(places(after, m) == places(before, m));
+    Bucket::lemma_of(place, heads[m][j]);
+    assert(node_ok(before, labels, heads, m));
+    assert(bm.ok(before, m, w));
+    assert(entry_ok(before, labels, m, heads[m], j));
+    lemma_place(before, labels, m, heads[m], j);
+    bm.lemma_stored(before, m);
+    bm.lemma_ok(before, m, w);
+    let rb = before.record_bytes(n);
+    assert forall|x: nat| #[trigger] bm.set_in(before).contains(x)
+        implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+        assert(set_at(before, heads, m, j).contains(x));
+        assert(!listed_at(before, n, x as int));
+    }
+    assert forall|x: nat| #[trigger] in_place(place, x as int)
+        implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+        assert(listed_at(before, m, x as int));
+        assert(!listed_at(before, n, x as int));
+    }
+    bm.lemma_frame(after, before, m, w);
+}
+
+/// A bucket of the node that made a bucket, moved to the place it has now, is carried as it was.
+proof fn lemma_made_moved<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, j: int)
+    requires
+        sound(before, labels, heads),
+        0 <= n < heads.len(),
+        0 <= j < heads[n].len(),
+        after.wf(),
+        kept_apart(after.owned(), before.owned(), before.record_bytes(n)),
+        fresh_list(after.record_bytes(n), before.record_bytes(n), before.owned()),
+        tidy(after, labels, n, later),
+        later.len() == heads[n].len() + 1,
+        contents(after, labels, n, later)[j] == contents(before, labels, n, heads[n])[j],
+    ensures
+        carried(after, before, labels, heads.update(n, later), heads, n, j),
+{
+    let hs = heads.update(n, later);
+    let was = bucket_at(before, heads, n, j);
+    let pa = places(after, n)[j];
+    let nb = Bucket::of(pa, later[j]);
+    later[j].lemma_held_key(heads[n][j], (pa.slot_of(), places(before, n)[j].slot_of()),
+        (width_for(labels, later[j]), width_for(labels, heads[n][j])));
+    let w = width_at(labels, heads, n, j);
+    assert(hs[n] == later);
+    assert(width_at(labels, hs, n, j) == w);
+    assert(node_ok(before, labels, heads, n));
+    assert(was.ok(before, n, w));
+    Bucket::lemma_of(places(before, n)[j], heads[n][j]);
+    was.lemma_ok(before, n, w);
+    lemma_sits(after, labels, later, n, j);
+    assert(entry_ok(after, labels, n, later, j));
+    assert forall|x: nat| #[trigger] was.set_in(before).contains(x)
+        implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] && !in_place(pa, x as int) by {
+        assert(set_at(before, heads, n, j).contains(x));
+        assert(!listed_at(before, n, x as int));
+        lemma_place(after, labels, n, later, j);
+        if in_place(pa, x as int) {
+            assert(in_list(after.record_bytes(n), x as int));
+        }
+    }
+    after.lemma_record_len(n);
+    nb.lemma_moved(after, before, n, was, w);
+}
+
+/// The bucket a node made is right, empty, takes no bytes and has room.
+proof fn lemma_made_new<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, later: Seq<Head>)
+    requires
+        sound(before, labels, heads),
+        0 <= n < heads.len(),
+        after.wf(),
+        after.nodes() == before.nodes(),
+        tidy(after, labels, n, later),
+        later.len() == heads[n].len() + 1,
+        contents(after, labels, n, later).last() == Held::empty(b.head_of().spec_key()),
+        later.last() == b.head_of(),
+        places(after, n).last() == b.place_of(),
+        width_for(labels, b.head_of()).size() <= MAX_WIDTH,
+    ensures
+        bucket_at(after, heads.update(n, later), n, heads[n].len() as int) == b,
+        b.ok(after, n, width_at(labels, heads.update(n, later), n, heads[n].len() as int)),
+        b.stored_in(after, n),
+        b.set_in(after) == Set::<nat>::empty(),
+        b.edges_in(after, width_at(labels, heads.update(n, later), n, heads[n].len() as int)) == Seq::<(u32, Seq<u8>)>::empty(),
+        b.roomy_in(after),
+{
+    let k = heads[n].len() as int;
+    let hs = heads.update(n, later);
+    assert(hs[n] == later);
+    b.lemma_parts();
+    assert(bucket_at(after, hs, n, k) == b);
+    lemma_sits(after, labels, later, n, k);
+    assert(entry_ok(after, labels, n, later, k));
+    after.lemma_record_len(n);
+    b.lemma_empty_ok(after, n, width_for(labels, b.head_of()));
+}
+
+/// A store where node `n` made the empty bucket `b`, its heads now `later`, holds the graph
+/// with that bucket, every other carried as it was, and the same edges.
+pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, later: Seq<Head>)
+    requires
+        sound(before, labels, heads),
+        0 <= n < heads.len(),
+        made(after, before, labels, n, heads[n], b),
+        tidy(after, labels, n, later),
+        contents(after, labels, n, later) == contents(before, labels, n, heads[n]).push(Held::empty(b.head_of().spec_key())),
+        later.last() == b.head_of(),
+        places(after, n).last() == b.place_of(),
+        width_for(labels, b.head_of()).size() <= MAX_WIDTH,
+    ensures
+        sound(after, labels, heads.update(n, later)),
+        later.len() == heads[n].len() + 1,
+        bucket_at(after, heads.update(n, later), n, heads[n].len() as int) == b,
+        b.roomy_in(after),
+        forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] carried(after, before, labels, heads.update(n, later), heads, m, j),
+        forall|m: int| 0 <= m < heads.len() && m != n ==> #[trigger] places(after, m) == places(before, m)
+            && after.record_bytes(m) == before.record_bytes(m),
+        half(after, labels, heads.update(n, later), Direction::Out) == half(before, labels, heads, Direction::Out),
+        half(after, labels, heads.update(n, later), Direction::In) == half(before, labels, heads, Direction::In),
+{
+    let hs = heads.update(n, later);
+    let k = heads[n].len() as int;
+    let ca = contents(after, labels, n, later);
+    let cb = contents(before, labels, n, heads[n]);
+    assert(ca.len() == later.len());
+    assert(later.len() == k + 1);
+    assert(hs[n] == later);
+    assert forall|m: int| 0 <= m < heads.len() && m != n implies #[trigger] places(after, m) == places(before, m)
+        && after.record_bytes(m) == before.record_bytes(m) by {
+        assert(after.record_bytes(m) == before.record_bytes(m));
+    }
+    assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] carried(after, before, labels, hs, heads, m, j) by {
+        if m == n {
+            assert(ca[j] == cb[j]);
+            lemma_made_moved(after, before, labels, heads, n, later, j);
+        } else {
+            assert(hs[m] == heads[m]);
+            lemma_made_other(after, before, labels, heads, n, b, (m, j));
+        }
+    }
+    lemma_made_new(after, before, labels, heads, n, b, later);
+    assert forall|m: int, j: int| is_at(hs, m, j) && !(m == n && j == k) implies is_at(heads, m, j) by {
+        if m != n {
+            assert(hs[m] == heads[m]);
+        }
+    }
+    // Each node is right.
+    assert forall|m: int| 0 <= m < hs.len() implies #[trigger] node_ok(after, labels, hs, m) by {
+        if m == n {
+            assert forall|j: int| 0 <= j < hs[m].len() implies
+                #[trigger] bucket_at(after, hs, m, j).ok(after, m, width_at(labels, hs, m, j)) by {
+                if j < k {
+                    assert(is_at(heads, m, j));
+                    assert(carried(after, before, labels, hs, heads, m, j));
+                }
+            }
+        } else {
+            lemma_made_node(after, before, labels, heads, n, b, later, m);
+        }
+    }
+    // And apart.
+    assert forall|n1: int, i1: int, n2: int, i2: int, x: nat|
+        is_at(hs, n1, i1) && is_at(hs, n2, i2) && (n1 != n2 || i1 != i2)
+            && #[trigger] set_at(after, hs, n1, i1).contains(x)
+            implies !#[trigger] set_at(after, hs, n2, i2).contains(x) by {
+        if !(n1 == n && i1 == k) && !(n2 == n && i2 == k) {
+            assert(carried(after, before, labels, hs, heads, n1, i1));
+            assert(carried(after, before, labels, hs, heads, n2, i2));
+        }
+    }
+    assert forall|n1: int, i1: int, n2: int, x: nat|
+        is_at(hs, n1, i1) && 0 <= n2 < hs.len() && #[trigger] set_at(after, hs, n1, i1).contains(x)
+            implies !#[trigger] listed_at(after, n2, x as int) by {
+        assert(!(n1 == n && i1 == k));
+        assert(carried(after, before, labels, hs, heads, n1, i1));
+        assert(set_at(before, heads, n1, i1).contains(x));
+        lemma_set_owned(before, labels, heads, n1, i1);
+        assert(before.owned().contains_key(x));
+        if n2 == n {
+            assert(!listed_at(before, n, x as int));
+            if listed_at(after, n, x as int) {
+                assert(in_list(after.record_bytes(n), x as int));
+                assert(in_list(before.record_bytes(n), x as int) || !before.owned().contains_key((x as int) as nat));
+            }
+        } else {
+            assert(after.record_bytes(n2) == before.record_bytes(n2));
+            assert(listed_at(after, n2, x as int) == listed_at(before, n2, x as int));
+        }
+    }
+    assert forall|n1: int, n2: int, x: int|
+        0 <= n1 < hs.len() && 0 <= n2 < hs.len() && n1 != n2 && #[trigger] listed_at(after, n1, x)
+            implies !#[trigger] listed_at(after, n2, x) by {
+        if n1 == n {
+            assert(after.record_bytes(n2) == before.record_bytes(n2));
+            assert(in_list(after.record_bytes(n), x));
+            assert(in_list(before.record_bytes(n), x) || !before.owned().contains_key(x as nat));
+            if listed_at(after, n2, x) {
+                assert(listed_at(before, n2, x));
+                lemma_listed_owned(before, labels, heads, n2, x);
+                if in_list(before.record_bytes(n), x) {
+                    assert(listed_at(before, n, x));
+                    assert(!listed_at(before, n2, x));
+                }
+            }
+            assert(!listed_at(after, n2, x));
+        } else if n2 == n {
+            assert(after.record_bytes(n1) == before.record_bytes(n1));
+            assert(listed_at(before, n1, x));
+            lemma_listed_owned(before, labels, heads, n1, x);
+            if listed_at(after, n2, x) {
+                assert(in_list(after.record_bytes(n), x));
+                assert(in_list(before.record_bytes(n), x) || !before.owned().contains_key(x as nat));
+                if in_list(before.record_bytes(n), x) {
+                    assert(listed_at(before, n, x));
+                    assert(!listed_at(before, n, x));
+                }
+            }
+            assert(!listed_at(after, n2, x));
+        } else {
+            assert(after.record_bytes(n1) == before.record_bytes(n1));
+            assert(after.record_bytes(n2) == before.record_bytes(n2));
+            assert(listed_at(before, n1, x));
+            assert(listed_at(after, n2, x) == listed_at(before, n2, x));
+            assert(!listed_at(before, n2, x));
+        }
+    }
+    lemma_made_halves(after, before, labels, heads, n, later, Direction::Out);
+    lemma_made_halves(after, before, labels, heads, n, later, Direction::In);
+}
+
+/// A node other than the one that made a bucket is right as it was.
+proof fn lemma_made_node<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, later: Seq<Head>, m: int)
+    requires
+        sound(before, labels, heads),
+        0 <= n < heads.len(),
+        0 <= m < heads.len(),
+        m != n,
+        made(after, before, labels, n, heads[n], b),
+        forall|k: int, j: int| is_at(heads, k, j) ==> #[trigger] carried(after, before, labels, heads.update(n, later), heads, k, j),
+    ensures
+        node_ok(after, labels, heads.update(n, later), m),
+{
+    let hs = heads.update(n, later);
+    let rb = before.record_bytes(m);
+    assert(hs[m] == heads[m]);
+    assert(node_ok(before, labels, heads, m));
+    assert(after.record_bytes(m) == rb);
+    assert(places(after, m) == places(before, m));
+    if crate::record::shape_of(rb) == crate::record::LIST {
+        assert forall|x: nat| crate::record::base_of(rb) <= x < crate::record::base_of(rb) + crate::store::size_of(rb[2] as int)
+            implies #[trigger] after.owned().dom().contains(x) by {
+            assert(listed_at(before, m, x as int));
+            assert(before.owned().dom().contains(x));
+            assert(!listed_at(before, n, x as int));
+        }
+    }
+    assert forall|j: int| 0 <= j < hs[m].len() implies #[trigger] entry_ok(after, labels, m, hs[m], j) by {
+        assert(is_at(heads, m, j));
+        assert(carried(after, before, labels, hs, heads, m, j));
+        assert(entry_ok(before, labels, m, heads[m], j));
+        Bucket::lemma_of(places(after, m)[j], hs[m][j]);
+        bucket_at(after, hs, m, j).lemma_stored(after, m);
+    }
+    assert forall|j: int| 0 <= j < hs[m].len() implies
+        #[trigger] bucket_at(after, hs, m, j).ok(after, m, width_at(labels, hs, m, j)) by {
+        assert(is_at(heads, m, j));
+        assert(carried(after, before, labels, hs, heads, m, j));
+    }
+    lemma_tidy(after, labels, m, hs[m]);
+}
+
+/// The halves are as they were once a node made an empty bucket, every other carried.
+proof fn lemma_made_halves<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, d: Direction)
+    requires
+        0 <= n < heads.len(),
+        later.len() == heads[n].len() + 1,
+        forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] carried(after, before, labels, heads.update(n, later), heads, m, j),
+        half_at(after, labels, heads.update(n, later), d, n, heads[n].len() as int) == Multiset::<Edge>::empty(),
+    ensures
+        half(after, labels, heads.update(n, later), d) == half(before, labels, heads, d),
+{
+    let hs = heads.update(n, later);
+    let f = |m: int, j: int| half_at(before, labels, heads, d, m, j);
+    let g = |m: int, j: int| half_at(after, labels, hs, d, m, j);
+    let lens = |m: int| heads[m].len() as int;
+    let lens2 = |m: int| hs[m].len() as int;
+    assert forall|m: int, j: int| 0 <= m < heads.len() && 0 <= j < lens(m) implies #[trigger] f(m, j) == g(m, j) by {
+        assert(is_at(heads, m, j));
+        assert(carried(after, before, labels, hs, heads, m, j));
+    }
+    assert forall|m: int| 0 <= m < heads.len() implies #[trigger] lens2(m) == lens(m) + if m == n { 1int } else { 0 } by {}
+    lemma_rows_grow(f, g, (lens, lens2), heads.len() as int, n);
+}
+
+/// Rows the same but for one more term, empty, in row `n` sum the same.
+proof fn lemma_rows_grow(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, lens: (spec_fn(int) -> int, spec_fn(int) -> int), k: int, n: int)
+    requires
+        forall|m: int, j: int| 0 <= m < k && 0 <= j < lens.0(m) ==> #[trigger] f(m, j) == g(m, j),
+        forall|m: int| 0 <= m < k ==> #[trigger] lens.1(m) == lens.0(m) + if m == n { 1int } else { 0 },
+        0 <= n < k ==> g(n, lens.0(n)) == Multiset::<Edge>::empty(),
+        forall|m: int| 0 <= m < k ==> 0 <= #[trigger] lens.0(m),
+    ensures
+        rows(g, lens.1, k) == rows(f, lens.0, k),
+    decreases k,
+{
+    if k > 0 {
+        let m = k - 1;
+        lemma_rows_grow(f, g, lens, m, n);
+        assert(lens.1(m) == lens.0(m) + if m == n { 1int } else { 0 });
+        assert forall|j: int| 0 <= j < lens.0(m) implies #[trigger] f(m, j) == g(m, j) by {}
+        lemma_row_same(f, g, m, lens.0(m));
+        if m == n {
+            assert(row(g, m, lens.1(m)) == row(g, m, lens.0(m)).add(g(m, lens.0(m))));
+            assert(row(g, m, lens.0(m)).add(Multiset::empty()) =~= row(g, m, lens.0(m)));
+        }
+    }
 }
 
 /// Rows of the same lengths sum the same.

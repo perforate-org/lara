@@ -158,6 +158,7 @@ impl<M> Store<M> {
             0 <= id < self.nodes(),
         ensures
             self.record_bytes(id).len() == NODE_RECORD,
+            0 <= self.spec_record_at(id) <= u64::MAX,
     {
         self.nodes.lemma_record_len(&self.header, id);
     }

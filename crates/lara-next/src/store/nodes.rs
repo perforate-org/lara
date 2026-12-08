@@ -561,8 +561,14 @@ impl Nodes {
             0 <= id < self.spec_len(),
         ensures
             self.record_bytes(id).len() == RECORD,
+            0 <= self.spec_record_at(id) <= u64::MAX,
     {
         self.lemma_record(header, id, 0, RECORD as int);
+        let j = id / PER_PAGE as int;
+        assert(0 <= (id % PER_PAGE as int) * RECORD) by (nonlinear_arith)
+            requires 0 <= id;
+        assert(0 <= self.pages@[j].id() * PAGE) by (nonlinear_arith)
+            requires 0 <= self.pages@[j].id();
     }
 
     /// Node `id`'s record lies in its page, and the page is one the table lists.
