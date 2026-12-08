@@ -143,6 +143,8 @@ pub(super) open spec fn regrouped<M>(after: &Store<M>, before: &Store<M>, hub: (
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         ==> (pages.0 <= a < pages.0 + PAGE || pages.1 <= a < pages.1 + PAGE)
     &&& level_of(word_of(before, top)) == 1 ==> pages.0 == top
+    &&& level_of(word_of(before, top)) == 0 ==> fresh_off(before, pages.0)
+    &&& fresh_off(before, pages.1)
 }
 
 /// The shape of a hub [`regrouped`] under a root: its directories are the cut ones, so its leaves
@@ -333,6 +335,28 @@ pub(super) proof fn lemma_regrouped<M>(after: &Store<M>, before: &Store<M>, hub:
             assert(p2[0] <= a < p2[0] + PAGE);
         } else {
             assert(p2[1 + r + 1] <= a < p2[1 + r + 1] + PAGE);
+        }
+    }
+    assert forall|i: int| 0 <= i < p2.len() implies p0.contains(#[trigger] p2[i]) || fresh_off(before, p2[i]) by {
+        let below = if level_of(word_of(before, top)) == 0 { 0 } else { n };
+        if i == 0 {
+            if level_of(word_of(before, top)) == 1 {
+                assert(p0[0] == p2[0]);
+            }
+        } else if i < 1 + n + 1 {
+            let j = i - 1;
+            if j != r + 1 {
+                let k = if j <= r { j } else { j - 1 };
+                assert(p2[i] == dirs[k]);
+                if level_of(word_of(before, top)) == 1 {
+                    assert(p0[1 + k] == dirs[k]);
+                } else {
+                    assert(dirs[k] == top);
+                    assert(p0[0] == top);
+                }
+            }
+        } else {
+            assert(p2[i] == p0[1 + below + (i - 1 - n - 1)]);
         }
     }
     assert forall|i: int| 0 <= i < p0.len() implies p2.contains(#[trigger] p0[i]) by {
@@ -672,6 +696,7 @@ pub(super) proof fn lemma_root_grown<M>(after: &Store<M>, cut: &Store<M>, before
         assert(after.owned().dom().contains(a));
         assert(cut.owned().dom().contains(a));
     }
+    assert(fresh_off(before, moved_to));
 }
 
 /// A full directory cut ([`cut_off`]) with no root over it, then a fresh page made a root listing the cut directory with fence 0 and its upper half after it (`after`).
@@ -812,6 +837,12 @@ pub(super) proof fn lemma_root_made<M>(after: &Store<M>, cut: &Store<M>, before:
             assert(cut.owned().contains_key(a));
         }
     }
+    assert forall|a: nat| root <= a < root + PAGE implies !#[trigger] before.owned().contains_key(a) by {
+        if before.owned().contains_key(a) {
+            assert(cut.owned().contains_key(a));
+        }
+    }
+    assert(fresh_off(before, moved_to));
 }
 
 /// The path `new` leads to the leaf `path` led to in a hub [`regrouped`] at the cut of its

@@ -275,9 +275,27 @@ pub(super) open spec fn leaf_inserted<M>(after: &Store<M>, before: &Store<M>, hu
     &&& path_r(path) > 0 && l == 0 ==> es.0.fence == e0.fence
 }
 
+/// Entry `l` of directory `r` rewritten and another listed after it are among all of them at
+/// the same place, after those of the directories before, whose number did not change.
+pub(in crate::bucket) proof fn lemma_flat_split<A>(ts: Seq<Seq<A>>, r: int, l: int, es: (A, A))
+    requires
+        0 <= r < ts.len(),
+        0 <= l < ts[r].len(),
+    ensures
+        ts.update(r, ts[r].update(l, es.0).insert(l + 1, es.1)).flatten()
+            == ts.flatten().update(ts.take(r).flatten().len() + l, es.0).insert(ts.take(r).flatten().len() + l + 1, es.1),
+        ts.update(r, ts[r].update(l, es.0).insert(l + 1, es.1)).take(r) == ts.take(r),
+{
+    let ts1 = ts.update(r, ts[r].update(l, es.0));
+    lemma_flat_update(ts, r, l, es.0);
+    lemma_flat_insert(ts1, r, l + 1, es.1);
+    assert(ts1.update(r, ts1[r].insert(l + 1, es.1)) =~= ts.update(r, ts[r].update(l, es.0).insert(l + 1, es.1)));
+    assert(ts1.take(r) =~= ts.take(r));
+}
+
 /// The shape of a hub after [`leaf_inserted`]: its directory lists the new leaf after the
 /// rewritten one, among the leaves and pages, and the paths to both are right.
-#[verifier::rlimit(80)]
+#[verifier::rlimit(40)]
 pub(super) proof fn lemma_inserted_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
         leaf_inserted(after, before, hub, path, es),
@@ -321,11 +339,7 @@ pub(super) proof fn lemma_inserted_shape<M>(after: &Store<M>, before: &Store<M>,
         assert(pages[0] == top);
     }
     lemma_hub_table(after, before, hub, r, t2);
-    let ts1 = ts.update(r, ts[r].update(l, es.0));
-    lemma_flat_update(ts, r, l, es.0);
-    lemma_flat_insert(ts1, r, l + 1, es.1);
-    assert(ts1.update(r, ts1[r].insert(l + 1, es.1)) =~= ts.update(r, t2));
-    assert(ts1.take(r) =~= ts.take(r));
+    lemma_flat_split(ts, r, l, es);
     assert(hub_leaves(after, top) =~= leaves.update(pos, es.0).insert(pos + 1, es.1));
     assert(hub_pages(after, top) =~= pages.insert(1 + below + pos + 1, es.1.leaf as int));
     assert(tables(after, top).take(r) =~= ts.take(r));
@@ -671,7 +685,7 @@ pub(in crate::bucket) open spec fn fresh_page<M>(mid: &Store<M>, before: &Store<
 
 /// `after` holds the graph's bytes `before` holds outside the pages of the hub under `tops.1` as
 /// they were; any it has that `before` did not are in a page of the hub under `tops.0`, which has
-/// every page the other had.
+/// every page the other had, and others only where `before` held nothing.
 pub(in crate::bucket) open spec fn hub_grown<M>(after: &Store<M>, before: &Store<M>, tops: (int, int)) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(hub_pages(before, tops.1), a as int)
         ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
@@ -679,6 +693,13 @@ pub(in crate::bucket) open spec fn hub_grown<M>(after: &Store<M>, before: &Store
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         ==> in_pages(hub_pages(after, tops.0), a as int)
     &&& forall|i: int| 0 <= i < hub_pages(before, tops.1).len() ==> hub_pages(after, tops.0).contains(#[trigger] hub_pages(before, tops.1)[i])
+    &&& forall|i: int| 0 <= i < hub_pages(after, tops.0).len() ==> hub_pages(before, tops.1).contains(#[trigger] hub_pages(after, tops.0)[i])
+        || fresh_off(before, hub_pages(after, tops.0)[i])
+}
+
+/// None of the graph's bytes `before` holds are in the page at `p`.
+pub(in crate::bucket) open spec fn fresh_off<M>(before: &Store<M>, p: int) -> bool {
+    forall|a: nat| p <= a < p + PAGE ==> !#[trigger] before.owned().contains_key(a)
 }
 
 /// A page `before` held is kept in `mid` by [`fresh_page`].
@@ -759,6 +780,7 @@ pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Stor
         0 <= at.1 <= hub_pages(before, tops.1).len(),
         hub_pages(after, tops.0) == hub_pages(before, tops.1).insert(at.1, fresh),
         kept_off(after, before, hub_pages(before, tops.1)[at.0], fresh),
+        fresh_off(before, fresh),
     ensures
         hub_grown(after, before, tops),
 {
@@ -778,6 +800,81 @@ pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Stor
         let x = if i < j { i } else { i + 1 };
         assert(pages2[x] == pages[i]);
     }
+    assert forall|i: int| 0 <= i < pages2.len() implies pages.contains(#[trigger] pages2[i]) || fresh_off(before, pages2[i]) by {
+        if i < j {
+            assert(pages2[i] == pages[i]);
+        } else if i > j {
+            assert(pages2[i] == pages[i - 1]);
+        }
+    }
+}
+
+/// A hub that grew twice grew.
+pub(in crate::bucket) proof fn lemma_grown_twice<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int))
+    requires
+        hub_grown(mid, before, (tops.1, tops.2)),
+        hub_grown(after, mid, (tops.0, tops.1)),
+    ensures
+        hub_grown(after, before, (tops.0, tops.2)),
+{
+    let (p0, p1, p2) = (hub_pages(before, tops.2), hub_pages(mid, tops.1), hub_pages(after, tops.0));
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(p0, a as int)
+        implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+        assert(mid.owned().contains_key(a));
+        if in_pages(p1, a as int) {
+            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < p1[i] + PAGE;
+            if p0.contains(p1[i]) {
+                let k = choose|k: int| 0 <= k < p0.len() && p0[k] == p1[i];
+                assert(p0[k] <= a < p0[k] + PAGE);
+            } else {
+                assert(fresh_off(before, p1[i]));
+            }
+        }
+    }
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) implies after.owned().contains_key(a) by {
+        assert(mid.owned().contains_key(a));
+    }
+    assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
+        implies in_pages(p2, a as int) by {
+        if mid.owned().contains_key(a) {
+            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < p1[i] + PAGE;
+            assert(p2.contains(p1[i]));
+            let k = choose|k: int| 0 <= k < p2.len() && p2[k] == p1[i];
+            assert(p2[k] <= a < p2[k] + PAGE);
+        }
+    }
+    assert forall|i: int| 0 <= i < p0.len() implies p2.contains(#[trigger] p0[i]) by {
+        assert(p1.contains(p0[i]));
+        let k = choose|k: int| 0 <= k < p1.len() && p1[k] == p0[i];
+        assert(p2.contains(p1[k]));
+    }
+    assert forall|i: int| 0 <= i < p2.len() implies p0.contains(#[trigger] p2[i]) || fresh_off(before, p2[i]) by {
+        if p1.contains(p2[i]) {
+            let k = choose|k: int| 0 <= k < p1.len() && p1[k] == p2[i];
+            assert(p0.contains(p1[k]) || fresh_off(before, p1[k]));
+        } else {
+            assert forall|a: nat| p2[i] <= a < p2[i] + PAGE implies !#[trigger] before.owned().contains_key(a) by {
+                if before.owned().contains_key(a) {
+                    assert(mid.owned().contains_key(a));
+                }
+            }
+        }
+    }
+}
+
+/// A hub whose bytes changed only in its pages, which stayed the same, grew.
+pub(in crate::bucket) proof fn lemma_frame_grown<M>(after: &Store<M>, before: &Store<M>, top: int)
+    requires
+        hub_frame(after, before, top),
+        hub_pages(after, top) == hub_pages(before, top),
+    ensures
+        hub_grown(after, before, (top, top)),
+{
+    let p = hub_pages(before, top);
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) implies after.owned().contains_key(a) by {
+        assert(before.owned().dom().contains(a));
+    }
+    assert forall|i: int| 0 <= i < p.len() implies p.contains(#[trigger] p[i]) by {}
 }
 
 /// What [`lemma_leaf_appended`] asks: a fresh page at `leaf` holding just `edge` (`mid`), then
