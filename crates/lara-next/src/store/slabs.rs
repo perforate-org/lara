@@ -937,19 +937,74 @@ impl Slabs {
     }
 }
 
-/// Reopening ([`super::open`]): trusted to be the slabs a store wrote.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Slabs {
-    /// The slabs of a store being reopened, from their header fields.
-    pub(crate) fn adopt(heads: [u64; 8], bumps: [u64; 8]) -> Self {
-        Self {
+    /// The slabs of a store being reopened, given what the store saved of them: their heads and
+    /// bumps are read back from the header.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<Slabs>
+        requires
+            saved.wf(header),
+            bytes.serves(header.id()),
+        ensures
+            r.wf(header),
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    pub(crate) fn reopen<M: Memory>(bytes: &Bytes<M>, header: &Header) -> Self {
+        let mut heads = [0; 8];
+        let mut bumps = [0; 8];
+        let mut c: u8 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                c <= SLAB_CLASSES,
+                saved.wf(header),
+                bytes.serves(header.id()),
+                forall|k: int| 0 <= k < c ==> #[trigger] heads[k] == saved.heads[k] && bumps[k] == saved.bumps[k],
+            decreases SLAB_CLASSES - c,
+        ))]
+        while c < SLAB_CLASSES {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(saved.class_wf(header, c as int));
+            }
+            heads[usize::from(c)] = header.get(bytes, field::SLAB_HEADS + u64::from(c));
+            bumps[usize::from(c)] = header.get(bytes, field::SLAB_BUMPS + u64::from(c));
+            c += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = saved;
+            let tracked Slabs { lists: Ghost(lists), free: Tracked(free), carved: Tracked(carved), .. } = saved;
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {lists: Ghost(lists), free: Tracked(free), carved: Tracked(carved)}
+        let r = Self {
             heads,
             bumps,
-            #[cfg(verus_keep_ghost)]
-            lists: Ghost::assume_new(),
-            #[cfg(verus_keep_ghost)]
-            free: Tracked::assume_new(),
-            #[cfg(verus_keep_ghost)]
-            carved: Tracked::assume_new(),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            lists: erased!(Ghost),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            free: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            carved: erased!(Tracked),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] r.class_wf(header, k) by {
+                assert(s0.class_wf(header, k));
+                assert(r.heads[k] == s0.heads[k]);
+                assert(r.bumps[k] == s0.bumps[k]);
+                assert(r.lists@ == s0.lists@);
+                assert(r.free@ == s0.free@);
+                assert(r.carved@ == s0.carved@);
+                let l = r.lists@[k];
+                assert forall|i: int| 0 <= i < l.len() implies #[trigger] r.entry_wf(header.id(), k, l, i) by {
+                    assert(s0.entry_wf(header.id(), k, l, i));
+                }
+            }
         }
+        r
     }
 }

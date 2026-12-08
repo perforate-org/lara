@@ -9,6 +9,8 @@ use crate::error::{Error, OpenError};
 use bytes::Bytes;
 #[cfg(verus_keep_ghost)]
 use bytes::MEMORY_PAGE;
+#[cfg(verus_keep_ghost)]
+use bytes::view;
 use header::Header;
 #[cfg(verus_keep_ghost)]
 use header::field;
@@ -23,6 +25,8 @@ use slabs::Slabs;
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::resource::Loc;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::map::GhostMapAuth;
 
 #[cfg(verus_keep_ghost)]
 use span::Span;
@@ -64,6 +68,29 @@ pub(crate) struct Store<M> {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// What a store saves of itself when it gives its memory back: the authority over the memory's
+/// bytes, and the proofs' state of each part. [`Store::open`] takes it back.
+pub(crate) tracked struct Saved {
+    tracked auth: GhostMapAuth<nat, u8>,
+    tracked header: Header,
+    tracked pages: Pages,
+    tracked slabs: Slabs,
+    tracked nodes: Nodes,
+}
+
+impl Saved {
+    /// The store's state as it was when it gave back memory holding `bytes`.
+    pub(crate) closed spec fn holds(self, bytes: Seq<u8>) -> bool {
+        &&& self.auth@ == bytes::as_map(bytes)
+        &&& self.header.wf()
+        &&& self.header.id() == self.auth.id()
+        &&& self.pages.inner_wf(&self.header, bytes.len())
+        &&& self.slabs.wf(&self.header)
+        &&& self.nodes.wf(&self.header)
+        &&& self.nodes.settled()
+    }
+}
+
 impl<M> Store<M> {
     /// Every part agrees with the header and the memory.
     pub(crate) closed spec fn wf(&self) -> bool {
@@ -71,6 +98,7 @@ impl<M> Store<M> {
         &&& self.pages.wf(&self.header, &self.bytes)
         &&& self.slabs.wf(&self.header)
         &&& self.nodes.wf(&self.header)
+        &&& self.nodes.settled()
     }
 
     /// The authority of the store's memory: every token it hands out is a piece of it.
@@ -146,24 +174,83 @@ impl<M: Memory> Store<M> {
         })
     }
 
-    /// Reopens a store [`Self::format`] made in `memory`.
+    /// Reopens the store in `memory`, which [`Self::into_memory`] gave back with `saved`.
+    ///
+    /// That is the precondition: the memory holds what a store of this library left in it,
+    /// unchanged since. Unproved callers cannot hand `saved` over and take that on trust, as when
+    /// a canister reopens its stable memory after an upgrade; the header's magic and fields are
+    /// still checked, cheaply, so that a memory holding something else is refused.
     ///
     /// # Errors
     ///
     /// [`OpenError::NotAGraph`] when the memory does not start with a store's header,
     /// [`OpenError::Corrupt`] when its fields contradict each other or the memory's size.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<Saved>
+        requires
+            saved.holds(view(&memory)),
         ensures
             r matches Ok(store) ==> store.wf(),
     ))]
     pub(crate) fn open(memory: M) -> Result<Self, OpenError> {
-        open::open(memory)
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked Saved { auth, header, pages, slabs, nodes } = saved;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(auth));
+        let bytes = Bytes::reopen(memory);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(header));
+        let header = Header::reopen();
+        if bytes.len() < PAGE || header.magic(&bytes) != header::MAGIC {
+            return Err(OpenError::NotAGraph);
+        }
+        open::check(&bytes)?;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(pages));
+        let pages = Pages::reopen(&bytes, &header);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(slabs));
+        let slabs = Slabs::reopen(&bytes, &header);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(nodes));
+        let nodes = Nodes::reopen(&bytes, &header);
+        Ok(Self {
+            bytes,
+            header,
+            pages,
+            slabs,
+            nodes,
+        })
     }
 
-    /// The memory back.
+    /// The memory back, and what the store saves of itself to reopen it ([`Self::open`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> saved: Tracked<Saved>
+        requires
+            self.wf(),
+        ensures
+            saved@.holds(view(&r)),
+    ))]
     pub(crate) fn into_memory(self) -> M {
-        self.bytes.into_memory()
+        #[cfg(verus_keep_ghost)]
+        let Self {
+            bytes,
+            header,
+            pages,
+            slabs,
+            nodes,
+        } = self;
+        #[cfg(not(verus_keep_ghost))]
+        let Self { bytes, .. } = self;
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(auth)))]
+        let memory = bytes.into_memory();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked saved = Saved { auth, header, pages, slabs, nodes };
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(saved));
+        memory
     }
 
     /// Makes sure `count` pages can be taken without growing the memory.

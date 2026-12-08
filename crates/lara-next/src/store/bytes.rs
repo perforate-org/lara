@@ -259,13 +259,45 @@ impl<M: Memory> Bytes<M> {
         bytes
     }
 
-    /// The memory back, for a store that is done with it.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    /// Takes `memory` back from a store that saved `auth`, the authority over its bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(auth): Tracked<GhostMapAuth<nat, u8>>
+        requires
+            auth@ == as_map(view(&memory)),
+        ensures
+            r.wf(),
+            r.id() == auth.id(),
+            r.contents() == view(&memory),
+            r.backed() == view(&memory).len(),
+    ))]
+    pub(crate) fn reopen(memory: M) -> Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {auth: Tracked(auth)}
+        Self {
+            memory,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            auth: erased!(Tracked),
+        }
+    }
+
+    /// The memory back, for a store that is done with it, and the authority over its bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> auth: Tracked<GhostMapAuth<nat, u8>>
+        requires
+            self.wf(),
         ensures
             view(&r) == self.contents(),
+            view(&r).len() == self.backed(),
+            auth@@ == as_map(view(&r)),
+            auth@.id() == self.id(),
     ))]
     pub(crate) fn into_memory(self) -> M {
-        self.memory
+        let Self {
+            memory,
+            #[cfg(verus_keep_ghost)]
+            auth,
+        } = self;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= auth);
+        memory
     }
 
     /// How many bytes the memory holds.
@@ -482,13 +514,6 @@ impl<M: Memory> Bytes<M> {
     /// Writes `data` at `offset`.
     pub(crate) fn store(&self, offset: u64, data: &[u8]) {
         self.memory.write(offset, data);
-    }
-
-    /// The `u32` stored little-endian at `offset`.
-    pub(crate) fn peek_u32(&self, offset: u64) -> u32 {
-        let mut word = [0; 4];
-        self.memory.read(offset, &mut word);
-        u32::from_le_bytes(word)
     }
 
     /// The `u64` stored little-endian at `offset`.

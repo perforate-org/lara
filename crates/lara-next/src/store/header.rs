@@ -269,16 +269,73 @@ impl Header {
     }
 }
 
-/// Reopening ([`super::open`]): trusted to be the header a store wrote.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Header {
-    /// The header of a store being reopened.
-    pub(crate) fn adopt() -> Self {
-        Self {
-            #[cfg(verus_keep_ghost)]
-            span: Tracked::assume_new(),
-            #[cfg(verus_keep_ghost)]
-            values: Ghost::assume_new(),
+    /// The header of a store being reopened, given what the store saved of it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<Header>
+        ensures
+            r == saved,
+    ))]
+    pub(crate) fn reopen() -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked Header { span: Tracked(span), values: Ghost(values) } = saved;
         }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {span: Tracked(span), values: Ghost(values)}
+        Self {
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            span: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            values: erased!(Ghost),
+        }
+    }
+
+    /// The first eight bytes of the header, which name the format ([`MAGIC`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.wf(),
+            bytes.serves(self.id()),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "the header's token is ghost: only the proofs read it"
+        )
+    )]
+    pub(crate) fn magic<M: Memory>(&self, bytes: &Bytes<M>) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.span.borrow()));
+        bytes.read_u64(0)
+    }
+
+    /// The value of `field`, read from the memory.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+            bytes.serves(self.id()),
+            field < FIELDS,
+        ensures
+            r == self.value(field as int),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "the header's token is ghost: only the proofs read it"
+        )
+    )]
+    pub(crate) fn get<M: Memory>(&self, bytes: &Bytes<M>, field: u64) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.span.borrow()));
+        let value = bytes.read_u64(at(field));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.span@.at(8 + 8 * field, 8) == self.span@.bytes().subrange(8 + 8 * field, 16 + 8 * field));
+            assert(field_at(self.span@.bytes(), field as int) == self.values@[field as int]);
+        }
+        value
     }
 }
 

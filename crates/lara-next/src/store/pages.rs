@@ -117,6 +117,13 @@ impl PageId {
     pub(crate) closed spec fn id(self) -> nat {
         self.0 as nat
     }
+
+    /// A page's number fits a `u32`.
+    pub(crate) proof fn lemma_fits(self)
+        ensures
+            self.id() <= MAX_PAGES,
+    {
+    }
 }
 
 /// The page that follows the `i`-th of free list `list`, or 0 after the last.
@@ -160,17 +167,17 @@ impl Pages {
         &&& header.wf()
         &&& bytes.wf()
         &&& bytes.id() == header.id()
-        &&& self.inner_wf(header, bytes)
+        &&& self.inner_wf(header, bytes.backed())
     }
 
     /// The allocator agrees with its tokens, the memory and the header's page fields.
-    pub(crate) closed spec fn inner_wf<M>(&self, header: &Header, bytes: &Bytes<M>) -> bool {
+    pub(crate) closed spec fn inner_wf(&self, header: &Header, backed: nat) -> bool {
         &&& self.fresh@.id() == header.id()
         &&& header.value(field::MINTED as int) == self.minted
         &&& header.value(field::FREE_HEAD as int) == self.free_head
         &&& header.value(field::FREE_COUNT as int) == self.free_count
         &&& 1 <= self.minted <= self.backed <= MAX_PAGES
-        &&& bytes.backed() == self.backed * PAGE
+        &&& backed == self.backed * PAGE
         &&& self.fresh@.start() == self.minted * PAGE
         &&& self.fresh@.end() == self.backed * PAGE
         &&& self.list@.len() == self.free_count
@@ -508,28 +515,51 @@ impl Pages {
     }
 }
 
-/// Reopening ([`super::open`]): trusted to be the allocator a store wrote.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl PageId {
     /// The page numbered `page`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.id() == page,
+    ))]
     pub(crate) const fn new(page: u32) -> Self {
         Self(page)
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Pages {
-    /// The allocator of a store being reopened, from its header fields and the memory's pages.
-    pub(crate) fn adopt(minted: u64, backed: u64, free_head: u64, free_count: u64) -> Self {
+    /// The allocator of a store being reopened, given what the store saved of it: its fields
+    /// are read back from the header and the memory's size.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<Pages>
+        requires
+            saved.wf(header, bytes),
+        ensures
+            r == saved,
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the header holds these as u64; proved below u32::MAX"
+    )]
+    pub(crate) fn reopen<M: Memory>(bytes: &Bytes<M>, header: &Header) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked Pages { list: Ghost(list), free: Tracked(free), fresh: Tracked(fresh), .. } = saved;
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {list: Ghost(list), free: Tracked(free), fresh: Tracked(fresh)}
         Self {
-            minted: u32::try_from(minted).unwrap_or(u32::MAX),
-            backed,
-            free_head: u32::try_from(free_head).unwrap_or(0),
-            free_count,
-            #[cfg(verus_keep_ghost)]
-            list: Ghost::assume_new(),
-            #[cfg(verus_keep_ghost)]
-            free: Tracked::assume_new(),
-            #[cfg(verus_keep_ghost)]
-            fresh: Tracked::assume_new(),
+            minted: header.get(bytes, field::MINTED) as u32,
+            backed: bytes.len() / PAGE,
+            free_head: header.get(bytes, field::FREE_HEAD) as u32,
+            free_count: header.get(bytes, field::FREE_COUNT),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            list: erased!(Ghost),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            free: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            fresh: erased!(Tracked),
         }
     }
 }
