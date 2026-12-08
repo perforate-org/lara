@@ -795,6 +795,32 @@ proof fn lemma_leaf_rewrite<M>(after: &Store<M>, before: &Store<M>, hub: (int, i
     }
 }
 
+/// Whether `a` is in one of the pages at `pages`.
+pub(super) open spec fn in_pages(pages: Seq<int>, a: int) -> bool {
+    exists|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= a < pages[i] + PAGE
+}
+
+/// `after` holds the graph's bytes `before` holds, as they were outside the hub's pages.
+pub(super) open spec fn hub_frame<M>(after: &Store<M>, before: &Store<M>, top: int) -> bool {
+    &&& after.owned().dom() == before.owned().dom()
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(hub_pages(before, top), a as int)
+        ==> after.owned()[a] == before.owned()[a]
+}
+
+/// Two aligned pages that share a byte are the same page.
+pub(super) proof fn lemma_page_apart(p: int, q: int, a: int)
+    requires
+        p % PAGE as int == 0,
+        q % PAGE as int == 0,
+        p <= a < p + PAGE,
+        q <= a < q + PAGE,
+    ensures
+        p == q,
+{
+    assert(p == q) by (nonlinear_arith)
+        requires p % 4096 == 0, q % 4096 == 0, p <= a < p + 4096, q <= a < q + 4096;
+}
+
 /// The fence of entry `i` of a directory is the word that starts it.
 pub(super) proof fn lemma_fence<M>(store: &Store<M>, d: int, i: int)
     requires

@@ -305,7 +305,7 @@ pub(super) open spec fn zip(targets: Seq<u32>, values: Seq<Seq<u8>>) -> Seq<(u32
 }
 
 /// Inserting into both sides, or removing from both, does so to their pairs.
-proof fn lemma_zip(targets: Seq<u32>, values: Seq<Seq<u8>>, i: int, edge: (u32, Seq<u8>))
+pub(super) proof fn lemma_zip(targets: Seq<u32>, values: Seq<Seq<u8>>, i: int, edge: (u32, Seq<u8>))
     requires
         targets.len() == values.len(),
         0 <= i <= targets.len(),
