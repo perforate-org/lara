@@ -586,6 +586,215 @@ pub(super) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Store<M>, e: E
     }
 }
 
+/// Where the hub's pages are among [`hub_pages`]: the top first, then a root's directories, then
+/// the leaves.
+pub(super) proof fn lemma_pages<M>(store: &Store<M>, top: int, count: int, width: int)
+    requires
+        hub_ok(store, top, count, width),
+    ensures
+        ({
+            let (pages, ts) = (hub_pages(store, top), tables(store, top));
+            let below = if level_of(word_of(store, top)) == 0 { 0 } else { ts.len() as int };
+            &&& pages.len() == 1 + below + hub_leaves(store, top).len()
+            &&& pages[0] == top
+            &&& forall|r: int| 0 <= r < ts.len() ==> #[trigger] directory_of(store, top, r)
+                == pages[if level_of(word_of(store, top)) == 0 { 0 } else { 1 + r }]
+            &&& forall|i: int| 0 <= i < hub_leaves(store, top).len() ==> #[trigger] hub_leaves(store, top)[i].leaf
+                == pages[1 + below + i]
+        }),
+{
+    lemma_tables(store, top, count, width);
+}
+
+/// What [`lemma_leaf_rewrite`] asks of `after`: the leaf of `path` and its entry rewritten to
+/// `e`, every other page of the hub kept.
+spec fn rewrote_leaf<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry) -> bool {
+    &&& hub_ok(before, hub.0, hub.1, hub.2)
+    &&& path_ok(before, hub.0, path)
+    &&& e.leaf == entry_in(before, path.directory as int, path.leaf as int).leaf
+    &&& entry_fits(e)
+    &&& page_kept(after, before, path.directory as int, entry_set(path.directory as int, path.leaf as int))
+    &&& bytes_of(after.owned(), entry_spec(path.directory as int, path.leaf as int) as nat, ENTRY as nat) == entry_bytes(e)
+    &&& forall|i: int| 0 <= i < hub_pages(before, hub.0).len() && hub_pages(before, hub.0)[i] != path.directory
+        && hub_pages(before, hub.0)[i] != e.leaf ==> page_kept(after, before, #[trigger] hub_pages(before, hub.0)[i], Set::empty())
+    &&& after.owned().dom() == before.owned().dom()
+}
+
+/// The shape of a hub whose leaf of `path` was rewritten: the same pages and directories, the
+/// leaf's entry replaced, and every other leaf kept.
+proof fn lemma_rewrite_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+    requires
+        rewrote_leaf(after, before, hub, path, e),
+    ensures
+        ({
+            let (top, count, width) = hub;
+            let (pos, leaves) = (path_pos(before, top, path), hub_leaves(before, top));
+            &&& 0 <= pos < leaves.len()
+            &&& hub_leaves(after, top) == leaves.update(pos, e)
+            &&& hub_pages(after, top) == hub_pages(before, top)
+            &&& word_of(after, top) == word_of(before, top)
+            &&& path_ok(after, top, path)
+            &&& path_pos(after, top, path) == pos
+            &&& forall|i: int| 0 <= i < leaves.len() && i != pos ==> {
+                &&& #[trigger] leaf_edges(after, leaves[i], width) == leaf_edges(before, leaves[i], width)
+                &&& leaf_ok(after, leaves[i], width)
+            }
+            &&& forall|k: int| 0 <= k < tables(before, top).len() ==> {
+                &&& #[trigger] directory_of(after, top, k) == directory_of(before, top, k)
+                &&& word_of(after, directory_of(before, top, k)) == word_of(before, directory_of(before, top, k))
+                &&& tables(after, top)[k] == table(after, directory_of(before, top, k))
+            }
+            &&& tables(after, top).len() == tables(before, top).len()
+            &&& level_of(word_of(before, top)) == 1 ==> table(after, top) == table(before, top)
+            &&& tables(after, top) == tables(before, top).update(path_r(path), tables(before, top)[path_r(path)].update(path.leaf as int, e))
+        }),
+{
+    let (top, count, width) = hub;
+    let (ts, pages, leaves) = (tables(before, top), hub_pages(before, top), hub_leaves(before, top));
+    let (r, l, d) = (path_r(path), path.leaf as int, path.directory as int);
+    let pos = path_pos(before, top, path);
+    lemma_path(before, top, count, width, path);
+    lemma_pages(before, top, count, width);
+    lemma_tables(before, top, count, width);
+    let below = if level_of(word_of(before, top)) == 0 { 0 } else { ts.len() as int };
+    let dir_index = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + r };
+    assert(pages[dir_index] == d && pages[1 + below + pos] == e.leaf);
+    assert forall|k: int| 0 <= k < ts.len() && k != r implies page_kept(after, before, #[trigger] directory_of(before, top, k), Set::empty()) by {
+        let ki = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + k };
+        assert(pages[ki] == directory_of(before, top, k));
+    }
+    if level_of(word_of(before, top)) == 1 {
+        assert(pages[0] == top);
+    }
+    lemma_hub_entry(after, before, top, count, width, (r, l), e);
+    assert forall|i: int| 0 <= i < leaves.len() && i != pos implies {
+        &&& #[trigger] leaf_edges(after, leaves[i], width) == leaf_edges(before, leaves[i], width)
+        &&& leaf_ok(after, leaves[i], width)
+    } by {
+        assert(pages[1 + below + i] == leaves[i].leaf);
+        lemma_leaf_kept(after, before, leaves[i], width);
+    }
+    assert forall|k: int| 0 <= k < ts.len() implies {
+        &&& #[trigger] directory_of(after, top, k) == directory_of(before, top, k)
+        &&& word_of(after, directory_of(before, top, k)) == word_of(before, directory_of(before, top, k))
+        &&& tables(after, top)[k] == table(after, directory_of(before, top, k))
+    } by {
+        lemma_directory(before, top, count, width, k);
+        let dk = directory_of(before, top, k);
+        if k != r {
+            lemma_table_kept(after, before, dk, Set::empty(), 0);
+        } else {
+            lemma_table_kept(after, before, dk, entry_set(d, l), l);
+        }
+    }
+    assert(hub_pages(after, top) =~= pages);
+}
+
+/// The edges, fences and targets of a hub whose leaf `pos` was replaced by `e`, every other
+/// leaf's edges kept.
+proof fn lemma_rewrite_edges<M>(after: &Store<M>, before: &Store<M>, top: int, width: int, pos: int, e: Entry)
+    requires
+        0 <= pos < hub_leaves(before, top).len(),
+        hub_leaves(after, top) == hub_leaves(before, top).update(pos, e),
+        forall|i: int| 0 <= i < hub_leaves(before, top).len() && i != pos
+            ==> #[trigger] leaf_edges(after, hub_leaves(before, top)[i], width) == leaf_edges(before, hub_leaves(before, top)[i], width),
+    ensures
+        hub_edges(after, top, width).to_multiset().add(leaf_edges(before, hub_leaves(before, top)[pos], width).to_multiset())
+            == hub_edges(before, top, width).to_multiset().add(leaf_edges(after, e, width).to_multiset()),
+        hub_edges(after, top, width).len() + leaf_edges(before, hub_leaves(before, top)[pos], width).len()
+            == hub_edges(before, top, width).len() + leaf_edges(after, e, width).len(),
+        hub_targets(after, top, width) == hub_targets(before, top, width).update(pos, leaf_edges(after, e, width).map_values(|x: (u32, Seq<u8>)| x.0)),
+        hub_fences(after, top) == hub_fences(before, top).update(pos, e.fence),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    broadcast use vstd::multiset::group_multiset_axioms;
+    let leaves = hub_leaves(before, top);
+    let edges = leaves.map_values(|x: Entry| leaf_edges(before, x, width));
+    let edges2 = hub_leaves(after, top).map_values(|x: Entry| leaf_edges(after, x, width));
+    assert(edges2 =~= edges.update(pos, leaf_edges(after, e, width)));
+    lemma_flat_multiset(edges, pos, leaf_edges(after, e, width));
+    let (m2, m0, me, mb) = (
+        hub_edges(after, top, width).to_multiset(),
+        leaf_edges(before, leaves[pos], width).to_multiset(),
+        leaf_edges(after, e, width).to_multiset(),
+        hub_edges(before, top, width).to_multiset(),
+    );
+    assert(m2.add(m0).len() == mb.add(me).len());
+    assert(hub_targets(after, top, width) =~= hub_targets(before, top, width).update(pos, leaf_edges(after, e, width).map_values(|x: (u32, Seq<u8>)| x.0)));
+    assert(hub_fences(after, top) =~= hub_fences(before, top).update(pos, e.fence));
+}
+
+/// Rewriting the leaf of `path` and its entry, every other page of a right hub kept, leaves it
+/// right if the new leaf is and the fences are right for it: its edges change only by that
+/// leaf's.
+proof fn lemma_leaf_rewrite<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+    requires
+        rewrote_leaf(after, before, hub, path, e),
+        leaf_ok(after, e, hub.2),
+        fenced(
+            hub_fences(before, hub.0).update(path_pos(before, hub.0, path), e.fence),
+            hub_targets(before, hub.0, hub.2).update(path_pos(before, hub.0, path), leaf_edges(after, e, hub.2).map_values(|x: (u32, Seq<u8>)| x.0)),
+        ),
+        path_r(path) > 0 && path.leaf == 0 ==> e.fence == entry_in(before, path.directory as int, 0).fence,
+    ensures
+        ({
+            let (top, count, width) = hub;
+            let pos = path_pos(before, top, path);
+            let e0 = hub_leaves(before, top)[pos];
+            &&& hub_leaves(after, top) == hub_leaves(before, top).update(pos, e)
+            &&& path_ok(after, top, path)
+            &&& path_pos(after, top, path) == pos
+            &&& hub_ok(after, top, count - leaf_edges(before, e0, width).len() + leaf_edges(after, e, width).len(), width)
+            &&& hub_edges(after, top, width).to_multiset().add(leaf_edges(before, e0, width).to_multiset())
+                == hub_edges(before, top, width).to_multiset().add(leaf_edges(after, e, width).to_multiset())
+        }),
+{
+    let (top, count, width) = hub;
+    let pos = path_pos(before, top, path);
+    lemma_rewrite_shape(after, before, hub, path, e);
+    lemma_rewrite_edges(after, before, top, width, pos, e);
+    let leaves2 = hub_leaves(after, top);
+    assert forall|i: int| 0 <= i < leaves2.len() implies leaf_ok(after, #[trigger] leaves2[i], width) by {
+        if i != pos {
+            assert(leaves2[i] == hub_leaves(before, top)[i]);
+            assert(leaf_edges(after, hub_leaves(before, top)[i], width) == leaf_edges(before, hub_leaves(before, top)[i], width));
+        } else {
+            assert(leaves2[i] == e);
+        }
+    }
+    let r = path_r(path);
+    lemma_directory(before, top, count, width, r);
+    if level_of(word_of(before, top)) == 1 {
+        assert forall|k: int| 0 <= k < count_of(word_of(after, top)) implies {
+            let dk = #[trigger] table(after, top)[k].leaf as int;
+            &&& directory_ok(after, dk)
+            &&& level_of(word_of(after, dk)) == 0
+            &&& k > 0 ==> table(after, top)[k].fence == table(after, dk)[0].fence
+        } by {
+            lemma_directory(before, top, count, width, k);
+            let dk = directory_of(before, top, k);
+            assert(directory_of(after, top, k) == dk);
+            if k == r && path.leaf == 0 {
+                assert(table(after, dk)[0] == e);
+            } else if k == r {
+                assert(table(after, dk)[0] == table(before, dk)[0]);
+            } else {
+                assert(tables(after, top)[k] == tables(before, top)[k]);
+            }
+        }
+        assert(fences_ascend(after, top, count_of(word_of(after, top)) as int)) by {
+            assert forall|a: int, b: int| 0 <= a <= b < count_of(word_of(after, top)) implies
+                #[trigger] fence_of(after, top, a) <= #[trigger] fence_of(after, top, b) by {
+                lemma_root(before, top, count, width);
+                lemma_fence(after, top, a);
+                lemma_fence(after, top, b);
+                lemma_fence(before, top, a);
+                lemma_fence(before, top, b);
+            }
+        }
+    }
+}
+
 /// The fence of entry `i` of a directory is the word that starts it.
 pub(super) proof fn lemma_fence<M>(store: &Store<M>, d: int, i: int)
     requires
