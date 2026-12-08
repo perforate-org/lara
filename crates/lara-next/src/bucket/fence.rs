@@ -115,28 +115,6 @@ pub(super) proof fn lemma_fewer_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k
     }
 }
 
-/// The fences stay right when a leaf's targets are reordered.
-pub(super) proof fn lemma_permute_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, x: Seq<u32>)
-    requires
-        fenced(fences, leaves),
-        0 <= k < leaves.len(),
-        x.to_multiset() == leaves[k].to_multiset(),
-    ensures
-        fenced(fences, leaves.update(k, x)),
-{
-    broadcast use vstd::seq_lib::group_to_multiset_ensures;
-    let l = leaves.update(k, x);
-    assert forall|j: int, t: u32| 0 <= j < l.len() && #[trigger] l[j].contains(t) implies {
-        &&& fences[j] <= t
-        &&& (j + 1 < fences.len() ==> t <= fences[j + 1])
-    } by {
-        if j == k {
-            assert(x.to_multiset().count(t) > 0);
-            assert(leaves[k].contains(t));
-        }
-    }
-}
-
 /// Inserting `t` into the leaf it goes to, lowering the first fence to `t` if `t` is below it,
 /// keeps the fences right.
 pub(super) proof fn lemma_insert_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, t: u32, k: int)
