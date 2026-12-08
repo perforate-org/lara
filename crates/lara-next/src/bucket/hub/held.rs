@@ -377,4 +377,33 @@ pub(in crate::bucket) proof fn lemma_spot_in<M>(store: &Store<M>, head: Head, sp
     }
 }
 
+/// A right hub whose pages' bytes are all kept is the same hub, holding the same edges.
+pub(in crate::bucket) proof fn lemma_hub_frame<M>(after: &Store<M>, before: &Store<M>, head: Head, width: int)
+    requires
+        hub_held(before, head, width),
+        forall|x: nat| #[trigger] hub_set(before, head).contains(x)
+            ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
+    ensures
+        hub_held(after, head, width),
+        hub_set(after, head) == hub_set(before, head),
+        hub_edges_of(after, head, width) == hub_edges_of(before, head, width),
+{
+    if let Tier::Hub { count, directory } = head.tier {
+        let top = directory as int;
+        let pages = hub_pages(before, top);
+        assert forall|x: nat| #[trigger] pages_set(pages).contains(x)
+            implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+            assert(hub_set(before, head).contains(x));
+        }
+        lemma_pages_placed(before, top);
+        assert forall|i: int| 0 <= i < pages.len() implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
+            assert forall|a: nat| pages[i] <= a < pages[i] + PAGE implies #[trigger] pages_set(pages).contains(a) by {
+                assert(in_pages(pages, a as int));
+            }
+            lemma_set_kept(after, before, pages_set(pages), pages[i]);
+        }
+        regroup::lemma_hub_kept(after, before, (top, count as int, width));
+    }
+}
+
 } // verus!

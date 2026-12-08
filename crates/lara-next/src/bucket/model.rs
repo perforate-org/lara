@@ -2,10 +2,11 @@
 //! holds, what keeps it right ([`bucket_ok`]), and the graph's bytes it takes beyond its head
 //! ([`bucket_set`]).
 
-use super::array::{array_edges, array_ok, extent_set};
+use super::array::{array_edges, array_ok, extent_set, lemma_array_frame};
 use super::head::FULL;
 use super::hub::{
-    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_wide, lemma_spot_in, spot_edge,
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_wide,
+    lemma_spot_in, spot_edge,
 };
 use super::{
     Bucket, Place, Slot, Spot, Tier, changed, in_place, kept_but, lemma_changed, records_kept,
@@ -227,6 +228,68 @@ pub(in crate::bucket) proof fn lemma_changed_stored<M>(after: &Store<M>, before:
     ensures
         stored(after, node, b),
 {
+}
+
+/// A right bucket whose head is where it was and whose bytes are all kept is the same bucket,
+/// holding the same edges in the same bytes.
+pub(in crate::bucket) proof fn lemma_bucket_frame<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, width: Width)
+    requires
+        bucket_ok(before, node, b, width),
+        stored(before, node, b),
+        after.nodes() == before.nodes(),
+        after.spec_record_at(node) == before.spec_record_at(node),
+        after.record_bytes(node).len() == before.record_bytes(node).len(),
+        b.place_of() matches Place::Record { from, slot, .. } ==> forall|k: int| from <= k < from + slot.size()
+            ==> #[trigger] after.record_bytes(node)[k] == before.record_bytes(node)[k],
+        forall|x: nat| #[trigger] bucket_set(before, b).contains(x)
+            ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
+        forall|x: nat| #[trigger] in_place(b.place_of(), x as int)
+            ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
+    ensures
+        bucket_ok(after, node, b, width),
+        stored(after, node, b),
+        bucket_set(after, b) == bucket_set(before, b),
+        bucket_edges(after, b, width) == bucket_edges(before, b, width),
+{
+    let w = width.size() as int;
+    match b.head_of().tier {
+        Tier::Inline { .. } => {}
+        Tier::Array { .. } => {
+            assert forall|x: nat| #[trigger] extent_set(b.head_of()).contains(x)
+                implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+                assert(bucket_set(before, b).contains(x));
+            }
+            lemma_array_frame(after, before, b.head_of(), w);
+        }
+        Tier::Hub { .. } => {
+            assert forall|x: nat| #[trigger] hub_set(before, b.head_of()).contains(x)
+                implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+                assert(bucket_set(before, b).contains(x));
+            }
+            lemma_hub_frame(after, before, b.head_of(), w);
+        }
+    }
+    match b.place_of() {
+        Place::Record { from, slot, .. } => {
+            assert(after.record_bytes(node).subrange(from as int, from + slot.size())
+                =~= before.record_bytes(node).subrange(from as int, from + slot.size()));
+        }
+        Place::Listed { at } => {
+            assert forall|x: nat| at <= x < at + FULL implies #[trigger] after.owned().dom().contains(x) by {
+                assert(in_place(b.place_of(), x as int));
+            }
+            assert(bytes_of(after.owned(), at as nat, FULL as nat) =~= bytes_of(before.owned(), at as nat, FULL as nat)) by {
+                assert forall|k: int| 0 <= k < FULL implies #[trigger] bytes_of(after.owned(), at as nat, FULL as nat)[k]
+                    == bytes_of(before.owned(), at as nat, FULL as nat)[k] by {
+                    assert(in_place(b.place_of(), at + k));
+                }
+            }
+        }
+    }
+    assert(sits(after, node, b.place_of()));
+    assert(bucket_set(after, b) == bucket_set(before, b));
+    assert(bucket_edges(after, b, width) == bucket_edges(before, b, width));
+    assert(stored(after, node, b));
 }
 
 /// The edge at a spot of a bucket is one it holds, its value `width` bytes.

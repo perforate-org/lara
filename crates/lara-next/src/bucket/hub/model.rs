@@ -463,6 +463,24 @@ pub(in crate::bucket) open spec fn page_kept<M>(after: &Store<M>, before: &Store
         ==> after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a]
 }
 
+/// A page all of whose bytes lie in a set whose bytes are kept is kept.
+pub(in crate::bucket) proof fn lemma_set_kept<M>(after: &Store<M>, before: &Store<M>, set: Set<nat>, p: int)
+    requires
+        forall|x: nat| #[trigger] set.contains(x) ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
+        forall|a: nat| p <= a < p + PAGE ==> #[trigger] set.contains(a),
+    ensures
+        page_kept(after, before, p, Set::empty()),
+{
+    assert forall|a: nat|
+        #![trigger after.owned().dom().contains(a)]
+        #![trigger after.owned()[a]]
+        p <= a < p + PAGE && !Set::<nat>::empty().contains(a)
+        implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+        assert(set.contains(a));
+        assert(after.owned().contains_key(a));
+    }
+}
+
 /// The bytes of entry `i` of the directory at `d`.
 pub(in crate::bucket) open spec fn entry_set(d: int, i: int) -> Set<nat> {
     Set::<nat>::range(entry_spec(d, i) as nat, (entry_spec(d, i) + ENTRY) as nat)
