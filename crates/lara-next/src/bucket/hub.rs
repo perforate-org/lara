@@ -12,9 +12,10 @@
 //! root page, which lists directories the same way (each with the fence of its first leaf); a
 //! directory page's third byte is its level, 0 for leaves and 1 for directories.
 
+use super::search::{lower_bound, word};
 use super::{
     Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, index,
-    lower_bound, page_of, remove_at, shift, word,
+    merge, page_of, remove_at, shift,
 };
 use crate::edge::Width;
 use crate::le;
@@ -551,25 +552,10 @@ fn merge_tail<M: Memory>(
     }
     tail.sort_unstable_by_key(|&(target, _)| target);
     let first = tail.first().map_or(0, |&(target, _)| target);
-    let start = le::words(le::slice(targets, 0, sorted * 4))
-        .position(|target| target > first)
-        .unwrap_or(sorted);
-    let order = Merged {
-        sorted: start..sorted,
-        tail: tail.iter().peekable(),
-        targets,
-    };
+    let start = merge::first_above(targets, sorted, first);
     let (out_targets, out_values) = scratch.two.split_at_mut(4096);
-    let mut written = 0;
-    for from in order {
-        le::put(out_targets, written * 4, le::slice(targets, from * 4, 4));
-        le::put(
-            out_values,
-            written * width,
-            le::slice(values, from * width, width),
-        );
-        written += 1;
-    }
+    let mut sink = merge::Sink::new((targets, values), (out_targets, out_values), width);
+    let written = merge::merge_order(targets, start, sorted, tail, &mut sink);
     let start = u64::try_from(start).unwrap_or(0);
     store.write(
         entry.leaf + start * 4,
@@ -582,27 +568,6 @@ fn merge_tail<M: Memory>(
     entry.sorted += entry.tail;
     entry.tail = 0;
     entry.write(store, path.directory, path.leaf);
-}
-
-/// The indices of a leaf's edges from `sorted` and the sorted `tail`, in ascending order of target.
-struct Merged<'a, T: Iterator<Item = &'a (u32, usize)>> {
-    sorted: core::ops::Range<usize>,
-    tail: core::iter::Peekable<T>,
-    targets: &'a [u8],
-}
-
-impl<'a, T: Iterator<Item = &'a (u32, usize)>> Iterator for Merged<'a, T> {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<usize> {
-        let next = self.sorted.clone().next();
-        let target = next.map(|at| le::u32_at(self.targets, at * 4));
-        match (target, self.tail.peek()) {
-            (Some(a), Some(&&(t, _))) if t < a => self.tail.next().map(|&(_, at)| at),
-            (Some(_), _) => self.sorted.next(),
-            (None, _) => self.tail.next().map(|&(_, at)| at),
-        }
-    }
 }
 
 /// Adds a leaf holding just `target` after the last of the directory of `path`.

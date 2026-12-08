@@ -1,6 +1,7 @@
 //! Array buckets: a sorted array in one slab extent, `[targets; cap][values; cap]`.
 
-use super::{ARRAY_MAX, Bucket, Scratch, Spot, Tier, index, insert_at, lower_bound, remove_at};
+use super::search::{lower_bound, word};
+use super::{ARRAY_MAX, Bucket, Scratch, Spot, Tier, index, insert_at, remove_at};
 use crate::edge::Width;
 use crate::le;
 use crate::store::{Class, Store};
@@ -43,7 +44,7 @@ pub(super) fn find<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32
             .and_then(|i| u32::try_from(i).ok());
     }
     let i = lower_bound(store, at, count, target);
-    (i < count && super::word(store, at + u64::from(i) * 4) == target).then_some(i)
+    (i < count && word(store, at + u64::from(i) * 4) == target).then_some(i)
 }
 
 /// Where `target` goes among the `count` sorted targets at `at`: after every one not above it.

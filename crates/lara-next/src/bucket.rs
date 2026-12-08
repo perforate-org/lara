@@ -22,7 +22,9 @@ mod array;
 mod head;
 mod hub;
 mod inline;
+mod merge;
 mod read;
+mod search;
 
 pub(crate) use head::{FULL, Slot};
 pub(crate) use read::Visit;
@@ -313,27 +315,6 @@ impl Bucket {
 /// A count or index as a buffer index.
 fn index(i: u32) -> usize {
     usize::try_from(i).unwrap_or(usize::MAX)
-}
-
-/// The first index of a sorted run of `count` targets at `at` whose target is not below `target`.
-fn lower_bound<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
-    let (mut low, mut high) = (0, count);
-    while low < high {
-        let mid = low + (high - low) / 2;
-        if word(store, at + u64::from(mid) * 4) < target {
-            low = mid + 1;
-        } else {
-            high = mid;
-        }
-    }
-    low
-}
-
-/// The `u32` at `at`.
-fn word<M: Memory>(store: &Store<M>, at: u64) -> u32 {
-    let mut bytes = [0; 4];
-    store.read(at, &mut bytes);
-    u32::from_le_bytes(bytes)
 }
 
 /// Moves `len` bytes at `from` to `to` (they may overlap), through `buffer`.
