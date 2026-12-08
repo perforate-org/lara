@@ -958,7 +958,7 @@ mod tests {
                 key: key(2047, Direction::Out),
                 tier: Tier::Array {
                     count: 256,
-                    class: Class::PAGE,
+                    class: Class::page(),
                     at: 0xFFFF_FFFF * PAGE,
                 },
             },

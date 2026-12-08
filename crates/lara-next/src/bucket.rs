@@ -49,6 +49,7 @@ use model::*;
 pub(crate) use read::Visit;
 
 /// The most edges an array holds; one more makes the bucket a hub.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 const ARRAY_MAX: u32 = 256;
 
 /// The most edges a leaf's unsorted tail holds before it is merged into the sorted part.
@@ -552,11 +553,27 @@ impl Bucket {
     pub(crate) fn count(&self) -> u32 {
         self.head.count()
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
     /// Inserts an edge to `target` carrying `value` (of the bucket's label's width).
     ///
     /// The caller made sure the store can take [`PAGES_PER_EDGE`] pages, and that a hub's
     /// directory has room ([`Self::has_room`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 5,
+            old(scratch).ready(),
+            value@.len() == width.size(),
+            old(self).ok(old(store), node, width),
+            old(self).roomy_in(old(store)),
+        ensures
+            final(store).spare() + 5 >= old(store).spare(),
+            final(scratch).ready(),
+            final(self).took(final(store), old(store), node, *old(self), width, (target, value@)),
+    ))]
     pub(crate) fn insert<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -564,22 +581,70 @@ impl Bucket {
         target: u32,
         value: &[u8],
     ) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = *self;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, width);
+        }
         match self.head.tier {
-            Tier::Inline { .. } => self.insert_inline(store, target, value),
-            Tier::Array { .. } => self.insert_array(store, scratch, target, value),
-            Tier::Hub { .. } => self.insert_hub(store, scratch, target, value),
+            Tier::Inline { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(width));
+                self.insert_inline(store, target, value);
+            }
+            Tier::Array { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(width));
+                self.insert_array(store, scratch, target, value);
+            }
+            Tier::Hub { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node));
+                self.insert_hub(store, scratch, target, value);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.head.lemma_hub(self.place.slot_of());
+                    let r = bucket_set(old(store), was) + bucket_set(store, *self);
+                    lemma_changed_in(store, old(store), node, *self, bucket_set(store, *self), r);
+                    lemma_changed_sits(store, old(store), node, *self, r);
+                }
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_took(store, old(store), node, was, width, (target, value@));
         }
     }
 
-    /// Whether an insert has the room it may need: a hub whose root is full cannot split a
-    /// directory.
+    /// Whether an insert has the room it may need: a hub can count an edge more, and its root is
+    /// not full, so that it can split a directory.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+        ensures
+            r == self.roomy_in(store),
+    ))]
     pub(crate) fn has_room<M: Memory>(&self, store: &Store<M>) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, width);
+        }
         match self.head.tier {
-            Tier::Hub { count, directory } => hub::has_room(store, directory, count),
+            Tier::Hub { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width.size() as int));
+                self.hub_room(store)
+            }
             Tier::Inline { .. } | Tier::Array { .. } => true,
         }
     }
+}
 
+impl Bucket {
     /// Removes one edge to `target`, if there is one.
     pub(crate) fn remove<M: Memory>(
         &mut self,

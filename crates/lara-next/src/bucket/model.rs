@@ -4,7 +4,10 @@
 
 use super::array::{array_edges, array_ok, extent_set};
 use super::hub::{hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, spot_edge};
-use super::{Bucket, Place, Spot, Tier, in_place, sits, sorted};
+use super::{
+    Bucket, Place, Spot, Tier, changed, in_place, kept_but, lemma_changed, records_kept, saved,
+    sits, sorted,
+};
 use crate::edge::{MAX_WIDTH, Width};
 use crate::store::{NODE_RECORD, Store};
 use vstd::prelude::*;
@@ -73,6 +76,97 @@ pub(in crate::bucket) open spec fn grew<M>(after: &Store<M>, before: &Store<M>, 
         ==> bucket_set(before, was).contains(x) || !before.owned().contains_key(x)
 }
 
+/// What inserting `edge` into bucket `bs.1` of node `node`, making it `bs.0`, leaves: the head where
+/// it was, of its key; the bucket right; the store changed only in the bytes either took, grown
+/// only by bytes the graph did not hold; and the edge added.
+pub(in crate::bucket) open spec fn took_edge<M>(
+    after: &Store<M>,
+    before: &Store<M>,
+    node: int,
+    bs: (Bucket, Bucket),
+    width: Width,
+    edge: (u32, Seq<u8>),
+) -> bool {
+    &&& bs.0.place_of() == bs.1.place_of()
+    &&& bs.0.head_of().spec_key() == bs.1.head_of().spec_key()
+    &&& bucket_ok(after, node, bs.0, width)
+    &&& changed(after, before, node, bs.0, bucket_set(before, bs.1) + bucket_set(after, bs.0))
+    &&& grew(after, before, bs.0, bs.1)
+    &&& bucket_edges(after, bs.0, width).to_multiset() == bucket_edges(before, bs.1, width).to_multiset().insert(edge)
+}
+
+/// A store changed only in `r` is changed only in any set holding `r`.
+pub(in crate::bucket) proof fn lemma_changed_in<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>, wider: Set<nat>)
+    requires
+        changed(after, before, node, b, r),
+        r.subset_of(wider),
+    ensures
+        changed(after, before, node, b, wider),
+{
+    assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) implies wider.contains(a) by {
+        assert(r.contains(a));
+    }
+}
+
+/// A store changed in `rs.1` since `mid`, which changed only in `rs.0` since `before` and kept the
+/// node records, changed only in both since `before`.
+pub(in crate::bucket) proof fn lemma_changed_then<M>(
+    after: &Store<M>,
+    mid: &Store<M>,
+    before: &Store<M>,
+    node: int,
+    b: Bucket,
+    rs: (Set<nat>, Set<nat>),
+)
+    requires
+        changed(after, mid, node, b, rs.1),
+        mid.id() == before.id(),
+        records_kept(mid, before),
+        kept_but(mid, before, rs.0, b.place_of()),
+    ensures
+        changed(after, before, node, b, rs.0 + rs.1),
+{
+    let r = rs.0 + rs.1;
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !r.contains(a) && !in_place(b.place_of(), a as int)
+        implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+        assert(mid.owned().contains_key(a));
+    }
+    assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) implies r.contains(a) by {
+        if mid.owned().contains_key(a) {
+            assert(rs.0.contains(a));
+        } else {
+            assert(rs.1.contains(a));
+        }
+    }
+}
+
+/// A head that sat at its place still does once the store changed only around it.
+pub(in crate::bucket) proof fn lemma_changed_sits<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
+    requires
+        changed(after, before, node, b, r),
+        sits(before, node, b.place_of()),
+        b.place_of() matches Place::Record { .. } ==> before.record_bytes(node).len() == NODE_RECORD,
+    ensures
+        sits(after, node, b.place_of()),
+        b.place_of() matches Place::Record { .. } ==> after.record_bytes(node).len() == NODE_RECORD,
+{
+}
+
+/// A head saved over its place leaves the store changed only around it, in any set.
+pub(in crate::bucket) proof fn lemma_saved_in<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
+    requires
+        saved(after, before, node, b),
+        sits(before, node, b.place_of()),
+        b.place_of() matches Place::Record { .. } ==> before.record_bytes(node).len() == NODE_RECORD,
+    ensures
+        changed(after, before, node, b, r),
+        sits(after, node, b.place_of()),
+        b.place_of() matches Place::Record { .. } ==> after.record_bytes(node).len() == NODE_RECORD,
+{
+    lemma_changed(after, before, before, node, b, r);
+    lemma_changed_sits(after, before, node, b, r);
+}
+
 impl Bucket {
     /// The bucket is right, at node `node` with values of `width` ([`bucket_ok`]).
     pub(crate) closed spec fn ok<M>(self, store: &Store<M>, node: int, width: Width) -> bool {
@@ -89,12 +183,30 @@ impl Bucket {
         bucket_set(store, self)
     }
 
-    /// What [`Self::ok`], [`Self::edges_in`] and [`Self::set_in`] are.
+    /// The bucket can take an edge more ([`roomy`]).
+    pub(crate) closed spec fn roomy_in<M>(self, store: &Store<M>) -> bool {
+        roomy(store, self)
+    }
+
+    /// Inserting `edge` into `was` made the bucket, as [`took_edge`] says.
+    pub(crate) closed spec fn took<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>)) -> bool {
+        took_edge(after, before, node, (self, was), width, edge)
+    }
+
+    /// What [`Self::ok`], [`Self::edges_in`], [`Self::set_in`] and [`Self::roomy_in`] are.
     pub(in crate::bucket) proof fn lemma_model<M>(self, store: &Store<M>, node: int, width: Width)
         ensures
             self.ok(store, node, width) == bucket_ok(store, node, self, width),
             self.edges_in(store, width) == bucket_edges(store, self, width),
             self.set_in(store) == bucket_set(store, self),
+            self.roomy_in(store) == roomy(store, self),
+    {
+    }
+
+    /// What [`Self::took`] is.
+    pub(in crate::bucket) proof fn lemma_took<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>))
+        ensures
+            self.took(after, before, node, was, width, edge) == took_edge(after, before, node, (self, was), width, edge),
     {
     }
 }

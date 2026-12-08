@@ -777,6 +777,7 @@ fn move_upper<M: Memory>(
         final(scratch).ready(),
         hub_ok(final(store), r as int, n as int, width as int),
         hub_edges(final(store), r as int, width as int) == run_edges(old(store), from, n as int, width as int),
+        level_of(word_of(final(store), r as int)) == 0,
         forall|i: int| 0 <= i < hub_pages(final(store), r as int).len()
             ==> fresh_off(old(store), #[trigger] hub_pages(final(store), r as int)[i]),
         forall|a: nat| #[trigger] old(store).owned().contains_key(a)

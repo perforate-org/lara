@@ -280,11 +280,6 @@ impl Class {
     }
 }
 
-impl Class {
-    /// A whole page.
-    pub(crate) const PAGE: Self = Self::page();
-}
-
 /// Classes as the graph records them: one byte each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Class {

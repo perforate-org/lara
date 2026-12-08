@@ -12,6 +12,10 @@ use super::array::{array_edges, array_ok, extent_set, lemma_laid_out, lemma_move
 use super::head::FULL;
 #[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
+#[cfg(verus_keep_ghost)]
+use super::model::{
+    bucket_ok, bucket_set, lemma_changed_in, lemma_changed_sits, lemma_saved_in, took_edge,
+};
 use super::run::Stop;
 use super::{Bucket, Tier, array, index};
 #[cfg(verus_keep_ghost)]
@@ -658,8 +662,20 @@ fn removed(data: &[u8; DATA], n: usize, at: usize, values: usize, width: usize) 
     out
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
     /// Inserts in order, or moves the edges to an array when the head is full.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 1,
+            value@.len() == width.size(),
+            bucket_ok(old(store), node, *old(self), width),
+            old(self).head_of().tier is Inline,
+        ensures
+            final(store).spare() + 1 >= old(store).spare(),
+            took_edge(final(store), old(store), node, (*final(self), *old(self)), width, (target, value@)),
+    ))]
     pub(super) fn insert_inline<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -669,11 +685,46 @@ impl Bucket {
         let Tier::Inline { count, .. } = self.head.tier else {
             return;
         };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = *self;
+            let ghost region = bucket_set(old(store), was);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.head.lemma_inline(self.place.slot_of(), width);
+        }
         if count < self.slot().cap(value.len()) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let room = self.place.slot_of().room();
+                let w = width.size() as int;
+                assert((count + 1) * (4 + w) <= room) by (nonlinear_arith)
+                    requires count < room / (4 + w), w >= 0, room >= 0;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(width));
             self.add_inline(store, target, value);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.head.lemma_inline(self.place.slot_of(), width);
+                let r = region + bucket_set(store, *self);
+                lemma_saved_apart(store, old(store), node, *self, Set::empty());
+                lemma_saved_in(store, old(store), node, *self, r);
+            }
             return;
         }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
         self.spill(store, target, value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.head.lemma_array(self.place.slot_of(), width);
+            let r = region + bucket_set(store, *self);
+            assert(extent_set(self.head).subset_of(r));
+            lemma_changed_in(store, old(store), node, *self, extent_set(self.head), r);
+            lemma_changed_sits(store, old(store), node, *self, r);
+        }
     }
 }
 
