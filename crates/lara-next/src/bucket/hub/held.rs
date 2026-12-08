@@ -1,6 +1,7 @@
 //! How a bucket holds a hub: its head names the hub's top and edge count, and the bytes of the
 //! hub's pages are the ones an edit of it may change.
 
+use super::Entry;
 use super::model::*;
 use super::regroup;
 use super::shape::*;
@@ -119,6 +120,55 @@ pub(in crate::bucket) open spec fn spot_edge<M>(store: &Store<M>, spot: Spot, wi
         Spot::Leaf { directory, entry, index, .. } =>
             leaf_edges(store, entry_in(store, directory as int, entry as int), width)[index as int],
         Spot::Index(_) => (0, Seq::empty()),
+    }
+}
+
+/// An edge at a spot [`super::find`] gives is one the hub holds.
+pub(in crate::bucket) proof fn lemma_spot_held<M>(store: &Store<M>, top: int, spot: Spot, width: int)
+    requires
+        spot matches Spot::Leaf { directory, entry, .. } && {
+            let e = entry_in(store, directory as int, entry as int);
+            exists|i: int| 0 <= i < hub_leaves(store, top).len() && #[trigger] hub_leaves(store, top)[i] == e
+        },
+        spot matches Spot::Leaf { directory, entry, index, .. } && {
+            let e = entry_in(store, directory as int, entry as int);
+            index < e.sorted + e.tail
+        },
+    ensures
+        hub_edges(store, top, width).contains(spot_edge(store, spot, width)),
+{
+    if let Spot::Leaf { directory, entry, index, .. } = spot {
+        let e = entry_in(store, directory as int, entry as int);
+        let leaves = hub_leaves(store, top);
+        let seqs = leaves.map_values(|f: Entry| leaf_edges(store, f, width));
+        let i = choose|i: int| 0 <= i < leaves.len() && #[trigger] leaves[i] == e;
+        assert(seqs[i] == leaf_edges(store, e, width));
+        assert(seqs[i][index as int] == spot_edge(store, spot, width));
+        assert(seqs[i].contains(spot_edge(store, spot, width)));
+        lemma_flat_has(seqs, spot_edge(store, spot, width));
+    }
+}
+
+/// A hub none of whose leaves holds `target` holds no edge to it.
+pub(in crate::bucket) proof fn lemma_none_held<M>(store: &Store<M>, top: int, width: int, target: u32)
+    requires
+        forall|i: int| 0 <= i < hub_leaves(store, top).len() ==> !(#[trigger] hub_targets(store, top, width)[i]).contains(target),
+    ensures
+        forall|k: int| 0 <= k < hub_edges(store, top, width).len() ==> #[trigger] hub_edges(store, top, width)[k].0 != target,
+{
+    let leaves = hub_leaves(store, top);
+    let seqs = leaves.map_values(|f: Entry| leaf_edges(store, f, width));
+    assert forall|k: int| 0 <= k < hub_edges(store, top, width).len() implies #[trigger] hub_edges(store, top, width)[k].0 != target by {
+        let x = hub_edges(store, top, width)[k];
+        assert(seqs.flatten().contains(x));
+        lemma_flat_has(seqs, x);
+        let i = choose|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x);
+        let j = choose|j: int| 0 <= j < seqs[i].len() && seqs[i][j] == x;
+        let ts = hub_targets(store, top, width)[i];
+        assert(ts[j] == x.0);
+        if x.0 == target {
+            assert(ts.contains(target));
+        }
     }
 }
 

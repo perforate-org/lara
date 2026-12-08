@@ -88,6 +88,8 @@ use grow::*;
 use grow::{insert_in_hub, new_hub};
 #[cfg(verus_keep_ghost)]
 use held::*;
+#[cfg(verus_keep_ghost)]
+pub(super) use held::{hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, spot_edge};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use model::*;
@@ -819,6 +821,39 @@ impl Bucket {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
+    /// Where an edge to `target` is in a hub, if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
+        requires
+            store.wf(),
+            hub_held(store, self.head_of(), width),
+        ensures
+            match r {
+                Some(spot) => {
+                    &&& hub_spot(store, self.head_of(), spot)
+                    &&& spot_edge(store, spot, width).0 == target
+                    &&& hub_edges_of(store, self.head_of(), width).contains(spot_edge(store, spot, width))
+                },
+                None => forall|k: int| 0 <= k < hub_edges_of(store, self.head_of(), width).len()
+                    ==> #[trigger] hub_edges_of(store, self.head_of(), width)[k].0 != target,
+            },
+    ))]
+    pub(super) fn find_hub<M: Memory>(&self, store: &Store<M>, target: u32) -> Option<Spot> {
+        let Tier::Hub { count, directory } = self.head.tier else {
+            return None;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(count as int), Ghost(width));
+        let found = find(store, directory, target);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            match found {
+                Some(spot) => lemma_spot_held(store, directory as int, spot, width),
+                None => lemma_none_held(store, directory as int, width, target),
+            }
+        }
+        found
+    }
+
     /// Inserts into the tail of the leaf where `target` belongs, making room first when the
     /// leaf is full.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>

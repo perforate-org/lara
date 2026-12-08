@@ -1136,4 +1136,41 @@ pub(super) proof fn lemma_path_of<M>(store: &Store<M>, top: int, directory: u64,
     choose|p: Path| #[trigger] path_ok(store, top, p) && p.directory == directory && p.leaf == entry
 }
 
+/// An element of one of `seqs` is in their flattening, and only those are.
+pub(in crate::bucket) proof fn lemma_flat_has<A>(seqs: Seq<Seq<A>>, x: A)
+    ensures
+        seqs.flatten().contains(x) <==> exists|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x),
+    decreases seqs.len(),
+{
+    if seqs.len() > 0 {
+        let rest = seqs.drop_first();
+        lemma_flat_has(rest, x);
+        assert(seqs.flatten() == seqs[0] + rest.flatten());
+        if seqs.flatten().contains(x) {
+            let k = choose|k: int| 0 <= k < seqs.flatten().len() && seqs.flatten()[k] == x;
+            if k < seqs[0].len() {
+                assert(seqs[0][k] == x);
+                assert(seqs[0].contains(x));
+            } else {
+                assert(rest.flatten()[k - seqs[0].len()] == x);
+                assert(rest.flatten().contains(x));
+                let i = choose|i: int| 0 <= i < rest.len() && #[trigger] rest[i].contains(x);
+                assert(seqs[i + 1] == rest[i]);
+            }
+        }
+        if exists|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x) {
+            let i = choose|i: int| 0 <= i < seqs.len() && #[trigger] seqs[i].contains(x);
+            let j = choose|j: int| 0 <= j < seqs[i].len() && seqs[i][j] == x;
+            if i == 0 {
+                assert(seqs.flatten()[j] == x);
+            } else {
+                assert(rest[i - 1] == seqs[i]);
+                assert(rest.flatten().contains(x));
+                let k = choose|k: int| 0 <= k < rest.flatten().len() && rest.flatten()[k] == x;
+                assert(seqs.flatten()[seqs[0].len() + k] == x);
+            }
+        }
+    }
+}
+
 } // verus!

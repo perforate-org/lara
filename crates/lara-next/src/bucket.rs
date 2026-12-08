@@ -35,6 +35,8 @@ mod head;
 mod hub;
 mod inline;
 mod merge;
+#[cfg(verus_keep_ghost)]
+mod model;
 mod read;
 mod run;
 mod search;
@@ -42,6 +44,8 @@ mod search;
 #[cfg(verus_keep_ghost)]
 pub(crate) use head::names_of;
 pub(crate) use head::{FULL, Slot};
+#[cfg(verus_keep_ghost)]
+use model::*;
 pub(crate) use read::Visit;
 
 /// The most edges an array holds; one more makes the bucket a hub.
@@ -596,11 +600,6 @@ impl Bucket {
         true
     }
 
-    /// Whether the bucket holds an edge to `target`.
-    pub(crate) fn contains<M: Memory>(&self, store: &Store<M>, target: u32) -> bool {
-        self.find(store, target).is_some()
-    }
-
     /// Reads the value of an edge to `target` into `out` (the label's width), if there is one.
     pub(crate) fn value<M: Memory>(&self, store: &Store<M>, target: u32, out: &mut [u8]) -> bool {
         let Some(spot) = self.find(store, target) else {
@@ -645,14 +644,81 @@ impl Bucket {
         }
         true
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
     /// Where an edge to `target` is, if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            bucket_ok(store, node, *self, width),
+        ensures
+            match r {
+                Some(spot) => {
+                    &&& spot_ok(store, *self, spot, width)
+                    &&& spot_of(store, *self, spot, width).0 == target
+                    &&& bucket_edges(store, *self, width).contains(spot_of(store, *self, spot, width))
+                },
+                None => forall|k: int| 0 <= k < bucket_edges(store, *self, width).len()
+                    ==> #[trigger] bucket_edges(store, *self, width)[k].0 != target,
+            },
+    ))]
     fn find<M: Memory>(&self, store: &Store<M>, target: u32) -> Option<Spot> {
         match self.head.tier {
-            Tier::Inline { .. } => self.find_inline(target).map(Spot::Index),
-            Tier::Array { .. } => self.find_array(store, target).map(Spot::Index),
-            Tier::Hub { directory, .. } => hub::find(store, directory, target),
+            Tier::Inline { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width));
+                let found = self.find_inline(target);
+                match found {
+                    Some(i) => Some(Spot::Index(i)),
+                    None => None,
+                }
+            }
+            Tier::Array { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width));
+                let found = self.find_array(store, target);
+                match found {
+                    Some(i) => Some(Spot::Index(i)),
+                    None => None,
+                }
+            }
+            Tier::Hub { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width.size() as int));
+                let found = self.find_hub(store, target);
+                found
+            }
         }
+    }
+
+    /// Whether the bucket holds an edge to `target`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+        ensures
+            r == exists|k: int| 0 <= k < self.edges_in(store, width).len()
+                && #[trigger] self.edges_in(store, width)[k].0 == target,
+    ))]
+    pub(crate) fn contains<M: Memory>(&self, store: &Store<M>, target: u32) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, width);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let found = self.find(store, target);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Some(spot) = found {
+                let edges = bucket_edges(store, *self, width);
+                let k = choose|k: int| 0 <= k < edges.len() && edges[k] == spot_of(store, *self, spot, width);
+                assert(edges[k].0 == target);
+            }
+        }
+        found.is_some()
     }
 }
 
