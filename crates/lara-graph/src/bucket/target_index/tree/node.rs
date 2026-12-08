@@ -175,20 +175,32 @@ pub(super) fn sum_to<M: Memory>(view: &Pages<'_, M>, page: PageId, i: usize) -> 
         decreases
             i - start,
     ))]
-    while start + COUNTS_WINDOW <= i {
-        read_counts(view, page, start, COUNTS_WINDOW, &mut window);
+    loop {
+        let len = if i + 1 - start < COUNTS_WINDOW {
+            i + 1 - start
+        } else {
+            COUNTS_WINDOW
+        };
+        read_counts(view, page, start, len, &mut window);
+        // The last window holds child `i`, whose count is not summed.
+        let ends = start + len == i + 1;
+        let summed = if ends { len - 1 } else { len };
         let mut j = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
-                j <= COUNTS_WINDOW,
-                start + COUNTS_WINDOW <= i,
+                j <= summed,
+                summed <= len,
+                0 < len <= COUNTS_WINDOW,
+                start + len <= i + 1,
+                ends == (start + len == i + 1),
+                summed as int == if ends { len - 1 } else { len as int },
                 sum as nat == sums(view.spec_bytes(), page.spec_get(), (start + j) as nat),
                 sums(view.spec_bytes(), page.spec_get(), (i + 1) as nat) <= u32::MAX,
-                forall|m: int| 0 <= m < COUNTS_WINDOW ==> stored(window@[m]) == count_of(view.spec_bytes(), page.spec_get(), start + m),
+                forall|m: int| 0 <= m < len ==> stored(window@[m]) == count_of(view.spec_bytes(), page.spec_get(), start + m),
             decreases
-                COUNTS_WINDOW - j,
+                summed - j,
         ))]
-        while j < COUNTS_WINDOW {
+        while j < summed {
             #[cfg(verus_keep_ghost)]
             proof! {
                 super::model::lemma_sums_grow(view.spec_bytes(), page.spec_get(), (start + j + 1) as nat, (i + 1) as nat);
@@ -202,41 +214,15 @@ pub(super) fn sum_to<M: Memory>(view: &Pages<'_, M>, page: PageId, i: usize) -> 
             }
             j += 1;
         }
-        start += COUNTS_WINDOW;
-    }
-    let len = i + 1 - start;
-    read_counts(view, page, start, len, &mut window);
-    let mut j = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            j <= len - 1,
-            len <= COUNTS_WINDOW,
-            start + len == i + 1,
-            sum as nat == sums(view.spec_bytes(), page.spec_get(), (start + j) as nat),
-            sums(view.spec_bytes(), page.spec_get(), (i + 1) as nat) <= u32::MAX,
-            forall|m: int| 0 <= m < len ==> stored(window@[m]) == count_of(view.spec_bytes(), page.spec_get(), start + m),
-        decreases
-            len - j,
-    ))]
-    while j + 1 < len {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            super::model::lemma_sums_grow(view.spec_bytes(), page.spec_get(), (start + j + 1) as nat, (i + 1) as nat);
+        if ends {
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "Verus proves the index within the window"
+            )]
+            return (sum, count_in(window[len - 1]));
         }
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "Verus proves the index within the window"
-        )]
-        {
-            sum += count_in(window[j]);
-        }
-        j += 1;
+        start += len;
     }
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "Verus proves the index within the window"
-    )]
-    (sum, count_in(window[len - 1]))
 }
 
 /// The child holding unit `left` of the first `n` children's counts: its index, the unit within
