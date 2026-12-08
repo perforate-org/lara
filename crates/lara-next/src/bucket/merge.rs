@@ -500,3 +500,125 @@ pub(super) fn merge_order(
     proof_with!(|= Ghost(out));
     i - start + j
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Sequences of the same indices, as multisets, name the same items of any sequence `f` maps
+/// them to.
+pub(super) proof fn lemma_map_multiset<A>(a: Seq<usize>, b: Seq<usize>, f: spec_fn(usize) -> A)
+    requires
+        a.to_multiset() == b.to_multiset(),
+    ensures
+        a.map_values(f).to_multiset() == b.map_values(f).to_multiset(),
+    decreases a.len(),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    broadcast use vstd::multiset::group_multiset_axioms;
+    if a.len() == 0 {
+        assert(b.to_multiset().len() == 0);
+        assert(a.map_values(f) =~= Seq::<A>::empty());
+        assert(b.map_values(f) =~= Seq::<A>::empty());
+    } else {
+        let x = a.last();
+        let a2 = a.drop_last();
+        assert(a =~= a2.push(x));
+        assert(a.to_multiset().count(x) > 0);
+        assert(b.contains(x));
+        let j = choose|j: int| 0 <= j < b.len() && b[j] == x;
+        let b2 = b.remove(j);
+        assert(b2.to_multiset() =~= a2.to_multiset());
+        lemma_map_multiset(a2, b2, f);
+        assert(a.map_values(f) =~= a2.map_values(f).push(f(x)));
+        assert(b.map_values(f).remove(j) =~= b2.map_values(f));
+        assert(b.map_values(f).to_multiset() =~= b2.map_values(f).to_multiset().insert(f(x)));
+    }
+}
+
+/// The entries of `tail` are in ascending order of target.
+pub(super) open spec fn by_target(tail: Seq<(u32, usize)>, from: int, to: int) -> bool {
+    forall|k: int, l: int| from <= k <= l < to ==> #[trigger] tail[k].0 <= #[trigger] tail[l].0
+}
+
+} // verus!
+
+/// Sorts `tail` by target: an insertion sort, as a tail holds at most [`super::TAIL`] entries.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures
+        final(tail)@.len() == old(tail)@.len(),
+        final(tail)@.to_multiset() == old(tail)@.to_multiset(),
+        by_target(final(tail)@, 0, final(tail)@.len() as int),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the index in bounds, and has no specification for `swap`"
+)]
+pub(super) fn sort_tail(tail: &mut [(u32, usize)]) {
+    let n = tail.len();
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= n,
+            n == tail@.len(),
+            tail@.to_multiset() == old(tail)@.to_multiset(),
+            by_target(tail@, 0, i as int),
+        decreases n - i,
+    ))]
+    while i < n {
+        let mut j = i;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                j <= i < n,
+                n == tail@.len(),
+                tail@.to_multiset() == old(tail)@.to_multiset(),
+                by_target(tail@, 0, j as int),
+                by_target(tail@, j as int, i + 1),
+                forall|a: int, b: int| 0 <= a < j < b <= i ==> #[trigger] tail@[a].0 <= #[trigger] tail@[b].0,
+            decreases j,
+        ))]
+        while j > 0 && tail[j - 1].0 > tail[j].0 {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost was = tail@;
+            }
+            let lower = tail[j];
+            tail[j] = tail[j - 1];
+            tail[j - 1] = lower;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                broadcast use vstd::multiset::group_multiset_axioms;
+                assert(tail@ == was.update(j as int, was[j - 1]).update(j - 1, was[j as int]));
+                assert(tail@.to_multiset() =~= was.to_multiset());
+                assert forall|a: int, b: int| j - 1 <= a <= b < i + 1 implies #[trigger] tail@[a].0 <= #[trigger] tail@[b].0 by {
+                    if a == j - 1 && b > j {
+                        assert(was[j as int].0 <= was[b].0);
+                    } else if a == j && b > j {
+                        assert(was[j - 1].0 <= was[b].0);
+                    }
+                }
+                assert forall|a: int, b: int| 0 <= a < j - 1 < b <= i implies #[trigger] tail@[a].0 <= #[trigger] tail@[b].0 by {
+                    if b == j {
+                        assert(was[a].0 <= was[j - 1].0);
+                    } else if b == j - 1 {
+                    } else {
+                        assert(was[a].0 <= was[b].0);
+                    }
+                }
+            }
+            j -= 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|a: int, b: int| 0 <= a <= b < i + 1 implies #[trigger] tail@[a].0 <= #[trigger] tail@[b].0 by {
+                if a < j && b == j && j > 0 {
+                    assert(tail@[a].0 <= tail@[j - 1].0);
+                } else if a < j && b > j {
+                    assert(tail@[a].0 <= tail@[b].0);
+                }
+            }
+        }
+        i += 1;
+    }
+}
