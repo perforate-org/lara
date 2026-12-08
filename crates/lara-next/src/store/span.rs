@@ -1,33 +1,56 @@
 //! Owning bytes of the memory, for the proofs.
 //!
-//! A `Span` is a token for a range of the memory's bytes and what they hold. Tokens are linear:
-//! one cannot be copied, only split into two that cover its range or joined from two that are
-//! adjacent, so two tokens held at once never overlap (`Span::disjoint`). Every read of the
-//! memory needs a token covering what it reads, and every write a token covering what it writes,
-//! held mutably; a write changes the bytes of that token alone ([`super::bytes`]). Whoever holds a
-//! token therefore knows the bytes under it, and nothing it does not hold can change them.
+//! A `Span` is a token for a range of the memory's bytes and what they hold: a piece of a
+//! `vstd` ghost map from addresses to bytes, whose authority [`super::bytes::Bytes`] holds and
+//! keeps equal to what the memory holds. Pieces are linear: one cannot be copied, only split into
+//! two that cover its range or joined from two that are adjacent, and two pieces of one authority
+//! never overlap (`Span::disjoint`). Every read of the memory needs a token covering what it
+//! reads, and every write a token covering what it writes, held mutably; a write changes the bytes
+//! of that token alone. Whoever holds a token therefore knows the bytes under it, and nothing it
+//! does not hold can change them.
 //!
-//! [`super::bytes::Bytes::new`] makes the first token, for every byte the memory holds, and
-//! growing the memory makes one for the bytes added: no other code makes a token over bytes.
-//! The allocator holds the tokens of what is free and hands one out with every extent it
-//! allocates; releasing an extent hands its token back.
-//!
-//! Trusted, not proved: the axioms below, and that no code but the proved store writes the
-//! memory while a store holds it (a memory has one owner at a time).
+//! Everything here is proved from `vstd`'s resource algebra: nothing is assumed.
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// Owning bytes `[start, start + bytes.len())` of the memory, which hold `bytes`.
+/// The addresses `[start, start + len)`.
+pub(crate) open spec fn range(start: nat, len: nat) -> Set<nat> {
+    Set::<nat>::range(start, start + len)
+}
+
+/// What `map` holds at the `len` addresses from `start`.
+pub(crate) open spec fn bytes_of(map: Map<nat, u8>, start: nat, len: nat) -> Seq<u8> {
+    Seq::new(len, |i: int| map[(start + i) as nat])
+}
+
+/// Owning bytes `[start, start + len)` of the memory: the piece of the memory's ghost map at
+/// those addresses.
 pub(crate) tracked struct Span {
     ghost start: nat,
-    ghost bytes: Seq<u8>,
+    ghost len: nat,
+    tracked map: GhostSubmap<nat, u8>,
 }
 
 impl Span {
+    /// The piece covers exactly the token's range.
+    #[verifier::type_invariant]
+    closed spec fn inv(self) -> bool {
+        self.map@.dom() == range(self.start, self.len)
+    }
+
+    /// The authority the token is a piece of.
+    pub(crate) closed spec fn id(self) -> Loc {
+        self.map.id()
+    }
+
     /// The first byte owned.
     pub(crate) closed spec fn start(self) -> nat {
         self.start
@@ -35,7 +58,7 @@ impl Span {
 
     /// What the bytes owned hold.
     pub(crate) closed spec fn bytes(self) -> Seq<u8> {
-        self.bytes
+        bytes_of(self.map@, self.start, self.len)
     }
 
     /// One past the last byte owned.
@@ -55,47 +78,188 @@ impl Span {
         self.bytes().subrange(offset - self.start(), offset - self.start() + len)
     }
 
-    /// A token that owns no bytes: it grants nothing.
-    pub(crate) axiom fn empty(start: nat) -> (tracked r: Span)
+    /// The token for a piece covering `[start, start + len)`.
+    pub(crate) proof fn of(tracked map: GhostSubmap<nat, u8>, start: nat, len: nat) -> (tracked r: Span)
+        requires
+            map@.dom() == range(start, len),
         ensures
+            r.id() == map.id(),
             r.start() == start,
-            r.bytes().len() == 0;
+            r.bytes() == bytes_of(map@, start, len),
+    {
+        Span { start, len, map }
+    }
+
+    /// The token's parts: its range and its piece.
+    proof fn into_parts(tracked self) -> (tracked r: (Ghost<nat>, Ghost<nat>, GhostSubmap<nat, u8>))
+        ensures
+            r.0@ == self.start(),
+            r.1@ == self.bytes().len(),
+            r.2.id() == self.id(),
+            r.2@.dom() == range(r.0@, r.1@),
+            self.bytes() == bytes_of(r.2@, r.0@, r.1@),
+    {
+        use_type_invariant(&self);
+        let tracked Span { start, len, map } = self;
+        (Ghost(start), Ghost(len), map)
+    }
+
+    /// A token that owns no bytes, of the same authority: it grants nothing.
+    pub(crate) proof fn empty(tracked &self) -> (tracked r: Span)
+        ensures
+            r.id() == self.id(),
+            r.bytes().len() == 0,
+    {
+        let tracked map = self.map.empty();
+        assert(map@.dom() =~= range(0, 0));
+        Span { start: 0, len: 0, map }
+    }
 
     /// The two tokens for the bytes before `at` and from it.
-    pub(crate) axiom fn split(tracked self, at: nat) -> (tracked r: (Span, Span))
+    pub(crate) proof fn split(tracked self, at: nat) -> (tracked r: (Span, Span))
         requires
             at <= self.bytes().len(),
         ensures
+            r.0.id() == self.id(),
+            r.1.id() == self.id(),
             r.0.start() == self.start(),
             r.0.bytes() == self.bytes().take(at as int),
             r.1.start() == self.start() + at,
-            r.1.bytes() == self.bytes().skip(at as int);
+            r.1.bytes() == self.bytes().skip(at as int),
+    {
+        let ghost whole = self.bytes();
+        let tracked (Ghost(start), Ghost(len), mut low) = self.into_parts();
+        let ghost all = low@;
+        let tracked high = low.split(range(start + at, (len - at) as nat));
+        assert(low@.dom() =~= range(start, at));
+        let tracked first = Span::of(low, start, at);
+        let tracked second = Span::of(high, start + at, (len - at) as nat);
+        assert(first.bytes() =~= whole.take(at as int));
+        assert(second.bytes() =~= whole.skip(at as int));
+        (first, second)
+    }
 
     /// The token for two adjacent tokens' bytes.
-    pub(crate) axiom fn join(tracked self, tracked next: Span) -> (tracked r: Span)
+    pub(crate) proof fn join(tracked self, tracked next: Span) -> (tracked r: Span)
         requires
+            self.id() == next.id(),
             self.end() == next.start(),
         ensures
+            r.id() == self.id(),
             r.start() == self.start(),
-            r.bytes() == self.bytes() + next.bytes();
+            r.bytes() == self.bytes() + next.bytes(),
+    {
+        let ghost (a, b) = (self.bytes(), next.bytes());
+        let tracked (Ghost(start), Ghost(len), mut low) = self.into_parts();
+        let tracked (Ghost(_mid), Ghost(more), high) = next.into_parts();
+        let ghost (l, h) = (low@, high@);
+        low.combine(high);
+        assert(low@.dom() =~= range(start, len + more));
+        let tracked r = Span::of(low, start, len + more);
+        assert forall|i: int| 0 <= i < len + more implies #[trigger] r.bytes()[i] == (a + b)[i] by {
+            if i < len {
+                assert(l.contains_key((start + i) as nat));
+            } else {
+                assert(h.contains_key((start + i) as nat));
+            }
+        }
+        assert(r.bytes() =~= a + b);
+        r
+    }
 
-    /// Two tokens held at once do not overlap, unless one is empty.
-    pub(crate) axiom fn disjoint(tracked &mut self, tracked other: &Span)
+    /// Two tokens of one authority held at once do not overlap, unless one is empty.
+    pub(crate) proof fn disjoint(tracked &mut self, tracked other: &Span)
         requires
+            old(self).id() == other.id(),
             old(self).bytes().len() > 0,
             other.bytes().len() > 0,
         ensures
-            *final(self) == *old(self),
-            final(self).end() <= other.start() || other.end() <= final(self).start();
+            final(self).same(*old(self)),
+            final(self).end() <= other.start() || other.end() <= final(self).start(),
+    {
+        use_type_invariant(other);
+        let tracked (Ghost(start), Ghost(len), mut map) = take(self).into_parts();
+        map.disjoint(&other.map);
+        let tracked mut back = Span::of(map, start, len);
+        vstd::modes::tracked_swap(self, &mut back);
+        let t = other.start;
+        assert(map@.dom().contains(start));
+        assert(other.map@.dom().contains(t));
+        if !(self.end() <= other.start() || other.end() <= self.start()) {
+            if start <= t {
+                assert(map@.dom().contains(t));
+            } else {
+                assert(other.map@.dom().contains(start));
+            }
+        }
+    }
+
+    /// The same authority, range and bytes as `other`.
+    pub(crate) open spec fn same(self, other: Span) -> bool {
+        &&& self.id() == other.id()
+        &&& self.start() == other.start()
+        &&& self.bytes() == other.bytes()
+    }
+
+    /// The token's bytes are what the authority holds there.
+    pub(crate) proof fn agree(tracked &self, tracked auth: &GhostMapAuth<nat, u8>)
+        requires
+            self.id() == auth.id(),
+        ensures
+            forall|i: int| 0 <= i < self.bytes().len() ==> {
+                &&& #[trigger] auth@.contains_key((self.start() + i) as nat)
+                &&& auth@[(self.start() + i) as nat] == self.bytes()[i]
+            },
+    {
+        use_type_invariant(self);
+        self.map.agree(auth);
+        assert forall|i: int| 0 <= i < self.bytes().len() implies {
+            &&& #[trigger] auth@.contains_key((self.start() + i) as nat)
+            &&& auth@[(self.start() + i) as nat] == self.bytes()[i]
+        } by {
+            assert(self.map@.contains_key((self.start + i) as nat));
+        }
+    }
+
+    /// Writes `data` at `at` of the token's bytes, in the authority too.
+    pub(crate) proof fn update(tracked &mut self, tracked auth: &mut GhostMapAuth<nat, u8>, at: int, data: Seq<u8>)
+        requires
+            old(self).id() == old(auth).id(),
+            0 <= at,
+            at + data.len() <= old(self).bytes().len(),
+        ensures
+            final(self).id() == old(self).id(),
+            final(auth).id() == old(auth).id(),
+            final(self).start() == old(self).start(),
+            final(self).bytes() == written(old(self).bytes(), at, data),
+            final(auth)@ == old(auth)@.union_prefer_right(changes(old(self).start() + at, data)),
+    {
+        let ghost before = self.bytes();
+        let tracked (Ghost(start), Ghost(len), mut map) = take(self).into_parts();
+        let ghost m = changes(start + at, data);
+        assert(m.dom() =~= range((start + at) as nat, data.len()));
+        let ghost old_map = map@;
+        map.update(auth, m);
+        assert(map@.dom() =~= old_map.dom());
+        let tracked mut back = Span::of(map, start, len);
+        vstd::modes::tracked_swap(self, &mut back);
+        assert(self.bytes() =~= written(before, at, data));
+    }
+}
+
+/// The map that writes `data` at address `at` (not negative).
+pub(crate) open spec fn changes(at: int, data: Seq<u8>) -> Map<nat, u8> {
+    Map::new(Set::<nat>::range(at as nat, (at + data.len()) as nat), |i: nat| data[i - at])
 }
 
 /// Takes the token out of `slot`, leaving an empty one.
 pub(crate) proof fn take(tracked slot: &mut Span) -> (tracked r: Span)
     ensures
         r == *old(slot),
+        final(slot).id() == old(slot).id(),
         final(slot).bytes().len() == 0,
 {
-    let tracked mut out = Span::empty(0);
+    let tracked mut out = slot.empty();
     vstd::modes::tracked_swap(slot, &mut out);
     out
 }

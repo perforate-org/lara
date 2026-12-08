@@ -1,45 +1,227 @@
-//! The memory, as the proofs see it: the one trusted layer.
+//! The memory, as the proofs see it.
 //!
-//! Every read takes a `Span` (`span`) covering what it reads and returns what that token says the bytes
-//! hold; every write takes one covering what it writes, mutably, and changes its bytes alone.
-//! Nothing here is proved: each function's specification is what the memory does, and what the
-//! rest of the store's proofs build on.
+//! # The contract: the one trusted part
+//!
+//! The functions under "The memory's contract" call [`Memory`] and do nothing else; their
+//! specifications are what a [`Memory`] promises, stated over `view`, the bytes the memory holds:
+//! its size is the view's length (a whole number of [`MEMORY_PAGE`]s), a read in bounds returns
+//! the view's bytes, a write in bounds changes them and nothing else, and growing appends zeros
+//! or, failing, changes nothing. They, and that no code but the store writes the memory while
+//! a store holds it, are all the store's proofs rest on.
+//!
+//! # The rest: proved
+//!
+//! [`Bytes`] holds the memory and the authority over a ghost map from addresses to bytes, which
+//! it keeps equal to the view. Every `Span` is a piece of that map, so whoever holds a span
+//! knows what the memory holds under it: every read takes a span covering what it reads and
+//! returns that span's bytes, and every write takes one covering what it writes, mutably, and
+//! changes its bytes alone.
 
+use crate::le;
 use lara_graph::{GrowFailed, Memory};
 #[cfg(verus_keep_ghost)]
-use vstd::bytes::{
-    spec_u32_from_le_bytes, spec_u32_to_le_bytes, spec_u64_from_le_bytes, spec_u64_to_le_bytes,
-};
-#[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::map::GhostMapAuth;
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, written};
+use super::span::{Span, changes, range, written};
+#[cfg(verus_keep_ghost)]
+use crate::le::{u32_bytes, u32_of, u64_bytes, u64_of};
 
 /// Bytes per page of the memory: [`Bytes::grow`] counts in these.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const MEMORY_PAGE: u64 = 65_536;
 const _: () = assert!(MEMORY_PAGE == lara_graph::PAGE_SIZE);
 
-/// The memory a store owns.
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The bytes `memory` holds.
+pub(crate) uninterp spec fn view<M>(memory: &M) -> Seq<u8>;
+
+/// `bytes` as a map from addresses.
+pub(crate) open spec fn as_map(bytes: Seq<u8>) -> Map<nat, u8> {
+    Map::new(Set::<nat>::range(0, bytes.len()), |i: nat| bytes[i as int])
+}
+
+} // verus!
+
+// The memory's contract.
+
+/// How many bytes `memory` holds.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r as nat == view(memory).len(),
+        view(memory).len() % (MEMORY_PAGE as nat) == 0,
+))]
+fn size_of<M: Memory>(memory: &M) -> u64 {
+    memory.size().saturating_mul(MEMORY_PAGE)
+}
+
+/// Grows `memory` by `pages` of [`MEMORY_PAGE`] bytes, which hold zeros.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        view(old(memory)).len() + pages * MEMORY_PAGE <= u64::MAX,
+    ensures
+        match r {
+            Ok(()) => view(final(memory)) == view(old(memory)) + Seq::new((pages * MEMORY_PAGE) as nat, |_i: int| 0u8),
+            Err(_) => view(final(memory)) == view(old(memory)),
+        },
+))]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "the memory changes behind `&self`: `&mut` is what tells the proofs"
+)]
+fn grow_by<M: Memory>(memory: &mut M, pages: u64) -> Result<(), GrowFailed> {
+    memory.grow(pages).map(|_| ())
+}
+
+/// The `N` bytes at `offset`.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        offset + N <= view(memory).len(),
+    ensures
+        r@ == view(memory).subrange(offset as int, offset + N),
+))]
+fn read_at<M: Memory, const N: usize>(memory: &M, offset: u64) -> [u8; N] {
+    let mut buf = [0; N];
+    memory.read(offset, &mut buf);
+    buf
+}
+
+/// Fills `buf` with the bytes at `offset`.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        offset + old(buf)@.len() <= view(memory).len(),
+    ensures
+        final(buf)@ == view(memory).subrange(offset as int, offset + old(buf)@.len()),
+))]
+#[cfg_attr(
+    not(any(test, verus_keep_ghost)),
+    expect(dead_code, reason = "the buckets (stage N3) read spans")
+)]
+fn read_into<M: Memory>(memory: &M, offset: u64, buf: &mut [u8]) {
+    memory.read(offset, buf);
+}
+
+/// Writes `data` at `offset`.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        offset + data@.len() <= view(old(memory)).len(),
+    ensures
+        view(final(memory)) == written(view(old(memory)), offset as int, data@),
+))]
+#[expect(
+    clippy::needless_pass_by_ref_mut,
+    reason = "the memory changes behind `&self`: `&mut` is what tells the proofs"
+)]
+fn write_at<M: Memory>(memory: &mut M, offset: u64, data: &[u8]) {
+    memory.write(offset, data);
+}
+
+// Proved from the contract.
+
+/// The memory a store owns, and the authority over the ghost map of its bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(M))]
 pub(crate) struct Bytes<M> {
     memory: M,
+    #[cfg(verus_keep_ghost)]
+    auth: Tracked<GhostMapAuth<nat, u8>>,
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
 impl<M> Bytes<M> {
-    /// How many bytes the memory holds.
-    pub(crate) uninterp spec fn backed(&self) -> nat;
+    /// The ghost map is the memory's bytes.
+    pub(crate) closed spec fn wf(&self) -> bool {
+        self.auth@@ == as_map(view(&self.memory))
+    }
 
-    /// A token owns bytes the memory holds: every token comes from them, and the memory never
-    /// shrinks.
-    pub(crate) axiom fn within(&self, tracked span: &Span)
+    /// The authority every span of this memory is a piece of.
+    pub(crate) closed spec fn id(&self) -> Loc {
+        self.auth@.id()
+    }
+
+    /// How many bytes the memory holds.
+    pub(crate) closed spec fn backed(&self) -> nat {
+        view(&self.memory).len()
+    }
+
+    /// The bytes the memory holds.
+    pub(crate) closed spec fn contents(&self) -> Seq<u8> {
+        view(&self.memory)
+    }
+
+    /// Well formed, and the memory of authority `id`.
+    pub(crate) open spec fn serves(&self, id: Loc) -> bool {
+        self.wf() && self.id() == id
+    }
+
+    /// Whether `span`, a token of this memory, owns the `len` bytes at `offset`.
+    pub(crate) open spec fn grants(&self, span: Span, offset: int, len: int) -> bool {
+        self.serves(span.id()) && span.covers(offset, len)
+    }
+
+    /// After a write of `data` at `offset` through `was`, which is now `span`: the memory as
+    /// well formed and as long, and the span's bytes `data` there and as they were elsewhere.
+    pub(crate) open spec fn wrote(&self, before: &Bytes<M>, span: Span, was: Span, offset: int, data: Seq<u8>) -> bool {
+        &&& self.kept(before)
+        &&& span.id() == was.id()
+        &&& span.start() == was.start()
+        &&& span.bytes() == written(was.bytes(), offset - was.start(), data)
+    }
+
+    /// Still well formed, the same authority and as many bytes as `before`.
+    pub(crate) open spec fn kept(&self, before: &Bytes<M>) -> bool {
+        &&& self.wf()
+        &&& self.id() == before.id()
+        &&& self.backed() == before.backed()
+    }
+
+    /// A span of this memory that owns bytes lies within it.
+    pub(crate) proof fn within(tracked &self, tracked span: &Span)
+        requires
+            self.wf(),
+            span.id() == self.id(),
+            span.bytes().len() > 0,
         ensures
-            span.end() <= self.backed();
+            span.end() <= self.backed(),
+    {
+        span.agree(self.auth.borrow());
+        let last = span.bytes().len() - 1;
+        assert(self.auth@@.contains_key((span.start() + last) as nat));
+    }
+
+    /// A span of this memory covering `[offset, offset + len)` holds the memory's bytes there.
+    proof fn lemma_holds(tracked &self, tracked span: &Span, offset: int, len: int)
+        requires
+            self.wf(),
+            span.id() == self.id(),
+            span.covers(offset, len),
+            len > 0,
+        ensures
+            offset + len <= self.backed(),
+            span.at(offset, len) == view(&self.memory).subrange(offset, offset + len),
+    {
+        span.agree(self.auth.borrow());
+        let v = view(&self.memory);
+        let at = offset - span.start();
+        assert(self.auth@@.contains_key((span.start() + (at + len - 1)) as nat));
+        assert forall|i: int| 0 <= i < len implies #[trigger] span.at(offset, len)[i] == v.subrange(offset, offset + len)[i] by {
+            assert(self.auth@@.contains_key((span.start() + (at + i)) as nat));
+        }
+        assert(span.at(offset, len) =~= v.subrange(offset, offset + len));
+    }
 }
 
 } // verus!
@@ -47,40 +229,97 @@ impl<M> Bytes<M> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Bytes<M> {
     /// Takes `memory`, with the token for every byte it holds: the first token of all.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> whole: Tracked<Span>
         ensures
+            r.wf(),
+            r.contents() == view(&memory),
+            whole@.id() == r.id(),
             whole@.start() == 0,
+            whole@.bytes() == r.contents(),
             whole@.bytes().len() == r.backed(),
-            r.backed() % (MEMORY_PAGE as nat) == 0,
     ))]
     pub(crate) fn new(memory: M) -> Self {
         #[cfg(verus_keep_ghost)]
-        proof_with!(|= Tracked::assume_new());
-        Self { memory }
+        proof_decl! {
+            let ghost v = view(&memory);
+            let tracked (auth, map) = GhostMapAuth::<nat, u8>::new(as_map(v));
+            assert(map@.dom() =~= range(0, v.len()));
+            let tracked whole = Span::of(map, 0, v.len());
+            assert(whole.bytes() =~= v);
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {auth: Tracked(auth)}
+        let bytes = Self {
+            memory,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            auth: erased!(Tracked),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(whole));
+        bytes
     }
 
-    /// The memory back, for a store that is done with it.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+    /// Takes `memory` back from a store that saved `auth`, the authority over its bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(auth): Tracked<GhostMapAuth<nat, u8>>
+        requires
+            auth@ == as_map(view(&memory)),
+        ensures
+            r.wf(),
+            r.id() == auth.id(),
+            r.contents() == view(&memory),
+            r.backed() == view(&memory).len(),
+    ))]
+    pub(crate) fn reopen(memory: M) -> Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {auth: Tracked(auth)}
+        Self {
+            memory,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            auth: erased!(Tracked),
+        }
+    }
+
+    /// The memory back, for a store that is done with it, and the authority over its bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> auth: Tracked<GhostMapAuth<nat, u8>>
+        requires
+            self.wf(),
+        ensures
+            view(&r) == self.contents(),
+            view(&r).len() == self.backed(),
+            auth@@ == as_map(view(&r)),
+            auth@.id() == self.id(),
+    ))]
     pub(crate) fn into_memory(self) -> M {
-        self.memory
+        let Self {
+            memory,
+            #[cfg(verus_keep_ghost)]
+            auth,
+        } = self;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= auth);
+        memory
     }
 
     /// How many bytes the memory holds.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r as nat == self.backed(),
+            self.backed() % (MEMORY_PAGE as nat) == 0,
     ))]
     pub(crate) fn len(&self) -> u64 {
-        self.memory.size().saturating_mul(MEMORY_PAGE)
+        size_of(&self.memory)
     }
 
     /// Grows the memory by `pages` of [`MEMORY_PAGE`] bytes, returning the token for the bytes
     /// added, which hold zeros. Failing, it changes nothing and returns an empty token.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> more: Tracked<Span>
+        requires
+            old(self).wf(),
+            old(self).backed() + pages * MEMORY_PAGE <= u64::MAX,
         ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            more@.id() == old(self).id(),
             more@.start() == old(self).backed(),
             match r {
                 Ok(()) => {
@@ -91,105 +330,176 @@ impl<M: Memory> Bytes<M> {
             },
     ))]
     pub(crate) fn grow(&mut self, pages: u64) -> Result<(), GrowFailed> {
-        let grown = self.memory.grow(pages).map(|_| ());
         #[cfg(verus_keep_ghost)]
-        proof_with!(|= Tracked::assume_new());
+        proof_decl! {
+            let ghost v = view(&self.memory);
+            let ghost n = (pages * MEMORY_PAGE) as nat;
+            let ghost zeros = Seq::new(n, |_i: int| 0u8);
+        }
+        let grown = grow_by(&mut self.memory, pages);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked more;
+            if grown is Ok {
+                let ghost added = changes(v.len() as int, zeros);
+                assert(self.auth@@.dom().disjoint(added.dom()));
+                let tracked map = self.auth.borrow_mut().insert_map(added);
+                assert(map@.dom() =~= range(v.len(), n));
+                more = Span::of(map, v.len(), n);
+                assert(more.bytes() =~= zeros);
+                assert(self.auth@@ =~= as_map(v + zeros));
+            } else {
+                let tracked map = self.auth.borrow().empty();
+                assert(map@.dom() =~= range(v.len(), 0));
+                more = Span::of(map, v.len(), 0);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(more));
         grown
     }
 
     /// Fills `buf` with the bytes at `offset`.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&Span>
         requires
-            span.covers(offset as int, old(buf)@.len() as int),
+            self.grants(*span, offset as int, old(buf)@.len() as int),
         ensures
             final(buf)@ == span.at(offset as int, old(buf)@.len() as int),
     ))]
     #[cfg_attr(
         not(any(test, verus_keep_ghost)),
-        expect(
-            dead_code,
-            reason = "node records and buckets (stage N2) read and write spans"
-        )
+        expect(dead_code, reason = "the buckets (stage N3) read spans")
     )]
     pub(crate) fn read(&self, offset: u64, buf: &mut [u8]) {
-        self.memory.read(offset, buf);
+        if buf.is_empty() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(buf@ =~= span.at(offset as int, 0));
+            }
+            return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_holds(span, offset as int, buf@.len() as int);
+        }
+        read_into(&self.memory, offset, buf);
     }
 
     /// Writes `data` at `offset`.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
         requires
-            old(span).covers(offset as int, data@.len() as int),
+            old(self).grants(*old(span), offset as int, data@.len() as int),
         ensures
-            final(span).start() == old(span).start(),
-            final(span).bytes() == written(old(span).bytes(), offset - old(span).start(), data@),
+            final(self).wrote(old(self), *final(span), *old(span), offset as int, data@),
     ))]
-    #[cfg_attr(
-        not(any(test, verus_keep_ghost)),
-        expect(
-            dead_code,
-            reason = "node records and buckets (stage N2) read and write spans"
-        )
-    )]
-    pub(crate) fn write(&self, offset: u64, data: &[u8]) {
-        self.memory.write(offset, data);
+    pub(crate) fn write(&mut self, offset: u64, data: &[u8]) {
+        if data.is_empty() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(written(span.bytes(), offset - span.start(), data@) =~= span.bytes());
+            }
+            return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_holds(span, offset as int, data@.len() as int);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = view(&self.memory);
+        }
+        write_at(&mut self.memory, offset, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_wrote(span, before, offset as int, data@);
+        }
     }
 
     /// The `u32` stored little-endian at `offset`.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>
         requires
-            span.covers(offset as int, 4),
+            self.grants(*span, offset as int, 4),
         ensures
-            r == spec_u32_from_le_bytes(span.at(offset as int, 4)),
+            r == u32_of(span.at(offset as int, 4)),
     ))]
     pub(crate) fn read_u32(&self, offset: u64) -> u32 {
-        let mut word = [0; 4];
-        self.memory.read(offset, &mut word);
-        u32::from_le_bytes(word)
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_holds(span, offset as int, 4);
+        }
+        le::u32_from(read_at(&self.memory, offset))
     }
 
     /// Stores `value` little-endian at `offset`.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
         requires
-            old(span).covers(offset as int, 4),
+            old(self).grants(*old(span), offset as int, 4),
         ensures
-            final(span).start() == old(span).start(),
-            final(span).bytes() == written(old(span).bytes(), offset - old(span).start(), spec_u32_to_le_bytes(value)),
+            final(self).wrote(old(self), *final(span), *old(span), offset as int, u32_bytes(value)),
     ))]
-    pub(crate) fn write_u32(&self, offset: u64, value: u32) {
-        self.memory.write(offset, &value.to_le_bytes());
+    pub(crate) fn write_u32(&mut self, offset: u64, value: u32) {
+        let data = le::u32_to(value);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(span));
+        self.write(offset, data.as_slice());
     }
 
     /// The `u64` stored little-endian at `offset`.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>
         requires
-            span.covers(offset as int, 8),
+            self.grants(*span, offset as int, 8),
         ensures
-            r == spec_u64_from_le_bytes(span.at(offset as int, 8)),
+            r == u64_of(span.at(offset as int, 8)),
     ))]
     pub(crate) fn read_u64(&self, offset: u64) -> u64 {
-        let mut word = [0; 8];
-        self.memory.read(offset, &mut word);
-        u64::from_le_bytes(word)
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_holds(span, offset as int, 8);
+        }
+        le::u64_from(read_at(&self.memory, offset))
     }
 
     /// Stores `value` little-endian at `offset`.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
         requires
-            old(span).covers(offset as int, 8),
+            old(self).grants(*old(span), offset as int, 8),
         ensures
-            final(span).start() == old(span).start(),
-            final(span).bytes() == written(old(span).bytes(), offset - old(span).start(), spec_u64_to_le_bytes(value)),
+            final(self).wrote(old(self), *final(span), *old(span), offset as int, u64_bytes(value)),
     ))]
-    pub(crate) fn write_u64(&self, offset: u64, value: u64) {
-        self.memory.write(offset, &value.to_le_bytes());
+    pub(crate) fn write_u64(&mut self, offset: u64, value: u64) {
+        let data = le::u64_to(value);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(span));
+        self.write(offset, data.as_slice());
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<M> Bytes<M> {
+    /// After the memory took `data` at `offset`, the span and the authority take it too.
+    proof fn lemma_wrote(tracked &mut self, tracked span: &mut Span, before: Seq<u8>, offset: int, data: Seq<u8>)
+        requires
+            old(span).id() == old(self).id(),
+            old(span).covers(offset, data.len() as int),
+            old(self).auth@@ == as_map(before),
+            offset + data.len() <= before.len(),
+            view(&old(self).memory) == written(before, offset, data),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).memory == old(self).memory,
+            final(span).id() == old(span).id(),
+            final(span).start() == old(span).start(),
+            final(span).bytes() == written(old(span).bytes(), offset - old(span).start(), data),
+    {
+        span.update(self.auth.borrow_mut(), offset - span.start(), data);
+        assert(self.auth@@ =~= as_map(written(before, offset, data)));
+    }
+}
+
+} // verus!
 
 /// Reads that need no token, for reopening a store ([`super::open`]), and the node records' and
 /// buckets' reads and writes ([`Store::read`](super::Store::read)), not yet proved: nothing proved
@@ -204,13 +514,6 @@ impl<M: Memory> Bytes<M> {
     /// Writes `data` at `offset`.
     pub(crate) fn store(&self, offset: u64, data: &[u8]) {
         self.memory.write(offset, data);
-    }
-
-    /// The `u32` stored little-endian at `offset`.
-    pub(crate) fn peek_u32(&self, offset: u64) -> u32 {
-        let mut word = [0; 4];
-        self.memory.read(offset, &mut word);
-        u32::from_le_bytes(word)
     }
 
     /// The `u64` stored little-endian at `offset`.

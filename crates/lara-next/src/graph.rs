@@ -40,7 +40,11 @@ impl<M: Memory> Graph<M> {
         Ok(Self::with(store, labels))
     }
 
-    /// The graph a memory holds.
+    /// The graph a memory holds: one that [`Self::into_memory`] gave back, unchanged since.
+    ///
+    /// The proofs take that as a precondition rather than check it: they hand what the graph saved
+    /// of itself back to the store. Only the header is checked here, cheaply, so that a memory
+    /// holding something else is refused.
     ///
     /// # Errors
     ///
