@@ -17,7 +17,9 @@
 //! - `lemma_insert_keeps`, `lemma_remove_keeps`, `lemma_fewer_keeps` and `lemma_split_keeps`:
 //!   inserting into the leaf [`entry_for`] names (lowering the first fence if the target is below
 //!   it), removing, keeping only some of a leaf's targets, and splitting a sorted leaf at its
-//!   middle with the upper half's least target as its fence keep the fences right.
+//!   middle with the upper half's least target as its fence keep the fences right;
+//! - `lemma_append_keeps`: a leaf of just a target past a leaf, listed after it with that target
+//!   as its fence, keeps them right.
 //!
 //! The hub's code ties this model to its pages (`hub::model`).
 
@@ -199,16 +201,7 @@ pub(super) proof fn lemma_split_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k
     let f = fences.insert(k + 1, fence);
     let l = leaves.update(k, s.take(h)).insert(k + 1, s.skip(h));
     assert(s.contains(fence));
-    assert forall|a: int, b: int| 0 <= a <= b < f.len() implies #[trigger] f[a] <= #[trigger] f[b] by {
-        let (x, y) = (if a <= k { a } else { a - 1 }, if b <= k { b } else { b - 1 });
-        if a != k + 1 && b != k + 1 {
-            assert(fences[x] <= fences[y]);
-        } else if a == k + 1 && b != k + 1 {
-            assert(fences[k + 1] <= fences[y]);
-        } else if a != k + 1 {
-            assert(fences[x] <= fences[k]);
-        }
-    }
+    lemma_fence_inserted(fences, k, fence);
     assert forall|j: int, x: u32| 0 <= j < l.len() && #[trigger] l[j].contains(x) implies {
         &&& f[j] <= x
         &&& (j + 1 < f.len() ==> x <= f[j + 1])
@@ -226,6 +219,60 @@ pub(super) proof fn lemma_split_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k
             let o = if j < k { j } else { j - 1 };
             assert(l[j] == leaves[o]);
             assert(leaves[o].contains(x));
+        }
+    }
+}
+
+/// A leaf of just `t` listed after leaf `k`, with `t` as its fence, keeps the fences right when
+/// leaf `k`'s fence and targets are not above `t` and the next fence is above it.
+pub(super) proof fn lemma_append_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, t: u32)
+    requires
+        fenced(fences, leaves),
+        0 <= k < leaves.len(),
+        fences[k] <= t,
+        forall|x: u32| #[trigger] leaves[k].contains(x) ==> x <= t,
+        k + 1 < fences.len() ==> t < fences[k + 1],
+    ensures
+        fenced(fences.insert(k + 1, t), leaves.insert(k + 1, seq![t])),
+{
+    let f = fences.insert(k + 1, t);
+    let l = leaves.insert(k + 1, seq![t]);
+    lemma_fence_inserted(fences, k, t);
+    assert forall|j: int, x: u32| 0 <= j < l.len() && #[trigger] l[j].contains(x) implies {
+        &&& f[j] <= x
+        &&& (j + 1 < f.len() ==> x <= f[j + 1])
+    } by {
+        if j == k + 1 {
+            let p = choose|p: int| 0 <= p < l[j].len() && l[j][p] == x;
+            assert(x == t);
+        } else {
+            let o = if j <= k { j } else { j - 1 };
+            assert(l[j] == leaves[o]);
+            assert(leaves[o].contains(x));
+        }
+    }
+}
+
+/// A fence listed after fence `k`, not below it nor above the next, keeps the fences ascending.
+proof fn lemma_fence_inserted(fences: Seq<u32>, k: int, t: u32)
+    requires
+        0 <= k < fences.len(),
+        forall|a: int, b: int| 0 <= a <= b < fences.len() ==> #[trigger] fences[a] <= #[trigger] fences[b],
+        fences[k] <= t,
+        k + 1 < fences.len() ==> t <= fences[k + 1],
+    ensures
+        forall|a: int, b: int| 0 <= a <= b < fences.insert(k + 1, t).len()
+            ==> #[trigger] fences.insert(k + 1, t)[a] <= #[trigger] fences.insert(k + 1, t)[b],
+{
+    let f = fences.insert(k + 1, t);
+    assert forall|a: int, b: int| 0 <= a <= b < f.len() implies #[trigger] f[a] <= #[trigger] f[b] by {
+        let (x, y) = (if a <= k { a } else { a - 1 }, if b <= k { b } else { b - 1 });
+        if a != k + 1 && b != k + 1 {
+            assert(fences[x] <= fences[y]);
+        } else if a == k + 1 && b != k + 1 {
+            assert(fences[k + 1] <= fences[y]);
+        } else if a != k + 1 {
+            assert(fences[x] <= fences[k]);
         }
     }
 }

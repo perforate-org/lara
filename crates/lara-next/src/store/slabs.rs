@@ -282,7 +282,7 @@ impl Class {
 
 impl Class {
     /// A whole page.
-    pub(crate) const PAGE: Self = Self(SLAB_CLASSES);
+    pub(crate) const PAGE: Self = Self::page();
 }
 
 /// Classes as the graph records them: one byte each.
@@ -309,6 +309,17 @@ impl Class {
         } else {
             None
         }
+    }
+
+    /// The class of a whole page.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.id() == SLAB_CLASSES,
+            r.valid(),
+            size_of(r.id()) == PAGE,
+    ))]
+    pub(crate) const fn page() -> Self {
+        Self(SLAB_CLASSES)
     }
 
     /// The next larger class, if there is one.
