@@ -89,7 +89,12 @@ fn check_bucket(g: &Graph<VecMemory>, (u, l, direction): (u32, u16, Direction), 
     let mut got = Vec::new();
     g.sorted_neighbors(node(u), label(l), direction, &mut got);
     assert_eq!(got, want_ids, "sorted {u} {l} {direction:?}");
-    g.neighbors(node(u), label(l), direction, &mut got);
+    let mut found = Neighbors::new();
+    g.neighbors(node(u), label(l), direction, &mut found);
+    assert_eq!(found.len(), want.len(), "neighbors {u} {l} {direction:?}");
+    let by_index: Vec<NodeId> = (0..found.len()).filter_map(|i| found.get(i)).collect();
+    got = found.iter().collect();
+    assert_eq!(got, by_index, "neighbors {u} {l} {direction:?}");
     got.sort_unstable();
     assert_eq!(got, want_ids, "neighbors {u} {l} {direction:?}");
     let mut visited = Vec::new();

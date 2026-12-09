@@ -37,7 +37,10 @@ mod inline;
 mod merge;
 #[cfg(verus_keep_ghost)]
 mod model;
-mod read;
+pub(crate) mod read;
+pub(crate) use read::BUFFER;
+#[cfg(verus_keep_ghost)]
+pub use read::{numbers, ordered, targets};
 mod run;
 mod search;
 
@@ -48,7 +51,6 @@ pub(crate) use head::{FULL, Slot};
 pub(crate) use model::stored;
 #[cfg(verus_keep_ghost)]
 use model::*;
-pub(crate) use read::Visit;
 
 /// The most edges an array holds; one more makes the bucket a hub.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

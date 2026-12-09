@@ -1,15 +1,18 @@
 //! The graph: nodes, and labeled edges kept in buckets sorted by their other end.
 
-use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Spot, Visit, Want};
+use crate::bucket::read;
+use crate::bucket::{BUFFER, Bucket, PAGES_PER_EDGE, Scratch, Spot, Want};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::{Head, Held};
+use crate::bucket::{Head, Held, numbers, ordered, targets};
 use crate::edge::{Direction, Key, Label, NodeId, Width};
 use crate::error::{Error, OpenError};
 use crate::labels::Labels;
+use crate::neighbors::Neighbors;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{MOST, contents, held, lemma_place, places, tidy};
 use crate::store::{NODE_RECORD, Store};
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
 use lara_graph::Memory;
@@ -47,10 +50,22 @@ struct Buffer(Cell<Vec<u8>>);
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Buffer {
-    /// An empty buffer.
+    /// A buffer with room for a read, made up front so that no read allocates it.
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
-    const fn new() -> Self {
-        Self(Cell::new(Vec::new()))
+    fn new() -> Self {
+        Self(Cell::new(vec![0; BUFFER]))
+    }
+
+    /// The buffer's room, leaving it empty until [`Self::put`] returns it.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn take(&self) -> Vec<u8> {
+        self.0.take()
+    }
+
+    /// Returns the room [`Self::take`] took.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn put(&self, buffer: Vec<u8>) {
+        self.0.set(buffer);
     }
 }
 
@@ -121,75 +136,6 @@ impl<M: Memory> Graph<M> {
     #[must_use]
     pub fn width(&self, label: Label) -> Width {
         self.labels.width(label)
-    }
-
-    /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction`, in
-    /// storage order: ascending, except within large buckets, where recent edges follow.
-    pub fn visit(
-        &self,
-        node: NodeId,
-        label: Label,
-        direction: Direction,
-        mut f: impl FnMut(NodeId),
-    ) {
-        self.read(node, Key::new(label, direction), |bucket, store, buffer| {
-            bucket.visit(store, buffer, |t| f(NodeId::new(t)));
-        });
-    }
-
-    /// The nodes at the other end of `node`'s edges of `label` in `direction`, in storage order,
-    /// into `out` (cleared first).
-    pub fn neighbors(
-        &self,
-        node: NodeId,
-        label: Label,
-        direction: Direction,
-        out: &mut Vec<NodeId>,
-    ) {
-        self.collect(node, Key::new(label, direction), Visit::Stored, out);
-    }
-
-    /// The nodes at the other end of `node`'s edges of `label` in `direction`, ascending, into
-    /// `out` (cleared first).
-    pub fn sorted_neighbors(
-        &self,
-        node: NodeId,
-        label: Label,
-        direction: Direction,
-        out: &mut Vec<NodeId>,
-    ) {
-        self.collect(node, Key::new(label, direction), Visit::Sorted, out);
-    }
-
-    /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction` and
-    /// the edge's value, in storage order.
-    pub fn visit_values(
-        &self,
-        node: NodeId,
-        label: Label,
-        direction: Direction,
-        mut f: impl FnMut(NodeId, &[u8]),
-    ) {
-        let width = self.labels.width(label).len();
-        self.read(node, Key::new(label, direction), |bucket, store, buffer| {
-            bucket.visit_values(store, buffer, width, |t, v| f(NodeId::new(t), v));
-        });
-    }
-
-    fn collect(&self, node: NodeId, key: Key, order: Visit, out: &mut Vec<NodeId>) {
-        out.clear();
-        self.read(node, key, |bucket, store, buffer| {
-            bucket.neighbors(store, buffer, order, out);
-        });
-    }
-
-    /// Runs `f` on the bucket of `key` at `node`, if there is one, with the read buffer.
-    fn read(&self, node: NodeId, key: Key, f: impl FnOnce(&Bucket, &Store<M>, &mut Vec<u8>)) {
-        if let Some(bucket) = self.bucket(node, key) {
-            let mut buffer = self.buffer.0.take();
-            f(&bucket, &self.store, &mut buffer);
-            self.buffer.0.set(buffer);
-        }
     }
 }
 
@@ -1031,6 +977,163 @@ impl<M: Memory> Graph<M> {
                     assert(is_at(h0, n, j));
                     assert(self.heads@[n][j].spec_key() == h0[n][j].spec_key());
                 }
+            }
+        }
+    }
+
+    /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction`, in
+    /// storage order: ascending, except within large buckets, where recent edges follow. The
+    /// proofs note each node in `log`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+        requires
+            self.inv(),
+            forall|t: NodeId| call_requires(f, (t,)),
+        ensures
+            final(log)@ == old(log)@ + targets(self.adjacent(node, label, direction)),
+    ))]
+    pub fn visit(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+        mut f: impl FnMut(NodeId),
+    ) {
+        if let Some(bucket) = self.bucket(node, Key::new(label, direction)) {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost n = node.number() as int;
+                let ghost key = Key::of(label, direction);
+                let ghost width = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
+                self.lemma_bucket_of(n, key);
+            }
+            let mut buffer = self.buffer.take();
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(width), Tracked(log));
+            read::visit(&bucket, &self.store, &mut buffer, &mut f);
+            self.buffer.put(buffer);
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(old(log)@ + targets(Seq::empty()) =~= old(log)@);
+            }
+        }
+    }
+
+    /// The nodes at the other end of `node`'s edges of `label` in `direction`, in storage order,
+    /// into `out` (cleared first).
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+        ensures
+            final(out)@ == targets(self.adjacent(node, label, direction)),
+    ))]
+    pub fn neighbors(&self, node: NodeId, label: Label, direction: Direction, out: &mut Neighbors) {
+        out.clear();
+        if let Some(bucket) = self.bucket(node, Key::new(label, direction)) {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost n = node.number() as int;
+                let ghost key = Key::of(label, direction);
+                let ghost width = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
+                self.lemma_bucket_of(n, key);
+                bucket.lemma_count(&self.store, n, width);
+            }
+            let mut buffer = self.buffer.take();
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(width));
+            read::neighbors(&bucket, &self.store, &mut buffer, out);
+            self.buffer.put(buffer);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(Seq::<u32>::empty() + targets(bucket.edges_in(&self.store, width)) =~= targets(bucket.edges_in(&self.store, width)));
+            }
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(out@ =~= targets(Seq::empty()));
+            }
+        }
+    }
+
+    /// The nodes at the other end of `node`'s edges of `label` in `direction`, ascending, into
+    /// `out` (cleared first).
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+        ensures
+            ordered(numbers(final(out)@)),
+            numbers(final(out)@).to_multiset() == targets(self.adjacent(node, label, direction)).to_multiset(),
+    ))]
+    pub fn sorted_neighbors(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+        out: &mut Vec<NodeId>,
+    ) {
+        out.clear();
+        if let Some(bucket) = self.bucket(node, Key::new(label, direction)) {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost n = node.number() as int;
+                let ghost key = Key::of(label, direction);
+                let ghost width = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
+                self.lemma_bucket_of(n, key);
+                bucket.lemma_count(&self.store, n, width);
+            }
+            let mut buffer = self.buffer.take();
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(width));
+            read::sorted_neighbors(&bucket, &self.store, &mut buffer, out);
+            self.buffer.put(buffer);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(numbers(out@).skip(0) =~= numbers(out@));
+            }
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                assert(numbers(out@) =~= Seq::<u32>::empty());
+                assert(targets(Seq::<(u32, Seq<u8>)>::empty()) =~= Seq::<u32>::empty());
+            }
+        }
+    }
+
+    /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction` and
+    /// the edge's value, in storage order. The proofs note each in `log`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+        requires
+            self.inv(),
+            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+        ensures
+            final(log)@ == old(log)@ + self.adjacent(node, label, direction),
+    ))]
+    pub fn visit_values(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+        mut f: impl FnMut(NodeId, &[u8]),
+    ) {
+        let width = self.labels.width(label).len();
+        if let Some(bucket) = self.bucket(node, Key::new(label, direction)) {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost n = node.number() as int;
+                let ghost key = Key::of(label, direction);
+                let ghost model = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
+                self.lemma_bucket_of(n, key);
+            }
+            let mut buffer = self.buffer.take();
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(model), Tracked(log));
+            read::visit_values(&bucket, &self.store, &mut buffer, width, &mut f);
+            self.buffer.put(buffer);
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(old(log)@ + Seq::<(u32, Seq<u8>)>::empty() =~= old(log)@);
             }
         }
     }

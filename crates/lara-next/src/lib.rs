@@ -34,10 +34,15 @@ mod error;
 mod graph;
 mod labels;
 mod le;
+mod neighbors;
 mod record;
 mod store;
 
+/// The specifications of the graph's reads.
+#[cfg(verus_keep_ghost)]
+pub use bucket::{numbers, ordered, targets};
 pub use edge::{Direction, LABELS, Label, MAX_WIDTH, NodeId, Width};
 pub use error::{Error, OpenError};
 pub use graph::Graph;
 pub use lara_graph::{Memory, VecMemory};
+pub use neighbors::{Neighbors, NeighborsIter};

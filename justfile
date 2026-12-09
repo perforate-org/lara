@@ -56,7 +56,8 @@ verus:
 # sorted run keeps it ascending and changes its multiset by that edge alone; and the graph: every
 # node's buckets stay right and apart, the out-buckets hold the same multiset of edges as the
 # in-buckets, and adding, removing and changing an edge, adding a node and declaring a width change
-# that multiset as they say. Verifies `lara-graph` first (a dependency of the feature).
+# that multiset as they say; and the reads hand out exactly a node's edges of a label, in storage
+# order, or ascending when sorted. Verifies `lara-graph` first (a dependency of the feature).
 verus-next:
     sh scripts/verus-0.2026.10.18 cargo verus verify -p {{next}} --features verus -- --triggers-mode silent
 

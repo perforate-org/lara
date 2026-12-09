@@ -80,7 +80,8 @@ use crate::store::{NODE_RECORD, size_of};
 use crate::store::{PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, lemma_inside, lemma_outside, owned, placed_map};
-use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+pub(super) use edits::lemma_tail_named;
 #[cfg(verus_keep_ghost)]
 use edits::*;
 #[cfg(verus_keep_ghost)]
@@ -95,9 +96,14 @@ pub(super) use held::{
 };
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
-pub(super) use model::leaf_cap_of;
-#[cfg(verus_keep_ghost)]
 use model::*;
+#[cfg(verus_keep_ghost)]
+pub(super) use model::{
+    directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_fences, hub_leaves,
+    hub_ok, hub_targets, leaf_arrays, leaf_cap_of, leaf_edges, leaf_ok, lemma_directory,
+    lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root,
+    lemma_tables, level_of, tables,
+};
 #[cfg(verus_keep_ghost)]
 use regroup::*;
 #[cfg(verus_keep_ghost)]
@@ -172,7 +178,7 @@ fn values_of(leaf: u64, width: usize) -> u64 {
     clippy::as_conversions,
     reason = "Verus has no specification of `u8::try_from(u32)`; the level is masked to 8 bits"
 )]
-fn header<M: Memory>(store: &Store<M>, directory: u64) -> (u32, u8) {
+pub(super) fn header<M: Memory>(store: &Store<M>, directory: u64) -> (u32, u8) {
     let word = word(store, directory);
     (word & 0xFFFF, (word >> 16 & 0xFF) as u8)
 }
@@ -433,11 +439,6 @@ impl Entry {
         store.write(entry_at(directory, i), &self.encode());
     }
 
-    /// The leaf page's offset.
-    pub(super) const fn leaf(&self) -> u64 {
-        self.leaf
-    }
-
     /// How many edges the leaf holds.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
@@ -447,11 +448,6 @@ impl Entry {
     ))]
     pub(super) const fn len(&self) -> u32 {
         self.sorted + self.tail
-    }
-
-    /// How many edges the leaf's sorted part holds.
-    pub(super) const fn sorted(&self) -> u32 {
-        self.sorted
     }
 }
 
@@ -586,37 +582,6 @@ pub(super) fn find<M: Memory>(
             return None;
         };
         path = earlier;
-    }
-}
-
-/// Calls `f` with the entry of each leaf of the hub under `top`, in order, and a buffer of two
-/// pages.
-pub(super) fn each_leaf<M: Memory>(
-    store: &Store<M>,
-    top: u64,
-    buffer: &mut Vec<u8>,
-    mut f: impl FnMut(&Entry, &mut [u8]),
-) {
-    let page = 4096;
-    if buffer.len() < 3 * page {
-        buffer.resize(3 * page, 0);
-    }
-    let (table, rest) = buffer.split_at_mut(page);
-    let (count, level) = header(store, top);
-    let mut each = |directory: u64| {
-        let leaves = header(store, directory).0;
-        let table = table.get_mut(..index(leaves) * 12).unwrap_or_default();
-        store.read(directory + DIRECTORY_HEADER, table);
-        for bytes in table.as_chunks::<12>().0 {
-            f(&Entry::decode(bytes), rest);
-        }
-    };
-    if level == 0 {
-        each(top);
-    } else {
-        for r in 0..count {
-            each(Entry::read(store, top, r).leaf);
-        }
     }
 }
 
