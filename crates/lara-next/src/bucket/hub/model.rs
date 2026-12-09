@@ -1328,7 +1328,7 @@ pub(super) proof fn lemma_path_to<M>(store: &Store<M>, hub: (int, int, int), pat
             } else {
                 lemma_directory(store, t, count, width, r + 1);
                 let fb = flat_at(ts, r + 1);
-                assert(hub_leaves(store, t)[fb + 0] == entry_in(store, directory_of(store, t, r + 1), 0));
+                assert(hub_leaves(store, t)[fb + 0].fence == entry_in(store, directory_of(store, t, r + 1), 0).fence);
                 assert(fences[fb] <= fences[j]);
                 if x.1 + 1 < x.2 {
                     assert(fence_of(store, x.0 as int, x.1 + 1) == fences[flat_at(ts, b + x.1 + 1)]);

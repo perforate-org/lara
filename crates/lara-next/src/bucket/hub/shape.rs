@@ -717,6 +717,7 @@ pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Stor
 }
 
 /// A hub that grew twice grew.
+#[verifier::spinoff_prover]
 pub(in crate::bucket) proof fn lemma_grown_twice<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int))
     requires
         hub_grown(mid, before, (tops.1, tops.2)),

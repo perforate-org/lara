@@ -26,6 +26,8 @@
 //! remove that drive these.
 
 #[cfg(verus_keep_ghost)]
+mod branch;
+#[cfg(verus_keep_ghost)]
 mod edits;
 mod grow;
 #[cfg(verus_keep_ghost)]
@@ -116,6 +118,8 @@ use shape::*;
 use spine::*;
 #[cfg(verus_keep_ghost)]
 use lift::*;
+#[cfg(verus_keep_ghost)]
+use branch::*;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
