@@ -36,6 +36,7 @@ mod labels;
 mod le;
 mod neighbors;
 mod node;
+mod node_label;
 mod record;
 mod store;
 
@@ -51,3 +52,4 @@ pub use graph::{Kept, between, without};
 pub use lara_graph::{Memory, VecMemory};
 pub use neighbors::{Neighbors, NeighborsIter};
 pub use node::{NodeState, Progress};
+pub use node_label::NodeLabel;
