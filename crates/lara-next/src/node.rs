@@ -2,6 +2,7 @@
 //! and its labels ([`label`]).
 
 pub(crate) mod label;
+pub(crate) mod listed;
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

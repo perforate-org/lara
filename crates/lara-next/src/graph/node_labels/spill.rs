@@ -13,6 +13,8 @@ use super::inline::is_inline;
 use crate::node::label::NodeLabel;
 #[cfg(verus_keep_ghost)]
 use crate::node::label::label_numbers;
+#[cfg(verus_keep_ghost)]
+use crate::node::listed::listed;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u16, u16_bytes, u16_of};
@@ -42,11 +44,6 @@ pub(in crate::graph) open spec fn spilled_count(word: u64) -> nat {
 /// The offset of the extent a spilled word names.
 pub(in crate::graph) open spec fn spilled_at(word: u64) -> int {
     (word / 65536) as int * 16
-}
-
-/// The `count` labels at the front of `bytes`.
-pub(in crate::graph) open spec fn listed(bytes: Seq<u8>, count: nat) -> Seq<u16> {
-    Seq::new(count, |i: int| u16_of(bytes.subrange(2 * i, 2 * i + 2)))
 }
 
 /// The word naming an extent of class `class` at `at` that holds `count` labels.

@@ -7,7 +7,7 @@ use super::inline;
 use super::inline::{is_inline, unpacked};
 use super::spill::{self, MOST_SPILLED};
 #[cfg(verus_keep_ghost)]
-use super::spill::{class_of, listed, spilled_at, spilled_count};
+use super::spill::{class_of, spilled_at, spilled_count};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
 #[cfg(verus_keep_ghost)]
@@ -22,11 +22,14 @@ use crate::labels::Labels;
 use crate::node::label::NodeLabel;
 #[cfg(verus_keep_ghost)]
 use crate::node::label::{label_numbers, rising};
+#[cfg(verus_keep_ghost)]
+use crate::node::listed::listed;
+use crate::node::listed::{self, Seek};
 use crate::record::MARK;
 #[cfg(verus_keep_ghost)]
 use crate::record::{RECORD, same_front};
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{lemma_u64, lemma_u64_short, u64_bytes, window};
+use crate::store::le::{lemma_u64, lemma_u64_short, u64_bytes};
 use crate::store::{Class, le};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, Store, size_of};
@@ -36,35 +39,10 @@ use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// Where halving a node's spilled labels left off.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-enum Narrowed {
-    /// The label is among them.
-    Found,
-    /// The label, if among them, is between these.
-    Between(Between),
-}
-
-/// At most eight of a node's spilled labels, `lo` up to `hi`, outside which a label sought is not.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-struct Between {
-    lo: u64,
-    hi: u64,
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
 
 impl<M: Memory> Graph<M> {
-    /// `between` leaves at most eight of `v`'s labels, outside which `label` is not.
-    spec fn between(&self, v: NodeId, between: Between, label: NodeLabel) -> bool {
-        let ls = self.labels_of(v);
-        &&& between.lo <= between.hi <= ls.len()
-        &&& between.hi - between.lo <= 8
-        &&& forall|j: int| 0 <= j < between.lo ==> #[trigger] ls[j] < label.number()
-        &&& forall|j: int| between.hi <= j < ls.len() ==> #[trigger] ls[j] > label.number()
-    }
-
     /// The graph is right, but for maybe node `n`'s labels.
     pub(super) open spec fn inv_but(&self, n: int) -> bool {
         &&& whole(&self.store, &self.labels, self.heads@)
@@ -133,6 +111,15 @@ proof fn lemma_room<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, hea
     assert forall|m: int| #[trigger] node_labels(after, spills, m) == node_labels(before, spills, m) by {
         assert(after.record_bytes(m) == before.record_bytes(m));
     }
+}
+
+/// Every extent holds at least sixteen bytes.
+proof fn lemma_size_at_least(c: int)
+    requires
+        0 <= c <= SLAB_CLASSES,
+    ensures
+        16 <= size_of(c),
+{
 }
 
 /// Spills that differ only at node `n` hold node `m` alike.
@@ -272,8 +259,8 @@ impl<M: Memory> Graph<M> {
         spill::decode(&bytes, count, out);
     }
 
-    /// Whether `v`'s labels, as its `word` keeps them, have `label`: in the word, or by a binary
-    /// search of the extent it names.
+    /// Whether `v`'s labels, as its `word` keeps them, have `label`: in the word, or by a search
+    /// of the extent it names.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(v): Ghost<NodeId>
         requires
             self.inv(),
@@ -284,200 +271,23 @@ impl<M: Memory> Graph<M> {
     ))]
     #[inline(never)]
     pub(super) fn holds_label(&self, word: u64, label: NodeLabel) -> bool {
-        if spill::fields(word).is_none() {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(labels_at(&self.store, self.spills@, v.number() as int));
-            }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost n = v.number() as int;
+            assert(labels_at(&self.store, self.spills@, n));
+            let ghost ls = self.labels_of(v);
+        }
+        let Some((_, count, at)) = spill::fields(word) else {
             return inline::has(word, label);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(v));
-        let narrowed = self.narrow(word, label);
-        match narrowed {
-            Narrowed::Found => true,
-            Narrowed::Between(between) => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(v));
-                self.scan(word, &between, label)
-            }
-        }
-    }
-
-    /// Halves the spilled labels `word` names, two bytes read at each step, until `label` is
-    /// found or left among at most eight.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(v): Ghost<NodeId>
-        requires
-            self.inv(),
-            v.number() < self.nodes(),
-            word == word_of(&self.store, v.number() as int),
-            !is_inline(word),
-        ensures
-            r is Found ==> self.labels_of(v).contains(label.number()),
-            r matches Narrowed::Between(b) ==> self.between(v, b, label),
-    ))]
-    fn narrow(&self, word: u64, label: NodeLabel) -> Narrowed {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost n = v.number() as int;
-            assert(labels_at(&self.store, self.spills@, n));
-            let ghost ls = self.labels_of(v);
-        }
-        let Some((_, count, at)) = spill::fields(word) else {
-            return Narrowed::Found;
         };
-        let mut lo = 0;
-        let mut hi = count;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant
-                lo <= hi <= count,
-                count == ls.len(),
-                at == spilled_at(word),
-                at < 0x10_0000_0000_0000,
-                count < 2048,
-                self.inv(),
-                ls == self.labels_of(v),
-                self.spills@.contains_key(n),
-                self.spills@[n].id() == self.store.id(),
-                self.spills@[n].start() == at,
-                2 * count <= self.spills@[n].bytes().len(),
-                16 <= self.spills@[n].bytes().len(),
-                ls == listed(self.spills@[n].bytes(), count as nat),
-                rising(ls),
-                forall|j: int| 0 <= j < lo ==> #[trigger] ls[j] < label.number(),
-                forall|j: int| hi <= j < count ==> #[trigger] ls[j] > label.number(),
-            decreases hi - lo,
-        ))]
-        while hi - lo > 8 {
-            let mid = lo + (hi - lo) / 2;
-            let mut two = [0; 2];
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(self.spills.borrow().tracked_borrow(n)));
-            self.store.read_aside(at + 2 * mid, &mut two);
-            let x = le::u16_at(&two, 0);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let bytes = self.spills@[n].bytes();
-                assert(two@ =~= bytes.subrange(2 * mid as int, 2 * mid + 2));
-                assert(window(two@, 0, 2) =~= two@);
-                assert(x == ls[mid as int]);
-            }
-            if x == label.id() {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(ls[mid as int] == label.number());
-                }
-                return Narrowed::Found;
-            }
-            if x < label.id() {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert forall|j: int| 0 <= j < mid + 1 implies #[trigger] ls[j] < label.number() by {
-                        if j >= lo && j < mid {
-                            assert(ls[j] < ls[mid as int]);
-                        }
-                    }
-                }
-                lo = mid + 1;
-            } else {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert forall|j: int| mid <= j < count implies #[trigger] ls[j] > label.number() by {
-                        if mid < j && j < hi {
-                            assert(ls[mid as int] < ls[j]);
-                        }
-                    }
-                }
-                hi = mid;
-            }
-        }
-        Narrowed::Between(Between { lo, hi })
-    }
-
-    /// Whether `label` is among the at most eight spilled labels `between` leaves, read at once:
-    /// eight from where they start, or from eight before the end, within the extent.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(v): Ghost<NodeId>
-        requires
-            self.inv(),
-            v.number() < self.nodes(),
-            word == word_of(&self.store, v.number() as int),
-            !is_inline(word),
-            self.between(v, *between, label),
-        ensures
-            r == self.labels_of(v).contains(label.number()),
-    ))]
-    fn scan(&self, word: u64, between: &Between, label: NodeLabel) -> bool {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost n = v.number() as int;
-            assert(labels_at(&self.store, self.spills@, n));
-            let ghost ls = self.labels_of(v);
-        }
-        let Some((_, count, at)) = spill::fields(word) else {
-            return false;
-        };
-        let lo = between.lo;
-        let hi = between.hi;
-        let from = if count <= 8 {
-            0
-        } else if lo < count - 8 {
-            lo
-        } else {
-            count - 8
-        };
-        let mut near = [0; 16];
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.spills.borrow().tracked_borrow(n)));
-        self.store.read_aside(at + 2 * from, &mut near);
-        let mut j = lo;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant
-                from <= lo <= j <= hi <= from + 8,
-                hi <= count,
-                count == ls.len(),
-                self.inv(),
-                ls == self.labels_of(v),
-                self.spills@.contains_key(n),
-                2 * from + 16 <= self.spills@[n].bytes().len(),
-                ls == listed(self.spills@[n].bytes(), count as nat),
-                near@ == self.spills@[n].bytes().subrange(2 * from as int, 2 * from + 16),
-                forall|k: int| lo <= k < j ==> #[trigger] ls[k] != label.number(),
-            decreases hi - j,
-        ))]
-        while j < hi {
-            #[expect(
-                clippy::as_conversions,
-                clippy::cast_possible_truncation,
-                reason = "below 16 (proved); Verus has no `usize::try_from`"
-            )]
-            let x = le::u16_at(&near, 2 * (j - from) as usize);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let bytes = self.spills@[n].bytes();
-                let k = 2 * (j - from) as int;
-                assert(window(near@, k, 2) =~= near@.subrange(k, k + 2));
-                assert(window(near@, k, 2) =~= bytes.subrange(2 * j as int, 2 * j + 2));
-                assert(x == ls[j as int]);
-            }
-            if x == label.id() {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(ls[j as int] == label.number());
-                }
-                return true;
-            }
-            j += 1;
-        }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|k: int| 0 <= k < ls.len() implies #[trigger] ls[k] != label.number() by {
-                if k < lo {
-                } else if k >= hi {
-                    assert(ls[k] > label.number());
-                }
-            }
+            lemma_size_at_least(class_of(word));
         }
-        false
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.spills.borrow().tracked_borrow(n)));
+        let sought = listed::seek(&self.store, at, count, label.id());
+        matches!(sought, Seek::Found(_))
     }
 
     /// Writes `word` as `v`'s labels, whose extent, if the word names one, is already held.
