@@ -6,7 +6,7 @@ use super::{CELLS, Postings};
 #[cfg(verus_keep_ghost)]
 use super::slots::{aside_kept, lemma_zeroed};
 #[cfg(verus_keep_ghost)]
-use super::{list_key, page_at, table_key, u32_in};
+use super::{list_key, page_at, table_key, u32_in, u64_in};
 use crate::store::Store;
 #[cfg(verus_keep_ghost)]
 use crate::store::PAGE;
@@ -146,6 +146,99 @@ impl Postings {
                 assert(self.entry(l, c) == before.entry(l, c));
                 assert(self.chunk(l, c) == before.chunk(l, c));
                 assert(before.list_ok(s0.id(), l, c));
+            }
+        }
+    }
+
+    /// Takes label `label`'s table page `t` where none is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+            old(self).wf(old(store)),
+            old(self).dir_id(label as int / 128) != 0,
+            old(store).spare() >= 1,
+            t < 4,
+        ensures
+            aside_kept(final(store), old(store)),
+            final(store).spare() + 1 >= old(store).spare(),
+            final(self).wf(final(store)),
+            final(self).same_view(old(self)),
+            final(self).root == old(self).root,
+            final(self).cell(label as int, 1 + t) != 0,
+            forall|e: int| 0 <= e < 512 ==> #[trigger] final(self).dir_id(e) == old(self).dir_id(e),
+    ))]
+    pub(super) fn ensure_table<M: Memory>(&mut self, store: &mut Store<M>, label: u16, t: u64) {
+        if self.read_cell(store, label, 1 + t) != 0 {
+            return;
+        }
+        let d = u64::from(label) / CELLS;
+        let dir = self.dir(store, d);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+            let ghost s0 = *store;
+            let ghost l = label as int;
+            assert(self.dir_ok(store.id(), d as int));
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(token)))]
+        let page = slots::fresh_page(store);
+        let number = page.get();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked mut dir_page = self.pages.borrow_mut().tracked_remove(d as int);
+            let ghost was = dir_page.bytes();
+            let ghost k = 8 * (l % 128) + 1 + t;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut dir_page));
+        slots::put_u32(store, u64::from(dir) * 4096, 8 * (u64::from(label) % CELLS) + 1 + t, number);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.pages.borrow_mut().tracked_insert(d as int, dir_page);
+            self.pages.borrow_mut().tracked_insert(table_key(l, t as int), token);
+            lemma_zeroed(token.bytes());
+            assert forall|e: int| 0 <= e < 512 implies #[trigger] self.dir_id(e) == before.dir_id(e) by {
+                assert(self.root_bytes() == before.root_bytes());
+            }
+            assert forall|m: int, j: int| 0 <= m < 65536 && 0 <= j < 8 implies #[trigger] self.cell(m, j)
+                == if m == l && j == 1 + t { number } else { before.cell(m, j) } by {
+                assert(self.dir_id(m / 128) == before.dir_id(m / 128));
+                if m / 128 == d {
+                    let i = 8 * (m % 128) + j;
+                    assert(u32_in(dir_page.bytes(), i) == if i == k { number } else { u32_in(was, i) });
+                    if i == k {
+                        assert(m % 128 == l % 128);
+                    }
+                } else {
+                    assert(self.pages@[m / 128] == before.pages@[m / 128]);
+                }
+            }
+            assert forall|m: int, c: int| 0 <= m < 65536 && 0 <= c < 2048 implies #[trigger] self.entry(m, c) == before.entry(m, c) by {
+                let u = c / 512;
+                assert(self.cell(m, 1 + u) == if m == l && u == t { number } else { before.cell(m, 1 + u) });
+                if m == l && u == t {
+                    assert(u64_in(token.bytes(), c % 512) == 0);
+                } else {
+                    assert(self.pages@[table_key(m, u)] == before.pages@[table_key(m, u)]);
+                }
+            }
+            assert forall|m: int, c: int| 0 <= m < 65536 && 0 <= c < 2048 implies #[trigger] self.chunk(m, c) == before.chunk(m, c) by {
+                assert(self.entry(m, c) == before.entry(m, c));
+            }
+            assert forall|m: int| 0 <= m < 65536 implies #[trigger] self.spec_count(m) == before.spec_count(m) by {
+                assert(self.cell(m, 0) == before.cell(m, 0));
+            }
+            assert forall|e: int| 0 <= e < 512 implies #[trigger] self.dir_ok(store.id(), e) by {
+                assert(before.dir_ok(s0.id(), e));
+            }
+            assert forall|m: int, u: int| 0 <= m < 65536 && 0 <= u < 4 implies #[trigger] self.table_ok(store.id(), m, u) by {
+                assert(self.cell(m, 1 + u) == if m == l && u == t { number } else { before.cell(m, 1 + u) });
+                assert(before.table_ok(s0.id(), m, u));
+            }
+            assert forall|m: int, c: int| 0 <= m < 65536 && 0 <= c < 2048 implies #[trigger] self.list_ok(store.id(), m, c) by {
+                assert(self.entry(m, c) == before.entry(m, c));
+                assert(self.chunk(m, c) == before.chunk(m, c));
+                assert(before.list_ok(s0.id(), m, c));
             }
         }
     }

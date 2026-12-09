@@ -205,6 +205,19 @@ impl Postings {
             r == self.spec_count(label as int),
     ))]
     pub(crate) fn count<M: Memory>(&self, store: &Store<M>, label: u16) -> u32 {
+        self.read_cell(store, label, 0)
+    }
+
+    /// Slot `k` of `label`'s directory cell: its count (0) or a table page (1 to 4).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.wf(store),
+            k < 8,
+        ensures
+            r == self.cell(label as int, k as int),
+    ))]
+    fn read_cell<M: Memory>(&self, store: &Store<M>, label: u16, k: u64) -> u32 {
         let d = u64::from(label) / CELLS;
         let dir = self.dir(store, d);
         if dir == 0 {
@@ -217,16 +230,13 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.pages.borrow().tracked_borrow(d as int)));
-        store.read_aside(
-            u64::from(dir) * 4096 + 32 * (u64::from(label) % CELLS),
-            &mut four,
-        );
+        store.read_aside(u64::from(dir) * 4096 + 4 * (8 * (u64::from(label) % CELLS) + k), &mut four);
         #[cfg(verus_keep_ghost)]
         proof! {
             let l = label as int;
-            assert(self.dir_ok(store.id(), d as int));
             let bytes = self.pages@[d as int].bytes();
-            assert(four@ =~= bytes.subrange(4 * (8 * (l % 128)), 4 * (8 * (l % 128)) + 4));
+            let i = 8 * (l % 128) + k;
+            assert(four@ =~= bytes.subrange(4 * i, 4 * i + 4));
             assert(window(four@, 0, 4) =~= four@);
         }
         le::u32_at(&four, 0)
