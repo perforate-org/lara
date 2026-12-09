@@ -51,10 +51,6 @@ impl Postings {
             assert forall|l: int, k: int| 0 <= l < 65536 implies #[trigger] self.cell(l, k) == before.cell(l, k) by {
                 assert(self.dir_id(l / 64) == 0);
             }
-            assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 implies #[trigger] self.chunk(l, c) == before.chunk(l, c) by {
-                assert(self.cell(l, 1 + c / 512) == before.cell(l, 1 + c / 512));
-                assert(self.entry(l, c) == before.entry(l, c));
-            }
             assert forall|l: int| 0 <= l < 65536 implies #[trigger] self.spec_count(l) == before.spec_count(l) by {
                 assert(self.cell(l, 0) == before.cell(l, 0));
             }
@@ -62,12 +58,11 @@ impl Postings {
             assert forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 8 implies #[trigger] self.table_ok(store.id(), l, t) by {
                 assert(self.cell(l, 1 + t) == before.cell(l, 1 + t));
             }
-            assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 implies #[trigger] self.list_ok(store.id(), l, c) by {
+            assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 implies #[trigger] self.entry(l, c) == before.entry(l, c) by {
                 assert(self.cell(l, 1 + c / 512) == before.cell(l, 1 + c / 512));
-                assert(self.entry(l, c) == before.entry(l, c));
-                assert(self.chunk(l, c) == before.chunk(l, c));
-                assert(before.list_ok(old(store).id(), l, c));
+                assert(self.pages@[table_key(l, c / 512)] == before.pages@[table_key(l, c / 512)]);
             }
+            self.lemma_lists_kept(&before, store.id());
         }
     }
 
@@ -125,11 +120,6 @@ impl Postings {
                     assert(self.pages@[l / 64] == before.pages@[l / 64]);
                 }
             }
-            assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 implies #[trigger] self.chunk(l, c) == before.chunk(l, c) by {
-                assert(self.cell(l, 1 + c / 512) == before.cell(l, 1 + c / 512));
-                assert(self.pages@[table_key(l, c / 512)] == before.pages@[table_key(l, c / 512)]);
-                assert(self.entry(l, c) == before.entry(l, c));
-            }
             assert forall|l: int| 0 <= l < 65536 implies #[trigger] self.spec_count(l) == before.spec_count(l) by {
                 assert(self.cell(l, 0) == before.cell(l, 0));
             }
@@ -140,13 +130,11 @@ impl Postings {
                 assert(self.cell(l, 1 + t) == before.cell(l, 1 + t));
                 assert(before.table_ok(s0.id(), l, t));
             }
-            assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 implies #[trigger] self.list_ok(store.id(), l, c) by {
+            assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 implies #[trigger] self.entry(l, c) == before.entry(l, c) by {
                 assert(self.cell(l, 1 + c / 512) == before.cell(l, 1 + c / 512));
                 assert(self.pages@[table_key(l, c / 512)] == before.pages@[table_key(l, c / 512)]);
-                assert(self.entry(l, c) == before.entry(l, c));
-                assert(self.chunk(l, c) == before.chunk(l, c));
-                assert(before.list_ok(s0.id(), l, c));
             }
+            self.lemma_lists_kept(&before, store.id());
         }
     }
 
@@ -222,9 +210,6 @@ impl Postings {
                     assert(self.pages@[table_key(m, u)] == before.pages@[table_key(m, u)]);
                 }
             }
-            assert forall|m: int, c: int| 0 <= m < 65536 && 0 <= c < 4096 implies #[trigger] self.chunk(m, c) == before.chunk(m, c) by {
-                assert(self.entry(m, c) == before.entry(m, c));
-            }
             assert forall|m: int| 0 <= m < 65536 implies #[trigger] self.spec_count(m) == before.spec_count(m) by {
                 assert(self.cell(m, 0) == before.cell(m, 0));
             }
@@ -235,11 +220,7 @@ impl Postings {
                 assert(self.cell(m, 1 + u) == if m == l && u == t { number } else { before.cell(m, 1 + u) });
                 assert(before.table_ok(s0.id(), m, u));
             }
-            assert forall|m: int, c: int| 0 <= m < 65536 && 0 <= c < 4096 implies #[trigger] self.list_ok(store.id(), m, c) by {
-                assert(self.entry(m, c) == before.entry(m, c));
-                assert(self.chunk(m, c) == before.chunk(m, c));
-                assert(before.list_ok(s0.id(), m, c));
-            }
+            self.lemma_lists_kept(&before, store.id());
         }
     }
 }
