@@ -17,6 +17,7 @@
 use crate::node::label::rising;
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::listed;
+mod add;
 mod bits;
 mod grow;
 mod slots;
@@ -113,6 +114,11 @@ pub(crate) open spec fn held(e: u64, bytes: Seq<u8>, x: int) -> bool {
     if class_of(e) == BITMAP { bit_in(bytes, x) } else { listed(bytes, count_of(e)).contains(x as u16) }
 }
 
+/// The offsets the list or bitmap of entry `e`, of `bytes`, holds.
+pub(crate) open spec fn held_set(e: u64, bytes: Seq<u8>) -> Set<int> {
+    set_int_range(0, CHUNK as int).filter(|x: int| held(e, bytes, x))
+}
+
 /// Whether `bytes`, at the offset entry `e` names, are a list or bitmap as `e` says: a bitmap
 /// is a page; a list fills an extent of its class from the front, rising, each below a chunk.
 pub(crate) open spec fn kept_as(e: u64, bytes: Seq<u8>) -> bool {
@@ -202,6 +208,16 @@ impl Postings {
         }
     }
 
+    /// Saying the same is passed on.
+    pub(crate) proof fn lemma_same_trans(&self, mid: &Self, first: &Self)
+        requires
+            self.same_view(mid),
+            mid.same_view(first),
+        ensures
+            self.same_view(first),
+    {
+    }
+
     /// Whether the root's token is held where the root is, of authority `id`.
     closed spec fn root_ok(&self, id: Loc) -> bool {
         self.root != 0 ==> {
@@ -242,7 +258,7 @@ impl Postings {
             &&& self.lists@[k].id() == id
             &&& self.lists@[k].start() == at_of(e)
             &&& kept_as(e, self.lists@[k].bytes())
-            &&& self.members(l, c).len() == count_of(e)
+            &&& held_set(e, self.lists@[k].bytes()).len() == count_of(e)
         }
     }
 

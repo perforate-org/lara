@@ -23,7 +23,7 @@ use crate::node::label::NodeLabel;
 #[cfg(verus_keep_ghost)]
 use crate::node::label::{label_numbers, rising};
 #[cfg(verus_keep_ghost)]
-use crate::node::listed::listed;
+use crate::node::listed::{lemma_listed_prefix, listed};
 use crate::node::listed::{self, Seek};
 use crate::record::MARK;
 #[cfg(verus_keep_ghost)]
@@ -153,20 +153,6 @@ proof fn lemma_others<M>(store: &Store<M>, a: Map<int, Span>, b: Map<int, Span>,
     assert forall|m: int| m != n && labels_at(store, b, m) implies #[trigger] node_labels(store, a, m) == node_labels(store, b, m) by {
         lemma_other(a, b, n, m);
     }
-}
-
-/// The first `2 * count` bytes of an extent name the labels the whole extent does.
-proof fn lemma_listed_prefix(bytes: Seq<u8>, count: nat)
-    requires
-        2 * count <= bytes.len(),
-    ensures
-        listed(bytes.subrange(0, 2 * count as int), count) == listed(bytes, count),
-{
-    let front = bytes.subrange(0, 2 * count as int);
-    assert forall|i: int| 0 <= i < count implies #[trigger] listed(front, count)[i] == listed(bytes, count)[i] by {
-        assert(front.subrange(2 * i, 2 * i + 2) =~= bytes.subrange(2 * i, 2 * i + 2));
-    }
-    assert(listed(front, count) =~= listed(bytes, count));
 }
 
 } // verus!

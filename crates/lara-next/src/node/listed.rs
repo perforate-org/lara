@@ -84,6 +84,20 @@ pub(crate) open spec fn aside_written<M>(after: &Store<M>, before: &Store<M>) ->
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
 
+/// The first `2 * count` bytes of an extent list what the whole extent does.
+pub(crate) proof fn lemma_listed_prefix(bytes: Seq<u8>, count: nat)
+    requires
+        2 * count <= bytes.len(),
+    ensures
+        listed(bytes.subrange(0, 2 * count as int), count) == listed(bytes, count),
+{
+    let front = bytes.subrange(0, 2 * count as int);
+    assert forall|i: int| 0 <= i < count implies #[trigger] listed(front, count)[i] == listed(bytes, count)[i] by {
+        assert(front.subrange(2 * i, 2 * i + 2) =~= bytes.subrange(2 * i, 2 * i + 2));
+    }
+    assert(listed(front, count) =~= listed(bytes, count));
+}
+
 /// `b` leaves at most eight of `ls`, outside which `x` is not.
 spec fn narrowed_to(ls: Seq<u16>, x: u16, b: Between) -> bool {
     &&& b.lo <= b.hi <= ls.len()

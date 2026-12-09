@@ -52,8 +52,61 @@ impl Postings {
         }
     }
 
+    /// Postings with the same root and pages as `other` say the same of each directory, cell and
+    /// entry, and hold every page `other` does.
+    pub(super) proof fn lemma_same_pages(&self, other: &Self, id: Loc)
+        requires
+            self.root == other.root,
+            self.pages@ == other.pages@,
+        ensures
+            self.framed(other),
+            forall|m: int, k: int| #[trigger] self.entry(m, k) == other.entry(m, k),
+            other.pages_ok(id) ==> self.pages_ok(id),
+    {
+        assert(self.root_bytes() == other.root_bytes());
+        assert forall|m: int, j: int| #[trigger] self.cell(m, j) == other.cell(m, j) by {
+            assert(self.dir_id(m / 64) == other.dir_id(m / 64));
+        }
+        assert forall|m: int, k: int| #[trigger] self.entry(m, k) == other.entry(m, k) by {
+            assert(self.cell(m, 1 + k / 512) == other.cell(m, 1 + k / 512));
+        }
+        if other.pages_ok(id) {
+            assert forall|d: int| 0 <= d < 1024 implies #[trigger] self.dir_ok(id, d) by {
+                assert(other.dir_ok(id, d));
+            }
+            assert forall|m: int, t: int| 0 <= m < 65536 && 0 <= t < 8 implies #[trigger] self.table_ok(id, m, t) by {
+                assert(self.cell(m, 1 + t) == other.cell(m, 1 + t));
+                assert(other.table_ok(id, m, t));
+            }
+        }
+    }
+
+    /// Every list but label `l`'s of chunk `c` is as its entry says, where only its token was
+    /// taken from postings whose every list was.
+    pub(super) proof fn lemma_taken(&self, before: &Self, id: Loc, l: int, c: int)
+        requires
+            0 <= l < 65536,
+            0 <= c < 4096,
+            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 ==> #[trigger] before.list_ok(id, m, k),
+            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 ==> #[trigger] self.entry(m, k) == before.entry(m, k),
+            self.lists@.remove(list_key(l, c)) == before.lists@.remove(list_key(l, c)),
+        ensures
+            self.lists_ok_but(id, l, c),
+            forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c)
+                ==> #[trigger] self.holds(m, k, y) == before.holds(m, k, y),
+    {
+        assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c) implies
+            #[trigger] self.list_ok(id, m, k) by {
+            self.lemma_other_chunk(before, id, l, c, m, k);
+        }
+        assert forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c) implies
+            #[trigger] self.holds(m, k, y) == before.holds(m, k, y) by {
+            self.lemma_other_chunk(before, id, l, c, m, k);
+        }
+    }
+
     /// Label `m`'s chunk `k`, another than `l`'s `c`, is as it was where only that changed.
-    proof fn lemma_other_chunk(&self, before: &Self, id: Loc, l: int, c: int, m: int, k: int)
+    pub(super) proof fn lemma_other_chunk(&self, before: &Self, id: Loc, l: int, c: int, m: int, k: int)
         requires
             0 <= l < 65536,
             0 <= c < 4096,
