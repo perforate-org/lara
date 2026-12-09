@@ -123,6 +123,29 @@ fn unjoin_one(g: &mut Graph<VecMemory>, models: &mut Models, rng: &mut Rng) {
     }
 }
 
+/// Removes every undirected edge between the ends of a random one of the model, named from a
+/// random end: both ends lose them all, and a second call finds none.
+fn unjoin_all(g: &mut Graph<VecMemory>, models: &mut Models, rng: &mut Rng) {
+    let k = usize::try_from(rng.below(u64::try_from(models.joints.len()).unwrap())).unwrap();
+    let e = *models.joints.keys().nth(k).unwrap();
+    let (x, y) = if rng.below(2) == 0 {
+        (e.0, e.2)
+    } else {
+        (e.2, e.0)
+    };
+    let count = models.joints.remove(&e).unwrap();
+    assert_eq!(
+        g.remove_undirected_edges_between(node(x), label(e.1), node(y)),
+        count,
+        "{e:?}"
+    );
+    assert!(!g.contains_undirected_edge(node(y), label(e.1), node(x)));
+    assert_eq!(
+        g.remove_undirected_edges_between(node(y), label(e.1), node(x)),
+        0
+    );
+}
+
 /// Adds a batch mixing directed and undirected edges, some self-loops.
 fn add_mixed(g: &mut Graph<VecMemory>, models: &mut Models, rng: &mut Rng, n: u32) {
     let len = usize::try_from(rng.below(30) + 1).unwrap();
@@ -173,7 +196,13 @@ fn run_mixed(seed: u64, n: u32, steps: u32) {
                     .unwrap();
                 models.join((u, l, v));
             }
-            4 if !models.joints.is_empty() => unjoin_one(&mut g, &mut models, &mut rng),
+            4 if !models.joints.is_empty() => {
+                if rng.below(4) == 0 {
+                    unjoin_all(&mut g, &mut models, &mut rng);
+                } else {
+                    unjoin_one(&mut g, &mut models, &mut rng);
+                }
+            }
             5 if !models.directed.is_empty() => remove_one(&mut g, &mut models.directed, &mut rng),
             6 => add_mixed(&mut g, &mut models, &mut rng, n),
             _ => {
@@ -219,6 +248,25 @@ fn a_self_loop_is_held_once() {
     assert!(g.remove_undirected_edge(b, label(0), a));
     assert_eq!(g.degree(a, label(0), Direction::Undirected), 0);
     assert_eq!(g.degree(b, label(0), Direction::Undirected), 0);
+}
+
+#[test]
+fn undirected_edges_removed_between_two_nodes_at_once() {
+    let mut g = graph();
+    let a = g.add_node().unwrap();
+    let b = g.add_node().unwrap();
+    for _ in 0..3 {
+        g.add_undirected_edge(a, label(0), a).unwrap();
+        g.add_undirected_edge(b, label(0), a).unwrap();
+    }
+    g.add_edge(a, label(0), b).unwrap();
+    assert_eq!(g.remove_undirected_edges_between(a, label(0), a), 3);
+    assert_eq!(g.degree(a, label(0), Direction::Undirected), 3);
+    assert_eq!(g.remove_undirected_edges_between(a, label(0), b), 3);
+    assert_eq!(g.remove_undirected_edges_between(b, label(0), a), 0);
+    assert_eq!(g.degree(a, label(0), Direction::Undirected), 0);
+    assert_eq!(g.degree(b, label(0), Direction::Undirected), 0);
+    assert!(g.contains_edge(a, label(0), b));
 }
 
 #[test]

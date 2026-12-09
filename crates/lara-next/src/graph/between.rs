@@ -36,6 +36,38 @@ pub open spec fn without(
         == if between(x, ends.0, ends.1, ends.2) { 0 } else { was.count(x) }
 }
 
+/// `now` is `was` without the undirected edges of `ends.1` between `ends.0` and `ends.2`,
+/// seen from either end.
+pub open spec fn unjoined(
+    now: Multiset<(u32, Label, u32, Seq<u8>)>,
+    was: Multiset<(u32, Label, u32, Seq<u8>)>,
+    ends: (NodeId, Label, NodeId),
+) -> bool {
+    forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] now.count(x)
+        == if between(x, ends.0, ends.1, ends.2) || between(x, ends.2, ends.1, ends.0) { 0 } else { was.count(x) }
+}
+
+/// Undirected edges stay right when those between two ends go, from both ends at once.
+proof fn lemma_unjoined<M>(after: &Store<M>, before: &Store<M>, now: Multiset<Edge>, was: Multiset<Edge>, ends: (NodeId, Label, NodeId))
+    requires
+        undirected_ok(before, was),
+        unjoined(now, was, ends),
+        marks_kept(after, before),
+        after.nodes() == before.nodes(),
+    ensures
+        undirected_ok(after, now),
+{
+    assert forall|x: Edge| #[trigger] now.count(x) == now.count(mirror(x)) by {
+        assert(was.count(x) == was.count(mirror(x)));
+    }
+    assert forall|x: Edge| #[trigger] now.count(x) > 0 implies x.0 < after.nodes() && x.2 < after.nodes()
+        && !gone(after, x.0 as int) && !gone(after, x.2 as int) by {
+        assert(was.count(x) > 0);
+        assert(mark_of(after, x.0 as int) == mark_of(before, x.0 as int));
+        assert(mark_of(after, x.2 as int) == mark_of(before, x.2 as int));
+    }
+}
+
 /// `at` is the end of the edges of `ends.1` from `ends.0` to `ends.2` that holds them with
 /// key `at.1`, and `other` the other end: the source for an out or undirected key, the target
 /// for an in key.
@@ -149,6 +181,70 @@ impl<M: Memory> Graph<M> {
             } else {
                 let x = choose|x: Edge| between(x, source, label, target) && #[trigger] was.count(x) > 0;
                 assert(old(self).edges().count((source.number(), label, target.number(), x.3)) > 0);
+            }
+            assert forall|n: NodeId| n.number() < old(self).nodes() implies #[trigger] self.state(n) == old(self).state(n) by {
+                assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
+            }
+        }
+        removed
+    }
+
+    /// Removes every undirected edge of `label` between `a` and `b`, at both of their ends,
+    /// returning how many there were.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            unjoined(final(self).undirected(), old(self).undirected(), (a, label, b)),
+            r == 0 <==> !old(self).joins(a, label, b),
+            final(self).edges() == old(self).edges(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+    ))]
+    pub fn remove_undirected_edges_between(&mut self, a: NodeId, label: Label, b: NodeId) -> u32 {
+        let key = Key::new(label, Direction::Undirected);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = self.store;
+            let ghost h0 = self.heads@;
+            let ghost ends = (a, label, b);
+            let ghost u = Direction::Undirected;
+            NodeId::lemma_numbered(a, b);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(ends));
+        let removed = self.drain((a, key), b);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = self.store;
+            let ghost h1 = self.heads@;
+        }
+        if a.index() != b.index() {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost((b, label, a)));
+            self.drain((b, key), a);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let was = half(&s0, &self.labels, h0, u);
+            assert(old(self).store == s0 && old(self).heads@ == h0 && old(self).labels == self.labels);
+            assert(unjoined(self.undirected(), old(self).undirected(), ends));
+            assert(half(&self.store, &self.labels, self.heads@, Direction::Out) == half(&s0, &self.labels, h0, Direction::Out));
+            assert(half(&self.store, &self.labels, self.heads@, Direction::In) == half(&s0, &self.labels, h0, Direction::In));
+            assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
+                implies old(self).edges().count((x.0, x.1, x.2, x.3)) > 0 by {}
+            lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
+            lemma_unjoined(&self.store, &s0, self.undirected(), was, ends);
+            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
+            if removed == 0 {
+                assert forall|v: Seq<u8>| #[trigger] old(self).undirected().count((a.number(), label, b.number(), v)) == 0 by {
+                    assert(between((a.number(), label, b.number(), v), a, label, b));
+                }
+            } else {
+                let x = choose|x: Edge| between(x, a, label, b) && #[trigger] was.count(x) > 0;
+                assert(old(self).undirected().count((a.number(), label, b.number(), x.3)) > 0);
             }
             assert forall|n: NodeId| n.number() < old(self).nodes() implies #[trigger] self.state(n) == old(self).state(n) by {
                 assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
