@@ -448,7 +448,7 @@ pub(super) fn write_full<M: Memory>(store: &mut Store<M>, at: u64, head: &Head) 
     }
 }
 
-/// The rank of `key` ([`rank_of`]).
+/// The rank of `key` (`rank_of`).
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
