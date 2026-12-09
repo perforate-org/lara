@@ -2,23 +2,24 @@
 //! that the word names, and a set written in their place.
 
 use super::Tail;
-use crate::edge::NodeId;
+use super::inline;
+#[cfg(verus_keep_ghost)]
+use super::inline::{is_inline, unpacked};
+use super::spill::{self, MOST_SPILLED};
+#[cfg(verus_keep_ghost)]
+use super::spill::{class_of, listed, spilled_at, spilled_count};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::Head;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Direction;
+use crate::edge::NodeId;
 use crate::error::Error;
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::Head;
-#[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
-#[cfg(verus_keep_ghost)]
-use crate::node::label::inline::{is_inline, unpacked};
-use crate::node::label::spill::{self, MOST_SPILLED};
-#[cfg(verus_keep_ghost)]
-use crate::node::label::spill::{class_of, listed, spilled_at, spilled_count};
-use crate::node::label::{NodeLabel, inline};
+use crate::node::label::NodeLabel;
 #[cfg(verus_keep_ghost)]
 use crate::node::label::{label_numbers, rising};
 use crate::record::MARK;
@@ -219,11 +220,10 @@ impl<M: Memory> Graph<M> {
             let ghost n = v.number() as int;
             assert(labels_at(&self.store, self.spills@, n));
         }
-        if word % 2 == 0 {
+        let Some((_, count, at)) = spill::fields(word) else {
             inline::unpack(word, out);
             return;
-        }
-        let (_, count, at) = spill::fields(word);
+        };
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
@@ -319,7 +319,9 @@ impl<M: Memory> Graph<M> {
             word_of(&final(self).store, v.number() as int) == word,
     ))]
     pub(super) fn drop_spill(&mut self, word: u64) {
-        let (class, _, at) = spill::fields(word);
+        let Some((class, _, at)) = spill::fields(word) else {
+            return;
+        };
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
@@ -381,7 +383,7 @@ impl<M: Memory> Graph<M> {
             assert(labels_at(&self.store, self.spills@, n));
         }
         if let Some(word) = inline::pack(ls) {
-            if tail.word % 2 == 1 {
+            if spill::fields(tail.word).is_some() {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(v));
                 self.drop_spill(tail.word);
@@ -402,6 +404,38 @@ impl<M: Memory> Graph<M> {
         }
         if ls.len() > MOST_SPILLED {
             return Err(Error::TooManyLabels);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(v));
+        self.spill(tail, ls)?;
+        Ok(())
+    }
+
+    /// Makes `ls`, too many for the record, `v`'s labels, kept aside.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::write_labels`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(v): Ghost<NodeId>
+        requires
+            old(self).inv(),
+            v.number() < old(self).nodes(),
+            tail.at == old(self).store.spec_record_at(v.number() as int),
+            tail.word == word_of(&old(self).store, v.number() as int),
+            rising(label_numbers(ls@)),
+            ls@.len() <= MOST_SPILLED,
+        ensures
+            final(self).inv(),
+            final(self).kept_but(old(self), v.number() as int),
+            r is Ok ==> final(self).labels_of(v) == label_numbers(ls@),
+            r is Err ==> final(self).labels_of(v) == old(self).labels_of(v),
+    ))]
+    fn spill(&mut self, tail: &Tail, ls: &[NodeLabel]) -> Result<(), Error> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost n = v.number() as int;
+            let ghost g0 = *self;
+            assert(labels_at(&self.store, self.spills@, n));
         }
         let mut bytes = Vec::new();
         spill::encode(ls, &mut bytes);
@@ -459,7 +493,7 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             let ghost g3 = *self;
         }
-        if tail.word % 2 == 1 {
+        if spill::fields(tail.word).is_some() {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(v));
             self.drop_spill(tail.word);

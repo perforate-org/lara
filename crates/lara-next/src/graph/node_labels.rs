@@ -2,18 +2,30 @@
 //! while they fit ([`inline`]), else in an extent held aside ([`aside`]).
 
 mod aside;
+mod inline;
+mod spill;
+
+#[cfg(verus_keep_ghost)]
+pub(super) use inline::{count_of, is_inline, unpacked};
+#[cfg(verus_keep_ghost)]
+pub(super) use spill::{class_of, listed, spilled_at, spilled_count};
 
 use super::Graph;
 #[cfg(verus_keep_ghost)]
 use super::model::*;
-use crate::edge::NodeId;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Label;
+use crate::edge::NodeId;
 use crate::error::Error;
 use crate::node::NodeState;
-use crate::node::label::{NodeLabel, inline, seek};
+use crate::node::label::NodeLabel;
+use crate::node::label::{found, gather, rises, seek};
 #[cfg(verus_keep_ghost)]
 use crate::node::label::{label_numbers, rising};
+#[cfg(verus_keep_ghost)]
+use crate::node::label::{
+    lemma_insert_set, lemma_remove_set, lemma_rising_insert, lemma_rising_remove,
+};
 use alloc::vec::Vec;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
@@ -41,113 +53,6 @@ impl<M: Memory> Graph<M> {
         &&& forall|n: NodeId| n.number() < before.nodes() && n.number() != v.number()
             ==> #[trigger] self.labels_of(n) == before.labels_of(n)
     }
-}
-
-/// Labels rising with one put in where it goes still rise.
-proof fn lemma_rising_insert(ls: Seq<u16>, i: int, l: u16)
-    requires
-        rising(ls),
-        0 <= i <= ls.len(),
-        forall|j: int| 0 <= j < i ==> ls[j] < l,
-        i < ls.len() ==> ls[i] > l,
-    ensures
-        rising(ls.insert(i, l)),
-{
-    let more = ls.insert(i, l);
-    assert forall|a: int, b: int| 0 <= a < b < more.len() implies more[a] < more[b] by {
-        if b < i {
-        } else if b == i {
-        } else if a < i {
-            assert(more[b] == ls[b - 1]);
-            if i < ls.len() {
-                assert(ls[i] <= ls[b - 1] || i == b - 1);
-            }
-        } else if a == i {
-            assert(more[b] == ls[b - 1]);
-            assert(ls[i] <= ls[b - 1] || i == b - 1);
-        } else {
-            assert(more[a] == ls[a - 1] && more[b] == ls[b - 1]);
-        }
-    }
-}
-
-/// Labels rising with one taken out still rise.
-proof fn lemma_rising_remove(ls: Seq<u16>, i: int)
-    requires
-        rising(ls),
-        0 <= i < ls.len(),
-    ensures
-        rising(ls.remove(i)),
-{
-    let fewer = ls.remove(i);
-    assert forall|a: int, b: int| 0 <= a < b < fewer.len() implies fewer[a] < fewer[b] by {
-        let x = if a < i { a } else { a + 1 };
-        let y = if b < i { b } else { b + 1 };
-        assert(fewer[a] == ls[x] && fewer[b] == ls[y]);
-    }
-}
-
-/// Putting `l` in a sequence puts it in its set.
-proof fn lemma_insert_set(ls: Seq<u16>, i: int, l: u16)
-    requires
-        0 <= i <= ls.len(),
-    ensures
-        ls.insert(i, l).to_set() == ls.to_set().insert(l),
-{
-    let more = ls.insert(i, l);
-    assert forall|x: u16| more.to_set().contains(x) <==> ls.to_set().insert(l).contains(x) by {
-        if more.contains(x) {
-            let k = choose|k: int| 0 <= k < more.len() && more[k] == x;
-            if k < i {
-                assert(ls[k] == x);
-            } else if k > i {
-                assert(ls[k - 1] == x);
-            }
-        }
-        if ls.contains(x) {
-            let k = choose|k: int| 0 <= k < ls.len() && ls[k] == x;
-            if k < i {
-                assert(more[k] == x);
-            } else {
-                assert(more[k + 1] == x);
-            }
-        }
-        if x == l {
-            assert(more[i] == x);
-        }
-    }
-    assert(more.to_set() =~= ls.to_set().insert(l));
-}
-
-/// Taking one out of rising labels takes it out of their set.
-proof fn lemma_remove_set(ls: Seq<u16>, i: int)
-    requires
-        rising(ls),
-        0 <= i < ls.len(),
-    ensures
-        ls.remove(i).to_set() == ls.to_set().remove(ls[i]),
-{
-    let fewer = ls.remove(i);
-    assert forall|x: u16| fewer.to_set().contains(x) <==> ls.to_set().remove(ls[i]).contains(x) by {
-        if fewer.contains(x) {
-            let k = choose|k: int| 0 <= k < fewer.len() && fewer[k] == x;
-            if k < i {
-                assert(ls[k] == x && ls[k] < ls[i]);
-            } else {
-                assert(ls[k + 1] == x && ls[i] < ls[k + 1]);
-            }
-        }
-        if ls.contains(x) && x != ls[i] {
-            let k = choose|k: int| 0 <= k < ls.len() && ls[k] == x;
-            if k < i {
-                assert(fewer[k] == x);
-            } else {
-                assert(k != i);
-                assert(fewer[k - 1] == x);
-            }
-        }
-    }
-    assert(fewer.to_set() =~= ls.to_set().remove(ls[i]));
 }
 
 } // verus!
@@ -194,14 +99,14 @@ impl<M: Memory> Graph<M> {
     ))]
     pub fn has_node_label(&self, v: NodeId, label: NodeLabel) -> Result<bool, Error> {
         let tail = self.tail(v)?;
-        if tail.word % 2 == 0 {
+        if spill::fields(tail.word).is_none() {
             return Ok(inline::has(tail.word, label));
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(v));
         let ls = self.labels_read(&tail);
         let i = seek(&ls, label);
-        let found = Self::found(&ls, i, label);
+        let found = found(&ls, i, label);
         #[cfg(verus_keep_ghost)]
         proof! {
             let was = self.labels_of(v);
@@ -218,6 +123,41 @@ impl<M: Memory> Graph<M> {
             }
         }
         Ok(found)
+    }
+
+    /// Makes `labels` `v`'s labels (in any order; repeats count once).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownNode`] when `v` is not a node, [`Error::Deleted`] when it is deleted,
+    /// [`Error::TooManyLabels`] when there are more than a node keeps,
+    /// [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when they need room there is
+    /// none of. On error its labels are as they were.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).relabeled(old(self), v),
+            r is Ok ==> final(self).labels_of(v).to_set() == label_numbers(labels@).to_set(),
+            r is Err ==> final(self).labels_of(v) == old(self).labels_of(v),
+            v.number() >= old(self).nodes() ==> r == Err::<(), Error>(Error::UnknownNode),
+            v.number() < old(self).nodes() && old(self).state(v) == NodeState::Deleted
+                ==> r == Err::<(), Error>(Error::Deleted),
+    ))]
+    pub fn set_node_labels(&mut self, v: NodeId, labels: &[NodeLabel]) -> Result<(), Error> {
+        let tail = self.labelable(v)?;
+        if rises(labels) {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(v));
+            self.write_labels(&tail, labels)?;
+            return Ok(());
+        }
+        let set = gather(labels);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(v));
+        self.write_labels(&tail, &set)?;
+        Ok(())
     }
 
     /// Gives `v` `label`; `Ok(false)` when it had it.
@@ -254,7 +194,7 @@ impl<M: Memory> Graph<M> {
             let ghost was = self.labels_of(v);
         }
         let i = seek(&ls, label);
-        if Self::found(&ls, i, label) {
+        if found(&ls, i, label) {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(was[i as int] == label.number());
@@ -318,7 +258,7 @@ impl<M: Memory> Graph<M> {
             let ghost was = self.labels_of(v);
         }
         let i = seek(&ls, label);
-        if !Self::found(&ls, i, label) {
+        if !found(&ls, i, label) {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|j: int| 0 <= j < was.len() implies #[trigger] was[j] != label.number() by {
@@ -388,18 +328,6 @@ impl<M: Memory> Graph<M> {
         match NodeState::of(tail.mark) {
             NodeState::Deleted => Err(Error::Deleted),
             NodeState::Live | NodeState::Deleting => Ok(tail),
-        }
-    }
-
-    /// Whether `ls` has `label` at `i`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == (i < ls@.len() && ls@[i as int].number() == label.number()),
-    ))]
-    fn found(ls: &[NodeLabel], i: usize, label: NodeLabel) -> bool {
-        match ls.get(i) {
-            Some(at) => at.id() == label.id(),
-            None => false,
         }
     }
 }

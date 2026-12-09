@@ -1,13 +1,13 @@
 //! The graph's model: every node's heads, each bucket right and apart from the others, and the
 //! edges the out-buckets hold the same as those the in-buckets hold.
 
+use super::node_labels::{class_of, listed, spilled_at, spilled_count};
+use super::node_labels::{count_of, is_inline, unpacked};
 use crate::bucket::{Bucket, FULL, Head, Held, Place, Spot, changed, in_place, sits, stored};
 use crate::edge::{Direction, Key, Label, MAX_WIDTH, Width};
 use crate::labels::{Labels, area_grown};
 use crate::node::NodeState;
-use crate::node::label::inline::{count_of, is_inline, unpacked};
 use crate::node::label::rising;
-use crate::node::label::spill::{class_of, listed, spilled_at, spilled_count};
 use crate::record::{
     MARK, RECORD, Record, base_of, bytes_at, contents, dir_of, entry_ok, fresh_list, in_list,
     is_tree, kept_apart, lemma_dir_held, lemma_list_held, lemma_list_owned, lemma_place,

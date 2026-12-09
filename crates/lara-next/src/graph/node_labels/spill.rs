@@ -8,9 +8,11 @@
 //! bits 16..    the extent's offset over 16
 //! ```
 
-use super::NodeLabel;
 #[cfg(verus_keep_ghost)]
-use super::label_numbers;
+use super::inline::is_inline;
+use crate::node::label::NodeLabel;
+#[cfg(verus_keep_ghost)]
+use crate::node::label::label_numbers;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u16, u16_bytes, u16_of};
@@ -22,33 +24,33 @@ use vstd::prelude::*;
 
 /// The most labels kept aside.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const MOST_SPILLED: usize = 2047;
+pub(in crate::graph) const MOST_SPILLED: usize = 2047;
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
 /// The class of the extent a spilled word names.
-pub(crate) open spec fn class_of(word: u64) -> int {
+pub(in crate::graph) open spec fn class_of(word: u64) -> int {
     ((word / 2) % 16) as int
 }
 
 /// How many labels a spilled word's extent holds.
-pub(crate) open spec fn spilled_count(word: u64) -> nat {
+pub(in crate::graph) open spec fn spilled_count(word: u64) -> nat {
     ((word / 32) % 2048) as nat
 }
 
 /// The offset of the extent a spilled word names.
-pub(crate) open spec fn spilled_at(word: u64) -> int {
+pub(in crate::graph) open spec fn spilled_at(word: u64) -> int {
     (word / 65536) as int * 16
 }
 
 /// The `count` labels at the front of `bytes`.
-pub(crate) open spec fn listed(bytes: Seq<u8>, count: nat) -> Seq<u16> {
+pub(in crate::graph) open spec fn listed(bytes: Seq<u8>, count: nat) -> Seq<u16> {
     Seq::new(count, |i: int| u16_of(bytes.subrange(2 * i, 2 * i + 2)))
 }
 
 /// The word naming an extent of class `class` at `at` that holds `count` labels.
-pub(crate) open spec fn spilled_word(class: int, count: nat, at: int) -> int {
+pub(in crate::graph) open spec fn spilled_word(class: int, count: nat, at: int) -> int {
     1 + 2 * class + 32 * count + 65536 * (at / 16)
 }
 
@@ -93,7 +95,7 @@ proof fn lemma_spilled_word(class: int, count: nat, at: int)
         r matches Some(word) ==> word % 2 == 1 && class_of(word) == class && spilled_count(word) == count
             && spilled_at(word) == at && word < 0x100_0000_0000_0000,
 ))]
-pub(crate) fn word(class: u64, count: u64, at: u64) -> Option<u64> {
+pub(super) fn word(class: u64, count: u64, at: u64) -> Option<u64> {
     if at >= 0x1000_0000_0000 {
         return None;
     }
@@ -112,20 +114,29 @@ pub(crate) fn word(class: u64, count: u64, at: u64) -> Option<u64> {
     Some(word)
 }
 
-/// The class, count and offset a spilled word names.
+/// The class, count and offset `word` names, if it is spilled.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r.0 as int == class_of(word),
-        r.1 as nat == spilled_count(word),
-        r.2 as int == spilled_at(word),
+        r is None <==> is_inline(word),
+        r matches Some(f) ==> f.0 as int == class_of(word) && f.1 as nat == spilled_count(word)
+            && f.2 as int == spilled_at(word),
 ))]
-pub(crate) fn fields(word: u64) -> (u64, u64, u64) {
+#[inline]
+pub(super) fn fields(word: u64) -> Option<(u64, u64, u64)> {
+    if word & 1 == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert((word & 1 == 0) ==> (word % 2 == 0)) by (bit_vector);
+        }
+        return None;
+    }
     let class = (word >> 1) & 15;
     let count = (word >> 5) & 2047;
     let high = word >> 16;
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert((word & 1 != 0) ==> (word % 2 == 1)) by (bit_vector);
         assert(class == (word / 2) % 16) by (bit_vector)
             requires class == (word >> 1) & 15;
         assert(count == (word / 32) % 2048) by (bit_vector)
@@ -135,7 +146,7 @@ pub(crate) fn fields(word: u64) -> (u64, u64, u64) {
         assert(high < 0x1_0000_0000_0000) by (bit_vector)
             requires high == word >> 16;
     }
-    (class, count, high * 16)
+    Some((class, count, high * 16))
 }
 
 /// `ls`'s numbers as bytes, two each, pushed onto `out`.
@@ -150,7 +161,7 @@ pub(crate) fn fields(word: u64) -> (u64, u64, u64) {
     clippy::indexing_slicing,
     reason = "Verus proves every index in bounds"
 )]
-pub(crate) fn encode(ls: &[NodeLabel], out: &mut Vec<u8>) {
+pub(super) fn encode(ls: &[NodeLabel], out: &mut Vec<u8>) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost start = out@;
@@ -210,7 +221,7 @@ pub(crate) fn encode(ls: &[NodeLabel], out: &mut Vec<u8>) {
     ensures
         label_numbers(final(out)@) == label_numbers(old(out)@) + listed(bytes@, count as nat),
 ))]
-pub(crate) fn decode(bytes: &[u8], count: usize, out: &mut Vec<NodeLabel>) {
+pub(super) fn decode(bytes: &[u8], count: usize, out: &mut Vec<NodeLabel>) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost start = label_numbers(out@);
