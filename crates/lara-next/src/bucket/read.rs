@@ -1478,6 +1478,193 @@ fn append_sorted(
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// The first `sorted` targets of `words`.
+spec fn sorted_part(words: Seq<u8>, sorted: int) -> Seq<u32> {
+    Seq::new(sorted as nat, |i: int| merge::key_of(words, i))
+}
+
+/// The targets of `tail`.
+spec fn tail_part(tail: Seq<(u32, usize)>) -> Seq<u32> {
+    tail.map_values(|e: (u32, usize)| e.0)
+}
+
+/// A merge of the first `run.0` targets of `words`, ascending, with those of the sorted
+/// `tail` has put the first `run.1` of the former and `j` of the latter into `done`, in
+/// ascending order, none above what is left of either; `src` holds the targets of `words`
+/// left, and `room` nodes are left to write.
+spec fn merging(words: Seq<u8>, run: (int, int), tail: Seq<(u32, usize)>, j: int, done: Seq<NodeId>, src: Seq<u8>, room: int) -> bool {
+    &&& 0 <= run.1 <= run.0
+    &&& 0 <= j <= tail.len()
+    &&& 4 * run.0 <= words.len()
+    &&& done.len() == run.1 + j
+    &&& room == run.0 + tail.len() - done.len()
+    &&& src == words.subrange(4 * run.1, 4 * run.0)
+    &&& forall|x: int, y: int| 0 <= x <= y < run.0 ==> #[trigger] merge::key_of(words, x) <= #[trigger] merge::key_of(words, y)
+    &&& merge::by_target(tail, 0, tail.len() as int)
+    &&& ordered(numbers(done))
+    &&& numbers(done).to_multiset() == sorted_part(words, run.0).take(run.1).to_multiset()
+        .add(tail_part(tail).take(j).to_multiset())
+    &&& done.len() > 0 && run.1 < run.0 ==> numbers(done).last() <= merge::key_of(words, run.1)
+    &&& done.len() > 0 && j < tail.len() ==> numbers(done).last() <= tail[j].0
+}
+
+/// The targets left in `src` are those of `words` from `run.1`, ascending.
+proof fn lemma_merging_src(words: Seq<u8>, run: (int, int), src: Seq<u8>)
+    requires
+        0 <= run.1 <= run.0,
+        4 * run.0 <= words.len(),
+        src == words.subrange(4 * run.1, 4 * run.0),
+    ensures
+        forall|p: int| 0 <= p < run.0 - run.1 ==> #[trigger] merge::key_of(src, p) == merge::key_of(words, run.1 + p),
+{
+    assert forall|p: int| 0 <= p < run.0 - run.1 implies #[trigger] merge::key_of(src, p) == merge::key_of(words, run.1 + p) by {
+        merge::lemma_key_of(src, p);
+        merge::lemma_key_of(words, run.1 + p);
+        assert(src.subrange(4 * p, 4 * p + 4) =~= words.subrange(4 * (run.1 + p), 4 * (run.1 + p) + 4));
+    }
+}
+
+/// Before tail target `j` goes in: the targets left ascend, and there is room for all of them
+/// and it.
+proof fn lemma_merging_run(words: Seq<u8>, run: (int, int), tail: Seq<(u32, usize)>, j: int, done: Seq<NodeId>, src: Seq<u8>, room: int)
+    requires
+        merging(words, run, tail, j, done, src, room),
+        j < tail.len(),
+    ensures
+        src.len() == 4 * (run.0 - run.1),
+        src.len() / 4 == run.0 - run.1,
+        room >= run.0 - run.1 + 1,
+        merge::ascending(src, 0, run.0 - run.1),
+{
+    lemma_merging_src(words, run, src);
+    assert forall|x: int, y: int| 0 <= x <= y < run.0 - run.1 implies #[trigger] merge::key_of(src, x) <= #[trigger] merge::key_of(src, y) by {
+        assert(merge::key_of(words, run.1 + x) <= merge::key_of(words, run.1 + y));
+    }
+}
+
+/// After the sorted targets not above tail target `j` and then it went in, the merge goes on.
+proof fn lemma_merged_run(words: Seq<u8>, run: (int, int), tail: Seq<(u32, usize)>, j: int, put: (Seq<NodeId>, Seq<NodeId>), src: Seq<u8>, at: (int, int))
+    requires
+        merging(words, run, tail, j, put.0, src, at.1),
+        j < tail.len(),
+        0 <= at.0 <= run.0 - run.1,
+        forall|p: int| 0 <= p < at.0 ==> #[trigger] merge::key_of(src, p) <= tail[j].0,
+        at.0 < run.0 - run.1 ==> merge::key_of(src, at.0) > tail[j].0,
+        put.1.len() == at.0 + 1,
+        forall|k: int| 0 <= k < at.0 ==> (#[trigger] put.1[k]).number() == u32_of(src.subrange(4 * k, 4 * k + 4)),
+        put.1[at.0].number() == tail[j].0,
+    ensures
+        merging(words, (run.0, run.1 + at.0), tail, j + 1, put.0 + put.1, src.subrange(4 * at.0, src.len() as int), at.1 - at.0 - 1),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    broadcast use vstd::multiset::group_multiset_axioms;
+    broadcast use vstd::seq_lib::lemma_multiset_commutative;
+    let (done, added) = put;
+    let r = at.0;
+    let (s, i) = run;
+    let a = sorted_part(words, s);
+    let b = tail_part(tail);
+    let x = tail[j].0;
+    lemma_merging_src(words, run, src);
+    let got = numbers(added);
+    assert forall|k: int| 0 <= k < r implies #[trigger] got[k] == a[i + k] by {
+        merge::lemma_key_of(src, k);
+    }
+    assert(got.subrange(0, r) =~= a.subrange(i, i + r));
+    assert(got =~= a.subrange(i, i + r).push(x));
+    let now = numbers(done + added);
+    assert(now =~= numbers(done) + got);
+    assert(src.subrange(4 * r, src.len() as int) =~= words.subrange(4 * (i + r), 4 * s));
+    assert(a.take(i + r) =~= a.take(i) + a.subrange(i, i + r));
+    assert(b.take(j + 1) =~= b.take(j).push(x));
+    assert(got.to_multiset() == a.subrange(i, i + r).to_multiset().insert(x));
+    assert(now.to_multiset() =~= a.take(i + r).to_multiset().add(b.take(j + 1).to_multiset()));
+    // In order: what was put, then the run, then the tail target.
+    let d = done.len() as int;
+    assert forall|m: int| i <= m < i + r implies #[trigger] a[m] <= x by {
+        assert(merge::key_of(src, m - i) <= x);
+    }
+    assert forall|p: int, q: int| 0 <= p <= q < now.len() implies #[trigger] now[p] <= #[trigger] now[q] by {
+        if q >= d && p < d {
+            assert(now[p] == numbers(done)[p]);
+            assert(numbers(done)[p] <= numbers(done).last());
+            if r > 0 {
+                assert(numbers(done).last() <= a[i]);
+                if q < d + r {
+                    assert(a[i] <= a[i + q - d]);
+                } else {
+                    assert(a[i] <= x);
+                }
+            } else {
+                assert(numbers(done).last() <= x);
+            }
+        } else if p >= d {
+            if q < d + r {
+                assert(a[i + p - d] <= a[i + q - d]);
+            } else if p < d + r {
+                assert(a[i + p - d] <= x);
+            }
+        }
+    }
+    if i + r < s {
+        assert(merge::key_of(src, r) == a[i + r]);
+    }
+    if j + 1 < tail.len() {
+        assert(tail[j].0 <= tail[j + 1].0);
+    }
+}
+
+/// Once the tail is in, the sorted targets left fill the room left.
+proof fn lemma_merging_rest(words: Seq<u8>, run: (int, int), tail: Seq<(u32, usize)>, done: Seq<NodeId>, src: Seq<u8>, room: int)
+    requires
+        merging(words, run, tail, tail.len() as int, done, src, room),
+    ensures
+        src.len() == 4 * room,
+{
+}
+
+/// The sorted targets left, after the rest, finish the merge.
+proof fn lemma_merged_rest(words: Seq<u8>, run: (int, int), tail: Seq<(u32, usize)>, put: (Seq<NodeId>, Seq<NodeId>), src: Seq<u8>)
+    requires
+        merging(words, run, tail, tail.len() as int, put.0, src, put.1.len() as int),
+        forall|k: int| 0 <= k < put.1.len() ==> (#[trigger] put.1[k]).number() == u32_of(src.subrange(4 * k, 4 * k + 4)),
+    ensures
+        (put.0 + put.1).len() == run.0 + tail.len(),
+        ordered(numbers(put.0 + put.1)),
+        numbers(put.0 + put.1).to_multiset() == sorted_part(words, run.0).to_multiset().add(tail_part(tail).to_multiset()),
+{
+    let (done, added) = put;
+    let (s, i) = run;
+    let a = sorted_part(words, s);
+    let b = tail_part(tail);
+    lemma_merging_src(words, run, src);
+    let got = numbers(added);
+    assert forall|k: int| 0 <= k < s - i implies #[trigger] got[k] == a[i + k] by {
+        merge::lemma_key_of(src, k);
+    }
+    assert(got =~= a.subrange(i, s));
+    let now = numbers(done + added);
+    assert(now =~= numbers(done) + got);
+    assert(a.take(s) =~= a.take(i) + a.subrange(i, s));
+    assert(a.take(s) =~= a);
+    assert(b.take(tail.len() as int) =~= b);
+    vstd::seq_lib::lemma_multiset_commutative(numbers(done), got);
+    vstd::seq_lib::lemma_multiset_commutative(a.take(i), a.subrange(i, s));
+    assert(now.to_multiset() =~= a.to_multiset().add(b.to_multiset())) by {
+        broadcast use vstd::multiset::group_multiset_axioms;
+    }
+    let d = done.len() as int;
+    assert forall|p: int, q: int| 0 <= p <= q < now.len() implies #[trigger] now[p] <= #[trigger] now[q] by {
+        if q >= d && p < d {
+            assert(now[p] == numbers(done)[p]);
+            assert(numbers(done)[p] <= numbers(done).last());
+            assert(a[i] <= a[i + q - d]);
+        } else if p >= d {
+            assert(a[i + p - d] <= a[i + q - d]);
+        }
+    }
+}
+
 /// The targets a merge of a chunk's sorted part and its sorted `tail` gives are the chunk's:
 /// the sorted part's, then those the tail names, which are the rest.
 proof fn lemma_merged_chunk(words: Seq<u8>, run: (int, int), tail: Seq<(u32, usize)>, all: Seq<u32>)
@@ -1522,93 +1709,91 @@ proof fn lemma_merged_chunk(words: Seq<u8>, run: (int, int), tail: Seq<(u32, usi
 ))]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
 fn merge_into(room: &mut [NodeId], words: &[u8], sorted: usize, tail: &[(u32, usize)]) {
-    let n = room.len();
     let t = tail.len();
-    let (mut i, mut j, mut k) = (0, 0, 0);
+    let mut j = 0;
+    #[cfg(verus_keep_ghost)]
+    let _len = words.len();
+    let mut src = le::slice(words, 0, 4 * sorted);
+    let mut dst = room;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
+        let ghost n = sorted + t;
         let ghost a = Seq::new(sorted as nat, |i: int| merge::key_of(words@, i));
         let ghost b = tail@.map_values(|e: (u32, usize)| e.0);
+        let ghost mut done: Seq<NodeId> = Seq::empty();
+        let ghost mut i: int = 0;
         broadcast use vstd::seq_lib::group_to_multiset_ensures;
         broadcast use vstd::multiset::group_multiset_axioms;
-        assert(numbers(room@).take(0) =~= Seq::<u32>::empty());
         assert(a.take(0) =~= Seq::<u32>::empty());
         assert(b.take(0) =~= Seq::<u32>::empty());
+        assert(numbers(done) =~= Seq::<u32>::empty());
+        assert(sorted_part(words@, sorted as int).take(0) =~= Seq::<u32>::empty());
+        assert(tail_part(tail@).take(0) =~= Seq::<u32>::empty());
+        assert(src@ =~= words@.subrange(0, 4 * sorted));
+        assert(numbers(done).to_multiset() =~= sorted_part(words@, sorted as int).take(0).to_multiset()
+            .add(tail_part(tail@).take(0).to_multiset()));
     }
+    // Each tail target goes after the sorted targets not above it, which are copied as a run.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            i <= sorted,
-            j <= t,
-            k == i + j,
-            n == sorted + t,
-            t == tail@.len(),
-            room@.len() == n,
-            4 * sorted <= words@.len(),
+            merging(words@, (sorted as int, i), tail@, j as int, done, src@, dst@.len() as int),
+            final(room)@ == done + final(dst)@,
             a == Seq::new(sorted as nat, |i: int| merge::key_of(words@, i)),
             b == tail@.map_values(|e: (u32, usize)| e.0),
-            forall|x: int, y: int| 0 <= x <= y < sorted ==> #[trigger] a[x] <= #[trigger] a[y],
-            forall|x: int, y: int| 0 <= x <= y < t ==> #[trigger] b[x] <= #[trigger] b[y],
-            ordered(numbers(room@).take(k as int)),
-            numbers(room@).take(k as int).to_multiset() == a.take(i as int).to_multiset().add(b.take(j as int).to_multiset()),
-            k > 0 && i < sorted ==> numbers(room@)[k - 1] <= a[i as int],
-            k > 0 && j < t ==> numbers(room@)[k - 1] <= b[j as int],
-        decreases n - k,
+            n == sorted + t,
+            t == tail@.len(),
+        decreases t - j,
     ))]
-    while k < n {
+    while j < t {
+        let x = tail[j].0;
+        let left = src.len() / 4;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost (i0, j0) = (i as int, j as int);
-            let ghost before = numbers(room@).take(k as int);
+            let ghost before = done;
+            let ghost room0 = dst@.len() as int;
+            let ghost src0 = src@;
+            lemma_merging_run(words@, (sorted as int, i), tail@, j as int, done, src@, room0);
         }
-        let from_sorted = j == t || (i < sorted && merge::key(words, i) <= tail[j].0);
-        let x = if from_sorted {
-            let x = merge::key(words, i);
-            i += 1;
-            x
-        } else {
-            let x = tail[j].0;
-            j += 1;
-            x
+        let r = merge::first_above(src, left, x);
+        let (run, others) = src.split_at(4 * r);
+        let (out_run, more) = dst.split_at_mut(r);
+        nodes_of(out_run, run);
+        let Some((slot, after)) = more.split_first_mut() else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(false);
+            }
+            return;
         };
-        room[k] = NodeId::new(x);
+        let id = NodeId::new(x);
+        *slot = id;
         #[cfg(verus_keep_ghost)]
         proof! {
-            broadcast use vstd::seq_lib::group_to_multiset_ensures;
-            broadcast use vstd::multiset::group_multiset_axioms;
-            let now = numbers(room@);
-            assert(now.take(k + 1) =~= before.push(x));
-            assert(now.take(k + 1).to_multiset() == before.to_multiset().insert(x));
-            assert(forall|p: int| 0 <= p < k ==> #[trigger] now[p] == before[p]);
-            if from_sorted {
-                assert(x == a[i0]);
-                assert(a.take(i0 + 1) =~= a.take(i0).push(x));
-                assert(a.take(i0 + 1).to_multiset() == a.take(i0).to_multiset().insert(x));
-                assert(now.take(k + 1).to_multiset() =~= a.take(i0 + 1).to_multiset().add(b.take(j0).to_multiset()));
-                if j0 < t {
-                    assert(x <= b[j0]);
-                }
-            } else {
-                assert(x == b[j0]);
-                assert(b.take(j0 + 1) =~= b.take(j0).push(x));
-                assert(b.take(j0 + 1).to_multiset() == b.take(j0).to_multiset().insert(x));
-                assert(now.take(k + 1).to_multiset() =~= a.take(i0).to_multiset().add(b.take(j0 + 1).to_multiset()));
-                if i0 < sorted {
-                    assert(x <= a[i0]);
-                }
+            let added = out_run@.push(id);
+            assert forall|k: int| 0 <= k < r implies (#[trigger] added[k]).number() == u32_of(src0.subrange(4 * k, 4 * k + 4)) by {
+                assert(run@.subrange(4 * k, 4 * k + 4) =~= src0.subrange(4 * k, 4 * k + 4));
             }
-            assert forall|p: int, q: int| 0 <= p <= q < k + 1 implies #[trigger] now.take(k + 1)[p] <= #[trigger] now.take(k + 1)[q] by {
-                if q == k && p < k {
-                    assert(before[p] <= before[k - 1]);
-                }
-            }
+            lemma_merged_run(words@, (sorted as int, i), tail@, j as int, (before, added), src0, (r as int, room0));
+            assert(others@ =~= src0.subrange(4 * r as int, src0.len() as int));
+            done = before + added;
+            i = i + r;
+            assert(before + out_run@ + (seq![id] + final(after)@) =~= done + final(after)@);
         }
-        k += 1;
+        dst = after;
+        src = others;
+        j += 1;
     }
     #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = done;
+        lemma_merging_rest(words@, (sorted as int, i), tail@, done, src@, dst@.len() as int);
+    }
+    nodes_of(dst, src);
+    #[cfg(verus_keep_ghost)]
     proof! {
-        assert(numbers(room@).take(n as int) =~= numbers(room@));
-        assert(a.take(sorted as int) =~= a);
-        assert(b.take(t as int) =~= b);
+        lemma_merged_rest(words@, (sorted as int, i), tail@, (before, dst@), src@);
+        done = before + dst@;
+        assert(sorted_part(words@, sorted as int) =~= Seq::new(sorted as nat, |i: int| merge::key_of(words@, i)));
     }
 }
 
