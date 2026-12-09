@@ -37,7 +37,7 @@ mod inline;
 mod merge;
 #[cfg(verus_keep_ghost)]
 mod model;
-mod read;
+pub(crate) mod read;
 pub(crate) use read::BUFFER;
 #[cfg(verus_keep_ghost)]
 pub use read::{numbers, ordered, targets};

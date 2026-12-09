@@ -3,9 +3,12 @@
 //! # Proof
 //!
 //! Checked by Verus (`just verus-next`): a [`Cursor`] hands out a right bucket's edges chunk by
-//! chunk, in storage order, until it has handed out exactly the bucket's edges; [`Bucket::visit`]
-//! and [`Bucket::visit_values`] call `f` with each, and [`Bucket::neighbors`] appends each target,
-//! in storage order or ascending.
+//! chunk, in storage order, until it has handed out exactly the bucket's edges; [`visit`]
+//! and [`visit_values`] call `f` with each, and [`neighbors`] appends each target in storage
+//! order. [`sorted_neighbors`] appends the same targets, as a multiset, in ascending order: each
+//! chunk's sorted part ascends, a hub leaf's tail is sorted and merged into it run by run, and
+//! every target of a chunk lies between the fences of its leaf and the next, so the chunks
+//! follow one another in order.
 
 #[cfg(verus_keep_ghost)]
 use super::ENTRY;
@@ -311,27 +314,6 @@ impl Cursor {
             let runs = leaf_runs(store, self.top(), w);
             assert(runs =~= hub_leaves(store, self.top()).map_values(|e: Entry| leaf_edges(store, e, w)));
             lemma_flat_prefix(runs, self.pos(store));
-        }
-    }
-
-    /// A cursor still reads a read buffer whose bytes below the chunk's values are kept.
-    proof fn lemma_kept<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, kept: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-            kept.len() == BUFFER,
-            kept.subrange(0, VALUES as int) == buf.subrange(0, VALUES as int),
-        ensures
-            self.wf(store, node, width, kept),
-    {
-        if self.bucket.head_of().tier is Hub {
-            self.lemma_hub(store, node, width, buf);
-            lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.root as int);
-            assert(directory_ok(store, self.directory as int));
-            assert(ENTRY * self.leaves <= TARGETS);
-            assert(kept.subrange(0, ENTRY * self.leaves) =~= buf.subrange(0, ENTRY * self.leaves)) by {
-                assert(kept.subrange(0, ENTRY * self.leaves) =~= kept.subrange(0, VALUES as int).subrange(0, ENTRY * self.leaves));
-                assert(buf.subrange(0, ENTRY * self.leaves) =~= buf.subrange(0, VALUES as int).subrange(0, ENTRY * self.leaves));
-            }
         }
     }
 
@@ -738,6 +720,8 @@ impl Cursor {
                         assert(v * n <= 20) by (nonlinear_arith)
                             requires n * (4 + v) <= 20, 0 <= v;
                     }
+                    assert(edges.len() == n);
+                    assert(holds_part(buffer@, edges, values));
                     lemma_whole_chunk(buffer@, edges, values);
                 }
                 Some(Chunk { len: n, sorted: n })
@@ -970,319 +954,320 @@ fn read_run<M: Memory>(
     }
 }
 
+/// Calls `f` with each target, in storage order, noting each in `log`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Bucket {
-    /// Calls `f` with each target, in storage order, noting each in `log`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
-        requires
-            store.wf(),
-            self.ok(store, node, width),
-            forall|t: NodeId| call_requires(*old(f), (t,)),
-        ensures
-            final(log)@ == old(log)@ + targets(self.edges_in(store, width)),
-            forall|t: NodeId| call_requires(*final(f), (t,)),
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+    requires
+        store.wf(),
+        bucket.ok(store, node, width),
+        forall|t: NodeId| call_requires(*old(f), (t,)),
+    ensures
+        final(log)@ == old(log)@ + targets(bucket.edges_in(store, width)),
+        forall|t: NodeId| call_requires(*final(f), (t,)),
+))]
+pub(crate) fn visit<M: Memory>(
+    bucket: &Bucket,
+    store: &Store<M>,
+    buffer: &mut Vec<u8>,
+    f: &mut impl FnMut(NodeId),
+) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost log0 = log@;
+        bucket.lemma_model(store, node, width);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(node), Ghost(width));
+    let mut cursor = Cursor::new(*bucket, store, buffer);
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        cursor.wf(store, node, width, buffer@),
+        cursor.bucket == *bucket,
+        log@ == log0 + targets(cursor.done(store, width)),
+        forall|t: NodeId| call_requires(*f, (t,)),
+    ensures
+        log@ == log0 + targets(bucket_edges(store, *bucket, width)),
+        forall|t: NodeId| call_requires(*f, (t,)),
+    decreases cursor.left(store),
     ))]
-    pub(crate) fn visit<M: Memory>(
-        &self,
-        store: &Store<M>,
-        buffer: &mut Vec<u8>,
-        f: &mut impl FnMut(NodeId),
-    ) {
+    loop {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost log0 = log@;
-            self.lemma_model(store, node, width);
+            let ghost done = cursor.done(store, width);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(width));
-        let mut cursor = Cursor::new(*self, store, buffer);
+        let next = cursor.next(store, buffer, Values::Skip);
+        let Some(chunk) = next else {
+            break;
+        };
+        let mut i = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            cursor.wf(store, node, width, buffer@),
-            cursor.bucket == *self,
-            log@ == log0 + targets(cursor.done(store, width)),
+            i <= chunk.len <= 1024,
+            buffer@.len() == BUFFER,
+            log@ == log0 + targets(done) + Seq::new(i as nat, |k: int| target_at(buffer@, k)),
             forall|t: NodeId| call_requires(*f, (t,)),
-        ensures
-            log@ == log0 + targets(bucket_edges(store, *self, width)),
-            forall|t: NodeId| call_requires(*f, (t,)),
-        decreases cursor.left(store),
+        decreases chunk.len - i,
         ))]
-        loop {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost done = cursor.done(store, width);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(node), Ghost(width));
-            let next = cursor.next(store, buffer, Values::Skip);
-            let Some(chunk) = next else {
-                break;
-            };
-            let mut i = 0;
-            #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant
-                i <= chunk.len <= 1024,
-                buffer@.len() == BUFFER,
-                log@ == log0 + targets(done) + Seq::new(i as nat, |k: int| target_at(buffer@, k)),
-                forall|t: NodeId| call_requires(*f, (t,)),
-            decreases chunk.len - i,
-            ))]
-            while i < chunk.len {
-                let t = le::u32_at(buffer.as_slice(), TARGETS + i * 4);
-                f(NodeId::new(t));
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    *log = Ghost(log@.push(t));
-                    assert(Seq::new((i + 1) as nat, |k: int| target_at(buffer@, k))
-                        =~= Seq::new(i as nat, |k: int| target_at(buffer@, k)).push(t));
-                }
-                i += 1;
-            }
+        while i < chunk.len {
+            let t = le::u32_at(buffer.as_slice(), TARGETS + i * 4);
+            f(NodeId::new(t));
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_extended(buffer@, done, cursor.done(store, width), chunk.len as int, Values::Skip);
-                assert(log0 + targets(done) + chunk_targets(buffer@, chunk.len as int)
-                    =~= log0 + targets(cursor.done(store, width)));
+                *log = Ghost(log@.push(t));
+                assert(Seq::new((i + 1) as nat, |k: int| target_at(buffer@, k))
+                    =~= Seq::new(i as nat, |k: int| target_at(buffer@, k)).push(t));
             }
+            i += 1;
         }
-    }
-
-    /// Appends each target to `out`, in storage order.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
-        requires
-            store.wf(),
-            self.ok(store, node, width),
-            old(out)@.len() + self.edges_in(store, width).len() <= usize::MAX,
-        ensures
-            numbers(final(out)@) == numbers(old(out)@) + targets(self.edges_in(store, width)),
-    ))]
-    pub(crate) fn neighbors<M: Memory>(
-        &self,
-        store: &Store<M>,
-        buffer: &mut Vec<u8>,
-        out: &mut Vec<NodeId>,
-    ) {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost out0 = numbers(out@);
-            self.lemma_model(store, node, width);
-        }
-        out.reserve(index(self.count()));
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node), Ghost(width));
-        let mut cursor = Cursor::new(*self, store, buffer);
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            cursor.wf(store, node, width, buffer@),
-            cursor.bucket == *self,
-            numbers(out@) == out0 + targets(cursor.done(store, width)),
-            out0.len() + bucket_edges(store, *self, width).len() <= usize::MAX,
-        ensures
-            numbers(out@) == out0 + targets(bucket_edges(store, *self, width)),
-        decreases cursor.left(store),
-        ))]
-        loop {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost done = cursor.done(store, width);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(node), Ghost(width));
-            let next = cursor.next(store, buffer, Values::Skip);
-            let Some(chunk) = next else {
-                break;
-            };
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_extended(buffer@, done, cursor.done(store, width), chunk.len as int, Values::Skip);
-                cursor.lemma_done_bounded(store, node, width, buffer@);
-                assert(out@.len() == numbers(out@).len());
-            }
-            append_targets(out, buffer.as_slice(), chunk.len);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(out0 + targets(done) + chunk_targets(buffer@, chunk.len as int)
-                    =~= out0 + targets(cursor.done(store, width)));
-            }
-        }
-    }
-
-    /// Appends each target to `out`, in ascending order.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
-        requires
-            store.wf(),
-            self.ok(store, node, width),
-            old(out)@.len() + self.edges_in(store, width).len() <= usize::MAX,
-        ensures
-            final(out)@.len() == old(out)@.len() + self.edges_in(store, width).len(),
-            numbers(final(out)@).take(old(out)@.len() as int) == numbers(old(out)@),
-            ordered(numbers(final(out)@).skip(old(out)@.len() as int)),
-            numbers(final(out)@).skip(old(out)@.len() as int).to_multiset()
-                == targets(self.edges_in(store, width)).to_multiset(),
-    ))]
-    pub(crate) fn sorted_neighbors<M: Memory>(
-        &self,
-        store: &Store<M>,
-        buffer: &mut Vec<u8>,
-        out: &mut Vec<NodeId>,
-    ) {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost out0 = numbers(out@);
-            let ghost base = out@.len() as int;
-            self.lemma_model(store, node, width);
-        }
-        let mut room = [(0_u32, 0_usize); TAIL_ROOM];
-        let mut spare = [(0_u32, 0_usize); TAIL_ROOM];
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node), Ghost(width));
-        let mut cursor = Cursor::new(*self, store, buffer);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(numbers(out@).skip(base) =~= Seq::<u32>::empty());
-            assert(numbers(out@).take(base) =~= out0);
-            assert(targets(cursor.done(store, width)) =~= Seq::<u32>::empty());
-            broadcast use vstd::seq_lib::group_to_multiset_ensures;
-        }
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            cursor.wf(store, node, width, buffer@),
-            cursor.bucket == *self,
-            0 <= base,
-            base + bucket_edges(store, *self, width).len() <= usize::MAX,
-            out@.len() == base + cursor.done(store, width).len(),
-            numbers(out@).take(base) == out0,
-            ordered(numbers(out@).skip(base)),
-            numbers(out@).skip(base).to_multiset() == targets(cursor.done(store, width)).to_multiset(),
-            forall|i: int| 0 <= i < out@.len() - base ==> #[trigger] numbers(out@).skip(base)[i] <= cursor.floor(store),
-        ensures
-            out@.len() == base + bucket_edges(store, *self, width).len(),
-            numbers(out@).take(base) == out0,
-            ordered(numbers(out@).skip(base)),
-            numbers(out@).skip(base).to_multiset() == targets(bucket_edges(store, *self, width)).to_multiset(),
-        decreases cursor.left(store),
-        ))]
-        loop {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost done = cursor.done(store, width);
-                let ghost floor = cursor.floor(store);
-                let ghost before = numbers(out@).skip(base);
-                let ghost prev = numbers(out@);
-                assert(prev.len() == out@.len());
-                assert(0 <= base <= prev.len());
-                assert(before.len() == prev.len() - base);
-                assert(forall|i: int| 0 <= i < before.len() ==> #[trigger] before[i] <= floor);
-                assert(prev.take(base) == out0);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(node), Ghost(width));
-            let next = cursor.next(store, buffer, Values::Skip);
-            let Some(chunk) = next else {
-                break;
-            };
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost buf = buffer@;
-                lemma_extended(buffer@, done, cursor.done(store, width), chunk.len as int, Values::Skip);
-                cursor.lemma_done_bounded(store, node, width, buffer@);
-                assert(out@.len() == numbers(out@).len());
-            }
-            append_sorted(out, buffer.as_slice(), chunk, &mut room, &mut spare);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_sorted_step((prev, numbers(out@)), (base, out0), (floor, cursor.floor(store)), chunk_targets(buf, chunk.len as int));
-                broadcast use vstd::seq_lib::lemma_multiset_commutative;
-                assert(targets(cursor.done(store, width)).to_multiset()
-                    == targets(done).to_multiset().add(chunk_targets(buf, chunk.len as int).to_multiset()));
-            }
+            lemma_extended(buffer@, done, cursor.done(store, width), chunk.len as int, Values::Skip);
+            assert(log0 + targets(done) + chunk_targets(buffer@, chunk.len as int)
+                =~= log0 + targets(cursor.done(store, width)));
         }
     }
+}
 
-    /// Calls `f` with each target and its value (of `width` bytes), in storage order, noting
-    /// each in `log`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
-        requires
-            store.wf(),
-            self.ok(store, node, model),
-            width == model.size(),
-            forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
-        ensures
-            final(log)@ == old(log)@ + self.edges_in(store, model),
-            forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+/// Appends each target to `out`, in storage order.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+    requires
+        store.wf(),
+        bucket.ok(store, node, width),
+        old(out)@.len() + bucket.edges_in(store, width).len() <= usize::MAX,
+    ensures
+        numbers(final(out)@) == numbers(old(out)@) + targets(bucket.edges_in(store, width)),
+))]
+pub(crate) fn neighbors<M: Memory>(
+    bucket: &Bucket,
+    store: &Store<M>,
+    buffer: &mut Vec<u8>,
+    out: &mut Vec<NodeId>,
+) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost out0 = numbers(out@);
+        bucket.lemma_model(store, node, width);
+    }
+    out.reserve(index(bucket.count()));
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(node), Ghost(width));
+    let mut cursor = Cursor::new(*bucket, store, buffer);
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        cursor.wf(store, node, width, buffer@),
+        cursor.bucket == *bucket,
+        numbers(out@) == out0 + targets(cursor.done(store, width)),
+        out0.len() + bucket_edges(store, *bucket, width).len() <= usize::MAX,
+    ensures
+        numbers(out@) == out0 + targets(bucket_edges(store, *bucket, width)),
+    decreases cursor.left(store),
     ))]
-    pub(crate) fn visit_values<M: Memory>(
-        &self,
-        store: &Store<M>,
-        buffer: &mut Vec<u8>,
-        width: usize,
-        f: &mut impl FnMut(NodeId, &[u8]),
-    ) {
+    loop {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost log0 = log@;
-            self.lemma_model(store, node, model);
+            let ghost done = cursor.done(store, width);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let next = cursor.next(store, buffer, Values::Skip);
+        let Some(chunk) = next else {
+            break;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_extended(buffer@, done, cursor.done(store, width), chunk.len as int, Values::Skip);
+            cursor.lemma_done_bounded(store, node, width, buffer@);
+            assert(out@.len() == numbers(out@).len());
+        }
+        append_targets(out, buffer.as_slice(), chunk.len);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(out0 + targets(done) + chunk_targets(buffer@, chunk.len as int)
+                =~= out0 + targets(cursor.done(store, width)));
+        }
+    }
+}
+
+/// Appends each target to `out`, in ascending order.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+    requires
+        store.wf(),
+        bucket.ok(store, node, width),
+        old(out)@.len() + bucket.edges_in(store, width).len() <= usize::MAX,
+    ensures
+        final(out)@.len() == old(out)@.len() + bucket.edges_in(store, width).len(),
+        numbers(final(out)@).take(old(out)@.len() as int) == numbers(old(out)@),
+        ordered(numbers(final(out)@).skip(old(out)@.len() as int)),
+        numbers(final(out)@).skip(old(out)@.len() as int).to_multiset()
+            == targets(bucket.edges_in(store, width)).to_multiset(),
+))]
+pub(crate) fn sorted_neighbors<M: Memory>(
+    bucket: &Bucket,
+    store: &Store<M>,
+    buffer: &mut Vec<u8>,
+    out: &mut Vec<NodeId>,
+) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost out0 = numbers(out@);
+        let ghost base = out@.len() as int;
+        bucket.lemma_model(store, node, width);
+    }
+    let mut room = [(0_u32, 0_usize); TAIL_ROOM];
+    let mut spare = [(0_u32, 0_usize); TAIL_ROOM];
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(node), Ghost(width));
+    let mut cursor = Cursor::new(*bucket, store, buffer);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(numbers(out@).skip(base) =~= Seq::<u32>::empty());
+        assert(numbers(out@).take(base) =~= out0);
+        assert(targets(cursor.done(store, width)) =~= Seq::<u32>::empty());
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        cursor.wf(store, node, width, buffer@),
+        cursor.bucket == *bucket,
+        0 <= base,
+        base + bucket_edges(store, *bucket, width).len() <= usize::MAX,
+        out@.len() == base + cursor.done(store, width).len(),
+        numbers(out@).take(base) == out0,
+        ordered(numbers(out@).skip(base)),
+        numbers(out@).skip(base).to_multiset() == targets(cursor.done(store, width)).to_multiset(),
+        forall|i: int| 0 <= i < out@.len() - base ==> #[trigger] numbers(out@).skip(base)[i] <= cursor.floor(store),
+    ensures
+        out@.len() == base + bucket_edges(store, *bucket, width).len(),
+        numbers(out@).take(base) == out0,
+        ordered(numbers(out@).skip(base)),
+        numbers(out@).skip(base).to_multiset() == targets(bucket_edges(store, *bucket, width)).to_multiset(),
+    decreases cursor.left(store),
+    ))]
+    loop {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost done = cursor.done(store, width);
+            let ghost floor = cursor.floor(store);
+            let ghost before = numbers(out@).skip(base);
+            let ghost prev = numbers(out@);
+            assert(prev.len() == out@.len());
+            assert(0 <= base <= prev.len());
+            assert(before.len() == prev.len() - base);
+            assert(forall|i: int| 0 <= i < before.len() ==> #[trigger] before[i] <= floor);
+            assert(prev.take(base) == out0);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let next = cursor.next(store, buffer, Values::Skip);
+        let Some(chunk) = next else {
+            break;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost buf = buffer@;
+            lemma_extended(buffer@, done, cursor.done(store, width), chunk.len as int, Values::Skip);
+            cursor.lemma_done_bounded(store, node, width, buffer@);
+            assert(out@.len() == numbers(out@).len());
+        }
+        append_sorted(out, buffer.as_slice(), chunk, &mut room, &mut spare);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_sorted_step((prev, numbers(out@)), (base, out0), (floor, cursor.floor(store)), chunk_targets(buf, chunk.len as int));
+            broadcast use vstd::seq_lib::lemma_multiset_commutative;
+            assert(targets(cursor.done(store, width)).to_multiset()
+                == targets(done).to_multiset().add(chunk_targets(buf, chunk.len as int).to_multiset()));
+        }
+    }
+}
+
+/// Calls `f` with each target and its value (of `width` bytes), in storage order, noting
+/// each in `log`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+    requires
+        store.wf(),
+        bucket.ok(store, node, model),
+        width == model.size(),
+        forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
+    ensures
+        final(log)@ == old(log)@ + bucket.edges_in(store, model),
+        forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+))]
+pub(crate) fn visit_values<M: Memory>(
+    bucket: &Bucket,
+    store: &Store<M>,
+    buffer: &mut Vec<u8>,
+    width: usize,
+    f: &mut impl FnMut(NodeId, &[u8]),
+) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost log0 = log@;
+        bucket.lemma_model(store, node, model);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(node), Ghost(model));
+    let mut cursor = Cursor::new(*bucket, store, buffer);
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        cursor.wf(store, node, model, buffer@),
+        cursor.bucket == *bucket,
+        width == model.size(),
+        log@ == log0 + cursor.done(store, model),
+        forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
+    ensures
+        log@ == log0 + bucket_edges(store, *bucket, model),
+        forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
+    decreases cursor.left(store),
+    ))]
+    loop {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost done = cursor.done(store, model);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(model));
-        let mut cursor = Cursor::new(*self, store, buffer);
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            cursor.wf(store, node, model, buffer@),
-            cursor.bucket == *self,
-            width == model.size(),
-            log@ == log0 + cursor.done(store, model),
-            forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
-        ensures
-            log@ == log0 + bucket_edges(store, *self, model),
-            forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
-        decreases cursor.left(store),
-        ))]
-        loop {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost done = cursor.done(store, model);
+        let next = cursor.next(store, buffer, Values::Read(width));
+        let Some(chunk) = next else {
+            break;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost after = cursor.done(store, model);
+            let ghost part = after.skip(done.len() as int);
+        }
+        let bytes = buffer.as_slice();
+        // Values this wide are walked with the width known to the compiler.
+        match width {
+            4 => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(part), Tracked(log));
+                visit_chunk(bytes, chunk.len, 4, f);
             }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(node), Ghost(model));
-            let next = cursor.next(store, buffer, Values::Read(width));
-            let Some(chunk) = next else {
-                break;
-            };
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost after = cursor.done(store, model);
-                let ghost part = after.skip(done.len() as int);
+            8 => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(part), Tracked(log));
+                visit_chunk(bytes, chunk.len, 8, f);
             }
-            let bytes = buffer.as_slice();
-            // Values this wide are walked with the width known to the compiler.
-            match width {
-                4 => {
-                    #[cfg(verus_keep_ghost)]
-                    proof_with!(Ghost(part), Tracked(log));
-                    visit_chunk(bytes, chunk.len, 4, f);
-                }
-                8 => {
-                    #[cfg(verus_keep_ghost)]
-                    proof_with!(Ghost(part), Tracked(log));
-                    visit_chunk(bytes, chunk.len, 8, f);
-                }
-                16 => {
-                    #[cfg(verus_keep_ghost)]
-                    proof_with!(Ghost(part), Tracked(log));
-                    visit_chunk(bytes, chunk.len, 16, f);
-                }
-                _ => {
-                    #[cfg(verus_keep_ghost)]
-                    proof_with!(Ghost(part), Tracked(log));
-                    visit_chunk(bytes, chunk.len, width, f);
-                }
+            16 => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(part), Tracked(log));
+                visit_chunk(bytes, chunk.len, 16, f);
             }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(after =~= done + part);
-                assert(log0 + done + part =~= log0 + after);
+            _ => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(part), Tracked(log));
+                visit_chunk(bytes, chunk.len, width, f);
             }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(after =~= done + part);
+            assert(log0 + done + part =~= log0 + after);
         }
     }
 }

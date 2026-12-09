@@ -46,16 +46,6 @@ pub(super) proof fn lemma_key_of(bytes: Seq<u8>, i: int)
 {
 }
 
-/// Target `p` of `out` is the one `order` names in `from`.
-pub(super) proof fn lemma_copied_at(out: (Seq<u8>, Seq<u8>), from: (Seq<u8>, Seq<u8>), width: int, order: Seq<usize>, p: int)
-    requires
-        copied(out, from, width, order),
-        0 <= p < order.len(),
-    ensures
-        window(out.0, 4 * p, 4) == window(from.0, 4 * order[p], 4),
-{
-}
-
 /// The indices `from..to`.
 pub(super) open spec fn indices(from: int, to: int) -> Seq<usize> {
     Seq::new((to - from) as nat, |k: int| (from + k) as usize)

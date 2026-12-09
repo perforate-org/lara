@@ -1,5 +1,6 @@
 //! The graph: nodes, and labeled edges kept in buckets sorted by their other end.
 
+use crate::bucket::read;
 use crate::bucket::{BUFFER, Bucket, PAGES_PER_EDGE, Scratch, Spot, Want};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, Held, numbers, ordered, targets};
@@ -1007,7 +1008,7 @@ impl<M: Memory> Graph<M> {
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(width), Tracked(log));
-            bucket.visit(&self.store, &mut buffer, &mut f);
+            read::visit(&bucket, &self.store, &mut buffer, &mut f);
             self.buffer.put(buffer);
         } else {
             #[cfg(verus_keep_ghost)]
@@ -1046,7 +1047,7 @@ impl<M: Memory> Graph<M> {
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(width));
-            bucket.neighbors(&self.store, &mut buffer, out);
+            read::neighbors(&bucket, &self.store, &mut buffer, out);
             self.buffer.put(buffer);
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -1089,7 +1090,7 @@ impl<M: Memory> Graph<M> {
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(width));
-            bucket.sorted_neighbors(&self.store, &mut buffer, out);
+            read::sorted_neighbors(&bucket, &self.store, &mut buffer, out);
             self.buffer.put(buffer);
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -1133,7 +1134,7 @@ impl<M: Memory> Graph<M> {
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(model), Tracked(log));
-            bucket.visit_values(&self.store, &mut buffer, width, &mut f);
+            read::visit_values(&bucket, &self.store, &mut buffer, width, &mut f);
             self.buffer.put(buffer);
         } else {
             #[cfg(verus_keep_ghost)]
