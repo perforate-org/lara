@@ -21,6 +21,7 @@ use vstd::prelude::*;
 verus! {
 
 /// The tree a node's record names holds the node's heads, written at its places in rising order.
+#[verifier::spinoff_prover]
 pub(crate) proof fn lemma_holds_of<M>(store: &Store<M>, node: int, heads: Seq<Head>)
     requires
         ranked(store, node, heads),
@@ -41,6 +42,8 @@ pub(crate) proof fn lemma_holds_of<M>(store: &Store<M>, node: int, heads: Seq<He
         lemma_start(d, k + 1, n);
         assert(leaf_count(d, k) <= MOST);
         lemma_in_page(leaf_count(d, k));
+        assert(hs.len() == leaf_count(d, k));
+        assert(leaf_base(d, k) + STRIDE * hs.len() <= u64::MAX);
         assert forall|j: int| 0 <= j < hs.len() implies {
             &&& store.owns(leaf_base(d, k) + STRIDE * j, FULL as int)
             &&& #[trigger] hs[j].fits(Slot::Full)

@@ -12,9 +12,9 @@
 //! The proved half: the word [`pack`] writes reads back (`unpacked`) as the labels it was given,
 //! and it writes one exactly when they fit (`fits`).
 
-use super::NodeLabel;
+use crate::node::label::NodeLabel;
 #[cfg(verus_keep_ghost)]
-use super::label_numbers;
+use crate::node::label::label_numbers;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::div_mod::{
@@ -32,7 +32,7 @@ use vstd::prelude::*;
 
 /// The most labels a record holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const MOST_INLINE: usize = 7;
+pub(in crate::graph) const MOST_INLINE: usize = 7;
 
 /// Bits the slots share.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -42,47 +42,47 @@ const SLOT_BITS: u64 = 52;
 verus! {
 
 /// The bits of each of `n` slots.
-pub(crate) open spec fn width(n: nat) -> nat {
+pub(in crate::graph) open spec fn width(n: nat) -> nat {
     if n == 0 { 0 } else { 52nat / n }
 }
 
 /// `x` divided by `2^w`, `i` times over.
-pub(crate) open spec fn shifted(x: nat, w: nat, i: nat) -> nat
+pub(in crate::graph) open spec fn shifted(x: nat, w: nat, i: nat) -> nat
     decreases i,
 {
     if i == 0 { x } else { shifted(x, w, (i - 1) as nat) / pow2(w) }
 }
 
 /// Slot `i` of `w` bits of `x`.
-pub(crate) open spec fn slot(x: nat, w: nat, i: nat) -> nat {
+pub(in crate::graph) open spec fn slot(x: nat, w: nat, i: nat) -> nat {
     shifted(x, w, i) % pow2(w)
 }
 
 /// `ls` in slots of `w` bits, the first lowest.
-pub(crate) open spec fn packed(ls: Seq<u16>, w: nat) -> nat
+pub(in crate::graph) open spec fn packed(ls: Seq<u16>, w: nat) -> nat
     decreases ls.len(),
 {
     if ls.len() == 0 { 0 } else { ls[0] as nat + pow2(w) * packed(ls.drop_first(), w) }
 }
 
 /// Whether the word keeps the labels itself.
-pub(crate) open spec fn is_inline(word: u64) -> bool {
+pub(in crate::graph) open spec fn is_inline(word: u64) -> bool {
     word % 2 == 0
 }
 
 /// How many labels an inline word keeps.
-pub(crate) open spec fn count_of(word: u64) -> nat {
+pub(in crate::graph) open spec fn count_of(word: u64) -> nat {
     ((word / 2) % 8) as nat
 }
 
 /// The labels an inline word keeps.
-pub(crate) open spec fn unpacked(word: u64) -> Seq<u16> {
+pub(in crate::graph) open spec fn unpacked(word: u64) -> Seq<u16> {
     let n = count_of(word);
     Seq::new(n, |i: int| (slot((word / 16) as nat, width(n), i as nat) % 0x10000) as u16)
 }
 
 /// Whether `ls` fit the slots of a word.
-pub(crate) open spec fn fits(ls: Seq<u16>) -> bool {
+pub(in crate::graph) open spec fn fits(ls: Seq<u16>) -> bool {
     &&& ls.len() <= MOST_INLINE
     &&& forall|i: int| 0 <= i < ls.len() ==> (#[trigger] ls[i]) < pow2(width(ls.len()))
 }
@@ -213,7 +213,7 @@ proof fn lemma_word(ls: Seq<u16>, word: u64)
 }
 
 /// The labels an inline word keeps fit its slots.
-pub(crate) proof fn lemma_word_fits(word: u64)
+pub(in crate::graph) proof fn lemma_word_fits(word: u64)
     requires
         is_inline(word),
     ensures
@@ -271,7 +271,7 @@ proof fn lemma_packed_word(ns: Seq<u16>, w: nat, acc: nat)
 }
 
 /// Labels that fit still fit with one taken out: fewer slots are as wide or wider.
-pub(crate) proof fn lemma_fits_fewer(ls: Seq<u16>, i: int)
+pub(in crate::graph) proof fn lemma_fits_fewer(ls: Seq<u16>, i: int)
     requires
         fits(ls),
         0 <= i < ls.len(),
@@ -306,7 +306,7 @@ pub(crate) proof fn lemma_fits_fewer(ls: Seq<u16>, i: int)
     ensures
         label_numbers(final(out)@) == label_numbers(old(out)@) + unpacked(word),
 ))]
-pub(crate) fn unpack(word: u64, out: &mut Vec<NodeLabel>) {
+pub(super) fn unpack(word: u64, out: &mut Vec<NodeLabel>) {
     let n = (word >> 1) & 7;
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -397,7 +397,7 @@ pub(crate) fn unpack(word: u64, out: &mut Vec<NodeLabel>) {
         r matches Some(word) ==> is_inline(word) && unpacked(word) == label_numbers(ls@) && word < 0x100_0000_0000_0000,
         r is None <==> !fits(label_numbers(ls@)),
 ))]
-pub(crate) fn pack(ls: &[NodeLabel]) -> Option<u64> {
+pub(super) fn pack(ls: &[NodeLabel]) -> Option<u64> {
     let n = ls.len();
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -501,7 +501,7 @@ pub(crate) fn pack(ls: &[NodeLabel]) -> Option<u64> {
     ensures
         r == unpacked(word).contains(label.number()),
 ))]
-pub(crate) fn has(word: u64, label: NodeLabel) -> bool {
+pub(super) fn has(word: u64, label: NodeLabel) -> bool {
     let count = (word >> 1) & 7;
     #[cfg(verus_keep_ghost)]
     proof! {

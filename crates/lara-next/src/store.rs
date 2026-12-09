@@ -579,6 +579,91 @@ impl<M: Memory> Store<M> {
         }
     }
 
+    /// Takes an extent of `class` to hold aside from the bytes the graph owns: its token is
+    /// handed out, for [`Self::read_aside`], [`Self::write_aside`] and [`Self::give_aside`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
+        requires
+            old(self).wf(),
+            old(self).spare() >= 1,
+            class.valid(),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() + 1 >= old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            r >= PAGE,
+            r % 16 == 0,
+            class.id() == SLAB_CLASSES ==> r % PAGE == 0,
+            extent@.id() == old(self).id(),
+            extent@.start() == r,
+            extent@.bytes().len() == size_of(class.id()),
+    ))]
+    pub(crate) fn take_aside(&mut self, class: Class) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.header;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(extent)))]
+        let at = self
+            .slabs
+            .take(&mut self.bytes, &mut self.header, &mut self.pages, class);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
+            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
+            self.nodes.lemma_keeps(&before, &self.header);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(extent));
+        at
+    }
+
+    /// Gives back the extent of `class` at `offset` held aside, given its token.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(extent): Tracked<Span>
+        requires
+            old(self).wf(),
+            class.valid(),
+            extent.id() == old(self).id(),
+            extent.start() == offset,
+            extent.bytes().len() == size_of(class.id()),
+            offset % 16 == 0,
+            class.id() == SLAB_CLASSES ==> offset % PAGE == 0,
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() >= old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+    ))]
+    pub(crate) fn give_aside(&mut self, class: Class, offset: u64) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.header;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(extent));
+        self.slabs.give(
+            &mut self.bytes,
+            &mut self.header,
+            &mut self.pages,
+            class,
+            offset,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
+            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
+            self.nodes.lemma_keeps(&before, &self.header);
+        }
+    }
+
     /// The offset of node `id`'s record, for [`Self::read_record`] and [`Self::write_record`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires

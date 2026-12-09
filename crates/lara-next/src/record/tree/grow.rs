@@ -127,6 +127,7 @@ proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Store<M>, t: (int, int), 
 /// After `fresh` was put at entry `i` of leaf `t.2` of the tree at `t.0` of `t.1` leaves (`s0` to
 /// `s1`), and the leaf's entry counted it (`s1` to `s2`), the tree holds the heads with `fresh`
 /// among them.
+#[verifier::spinoff_prover]
 pub(crate) proof fn lemma_put_in<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int), heads: Seq<Head>, fresh: Head, i: int)
     requires
         holds(s0, t.0, t.1, heads),

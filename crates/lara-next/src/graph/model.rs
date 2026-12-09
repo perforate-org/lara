@@ -1,11 +1,12 @@
 //! The graph's model: every node's heads, each bucket right and apart from the others, and the
 //! edges the out-buckets hold the same as those the in-buckets hold.
 
+use super::node_labels::{class_of, listed, spilled_at, spilled_count};
+use super::node_labels::{count_of, is_inline, unpacked};
 use crate::bucket::{Bucket, FULL, Head, Held, Place, Spot, changed, in_place, sits, stored};
 use crate::edge::{Direction, Key, Label, MAX_WIDTH, Width};
 use crate::labels::{Labels, area_grown};
 use crate::node::NodeState;
-use crate::node::label::inline::{count_of, is_inline, unpacked};
 use crate::node::label::rising;
 use crate::record::{
     MARK, RECORD, Record, base_of, bytes_at, contents, dir_of, entry_ok, fresh_list, in_list,
@@ -14,9 +15,10 @@ use crate::record::{
     places, room_of, same_front, tidy, width_for,
 };
 use crate::store::le::u64_of;
-use crate::store::{NODE_RECORD, PAGE, Store};
+use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, Span, Store, size_of};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
+use vstd::resource::Loc;
 
 verus! {
 
@@ -371,49 +373,77 @@ pub(super) open spec fn whole<M>(store: &Store<M>, labels: &Labels, heads: Seq<S
     &&& labels.wf()
     &&& labeled(labels, heads)
     &&& alive(store, half(store, labels, heads, Direction::Out))
-    &&& labels_rise(store)
 }
 
-/// Every node keeps its labels in its record, rising.
-pub(super) open spec fn labels_rise<M>(store: &Store<M>) -> bool {
-    forall|n: int| 0 <= n < store.nodes() ==> is_inline(#[trigger] word_of(store, n)) && rising(node_labels(store, n))
+/// A node `n`'s word of labels is right in a store of id `id`: its labels are in it, or in the
+/// extent held aside under `spills[n]`, and they rise.
+pub(super) open spec fn word_ok(id: Loc, spills: Map<int, Span>, n: int, word: u64) -> bool {
+    &&& !is_inline(word) ==> {
+        let c = class_of(word);
+        &&& spills.contains_key(n)
+        &&& spills[n].id() == id
+        &&& spills[n].start() == spilled_at(word)
+        &&& 0 <= c <= SLAB_CLASSES
+        &&& spills[n].bytes().len() == size_of(c)
+        &&& 2 * spilled_count(word) <= size_of(c)
+        &&& spilled_at(word) % 16 == 0
+        &&& c == SLAB_CLASSES ==> spilled_at(word) % (PAGE as int) == 0
+    }
+    &&& rising(labels_in(spills, n, word))
+}
+
+/// The labels a node `n`'s word names: in it, or in the extent held aside under `spills[n]`.
+pub(super) open spec fn labels_in(spills: Map<int, Span>, n: int, word: u64) -> Seq<u16> {
+    if is_inline(word) { unpacked(word) } else { listed(spills[n].bytes(), spilled_count(word)) }
+}
+
+/// Node `n`'s labels are where its word says, and rise.
+pub(super) open spec fn labels_at<M>(store: &Store<M>, spills: Map<int, Span>, n: int) -> bool {
+    word_ok(store.id(), spills, n, word_of(store, n))
+}
+
+/// Every node's labels are where its word says, and rise.
+pub(super) open spec fn labels_rise<M>(store: &Store<M>, spills: Map<int, Span>) -> bool {
+    forall|n: int| 0 <= n < store.nodes() ==> #[trigger] labels_at(store, spills, n)
 }
 
 /// Labels rise over a store whose nodes keep their labels' words and whose new nodes have none.
-pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>)
+pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>)
     requires
-        labels_rise(before),
+        labels_rise(before, spills),
+        after.id() == before.id(),
         before.nodes() <= after.nodes(),
         forall|n: int| 0 <= n < before.nodes() ==> #[trigger] word_of(after, n) == word_of(before, n),
         forall|n: int| before.nodes() <= n < after.nodes() ==> #[trigger] word_of(after, n) == 0,
     ensures
-        labels_rise(after),
+        labels_rise(after, spills),
 {
-    assert forall|n: int| 0 <= n < after.nodes() implies is_inline(#[trigger] word_of(after, n)) && rising(node_labels(after, n)) by {
+    assert forall|n: int| 0 <= n < after.nodes() implies #[trigger] labels_at(after, spills, n) by {
         if n < before.nodes() {
+            assert(labels_at(before, spills, n));
             assert(word_of(before, n) == word_of(after, n));
-            assert(node_labels(after, n) == node_labels(before, n));
         } else {
             assert(word_of(after, n) == 0);
             assert(count_of(0) == 0);
-            assert(node_labels(after, n) =~= Seq::<u16>::empty());
+            assert(labels_in(spills, n, 0) =~= Seq::<u16>::empty());
         }
     }
 }
 
 /// Labels rise over a store whose nodes keep their marks and labels.
-pub(super) proof fn lemma_rise_same<M>(after: &Store<M>, before: &Store<M>)
+pub(super) proof fn lemma_rise_same<M>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>)
     requires
-        labels_rise(before),
+        labels_rise(before, spills),
+        after.id() == before.id(),
         before.nodes() == after.nodes(),
         marks_kept(after, before),
     ensures
-        labels_rise(after),
+        labels_rise(after, spills),
 {
     assert forall|n: int| 0 <= n < before.nodes() implies #[trigger] word_of(after, n) == word_of(before, n) by {
         assert(tail_of(after, n) == tail_of(before, n));
     }
-    lemma_rise_kept(after, before);
+    lemma_rise_kept(after, before, spills);
 }
 
 /// Node `n`'s own bytes past its edge part: its mark, then its labels.
@@ -426,10 +456,9 @@ pub(super) open spec fn word_of<M>(store: &Store<M>, n: int) -> u64 {
     u64_of(tail_of(store, n).subrange(1, 8).push(0))
 }
 
-/// Node `n`'s labels.
-pub(super) open spec fn node_labels<M>(store: &Store<M>, n: int) -> Seq<u16> {
-    let word = word_of(store, n);
-    if is_inline(word) { unpacked(word) } else { Seq::empty() }
+/// Node `n`'s labels: in its word, or in the extent held aside under `spills[n]`.
+pub(super) open spec fn node_labels<M>(store: &Store<M>, spills: Map<int, Span>, n: int) -> Seq<u16> {
+    labels_in(spills, n, word_of(store, n))
 }
 
 /// Node `n`'s mark.
@@ -1962,7 +1991,6 @@ pub(super) proof fn lemma_relabeled<M>(after: (&Store<M>, &Labels), before: (&St
     }
     assert forall|m: int| 0 <= m < before.0.nodes() implies #[trigger] mark_of(store, m) == mark_of(before.0, m) && tail_of(store, m) == tail_of(before.0, m) by {}
     lemma_alive_same((store, labels, heads), (before.0, before.1, heads));
-    lemma_rise_same(store, before.0);
 }
 
 /// A store with a node more, whose record names no heads, and the rest kept, holds the graph
@@ -2604,7 +2632,6 @@ pub(super) proof fn lemma_ends_kept<M>(
             && bucket_at(stores.0, heads, keys.1.0, key_at(heads, keys.1.0, keys.1.1))
                 == bucket_at(stores.1, heads, keys.1.0, key_at(heads, keys.1.0, keys.1.1)),
         marks_kept(stores.0, stores.1),
-        labels_rise(stores.1) ==> labels_rise(stores.0),
 {
     let (after, before) = stores;
     assert forall|i: int| 0 <= i < before.nodes() implies same_front(#[trigger] after.record_bytes(i), before.record_bytes(i)) by {
@@ -2613,9 +2640,6 @@ pub(super) proof fn lemma_ends_kept<M>(
     assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m)
         && tail_of(after, m) == tail_of(before, m) by {
         assert(after.record_bytes(m) == before.record_bytes(m));
-    }
-    if labels_rise(before) {
-        lemma_rise_same(after, before);
     }
     lemma_store_kept(after, before, labels, heads);
     ends.0.lemma_node(before);

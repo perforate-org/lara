@@ -55,6 +55,7 @@ impl<M: Memory> Graph<M> {
         requires
             before.inv(),
             self.labels == before.labels,
+            self.spills == before.spills,
             self.store.id() == before.store.id(),
             sound(&self.store, &self.labels, self.heads@),
             self.scratch.ready(),
@@ -81,7 +82,7 @@ impl<M: Memory> Graph<M> {
         assert(before.edges().count(x) > 0);
         lemma_ends_swapped(before.edges(), x, None);
         lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
-        lemma_rise_same(&self.store, &s0);
+        lemma_rise_same(&self.store, &s0, self.spills@);
         assert forall|n: NodeId| n.number() < before.nodes() implies #[trigger] self.state(n) == before.state(n) by {
             assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
         }
@@ -116,6 +117,7 @@ impl<M: Memory> Graph<M> {
             near_in(&old(self).store, &old(self).labels, old(self).heads@, ends.0.number() as int, ends.1, spots.0),
             far_in(&old(self).store, &old(self).labels, old(self).heads@, flipped(ends.1), spots.1),
         ensures
+            final(self).spills == old(self).spills,
             final(self).inv(),
             r.0 ==> exists|x: Edge| #[trigger] old(self).edges().count(x) > 0
                 && final(self).edges() == old(self).edges().remove(x)
