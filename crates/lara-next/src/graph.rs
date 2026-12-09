@@ -695,18 +695,9 @@ impl<M: Memory> Graph<M> {
             old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
     ))]
     pub fn add_edge(&mut self, source: NodeId, label: Label, target: NodeId) -> Result<(), Error> {
-        let zeros = [0; 16];
-        let width = self.labels.width(label).len();
-        match zeros.get(..width) {
-            Some(value) => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(value@ =~= Seq::new(self.labels.width_of(label).size() as nat, |i: int| 0u8));
-                }
-                self.add_edge_with(source, label, target, value)
-            }
-            None => Err(Error::WrongWidth),
-        }
+        let room = [0; 16];
+        let value = self.zeros(label, &room)?;
+        self.add_edge_with(source, label, target, value)
     }
 
     /// Adds an edge from `source` to `target` carrying `value`. Its edges are as they were when
@@ -769,18 +760,9 @@ impl<M: Memory> Graph<M> {
             old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
     ))]
     pub fn add_undirected_edge(&mut self, a: NodeId, label: Label, b: NodeId) -> Result<(), Error> {
-        let zeros = [0; 16];
-        let width = self.labels.width(label).len();
-        match zeros.get(..width) {
-            Some(value) => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(value@ =~= Seq::new(self.labels.width_of(label).size() as nat, |i: int| 0u8));
-                }
-                self.add_undirected_edge_with(a, label, b, value)
-            }
-            None => Err(Error::WrongWidth),
-        }
+        let room = [0; 16];
+        let value = self.zeros(label, &room)?;
+        self.add_undirected_edge_with(a, label, b, value)
     }
 
     /// Adds an undirected edge between `a` and `b` carrying `value`, seen from each end (once
@@ -820,6 +802,30 @@ impl<M: Memory> Graph<M> {
             NodeId::lemma_numbered(a, b);
         }
         self.add_link(a, label, b, value, Direction::Undirected)
+    }
+
+    /// A value of zeros as wide as `label`'s, out of `room`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] if the label's values are wider than `room`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            forall|i: int| 0 <= i < room@.len() ==> room@[i] == 0u8,
+        ensures
+            r matches Ok(z) ==> z@ == Seq::new(self.width_of(label).size() as nat, |i: int| 0u8),
+    ))]
+    fn zeros<'z>(&self, label: Label, room: &'z [u8; 16]) -> Result<&'z [u8], Error> {
+        match room.get(..self.labels.width(label).len()) {
+            Some(z) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(z@ =~= Seq::new(self.labels.width_of(label).size() as nat, |i: int| 0u8));
+                }
+                Ok(z)
+            }
+            None => Err(Error::WrongWidth),
+        }
     }
 
     /// Adds an edge between `source` and `target` carrying `value`: a directed one for
@@ -923,31 +929,24 @@ impl<M: Memory> Graph<M> {
                 lemma_next_half(&self.store, &sb, &self.labels, (self.heads@, h0), sn, (out, into), tn);
             }
         }
-        if source.index() == target.index() {
-            if matches!(direction, Direction::Undirected) {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    self.lemma_link_up((&s0, &l0, h0), (&sb, &sb), (&from, &to), x, direction);
-                }
-                return Ok(());
-            }
-            let Some(again) = Record::read(&self.store, target.index()) else {
-                return Err(Error::Corrupt);
-            };
-            let found = self.find_key(&again, into);
-            self.insert_half(again, found, into, source, value);
-        } else {
+        if source.index() != target.index() {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(places(&self.store, tn) == places(&sb, tn));
                 to.lemma_read_kept(&self.store, &sb);
             }
             self.insert_half(to, found_in, into, source, value);
+        } else if !matches!(direction, Direction::Undirected) {
+            let Some(again) = Record::read(&self.store, target.index()) else {
+                return Err(Error::Corrupt);
+            };
+            let found = self.find_key(&again, into);
+            self.insert_half(again, found, into, source, value);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_link_up((&s0, &l0, h0), (&sc, &sb), (&from, &to), x, direction);
-            if direction == Direction::Undirected {
+            if direction == Direction::Undirected && sn != tn {
                 assert(edge_of(tn, into, (source.number(), value@)) == mirror(x));
             }
         }

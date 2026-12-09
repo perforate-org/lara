@@ -438,41 +438,7 @@ impl<M: Memory> Graph<M> {
         proof! {
             assert(value@ == self.edge_from(*edge).3);
         }
-        if matches!(edge.direction(), Direction::Undirected) {
-            self.add_link(source, label, target, value, Direction::Undirected)?;
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(self.state(source) == old(self).state(source));
-            }
-            return Ok(Held {
-                node: source,
-                label,
-                round,
-                bucket: None,
-            });
-        }
-        let out = match held {
-            Some(h) => {
-                if h.node.index() == source.index()
-                    && h.label.id() == label.id()
-                    && target.index() != source.index()
-                {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        NodeId::lemma_numbered(h.node, source);
-                        Label::lemma_numbered(h.label, label);
-                    }
-                    match h.bucket {
-                        Some(b) => Some(b),
-                        None => self.bucket(source, Key::new(label, Direction::Out)),
-                    }
-                } else {
-                    None
-                }
-            }
-            None => None,
-        };
-        if let (Some(h), Some(out)) = (held, out) {
+        if let Some((h, out)) = self.held_out(held, edge) {
             if value.len() != width {
                 return Err(Error::WrongWidth);
             }
@@ -489,7 +455,7 @@ impl<M: Memory> Graph<M> {
                 bucket: Some(bucket),
             });
         }
-        self.add_edge_with(source, label, target, value)?;
+        self.add_link(source, label, target, value, edge.kind())?;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.state(source) == old(self).state(source));
@@ -500,6 +466,45 @@ impl<M: Memory> Graph<M> {
             round,
             bucket: None,
         })
+    }
+
+    /// `held` and its node's bucket out by its label, if `edge` is a directed edge leaving by
+    /// them for another node.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            sound(&self.store, &self.labels, self.heads@),
+            held matches Some(h) ==> self.held_ok(h),
+        ensures
+            r matches Some((h, b)) ==> {
+                &&& held == Some(h)
+                &&& h.node == edge.source_of()
+                &&& h.label == edge.label_of()
+                &&& edge.target_of().number() != h.node.number()
+                &&& edge.direction_of() != Direction::Undirected
+                &&& self.holds_bucket(h.node, Key::of(h.label, Direction::Out), b)
+            },
+    ))]
+    fn held_out(&self, held: Option<Held>, edge: &Edge<'_>) -> Option<(Held, Bucket)> {
+        let h = held?;
+        let source = edge.source();
+        let label = edge.label();
+        if h.node.index() != source.index()
+            || h.label.id() != label.id()
+            || edge.target().index() == source.index()
+            || !matches!(edge.kind(), Direction::Out)
+        {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            NodeId::lemma_numbered(h.node, source);
+            Label::lemma_numbered(h.label, label);
+        }
+        let out = match h.bucket {
+            Some(b) => b,
+            None => self.bucket(source, Key::new(label, Direction::Out))?,
+        };
+        Some((h, out))
     }
 
     /// The value `edge` carries: its own, or else zeros of its label's width out of `zeros`.
@@ -515,19 +520,9 @@ impl<M: Memory> Graph<M> {
     ))]
     fn value_for<'a>(&self, edge: &Edge<'a>, zeros: &'a [u8; 16]) -> Result<&'a [u8], Error> {
         let label = edge.label();
-        let width = self.labels.width(label).len();
         match edge.value() {
             Some(v) => Ok(v),
-            None => match zeros.get(..width) {
-                Some(z) => {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        assert(z@ =~= Seq::new(self.labels.width_of(label).size() as nat, |i: int| 0u8));
-                    }
-                    Ok(z)
-                }
-                None => Err(Error::WrongWidth),
-            },
+            None => self.zeros(label, zeros),
         }
     }
 

@@ -157,10 +157,13 @@ impl<'a> Edge<'a> {
     /// [`Direction::Undirected`] for an undirected edge, else [`Direction::Out`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r == self.direction_of(),
+            r == if self.direction_of() == Direction::Undirected { Direction::Undirected } else { Direction::Out },
     ))]
-    pub(crate) const fn direction(&self) -> Direction {
-        self.direction
+    pub(crate) const fn kind(&self) -> Direction {
+        match self.direction {
+            Direction::Undirected => Direction::Undirected,
+            Direction::Out | Direction::In => Direction::Out,
+        }
     }
 
     /// The node the edge leaves.
