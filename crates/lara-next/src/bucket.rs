@@ -688,6 +688,11 @@ impl Bucket {
             final(scratch).ready(),
             final(self).took(final(store), old(store), node, *old(self), width, (target, value@)),
     ))]
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "two callers, one per edge half and one for batches: inlined into both, adding edges one at a time stays as fast as with one caller (canbench)"
+    )]
     pub(crate) fn insert<M: Memory>(
         &mut self,
         store: &mut Store<M>,

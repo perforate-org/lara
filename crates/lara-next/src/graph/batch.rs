@@ -1,0 +1,719 @@
+//! [`Graph::add_edges`]: many edges in order, holding the bucket out of the source while edges
+//! keep leaving it, and the buckets into the targets they went to.
+
+use super::Graph;
+#[cfg(verus_keep_ghost)]
+use super::model::*;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::Head;
+use crate::bucket::{Bucket, PAGES_PER_EDGE};
+use crate::edge::{Direction, Edge, Key, Label, NodeId};
+use crate::error::{BatchError, Error};
+#[cfg(verus_keep_ghost)]
+use crate::labels::Labels;
+use crate::record::Record;
+#[cfg(verus_keep_ghost)]
+use crate::record::{places, room_of, same_front};
+#[cfg(verus_keep_ghost)]
+use crate::store::Store;
+use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::multiset::Multiset;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+/// How many buckets into targets a batch keeps at hand: a target's bucket sits at its number
+/// modulo this.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const TARGETS: u32 = 16;
+
+/// A bucket into a target at hand, put there while the edges at index `round` on left by one
+/// node: it counts only while they still do.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+struct Slot {
+    node: NodeId,
+    round: usize,
+    bucket: Bucket,
+}
+
+/// The buckets into targets at hand.
+type Targets = [Option<Slot>; 16];
+
+/// The node and label the edges from index `round` on left by, and once a second edge leaves by
+/// them, their bucket.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+struct Held {
+    node: NodeId,
+    label: Label,
+    round: usize,
+    bucket: Option<Bucket>,
+}
+
+/// The bucket of the label into the target: one at hand, or the target's record read and its
+/// bucket found there, if it has one.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+enum Into {
+    Hand(Bucket),
+    Read(Record, Option<Bucket>),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Node `m` keeps its buckets where another node took an edge: its bucket of `key`, if any, is
+/// the same and as roomy.
+proof fn lemma_elsewhere<M>(
+    after: &Store<M>,
+    before: &Store<M>,
+    labels: &Labels,
+    hs: (Seq<Seq<Head>>, Seq<Seq<Head>>),
+    put: (int, Key),
+    m: int,
+    key: Key,
+)
+    requires
+        sound(before, labels, hs.1),
+        sound(after, labels, hs.0),
+        0 <= m < hs.1.len(),
+        m != put.0,
+        stays(after, before, hs.0, hs.1, put.0, put.1),
+        places(after, m) == places(before, m),
+    ensures
+        has_key(hs.0, m, key) == has_key(hs.1, m, key),
+        has_key(hs.1, m, key) ==> key_at(hs.0, m, key) == key_at(hs.1, m, key)
+            && bucket_at(after, hs.0, m, key_at(hs.0, m, key)) == bucket_at(before, hs.1, m, key_at(hs.1, m, key))
+            && bucket_at(after, hs.0, m, key_at(hs.0, m, key)).roomy_in(after)
+                == bucket_at(before, hs.1, m, key_at(hs.1, m, key)).roomy_in(before),
+{
+    let (h, h0) = hs;
+    let p = choose|p: int| #[trigger] stays_at(after, before, h, h0, put.0, put.1, p);
+    assert(h[m] == h0[m]);
+    if has_key(h0, m, key) {
+        let j = key_at(h0, m, key);
+        assert(is_at(h0, m, j) && h0[m][j].spec_key() == key);
+        assert(is_at(h, m, j) && h[m][j].spec_key() == key);
+        lemma_key_at(after, labels, h, m, j);
+        assert(moved_to(h, h0, (m, j), (put.0, p)) == j);
+        assert(roomy_moved(after, before, h, h0, (m, j), j));
+    } else if has_key(h, m, key) {
+        let i = key_at(h, m, key);
+        assert(is_at(h, m, i) && h[m][i].spec_key() == key);
+        assert(is_at(h0, m, i));
+    }
+}
+
+/// A store grown by pages, its records as they were, holds the graph as it did.
+proof fn lemma_grown<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
+    requires
+        sound(before, labels, heads),
+        after.wf(),
+        after.owned() == before.owned(),
+        after.nodes() == before.nodes(),
+        forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
+        forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i),
+    ensures
+        sound(after, labels, heads),
+        half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
+        half(after, labels, heads, Direction::In) == half(before, labels, heads, Direction::In),
+        forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] roomy_kept(after, before, heads, heads, m, j)
+            && bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j),
+        forall|m: int| #[trigger] places(after, m) == places(before, m),
+        marks_kept(after, before),
+{
+    assert forall|i: int| 0 <= i < before.nodes() implies same_front(#[trigger] after.record_bytes(i), before.record_bytes(i)) by {
+        assert(after.record_bytes(i) == before.record_bytes(i));
+    }
+    lemma_store_kept(after, before, labels, heads);
+    assert forall|m: int| #[trigger] places(after, m) == places(before, m) by {
+        assert(after.record_bytes(m) == before.record_bytes(m));
+        assert(after.spec_record_at(m) == before.spec_record_at(m));
+    }
+}
+
+impl<M: Memory> Graph<M> {
+    /// The edge `e` adds: its ends and label, and its value, or zeros as wide as its label's.
+    pub closed spec fn edge_from<'a>(&self, e: Edge<'a>) -> (u32, Label, u32, Seq<u8>) {
+        (
+            e.source_of().number(),
+            e.label_of(),
+            e.target_of().number(),
+            match e.value_of() {
+                Some(v) => v,
+                None => Seq::new(self.width_of(e.label_of()).size() as nat, |i: int| 0u8),
+            },
+        )
+    }
+
+    /// The edges `es` add.
+    pub closed spec fn added<'a>(&self, es: Seq<Edge<'a>>) -> Multiset<(u32, Label, u32, Seq<u8>)>
+        decreases es.len(),
+    {
+        if es.len() == 0 {
+            Multiset::empty()
+        } else {
+            self.added(es.drop_last()).insert(self.edge_from(es.last()))
+        }
+    }
+
+    /// `b` is node `n`'s bucket of `key`.
+    spec fn holds_bucket(&self, n: NodeId, key: Key, b: Bucket) -> bool {
+        &&& has_key(self.heads@, n.number() as int, key)
+        &&& b == bucket_at(&self.store, self.heads@, n.number() as int, key_at(self.heads@, n.number() as int, key))
+    }
+
+    /// Node `n` is a node and live.
+    spec fn live(&self, n: NodeId) -> bool {
+        &&& n.number() < self.store.nodes()
+        &&& mark_of(&self.store, n.number() as int) == 0
+    }
+
+    /// `h` names a live node and, if it holds one, its bucket out by its label.
+    spec fn held_ok(&self, h: Held) -> bool {
+        &&& self.live(h.node)
+        &&& h.bucket matches Some(b) ==> self.holds_bucket(h.node, Key::of(h.label, Direction::Out), b)
+    }
+
+    /// Every bucket at hand was put there for edges before index `round`.
+    spec fn targets_before(ts: Seq<Option<Slot>>, round: int) -> bool {
+        forall|k: int| 0 <= k < ts.len() ==> (#[trigger] ts[k] matches Some(x) ==> x.round < round)
+    }
+
+    /// What an edge out of `h`'s node into `at.0` carrying `at.1` leaves of the graph, put by
+    /// [`Self::add_beside`]: `before` grown by pages to `mid`, the out half put to make `one`
+    /// with `at.2` the bucket out, and the in half put to make `self`, its bucket at hand at
+    /// `k` if `ts.1` has one there.
+    proof fn lemma_beside(&self, before: &Self, mid: &Self, one: &Self, h: Held, at: (NodeId, Seq<u8>, Bucket), ts: (Seq<Option<Slot>>, Seq<Option<Slot>>), k: int)
+        requires
+            before.inv(),
+            before.live(h.node),
+            before.live(at.0),
+            before.targets_ok(h, ts.0),
+            at.0.number() != h.node.number(),
+            at.1.len() == before.width_of(h.label).size(),
+            mid.spills == before.spills,
+            mid.postings == before.postings,
+            mid.labels == before.labels,
+            mid.heads@ == before.heads@,
+            mid.scratch.ready(),
+            mid.store.id() == before.store.id(),
+            mid.store.nodes() == before.store.nodes(),
+            sound(&mid.store, &mid.labels, mid.heads@),
+            half(&mid.store, &mid.labels, mid.heads@, Direction::Out) == half(&before.store, &before.labels, before.heads@, Direction::Out),
+            half(&mid.store, &mid.labels, mid.heads@, Direction::In) == half(&before.store, &before.labels, before.heads@, Direction::In),
+            forall|m: int| #[trigger] places(&mid.store, m) == places(&before.store, m),
+            marks_kept(&mid.store, &before.store),
+            one.put_half(mid, h.node.number() as int, Key::of(h.label, Direction::Out), (at.0.number(), at.1)),
+            has_key(one.heads@, h.node.number() as int, Key::of(h.label, Direction::Out)),
+            at.2 == bucket_at(&one.store, one.heads@, h.node.number() as int,
+                key_at(one.heads@, h.node.number() as int, Key::of(h.label, Direction::Out))),
+            self.put_half(one, at.0.number() as int, Key::of(h.label, Direction::In), (h.node.number(), at.1)),
+            ts.1.len() == TARGETS,
+            k == at.0.number() % TARGETS,
+            forall|j: int| 0 <= j < TARGETS && j != k ==> #[trigger] ts.1[j] == ts.0[j],
+            ts.1[k] matches Some(x) ==> x.node == at.0 && x.round == h.round
+                && self.holds_bucket(at.0, Key::of(h.label, Direction::In), x.bucket),
+        ensures
+            self.inv(),
+            self.nodes() == before.nodes(),
+            forall|l: Label| #[trigger] self.width_of(l) == before.width_of(l),
+            self.keeps_nodes(before),
+            self.live(h.node),
+            self.holds_bucket(h.node, Key::of(h.label, Direction::Out), at.2),
+            self.targets_ok(h, ts.1),
+            self.edges() == before.edges().insert((h.node.number(), h.label, at.0.number(), at.1)),
+    {
+        let sn = h.node.number() as int;
+        let tn = at.0.number() as int;
+        let out = Key::of(h.label, Direction::Out);
+        let into = Key::of(h.label, Direction::In);
+        let x = (h.node.number(), h.label, at.0.number(), at.1);
+        Key::lemma_of(h.label, Direction::Out);
+        Key::lemma_of(h.label, Direction::In);
+        assert(flip(Direction::Out) == Direction::In && flip(Direction::In) == Direction::Out);
+        assert(edge_of(sn, out, (at.0.number(), at.1)) == x);
+        assert(edge_of(tn, into, (h.node.number(), at.1)) == x);
+        let hb = before.heads@;
+        assert(whole(&before.store, &before.labels, hb));
+        // The halves.
+        assert(self.edges() == before.edges().insert(x));
+        assert(half(&self.store, &self.labels, self.heads@, Direction::In) == before.edges().insert(x));
+        // Marks and labels of nodes.
+        assert forall|m: int| 0 <= m < before.store.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&before.store, m)
+            && tail_of(&self.store, m) == tail_of(&before.store, m) by {
+            assert(mark_of(&mid.store, m) == mark_of(&before.store, m) && tail_of(&mid.store, m) == tail_of(&before.store, m));
+            assert(mark_of(&one.store, m) == mark_of(&mid.store, m) && tail_of(&one.store, m) == tail_of(&mid.store, m));
+        }
+        lemma_alive_added(&self.store, &before.store, &before.labels, hb, x);
+        lemma_rise_same(&self.store, &before.store, self.spills@, &self.postings);
+        assert forall|n: NodeId| n.number() < before.nodes() implies #[trigger] self.state(n) == before.state(n) by {
+            assert(mark_of(&self.store, n.number() as int) == mark_of(&before.store, n.number() as int));
+        }
+        // The bucket out, after the in half.
+        lemma_elsewhere(&self.store, &one.store, &self.labels, (self.heads@, one.heads@), (tn, into), sn, out);
+        // The buckets at hand.
+        assert forall|j: int| 0 <= j < ts.1.len() implies (#[trigger] ts.1[j] matches Some(y) ==> {
+            &&& y.round <= h.round
+            &&& y.round == h.round ==> {
+                &&& y.node.number() % TARGETS == j
+                &&& y.node.number() != h.node.number()
+                &&& self.live(y.node)
+                &&& self.holds_bucket(y.node, into, y.bucket)
+            }
+        }) by {
+            if j != k {
+                assert(ts.1[j] == ts.0[j]);
+                if let Some(y) = ts.0[j] {
+                    if y.round == h.round {
+                        let m = y.node.number() as int;
+                        assert(m != tn);
+                        lemma_elsewhere(&one.store, &mid.store, &self.labels, (one.heads@, hb), (sn, out), m, into);
+                        lemma_elsewhere(&self.store, &one.store, &self.labels, (self.heads@, one.heads@), (tn, into), m, into);
+                        assert(mark_of(&self.store, m) == mark_of(&before.store, m));
+                    }
+                }
+            } else if let Some(y) = ts.1[k] {
+                assert(mark_of(&self.store, tn) == mark_of(&before.store, tn));
+            }
+        }
+    }
+
+    /// The buckets at hand of `h`'s round are buckets of its label into live nodes but its,
+    /// each at its node's number modulo [`TARGETS`]; none is of a later round.
+    spec fn targets_ok(&self, h: Held, ts: Seq<Option<Slot>>) -> bool {
+        &&& ts.len() == TARGETS
+        &&& forall|k: int| 0 <= k < ts.len() ==> (#[trigger] ts[k] matches Some(x) ==> {
+            &&& x.round <= h.round
+            &&& x.round == h.round ==> {
+                &&& x.node.number() % TARGETS == k
+                &&& x.node.number() != h.node.number()
+                &&& self.live(x.node)
+                &&& self.holds_bucket(x.node, Key::of(h.label, Direction::In), x.bucket)
+            }
+        })
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> Graph<M> {
+    /// Adds `edges` in order, each as [`Self::add_edge_with`] adds one, or with a value of zeros
+    /// as [`Self::add_edge`] does when it has none. An edge that fails leaves the edges before it
+    /// added and none after it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge_with`], for the edge at the error's index.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            match r {
+                Ok(()) => final(self).edges() == old(self).edges().add(old(self).added(edges@)),
+                Err(e) => e.spec_index() < edges@.len()
+                    && final(self).edges() == old(self).edges().add(old(self).added(edges@.take(e.spec_index() as int))),
+            },
+    ))]
+    pub fn add_edges(&mut self, edges: &[Edge<'_>]) -> Result<(), BatchError> {
+        let mut held: Option<Held> = None;
+        let mut targets: Targets = [None; 16];
+        let mut i: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                0 <= i <= edges@.len(),
+                self.inv(),
+                self.nodes() == old(self).nodes(),
+                forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
+                self.keeps_nodes(old(self)),
+                self.edges() == old(self).edges().add(old(self).added(edges@.take(i as int))),
+                targets@.len() == TARGETS,
+                Self::targets_before(targets@, i as int),
+                held matches Some(h) ==> h.round < i && self.held_ok(h) && self.targets_ok(h, targets@),
+            decreases edges@.len() - i,
+        ))]
+        while i < edges.len() {
+            let Some(edge) = edges.get(i) else {
+                return Ok(());
+            };
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = *self;
+            }
+            match self.add_held(edge, held, i, &mut targets) {
+                Ok(h) => held = Some(h),
+                Err(error) => return Err(BatchError::new(i, error)),
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let es = edges@.take(i as int + 1);
+                assert(es.drop_last() =~= edges@.take(i as int));
+                assert(es.last() == *edge);
+                assert(before.edge_from(*edge) == old(self).edge_from(*edge));
+                assert(self.edges() =~= old(self).edges().add(old(self).added(es)));
+                assert(self.keeps_nodes(old(self)));
+            }
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(edges@.take(edges@.len() as int) =~= edges@);
+        }
+        Ok(())
+    }
+
+    /// Adds `edge`, the edge at index `round`, leaving by `held` if it is the node and label the
+    /// edge leaves by.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+            old(targets)@.len() == TARGETS,
+            Self::targets_before(old(targets)@, round as int),
+            held matches Some(h) ==> h.round < round && old(self).held_ok(h) && old(self).targets_ok(h, old(targets)@),
+        ensures
+            Self::targets_before(final(targets)@, round + 1),
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(targets)@.len() == TARGETS,
+            match r {
+                Ok(h) => h.round <= round && final(self).held_ok(h) && final(self).targets_ok(h, final(targets)@)
+                    && final(self).edges() == old(self).edges().insert(old(self).edge_from(*edge)),
+                Err(_) => final(self).edges() == old(self).edges(),
+            },
+    ))]
+    fn add_held(
+        &mut self,
+        edge: &Edge<'_>,
+        held: Option<Held>,
+        round: usize,
+        targets: &mut Targets,
+    ) -> Result<Held, Error> {
+        let source = edge.source();
+        let label = edge.label();
+        let target = edge.target();
+        let width = self.labels.width(label).len();
+        let zeros = [0; 16];
+        let value = match edge.value() {
+            Some(v) => v,
+            None => match zeros.get(..width) {
+                Some(z) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(z@ =~= Seq::new(self.labels.width_of(label).size() as nat, |i: int| 0u8));
+                    }
+                    z
+                }
+                None => return Err(Error::WrongWidth),
+            },
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(value@ == self.edge_from(*edge).3);
+        }
+        let out = match held {
+            Some(h) => {
+                if h.node.index() == source.index()
+                    && h.label.id() == label.id()
+                    && target.index() != source.index()
+                {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        NodeId::lemma_numbered(h.node, source);
+                        Label::lemma_numbered(h.label, label);
+                    }
+                    match h.bucket {
+                        Some(b) => Some(b),
+                        None => self.bucket(source, Key::new(label, Direction::Out)),
+                    }
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        if let (Some(h), Some(out)) = (held, out) {
+            if value.len() != width {
+                return Err(Error::WrongWidth);
+            }
+            let bucket = self.add_beside(h, out, target, value, targets)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|j: int| 0 <= j < targets@.len()
+                    implies (#[trigger] targets@[j] matches Some(x) ==> x.round < round + 1) by {}
+            }
+            return Ok(Held {
+                node: h.node,
+                label: h.label,
+                round: h.round,
+                bucket: Some(bucket),
+            });
+        }
+        self.add_edge_with(source, label, target, value)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.state(source) == old(self).state(source));
+        }
+        Ok(Held {
+            node: source,
+            label,
+            round,
+            bucket: None,
+        })
+    }
+
+    /// Adds an edge out of `h`'s node into `target`, its out half into `out`, `h`'s node's
+    /// bucket of its label, and its in half into the target's bucket at hand if there is one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+            old(self).live(h.node),
+            old(self).holds_bucket(h.node, Key::of(h.label, Direction::Out), out),
+            old(self).targets_ok(h, old(targets)@),
+            target.number() != h.node.number(),
+            value@.len() == old(self).width_of(h.label).size(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(targets)@.len() == TARGETS,
+            match r {
+                Ok(b) => final(self).live(h.node)
+                    && final(self).holds_bucket(h.node, Key::of(h.label, Direction::Out), b)
+                    && final(self).targets_ok(h, final(targets)@)
+                    && final(self).edges() == old(self).edges().insert((h.node.number(), h.label, target.number(), value@)),
+                Err(_) => final(self).edges() == old(self).edges() && final(targets)@ == old(targets)@,
+            },
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::indexing_slicing,
+        reason = "a node number modulo 16 indexes the 16 buckets at hand; Verus proves it"
+    )]
+    fn add_beside(
+        &mut self,
+        h: Held,
+        out: Bucket,
+        target: NodeId,
+        value: &[u8],
+        targets: &mut Targets,
+    ) -> Result<Bucket, Error> {
+        let label = h.label;
+        let into = Key::new(label, Direction::In);
+        let k = (target.index() % TARGETS) as usize;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost out_key = Key::of(label, Direction::Out);
+            let ghost before = *self;
+            let ghost h0 = self.heads@;
+            let ghost sn = h.node.number() as int;
+            let ghost tn = target.number() as int;
+            Key::lemma_of(label, Direction::Out);
+            Key::lemma_of(label, Direction::In);
+            assert(whole(&self.store, &self.labels, h0));
+        }
+        let slot = targets[k];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(targets@[k as int] == slot);
+        }
+        let side = self.side_for(h, target, slot)?;
+        let found_in = match &side {
+            Into::Hand(b) => Some(*b),
+            Into::Read(_, found) => *found,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(sn), Ghost(out_key));
+        let full_out = self.full(Some(out));
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(tn), Ghost(into));
+        let full_in = self.full(found_in);
+        if full_out || full_in {
+            return Err(Error::BucketFull);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = self.store;
+        }
+        let ensured = self.store.ensure(PAGES_PER_EDGE);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_grown(&self.store, &s0, &self.labels, h0);
+            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
+            if let Into::Read(to, _) = &side {
+                to.lemma_read_kept(&self.store, &s0);
+            }
+            assert(self.live(target));
+            assert(has_key(h0, sn, out_key));
+            assert(roomy_kept(&self.store, &s0, h0, h0, sn, key_at(h0, sn, out_key)));
+            if has_key(h0, tn, into) {
+                assert(roomy_kept(&self.store, &s0, h0, h0, tn, key_at(h0, tn, into)));
+            }
+        }
+        ensured?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *self;
+            self.labels.lemma_narrow(label);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(sn), Ghost(out_key));
+        let bucket = self.put_into(out, target, value);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost one = *self;
+            lemma_elsewhere(&self.store, &mid.store, &self.labels, (self.heads@, h0), (sn, out_key), tn, into);
+            assert(edge_of(sn, out_key, (target.number(), value@)) == edge_of(tn, into, (h.node.number(), value@)));
+        }
+        match (found_in, side) {
+            (Some(b), _) => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(tn), Ghost(into));
+                let b = self.put_into(b, h.node, value);
+                targets[k] = Some(Slot {
+                    node: target,
+                    round: h.round,
+                    bucket: b,
+                });
+            }
+            (None, Into::Read(to, _)) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(places(&self.store, tn) == places(&mid.store, tn));
+                    to.lemma_read_kept(&self.store, &mid.store);
+                    assert(is_at(self.heads@, sn, key_at(self.heads@, sn, out_key)));
+                    assert(self.labels.used(self.heads@[sn][key_at(self.heads@, sn, out_key)].spec_key().label_of()));
+                }
+                self.insert_half(to, None, into, h.node, value);
+                targets[k] = None;
+            }
+            (None, Into::Hand(_)) => {}
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_beside(&before, &mid, &one, h, (target, value@, bucket), (old(targets)@, targets@), k as int);
+        }
+        Ok(bucket)
+    }
+
+    /// The bucket of `h`'s label into `target`: the one at hand in `slot` if it is of `h`'s
+    /// round and `target`'s, or else the one found reading `target`'s record.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge_with`] when `target` cannot take the edge.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            sound(&self.store, &self.labels, self.heads@),
+            match slot {
+                Some(x) => x.round == h.round && x.node.number() == target.number()
+                    ==> self.live(x.node) && self.holds_bucket(x.node, Key::of(h.label, Direction::In), x.bucket),
+                None => true,
+            },
+        ensures
+            match r {
+                Ok(Into::Hand(b)) => self.live(target) && self.holds_bucket(target, Key::of(h.label, Direction::In), b),
+                Ok(Into::Read(to, found)) => {
+                    &&& self.live(target)
+                    &&& to.read_from(&self.store)
+                    &&& to.node_of() == target.number()
+                    &&& found matches Some(b) ==> self.holds_bucket(target, Key::of(h.label, Direction::In), b)
+                    &&& found is None ==> !has_key(self.heads@, target.number() as int, Key::of(h.label, Direction::In))
+                        && room_of(self.store.record_bytes(target.number() as int)) >= 1
+                },
+                Err(_) => true,
+            },
+    ))]
+    fn side_for(&self, h: Held, target: NodeId, slot: Option<Slot>) -> Result<Into, Error> {
+        let hand = match slot {
+            Some(x) => {
+                if x.round == h.round && x.node.index() == target.index() {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        NodeId::lemma_numbered(x.node, target);
+                    }
+                    Some(x.bucket)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        if let Some(b) = hand {
+            return Ok(Into::Hand(b));
+        }
+        let Some(to) = Record::read(&self.store, target.index()) else {
+            return Err(Error::UnknownNode);
+        };
+        if to.mark() != 0 {
+            return Err(Self::refused(to.mark()));
+        }
+        let found = self.find_key(&to, Key::new(h.label, Direction::In));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            to.lemma_room(&self.store);
+            to.lemma_mark(&self.store);
+            to.lemma_node(&self.store);
+        }
+        if found.is_none() && !to.has_room_for(1) {
+            return Err(Error::TooManyKeys);
+        }
+        Ok(Into::Read(to, found))
+    }
+
+    /// Puts an edge to `other` carrying `value` in `bucket`, node `n`'s bucket of `key`,
+    /// returning the bucket as it is then. Not inlined, so that inserting into a bucket is
+    /// inlined into one more caller only, which keeps [`Self::add_edge`] as fast as it was.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<int>, Ghost(key): Ghost<Key>
+        requires
+            sound(&old(self).store, &old(self).labels, old(self).heads@),
+            old(self).scratch.ready(),
+            labeled(&old(self).labels, old(self).heads@),
+            0 <= n < old(self).heads@.len(),
+            has_key(old(self).heads@, n, key),
+            bucket == bucket_at(&old(self).store, old(self).heads@, n, key_at(old(self).heads@, n, key)),
+            bucket.roomy_in(&old(self).store),
+            value@.len() == old(self).labels.width_of(key.label_of()).size(),
+            old(self).store.spare() >= 7,
+        ensures
+            final(self).put_half(old(self), n, key, (other.number(), value@)),
+            final(self).store.spare() + 7 >= old(self).store.spare(),
+            final(self).heads@[n].len() == old(self).heads@[n].len(),
+            has_key(final(self).heads@, n, key),
+            r == bucket_at(&final(self).store, final(self).heads@, n, key_at(final(self).heads@, n, key)),
+    ))]
+    #[inline(never)]
+    fn put_into(&mut self, mut bucket: Bucket, other: NodeId, value: &[u8]) -> Bucket {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = self.store;
+            let ghost h1 = self.heads@;
+            let ghost i = key_at(h1, n, key);
+            let ghost width = width_at(&self.labels, h1, n, i);
+            self.lemma_bucket_of(n, key);
+            self.labels.lemma_narrow(key.label_of());
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n), Ghost(width));
+        bucket.insert(&mut self.store, &mut self.scratch, other.index(), value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_took(&self.store, &s1, &self.labels, h1, (n, i), bucket, (other.number(), value@));
+            self.heads@ = edit(h1, n, i, bucket.head_of());
+            lemma_key_at(&self.store, &self.labels, self.heads@, n, i);
+            assert forall|m: int, j: int| is_at(self.heads@, m, j)
+                implies #[trigger] self.labels.used(self.heads@[m][j].spec_key().label_of()) by {
+                assert(is_at(h1, m, j));
+                assert(self.heads@[m][j].spec_key() == h1[m][j].spec_key());
+            }
+        }
+        bucket
+    }
+}
