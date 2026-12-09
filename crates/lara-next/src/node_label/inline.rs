@@ -12,6 +12,9 @@
 //! The proved half: the word [`pack`] writes reads back ([`unpacked`]) as the labels it was given,
 //! and it writes one exactly when they fit ([`fits`]).
 
+use super::NodeLabel;
+#[cfg(verus_keep_ghost)]
+use super::label_numbers;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
@@ -215,9 +218,9 @@ proof fn lemma_word(ls: Seq<u16>, word: u64)
     requires
         is_inline(word),
     ensures
-        final(out)@ == old(out)@ + unpacked(word),
+        label_numbers(final(out)@) == label_numbers(old(out)@) + unpacked(word),
 ))]
-pub(crate) fn unpack(word: u64, out: &mut Vec<u16>) {
+pub(crate) fn unpack(word: u64, out: &mut Vec<NodeLabel>) {
     let n = (word >> 1) & 7;
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -228,7 +231,7 @@ pub(crate) fn unpack(word: u64, out: &mut Vec<u16>) {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(unpacked(word) =~= Seq::<u16>::empty());
-            assert(out@ + unpacked(word) =~= out@);
+            assert(label_numbers(out@) + unpacked(word) =~= label_numbers(out@));
         }
         return;
     }
@@ -242,7 +245,7 @@ pub(crate) fn unpack(word: u64, out: &mut Vec<u16>) {
         lemma2_to64_rest();
         lemma_pow2_pos(w as nat);
         lemma_u64_shl_is_mul(1, w);
-        let ghost start = out@;
+        let ghost start = label_numbers(out@);
         let ghost all = (word / 16) as nat;
     }
     let pw = 1u64 << w;
@@ -262,7 +265,7 @@ pub(crate) fn unpack(word: u64, out: &mut Vec<u16>) {
             all == (word / 16) as nat,
             i <= n,
             x == shifted(all, w as nat, i as nat),
-            out@ == start + unpacked(word).subrange(0, i as int),
+            label_numbers(out@) == start + unpacked(word).subrange(0, i as int),
         decreases n - i,
     ))]
     while i < n {
@@ -276,12 +279,18 @@ pub(crate) fn unpack(word: u64, out: &mut Vec<u16>) {
             assert(unpacked(word)[i as int] == (x % pw % 0x10000) as u16);
             assert(shifted(all, w as nat, (i + 1) as nat) == shifted(all, w as nat, i as nat) / pow2(w as nat));
         }
-        out.push((x % pw % 0x10000) as u16);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = out@;
+        }
+        let label = NodeLabel::new((x % pw % 0x10000) as u16);
+        out.push(label);
         x /= pw;
         i += 1;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(out@ =~= start + unpacked(word).subrange(0, i as int));
+            assert(label_numbers(out@) =~= label_numbers(was).push(label.number()));
+            assert(label_numbers(out@) =~= start + unpacked(word).subrange(0, i as int));
         }
     }
     #[cfg(verus_keep_ghost)]
@@ -294,15 +303,19 @@ pub(crate) fn unpack(word: u64, out: &mut Vec<u16>) {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r matches Some(word) ==> is_inline(word) && unpacked(word) == ls@ && word < 0x100_0000_0000_0000,
-        r is None <==> !fits(ls@),
+        r matches Some(word) ==> is_inline(word) && unpacked(word) == label_numbers(ls@) && word < 0x100_0000_0000_0000,
+        r is None <==> !fits(label_numbers(ls@)),
 ))]
-pub(crate) fn pack(ls: &[u16]) -> Option<u64> {
+pub(crate) fn pack(ls: &[NodeLabel]) -> Option<u64> {
     let n = ls.len();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost ns = label_numbers(ls@);
+    }
     if n == 0 {
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(unpacked(0) =~= ls@);
+            assert(unpacked(0) =~= ns);
         }
         return Some(0);
     }
@@ -311,7 +324,7 @@ pub(crate) fn pack(ls: &[u16]) -> Option<u64> {
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(ls@.len() == n);
+        assert(ns.len() == n);
     }
     let w = SLOT_BITS / n as u64;
     #[cfg(verus_keep_ghost)]
@@ -329,30 +342,31 @@ pub(crate) fn pack(ls: &[u16]) -> Option<u64> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             1 <= n <= MOST_INLINE,
-            n == ls@.len(),
+            n == ns.len(),
+            ns == label_numbers(ls@),
             w == width(n as nat),
             7 <= w <= 52,
             w * n <= 52,
             pw == pow2(w as nat),
             i <= n,
-            acc == packed(ls@.subrange(i as int, n as int), w as nat),
-            forall|j: int| i <= j < n ==> (#[trigger] ls@[j]) < pw,
+            acc == packed(ns.subrange(i as int, n as int), w as nat),
+            forall|j: int| i <= j < n ==> (#[trigger] ns[j]) < pw,
         decreases i,
     ))]
     while i > 0 {
-        let l = u64::from(ls[i - 1]);
+        let l = u64::from(ls[i - 1].id());
         if l >= pw {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(ls@[i - 1] >= pow2(width(ls@.len())));
+                assert(ns[i - 1] >= pow2(width(ns.len())));
             }
             return None;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            let rest = ls@.subrange(i as int, n as int);
+            let rest = ns.subrange(i as int, n as int);
             assert forall|j: int| 0 <= j < rest.len() implies (#[trigger] rest[j]) < pow2(w as nat) by {
-                assert(rest[j] == ls@[i + j]);
+                assert(rest[j] == ns[i + j]);
             }
             lemma_packed_bound(rest, w as nat);
             lemma_pow2_adds((w * rest.len()) as nat, w as nat);
@@ -362,9 +376,9 @@ pub(crate) fn pack(ls: &[u16]) -> Option<u64> {
             assert(acc * pw + l < pow2((w * rest.len() + w) as nat)) by (nonlinear_arith)
                 requires acc < pow2((w * rest.len()) as nat), l < pw,
                     pow2((w * rest.len() + w) as nat) == pow2((w * rest.len()) as nat) * pw;
-            let more = ls@.subrange(i - 1, n as int);
+            let more = ns.subrange(i - 1, n as int);
             assert(more.drop_first() =~= rest);
-            assert(more[0] == ls@[i - 1]);
+            assert(more[0] == ns[i - 1]);
             assert(packed(more, w as nat) == more[0] as nat + pow2(w as nat) * packed(rest, w as nat));
             assert(acc * pw + l == l + pw * acc) by (nonlinear_arith);
             lemma2_to64();
@@ -377,8 +391,8 @@ pub(crate) fn pack(ls: &[u16]) -> Option<u64> {
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(ls@.subrange(0, n as int) =~= ls@);
-        lemma_packed_bound(ls@, w as nat);
+        assert(ns.subrange(0, n as int) =~= ns);
+        lemma_packed_bound(ns, w as nat);
         lemma2_to64();
         lemma2_to64_rest();
         assert(pow2((w * n) as nat) <= pow2(52)) by {
@@ -393,8 +407,8 @@ pub(crate) fn pack(ls: &[u16]) -> Option<u64> {
         assert(acc < pow2(52));
         assert(acc < 0x10_0000_0000_0000);
         assert(2 * n + 16 * acc < 0x100_0000_0000_0000);
-        lemma_word(ls@, (2 * n + 16 * acc) as u64);
-        assert(fits(ls@));
+        lemma_word(ns, (2 * n + 16 * acc) as u64);
+        assert(fits(ns));
     }
     Some(2 * n as u64 + 16 * acc)
 }

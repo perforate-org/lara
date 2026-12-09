@@ -154,7 +154,7 @@ impl<M: Memory> Graph<M> {
             self.inv(),
             self.nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
-            self.keeps_states(old(self)),
+            self.keeps_nodes(old(self)),
             self.drained(old(self), v),
             v.number() < self.nodes(),
             self.state(v) == NodeState::Deleting,
@@ -211,7 +211,7 @@ impl<M: Memory> Graph<M> {
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
             final(self).drained(old(self), v),
             final(self).state(v) == NodeState::Deleting,
             r < left,
@@ -237,7 +237,7 @@ impl<M: Memory> Graph<M> {
             self.inv(),
             self.nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
-            self.keeps_states(old(self)),
+            self.keeps_nodes(old(self)),
             self.drained(old(self), v),
             v.number() < self.nodes(),
             self.state(v) == NodeState::Deleting,
@@ -325,6 +325,12 @@ impl<M: Memory> Graph<M> {
             assert(gone(&self.store, n) ==> state == NodeState::Deleted);
             assert(old(self).edges() == half(&s0, &self.labels, heads, Direction::Out));
             lemma_alive_marked(&self.store, &s0, &self.labels, heads, n);
+            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] word_of(&self.store, m) == word_of(&s0, m) by {
+                if m == n {
+                    assert(tail_of(&self.store, m).subrange(1, 8) =~= tail_of(&s0, m).subrange(1, 8));
+                }
+            }
+            lemma_rise_kept(&self.store, &s0);
         }
     }
 

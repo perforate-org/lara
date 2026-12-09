@@ -18,6 +18,8 @@ use crate::record::{
 };
 use crate::store::{NODE_RECORD, Store};
 #[cfg(verus_keep_ghost)]
+use crate::le::lemma_u64_zero;
+#[cfg(verus_keep_ghost)]
 use crate::store::{Saved, Span, view};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -215,9 +217,17 @@ impl<M: Memory> Graph<M> {
         NodeState::of_mark(mark_of(&self.store, node.number() as int))
     }
 
-    /// Every node of `before` is where it was in its life.
-    pub open spec fn keeps_states(&self, before: &Self) -> bool {
-        forall|n: NodeId| n.number() < before.nodes() ==> #[trigger] self.state(n) == before.state(n)
+    /// Node `node`'s labels, in rising order.
+    pub closed spec fn labels_of(&self, node: NodeId) -> Seq<u16> {
+        node_labels(&self.store, node.number() as int)
+    }
+
+    /// Every node of `before` is where it was in its life and has the labels it had.
+    pub open spec fn keeps_nodes(&self, before: &Self) -> bool {
+        forall|n: NodeId|
+            #![trigger self.state(n)]
+            #![trigger self.labels_of(n)]
+            n.number() < before.nodes() ==> self.state(n) == before.state(n) && self.labels_of(n) == before.labels_of(n)
     }
 
     /// No edge has a deleted end.
@@ -390,6 +400,7 @@ impl<M: Memory> Graph<M> {
                 assert(was.used(heads[n][i].spec_key().label_of()));
             }
             lemma_alive_same((&store, &labels, heads), (&before, &was, heads));
+            lemma_rise_same(&store, &before);
         }
         #[cfg(verus_keep_ghost_body)]
         proof_with! {heads: Ghost(heads)}
@@ -437,6 +448,7 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             lemma_store_kept(&store, &s0, &labels, heads@);
             lemma_alive_same((&store, &labels, heads@), (&s0, &labels, heads@));
+            lemma_rise_same(&store, &s0);
             let ghost snapshot = store;
             let ghost table = labels;
         }
@@ -505,7 +517,7 @@ impl<M: Memory> Graph<M> {
             r matches Ok(id) ==> id.number() == old(self).nodes() && final(self).nodes() == old(self).nodes() + 1
                 && final(self).state(id) == NodeState::Live,
             r is Err ==> final(self).nodes() == old(self).nodes(),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
     ))]
     pub fn add_node(&mut self) -> Result<NodeId, Error> {
         #[cfg(verus_keep_ghost)]
@@ -520,6 +532,7 @@ impl<M: Memory> Graph<M> {
                 proof! {
                     lemma_store_kept(&self.store, &s0, &self.labels, self.heads@);
                     lemma_alive_same((&self.store, &self.labels, self.heads@), (&s0, &self.labels, self.heads@));
+                    lemma_rise_same(&self.store, &s0);
                 }
                 return Err(e);
             }
@@ -548,6 +561,12 @@ impl<M: Memory> Graph<M> {
             let h0 = self.heads@;
             self.heads@ = h0.push(Seq::empty());
             lemma_alive_same((&self.store, &self.labels, self.heads@), (&s0, &self.labels, h0));
+            assert forall|n: int| 0 <= n < s0.nodes() implies #[trigger] word_of(&self.store, n) == word_of(&s0, n) by {
+                assert(tail_of(&self.store, n) == tail_of(&s0, n));
+            }
+            assert(tail_of(&self.store, id as int).subrange(1, 8).push(0) =~= Seq::new(8, |i: int| 0u8));
+            lemma_u64_zero();
+            lemma_rise_kept(&self.store, &s0);
             assert forall|n: int, i: int| is_at(self.heads@, n, i)
                 implies #[trigger] self.labels.used(self.heads@[n][i].spec_key().label_of()) by {
                 assert(n < h0.len());
@@ -573,7 +592,7 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> final(self).edges() == old(self).edges().insert((source.number(), label, target.number(),
                 Seq::new(old(self).width_of(label).size() as nat, |i: int| 0u8))),
             r is Err ==> final(self).edges() == old(self).edges(),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
             old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
     ))]
     pub fn add_edge(&mut self, source: NodeId, label: Label, target: NodeId) -> Result<(), Error> {
@@ -611,7 +630,7 @@ impl<M: Memory> Graph<M> {
             r is Err ==> final(self).edges() == old(self).edges(),
             value@.len() != old(self).width_of(label).size() ==> r == Err::<(), Error>(Error::WrongWidth),
             source.number() >= old(self).nodes() || target.number() >= old(self).nodes() ==> r is Err,
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
             old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
     ))]
     pub fn add_edge_with(
@@ -708,13 +727,14 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) by {
-                assert(mark_of(&sb, m) == mark_of(&s0, m));
-                assert(mark_of(&sc, m) == mark_of(&sb, m));
+            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
+                assert(mark_of(&sb, m) == mark_of(&s0, m) && tail_of(&sb, m) == tail_of(&s0, m));
+                assert(mark_of(&sc, m) == mark_of(&sb, m) && tail_of(&sc, m) == tail_of(&sb, m));
             }
             from.lemma_mark(&s0);
             to.lemma_mark(&s0);
             lemma_alive_added(&self.store, &s0, &l0, h0, (source.number(), label, target.number(), value@));
+            lemma_rise_same(&self.store, &s0);
         }
         Ok(())
     }
@@ -845,7 +865,7 @@ impl<M: Memory> Graph<M> {
                 && final(self).edges() == old(self).edges().remove((source.number(), label, target.number(), v)),
             !r ==> final(self).edges() == old(self).edges(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
     pub fn remove_edge(&mut self, source: NodeId, label: Label, target: NodeId) -> bool {
@@ -875,7 +895,7 @@ impl<M: Memory> Graph<M> {
                     .insert((source.number(), label, target.number(), value@)),
             r != Ok::<bool, Error>(true) ==> final(self).edges() == old(self).edges(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
     pub fn set_edge_value(
@@ -911,7 +931,7 @@ impl<M: Memory> Graph<M> {
                     edit.1.after((source.number(), label, target.number(), v))),
             !r ==> final(self).edges() == old(self).edges(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
     #[expect(
@@ -1015,11 +1035,12 @@ impl<M: Memory> Graph<M> {
             assert(old(self).labels == self.labels);
             assert(old(self).edges().count(x) > 0);
             assert(self.edges() == swapped(old(self).edges(), x, change.after(x)));
-            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) by {
-                assert(mark_of(&s1, m) == mark_of(&s0, m));
+            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
+                assert(mark_of(&s1, m) == mark_of(&s0, m) && tail_of(&s1, m) == tail_of(&s0, m));
             }
             lemma_ends_swapped(old(self).edges(), x, change.after(x));
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
+            lemma_rise_same(&self.store, &s0);
         }
         true
     }
@@ -1365,7 +1386,7 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> final(self).width_of(label) == width,
             r is Err ==> final(self).width_of(label) == old(self).width_of(label),
             forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
     ))]
     pub fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
         #[cfg(verus_keep_ghost)]
@@ -1389,8 +1410,9 @@ impl<M: Memory> Graph<M> {
             assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] self.labels.used(heads[n][i].spec_key().label_of()) by {
                 assert(l0.used(heads[n][i].spec_key().label_of()));
             }
-            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) by {}
+            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {}
             lemma_alive_same((&self.store, &self.labels, heads), (&s0, &l0, heads));
+            lemma_rise_same(&self.store, &s0);
         }
         declared
     }
@@ -1405,7 +1427,7 @@ impl<M: Memory> Graph<M> {
             final(self).heads@ == old(self).heads@,
             final(self).nodes() == old(self).nodes(),
             final(self).edges() == old(self).edges(),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
             area_grown(&final(self).store, &old(self).store),
             forall|l: Label| #[trigger] final(self).labels.width_of(l) == old(self).labels.width_of(l),
             forall|l: Label| #[trigger] final(self).labels.used(l) == old(self).labels.used(l),
@@ -1757,8 +1779,8 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_took(&self.store, &s1, &self.labels, h1, (n, i), bucket, (other.number(), value@));
-            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) by {
-                assert(mark_of(&s1, m) == mark_of(&s0, m));
+            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
+                assert(mark_of(&s1, m) == mark_of(&s0, m) && tail_of(&s1, m) == tail_of(&s0, m));
             }
             self.heads@ = edit(h1, n, i, bucket.head_of());
             if found is None {

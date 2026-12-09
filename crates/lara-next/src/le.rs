@@ -104,6 +104,17 @@ pub(crate) proof fn lemma_u64()
     }
 }
 
+/// Eight zero bytes spell 0.
+pub(crate) proof fn lemma_u64_zero()
+    ensures
+        u64_of(Seq::new(8, |i: int| 0u8)) == 0,
+{
+    let s = Seq::new(8, |i: int| 0u8);
+    assert(s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 && s[6] == 0 && s[7] == 0);
+    assert((0u8 as u64) | (0u8 as u64) << 8 | (0u8 as u64) << 16 | (0u8 as u64) << 24
+        | (0u8 as u64) << 32 | (0u8 as u64) << 40 | (0u8 as u64) << 48 | (0u8 as u64) << 56 == 0) by (bit_vector);
+}
+
 } // verus!
 
 /// The `u32` that `bytes` spell.

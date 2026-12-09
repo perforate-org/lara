@@ -69,18 +69,19 @@ impl<M: Memory> Graph<M> {
         ensures
             self.inv(),
             self.edges() == before.edges().remove(x),
-            self.keeps_states(before),
+            self.keeps_nodes(before),
             self.nodes() == before.nodes(),
     {
         let (s0, h0) = (before.store, before.heads@);
         assert(half(&s0, &self.labels, h0, Direction::Out) == half(&s0, &self.labels, h0, Direction::In));
         assert(self.edges() == before.edges().remove(x));
-        assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) by {
-            assert(mark_of(mid, m) == mark_of(&s0, m));
+        assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
+            assert(mark_of(mid, m) == mark_of(&s0, m) && tail_of(mid, m) == tail_of(&s0, m));
         }
         assert(before.edges().count(x) > 0);
         lemma_ends_swapped(before.edges(), x, None);
         lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
+        lemma_rise_same(&self.store, &s0);
         assert forall|n: NodeId| n.number() < before.nodes() implies #[trigger] self.state(n) == before.state(n) by {
             assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
         }
@@ -121,7 +122,7 @@ impl<M: Memory> Graph<M> {
                 && (x.0 == ends.0.number() || x.2 == ends.0.number()),
             !r.0 ==> final(self).edges() == old(self).edges(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
             near_in(&final(self).store, &final(self).labels, final(self).heads@, ends.0.number() as int, ends.1, r.1.0),
             far_in(&final(self).store, &final(self).labels, final(self).heads@, flipped(ends.1), r.1.1),
@@ -202,7 +203,13 @@ impl<M: Memory> Graph<M> {
                     self.lemma_bucket_of(t, far_key);
                     let es = bucket_at(&self.store, self.heads@, t, key_at(self.heads@, t, far_key)).edges_in(&self.store, w);
                     let k = choose|k: int| 0 <= k < es.len() && es[k] == (v.number(), was@);
-                    assert(!want.admits(es[k], v.number()));
+                    assert(t == u.number() as int);
+                    let b = bucket_at(&self.store, self.heads@, u.number() as int, key_at(self.heads@, u.number() as int, far_key));
+                    assert(b.edges_in(&self.store, w)[k] == es[k]);
+                    assert(0 <= k < b.edges_in(&self.store, w).len());
+                    assert(forall|k2: int| 0 <= k2 < b.edges_in(&self.store, w).len()
+                        ==> !want.admits(#[trigger] b.edges_in(&self.store, w)[k2], v.number()));
+                    assert(!want.admits(b.edges_in(&self.store, w)[k], v.number()));
                 }
             }
             return (true, (None, None));
