@@ -20,6 +20,7 @@ use crate::node::listed::listed;
 mod bits;
 mod grow;
 mod slots;
+mod write;
 
 use crate::store::Store;
 use crate::store::le;
