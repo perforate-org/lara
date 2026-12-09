@@ -5,6 +5,7 @@ use super::super::Graph;
 use super::super::indexed::{has_label, with_label};
 #[cfg(verus_keep_ghost)]
 use super::super::model::node_labels;
+use crate::bucket::read::BUFFER;
 use crate::edge::NodeId;
 use crate::node::label::NodeLabel;
 use crate::node::postings::Among;
@@ -70,9 +71,16 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.store.lemma_most_nodes();
         }
+        let mut buffer = self.buffer.take();
+        if buffer.len() != BUFFER {
+            buffer.resize(BUFFER, 0);
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(log));
-        let r = self.postings.visit(&self.store, &among, &mut f);
+        let r = self
+            .postings
+            .visit(&self.store, &among, buffer.as_mut_slice(), &mut f);
+        self.buffer.put(buffer);
         #[cfg(verus_keep_ghost)]
         proof! {
             let l = label.number();

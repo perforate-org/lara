@@ -104,8 +104,9 @@ spec fn narrowed_to(ls: Seq<u16>, x: u16, b: Between) -> bool {
 
 } // verus!
 
-/// Where `x` is among the `count` rising values at `at` held aside, or would go: a binary search,
-/// two bytes read at each step, down to at most eight, then those read at once.
+/// Where `x` is among the `count` rising values at `at` held aside, or would go: past the last,
+/// as when nodes are added in order, else a binary search, two bytes read at each step, down to
+/// at most eight, then those read at once.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>
     requires
@@ -117,6 +118,29 @@ spec fn narrowed_to(ls: Seq<u16>, x: u16, b: Between) -> bool {
         r is Found <==> listed(span.bytes(), count as nat).contains(x),
 ))]
 pub(crate) fn seek<M: Memory>(store: &Store<M>, at: u64, count: u64, x: u16) -> Seek {
+    if count > 8 {
+        let mut two = [0; 2];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(span));
+        store.read_aside(at + 2 * (count - 1), &mut two);
+        let last = le::u16_at(&two, 0);
+        if last < x {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let ls = listed(span.bytes(), count as nat);
+                let k = count - 1;
+                assert(two@ =~= span.bytes().subrange(2 * k as int, 2 * k + 2));
+                assert(window(two@, 0, 2) =~= two@);
+                assert(last == ls[k as int]);
+                assert forall|j: int| 0 <= j < count implies #[trigger] ls[j] < x by {
+                    if j < k {
+                        assert(ls[j] < ls[k as int]);
+                    }
+                }
+            }
+            return Seek::Missing(count);
+        }
+    }
     #[cfg(verus_keep_ghost)]
     proof_with!(Tracked(span));
     let narrowed = narrow(store, at, count, x);
