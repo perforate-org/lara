@@ -1,6 +1,7 @@
 //! Node labels: each node's set of them, kept in its record while they fit (see `inline`).
 
 pub(crate) mod inline;
+pub(crate) mod spill;
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
