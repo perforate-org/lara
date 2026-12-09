@@ -26,6 +26,7 @@ use header::field;
 use lara_graph::Memory;
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
+pub(crate) use pages::PageId;
 use pages::{MAX_PAGES, Pages};
 pub(crate) use slabs::Class;
 use slabs::Slabs;
@@ -39,7 +40,7 @@ use vstd::resource::Loc;
 use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
-use span::Span;
+pub(crate) use span::Span;
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::bytes_of;
 #[cfg(verus_keep_ghost)]
@@ -680,6 +681,93 @@ impl<M: Memory> Store<M> {
             self.pages.lemma_keeps(&before, &self.header, &before_bytes, &self.bytes);
             self.nodes.lemma_keeps(&before, &self.header);
             self.slabs.lemma_keeps(&before, &self.header);
+        }
+    }
+
+    /// Takes a page for the graph to hold aside from the bytes it owns: its token is handed out,
+    /// for [`Self::read_aside`] and [`Self::write_aside`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> page: Tracked<Span>
+        requires
+            old(self).wf(),
+            old(self).spare() >= 1,
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() + 1 == old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            r.id() != 0,
+            page@.id() == old(self).id(),
+            page@.start() == r.id() * PAGE,
+            page@.bytes().len() == PAGE,
+    ))]
+    pub(crate) fn take_page(&mut self) -> PageId {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.header;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+        let page = self.pages.take(&mut self.bytes, &mut self.header);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
+            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
+            self.nodes.lemma_keeps(&before, &self.header);
+            self.slabs.lemma_keeps(&before, &self.header);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(span));
+        page
+    }
+
+    /// Fills `buf` with the bytes at `offset` of a page held aside, whose token is `span`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&Span>
+        requires
+            self.wf(),
+            span.id() == self.id(),
+            span.covers(offset as int, old(buf)@.len() as int),
+        ensures
+            final(buf)@ == span.at(offset as int, old(buf)@.len() as int),
+    ))]
+    pub(crate) fn read_aside(&self, offset: u64, buf: &mut [u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(span));
+        self.bytes.read(offset, buf);
+    }
+
+    /// Writes `data` at `offset` of a page held aside, whose token is `span`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
+        requires
+            old(self).wf(),
+            old(span).id() == old(self).id(),
+            old(span).covers(offset as int, data@.len() as int),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() == old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            final(span).id() == old(span).id(),
+            final(span).start() == old(span).start(),
+            final(span).bytes() == written(old(span).bytes(), offset - old(span).start(), data@),
+    ))]
+    pub(crate) fn write_aside(&mut self, offset: u64, data: &[u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before_bytes = self.bytes;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(span));
+        self.bytes.write(offset, data);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.pages.lemma_keeps(&self.header, &self.header, &before_bytes, &self.bytes);
         }
     }
 

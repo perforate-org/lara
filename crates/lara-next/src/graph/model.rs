@@ -3,12 +3,12 @@
 
 use crate::bucket::{Bucket, FULL, Head, Held, Place, Spot, changed, in_place, sits, stored};
 use crate::edge::{Direction, Key, Label, MAX_WIDTH, Width};
-use crate::labels::Labels;
+use crate::labels::{Labels, area_grown};
 use crate::node::NodeState;
 use crate::record::{
-    MARK, RECORD, bytes_at, contents, entry_ok, fresh_list, in_list, kept_apart, lemma_place,
-    lemma_places_apart, lemma_places_kept, lemma_same_front, lemma_tidy, list_ok, made, places,
-    same_front, tidy, width_for,
+    MARK, RECORD, Record, bytes_at, contents, entry_ok, fresh_list, in_list, kept_apart,
+    lemma_place, lemma_places_apart, lemma_places_kept, lemma_same_front, lemma_tidy, list_ok,
+    made, places, same_front, tidy, width_for,
 };
 use crate::store::{NODE_RECORD, Store};
 use vstd::multiset::Multiset;
@@ -1748,6 +1748,36 @@ pub(super) proof fn lemma_labels_kept<M>(store: &Store<M>, after: &Labels, befor
     assert(half(store, after, heads, Direction::In) == half(store, before, heads, Direction::In));
 }
 
+/// A whole graph stays whole, with the same edges, over a store with only its label area written
+/// and pages held aside taken, and a label table giving every label the width and use it gave.
+pub(super) proof fn lemma_relabeled<M>(after: (&Store<M>, &Labels), before: (&Store<M>, &Labels), heads: Seq<Seq<Head>>)
+    requires
+        whole(before.0, before.1, heads),
+        area_grown(after.0, before.0),
+        after.1.wf(),
+        forall|l: Label| #[trigger] after.1.width_of(l) == before.1.width_of(l),
+        forall|l: Label| #[trigger] after.1.used(l) == before.1.used(l),
+    ensures
+        whole(after.0, after.1, heads),
+        marks_kept(after.0, before.0),
+        half(after.0, after.1, heads, Direction::Out) == half(before.0, before.1, heads, Direction::Out),
+        half(after.0, after.1, heads, Direction::In) == half(before.0, before.1, heads, Direction::In),
+{
+    let (store, labels) = (after.0, after.1);
+    assert forall|i: int| 0 <= i < before.0.nodes() implies same_front(#[trigger] store.record_bytes(i), before.0.record_bytes(i)) by {
+        assert(store.record_bytes(i) == before.0.record_bytes(i));
+    }
+    lemma_store_kept(store, before.0, before.1, heads);
+    assert forall|m: int, j: int| is_at(heads, m, j)
+        implies #[trigger] width_at(labels, heads, m, j) == width_at(before.1, heads, m, j) by {}
+    lemma_labels_kept(store, labels, before.1, heads);
+    assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] labels.used(heads[n][i].spec_key().label_of()) by {
+        assert(before.1.used(heads[n][i].spec_key().label_of()));
+    }
+    assert forall|m: int| 0 <= m < before.0.nodes() implies #[trigger] mark_of(store, m) == mark_of(before.0, m) by {}
+    lemma_alive_same((store, labels, heads), (before.0, before.1, heads));
+}
+
 /// A store with a node more, whose record names no heads, and the rest kept, holds the graph
 /// with that node, without edges.
 pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
@@ -2248,5 +2278,55 @@ proof fn lemma_rows_lens(f: spec_fn(int, int) -> Multiset<Edge>, a: spec_fn(int)
         assert(a(k - 1) == b(k - 1));
     }
 }
+
+/// A store that keeps every node's record keeps the graph, the records `ends` read, and the
+/// buckets of `keys` with their room.
+pub(super) proof fn lemma_ends_kept<M>(
+    stores: (&Store<M>, &Store<M>),
+    labels: &Labels,
+    heads: Seq<Seq<Head>>,
+    ends: (&Record, &Record),
+    keys: ((int, Key), (int, Key)),
+)
+    requires
+        sound(stores.1, labels, heads),
+        stores.0.wf(),
+        stores.0.owned() == stores.1.owned(),
+        stores.0.nodes() == stores.1.nodes(),
+        forall|i: int| #[trigger] stores.0.spec_record_at(i) == stores.1.spec_record_at(i),
+        forall|i: int| 0 <= i < stores.1.nodes() ==> #[trigger] stores.0.record_bytes(i) == stores.1.record_bytes(i),
+        ends.0.read_from(stores.1),
+        ends.1.read_from(stores.1),
+    ensures
+        sound(stores.0, labels, heads),
+        half(stores.0, labels, heads, Direction::Out) == half(stores.1, labels, heads, Direction::Out),
+        half(stores.0, labels, heads, Direction::In) == half(stores.1, labels, heads, Direction::In),
+        ends.0.read_from(stores.0),
+        ends.1.read_from(stores.0),
+        has_key(heads, keys.0.0, keys.0.1) ==> roomy_kept(stores.0, stores.1, heads, heads, keys.0.0, key_at(heads, keys.0.0, keys.0.1))
+            && bucket_at(stores.0, heads, keys.0.0, key_at(heads, keys.0.0, keys.0.1))
+                == bucket_at(stores.1, heads, keys.0.0, key_at(heads, keys.0.0, keys.0.1)),
+        has_key(heads, keys.1.0, keys.1.1) ==> roomy_kept(stores.0, stores.1, heads, heads, keys.1.0, key_at(heads, keys.1.0, keys.1.1))
+            && bucket_at(stores.0, heads, keys.1.0, key_at(heads, keys.1.0, keys.1.1))
+                == bucket_at(stores.1, heads, keys.1.0, key_at(heads, keys.1.0, keys.1.1)),
+        forall|m: int| 0 <= m < stores.1.nodes() ==> #[trigger] mark_of(stores.0, m) == mark_of(stores.1, m),
+{
+    let (after, before) = stores;
+    assert forall|i: int| 0 <= i < before.nodes() implies same_front(#[trigger] after.record_bytes(i), before.record_bytes(i)) by {
+        assert(after.record_bytes(i) == before.record_bytes(i));
+    }
+    lemma_store_kept(after, before, labels, heads);
+    ends.0.lemma_node(before);
+    ends.1.lemma_node(before);
+    ends.0.lemma_read_kept(after, before);
+    ends.1.lemma_read_kept(after, before);
+    if has_key(heads, keys.0.0, keys.0.1) {
+        assert(is_at(heads, keys.0.0, key_at(heads, keys.0.0, keys.0.1)));
+    }
+    if has_key(heads, keys.1.0, keys.1.1) {
+        assert(is_at(heads, keys.1.0, key_at(heads, keys.1.0, keys.1.1)));
+    }
+}
+
 
 } // verus!

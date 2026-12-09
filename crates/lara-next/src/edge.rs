@@ -4,9 +4,9 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// How many labels a graph can name: the header's label table has a byte for each.
+/// How many labels a graph can name: every `u16`. The label table has a byte for each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub const LABELS: u16 = 2048;
+pub const LABELS: u32 = 1 << 16;
 
 /// The widest value an edge can carry, in bytes. Wider properties belong in the key-value store
 /// beside the graph.
@@ -41,36 +41,30 @@ impl NodeId {
     }
 }
 
-/// An edge label, below [`LABELS`].
+/// An edge label, one of [`LABELS`].
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Label(u16);
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Label {
-    /// The label numbered `id`, if it is below [`LABELS`].
+    /// The label numbered `id`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r matches Some(l) ==> l.number() == id,
-            r is Some <==> id < LABELS,
+            r.number() == id,
     ))]
     #[must_use]
-    pub const fn new(id: u16) -> Option<Self> {
-        if id < LABELS { Some(Self(id)) } else { None }
+    pub const fn new(id: u16) -> Self {
+        Self(id)
     }
 
     /// The label's number.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.number(),
-            r < LABELS,
     ))]
     #[must_use]
     pub const fn id(self) -> u16 {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            use_type_invariant(&self);
-        }
         self.0
     }
 
@@ -214,13 +208,8 @@ impl Key {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.label_of(),
-            r.number() < LABELS,
     ))]
     pub(crate) const fn label(self) -> Label {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            use_type_invariant(&self.label);
-        }
         self.label
     }
 
@@ -267,12 +256,6 @@ impl Label {
     /// The label's number.
     pub closed spec fn number(self) -> u16 {
         self.0
-    }
-
-    /// A label is below [`LABELS`].
-    #[verifier::type_invariant]
-    closed spec fn below(self) -> bool {
-        self.0 < LABELS
     }
 
     /// Labels with the same number are the same.

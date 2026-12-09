@@ -1,7 +1,9 @@
 //! A head's bytes.
 //!
 //! Three bytes name the bucket: the label (two bytes), then the direction (bit 0), the tier (bits
-//! 1 and 2) and an inline bucket's count (bits 3 to 7). The rest is the tier's:
+//! 1 and 2) and an inline bucket's count (bits 3 to 7). An inline bucket holds at most five
+//! edges, so bits 6 and 7 are 0 in every head written: they are left for two more bits of the
+//! label, should labels outgrow a `u16`. The rest is the tier's:
 //!
 //! - inline: the targets and values, 20 bytes in a full slot, 8 in a compact one;
 //! - array: the count (two bytes), the class (one) and the extent's offset in 16-byte units
@@ -11,8 +13,6 @@
 use super::{Head, Tier, page_of};
 #[cfg(verus_keep_ghost)]
 use super::{Held, page_spec};
-#[cfg(verus_keep_ghost)]
-use crate::edge::LABELS;
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Direction, Key, Label, Width};
@@ -250,12 +250,10 @@ impl Head {
         }
     }
 
-    /// Whether the head is one `slot` holds: a label below [`LABELS`], an inline count and data
-    /// that fit, an array's class and 16-byte aligned offset below 2^44, a hub's page-aligned
+    /// Whether the head is one `slot` holds: an inline count and data that fit, an array's class and 16-byte aligned offset below 2^44, a hub's page-aligned
     /// directory below 2^32 pages.
     pub(crate) closed spec fn fits(self, slot: Slot) -> bool {
-        &&& self.key.label_of().number() < LABELS
-        &&& match self.tier {
+                &&& match self.tier {
             Tier::Inline { count, data } => {
                 &&& count as int <= slot.room() / 4
                 &&& forall|i: int| slot.room() <= i < 20 ==> data[i] == 0
@@ -398,10 +396,9 @@ impl Head {
     {
     }
 
-    /// The head is an empty bucket's, of a label below [`LABELS`].
+    /// The head is an empty bucket's.
     pub(crate) closed spec fn blank(self) -> bool {
-        &&& self.key.label_of().number() < LABELS
-        &&& self.tier matches Tier::Inline { count, data } && count == 0
+                &&& self.tier matches Tier::Inline { count, data } && count == 0
             && forall|i: int| 0 <= i < 20 ==> data@[i] == 0
     }
 
@@ -420,7 +417,6 @@ impl Head {
     /// The empty head of `key` fits and is laid out in any slot, and holds nothing.
     pub(in crate::bucket) proof fn lemma_empty(self, slot: Slot, width: Width)
         requires
-            self.key.label_of().number() < LABELS,
             self.tier matches Tier::Inline { count, data } && count == 0
                 && forall|i: int| 0 <= i < 20 ==> data@[i] == 0,
         ensures
@@ -502,8 +498,7 @@ impl Head {
             self.tier matches Tier::Inline { count, data } && {
                 let values = slot.values_at(width.size() as int);
                 &&& self.fits(slot) <==> {
-                    &&& self.key.label_of().number() < LABELS
-                    &&& count as int <= slot.room() / 4
+                                        &&& count as int <= slot.room() / 4
                     &&& forall|i: int| slot.room() <= i < 20 ==> data[i] == 0
                 }
                 &&& self.laid(slot, width) <==> count * (4 + width.size()) <= slot.room()
@@ -526,8 +521,7 @@ impl Head {
         ensures
             self.spec_key() == self.key,
             self.tier matches Tier::Array { class, at, .. } && (self.fits(slot) <==> {
-                &&& self.key.label_of().number() < LABELS
-                &&& class.valid()
+                                &&& class.valid()
                 &&& at % 16 == 0
                 &&& at / 16 < 0x100_0000_0000
             }),
@@ -544,8 +538,7 @@ impl Head {
         ensures
             self.spec_key() == self.key,
             self.tier matches Tier::Hub { directory, .. } && (self.fits(slot) <==> {
-                &&& self.key.label_of().number() < LABELS
-                &&& directory % PAGE == 0
+                                &&& directory % PAGE == 0
                 &&& directory / PAGE <= u32::MAX as u64
             }),
             forall|width: Width| #[trigger] self.laid(slot, width),
@@ -558,7 +551,6 @@ impl Head {
 proof fn lemma_held(slot: Slot, bytes: Seq<u8>)
     ensures
         (exists|h: Head| h.fits(slot) && h.written(slot, bytes)) ==> {
-            &&& u16_of(bytes.subrange(0, 2)) < LABELS
             &&& (bytes[2] >> 1) & 3 != 0
             &&& (bytes[2] >> 1) & 3 == INLINE ==> bytes[2] >> 3 <= slot.room() / 4
             &&& (bytes[2] >> 1) & 3 != INLINE ==> bytes[2] >> 3 == 0
@@ -824,7 +816,7 @@ impl Head {
             le::lemma_u40();
             lemma_held(slot, bytes@);
         }
-        let label = Label::new(le::u16_at(bytes, 0))?;
+        let label = Label::new(le::u16_at(bytes, 0));
         let flags = *bytes.get(2)?;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1004,7 +996,7 @@ mod tests {
     use super::*;
 
     fn key(label: u16, direction: Direction) -> Key {
-        Key::new(Label::new(label).unwrap(), direction)
+        Key::new(Label::new(label), direction)
     }
 
     #[test]

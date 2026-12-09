@@ -162,6 +162,7 @@ impl<M: Memory> Graph<M> {
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
+            final(self).store.id() == old(self).store.id(),
             labeled(&final(self).labels, final(self).heads@),
             without(half(&final(self).store, &final(self).labels, final(self).heads@, at.1.direction_of()),
                 half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()), ends),
@@ -229,6 +230,7 @@ impl<M: Memory> Graph<M> {
             removed > 0 ==> exists|x: Edge| between(x, ends.0, ends.1, ends.2) && #[trigger] half(&s0, &labels, h0, d).count(x) > 0,
             marks_kept(&self.store, &s0),
             self.store.nodes() == s0.nodes(),
+            self.store.id() == s0.id(),
         ensures
             forall|x: Edge| between(x, ends.0, ends.1, ends.2)
                 ==> #[trigger] half(&self.store, &self.labels, self.heads@, d).count(x) == 0,
