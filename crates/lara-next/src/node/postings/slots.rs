@@ -3,13 +3,13 @@
 
 #[cfg(verus_keep_ghost)]
 use super::{u32_in, u64_in};
-use crate::store::{PageId, Store, le};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::aside_written;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, lemma_u64, lemma_zeros, u32_bytes, u64_bytes};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, Span, lemma_written_inside, lemma_written_outside, written};
+use crate::store::{PageId, Store, le};
 use alloc::vec;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]

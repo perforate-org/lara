@@ -22,6 +22,8 @@ mod bits;
 mod grow;
 mod remove;
 mod slots;
+#[cfg(verus_keep_ghost)]
+pub(crate) use slots::aside_kept;
 mod write;
 
 use crate::store::Store;
@@ -34,9 +36,9 @@ use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
-use vstd::set_lib::set_int_range;
-#[cfg(verus_keep_ghost)]
 use vstd::resource::Loc;
+#[cfg(verus_keep_ghost)]
+use vstd::set_lib::set_int_range;
 
 /// Labels per directory page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -196,6 +198,92 @@ impl Postings {
         &&& self.lists@ == other.lists@
     }
 
+    /// The root page's offset, or 0.
+    pub(crate) closed spec fn root_of(&self) -> u64 {
+        self.root
+    }
+
+    /// The tokens of the pages, and of the lists and bitmaps.
+    pub(crate) closed spec fn parts(&self) -> (Map<int, Span>, Map<int, Span>) {
+        (self.pages@, self.lists@)
+    }
+
+    /// Postings of the same root and tokens are the same postings.
+    pub(crate) proof fn lemma_same_parts<M>(&self, other: &Self, store: &Store<M>)
+        requires
+            self.root_of() == other.root_of(),
+            self.parts() == other.parts(),
+        ensures
+            self.wf(store) == other.wf(store),
+            forall|l: int, n: int| #[trigger] self.has(l, n) == other.has(l, n),
+            forall|l: int| #[trigger] self.spec_count(l) == other.spec_count(l),
+    {
+        assert(self.pages@ == other.pages@);
+        assert(self.lists@ == other.lists@);
+        assert(self.root_bytes() == other.root_bytes());
+        assert forall|d: int| #[trigger] self.dir_id(d) == other.dir_id(d) by {}
+        assert forall|l: int, k: int| #[trigger] self.cell(l, k) == other.cell(l, k) by {
+            assert(self.dir_id(l / 64) == other.dir_id(l / 64));
+        }
+        assert forall|l: int, c: int| #[trigger] self.entry(l, c) == other.entry(l, c) by {
+            assert(self.cell(l, 1 + c / 512) == other.cell(l, 1 + c / 512));
+        }
+        assert forall|l: int, n: int| #[trigger] self.has(l, n) == other.has(l, n) by {
+            assert(self.entry(l, n / 32768) == other.entry(l, n / 32768));
+        }
+        assert forall|l: int| #[trigger] self.spec_count(l) == other.spec_count(l) by {
+            assert(self.cell(l, 0) == other.cell(l, 0));
+        }
+        let id = store.id();
+        assert forall|d: int| #[trigger] self.dir_ok(id, d) == other.dir_ok(id, d) by {
+            assert(self.dir_id(d) == other.dir_id(d));
+        }
+        assert forall|l: int, t: int| #[trigger] self.table_ok(id, l, t) == other.table_ok(id, l, t) by {
+            assert(self.cell(l, 1 + t) == other.cell(l, 1 + t));
+        }
+        assert forall|l: int, c: int| #[trigger] self.list_ok(id, l, c) == other.list_ok(id, l, c) by {
+            assert(self.entry(l, c) == other.entry(l, c));
+        }
+    }
+
+    /// The postings are held over any store of the same authority.
+    pub(crate) proof fn lemma_wf_moved<M>(&self, after: &Store<M>, before: &Store<M>)
+        requires
+            self.wf(before),
+            after.id() == before.id(),
+        ensures
+            self.wf(after),
+    {
+    }
+
+    /// Postings with no root hold nothing, and no node has any label.
+    pub(crate) proof fn lemma_none<M>(&self, store: &Store<M>)
+        requires
+            self.root_of() == 0,
+        ensures
+            self.wf(store),
+            forall|l: int, n: int| !#[trigger] self.has(l, n),
+            forall|l: int| #[trigger] self.spec_count(l) == 0,
+    {
+        assert forall|l: int, k: int| #[trigger] self.cell(l, k) == 0 by {}
+        assert forall|l: int, c: int| #[trigger] self.entry(l, c) == 0 by {
+            assert(self.cell(l, 1 + c / 512) == 0);
+        }
+        assert forall|l: int, n: int| !#[trigger] self.has(l, n) by {
+            assert(self.entry(l, n / 32768) == 0);
+        }
+        assert forall|l: int| #[trigger] self.spec_count(l) == 0 by {
+            assert(self.cell(l, 0) == 0);
+        }
+        let id = store.id();
+        assert forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 8 implies #[trigger] self.table_ok(id, l, t) by {
+            assert(self.cell(l, 1 + t) == 0);
+        }
+        assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 implies #[trigger] self.list_ok(id, l, c) by {
+            assert(self.entry(l, c) == 0);
+        }
+    }
+
     /// Postings that say the same say whether each node has each label, and how many do.
     pub(crate) proof fn lemma_same(&self, other: &Self)
         requires
@@ -341,7 +429,10 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.pages.borrow().tracked_borrow(d as int)));
-        store.read_aside(u64::from(dir) * 4096 + 4 * (16 * (u64::from(label) % CELLS) + k), &mut four);
+        store.read_aside(
+            u64::from(dir) * 4096 + 4 * (16 * (u64::from(label) % CELLS) + k),
+            &mut four,
+        );
         #[cfg(verus_keep_ghost)]
         proof! {
             let l = label as int;
@@ -402,7 +493,11 @@ impl Postings {
             assert(self.table_ok(store.id(), label as int, t as int));
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.pages.borrow().tracked_borrow(table_key(label as int, t as int))));
+        proof_with!(Tracked(
+            self.pages
+                .borrow()
+                .tracked_borrow(table_key(label as int, t as int))
+        ));
         store.read_aside(u64::from(table) * 4096 + 8 * (c % ENTRIES), &mut eight);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -412,5 +507,81 @@ impl Postings {
             assert(window(eight@, 0, 8) =~= eight@);
         }
         le::u64_at(&eight, 0)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Postings {
+    /// Postings of no label, until a node is given one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.root_of() == 0,
+    ))]
+    pub(crate) fn new() -> Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {pages: Tracked(Map::tracked_empty()), lists: Tracked(Map::tracked_empty())}
+        Self {
+            root: 0,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            pages: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            lists: erased!(Tracked),
+        }
+    }
+
+    /// The root page's offset, or 0 while no label has a node, for the store to name.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.root_of(),
+    ))]
+    pub(crate) const fn root(&self) -> u64 {
+        self.root
+    }
+
+    /// Gives up the postings for the graph to save, with their tokens.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with -> parts: Tracked<(Map<int, Span>, Map<int, Span>)>
+        ensures
+            parts@ == self.parts(),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            clippy::unused_unit,
+            clippy::semicolon_if_nothing_returned,
+            reason = "the tokens it gives up, beside the unit, exist only in proofs"
+        )
+    )]
+    pub(crate) fn release(self) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked Postings { pages: Tracked(pages), lists: Tracked(lists), .. } = self;
+            let tracked parts = (pages, lists);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(parts));
+        ()
+    }
+
+    /// The postings of root `root`, given back their tokens.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(parts): Tracked<(Map<int, Span>, Map<int, Span>)>
+        ensures
+            r.root_of() == root,
+            r.parts() == parts,
+    ))]
+    pub(crate) fn load(root: u64) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked (pages, lists) = parts;
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {pages: Tracked(pages), lists: Tracked(lists)}
+        Self {
+            root,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            pages: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            lists: erased!(Tracked),
+        }
     }
 }

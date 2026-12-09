@@ -22,9 +22,9 @@ use crate::labels::Labels;
 use crate::node::label::NodeLabel;
 #[cfg(verus_keep_ghost)]
 use crate::node::label::{label_numbers, rising};
+use crate::node::listed::{self, Seek};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::{lemma_listed_prefix, listed};
-use crate::node::listed::{self, Seek};
 use crate::record::MARK;
 #[cfg(verus_keep_ghost)]
 use crate::record::{RECORD, same_front};
@@ -68,48 +68,13 @@ impl<M: Memory> Graph<M> {
         &&& self.edges() == before.edges()
         &&& self.labels == before.labels
         &&& self.heads@ == before.heads@
+        &&& self.postings == before.postings
         &&& forall|m: int| 0 <= m < before.nodes() ==> #[trigger] mark_of(&self.store, m) == mark_of(&before.store, m)
         &&& forall|i: int| #[trigger] self.store.spec_record_at(i) == before.store.spec_record_at(i)
         &&& forall|m: int| 0 <= m < before.nodes() && m != n ==> #[trigger] node_labels(&self.store, self.spills@, m)
             == node_labels(&before.store, before.spills@, m)
         &&& forall|m: int| 0 <= m < before.nodes() && m != n ==> (#[trigger] labels_at(&self.store, self.spills@, m)
             <==> labels_at(&before.store, before.spills@, m))
-    }
-}
-
-/// A store with the same id, nodes, owned bytes and records holds the same graph, every node's
-/// labels where they were.
-proof fn lemma_room<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, spills: Map<int, Span>)
-    requires
-        whole(before, labels, heads),
-        after.wf(),
-        after.id() == before.id(),
-        after.owned() == before.owned(),
-        after.nodes() == before.nodes(),
-        forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
-        forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i),
-    ensures
-        whole(after, labels, heads),
-        half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
-        forall|m: int| 0 <= m < before.nodes() ==> #[trigger] mark_of(after, m) == mark_of(before, m)
-            && word_of(after, m) == word_of(before, m),
-        forall|m: int| #[trigger] labels_at(after, spills, m) == labels_at(before, spills, m),
-        forall|m: int| #[trigger] node_labels(after, spills, m) == node_labels(before, spills, m),
-{
-    assert forall|i: int| 0 <= i < before.nodes() implies same_front(#[trigger] after.record_bytes(i), before.record_bytes(i)) by {
-        assert(after.record_bytes(i) == before.record_bytes(i));
-    }
-    lemma_store_kept(after, before, labels, heads);
-    assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m)
-        && tail_of(after, m) == tail_of(before, m) by {
-        assert(after.record_bytes(m) == before.record_bytes(m));
-    }
-    lemma_alive_same((after, labels, heads), (before, labels, heads));
-    assert forall|m: int| #[trigger] labels_at(after, spills, m) == labels_at(before, spills, m) by {
-        assert(after.record_bytes(m) == before.record_bytes(m));
-    }
-    assert forall|m: int| #[trigger] node_labels(after, spills, m) == node_labels(before, spills, m) by {
-        assert(after.record_bytes(m) == before.record_bytes(m));
     }
 }
 
@@ -162,7 +127,7 @@ impl<M: Memory> Graph<M> {
     /// `v`'s record's offset, mark and word of labels.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            self.inv(),
+            self.shaped(),
         ensures
             r matches Ok(t) ==> {
                 &&& v.number() < self.nodes()
@@ -206,7 +171,7 @@ impl<M: Memory> Graph<M> {
     /// Pushes `v`'s labels onto `out`, given its word.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(v): Ghost<NodeId>
         requires
-            self.inv(),
+            self.shaped(),
             v.number() < self.nodes(),
             word == word_of(&self.store, v.number() as int),
         ensures
@@ -249,7 +214,7 @@ impl<M: Memory> Graph<M> {
     /// of the extent it names.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(v): Ghost<NodeId>
         requires
-            self.inv(),
+            self.shaped(),
             v.number() < self.nodes(),
             word == word_of(&self.store, v.number() as int),
         ensures
@@ -285,7 +250,7 @@ impl<M: Memory> Graph<M> {
             word < 0x100_0000_0000_0000,
             word_ok(old(self).store.id(), old(self).spills@, v.number() as int, word),
         ensures
-            final(self).inv(),
+            final(self).shaped(),
             final(self).kept_but(old(self), v.number() as int),
             final(self).spills == old(self).spills,
             final(self).labels_of(v) == labels_in(old(self).spills@, v.number() as int, word),
@@ -393,13 +358,13 @@ impl<M: Memory> Graph<M> {
     /// them. Then `v`'s labels are as they were.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(v): Ghost<NodeId>
         requires
-            old(self).inv(),
+            old(self).shaped(),
             v.number() < old(self).nodes(),
             tail.at == old(self).store.spec_record_at(v.number() as int),
             tail.word == word_of(&old(self).store, v.number() as int),
             rising(label_numbers(ls@)),
         ensures
-            final(self).inv(),
+            final(self).shaped(),
             final(self).kept_but(old(self), v.number() as int),
             r is Ok ==> final(self).labels_of(v) == label_numbers(ls@),
             r is Err ==> final(self).labels_of(v) == old(self).labels_of(v),
@@ -447,14 +412,14 @@ impl<M: Memory> Graph<M> {
     /// As [`Self::write_labels`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(v): Ghost<NodeId>
         requires
-            old(self).inv(),
+            old(self).shaped(),
             v.number() < old(self).nodes(),
             tail.at == old(self).store.spec_record_at(v.number() as int),
             tail.word == word_of(&old(self).store, v.number() as int),
             rising(label_numbers(ls@)),
             ls@.len() <= MOST_SPILLED,
         ensures
-            final(self).inv(),
+            final(self).shaped(),
             final(self).kept_but(old(self), v.number() as int),
             r is Ok ==> final(self).labels_of(v) == label_numbers(ls@),
             r is Err ==> final(self).labels_of(v) == old(self).labels_of(v),

@@ -1,13 +1,13 @@
 //! Recording that a node no longer has a label: its offset taken out of its chunk's list or
 //! bitmap, whose extent is given back once empty. Nothing is taken, so nothing fails.
 
-use super::add::{Fields, class_index};
-use super::bits::{self, Bit};
-use super::{BITMAP, CHUNK, Postings};
 #[cfg(verus_keep_ghost)]
 use super::add::lemma_held_set;
+use super::add::{At, Fields, class_index};
+use super::bits::{self, Bit};
 #[cfg(verus_keep_ghost)]
 use super::slots::aside_kept;
+use super::{BITMAP, CHUNK, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{at_of, class_of, count_of, held, held_set, kept_as, list_key};
 use crate::node::listed::{self, Seek};
@@ -130,7 +130,6 @@ impl Postings {
     ))]
     #[expect(
         clippy::as_conversions,
-        clippy::cast_possible_truncation,
         reason = "below 32768; Verus has no `u16::try_from`"
     )]
     pub(crate) fn remove<M: Memory>(&mut self, store: &mut Store<M>, label: u16, n: u64) {
@@ -146,13 +145,18 @@ impl Postings {
             assert(self.cell(l, 1 + c / 512) != 0);
             assert(self.dir_id(l / 64) != 0);
         }
-        let f = Fields::of(e);
-        if f.count == 1 {
-            self.clear(store, label, c, x, e);
-        } else if f.class == BITMAP {
-            self.clear_bit(store, label, c, x, e);
+        let fields = Fields::of(e);
+        let at = At {
+            label,
+            chunk: c,
+            offset: x,
+        };
+        if fields.count == 1 {
+            self.clear(store, &at, e);
+        } else if fields.class == BITMAP {
+            self.clear_bit(store, &at, e);
         } else {
-            self.take_out(store, label, c, x, e);
+            self.take_out(store, &at, e);
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -187,18 +191,24 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            c < 4096,
-            x < 32768,
-            old(self).cell(label as int, 1 + c / 512) != 0,
-            e == old(self).entry(label as int, c as int),
+            at.chunk < 4096,
+            at.offset < 32768,
+            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) == 1,
-            old(self).holds(label as int, c as int, x as int),
+            old(self).holds(at.label as int, at.chunk as int, at.offset as int),
         ensures
             aside_kept(final(store), old(store)),
             final(self).wf(final(store)),
-            final(self).taken(old(self), label as int, c as int, x as int),
+            final(self).taken(old(self), at.label as int, at.chunk as int, at.offset as int),
     ))]
-    fn clear<M: Memory>(&mut self, store: &mut Store<M>, label: u16, c: u64, x: u16, e: u64) {
+    fn clear<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
+        let label = at.label;
+        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost x = at.offset;
+        }
         let f = Fields::of(e);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -246,19 +256,22 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            c < 4096,
-            x < 32768,
-            old(self).cell(label as int, 1 + c / 512) != 0,
-            e == old(self).entry(label as int, c as int),
+            at.chunk < 4096,
+            at.offset < 32768,
+            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) > 1,
             class_of(e) == BITMAP,
-            old(self).holds(label as int, c as int, x as int),
+            old(self).holds(at.label as int, at.chunk as int, at.offset as int),
         ensures
             aside_kept(final(store), old(store)),
             final(self).wf(final(store)),
-            final(self).taken(old(self), label as int, c as int, x as int),
+            final(self).taken(old(self), at.label as int, at.chunk as int, at.offset as int),
     ))]
-    fn clear_bit<M: Memory>(&mut self, store: &mut Store<M>, label: u16, c: u64, x: u16, e: u64) {
+    fn clear_bit<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
+        let label = at.label;
+        let c = at.chunk;
+        let x = at.offset;
         let f = Fields::of(e);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -294,32 +307,35 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            c < 4096,
-            x < 32768,
-            old(self).cell(label as int, 1 + c / 512) != 0,
-            e == old(self).entry(label as int, c as int),
+            at.chunk < 4096,
+            at.offset < 32768,
+            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) > 1,
             class_of(e) != BITMAP,
-            old(self).holds(label as int, c as int, x as int),
+            old(self).holds(at.label as int, at.chunk as int, at.offset as int),
         ensures
             aside_kept(final(store), old(store)),
             final(self).wf(final(store)),
-            final(self).taken(old(self), label as int, c as int, x as int),
+            final(self).taken(old(self), at.label as int, at.chunk as int, at.offset as int),
     ))]
-    fn take_out<M: Memory>(&mut self, store: &mut Store<M>, label: u16, c: u64, x: u16, e: u64) {
-        let f = Fields::of(e);
+    fn take_out<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
+        let label = at.label;
+        let c = at.chunk;
+        let x = at.offset;
+        let fields = Fields::of(e);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost l = label as int;
             let ghost key = list_key(l, c as int);
             assert(self.list_ok(store.id(), l, c as int));
             let ghost was = self.lists@[key].bytes();
-            let ghost ls = listed(was, f.count as nat);
+            let ghost ls = listed(was, fields.count as nat);
             lemma_held_set(e, was);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.lists.borrow().tracked_borrow(key)));
-        let sought = listed::seek(store, f.at, f.count, x);
+        let sought = listed::seek(store, fields.at, fields.count, x);
         let Seek::Found(i) = sought else {
             return;
         };
@@ -329,13 +345,13 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut token));
-        listed::remove(store, f.at, f.count, i);
+        listed::remove(store, fields.at, fields.count, i);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_one_down(e);
             let less = (e - 1) as u64;
             let bytes = token.bytes();
-            let fewer = listed(bytes, (f.count - 1) as nat);
+            let fewer = listed(bytes, (fields.count - 1) as nat);
             assert(fewer == ls.remove(i as int));
             lemma_remove_contains(ls, i as int);
             assert forall|j: int| 0 <= j < fewer.len() implies (#[trigger] fewer[j]) < 32768 by {

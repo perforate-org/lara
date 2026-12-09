@@ -3,9 +3,9 @@
 use super::slots;
 use super::{CELLS, ENTRIES, Postings};
 #[cfg(verus_keep_ghost)]
-use super::{list_key, table_key, u32_in, u64_in};
-#[cfg(verus_keep_ghost)]
 use super::{at_of, class_of, count_of};
+#[cfg(verus_keep_ghost)]
+use super::{list_key, table_key, u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::aside_written;
 use crate::store::Store;
@@ -152,7 +152,13 @@ impl Postings {
                 == if m == label && k == c { e } else { old(self).entry(m, k) },
             final(self).lists@ == old(self).lists@,
     ))]
-    pub(super) fn write_entry<M: Memory>(&mut self, store: &mut Store<M>, label: u16, c: u64, e: u64) {
+    pub(super) fn write_entry<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        label: u16,
+        c: u64,
+        e: u64,
+    ) {
         let t = c / ENTRIES;
         let table = self.read_cell(store, label, 1 + t);
         #[cfg(verus_keep_ghost)]
@@ -226,7 +232,12 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut page));
-        slots::put_u32(store, u64::from(dir) * 4096, 16 * (u64::from(label) % CELLS), count);
+        slots::put_u32(
+            store,
+            u64::from(dir) * 4096,
+            16 * (u64::from(label) % CELLS),
+            count,
+        );
         #[cfg(verus_keep_ghost)]
         proof! {
             self.pages.borrow_mut().tracked_insert(d as int, page);

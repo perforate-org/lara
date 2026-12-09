@@ -24,10 +24,6 @@ use vstd::prelude::*;
 
 /// Where a value is in a list, or would go.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[expect(
-    dead_code,
-    reason = "the indices are for the label postings, which come next"
-)]
 pub(crate) enum Seek {
     /// At this index.
     Found(u64),

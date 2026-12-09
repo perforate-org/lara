@@ -62,7 +62,8 @@ fn check_fields(fields: &Fields, len: u64) -> Result<Checked, OpenError> {
     let nodes = get(fields, field::NODES);
     let root = get(fields, field::NODE_ROOT);
     let aside = get(fields, field::ASIDE_ROOT);
-    let aside_ok = aside == 0 || ((1..minted).contains(&(aside / PAGE)) && aside % PAGE == 0);
+    let aside_ok =
+        aside == 0 || ((1..minted).contains(&(aside / PAGE)) && aside.is_multiple_of(PAGE));
     if !slabs_ok || !aside_ok || !(1..minted).contains(&root) || nodes > MAX_NODES {
         return Err(OpenError::Corrupt);
     }

@@ -2,6 +2,7 @@
 //! while they fit ([`inline`]), else in an extent held aside ([`aside`]).
 
 mod aside;
+mod index;
 mod inline;
 mod spill;
 
@@ -133,16 +134,15 @@ impl<M: Memory> Graph<M> {
     ))]
     pub fn set_node_labels(&mut self, v: NodeId, labels: &[NodeLabel]) -> Result<(), Error> {
         let tail = self.labelable(v)?;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(v));
+        let was = self.labels_read(&tail);
         if rises(labels) {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(v));
-            self.write_labels(&tail, labels)?;
+            self.relabel(v, &tail, &was, labels)?;
             return Ok(());
         }
         let set = gather(labels);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(v));
-        self.write_labels(&tail, &set)?;
+        self.relabel(v, &tail, &was, &set)?;
         Ok(())
     }
 
@@ -197,6 +197,7 @@ impl<M: Memory> Graph<M> {
                 }
             }
         }
+        let before = index::copied(&ls);
         ls.insert(i, label);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -205,9 +206,7 @@ impl<M: Memory> Graph<M> {
             lemma_rising_insert(was, i as int, label.number());
             lemma_insert_set(was, i as int, label.number());
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(v));
-        self.write_labels(&tail, &ls)?;
+        self.relabel(v, &tail, &before, &ls)?;
         Ok(true)
     }
 
@@ -257,6 +256,7 @@ impl<M: Memory> Graph<M> {
             }
             return Ok(false);
         }
+        let before = index::copied(&ls);
         ls.remove(i);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -265,9 +265,7 @@ impl<M: Memory> Graph<M> {
             lemma_rising_remove(was, i as int);
             lemma_remove_set(was, i as int);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(v));
-        self.write_labels(&tail, &ls)?;
+        self.relabel(v, &tail, &before, &ls)?;
         Ok(true)
     }
 

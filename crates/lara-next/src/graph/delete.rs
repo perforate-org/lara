@@ -153,6 +153,7 @@ impl<M: Memory> Graph<M> {
         invariant
             self.inv(),
             self.spills == old(self).spills,
+            self.postings == old(self).postings,
             self.nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
             self.keeps_nodes(old(self)),
@@ -210,6 +211,7 @@ impl<M: Memory> Graph<M> {
             left > 0,
         ensures
             final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -251,6 +253,7 @@ impl<M: Memory> Graph<M> {
             left + k == left0,
             left0 > 0,
             self.spills == old(self).spills,
+            self.postings == old(self).postings,
         invariant_except_break
             left > 0,
         ensures
@@ -294,6 +297,7 @@ impl<M: Memory> Graph<M> {
             state == NodeState::Deleted ==> old(self).bare(v),
         ensures
             final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).edges() == old(self).edges(),
@@ -334,7 +338,7 @@ impl<M: Memory> Graph<M> {
                     assert(tail_of(&self.store, m).subrange(1, 8) =~= tail_of(&s0, m).subrange(1, 8));
                 }
             }
-            lemma_rise_kept(&self.store, &s0, self.spills@);
+            lemma_rise_kept(&self.store, &s0, self.spills@, &self.postings);
         }
     }
 

@@ -21,7 +21,6 @@ use claims::Claims;
 use header::GRAPH_AREA;
 use header::Header;
 pub(crate) use header::PAGE;
-#[cfg(verus_keep_ghost)]
 use header::field;
 use lara_graph::Memory;
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
@@ -117,6 +116,7 @@ pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool 
     &&& after.nodes() == before.nodes()
     &&& after.owned() == before.owned()
     &&& after.area() == before.area()
+    &&& after.aside_root() == before.aside_root()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
@@ -187,6 +187,16 @@ impl<M> Store<M> {
             0 <= self.spec_record_at(id) <= u64::MAX,
     {
         self.nodes.lemma_record_len(&self.header, id);
+    }
+
+    /// There are at most 2^27 nodes.
+    pub(crate) proof fn lemma_most_nodes(&self)
+        requires
+            self.wf(),
+        ensures
+            self.nodes() <= 0x800_0000,
+    {
+        self.nodes.lemma_most(&self.header);
     }
 
     /// What the graph's area of the header page holds.

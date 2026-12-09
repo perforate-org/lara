@@ -117,7 +117,6 @@ proof fn lemma_prefix(ls: Seq<u16>, i: int, v: u16)
 ))]
 #[expect(
     clippy::as_conversions,
-    clippy::cast_possible_truncation,
     reason = "below 8; Verus has no `u8::try_from`"
 )]
 fn marked(b: u8, x: u64, bit: Bit) -> u8 {
@@ -126,38 +125,6 @@ fn marked(b: u8, x: u64, bit: Bit) -> u8 {
         Bit::Set => b | (1 << s),
         Bit::Clear => b & !(1 << s),
     }
-}
-
-/// Whether bit `x` of the bitmap at `at` is set.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>
-    requires
-        store.wf(),
-        span.id() == store.id(),
-        span.start() == at,
-        span.bytes().len() == PAGE,
-        at < 0x10_0000_0000_0000,
-        x < 32768,
-    ensures
-        r == bit_in(span.bytes(), x as int),
-))]
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "below 8; Verus has no `u8::try_from`"
-)]
-pub(super) fn bit_at<M: Memory>(store: &Store<M>, at: u64, x: u64) -> bool {
-    let mut one = [0; 1];
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Tracked(span));
-    store.read_aside(at + x / 8, &mut one);
-    let [b] = one;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(b == one@[0]);
-        assert(one@[0] == span.bytes()[(x / 8) as int]);
-    }
-    (b >> ((x % 8) as u8)) & 1 == 1
 }
 
 /// Makes bit `x` of the bitmap at `at` as `bit` says.
@@ -213,11 +180,10 @@ pub(super) fn put_bit<M: Memory>(store: &mut Store<M>, at: u64, x: u64, bit: Bit
 ))]
 #[expect(
     clippy::as_conversions,
-    clippy::cast_possible_truncation,
     reason = "below 4096; Verus has no `usize::try_from`"
 )]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-fn mark(bits: &mut Vec<u8>, x: u64, bit: Bit) {
+fn mark(bits: &mut [u8], x: u64, bit: Bit) {
     let i = (x / 8) as usize;
     let b = bits[i];
     bits[i] = marked(b, x, bit);

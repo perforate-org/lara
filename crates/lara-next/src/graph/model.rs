@@ -1,6 +1,7 @@
 //! The graph's model: every node's heads, each bucket right and apart from the others, and the
 //! edges the out-buckets hold the same as those the in-buckets hold.
 
+use super::indexed::{has_label, indexed, lemma_index_same};
 use super::node_labels::{class_of, listed, spilled_at, spilled_count};
 use super::node_labels::{count_of, is_inline, unpacked};
 use crate::bucket::{Bucket, FULL, Head, Held, Place, Spot, changed, in_place, sits, stored};
@@ -8,6 +9,7 @@ use crate::edge::{Direction, Key, Label, MAX_WIDTH, Width};
 use crate::labels::{Labels, area_grown};
 use crate::node::NodeState;
 use crate::node::label::rising;
+use crate::node::postings::Postings;
 use crate::record::{
     MARK, RECORD, Record, base_of, bytes_at, contents, dir_of, entry_ok, fresh_list, in_list,
     is_tree, kept_apart, lemma_dir_held, lemma_list_held, lemma_list_owned, lemma_place,
@@ -407,8 +409,9 @@ pub(super) open spec fn labels_rise<M>(store: &Store<M>, spills: Map<int, Span>)
     forall|n: int| 0 <= n < store.nodes() ==> #[trigger] labels_at(store, spills, n)
 }
 
-/// Labels rise over a store whose nodes keep their labels' words and whose new nodes have none.
-pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>)
+/// Labels rise over a store whose nodes keep their labels' words and whose new nodes have none,
+/// and the postings say as much of it.
+pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>, postings: &Postings)
     requires
         labels_rise(before, spills),
         after.id() == before.id(),
@@ -417,8 +420,10 @@ pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>, spil
         forall|n: int| before.nodes() <= n < after.nodes() ==> #[trigger] word_of(after, n) == 0,
     ensures
         labels_rise(after, spills),
+        indexed(before, spills, postings) ==> indexed(after, spills, postings),
 {
-    assert forall|n: int| 0 <= n < after.nodes() implies #[trigger] labels_at(after, spills, n) by {
+    assert forall|n: int| 0 <= n < after.nodes() implies #[trigger] labels_at(after, spills, n)
+        && (n >= before.nodes() ==> node_labels(after, spills, n) == Seq::<u16>::empty()) by {
         if n < before.nodes() {
             assert(labels_at(before, spills, n));
             assert(word_of(before, n) == word_of(after, n));
@@ -428,10 +433,23 @@ pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>, spil
             assert(labels_in(spills, n, 0) =~= Seq::<u16>::empty());
         }
     }
+    if indexed(before, spills, postings) {
+        postings.lemma_wf_moved(after, before);
+        assert forall|n: int, l: int| 0 <= n < before.nodes() && 0 <= l < 65536 implies
+            #[trigger] has_label(after, spills)(n, l) == has_label(before, spills)(n, l) by {
+            assert(word_of(before, n) == word_of(after, n));
+        }
+        assert forall|n: int, l: int| before.nodes() <= n < after.nodes() && 0 <= l < 65536 implies
+            !#[trigger] has_label(after, spills)(n, l) by {
+            assert(node_labels(after, spills, n) == Seq::<u16>::empty());
+        }
+        lemma_index_same(postings, before.nodes(), has_label(before, spills), after.nodes(), has_label(after, spills));
+    }
 }
 
-/// Labels rise over a store whose nodes keep their marks and labels.
-pub(super) proof fn lemma_rise_same<M>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>)
+/// Labels rise over a store whose nodes keep their marks and labels, and the postings say as
+/// much of it.
+pub(super) proof fn lemma_rise_same<M>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>, postings: &Postings)
     requires
         labels_rise(before, spills),
         after.id() == before.id(),
@@ -439,11 +457,48 @@ pub(super) proof fn lemma_rise_same<M>(after: &Store<M>, before: &Store<M>, spil
         marks_kept(after, before),
     ensures
         labels_rise(after, spills),
+        indexed(before, spills, postings) ==> indexed(after, spills, postings),
 {
     assert forall|n: int| 0 <= n < before.nodes() implies #[trigger] word_of(after, n) == word_of(before, n) by {
         assert(tail_of(after, n) == tail_of(before, n));
     }
-    lemma_rise_kept(after, before, spills);
+    lemma_rise_kept(after, before, spills, postings);
+}
+
+/// A store with the same id, nodes, owned bytes and records holds the same graph, every node's
+/// labels where they were.
+pub(super) proof fn lemma_room<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, spills: Map<int, Span>)
+    requires
+        whole(before, labels, heads),
+        after.wf(),
+        after.id() == before.id(),
+        after.owned() == before.owned(),
+        after.nodes() == before.nodes(),
+        forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
+        forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i),
+    ensures
+        whole(after, labels, heads),
+        half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
+        forall|m: int| 0 <= m < before.nodes() ==> #[trigger] mark_of(after, m) == mark_of(before, m)
+            && word_of(after, m) == word_of(before, m),
+        forall|m: int| #[trigger] labels_at(after, spills, m) == labels_at(before, spills, m),
+        forall|m: int| #[trigger] node_labels(after, spills, m) == node_labels(before, spills, m),
+{
+    assert forall|i: int| 0 <= i < before.nodes() implies same_front(#[trigger] after.record_bytes(i), before.record_bytes(i)) by {
+        assert(after.record_bytes(i) == before.record_bytes(i));
+    }
+    lemma_store_kept(after, before, labels, heads);
+    assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m)
+        && tail_of(after, m) == tail_of(before, m) by {
+        assert(after.record_bytes(m) == before.record_bytes(m));
+    }
+    lemma_alive_same((after, labels, heads), (before, labels, heads));
+    assert forall|m: int| #[trigger] labels_at(after, spills, m) == labels_at(before, spills, m) by {
+        assert(after.record_bytes(m) == before.record_bytes(m));
+    }
+    assert forall|m: int| #[trigger] node_labels(after, spills, m) == node_labels(before, spills, m) by {
+        assert(after.record_bytes(m) == before.record_bytes(m));
+    }
 }
 
 /// Node `n`'s own bytes past its edge part: its mark, then its labels.

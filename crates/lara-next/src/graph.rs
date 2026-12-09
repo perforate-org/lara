@@ -11,6 +11,7 @@ use crate::labels::Labels;
 use crate::labels::area_grown;
 use crate::neighbors::Neighbors;
 use crate::node::NodeState;
+use crate::node::postings::Postings;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{
@@ -24,6 +25,8 @@ use crate::store::{Saved, Span, view};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
+#[cfg(verus_keep_ghost)]
+use indexed::*;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use model::*;
@@ -53,6 +56,8 @@ pub struct Graph<M: Memory> {
     /// by node.
     #[cfg(verus_keep_ghost)]
     spills: Tracked<Map<int, Span>>,
+    /// For each node label, the nodes that have it.
+    postings: Postings,
 }
 
 /// Pages a read moves leaves through, taken while a read runs.
@@ -117,6 +122,8 @@ pub tracked struct Kept<M> {
     ghost heads: Seq<Seq<Head>>,
     tracked tokens: Map<int, Span>,
     tracked spills: Map<int, Span>,
+    ghost postings: Postings,
+    tracked index: (Map<int, Span>, Map<int, Span>),
 }
 
 impl<M> Kept<M> {
@@ -128,6 +135,9 @@ impl<M> Kept<M> {
         &&& self.labels.stored_in(&self.store)
         &&& self.tokens == self.labels.tokens()
         &&& labels_rise(&self.store, self.spills)
+        &&& indexed(&self.store, self.spills, &self.postings)
+        &&& self.store.aside_root() == self.postings.root_of()
+        &&& self.index == self.postings.parts()
     }
 
     /// How many nodes the graph had.
@@ -186,6 +196,12 @@ impl<M: Memory> Graph<M> {
     /// The graph is right: its store holds every node's buckets, right and apart, and the
     /// out-buckets hold the edges the in-buckets do.
     pub closed spec fn inv(&self) -> bool {
+        &&& self.shaped()
+        &&& indexed(&self.store, self.spills@, &self.postings)
+    }
+
+    /// The graph is right but maybe for its label postings.
+    pub(crate) closed spec fn shaped(&self) -> bool {
         &&& whole(&self.store, &self.labels, self.heads@)
         &&& self.labels.at(self.store.id())
         &&& self.scratch.ready()
@@ -385,7 +401,8 @@ impl<M: Memory> Graph<M> {
             let ghost before = kept.store;
             let ghost was = kept.labels;
             let ghost heads = kept.heads;
-            let tracked Kept { saved, tokens, spills, .. } = kept;
+            let ghost kept_postings = kept.postings;
+            let tracked Kept { saved, tokens, spills, index, .. } = kept;
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(saved), Ghost(before));
@@ -407,11 +424,19 @@ impl<M: Memory> Graph<M> {
                 assert(was.used(heads[n][i].spec_key().label_of()));
             }
             lemma_alive_same((&store, &labels, heads), (&before, &was, heads));
-            lemma_rise_same(&store, &before, spills);
+            lemma_rise_same(&store, &before, spills, &kept_postings);
+        }
+        let root = store.read_aside_root();
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(index));
+        let postings = Postings::load(root);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            postings.lemma_same_parts(&kept_postings, &store);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads), Tracked(spills));
-        let graph = Self::assemble(store, labels);
+        let graph = Self::assemble(store, labels, postings);
         Ok(graph)
     }
 
@@ -423,9 +448,10 @@ impl<M: Memory> Graph<M> {
             r.labels == labels,
             r.heads@ == heads,
             r.spills@ == spills,
+            r.postings == postings,
             r.scratch.ready(),
     ))]
-    fn assemble(store: Store<M>, labels: Labels) -> Self {
+    fn assemble(store: Store<M>, labels: Labels, postings: Postings) -> Self {
         #[cfg(verus_keep_ghost_body)]
         proof_with! {heads: Ghost(heads), spills: Tracked(spills)}
         Self {
@@ -433,6 +459,7 @@ impl<M: Memory> Graph<M> {
             labels,
             scratch: Scratch::new(),
             buffer: Buffer::new(),
+            postings,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             heads: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -459,11 +486,15 @@ impl<M: Memory> Graph<M> {
             labels,
             heads,
             spills,
+            postings,
             ..
         } = self;
         #[cfg(not(verus_keep_ghost))]
         let Self {
-            mut store, labels, ..
+            mut store,
+            labels,
+            postings,
+            ..
         } = self;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -474,17 +505,30 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             lemma_store_kept(&store, &s0, &labels, heads@);
             lemma_alive_same((&store, &labels, heads@), (&s0, &labels, heads@));
-            lemma_rise_same(&store, &s0, spills@);
+            lemma_rise_same(&store, &s0, spills@, &postings);
+            let ghost s1 = store;
+        }
+        store.write_aside_root(postings.root());
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            lemma_room(&store, &s1, &labels, heads@, spills@);
+            lemma_rise_same(&store, &s1, spills@, &postings);
+            labels.lemma_stored(&store, &s1);
             let ghost snapshot = store;
             let ghost table = labels;
+            let ghost index_view = postings;
         }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(index)))]
+        let () = postings.release();
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(tokens)))]
         let () = labels.release();
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(saved)))]
         let memory = store.into_memory();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let tracked kept = Kept { saved, store: snapshot, labels: table, heads: heads@, tokens, spills: spills.get() };
+            let tracked kept = Kept {
+                saved, store: snapshot, labels: table, heads: heads@, tokens, spills: spills.get(), postings: index_view, index,
+            };
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(kept));
@@ -504,9 +548,18 @@ impl<M: Memory> Graph<M> {
     pub fn new(memory: M) -> Result<Self, Error> {
         let mut store = Store::format(memory)?;
         let labels = Labels::format(&mut store);
+        let postings = Postings::new();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            postings.lemma_none(&store);
+            assert forall|l: int| 0 <= l < 65536 implies #[trigger] postings.spec_count(l) as int
+                == with_label(store.nodes(), has_label(&store, Map::empty()), l).len() by {
+                assert(with_label(store.nodes(), has_label(&store, Map::empty()), l) =~= Set::empty());
+            }
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(Seq::empty()), Tracked(Map::tracked_empty()));
-        let graph = Self::assemble(store, labels);
+        let graph = Self::assemble(store, labels, postings);
         Ok(graph)
     }
 
@@ -551,7 +604,7 @@ impl<M: Memory> Graph<M> {
                 proof! {
                     lemma_store_kept(&self.store, &s0, &self.labels, self.heads@);
                     lemma_alive_same((&self.store, &self.labels, self.heads@), (&s0, &self.labels, self.heads@));
-                    lemma_rise_same(&self.store, &s0, self.spills@);
+                    lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
                 }
                 return Err(e);
             }
@@ -585,7 +638,7 @@ impl<M: Memory> Graph<M> {
             }
             assert(tail_of(&self.store, id as int).subrange(1, 8).push(0) =~= Seq::new(8, |i: int| 0u8));
             lemma_u64_zero();
-            lemma_rise_kept(&self.store, &s0, self.spills@);
+            lemma_rise_kept(&self.store, &s0, self.spills@, &self.postings);
             assert forall|n: int, i: int| is_at(self.heads@, n, i)
                 implies #[trigger] self.labels.used(self.heads@[n][i].spec_key().label_of()) by {
                 assert(n < h0.len());
@@ -699,8 +752,8 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_ends_kept((&self.store, &s0), &self.labels, h0, (&from, &to), ((sn, out), (tn, into)));
-            lemma_rise_same(&s0, &before.store, self.spills@);
-            lemma_rise_same(&self.store, &s0, self.spills@);
+            lemma_rise_same(&s0, &before.store, self.spills@, &self.postings);
+            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
         }
         ensured?;
         #[cfg(verus_keep_ghost)]
@@ -755,7 +808,7 @@ impl<M: Memory> Graph<M> {
             from.lemma_mark(&s0);
             to.lemma_mark(&s0);
             lemma_alive_added(&self.store, &s0, &l0, h0, (source.number(), label, target.number(), value@));
-            lemma_rise_same(&self.store, &s0, self.spills@);
+            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
         }
         Ok(())
     }
@@ -946,6 +999,7 @@ impl<M: Memory> Graph<M> {
             edit.1.fits(old(self).width_of(label)),
         ensures
             final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
             final(self).inv(),
             r == old(self).linked(source, label, target),
             r ==> exists|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) > 0
@@ -1062,7 +1116,7 @@ impl<M: Memory> Graph<M> {
             }
             lemma_ends_swapped(old(self).edges(), x, change.after(x));
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
-            lemma_rise_same(&self.store, &s0, self.spills@);
+            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
         }
         true
     }
@@ -1139,6 +1193,7 @@ impl<M: Memory> Graph<M> {
             change.fits(old(self).labels.width_of(key.label_of())),
         ensures
             final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
@@ -1435,7 +1490,7 @@ impl<M: Memory> Graph<M> {
             }
             assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {}
             lemma_alive_same((&self.store, &self.labels, heads), (&s0, &l0, heads));
-            lemma_rise_same(&self.store, &s0, self.spills@);
+            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
         }
         declared
     }
@@ -1447,6 +1502,7 @@ impl<M: Memory> Graph<M> {
             old(self).inv(),
         ensures
             final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
             final(self).inv(),
             final(self).heads@ == old(self).heads@,
             final(self).nodes() == old(self).nodes(),
@@ -1468,7 +1524,7 @@ impl<M: Memory> Graph<M> {
         proof! {
             lemma_relabeled((&self.store, &self.labels), (&before.store, &before.labels), self.heads@);
             assert(old(self).store == before.store);
-            lemma_rise_same(&self.store, &before.store, self.spills@);
+            lemma_rise_same(&self.store, &before.store, self.spills@, &self.postings);
         }
         reached
     }
@@ -1713,6 +1769,7 @@ impl<M: Memory> Graph<M> {
             old(self).store.spare() >= 7,
         ensures
             final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
@@ -1825,6 +1882,8 @@ mod between;
 #[cfg(verus_keep_ghost)]
 pub use between::{between, without};
 mod delete;
+#[cfg(verus_keep_ghost)]
+mod indexed;
 #[cfg(verus_keep_ghost)]
 mod model;
 mod node_labels;

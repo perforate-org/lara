@@ -2,14 +2,14 @@
 //! zeroed where none is yet. None changes what the postings say.
 
 use super::slots;
-use super::{CELLS, Postings};
 #[cfg(verus_keep_ghost)]
 use super::slots::{aside_kept, lemma_zeroed};
+use super::{CELLS, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{list_key, page_at, table_key, u32_in, u64_in};
-use crate::store::Store;
 #[cfg(verus_keep_ghost)]
 use crate::store::PAGE;
+use crate::store::Store;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -179,7 +179,12 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut dir_page));
-        slots::put_u32(store, u64::from(dir) * 4096, 16 * (u64::from(label) % CELLS) + 1 + t, number);
+        slots::put_u32(
+            store,
+            u64::from(dir) * 4096,
+            16 * (u64::from(label) % CELLS) + 1 + t,
+            number,
+        );
         #[cfg(verus_keep_ghost)]
         proof! {
             self.pages.borrow_mut().tracked_insert(d as int, dir_page);
