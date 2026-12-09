@@ -58,6 +58,25 @@ impl Labels {
         let n = label.number() as int;
         n < self.bytes@.len() && self.bytes@[n] & USED != 0
     }
+
+    /// The store's graph area starts with the table.
+    pub(crate) closed spec fn stored_in<M>(&self, store: &Store<M>) -> bool {
+        &&& LABELS <= store.area().len()
+        &&& self.bytes@ == store.area().subrange(0, LABELS as int)
+    }
+
+    /// Tables stored in the same area are the same table.
+    pub(crate) proof fn lemma_stored_alike<M>(&self, other: &Labels, store: &Store<M>, before: &Store<M>)
+        requires
+            self.stored_in(store),
+            other.stored_in(before),
+            store.area() == before.area(),
+        ensures
+            self.wf() == other.wf(),
+            forall|l: Label| #[trigger] self.width_of(l) == other.width_of(l),
+            forall|l: Label| #[trigger] self.used(l) == other.used(l),
+    {
+    }
 }
 
 /// The store `after` is `before` with only its label area written.
@@ -116,17 +135,48 @@ impl Labels {
     }
 }
 
-impl Labels {
-    /// The table of a reopened store.
-    pub(crate) fn load<M: Memory>(store: &Store<M>) -> Self {
-        let mut bytes = vec![0; usize::from(LABELS)];
-        store.read_area(0, &mut bytes);
-        Self { bytes }
-    }
-}
-
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Labels {
+    /// The table a reopened store holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+        ensures
+            r.wf(),
+            r.stored_in(store),
+    ))]
+    pub(crate) fn load<M: Memory>(store: &Store<M>) -> Self {
+        let mut bytes = vec![0; usize::from(LABELS)];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            store.lemma_area_len();
+        }
+        store.read_area(0, bytes.as_mut_slice());
+        Self { bytes }
+    }
+
+    /// Writes the table to the store's graph area once more, whole.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+            self.wf(),
+        ensures
+            area_written(final(store), old(store)),
+            self.stored_in(final(store)),
+    ))]
+    pub(crate) fn save<M: Memory>(&self, store: &mut Store<M>) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            store.lemma_area_len();
+        }
+        store.write_area(0, self.bytes.as_slice());
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            store.lemma_area_len();
+            assert(store.area().subrange(0, LABELS as int) =~= self.bytes@);
+        }
+    }
+
     /// An empty table, written to a new store.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires

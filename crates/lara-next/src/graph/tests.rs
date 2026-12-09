@@ -202,8 +202,6 @@ fn run(seed: u64, n: u32, steps: u32) {
     check(&g, &model, n);
     let g = Graph::open(g.into_memory()).unwrap();
     check(&g, &model, n);
-    let g = Graph::open_checked(g.into_memory()).unwrap();
-    check(&g, &model, n);
 }
 
 #[test]

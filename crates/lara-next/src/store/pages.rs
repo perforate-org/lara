@@ -129,6 +129,13 @@ impl PageId {
             self.id() <= MAX_PAGES,
     {
     }
+
+    /// Pages with the same number are the same.
+    pub(crate) proof fn lemma_numbered(a: Self, b: Self)
+        ensures
+            a.id() == b.id() ==> a == b,
+    {
+    }
 }
 
 /// The page that follows the `i`-th of free list `list`, or 0 after the last.

@@ -197,6 +197,42 @@ impl Nodes {
     pub(crate) closed spec fn spec_len(&self) -> nat {
         self.count as nat
     }
+
+    /// The table names the same node pages as `other`, through the same tokens: their records
+    /// lie at the same places and hold the same bytes.
+    pub(crate) closed spec fn same_records(&self, other: &Nodes) -> bool {
+        &&& self.count == other.count
+        &&& self.pages@ == other.pages@
+        &&& self.page_spans@ == other.page_spans@
+    }
+
+    /// A table names the same records as itself.
+    pub(crate) proof fn lemma_same_records_refl(&self)
+        ensures
+            self.same_records(self),
+    {
+    }
+
+    /// Naming the same records is transitive.
+    pub(crate) proof fn lemma_same_records_trans(&self, mid: &Nodes, other: &Nodes)
+        requires
+            self.same_records(mid),
+            mid.same_records(other),
+        ensures
+            self.same_records(other),
+    {
+    }
+
+    /// Tables naming the same records place and fill them alike.
+    pub(crate) proof fn lemma_same_records(&self, other: &Nodes)
+        requires
+            self.same_records(other),
+        ensures
+            self.spec_len() == other.spec_len(),
+            forall|i: int| #[trigger] self.spec_record_at(i) == other.spec_record_at(i),
+            forall|i: int| #[trigger] self.record_bytes(i) == other.record_bytes(i),
+    {
+    }
 }
 
 /// Writing entry `k` of a root or table page sets it and leaves the others.
@@ -766,6 +802,7 @@ impl Nodes {
             r.wf(header),
             r.settled(),
             r.spec_len() == saved.spec_len(),
+            r.same_records(&saved),
     ))]
     #[expect(
         clippy::as_conversions,
@@ -842,6 +879,10 @@ impl Nodes {
                 implies #[trigger] entry(r.table_spans@[a], b) == pages[a * FANOUT + b].id() by {
                 assert(entry(s.table_spans@[a], b) == s.pages@[a * FANOUT + b].id());
             }
+            assert forall|i: int| 0 <= i < pages.len() implies #[trigger] pages[i] == s.pages@[i] by {
+                PageId::lemma_numbered(pages[i], s.pages@[i]);
+            }
+            assert(pages =~= s.pages@);
         }
         r
     }

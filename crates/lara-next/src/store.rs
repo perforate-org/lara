@@ -16,9 +16,7 @@ use bytes::Bytes;
 #[cfg(verus_keep_ghost)]
 use bytes::MEMORY_PAGE;
 #[cfg(verus_keep_ghost)]
-use bytes::view;
-#[cfg(verus_keep_ghost)]
-pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_map};
+pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_map, view};
 use claims::Claims;
 use header::GRAPH_AREA;
 use header::Header;
@@ -98,6 +96,25 @@ impl Saved {
         &&& self.nodes.settled()
         &&& self.graph.id() == self.auth.id()
     }
+
+    /// What `store` saved: its header, allocator and node table, and the graph's bytes.
+    pub(crate) closed spec fn was<M>(self, store: &Store<M>) -> bool {
+        &&& self.header == store.header
+        &&& self.pages == store.pages
+        &&& self.nodes.same_records(&store.nodes)
+        &&& self.graph == store.graph@
+    }
+}
+
+/// `after` is `before` as the graph sees it: the same bytes, records and graph area.
+pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool {
+    &&& after.id() == before.id()
+    &&& after.spare() == before.spare()
+    &&& after.nodes() == before.nodes()
+    &&& after.owned() == before.owned()
+    &&& after.area() == before.area()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
 
 impl<M> Store<M> {
@@ -166,6 +183,16 @@ impl<M> Store<M> {
     /// What the graph's area of the header page holds.
     pub(crate) closed spec fn area(&self) -> Seq<u8> {
         self.header.area()
+    }
+
+    /// The graph's area is the header page's second half.
+    pub(crate) proof fn lemma_area_len(&self)
+        requires
+            self.wf(),
+        ensures
+            self.area().len() == PAGE - GRAPH_AREA,
+    {
+        self.header.lemma_area_len();
     }
 
     /// The authority of the store's memory: every token it hands out is a piece of it.
@@ -259,15 +286,17 @@ impl<M: Memory> Store<M> {
     ///
     /// [`OpenError::NotAGraph`] when the memory does not start with a store's header,
     /// [`OpenError::Corrupt`] when its fields contradict each other or the memory's size.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<Saved>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<Saved>, Ghost(before): Ghost<Store<M>>
         requires
             saved.holds(view(&memory)),
+            saved.was(&before),
         ensures
-            r matches Ok(store) ==> store.wf(),
+            r matches Ok(store) ==> store.wf() && same_as(&store, &before),
     ))]
     pub(crate) fn open(memory: M) -> Result<Self, OpenError> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
+            let ghost kept = saved.nodes;
             let tracked Saved { auth, header, pages, slabs, nodes, graph } = saved;
         }
         #[cfg(verus_keep_ghost)]
@@ -300,6 +329,11 @@ impl<M: Memory> Store<M> {
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             graph: erased!(Tracked),
         };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            store.nodes.lemma_same_records_trans(&kept, &before.nodes);
+            store.nodes.lemma_same_records(&before.nodes);
+        }
         Ok(store)
     }
 
@@ -317,6 +351,13 @@ impl<M: Memory> Store<M> {
         ensures
             r matches Ok(store) ==> store.wf(),
     ))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the graph's checked open returns once it checks the buckets too"
+        )
+    )]
     pub(crate) fn open_checked(memory: M) -> Result<Self, OpenError> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
         let bytes = Bytes::new(memory);
@@ -392,6 +433,7 @@ impl<M: Memory> Store<M> {
             self.wf(),
         ensures
             saved@.holds(view(&r)),
+            saved@.was(&self),
     ))]
     pub(crate) fn into_memory(self) -> M {
         #[cfg(verus_keep_ghost)]
@@ -407,6 +449,10 @@ impl<M: Memory> Store<M> {
         let Self { bytes, .. } = self;
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(auth)))]
         let memory = bytes.into_memory();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            nodes.lemma_same_records_refl();
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked saved = Saved { auth, header, pages, slabs, nodes, graph: graph.get() };
@@ -449,6 +495,7 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
             final(self).spare() + 1 >= old(self).spare(),
             r >= PAGE,
             r % 16 == 0,
@@ -495,6 +542,7 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
             final(self).spare() >= old(self).spare(),
             final(self).owned() == old(self).owned().remove_keys(span::range(offset as nat, size_of(class.id()))),
             final(self).nodes() == old(self).nodes(),
@@ -657,6 +705,7 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
             final(self).spare() == old(self).spare(),
             final(self).owned() == placed_map(old(self).owned(), offset as int, data@),
             final(self).nodes() == old(self).nodes(),
@@ -689,6 +738,7 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
             final(self).owned() == old(self).owned(),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),

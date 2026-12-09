@@ -374,6 +374,7 @@ impl Slabs {
         &&& pages.wf(header, bytes)
         &&& header.wf()
         &&& header.id() == header_before.id()
+        &&& header.area() == header_before.area()
         &&& forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] header.value(f) == header_before.value(f)
         &&& pages.spare() + 1 >= pages_before.spare()
     }
@@ -620,6 +621,7 @@ impl Slabs {
     }
 
     /// After class `c` pushes `offset`, the class itself is well formed again.
+    #[verifier::spinoff_prover]
     proof fn lemma_pushed_own(&self, before: &Slabs, mid: &Header, header: &Header, c: int, offset: u64)
         requires
             0 <= c < SLAB_CLASSES,
@@ -902,6 +904,7 @@ impl Slabs {
             final(self).wf(final(header)),
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
+            final(header).area() == old(header).area(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() + 1 == old(pages).spare(),
             final(self).bumps[class.id()] != 0,
@@ -1010,6 +1013,7 @@ impl Slabs {
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
             final(header).id() == old(header).id(),
+            final(header).area() == old(header).area(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() >= old(pages).spare(),
     ))]
