@@ -204,25 +204,25 @@ proof fn lemma_hub_placed<M>(s: (&Store<M>, &Store<M>, &Store<M>), tops: (int, i
         old(store).wf(),
         old(scratch).ready(),
         0 <= w <= MAX_WIDTH,
-        hub_ok(old(store), top as int, from as int, w),
-        level_of(word_of(old(store), top as int)) == 0,
-        hub_leaves(old(store), top as int).len() == 1,
-        1 <= from <= n,
+        hub_ok(old(store), hub.0 as int, hub.1 as int, w),
+        level_of(word_of(old(store), hub.0 as int)) == 0,
+        hub_leaves(old(store), hub.0 as int).len() == 1,
+        1 <= hub.1 <= n,
         run.0@.len() == 4 * n,
         run.1@.len() == w * n,
         sorted(pairs(run.0@, run.1@, w)),
-        hub_edges(old(store), top as int, w).to_multiset() == pairs(run.0@, run.1@, w).take(from as int).to_multiset(),
-        hub_fits(n - from, w),
-        old(store).spare() >= 4 * leaves_for(n - from, w),
+        hub_edges(old(store), hub.0 as int, w).to_multiset() == pairs(run.0@, run.1@, w).take(hub.1 as int).to_multiset(),
+        hub_fits(n - hub.1, w),
+        old(store).spare() >= 4 * leaves_for(n - hub.1, w),
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
-        final(store).spare() + 4 * leaves_for(n - from, w) >= old(store).spare(),
+        final(store).spare() + 4 * leaves_for(n - hub.1, w) >= old(store).spare(),
         records_kept(final(store), old(store)),
         final(scratch).ready(),
         hub_ok(final(store), r as int, n as int, w),
         hub_edges(final(store), r as int, w).to_multiset() == pairs(run.0@, run.1@, w).to_multiset(),
-        hub_grown(final(store), old(store), (r as int, top as int)),
+        hub_grown(final(store), old(store), (r as int, hub.0 as int)),
 ))]
 #[expect(
     clippy::as_conversions,
@@ -231,11 +231,11 @@ proof fn lemma_hub_placed<M>(s: (&Store<M>, &Store<M>, &Store<M>), tops: (int, i
 pub(in crate::bucket) fn append_run<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
-    top: u64,
+    hub: (u64, u32),
     run: (&[u8], &[u8]),
     n: u32,
-    from: u32,
 ) -> u64 {
+    let (top, from) = hub;
     let (targets, values) = (run.0.len(), run.1.len());
     let width = values / n as usize;
     #[cfg(verus_keep_ghost)]
@@ -320,7 +320,7 @@ pub(in crate::bucket) fn append_run<M: Memory>(
         );
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(at as int), Ghost(w));
-        let grown = extend_hub(store, scratch, top, path, chunk, k);
+        let grown = extend_hub(store, scratch, (top, path), chunk, k);
         top = grown.0;
         path = grown.1;
         #[cfg(verus_keep_ghost)]
@@ -418,7 +418,7 @@ impl Bucket {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(w));
-        let top = append_run(store, scratch, top, run, n, first);
+        let top = append_run(store, scratch, (top, first), run, n);
         self.head.tier = Tier::Hub {
             count: n,
             directory: top,

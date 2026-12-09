@@ -962,17 +962,17 @@ fn split_directory<M: Memory>(
         old(store).spare() >= 4,
         old(scratch).ready(),
         0 <= w <= MAX_WIDTH,
-        hub_ok(old(store), top as int, count, w),
-        path_ok(old(store), top as int, path),
-        path_last(path),
-        path_pos(old(store), top as int, path) == hub_leaves(old(store), top as int).len() - 1,
-        path_load(path) < (DIRECTORY_MAX / 2) * (DIRECTORY_MAX / 2) * DIRECTORY_MAX,
-        leaf_edges(old(store), hub_leaves(old(store), top as int).last(), w).len() >= 1,
+        hub_ok(old(store), at.0 as int, count, w),
+        path_ok(old(store), at.0 as int, at.1),
+        path_last(at.1),
+        path_pos(old(store), at.0 as int, at.1) == hub_leaves(old(store), at.0 as int).len() - 1,
+        path_load(at.1) < (DIRECTORY_MAX / 2) * (DIRECTORY_MAX / 2) * DIRECTORY_MAX,
+        leaf_edges(old(store), hub_leaves(old(store), at.0 as int).last(), w).len() >= 1,
         1 <= n <= leaf_cap_of(w),
         run.0@.len() == 4 * n,
         run.1@.len() == w * n,
         sorted(pairs(run.0@, run.1@, w)),
-        forall|e: (u32, Seq<u8>)| #[trigger] hub_edges(old(store), top as int, w).to_multiset().count(e) > 0
+        forall|e: (u32, Seq<u8>)| #[trigger] hub_edges(old(store), at.0 as int, w).to_multiset().count(e) > 0
             ==> e.0 <= pairs(run.0@, run.1@, w)[0].0,
     ensures
         final(store).wf(),
@@ -982,24 +982,22 @@ fn split_directory<M: Memory>(
         final(scratch).ready(),
         hub_ok(final(store), r.0 as int, count + n, w),
         hub_edges(final(store), r.0 as int, w).to_multiset()
-            == hub_edges(old(store), top as int, w).to_multiset().add(pairs(run.0@, run.1@, w).to_multiset()),
-        hub_grown(final(store), old(store), (r.0 as int, top as int)),
+            == hub_edges(old(store), at.0 as int, w).to_multiset().add(pairs(run.0@, run.1@, w).to_multiset()),
+        hub_grown(final(store), old(store), (r.0 as int, at.0 as int)),
         path_ok(final(store), r.0 as int, r.1),
         path_last(r.1),
         path_pos(final(store), r.0 as int, r.1) == hub_leaves(final(store), r.0 as int).len() - 1,
-        path_load(r.1) == path_load(path) + 1,
+        path_load(r.1) == path_load(at.1) + 1,
         leaf_edges(final(store), hub_leaves(final(store), r.0 as int).last(), w).len() >= 1,
 ))]
 pub(super) fn extend_hub<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
-    top: u64,
-    path: Path,
+    at: (u64, Path),
     run: (&[u8], &[u8]),
     n: u32,
 ) -> (u64, Path) {
-    let mut top = top;
-    let mut path = path;
+    let (mut top, mut path) = at;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost before = *store;
