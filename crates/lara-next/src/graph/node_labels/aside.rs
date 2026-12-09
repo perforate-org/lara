@@ -4,7 +4,7 @@
 use super::Tail;
 use super::inline;
 #[cfg(verus_keep_ghost)]
-use super::inline::{is_inline, unpacked};
+use super::inline::{fits, is_inline, unpacked};
 use super::spill::{self, MOST_SPILLED};
 #[cfg(verus_keep_ghost)]
 use super::spill::{class_of, spilled_at, spilled_count};
@@ -368,6 +368,7 @@ impl<M: Memory> Graph<M> {
             final(self).kept_but(old(self), v.number() as int),
             r is Ok ==> final(self).labels_of(v) == label_numbers(ls@),
             r is Err ==> final(self).labels_of(v) == old(self).labels_of(v),
+            ls@.len() == 0 ==> r is Ok,
     ))]
     pub(super) fn write_labels(&mut self, tail: &Tail, ls: &[NodeLabel]) -> Result<(), Error> {
         #[cfg(verus_keep_ghost)]
@@ -375,6 +376,9 @@ impl<M: Memory> Graph<M> {
             let ghost n = v.number() as int;
             let ghost g0 = *self;
             assert(labels_at(&self.store, self.spills@, n));
+            if ls@.len() == 0 {
+                assert(fits(label_numbers(ls@)));
+            }
         }
         if let Some(word) = inline::pack(ls) {
             if spill::fields(tail.word).is_some() {

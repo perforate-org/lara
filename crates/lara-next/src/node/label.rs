@@ -300,3 +300,66 @@ pub(crate) fn gather(labels: &[NodeLabel]) -> Vec<NodeLabel> {
     }
     set
 }
+
+/// Whether `ls` (rising) lacks `label`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        rising(label_numbers(ls@)),
+    ensures
+        r == !label_numbers(ls@).contains(label.number()),
+))]
+pub(crate) fn lacks(ls: &[NodeLabel], label: NodeLabel) -> bool {
+    let i = seek(ls, label);
+    let r = found(ls, i, label);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let ns = label_numbers(ls@);
+        if ns.contains(label.number()) {
+            let j = choose|j: int| 0 <= j < ns.len() && ns[j] == label.number();
+            assert(ls@[j].number() == label.number());
+            if (i as int) < j {
+                assert(ns[i as int] < ns[j]);
+            }
+        }
+        if r {
+            assert(ns[i as int] == label.number());
+        }
+    }
+    !r
+}
+
+/// A copy of `ls`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r@ == ls@,
+))]
+pub(crate) fn copied(ls: &[NodeLabel]) -> Vec<NodeLabel> {
+    let mut r = Vec::with_capacity(ls.len());
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= ls@.len(),
+            r@ == ls@.subrange(0, i as int),
+        ensures
+            r@ == ls@,
+        decreases ls@.len() - i,
+    ))]
+    while i < ls.len() {
+        let Some(&label) = ls.get(i) else {
+            break;
+        };
+        r.push(label);
+        i += 1;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(r@ =~= ls@.subrange(0, i as int));
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ls@.subrange(0, ls@.len() as int) =~= ls@);
+    }
+    r
+}

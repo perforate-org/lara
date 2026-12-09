@@ -24,6 +24,10 @@ mod remove;
 mod slots;
 #[cfg(verus_keep_ghost)]
 pub(crate) use slots::aside_kept;
+mod visit;
+pub(crate) use visit::Among;
+#[cfg(verus_keep_ghost)]
+pub use visit::visited;
 mod write;
 
 use crate::store::Store;
