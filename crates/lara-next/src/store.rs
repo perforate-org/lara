@@ -132,6 +132,11 @@ impl<M> Store<M> {
         &&& self.graph@.id() == self.header.id()
     }
 
+    /// The page the graph holds aside to find its others from, or 0.
+    pub(crate) closed spec fn aside_root(&self) -> u64 {
+        self.header.value(field::ASIDE_ROOT as int)
+    }
+
     /// Whether the graph owns the `len` bytes at `offset`.
     pub(crate) open spec fn owns(&self, offset: int, len: int) -> bool {
         owned(self.owned(), offset, len)
@@ -766,6 +771,49 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.header.restore(before, was, page, from as int, data@);
+            self.pages.lemma_keeps(&before, &self.header, &before_bytes, &self.bytes);
+            self.nodes.lemma_keeps(&before, &self.header);
+            self.slabs.lemma_keeps(&before, &self.header);
+        }
+    }
+
+    /// The page the graph holds aside to find its others from, or 0 when none is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            r == self.aside_root(),
+    ))]
+    pub(crate) fn read_aside_root(&self) -> u64 {
+        self.header.get(&self.bytes, field::ASIDE_ROOT)
+    }
+
+    /// Names `page` as the one the graph finds its pages held aside from.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() == old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            final(self).aside_root() == page,
+    ))]
+    pub(crate) fn write_aside_root(&mut self, page: u64) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.header;
+            let ghost before_bytes = self.bytes;
+        }
+        self.header.set(&mut self.bytes, field::ASIDE_ROOT, page);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
+            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
             self.pages.lemma_keeps(&before, &self.header, &before_bytes, &self.bytes);
             self.nodes.lemma_keeps(&before, &self.header);
             self.slabs.lemma_keeps(&before, &self.header);

@@ -28,7 +28,7 @@ pub(crate) const MAGIC: u64 = 0x3154_584E_4152_414C;
 
 /// How many fields the header holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const FIELDS: u64 = 21;
+pub(crate) const FIELDS: u64 = 22;
 
 /// Bytes per page of the store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -65,6 +65,9 @@ pub(crate) mod field {
     /// Where slab class `c` carves its next extent: field `SLAB_BUMPS + c`.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) const SLAB_BUMPS: u64 = 13;
+    /// A page the graph holds aside and finds its other such pages from, or 0 when none is.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const ASIDE_ROOT: u64 = 21;
 }
 
 /// Where field `field` lies.
