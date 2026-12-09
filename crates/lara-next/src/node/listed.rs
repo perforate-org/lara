@@ -5,11 +5,19 @@
 #[cfg(verus_keep_ghost)]
 use crate::node::label::rising;
 #[cfg(verus_keep_ghost)]
+use crate::node::label::{lemma_rising_insert, lemma_rising_remove};
+#[cfg(verus_keep_ghost)]
 use crate::store::Span;
 use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
+use crate::store::le::{lemma_u16, u16_bytes};
+#[cfg(verus_keep_ghost)]
 use crate::store::le::{u16_of, window};
+#[cfg(verus_keep_ghost)]
+use crate::store::written;
+use alloc::vec;
+use alloc::vec::Vec;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -62,6 +70,18 @@ pub(crate) open spec fn sought(ls: Seq<u16>, x: u16, r: Seek) -> bool {
             &&& forall|j: int| i <= j < ls.len() ==> #[trigger] ls[j] > x
         }
     }
+}
+
+/// `after` is `before` but for bytes held aside: the same owned bytes, records and room.
+pub(crate) open spec fn aside_written<M>(after: &Store<M>, before: &Store<M>) -> bool {
+    &&& after.wf()
+    &&& after.id() == before.id()
+    &&& after.area() == before.area()
+    &&& after.spare() == before.spare()
+    &&& after.owned() == before.owned()
+    &&& after.nodes() == before.nodes()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
 
 /// `b` leaves at most eight of `ls`, outside which `x` is not.
@@ -259,4 +279,123 @@ fn scan<M: Memory>(store: &Store<M>, at: u64, count: u64, x: u16, between: &Betw
         j += 1;
     }
     Seek::Missing(hi)
+}
+
+/// Puts `x` in the list at `i`, where [`seek`] found it would go, moving those after it up.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
+    requires
+        old(store).wf(),
+        old(span).id() == old(store).id(),
+        searchable(*old(span), at, count),
+        count < 2048,
+        2 * count + 2 <= old(span).bytes().len(),
+        sought(listed(old(span).bytes(), count as nat), x, Seek::Missing(i)),
+    ensures
+        aside_written(final(store), old(store)),
+        final(span).id() == old(span).id(),
+        final(span).start() == old(span).start(),
+        final(span).bytes().len() == old(span).bytes().len(),
+        listed(final(span).bytes(), (count + 1) as nat) == listed(old(span).bytes(), count as nat).insert(i as int, x),
+        searchable(*final(span), at, (count + 1) as u64),
+))]
+pub(crate) fn insert<M: Memory>(store: &mut Store<M>, at: u64, count: u64, i: u64, x: u16) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = span.bytes();
+        let ghost ls = listed(was, count as nat);
+    }
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "at most 4096 (proved); Verus has no `usize::try_from`"
+    )]
+    let mut tail = vec![0; 2 * (count - i) as usize];
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&*span));
+    store.read_aside(at + 2 * i, &mut tail);
+    let mut two = [0; 2];
+    le::put_u16(&mut two, 0, x);
+    let mut moved = Vec::new();
+    moved.extend_from_slice(&two);
+    moved.extend_from_slice(&tail);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_u16();
+        assert(u16_bytes(x).len() == 2);
+        assert(two@ =~= u16_bytes(x));
+        assert(moved@.subrange(0, 2) =~= u16_bytes(x));
+        assert(moved@.subrange(2, moved@.len() as int) =~= tail@);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&mut *span));
+    store.write_aside(at + 2 * i, &moved);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let now = span.bytes();
+        assert(now =~= written(was, 2 * i as int, moved@));
+        let more = ls.insert(i as int, x);
+        assert forall|j: int| 0 <= j < count + 1 implies #[trigger] listed(now, (count + 1) as nat)[j] == more[j] by {
+            if j < i {
+                assert(now.subrange(2 * j, 2 * j + 2) =~= was.subrange(2 * j, 2 * j + 2));
+            } else if j == i {
+                assert(now.subrange(2 * j, 2 * j + 2) =~= u16_bytes(x));
+            } else {
+                assert(now.subrange(2 * j, 2 * j + 2) =~= was.subrange(2 * j - 2, 2 * j));
+            }
+        }
+        assert(listed(now, (count + 1) as nat) =~= more);
+        lemma_rising_insert(ls, i as int, x);
+    }
+}
+
+/// Takes the value at `i` out of the list, moving those after it down.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
+    requires
+        old(store).wf(),
+        old(span).id() == old(store).id(),
+        searchable(*old(span), at, count),
+        i < count,
+    ensures
+        aside_written(final(store), old(store)),
+        final(span).id() == old(span).id(),
+        final(span).start() == old(span).start(),
+        final(span).bytes().len() == old(span).bytes().len(),
+        listed(final(span).bytes(), (count - 1) as nat) == listed(old(span).bytes(), count as nat).remove(i as int),
+        searchable(*final(span), at, (count - 1) as u64),
+))]
+pub(crate) fn remove<M: Memory>(store: &mut Store<M>, at: u64, count: u64, i: u64) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = span.bytes();
+        let ghost ls = listed(was, count as nat);
+    }
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "at most 4096 (proved); Verus has no `usize::try_from`"
+    )]
+    let mut tail = vec![0; 2 * (count - i - 1) as usize];
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&*span));
+    store.read_aside(at + 2 * i + 2, &mut tail);
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&mut *span));
+    store.write_aside(at + 2 * i, &tail);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let now = span.bytes();
+        assert(now =~= written(was, 2 * i as int, tail@));
+        let fewer = ls.remove(i as int);
+        assert forall|j: int| 0 <= j < count - 1 implies #[trigger] listed(now, (count - 1) as nat)[j] == fewer[j] by {
+            if j < i {
+                assert(now.subrange(2 * j, 2 * j + 2) =~= was.subrange(2 * j, 2 * j + 2));
+            } else {
+                assert(now.subrange(2 * j, 2 * j + 2) =~= was.subrange(2 * j + 2, 2 * j + 4));
+            }
+        }
+        assert(listed(now, (count - 1) as nat) =~= fewer);
+        lemma_rising_remove(ls, i as int);
+    }
 }
