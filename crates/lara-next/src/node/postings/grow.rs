@@ -1,0 +1,73 @@
+//! Growing the postings' pages: a root, a directory, a label's table page, taken aside and
+//! zeroed where none is yet. None changes what the postings say.
+
+use super::slots;
+use super::{CELLS, Postings};
+#[cfg(verus_keep_ghost)]
+use super::slots::{aside_kept, lemma_zeroed};
+#[cfg(verus_keep_ghost)]
+use super::{list_key, page_at, table_key, u32_in};
+use crate::store::Store;
+#[cfg(verus_keep_ghost)]
+use crate::store::PAGE;
+use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Postings {
+    /// Takes a root page where none is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+            old(self).wf(old(store)),
+            old(store).spare() >= 1,
+        ensures
+            aside_kept(final(store), old(store)),
+            final(store).spare() + 1 >= old(store).spare(),
+            final(self).wf(final(store)),
+            final(self).same_view(old(self)),
+            final(self).root != 0,
+    ))]
+    pub(super) fn ensure_root<M: Memory>(&mut self, store: &mut Store<M>) {
+        if self.root != 0 {
+            return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(token)))]
+        let page = slots::fresh_page(store);
+        self.root = page.offset();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.pages.borrow_mut().tracked_insert(-1, token);
+            lemma_zeroed(token.bytes());
+            assert(self.root_bytes() == token.bytes());
+            assert forall|d: int| 0 <= d < 512 implies #[trigger] self.dir_id(d) == 0 by {
+                assert(u32_in(token.bytes(), d) == 0);
+            }
+            assert forall|l: int, k: int| 0 <= l < 65536 implies #[trigger] self.cell(l, k) == before.cell(l, k) by {
+                assert(self.dir_id(l / 128) == 0);
+            }
+            assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 2048 implies #[trigger] self.chunk(l, c) == before.chunk(l, c) by {
+                assert(self.cell(l, 1 + c / 512) == before.cell(l, 1 + c / 512));
+                assert(self.entry(l, c) == before.entry(l, c));
+            }
+            assert forall|l: int| 0 <= l < 65536 implies #[trigger] self.spec_count(l) == before.spec_count(l) by {
+                assert(self.cell(l, 0) == before.cell(l, 0));
+            }
+            assert forall|d: int| 0 <= d < 512 implies #[trigger] self.dir_ok(store.id(), d) by {}
+            assert forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 4 implies #[trigger] self.table_ok(store.id(), l, t) by {
+                assert(self.cell(l, 1 + t) == before.cell(l, 1 + t));
+            }
+            assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 2048 implies #[trigger] self.list_ok(store.id(), l, c) by {
+                assert(self.cell(l, 1 + c / 512) == before.cell(l, 1 + c / 512));
+                assert(self.entry(l, c) == before.entry(l, c));
+                assert(self.chunk(l, c) == before.chunk(l, c));
+                assert(before.list_ok(old(store).id(), l, c));
+            }
+        }
+    }
+}

@@ -35,6 +35,24 @@ pub(crate) closed spec fn u64_bytes(x: u64) -> Seq<u8> {
     ]
 }
 
+/// Bytes that are all zero spell zero.
+pub(crate) proof fn lemma_zeros(s: Seq<u8>)
+    requires
+        4 <= s.len(),
+        forall|i: int| 0 <= i < s.len() ==> #[trigger] s[i] == 0,
+    ensures
+        u32_of(s) == 0,
+        8 <= s.len() ==> u64_of(s) == 0,
+{
+    assert(s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0);
+    assert(((0u8 as u32) | (0u8 as u32) << 8 | (0u8 as u32) << 16 | (0u8 as u32) << 24) == 0) by (bit_vector);
+    if 8 <= s.len() {
+        assert(s[4] == 0 && s[5] == 0 && s[6] == 0 && s[7] == 0);
+        assert(((0u8 as u64) | (0u8 as u64) << 8 | (0u8 as u64) << 16 | (0u8 as u64) << 24
+            | (0u8 as u64) << 32 | (0u8 as u64) << 40 | (0u8 as u64) << 48 | (0u8 as u64) << 56) == 0) by (bit_vector);
+    }
+}
+
 /// A `u32`'s bytes spell it back, and four bytes are those of what they spell.
 pub(crate) proof fn lemma_u32()
     ensures

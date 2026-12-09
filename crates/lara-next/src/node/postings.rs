@@ -16,6 +16,9 @@
 use crate::node::label::rising;
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::listed;
+mod grow;
+mod slots;
+
 use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
@@ -132,6 +135,12 @@ impl Postings {
         self.chunk(l, n / 65536).contains((n % 65536) as u16)
     }
 
+    /// The postings say what `other` says: the same lists and counts.
+    pub(crate) open spec fn same_view(&self, other: &Self) -> bool {
+        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 2048 ==> #[trigger] self.chunk(l, c) == other.chunk(l, c)
+        &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] self.spec_count(l) == other.spec_count(l)
+    }
+
     /// Whether the root's token is held where the root is, of authority `id`.
     closed spec fn root_ok(&self, id: Loc) -> bool {
         self.root != 0 ==> {
@@ -140,6 +149,7 @@ impl Postings {
             &&& self.pages@[-1].start() == self.root
             &&& self.pages@[-1].bytes().len() == PAGE
             &&& self.root % PAGE == 0
+            &&& self.root < 0x10_0000_0000_0000
         }
     }
 
@@ -172,11 +182,9 @@ impl Postings {
         }
     }
 
-    /// Every page and list the postings name is held, of the store's authority, and the store's
-    /// header names the root.
+    /// Every page and list the postings name is held, of the store's authority.
     pub(crate) closed spec fn wf<M>(&self, store: &Store<M>) -> bool {
         let id = store.id();
-        &&& self.root == store.aside_root()
         &&& self.root_ok(id)
         &&& forall|d: int| 0 <= d < 512 ==> #[trigger] self.dir_ok(id, d)
         &&& forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 4 ==> #[trigger] self.table_ok(id, l, t)
