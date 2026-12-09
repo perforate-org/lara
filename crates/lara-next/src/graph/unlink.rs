@@ -94,6 +94,7 @@ impl<M: Memory> Graph<M> {
     ensures
         r == flipped(key),
 ))]
+#[inline]
 fn flip_key(key: Key) -> Key {
     let direction = match key.direction() {
         Direction::Out => Direction::In,
@@ -296,6 +297,7 @@ impl<M: Memory> Graph<M> {
     clippy::manual_map,
     reason = "Verus has no specification of `Option::map` with a closure"
 )]
+#[inline]
 fn ahead(bucket: Bucket, spot: Spot) -> Near {
     match spot.earlier() {
         Some(s) => Some((bucket, s)),
@@ -316,6 +318,7 @@ fn ahead(bucket: Bucket, spot: Spot) -> Near {
     clippy::manual_map,
     reason = "Verus has no specification of `Option::map` with a closure"
 )]
+#[inline]
 fn far_ahead(node: NodeId, bucket: Bucket, spot: Spot) -> Far {
     match spot.earlier() {
         Some(s) => Some((node, bucket, s)),
@@ -332,6 +335,7 @@ fn far_ahead(node: NodeId, bucket: Bucket, spot: Spot) -> Far {
             None => r is None,
         },
 ))]
+#[inline]
 fn kept_for(far: Far, node: NodeId) -> Near {
     match far {
         Some(p) if p.0.index() == node.index() => {
