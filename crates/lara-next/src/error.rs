@@ -38,6 +38,65 @@ pub enum Error {
     Corrupt,
 }
 
+/// Why [`crate::Graph::add_edges`] stopped: the edge at `index` failed with `error`, and the
+/// edges before it were added.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchError {
+    index: usize,
+    error: Error,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl BatchError {
+    /// The edge at `index` failed with `error`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.spec_index() == index,
+            r.spec_error() == error,
+    ))]
+    pub(crate) const fn new(index: usize, error: Error) -> Self {
+        Self { index, error }
+    }
+
+    /// The index of the edge that failed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_index(),
+    ))]
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Why it failed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_error(),
+    ))]
+    #[must_use]
+    pub const fn error(&self) -> Error {
+        self.error
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl BatchError {
+    /// The index of the edge that failed.
+    pub closed spec fn spec_index(self) -> usize {
+        self.index
+    }
+
+    /// Why it failed.
+    pub closed spec fn spec_error(self) -> Error {
+        self.error
+    }
+}
+
+} // verus!
+
 /// Why a memory could not be opened as a graph.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

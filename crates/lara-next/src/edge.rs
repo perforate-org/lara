@@ -59,6 +59,93 @@ impl Label {
     }
 }
 
+/// An edge to add: from `source` to `target` by `label`, carrying a value, or zeros when it has
+/// none.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Edge<'a> {
+    source: NodeId,
+    label: Label,
+    target: NodeId,
+    value: Option<&'a [u8]>,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<'a> Edge<'a> {
+    /// An edge from `source` to `target`, with a value of zeros if `label` carries values.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.source_of() == source,
+            r.label_of() == label,
+            r.target_of() == target,
+            r.value_of() is None,
+    ))]
+    #[must_use]
+    pub const fn new(source: NodeId, label: Label, target: NodeId) -> Self {
+        Self {
+            source,
+            label,
+            target,
+            value: None,
+        }
+    }
+
+    /// An edge from `source` to `target` carrying `value`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.source_of() == source,
+            r.label_of() == label,
+            r.target_of() == target,
+            r.value_of() == Some(value@),
+    ))]
+    #[must_use]
+    pub const fn with(source: NodeId, label: Label, target: NodeId, value: &'a [u8]) -> Self {
+        Self {
+            source,
+            label,
+            target,
+            value: Some(value),
+        }
+    }
+
+    /// The node the edge leaves.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.source_of(),
+    ))]
+    pub(crate) const fn source(&self) -> NodeId {
+        self.source
+    }
+
+    /// The edge's label.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.label_of(),
+    ))]
+    pub(crate) const fn label(&self) -> Label {
+        self.label
+    }
+
+    /// The node the edge enters.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.target_of(),
+    ))]
+    pub(crate) const fn target(&self) -> NodeId {
+        self.target
+    }
+
+    /// The value, if one was given.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(v) ==> self.value_of() == Some(v@),
+            r is None ==> self.value_of() is None,
+    ))]
+    pub(crate) const fn value(&self) -> Option<&'a [u8]> {
+        self.value
+    }
+}
+
 /// Which end of an edge a bucket lists: a node's out-edges list their targets, its in-edges
 /// their sources.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -206,6 +293,31 @@ impl Key {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+impl<'a> Edge<'a> {
+    /// The node the edge leaves.
+    pub closed spec fn source_of(self) -> NodeId {
+        self.source
+    }
+
+    /// The edge's label.
+    pub closed spec fn label_of(self) -> Label {
+        self.label
+    }
+
+    /// The node the edge enters.
+    pub closed spec fn target_of(self) -> NodeId {
+        self.target
+    }
+
+    /// The value, if one was given.
+    pub closed spec fn value_of(self) -> Option<Seq<u8>> {
+        match self.value {
+            Some(v) => Some(v@),
+            None => None,
+        }
+    }
+}
 
 impl NodeId {
     /// The node's number.

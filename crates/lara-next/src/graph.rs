@@ -274,6 +274,29 @@ impl<M: Memory> Graph<M> {
         exists|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, target.number(), v)) > 0
     }
 
+    /// `self` is `before` with `e` put in node `n`'s bucket of `key`: the rest of the store,
+    /// the labels and the node records as they were.
+    spec fn put_half(&self, before: &Self, n: int, key: Key, e: (u32, Seq<u8>)) -> bool {
+        &&& self.spills == before.spills
+        &&& self.postings == before.postings
+        &&& sound(&self.store, &self.labels, self.heads@)
+        &&& self.scratch.ready()
+        &&& self.labels == before.labels
+        &&& self.store.id() == before.store.id()
+        &&& labeled(&self.labels, self.heads@)
+        &&& self.store.nodes() == before.store.nodes()
+        &&& forall|i: int| #[trigger] self.store.spec_record_at(i) == before.store.spec_record_at(i)
+        &&& forall|m: int| 0 <= m < before.heads@.len() && m != n
+            ==> #[trigger] places(&self.store, m) == places(&before.store, m)
+                && self.store.record_bytes(m) == before.store.record_bytes(m)
+        &&& stays(&self.store, &before.store, self.heads@, before.heads@, n, key)
+        &&& half(&self.store, &self.labels, self.heads@, key.direction_of())
+            == half(&before.store, &before.labels, before.heads@, key.direction_of()).insert(edge_of(n, key, e))
+        &&& half(&self.store, &self.labels, self.heads@, flip(key.direction_of()))
+            == half(&before.store, &before.labels, before.heads@, flip(key.direction_of()))
+        &&& marks_kept(&self.store, &before.store)
+    }
+
     /// `found` is node `n`'s bucket of `key`, with room for an edge more, or the node has none.
     spec fn found_ok(&self, n: int, key: Key, found: Option<Bucket>) -> bool {
         match found {
@@ -1768,29 +1791,11 @@ impl<M: Memory> Graph<M> {
             value@.len() == old(self).labels.width_of(key.label_of()).size(),
             old(self).store.spare() >= 7,
         ensures
-            final(self).spills == old(self).spills,
-            final(self).postings == old(self).postings,
-            sound(&final(self).store, &final(self).labels, final(self).heads@),
-            final(self).scratch.ready(),
-            final(self).labels == old(self).labels,
-            final(self).store.id() == old(self).store.id(),
-            labeled(&final(self).labels, final(self).heads@),
+            final(self).put_half(old(self), record.node_of(), key, (other.number(), value@)),
             final(self).store.spare() + 7 >= old(self).store.spare(),
             room_of(final(self).store.record_bytes(record.node_of())) + lacking(found)
                 >= room_of(old(self).store.record_bytes(record.node_of())),
-            final(self).store.nodes() == old(self).store.nodes(),
-            forall|i: int| #[trigger] final(self).store.spec_record_at(i) == old(self).store.spec_record_at(i),
-            forall|m: int| 0 <= m < old(self).heads@.len() && m != record.node_of()
-                ==> #[trigger] places(&final(self).store, m) == places(&old(self).store, m)
-                    && final(self).store.record_bytes(m) == old(self).store.record_bytes(m),
-            stays(&final(self).store, &old(self).store, final(self).heads@, old(self).heads@, record.node_of(), key),
             found is Some ==> final(self).heads@[record.node_of()].len() == old(self).heads@[record.node_of()].len(),
-            half(&final(self).store, &final(self).labels, final(self).heads@, key.direction_of())
-                == half(&old(self).store, &old(self).labels, old(self).heads@, key.direction_of())
-                    .insert(edge_of(record.node_of(), key, (other.number(), value@))),
-            half(&final(self).store, &final(self).labels, final(self).heads@, flip(key.direction_of()))
-                == half(&old(self).store, &old(self).labels, old(self).heads@, flip(key.direction_of())),
-            marks_kept(&final(self).store, &old(self).store),
     ))]
     fn insert_half(
         &mut self,
@@ -1878,6 +1883,7 @@ impl<M: Memory> Graph<M> {
     }
 }
 
+mod batch;
 mod between;
 #[cfg(verus_keep_ghost)]
 pub use between::{between, without};
