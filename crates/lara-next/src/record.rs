@@ -38,6 +38,15 @@ use vstd::prelude::*;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const RECORD: usize = 24;
 
+/// The byte of a node's record holding its mark ([`crate::NodeState`]): the first past the
+/// edge part.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const MARK: usize = RECORD;
+
+/// Bytes of a record read at once: the edge part and the node's mark.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const FRONT: usize = MARK + 1;
+
 /// Bytes between a list's heads.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const STRIDE: u64 = 24;
@@ -55,12 +64,12 @@ pub(crate) const TWO: u8 = 2;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const LIST: u8 = 3;
 
-/// A record's bytes, read once.
+/// A record's bytes, read once: its edge part and its node's mark.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Record {
     /// The record's offset.
     at: u64,
-    bytes: [u8; RECORD],
+    bytes: [u8; FRONT],
     /// The node whose record it is.
     #[cfg(verus_keep_ghost)]
     node: Ghost<int>,
@@ -552,6 +561,35 @@ pub(crate) proof fn lemma_places_kept<M>(after: &Store<M>, before: &Store<M>, no
 {
 }
 
+/// Whether records `a` and `b` agree in their first [`RECORD`] bytes, where the heads and the
+/// list are, and are as long.
+pub(crate) open spec fn same_front(a: Seq<u8>, b: Seq<u8>) -> bool {
+    &&& a.len() == b.len()
+    &&& forall|k: int| 0 <= k < RECORD ==> #[trigger] a[k] == b[k]
+}
+
+/// Records that agree in their first [`RECORD`] bytes name the same places and list, and hold
+/// the same bytes at each place.
+pub(crate) proof fn lemma_same_front(a: Seq<u8>, b: Seq<u8>, at: u64)
+    requires
+        a.len() == NODE_RECORD,
+        same_front(a, b),
+    ensures
+        places_of(a, at) == places_of(b, at),
+        shape_of(a) == shape_of(b),
+        len_of(a) == len_of(b),
+        base_of(a) == base_of(b),
+        a[2] == b[2],
+        forall|x: int| #[trigger] in_list(a, x) == in_list(b, x),
+        forall|from: int, to: int| 0 <= from <= to <= RECORD ==> #[trigger] a.subrange(from, to) == b.subrange(from, to),
+{
+    assert(a[0] == b[0] && a[1] == b[1] && a[2] == b[2]);
+    assert(window(a, 8, 8) =~= window(b, 8, 8));
+    assert forall|from: int, to: int| 0 <= from <= to <= RECORD implies #[trigger] a.subrange(from, to) == b.subrange(from, to) by {
+        assert(a.subrange(from, to) =~= b.subrange(from, to));
+    }
+}
+
 impl Record {
     /// The node whose record it is.
     pub(crate) closed spec fn node_of(&self) -> int {
@@ -564,7 +602,21 @@ impl Record {
         &&& self.node@ <= u32::MAX
         &&& store.record_bytes(self.node@).len() == NODE_RECORD
         &&& self.at == store.spec_record_at(self.node@)
-        &&& self.bytes@ == store.record_bytes(self.node@).subrange(0, RECORD as int)
+        &&& self.bytes@ == store.record_bytes(self.node@).subrange(0, FRONT as int)
+    }
+
+    /// The node's mark, as read.
+    pub(crate) closed spec fn mark_spec(&self) -> u8 {
+        self.bytes@[MARK as int]
+    }
+
+    /// Read from the store, the mark is the node's.
+    pub(crate) proof fn lemma_mark<M>(&self, store: &Store<M>)
+        requires
+            self.read_from(store),
+        ensures
+            self.mark_spec() == store.record_bytes(self.node_of())[MARK as int],
+    {
     }
 
     /// A list the record names is the graph's, and its offsets fit a `u64`.
@@ -734,7 +786,7 @@ impl Record {
             return None;
         }
         let at = store.record_at(id);
-        let mut bytes = [0; RECORD];
+        let mut bytes = [0; FRONT];
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(id));
         store.read_record(at, 0, &mut bytes);
@@ -774,6 +826,72 @@ impl Record {
             },
             LIST => self.listed(store, key),
             _ => None,
+        }
+    }
+
+    /// How many heads the record names.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r as int == self.count(),
+    ))]
+    pub(crate) fn len(&self) -> u8 {
+        match self.shape() {
+            ONE => 1,
+            TWO => 2,
+            LIST => self.list().0,
+            _ => 0,
+        }
+    }
+
+    /// The bucket at the record's place `i`, if a head is held there.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.read_from(store),
+            self.lists_owned(store),
+            i < self.count(),
+        ensures
+            r matches Some(b) ==> b.place_of() == places(store, self.node_of())[i as int]
+                && held(store, self.node_of(), b),
+            r is None ==> forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
+                ==> !#[trigger] held(store, self.node_of(), b),
+    ))]
+    #[expect(
+        clippy::manual_map,
+        reason = "Verus has no specification of `Option::map` with a closure"
+    )]
+    pub(crate) fn nth<M: Memory>(&self, store: &Store<M>, i: u8) -> Option<Bucket> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let rb = store.record_bytes(self.node@);
+            assert(self.bytes@[0] == rb[0] && self.bytes@[1] == rb[1]);
+            assert(window(self.bytes@, 8, 8) == window(rb, 8, 8));
+            assert(places(store, self.node@) == places_of(self.bytes@, self.at));
+        }
+        match self.shape() {
+            ONE => self.any_head(store, Slot::Full, 1),
+            TWO => {
+                if i == 0 {
+                    self.any_head(store, Slot::Compact, 1)
+                } else {
+                    self.any_head(store, Slot::Compact, 12)
+                }
+            }
+            _ => {
+                let (_, _, base) = self.list();
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(STRIDE * i + FULL <= STRIDE * len_of(self.bytes@)) by (nonlinear_arith)
+                        requires i < len_of(self.bytes@), STRIDE == 24, FULL == 23;
+                }
+                let at = base + u64::from(i) * STRIDE;
+                let mut bytes = [0; FULL];
+                store.read(at, &mut bytes);
+                match Head::decode(Slot::Full, &bytes) {
+                    Some(h) => Some(Bucket::new(Place::Listed { at }, h)),
+                    None => None,
+                }
+            }
         }
     }
 
@@ -912,6 +1030,15 @@ impl Record {
             slot,
             at: self.at,
         }
+    }
+
+    /// The node's mark.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.mark_spec(),
+    ))]
+    pub(crate) const fn mark(&self) -> u8 {
+        self.bytes[MARK]
     }
 
     /// The record's shape.
@@ -1191,6 +1318,7 @@ impl Record {
             let ghost rb = before.record_bytes(node);
             let ghost old_base = base;
             assert(self.bytes@[0] == rb[0] && self.bytes@[1] == rb[1]);
+            assert(self.bytes@[MARK as int] == rb[MARK as int]);
             assert(window(self.bytes@, 8, 8) == window(rb, 8, 8));
             store.lemma_bounded(base as int, size_of(class.id()) as int);
             let ghost moved = false;
@@ -1227,7 +1355,8 @@ impl Record {
         #[cfg(verus_keep_ghost)]
         proof! {
             let after = store.record_bytes(node);
-            assert(after.subrange(0, RECORD as int) =~= self.bytes@);
+            assert(after.subrange(0, FRONT as int) =~= self.bytes@);
+            assert(self.bytes@[MARK as int] == rb[MARK as int]);
             assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
             assert(after[0] == self.bytes@[0] && after[1] == self.bytes@[1] && after[2] == self.bytes@[2]);
             assert(window(after, 8, 8) == window(self.bytes@, 8, 8));

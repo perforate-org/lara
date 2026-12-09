@@ -12,7 +12,7 @@
 use super::SCRATCH;
 #[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
-use super::search::{lower_bound, word};
+use super::search::{Bound, search, word};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
 use super::{MAX_VALUE, Scratch, index, same, shift};
@@ -758,7 +758,7 @@ pub(super) fn position_for<M: Memory>(store: &Store<M>, at: u64, count: u32, tar
         }
         return k;
     }
-    let r = lower_bound(store, at, count, target);
+    let r = search(store, at, count, target, Bound::Lower);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall|j: int| 0 <= j < r implies #[trigger] word_of(store, at + 4 * j) <= target by {
@@ -1427,11 +1427,12 @@ pub(super) fn find_edge<M: Memory>(
     target: u32,
     value: &[u8],
 ) -> Option<u32> {
-    let low = lower_bound(store, arrays.0, count, target);
+    // From the last edge to the target back: removing it moves the fewest after it.
+    let high = search(store, arrays.0, count, target, Bound::Upper);
     let w = value.len();
     let mut room = [0; MAX_VALUE];
     let got = room.get_mut(..w)?;
-    let mut k = low;
+    let mut k = high;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
@@ -1439,52 +1440,54 @@ pub(super) fn find_edge<M: Memory>(
             run_ascending(store, arrays.0 as int, count as int),
             w == value@.len(),
             got@.len() == w,
-            low <= k <= count,
-            forall|j: int| 0 <= j < low ==> #[trigger] word_of(store, arrays.0 + 4 * j) < target,
-            low < count ==> word_of(store, arrays.0 + 4 * low) >= target,
-            forall|j: int| low <= j < k ==> #[trigger] edge_at(store, arrays, j, w as int) != (target, value@),
-        decreases count - k,
+            k <= high <= count,
+            forall|j: int| 0 <= j < high ==> #[trigger] word_of(store, arrays.0 + 4 * j) <= target,
+            high < count ==> word_of(store, arrays.0 + 4 * high) > target,
+            forall|j: int| k <= j < high ==> #[trigger] edge_at(store, arrays, j, w as int) != (target, value@),
+        decreases k,
     ))]
-    while k < count {
+    while k > 0 {
+        let j = k - 1;
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_item_in(w as int, k as int, count as int);
-            lemma_item_in(4, k as int, count as int);
-            assert(k * w == w * k) by (nonlinear_arith);
+            lemma_item_in(w as int, j as int, count as int);
+            lemma_item_in(4, j as int, count as int);
+            assert(j * w == w * j) by (nonlinear_arith);
         }
-        if word(store, arrays.0 + u64::from(k) * 4) != target {
+        if word(store, arrays.0 + u64::from(j) * 4) != target {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(word_of(store, arrays.0 + 4 * low) <= word_of(store, arrays.0 + 4 * k));
-                assert forall|j: int| 0 <= j < count
-                    implies #[trigger] edge_at(store, arrays, j, w as int) != (target, value@) by {
-                    if j >= k {
-                        assert(word_of(store, arrays.0 + 4 * k) <= word_of(store, arrays.0 + 4 * j));
+                assert forall|i: int| 0 <= i < count
+                    implies #[trigger] edge_at(store, arrays, i, w as int) != (target, value@) by {
+                    if i <= j {
+                        assert(word_of(store, arrays.0 + 4 * i) <= word_of(store, arrays.0 + 4 * j));
+                    } else if i >= high {
+                        assert(word_of(store, arrays.0 + 4 * high) <= word_of(store, arrays.0 + 4 * i));
                     }
                 }
             }
             return None;
         }
         if w > 0 {
-            store.read(arrays.1 + u64::from(k) * w as u64, got);
+            store.read(arrays.1 + u64::from(j) * w as u64, got);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
             if w == 0 {
-                assert(got@ =~= bytes_of(store.owned(), (arrays.1 + w * k) as nat, w as nat));
+                assert(got@ =~= bytes_of(store.owned(), (arrays.1 + w * j) as nat, w as nat));
             }
         }
         if same(got, value) {
-            return Some(k);
+            return Some(j);
         }
-        k += 1;
+        k = j;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall|j: int| 0 <= j < count
-            implies #[trigger] edge_at(store, arrays, j, w as int) != (target, value@) by {
-            if j < low {
-                assert(word_of(store, arrays.0 + 4 * j) < target);
+        assert forall|i: int| 0 <= i < count
+            implies #[trigger] edge_at(store, arrays, i, w as int) != (target, value@) by {
+            if i >= high {
+                assert(word_of(store, arrays.0 + 4 * high) <= word_of(store, arrays.0 + 4 * i));
             }
         }
     }
@@ -1522,15 +1525,19 @@ pub(super) fn find<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32
         }
         return if k < count { Some(k) } else { None };
     }
-    let i = lower_bound(store, at, count, target);
-    if i < count && word(store, at + u64::from(i) * 4) == target {
-        Some(i)
+    // The last edge to the target: removing it moves the fewest after it.
+    let i = search(store, at, count, target, Bound::Upper);
+    if i > 0 && word(store, at + u64::from(i - 1) * 4) == target {
+        Some(i - 1)
     } else {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|k: int| 0 <= k < count implies #[trigger] word_of(store, at + 4 * k) != target by {
                 if k >= i {
+                    assert(word_of(store, at + 4 * i) > target);
                     assert(word_of(store, at + 4 * i) <= word_of(store, at + 4 * k));
+                } else {
+                    assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * (i - 1)));
                 }
             }
         }

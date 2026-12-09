@@ -53,6 +53,8 @@ use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+pub(crate) mod first;
+
 /// Where a chunk's targets start in the read buffer, after a directory's entries.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(in crate::bucket) const TARGETS: usize = 4096;

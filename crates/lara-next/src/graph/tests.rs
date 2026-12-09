@@ -421,3 +421,5 @@ fn parallel_edges_of_differing_values_stay_paired() {
         assert_eq!(out, into, "round {round}");
     }
 }
+
+mod delete;

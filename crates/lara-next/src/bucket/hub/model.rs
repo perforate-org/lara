@@ -682,6 +682,7 @@ pub(super) proof fn lemma_rewrite_tables<M>(after: &Store<M>, before: &Store<M>,
     }
 }
 
+#[verifier::spinoff_prover]
 pub(super) proof fn lemma_rewrite_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
         rewrote_leaf(after, before, hub, path, e),

@@ -1,0 +1,206 @@
+//! Deleting nodes, step by step, against the model.
+
+use super::*;
+use crate::node::Progress;
+
+/// Deletes `d` from the model: every edge at it goes.
+fn delete_in_model(model: &mut Model, d: u32) {
+    model.retain(|&(u, _, v), _| u != d && v != d);
+}
+
+/// Reads back how many of each edge at `d` the graph still holds, into the model, returning
+/// how many there are in all.
+fn reread(g: &Graph<VecMemory>, model: &mut Model, d: u32) -> u32 {
+    let mut left = 0_u32;
+    model.retain(|&(a, lab, b), c| {
+        if a != d && b != d {
+            return true;
+        }
+        let mut out = Vec::new();
+        g.sorted_neighbors(node(a), label(lab), Direction::Out, &mut out);
+        let have = u32::try_from(out.iter().filter(|&&t| t == node(b)).count()).unwrap();
+        *c = have;
+        left += have;
+        have > 0
+    });
+    left
+}
+
+/// The nodes being deleted and those deleted.
+#[derive(Default)]
+struct Deletions {
+    deleting: Vec<u32>,
+    deleted: Vec<u32>,
+}
+
+impl Deletions {
+    /// Begins deleting a random node of `n`: a live node is being deleted after, one being
+    /// deleted stays so, and a deleted one is refused.
+    fn begin(&mut self, g: &mut Graph<VecMemory>, rng: &mut Rng, n: u32) {
+        let d = u32::try_from(rng.below(u64::from(n))).unwrap();
+        let before = g.node_state(node(d)).unwrap();
+        let got = g.begin_delete(node(d));
+        match before {
+            NodeState::Live => {
+                got.unwrap();
+                self.deleting.push(d);
+            }
+            NodeState::Deleting => got.unwrap(),
+            NodeState::Deleted => assert_eq!(got, Err(Error::Deleted)),
+        }
+        assert_ne!(g.node_state(node(d)).unwrap(), NodeState::Live);
+    }
+
+    /// A step of deleting one of the nodes being deleted, by a random budget, checked against
+    /// the model: done once its edges fit the budget, else short of them by just the budget.
+    fn step(&mut self, g: &mut Graph<VecMemory>, model: &mut Model, rng: &mut Rng) {
+        let k = usize::try_from(rng.below(u64::try_from(self.deleting.len()).unwrap())).unwrap();
+        let d = self.deleting[k];
+        let budget = u32::try_from(rng.below(40)).unwrap();
+        let total: u32 = model
+            .iter()
+            .filter(|&(&(a, _, b), _)| a == d || b == d)
+            .map(|(_, &c)| c)
+            .sum();
+        match g.delete_step(node(d), budget).unwrap() {
+            Progress::Done => {
+                assert!(total <= budget, "{d} had {total} edges, budget {budget}");
+                delete_in_model(model, d);
+                self.deleting.swap_remove(k);
+                self.deleted.push(d);
+                assert_eq!(g.node_state(node(d)).unwrap(), NodeState::Deleted);
+                assert_eq!(g.delete_step(node(d), 1), Err(Error::NotDeleting));
+            }
+            Progress::Remaining => {
+                assert!(total > 0);
+                assert_eq!(g.node_state(node(d)).unwrap(), NodeState::Deleting);
+                // Which of the node's edges went is up to the graph: read them back.
+                let left = reread(g, model, d);
+                assert_eq!(left + budget.min(total), total, "{d}");
+            }
+        }
+    }
+
+    /// Why an edge between `u` and `v` is refused, if it is: a deleted end wins over one being
+    /// deleted.
+    fn refusal(&self, u: u32, v: u32) -> Option<Error> {
+        let either = |nodes: &[u32]| nodes.contains(&u) || nodes.contains(&v);
+        if either(&self.deleted) {
+            Some(Error::Deleted)
+        } else if either(&self.deleting) {
+            Some(Error::Deleting)
+        } else {
+            None
+        }
+    }
+
+    /// Adds an edge, or sees it refused.
+    fn add(&self, g: &mut Graph<VecMemory>, model: &mut Model, (u, l, v): (u32, u16, u32)) {
+        let got = g.add_edge_with(node(u), label(l), node(v), &value_of(l, u, v));
+        if let Some(e) = self.refusal(u, v) {
+            assert_eq!(got, Err(e));
+        } else {
+            got.unwrap();
+            *model.entry((u, l, v)).or_default() += 1;
+        }
+    }
+
+    /// Whether another node may begin deleting, leaving a few of `n` live.
+    fn room(&self, n: u32) -> bool {
+        self.deleting.len() + self.deleted.len() + 2 < usize::try_from(n).unwrap()
+    }
+
+    /// Each node keeps its state.
+    fn kept(&self, g: &Graph<VecMemory>) {
+        for &d in &self.deleted {
+            assert_eq!(g.node_state(node(d)).unwrap(), NodeState::Deleted);
+        }
+        for &d in &self.deleting {
+            assert_eq!(g.node_state(node(d)).unwrap(), NodeState::Deleting);
+        }
+    }
+}
+
+/// Adds, removes and deletes nodes at random: an edge to a node being deleted or deleted is
+/// refused, a step removes at most its budget, and a deleted node has no edges.
+fn run_deleting(seed: u64, n: u32, steps: u32) {
+    let mut g = graph();
+    for _ in 0..n {
+        g.add_node().unwrap();
+    }
+    let mut model = Model::new();
+    let mut rng = Rng(seed);
+    let mut deletions = Deletions::default();
+    for step in 0..steps {
+        let edge = pick(&mut rng, step, n);
+        let roll = rng.below(1024);
+        if roll == 0 && deletions.room(n) {
+            deletions.begin(&mut g, &mut rng, n);
+        } else if roll < 64 && !deletions.deleting.is_empty() {
+            deletions.step(&mut g, &mut model, &mut rng);
+        } else if rng.below(4) == 0 && !model.is_empty() {
+            remove_one(&mut g, &mut model, &mut rng);
+        } else {
+            deletions.add(&mut g, &mut model, edge);
+        }
+        if step % 7 == 0 {
+            probe(&g, &model, &mut rng, n);
+        }
+        if step % 20_000 == 19_999 {
+            check(&g, &model, n);
+        }
+    }
+    check(&g, &model, n);
+    let g = Graph::open(g.into_memory()).unwrap();
+    check(&g, &model, n);
+    deletions.kept(&g);
+}
+
+#[test]
+fn nodes_deleted_step_by_step() {
+    for seed in [11_u64, 0xFEED_F00D, 0x0BAD_CAFE] {
+        run_deleting(seed, 300, 60_000);
+        run_deleting(seed ^ 0x99, 12, 4_000);
+    }
+}
+
+#[test]
+fn a_hub_deleted_in_steps() {
+    let mut g = graph();
+    let hub = g.add_node().unwrap();
+    let others: Vec<NodeId> = (0..5000).map(|_| g.add_node().unwrap()).collect();
+    for (i, &t) in others.iter().enumerate() {
+        g.add_edge(hub, label(1), t).unwrap();
+        if i % 3 == 0 {
+            g.add_edge(t, label(2), hub).unwrap();
+        }
+        if i % 7 == 0 {
+            g.add_edge(t, label(1), others[0]).unwrap();
+        }
+    }
+    g.add_edge(hub, label(0), hub).unwrap();
+    assert_eq!(g.delete_step(hub, 10), Err(Error::NotDeleting));
+    g.begin_delete(hub).unwrap();
+    assert_eq!(g.add_edge(hub, label(0), others[1]), Err(Error::Deleting));
+    assert_eq!(g.add_edge(others[1], label(0), hub), Err(Error::Deleting));
+    let mut steps = 0;
+    while g.delete_step(hub, 100).unwrap() == Progress::Remaining {
+        steps += 1;
+    }
+    assert!((66..=67).contains(&steps), "{steps}");
+    for l in 0..3 {
+        for d in [Direction::Out, Direction::In] {
+            assert_eq!(g.degree(hub, label(l), d), 0);
+        }
+    }
+    for &t in &others {
+        assert_eq!(
+            g.degree(t, label(1), Direction::In),
+            u32::from(t == others[0]) * 715
+        );
+        assert_eq!(g.degree(t, label(2), Direction::Out), 0);
+    }
+    assert_eq!(g.begin_delete(hub), Err(Error::Deleted));
+    assert_eq!(g.add_edge(hub, label(0), others[1]), Err(Error::Deleted));
+    assert_eq!(g.node_state(node(9999)), Err(Error::UnknownNode));
+}

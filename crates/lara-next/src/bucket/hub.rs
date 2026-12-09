@@ -58,7 +58,7 @@ use super::run::{
     edge_at, kept_outside, lemma_arrays_prefix, lemma_read_key, lemma_same_edges, lemma_zip,
     run_edges, run_of, vals_of, zip,
 };
-use super::search::{lower_bound, word};
+use super::search::{Bound, search, word};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
 use super::{
@@ -622,16 +622,19 @@ fn find_in_leaf<M: Memory>(
         let found = find_edge_in_leaf(store, entry, target, value);
         return found;
     }
-    let i = lower_bound(store, entry.leaf, entry.sorted, target);
-    if i < entry.sorted && word(store, entry.leaf + u64::from(i) * 4) == target {
-        return Some(i);
+    // The last edge to the target in the sorted part: removing it moves the fewest after it.
+    let i = search(store, entry.leaf, entry.sorted, target, Bound::Upper);
+    if i > 0 && word(store, entry.leaf + u64::from(i - 1) * 4) == target {
+        return Some(i - 1);
     }
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_leaf_word(store, *entry, width);
         assert forall|k: int| 0 <= k < entry.sorted implies #[trigger] word_of(store, entry.leaf + 4 * k) != target by {
-            if k > i {
+            if k >= i {
                 assert(word_of(store, entry.leaf + 4 * i) <= word_of(store, entry.leaf + 4 * k));
+            } else {
+                assert(word_of(store, entry.leaf + 4 * k) <= word_of(store, entry.leaf + 4 * (i - 1)));
             }
         }
     }
