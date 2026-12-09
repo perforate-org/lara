@@ -115,8 +115,7 @@ proof fn lemma_grown<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, he
         forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i),
     ensures
         sound(after, labels, heads),
-        half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
-        half(after, labels, heads, Direction::In) == half(before, labels, heads, Direction::In),
+        forall|d: Direction| #[trigger] half(after, labels, heads, d) == half(before, labels, heads, d),
         forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] roomy_kept(after, before, heads, heads, m, j)
             && bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j),
         forall|m: int| #[trigger] places(after, m) == places(before, m),
@@ -202,6 +201,8 @@ impl<M: Memory> Graph<M> {
             sound(&mid.store, &mid.labels, mid.heads@),
             half(&mid.store, &mid.labels, mid.heads@, Direction::Out) == half(&before.store, &before.labels, before.heads@, Direction::Out),
             half(&mid.store, &mid.labels, mid.heads@, Direction::In) == half(&before.store, &before.labels, before.heads@, Direction::In),
+            half(&mid.store, &mid.labels, mid.heads@, Direction::Undirected)
+                == half(&before.store, &before.labels, before.heads@, Direction::Undirected),
             forall|m: int| #[trigger] places(&mid.store, m) == places(&before.store, m),
             marks_kept(&mid.store, &before.store),
             one.put_half(mid, h.node.number() as int, Key::of(h.label, Direction::Out), (at.0.number(), at.1)),
@@ -246,6 +247,12 @@ impl<M: Memory> Graph<M> {
             assert(mark_of(&one.store, m) == mark_of(&mid.store, m) && tail_of(&one.store, m) == tail_of(&mid.store, m));
         }
         lemma_alive_added(&self.store, &before.store, &before.labels, hb, x);
+        assert(half(&one.store, &self.labels, one.heads@, Direction::Undirected)
+            == half(&before.store, &self.labels, hb, Direction::Undirected)) by {
+            assert(half(&one.store, &self.labels, one.heads@, Direction::Undirected)
+                == half(&mid.store, &self.labels, mid.heads@, Direction::Undirected));
+        }
+        lemma_undirected_through((&self.store, self.heads@), (&one.store, one.heads@), (&before.store, hb), &self.labels);
         lemma_rise_same(&self.store, &before.store, self.spills@, &self.postings);
         assert forall|n: NodeId| n.number() < before.nodes() implies #[trigger] self.state(n) == before.state(n) by {
             assert(mark_of(&self.store, n.number() as int) == mark_of(&before.store, n.number() as int));

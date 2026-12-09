@@ -524,6 +524,7 @@ pub(super) proof fn lemma_room<M>(after: &Store<M>, before: &Store<M>, labels: &
     ensures
         whole(after, labels, heads),
         half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
+        half(after, labels, heads, Direction::Undirected) == half(before, labels, heads, Direction::Undirected),
         forall|m: int| 0 <= m < before.nodes() ==> #[trigger] mark_of(after, m) == mark_of(before, m)
             && word_of(after, m) == word_of(before, m),
         forall|m: int| #[trigger] labels_at(after, spills, m) == labels_at(before, spills, m),
@@ -734,6 +735,39 @@ pub(super) proof fn lemma_bare<M>(store: &Store<M>, labels: &Labels, heads: Seq<
     }
 }
 
+/// A node whose buckets are all empty is no end of an undirected edge.
+pub(super) proof fn lemma_bare_undirected<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, x: Edge)
+    requires
+        sound(store, labels, heads),
+        undirected_ok(store, half(store, labels, heads, Direction::Undirected)),
+        0 <= n < heads.len(),
+        forall|j: int| 0 <= j < heads[n].len()
+            ==> #[trigger] bucket_at(store, heads, n, j).edges_in(store, width_at(labels, heads, n, j)).len() == 0,
+        half(store, labels, heads, Direction::Undirected).count(x) > 0,
+    ensures
+        x.0 != n,
+        x.2 != n,
+{
+    let key = Key::of(x.1, Direction::Undirected);
+    Key::lemma_of(x.1, Direction::Undirected);
+    let m = half(store, labels, heads, Direction::Undirected);
+    assert(m.count(mirror(x)) > 0);
+    assert(edge_of(x.0 as int, key, (x.2, x.3)) == x);
+    assert(edge_of(x.2 as int, key, (x.0, x.3)) == mirror(x));
+    lemma_half_has(store, labels, heads, x.0 as int, key, (x.2, x.3));
+    lemma_half_has(store, labels, heads, x.2 as int, key, (x.0, x.3));
+    if x.0 == n {
+        let j = key_at(heads, n, key);
+        assert(is_at(heads, n, j));
+        assert(bucket_at(store, heads, n, j).edges_in(store, width_at(labels, heads, n, j)).contains((x.2, x.3)));
+    }
+    if x.2 == n {
+        let j = key_at(heads, n, key);
+        assert(is_at(heads, n, j));
+        assert(bucket_at(store, heads, n, j).edges_in(store, width_at(labels, heads, n, j)).contains((x.0, x.3)));
+    }
+}
+
 /// A whole graph whose node `v` alone changed its mark, to one deleted only if it is no end of
 /// an edge, has no edge with a deleted end.
 pub(super) proof fn lemma_alive_marked<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, v: int)
@@ -743,9 +777,23 @@ pub(super) proof fn lemma_alive_marked<M>(after: &Store<M>, before: &Store<M>, l
         forall|n: int| 0 <= n < before.nodes() && n != v ==> #[trigger] mark_of(after, n) == mark_of(before, n),
         gone(after, v) ==> forall|x: Edge| #[trigger] half(before, labels, heads, Direction::Out).count(x) > 0
             ==> x.0 != v && x.2 != v,
+        half(after, labels, heads, Direction::Undirected) == half(before, labels, heads, Direction::Undirected),
+        after.nodes() == before.nodes(),
+        gone(after, v) ==> forall|x: Edge| #[trigger] half(before, labels, heads, Direction::Undirected).count(x) > 0
+            ==> x.0 != v && x.2 != v,
     ensures
         alive(after, half(after, labels, heads, Direction::Out)),
+        undirected_ok(after, half(after, labels, heads, Direction::Undirected)),
 {
+    let und = half(before, labels, heads, Direction::Undirected);
+    assert forall|x: Edge| #[trigger] und.count(x) > 0 implies !gone(after, x.0 as int) && !gone(after, x.2 as int) by {
+        if x.0 != v {
+            assert(mark_of(after, x.0 as int) == mark_of(before, x.0 as int));
+        }
+        if x.2 != v {
+            assert(mark_of(after, x.2 as int) == mark_of(before, x.2 as int));
+        }
+    }
     let was = half(before, labels, heads, Direction::Out);
     assert forall|x: Edge| #[trigger] was.count(x) > 0 implies !gone(after, x.0 as int) && !gone(after, x.2 as int) by {
         lemma_ends(before, labels, heads, x);

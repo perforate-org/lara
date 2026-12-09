@@ -150,6 +150,11 @@ impl<M> Kept<M> {
         half(&self.store, &self.labels, self.heads, Direction::Out)
     }
 
+    /// The graph's undirected edges, as [`Graph::undirected`] has them.
+    pub closed spec fn undirected(self) -> Multiset<(u32, Label, u32, Seq<u8>)> {
+        half(&self.store, &self.labels, self.heads, Direction::Undirected)
+    }
+
     /// Where node `node` was in its life.
     pub closed spec fn state(self, node: NodeId) -> NodeState {
         NodeState::of_mark(mark_of(&self.store, node.number() as int))
@@ -211,6 +216,12 @@ impl<M: Memory> Graph<M> {
     /// The edges, as often as each was added and not removed: source, label, target and value.
     pub closed spec fn edges(&self) -> Multiset<(u32, Label, u32, Seq<u8>)> {
         half(&self.store, &self.labels, self.heads@, Direction::Out)
+    }
+
+    /// The undirected edges, each seen from both of its ends: an edge between `a` and `b` is
+    /// here as `(a, label, b, value)` and as `(b, label, a, value)`, a self-loop once.
+    pub closed spec fn undirected(&self) -> Multiset<(u32, Label, u32, Seq<u8>)> {
+        half(&self.store, &self.labels, self.heads@, Direction::Undirected)
     }
 
     /// What `node`'s bucket of `label` in `direction` holds, in storage order: each edge's other
@@ -1893,6 +1904,8 @@ mod between;
 #[cfg(verus_keep_ghost)]
 pub use between::{between, without};
 mod delete;
+#[cfg(verus_keep_ghost)]
+pub use delete::{none_at, shrunk_at};
 #[cfg(verus_keep_ghost)]
 mod indexed;
 #[cfg(verus_keep_ghost)]

@@ -52,6 +52,7 @@ impl<M: Memory> Graph<M> {
     pub open spec fn relabeled(&self, before: &Self, v: NodeId) -> bool {
         &&& self.nodes() == before.nodes()
         &&& self.edges() == before.edges()
+        &&& self.undirected() == before.undirected()
         &&& forall|l: Label| #[trigger] self.width_of(l) == before.width_of(l)
         &&& forall|n: NodeId| n.number() < before.nodes() ==> #[trigger] self.state(n) == before.state(n)
         &&& forall|n: NodeId| n.number() < before.nodes() && n.number() != v.number()

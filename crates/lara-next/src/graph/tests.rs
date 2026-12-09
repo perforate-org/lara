@@ -107,7 +107,7 @@ fn check_bucket(g: &Graph<VecMemory>, (u, l, direction): (u32, u16, Direction), 
     });
     pairs.sort();
     let value = |t: u32| match direction {
-        Direction::Out => value_of(l, u, t),
+        Direction::Out | Direction::Undirected => value_of(l, u, t),
         Direction::In => value_of(l, t, u),
     };
     let mut wanted: Vec<(u32, Vec<u8>)> = want.iter().map(|&t| (t, value(t))).collect();
