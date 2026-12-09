@@ -41,17 +41,16 @@ use vstd::prelude::*;
 impl Record {
     /// Whether the node can take buckets of `missing` keys more.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            missing <= 2,
         ensures
             r == (missing <= self.room()),
     ))]
     pub(crate) fn has_room_for(&self, missing: usize) -> bool {
         match self.shape() {
             LIST if self.bytes[2] == TREE => {
-                usize::from(self.leaves()) + missing <= usize::from(LEAVES)
+                let leaves = usize::from(self.leaves());
+                leaves <= usize::from(LEAVES) && missing <= usize::from(LEAVES) - leaves
             }
-            _ => true,
+            _ => missing <= usize::from(LEAVES) - 2,
         }
     }
 
@@ -66,7 +65,7 @@ impl Record {
             self.room() >= 1,
             lacks(heads, key),
         ensures
-            r matches Some(b) && b.head_of().spec_key() == key
+            r matches Some(b) && b.head_of().spec_key() == key && b.head_of().blank()
                 && made(final(store), old(store), labels, self.node_of(), heads, b),
     ))]
     pub(crate) fn make<M: Memory>(
@@ -747,6 +746,102 @@ impl Record {
         made
     }
 
+    /// An empty bucket of `key` where a node with no buckets would have its first, if it has
+    /// none, to fill before [`Self::start_with`] writes it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(b) ==> self.is_bare() && b.place_of() == self.place_spec(1, Slot::Full)
+                && b.place_of().slot_of() == Slot::Full && b.head_of().blank() && b.head_of().spec_key() == key,
+    ))]
+    pub(crate) fn bare(&self, key: Key) -> Option<Bucket> {
+        if self.shape() != EMPTY {
+            return None;
+        }
+        Some(Bucket::new(self.place(1, Slot::Full), Head::empty(key)))
+    }
+
+    /// Makes the first bucket of a node that has none: `b`, as [`Self::bare`] placed it, alone in
+    /// the record.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            self.read_from(old(store)),
+            tidy(old(store), labels, self.node_of(), heads),
+            self.is_bare(),
+            b.place_of() == self.place_spec(1, Slot::Full),
+            b.head_of().fits(Slot::Full),
+            b.head_of().laid(Slot::Full, width_for(labels, b.head_of())),
+        ensures
+            made(final(store), old(store), labels, self.node_of(), heads, *b),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the labels are for the proofs")
+    )]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves the indices in bounds"
+    )]
+    pub(crate) fn start_with<M: Memory>(&self, store: &mut Store<M>, labels: &Labels, b: &Bucket) {
+        let mut head = [0; FULL];
+        let _len = b.encode(&mut head);
+        let mut bytes = [0; RECORD];
+        bytes[0] = ONE;
+        let mut i: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                0 <= i <= FULL,
+                bytes@.len() == RECORD,
+                bytes@[0] == ONE,
+                forall|j: int| 0 <= j < i ==> #[trigger] bytes@[j + 1] == head@[j],
+            decreases FULL - i,
+        ))]
+        while i < FULL {
+            bytes[i + 1] = head[i];
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let held = bytes@.subrange(1, 24);
+            assert(held =~= head@);
+            assert(b.head_of().written(Slot::Full, held));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *store;
+            let ghost node = self.node@;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node as u64));
+        store.write_record(self.at, 0, &bytes);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let place = self.place_spec(1, Slot::Full);
+            let fresh = b.head_of();
+            let rb = before.record_bytes(node);
+            let after = store.record_bytes(node);
+            assert(after.subrange(0, RECORD as int) =~= bytes@);
+            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
+            assert(after.subrange(1, 24) =~= bytes@.subrange(1, 24));
+            assert(shape_of(after) == ONE) by {
+                assert(after[0] == bytes@[0]);
+                assert(ONE & 3 == ONE) by (bit_vector);
+            }
+            assert(shape_of(rb) == EMPTY) by {
+                assert(rb[0] == self.bytes@[0]);
+            }
+            let later = seq![fresh];
+            let w = width_for(labels, fresh);
+            let held = fresh.held(Slot::Full, w);
+            assert(places(store, node) == seq![place]);
+            assert(tidy(store, labels, node, later));
+            contents(&before, labels, node, heads).insert_ensures(0, held);
+            assert(contents(store, labels, node, later) =~= contents(&before, labels, node, heads).insert(0, held));
+            assert(kept_apart(store.owned(), before.owned(), rb));
+            assert(made_as(store, &before, labels, node, heads, *b, (seq![fresh], 0)));
+        }
+    }
+
     /// Makes the second bucket of a node with one: its head `one`, moved to a compact slot, then
     /// `fresh`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
@@ -876,6 +971,9 @@ fn put_head(bytes: &mut [u8; RECORD], at: usize, slot: Slot, head: &Head) {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+broadcast use crate::bucket::lemma_blank_held;
+
 /// A list that is where it was, or an extent the graph did not own, is a fresh list.
 proof fn lemma_moved_fresh(after: Map<nat, u8>, now: Seq<u8>, before: Map<nat, u8>, was: Seq<u8>)
     requires

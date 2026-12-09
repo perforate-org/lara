@@ -105,7 +105,7 @@ proof fn lemma_elsewhere<M>(
 }
 
 /// A store grown by pages, its records as they were, holds the graph as it did.
-proof fn lemma_grown<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
+pub(super) proof fn lemma_grown<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
     requires
         sound(before, labels, heads),
         after.wf(),
@@ -171,6 +171,32 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// What [`Self::edge_from`] is, and what [`Self::added`] and [`Self::added_undirected`] add
+    /// for the last of `es`.
+    pub(super) proof fn lemma_added_last<'a>(&self, es: Seq<Edge<'a>>)
+        ensures
+            self.edge_from(es.last()) == (es.last().source_of().number(), es.last().label_of(), es.last().target_of().number(),
+                self.edge_from(es.last()).3),
+            es.len() == 0 ==> self.added(es) == Multiset::<(u32, Label, u32, Seq<u8>)>::empty()
+                && self.added_undirected(es) == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
+            es.len() > 0 && es.last().direction_of() == Direction::Undirected ==> self.added(es) == self.added(es.drop_last())
+                && self.added_undirected(es) == paired(self.added_undirected(es.drop_last()), self.edge_from(es.last())),
+            es.len() > 0 && es.last().direction_of() != Direction::Undirected
+                ==> self.added(es) == self.added(es.drop_last()).insert(self.edge_from(es.last()))
+                && self.added_undirected(es) == self.added_undirected(es.drop_last()),
+    {
+    }
+
+    /// A graph whose labels have the widths they do here gives every edge the same value.
+    pub(super) proof fn lemma_edge_from_same<'a>(&self, other: &Self, e: Edge<'a>)
+        requires
+            forall|l: Label| #[trigger] self.width_of(l) == other.width_of(l),
+        ensures
+            self.edge_from(e) == other.edge_from(e),
+    {
+        assert(self.width_of(e.label_of()) == other.width_of(e.label_of()));
+    }
+
     /// `b` is node `n`'s bucket of `key`.
     spec fn holds_bucket(&self, n: NodeId, key: Key, b: Bucket) -> bool {
         &&& has_key(self.heads@, n.number() as int, key)
@@ -178,7 +204,7 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Node `n` is a node and live.
-    spec fn live(&self, n: NodeId) -> bool {
+    pub(super) open spec fn live(&self, n: NodeId) -> bool {
         &&& n.number() < self.store.nodes()
         &&& mark_of(&self.store, n.number() as int) == 0
     }
@@ -518,7 +544,11 @@ impl<M: Memory> Graph<M> {
         ensures
             r matches Ok(v) ==> v@ == self.edge_from(*edge).3,
     ))]
-    fn value_for<'a>(&self, edge: &Edge<'a>, zeros: &'a [u8; 16]) -> Result<&'a [u8], Error> {
+    pub(super) fn value_for<'a>(
+        &self,
+        edge: &Edge<'a>,
+        zeros: &'a [u8; 16],
+    ) -> Result<&'a [u8], Error> {
         let label = edge.label();
         match edge.value() {
             Some(v) => Ok(v),

@@ -462,7 +462,7 @@ pub(super) fn write_full<M: Memory>(store: &mut Store<M>, at: u64, head: &Head) 
     ensures
         r == rank_of(key),
 ))]
-pub(super) fn rank(key: Key) -> u32 {
+pub(crate) fn rank(key: Key) -> u32 {
     u32::from(key.label().id()) * 4 + u32::from(key.direction().bit())
 }
 

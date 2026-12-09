@@ -80,9 +80,19 @@ pub(in crate::bucket) open spec fn grew<M>(after: &Store<M>, before: &Store<M>, 
         ==> bucket_set(before, was).contains(x) || !before.owned().contains_key(x)
 }
 
-/// What inserting `edge` into bucket `bs.1` of node `node`, making it `bs.0`, leaves: the head where
-/// it was, of its key; the bucket right; the store changed only in the bytes either took, grown
-/// only by bytes the graph did not hold; and the edge added.
+/// What adding edges to bucket `bs.1` of node `node`, making it `bs.0`, leaves but for the edges:
+/// the head where it was, of its key; the bucket right; the store changed only in the bytes
+/// either took, grown only by bytes the graph did not hold.
+pub(in crate::bucket) open spec fn regrown<M>(after: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width) -> bool {
+    &&& bs.0.place_of() == bs.1.place_of()
+    &&& bs.0.head_of().spec_key() == bs.1.head_of().spec_key()
+    &&& bucket_ok(after, node, bs.0, width)
+    &&& changed(after, before, node, bs.0, bucket_set(before, bs.1) + bucket_set(after, bs.0))
+    &&& grew(after, before, bs.0, bs.1)
+}
+
+/// What inserting `edge` into bucket `bs.1` of node `node`, making it `bs.0`, leaves: as
+/// [`regrown`] says, and the edge added.
 pub(in crate::bucket) open spec fn took_edge<M>(
     after: &Store<M>,
     before: &Store<M>,
@@ -91,12 +101,22 @@ pub(in crate::bucket) open spec fn took_edge<M>(
     width: Width,
     edge: (u32, Seq<u8>),
 ) -> bool {
-    &&& bs.0.place_of() == bs.1.place_of()
-    &&& bs.0.head_of().spec_key() == bs.1.head_of().spec_key()
-    &&& bucket_ok(after, node, bs.0, width)
-    &&& changed(after, before, node, bs.0, bucket_set(before, bs.1) + bucket_set(after, bs.0))
-    &&& grew(after, before, bs.0, bs.1)
+    &&& regrown(after, before, node, bs, width)
     &&& bucket_edges(after, bs.0, width).to_multiset() == bucket_edges(before, bs.1, width).to_multiset().insert(edge)
+}
+
+/// What filling bucket `bs.1` of node `node` with `run`, making it `bs.0`, leaves: as
+/// [`regrown`] says, and the run's edges added.
+pub(in crate::bucket) open spec fn took_run<M>(
+    after: &Store<M>,
+    before: &Store<M>,
+    node: int,
+    bs: (Bucket, Bucket),
+    width: Width,
+    run: Seq<(u32, Seq<u8>)>,
+) -> bool {
+    &&& regrown(after, before, node, bs, width)
+    &&& bucket_edges(after, bs.0, width).to_multiset() == bucket_edges(before, bs.1, width).to_multiset().add(run.to_multiset())
 }
 
 /// A store changed only in `r` is changed only in any set holding `r`.
@@ -378,6 +398,16 @@ impl Bucket {
         roomy(store, self)
     }
 
+    /// Adding edges to `was` made the bucket, as [`regrown`] says but for the edges.
+    pub(crate) closed spec fn regrew<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width) -> bool {
+        regrown(after, before, node, (self, was), width)
+    }
+
+    /// Filling `was` with `run` made the bucket, as [`took_run`] says.
+    pub(crate) closed spec fn took_all<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, run: Seq<(u32, Seq<u8>)>) -> bool {
+        took_run(after, before, node, (self, was), width, run)
+    }
+
     /// Inserting `edge` into `was` made the bucket, as [`took_edge`] says.
     pub(crate) closed spec fn took<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>)) -> bool {
         took_edge(after, before, node, (self, was), width, edge)
@@ -550,6 +580,26 @@ impl Bucket {
         assert(bucket_set(store, self) =~= Set::<nat>::empty());
     }
 
+    /// An inline bucket whose head fits its place, is laid out there and holds its edges in
+    /// order is right, takes no bytes and has room; its edges are its head's.
+    pub(crate) proof fn lemma_inline_ok<M>(self, store: &Store<M>, node: int, width: Width)
+        requires
+            width.size() <= MAX_WIDTH,
+            self.head_of().is_inline(),
+            self.head_of().fits(self.place_of().slot_of()),
+            self.head_of().laid(self.place_of().slot_of(), width),
+            sorted(self.edges_of(width)),
+            sits(store, node, self.place_of()),
+            self.place_of() matches Place::Record { .. } ==> store.record_bytes(node).len() == NODE_RECORD,
+        ensures
+            self.ok(store, node, width),
+            self.set_in(store) == Set::<nat>::empty(),
+            self.edges_in(store, width) == self.edges_of(width),
+            self.roomy_in(store),
+    {
+        assert(bucket_set(store, self) =~= Set::<nat>::empty());
+    }
+
     /// What an edit where the bucket was leaves, seen from outside the bucket.
     pub(crate) proof fn lemma_edited_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         requires
@@ -565,10 +615,10 @@ impl Bucket {
         lemma_changed_stored(after, before, node, self, was.set_in(before));
     }
 
-    /// What inserting an edge leaves, seen from outside the bucket.
-    pub(crate) proof fn lemma_took_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>))
+    /// What adding edges leaves, seen from outside the bucket, but for the edges.
+    pub(crate) proof fn lemma_regrown_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         requires
-            self.took(after, before, node, was, width, edge),
+            self.regrew(after, before, node, was, width),
         ensures
             self.place_of() == was.place_of(),
             self.head_of().spec_key() == was.head_of().spec_key(),
@@ -577,9 +627,28 @@ impl Bucket {
             changed(after, before, node, self, was.set_in(before) + self.set_in(after)),
             forall|x: nat| #[trigger] self.set_in(after).contains(x)
                 ==> was.set_in(before).contains(x) || !before.owned().contains_key(x),
-            self.edges_in(after, width).to_multiset() == was.edges_in(before, width).to_multiset().insert(edge),
     {
         lemma_changed_stored(after, before, node, self, was.set_in(before) + self.set_in(after));
+    }
+
+    /// Inserting an edge regrew the bucket, and added the edge.
+    pub(crate) proof fn lemma_took_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>))
+        requires
+            self.took(after, before, node, was, width, edge),
+        ensures
+            self.regrew(after, before, node, was, width),
+            self.edges_in(after, width).to_multiset() == was.edges_in(before, width).to_multiset().insert(edge),
+    {
+    }
+
+    /// Filling the bucket regrew it, and added the run's edges.
+    pub(crate) proof fn lemma_took_all_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, run: Seq<(u32, Seq<u8>)>)
+        requires
+            self.took_all(after, before, node, was, width, run),
+        ensures
+            self.regrew(after, before, node, was, width),
+            self.edges_in(after, width).to_multiset() == was.edges_in(before, width).to_multiset().add(run.to_multiset()),
+    {
     }
 
     /// A right bucket holds as many edges as its head counts.
@@ -640,6 +709,13 @@ impl Bucket {
     pub(in crate::bucket) proof fn lemma_took<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>))
         ensures
             self.took(after, before, node, was, width, edge) == took_edge(after, before, node, (self, was), width, edge),
+    {
+    }
+
+    /// What [`Self::took_all`] is.
+    pub(in crate::bucket) proof fn lemma_took_all<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, run: Seq<(u32, Seq<u8>)>)
+        ensures
+            self.took_all(after, before, node, was, width, run) == took_run(after, before, node, (self, was), width, run),
     {
     }
 }

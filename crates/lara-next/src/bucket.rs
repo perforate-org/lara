@@ -16,7 +16,7 @@ use crate::edge::MAX_WIDTH;
 use crate::edge::{Key, Width};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{u32_of, u64_bytes, u64_of};
+use crate::store::le::{lemma_u32, u32_bytes, u32_of, u64_bytes, u64_of, window};
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
@@ -30,6 +30,10 @@ use lara_graph::Memory;
 use vstd::prelude::*;
 
 mod array;
+mod build;
+pub(crate) use build::fill_pages;
+#[cfg(verus_keep_ghost)]
+pub(crate) use build::{fill_cost, fill_fits, lemma_fill_cost};
 mod fence;
 mod head;
 mod hub;
@@ -44,6 +48,8 @@ pub use read::{numbers, ordered, targets};
 mod run;
 mod search;
 
+#[cfg(verus_keep_ghost)]
+pub(crate) use head::lemma_blank_held;
 #[cfg(verus_keep_ghost)]
 pub(crate) use head::names_of;
 pub(crate) use head::{FULL, Slot};
@@ -324,6 +330,79 @@ pub(crate) open spec fn pairs(targets: Seq<u8>, values: Seq<u8>, width: int) -> 
     )
 }
 
+/// The edges of a run are those of all but its last, then its last.
+pub(crate) proof fn lemma_pairs_last(targets: Seq<u8>, values: Seq<u8>, width: int, n: int)
+    requires
+        n >= 1,
+        width >= 0,
+        targets.len() == 4 * n,
+        values.len() == width * n,
+    ensures
+        pairs(targets, values, width) == pairs(targets.subrange(0, 4 * (n - 1)), values.subrange(0, width * (n - 1)), width)
+            .insert(n - 1, (u32_of(window(targets, 4 * (n - 1), 4)), window(values, width * (n - 1), width))),
+{
+    let whole = pairs(targets, values, width);
+    let first = pairs(targets.subrange(0, 4 * (n - 1)), values.subrange(0, width * (n - 1)), width);
+    assert(width * (n - 1) + width == width * n) by (nonlinear_arith);
+    assert forall|k: int| 0 <= k < n - 1 implies #[trigger] first[k] == whole[k] by {
+        assert(width * k + width <= width * (n - 1)) by (nonlinear_arith)
+            requires k < n - 1, width >= 0;
+        assert(targets.subrange(0, 4 * (n - 1)).subrange(4 * k, 4 * k + 4) =~= targets.subrange(4 * k, 4 * k + 4));
+        assert(values.subrange(0, width * (n - 1)).subrange(width * k, width * k + width)
+            =~= values.subrange(width * k, width * k + width));
+    }
+    assert(whole =~= first.insert(n - 1, (u32_of(window(targets, 4 * (n - 1), 4)), window(values, width * (n - 1), width))));
+}
+
+/// The edges of a window of a run, `k` edges from edge `a`, are the run's from `a` to `a + k`.
+pub(crate) proof fn lemma_pairs_window(targets: Seq<u8>, values: Seq<u8>, width: int, n: int, a: int, k: int)
+    requires
+        0 <= a,
+        0 <= k,
+        a + k <= n,
+        width >= 0,
+        targets.len() == 4 * n,
+        values.len() == width * n,
+    ensures
+        pairs(window(targets, 4 * a, 4 * k), window(values, width * a, width * k), width)
+            == pairs(targets, values, width).subrange(a, a + k),
+{
+    let whole = pairs(targets, values, width);
+    assert(width * a + width * k <= width * n && 0 <= width * a && 0 <= width * k) by (nonlinear_arith)
+        requires a + k <= n, width >= 0, a >= 0, k >= 0;
+    let (ts, vs) = (window(targets, 4 * a, 4 * k), window(values, width * a, width * k));
+    assert(ts == targets.subrange(4 * a, 4 * a + 4 * k));
+    assert(vs == values.subrange(width * a, width * a + width * k));
+    let part = pairs(ts, vs, width);
+    assert forall|j: int| 0 <= j < k implies #[trigger] part[j] == whole[a + j] by {
+        assert(width * j + width <= width * k && width * (a + j) == width * a + width * j && 0 <= width * j) by (nonlinear_arith)
+            requires j < k, width >= 0, j >= 0;
+        assert(ts.subrange(4 * j, 4 * j + 4) =~= targets.subrange(4 * (a + j), 4 * (a + j) + 4));
+        assert(vs.subrange(width * j, width * j + width) =~= values.subrange(width * (a + j), width * (a + j) + width));
+    }
+    assert(part =~= whole.subrange(a, a + k));
+}
+
+/// One edge's target, as its four bytes, and value are a run of just that edge.
+pub(crate) proof fn lemma_one_pair(target: u32, value: Seq<u8>, width: int)
+    requires
+        value.len() == width,
+    ensures
+        pairs(u32_bytes(target), value, width) == seq![(target, value)],
+        pairs(u32_bytes(target), value, width).to_multiset() == vstd::multiset::Multiset::singleton((target, value)),
+        sorted(pairs(u32_bytes(target), value, width)),
+{
+    lemma_u32();
+    assert(u32_bytes(target).len() == 4);
+    assert(u32_bytes(target).subrange(0, 4) =~= u32_bytes(target));
+    assert(value.subrange(0, width) =~= value);
+    assert(pairs(u32_bytes(target), value, width) =~= seq![(target, value)]);
+    assert(seq![(target, value)].to_multiset() =~= vstd::multiset::Multiset::singleton((target, value))) by {
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        assert(seq![(target, value)].drop_last() =~= Seq::<(u32, Seq<u8>)>::empty());
+    }
+}
+
 impl Want<'_> {
     /// Edge `e` is one the search for `target` finds.
     pub(crate) open spec fn admits(self, e: (u32, Seq<u8>), target: u32) -> bool {
@@ -334,6 +413,18 @@ impl Want<'_> {
     /// The value sought, if any, is `width` bytes.
     pub(crate) open spec fn wide(self, width: int) -> bool {
         self matches Want::Edge(v) ==> v@.len() == width
+    }
+}
+
+impl Head {
+    /// The head holds its edges itself.
+    pub(crate) closed spec fn is_inline(self) -> bool {
+        self.tier is Inline
+    }
+
+    /// The head holds `k` edges itself.
+    pub(crate) closed spec fn holds_inline(self, k: int) -> bool {
+        self.tier matches Tier::Inline { count, .. } && count == k
     }
 }
 
@@ -626,6 +717,42 @@ impl Bucket {
     ))]
     pub(crate) fn moved_to(&self, slot: Slot, width: Width) -> Head {
         self.head.moved(self.slot(), slot, width)
+    }
+
+    /// Inserts `target` and `value` in order into the head of an inline bucket holding `k`
+    /// edges with room for one more, leaving it unsaved.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(width): Ghost<Width>, Ghost(k): Ghost<int>
+        requires
+            width.size() <= MAX_WIDTH,
+            value@.len() == width.size(),
+            old(self).head_of().fits(old(self).place_of().slot_of()),
+            old(self).head_of().holds_inline(k),
+            (k + 1) * (4 + width.size()) <= old(self).place_of().slot_of().room(),
+        ensures
+            final(self).place_of() == old(self).place_of(),
+            final(self).head_of().spec_key() == old(self).head_of().spec_key(),
+            final(self).head_of().fits(final(self).place_of().slot_of()),
+            final(self).head_of().laid(final(self).place_of().slot_of(), width),
+            final(self).head_of().holds_inline(k + 1),
+            final(self).head_of().is_inline(),
+            final(self).edges_of(width).to_multiset() == old(self).edges_of(width).to_multiset().insert((target, value@)),
+            sorted(old(self).edges_of(width)) ==> sorted(final(self).edges_of(width)),
+    ))]
+    #[inline]
+    pub(crate) fn add_inline(&mut self, target: u32, value: &[u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(width));
+        self.put_inline(target, value);
+    }
+
+    /// Writes the head into `out` for its place's slot, returning its length.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r as int == self.place_of().slot_of().size(),
+            self.head_of().written(self.place_of().slot_of(), final(out)@),
+    ))]
+    pub(crate) fn encode(&self, out: &mut [u8; FULL]) -> usize {
+        self.head.encode(self.slot(), out)
     }
 
     /// Writes the head back.

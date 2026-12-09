@@ -1225,6 +1225,43 @@ pub(super) open spec fn path_ok<M>(store: &Store<M>, top: int, p: Path) -> bool 
     }
 }
 
+/// How many roots the top over the path's root lists, 1 when there is no such top.
+pub(super) open spec fn path_tops(p: Path) -> int {
+    match p.upper {
+        Some(y) => y.2 as int,
+        None => 1,
+    }
+}
+
+/// How many directories the path's root lists, 1 when there is no root.
+pub(super) open spec fn path_listed(p: Path) -> int {
+    match p.root {
+        Some(x) => x.2 as int,
+        None => 1,
+    }
+}
+
+/// The path leads to the last leaf of its directory, the last directory of its root, and the
+/// last root of its top.
+pub(super) open spec fn path_last(p: Path) -> bool {
+    &&& p.leaf + 1 == p.leaves
+    &&& match p.root {
+        Some(x) => x.1 + 1 == x.2,
+        None => true,
+    }
+    &&& match p.upper {
+        Some(y) => y.1 + 1 == y.2,
+        None => true,
+    }
+}
+
+/// A measure of how full the hub is along a path to its last leaf: making room keeps it, and
+/// appending a leaf raises it by one, so it bounds how many roots the top lists.
+pub(super) open spec fn path_load(p: Path) -> int {
+    let h = (DIRECTORY_MAX / 2) as int;
+    h * h * path_tops(p) + h * path_listed(p) + p.leaves
+}
+
 /// A right hub has a directory per [`tables`] entry, and its leaves are theirs.
 pub(in crate::bucket) proof fn lemma_tables<M>(store: &Store<M>, top: int, count: int, width: int)
     requires

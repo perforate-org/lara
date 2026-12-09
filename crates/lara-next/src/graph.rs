@@ -1284,6 +1284,7 @@ impl<M: Memory> Graph<M> {
             forall|l: Label| #[trigger] final(self).labels.width_of(l) == old(self).labels.width_of(l),
             forall|l: Label| #[trigger] final(self).labels.used(l) == old(self).labels.used(l),
             r is Ok ==> final(self).labels.ready(label),
+            forall|l: Label| old(self).labels.ready(l) ==> #[trigger] final(self).labels.ready(l),
     ))]
     #[inline]
     fn reach(&mut self, label: Label) -> Result<(), Error> {
@@ -1617,6 +1618,7 @@ impl<M: Memory> Graph<M> {
 
 mod batch;
 mod between;
+mod bulk;
 #[cfg(verus_keep_ghost)]
 pub use between::{between, unjoined, without};
 mod delete;

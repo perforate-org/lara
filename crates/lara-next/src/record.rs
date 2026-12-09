@@ -38,6 +38,7 @@ use lara_graph::Memory;
 use vstd::prelude::*;
 
 mod extent;
+pub(crate) use extent::rank;
 mod make;
 mod tree;
 use tree::TREE;
@@ -692,11 +693,12 @@ pub(crate) open spec fn made<M>(after: &Store<M>, before: &Store<M>, labels: &La
     &&& exists|at: (Seq<Head>, int)| #[trigger] made_as(after, before, labels, node, heads, b, at)
 }
 
-/// Node `node`'s heads, now `at.0`, hold what `heads` held, with `b`'s, empty, at `at.1`.
+/// Node `node`'s heads, now `at.0`, hold what `heads` held, with `b`'s at `at.1`.
 pub(crate) open spec fn made_as<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket, at: (Seq<Head>, int)) -> bool {
     &&& 0 <= at.1 <= heads.len()
     &&& tidy(after, labels, node, at.0)
-    &&& contents(after, labels, node, at.0) == contents(before, labels, node, heads).insert(at.1, Held::empty(b.head_of().spec_key()))
+    &&& contents(after, labels, node, at.0) == contents(before, labels, node, heads)
+        .insert(at.1, b.head_of().held(b.place_of().slot_of(), width_for(labels, b.head_of())))
     &&& at.0[at.1] == b.head_of()
     &&& places(after, node)[at.1] == b.place_of()
 }
@@ -1003,6 +1005,11 @@ impl Record {
         &&& store.record_bytes(self.node@).len() == NODE_RECORD
         &&& self.at == store.spec_record_at(self.node@)
         &&& self.bytes@ == store.record_bytes(self.node@).subrange(0, FRONT as int)
+    }
+
+    /// The node has no buckets, as read.
+    pub(crate) closed spec fn is_bare(&self) -> bool {
+        shape_of(self.bytes@) == EMPTY
     }
 
     /// The node's mark, as read.
@@ -1439,7 +1446,7 @@ impl Record {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
-        let found = tree::find(store, self.dir(), self.leaves(), extent::rank(key));
+        let found = tree::find(store, self.dir(), self.leaves(), rank(key));
         let Some(at) = found else {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -1687,7 +1694,7 @@ impl Record {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
-        let i = extent::seek(store, base, len, extent::rank(key));
+        let i = extent::seek(store, base, len, rank(key));
         if i < len {
             let at = base + u64::from(i) * STRIDE;
             let mut bytes = [0; FULL];
