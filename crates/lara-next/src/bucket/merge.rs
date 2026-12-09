@@ -36,6 +36,26 @@ pub(super) proof fn lemma_key(bytes: Seq<u8>, i: int, word: Seq<u8>)
     assert(window(bytes, 4 * i, 4) =~= word);
 }
 
+/// Target `i` of `bytes`, when they hold it, is what its four bytes spell.
+pub(super) proof fn lemma_key_of(bytes: Seq<u8>, i: int)
+    requires
+        0 <= i,
+        4 * i + 4 <= bytes.len(),
+    ensures
+        key_of(bytes, i) == u32_of(bytes.subrange(4 * i, 4 * i + 4)),
+{
+}
+
+/// Target `p` of `out` is the one `order` names in `from`.
+pub(super) proof fn lemma_copied_at(out: (Seq<u8>, Seq<u8>), from: (Seq<u8>, Seq<u8>), width: int, order: Seq<usize>, p: int)
+    requires
+        copied(out, from, width, order),
+        0 <= p < order.len(),
+    ensures
+        window(out.0, 4 * p, 4) == window(from.0, 4 * order[p], 4),
+{
+}
+
 /// The indices `from..to`.
 pub(super) open spec fn indices(from: int, to: int) -> Seq<usize> {
     Seq::new((to - from) as nat, |k: int| (from + k) as usize)

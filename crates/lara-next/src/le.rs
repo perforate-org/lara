@@ -397,15 +397,6 @@ pub(crate) fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
     put(bytes, at, &u64_to(value));
 }
 
-/// The targets in `bytes`, four bytes each.
-pub(crate) fn words(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|w| u32::from_le_bytes(*w))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
