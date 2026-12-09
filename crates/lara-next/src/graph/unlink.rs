@@ -49,6 +49,59 @@ pub(super) open spec fn flipped(key: Key) -> Key {
 }
 
 impl<M: Memory> Graph<M> {
+    /// The halves of the graph are `before`'s but for edge `x`, removed as an edge of direction
+    /// `d` at node `v`: from both directed halves, or from the undirected half at each end.
+    spec fn lost(&self, before: &Self, x: Edge, v: NodeId, d: Direction) -> bool {
+        let half_of = |g: &Self, o: Direction| half(&g.store, &g.labels, g.heads@, o);
+        if d == Direction::Undirected {
+            &&& half_of(before, d).count(x) > 0
+            &&& half_of(self, d) == if x.0 == x.2 {
+                half_of(before, d).remove(x)
+            } else {
+                half_of(before, d).remove(x).remove(mirror(x))
+            }
+            &&& half_of(self, Direction::Out) == half_of(before, Direction::Out)
+            &&& half_of(self, Direction::In) == half_of(before, Direction::In)
+            &&& x.0 == v.number()
+        } else {
+            &&& half_of(before, Direction::Out).count(x) > 0
+            &&& half_of(self, Direction::Out) == half_of(before, Direction::Out).remove(x)
+            &&& half_of(self, Direction::In) == half_of(before, Direction::In).remove(x)
+            &&& half_of(self, Direction::Undirected) == half_of(before, Direction::Undirected)
+            &&& (x.0 == v.number() || x.2 == v.number())
+        }
+    }
+
+    /// The graph is right again once it lost edge `x` of direction `d` at node `v`, `mid` the
+    /// store between the two edits.
+    proof fn lemma_cut(&self, before: &Self, mid: &Store<M>, x: Edge, v: NodeId, d: Direction)
+        requires
+            before.inv(),
+            self.labels == before.labels,
+            self.spills == before.spills,
+            self.postings == before.postings,
+            self.store.id() == before.store.id(),
+            sound(&self.store, &self.labels, self.heads@),
+            self.scratch.ready(),
+            labeled(&self.labels, self.heads@),
+            self.lost(before, x, v, d),
+            marks_kept(&self.store, mid),
+            marks_kept(mid, &before.store),
+            mid.nodes() == before.store.nodes(),
+            self.store.nodes() == before.store.nodes(),
+        ensures
+            self.inv(),
+            self.drained(before, v),
+            self.keeps_nodes(before),
+            self.nodes() == before.nodes(),
+    {
+        if d == Direction::Undirected {
+            self.lemma_unpaired(before, mid, x, v);
+        } else {
+            self.lemma_unlinked(before, mid, x, v);
+        }
+    }
+
     /// The graph is right again once both halves lost edge `x`, `mid` the store between the two
     /// edits.
     proof fn lemma_unlinked(&self, before: &Self, mid: &Store<M>, x: Edge, v: NodeId)
@@ -93,6 +146,29 @@ impl<M: Memory> Graph<M> {
             assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
         }
         lemma_removed(before.edges(), x);
+    }
+
+    /// The edge at spot `s` of node `t`'s bucket `b` of `key`, which `want` admits to `e.0`, is
+    /// `e`: the value sought, or none at all when the label has no values.
+    proof fn lemma_far_found(&self, t: int, key: Key, b: Bucket, s: Spot, e: (u32, Seq<u8>), want: Want<'_>)
+        requires
+            sound(&self.store, &self.labels, self.heads@),
+            has_key(self.heads@, t, key),
+            b == bucket_at(&self.store, self.heads@, t, key_at(self.heads@, t, key)),
+            b.spot_in(&self.store, s, self.labels.width_of(key.label_of())),
+            want.admits(b.edge_in(&self.store, s, self.labels.width_of(key.label_of())), e.0),
+            e.1.len() == self.labels.width_of(key.label_of()).size(),
+            want.admits(e, e.0),
+            want is Target ==> e.1.len() == 0,
+        ensures
+            edge_of(t, key, b.edge_in(&self.store, s, self.labels.width_of(key.label_of()))) == edge_of(t, key, e),
+    {
+        let w = self.labels.width_of(key.label_of());
+        self.lemma_bucket_of(t, key);
+        b.lemma_spot(&self.store, t, s, w);
+        if e.1.len() == 0 {
+            assert(b.edge_in(&self.store, s, w).1 =~= e.1);
+        }
     }
 
     /// An edge `e` of the far half at node `t` lies in its bucket of `key`, where `want` finds it.
@@ -267,16 +343,12 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(key), Ghost(keep));
         let near = self.apply(near, spot, Change::Remove(width));
-        let lone = match key.direction() {
-            Direction::Undirected => u.index() == v.index(),
-            Direction::Out | Direction::In => false,
-        };
-        if lone {
+        if matches!(key.direction(), Direction::Undirected) && u.index() == v.index() {
             #[cfg(verus_keep_ghost)]
             proof! {
                 NodeId::lemma_numbered(u, v);
                 assert(x.0 == x.2);
-                self.lemma_unpaired(old(self), &self.store, x, v);
+                self.lemma_cut(old(self), &self.store, x, v, Direction::Undirected);
             }
             return (true, (ahead(near, spot), None));
         }
@@ -292,7 +364,6 @@ impl<M: Memory> Graph<M> {
             }
             assert(half(&self.store, &self.labels, self.heads@, far_key.direction_of()).count(y) > 0);
             let ghost s1 = self.store;
-            let ghost h1 = self.heads@;
         }
         // Without values any edge to `v` is the one; a search for the target alone finds the last,
         // which moves the fewest when removed.
@@ -303,9 +374,6 @@ impl<M: Memory> Graph<M> {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            if was@.len() == 0 {
-                assert(want.admits((v.number(), was@), v.number()));
-            }
             self.lemma_far_held(t, far_key, (v.number(), was@), want, v.number());
         }
         #[cfg(verus_keep_ghost)]
@@ -315,13 +383,7 @@ impl<M: Memory> Graph<M> {
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            self.lemma_bucket_of(t, far_key);
-            let ghost e2 = far.edge_in(&self.store, far_spot, w);
-            far.lemma_spot(&self.store, t, far_spot, w);
-            if was@.len() == 0 {
-                assert(e2.1 =~= was@);
-            }
-            assert(edge_of(t, far_key, e2) == y);
+            self.lemma_far_found(t, far_key, far, far_spot, (v.number(), was@), want);
             assert(t != n || far_key != key);
             let ghost keep2 = match spot.earlier_of() {
                 Some(s) => (n, key, s),
@@ -333,13 +395,7 @@ impl<M: Memory> Graph<M> {
         let far = self.apply(far, far_spot, Change::Remove(width));
         #[cfg(verus_keep_ghost)]
         proof! {
-            if key.direction_of() == Direction::Undirected {
-                self.lemma_unpaired(old(self), &s1, x, v);
-            } else {
-                assert(half(&self.store, &self.labels, self.heads@, Direction::Undirected)
-                    == half(&s1, &self.labels, h1, Direction::Undirected));
-                self.lemma_unlinked(old(self), &s1, x, v);
-            }
+            self.lemma_cut(old(self), &s1, x, v, key.direction_of());
         }
         (true, (ahead(near, spot), far_ahead(u, far, far_spot)))
     }
