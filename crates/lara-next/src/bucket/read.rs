@@ -42,6 +42,9 @@ use crate::edge::Width;
 use crate::le;
 #[cfg(verus_keep_ghost)]
 use crate::le::{u32_of, window};
+#[cfg(verus_keep_ghost)]
+use crate::neighbors;
+use crate::neighbors::Neighbors;
 use crate::store::Store;
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, bytes_of};
@@ -1045,19 +1048,18 @@ pub(crate) fn visit<M: Memory>(
     requires
         store.wf(),
         bucket.ok(store, node, width),
-        old(out)@.len() + bucket.edges_in(store, width).len() <= usize::MAX,
     ensures
-        numbers(final(out)@) == numbers(old(out)@) + targets(bucket.edges_in(store, width)),
+        final(out)@ == old(out)@ + targets(bucket.edges_in(store, width)),
 ))]
 pub(crate) fn neighbors<M: Memory>(
     bucket: &Bucket,
     store: &Store<M>,
     buffer: &mut Vec<u8>,
-    out: &mut Vec<NodeId>,
+    out: &mut Neighbors,
 ) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
-        let ghost out0 = numbers(out@);
+        let ghost out0 = out@;
         bucket.lemma_model(store, node, width);
     }
     out.reserve(index(bucket.count()));
@@ -1068,10 +1070,9 @@ pub(crate) fn neighbors<M: Memory>(
     invariant
         cursor.wf(store, node, width, buffer@),
         cursor.bucket == *bucket,
-        numbers(out@) == out0 + targets(cursor.done(store, width)),
-        out0.len() + bucket_edges(store, *bucket, width).len() <= usize::MAX,
+        out@ == out0 + targets(cursor.done(store, width)),
     ensures
-        numbers(out@) == out0 + targets(bucket_edges(store, *bucket, width)),
+        out@ == out0 + targets(bucket_edges(store, *bucket, width)),
     decreases cursor.left(store),
     ))]
     loop {
@@ -1088,10 +1089,8 @@ pub(crate) fn neighbors<M: Memory>(
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_extended(buffer@, done, cursor.done(store, width), chunk.len as int, Values::Skip);
-            cursor.lemma_done_bounded(store, node, width, buffer@);
-            assert(out@.len() == numbers(out@).len());
         }
-        append_targets(out, buffer.as_slice(), chunk.len);
+        copy_targets(out, buffer.as_slice(), chunk.len);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(out0 + targets(done) + chunk_targets(buffer@, chunk.len as int)
@@ -1788,6 +1787,27 @@ fn merge_into(room: &mut [NodeId], words: &[u8], sorted: usize, tail: &[(u32, us
         lemma_merged_rest(words@, (sorted as int, i), tail@, (before, dst@), src@);
         done = before + dst@;
         assert(sorted_part(words@, sorted as int) =~= Seq::new(sorted as nat, |i: int| merge::key_of(words@, i)));
+    }
+}
+
+/// Appends the `n` targets of the chunk in the read buffer to `out`, as they are.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        buffer@.len() == BUFFER,
+        n <= 1024,
+    ensures
+        final(out)@ == old(out)@ + chunk_targets(buffer@, n as int),
+))]
+fn copy_targets(out: &mut Neighbors, buffer: &[u8], n: usize) {
+    let words = le::slice(buffer, TARGETS, n * 4);
+    out.append(words);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(neighbors::words(words@) =~= chunk_targets(buffer@, n as int)) by {
+            assert forall|k: int| 0 <= k < n implies #[trigger] words@.subrange(4 * k, 4 * k + 4)
+                =~= buffer@.subrange(TARGETS + 4 * k, TARGETS + 4 * k + 4) by {}
+        }
     }
 }
 

@@ -7,6 +7,7 @@ use crate::bucket::{Head, Held, numbers, ordered, targets};
 use crate::edge::{Direction, Key, Label, NodeId, Width};
 use crate::error::{Error, OpenError};
 use crate::labels::Labels;
+use crate::neighbors::Neighbors;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{MOST, contents, held, lemma_place, places, tidy};
@@ -1024,15 +1025,9 @@ impl<M: Memory> Graph<M> {
         requires
             self.inv(),
         ensures
-            numbers(final(out)@) == targets(self.adjacent(node, label, direction)),
+            final(out)@ == targets(self.adjacent(node, label, direction)),
     ))]
-    pub fn neighbors(
-        &self,
-        node: NodeId,
-        label: Label,
-        direction: Direction,
-        out: &mut Vec<NodeId>,
-    ) {
+    pub fn neighbors(&self, node: NodeId, label: Label, direction: Direction, out: &mut Neighbors) {
         out.clear();
         if let Some(bucket) = self.bucket(node, Key::new(label, direction)) {
             #[cfg(verus_keep_ghost)]
@@ -1042,7 +1037,6 @@ impl<M: Memory> Graph<M> {
                 let ghost width = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
                 self.lemma_bucket_of(n, key);
                 bucket.lemma_count(&self.store, n, width);
-                assert(numbers(out@) =~= Seq::<u32>::empty());
             }
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
@@ -1056,7 +1050,7 @@ impl<M: Memory> Graph<M> {
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(numbers(out@) =~= targets(Seq::empty()));
+                assert(out@ =~= targets(Seq::empty()));
             }
         }
     }

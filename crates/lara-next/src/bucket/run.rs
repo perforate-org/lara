@@ -945,6 +945,12 @@ pub(super) fn append_at<M: Memory>(
             }
             let empty = bytes_of(o2, (v + count * width) as nat, 0);
             assert(placed_map(o2, v + (count + 1) * width, empty) =~= o2);
+            assert((count - count) * width == 0);
+            assert(store.owned() == placed_map(
+                placed_map(o2, v + (count + 1) * width, bytes_of(o2, (v + count * width) as nat, ((count - count) * width) as nat)),
+                v + count * width,
+                value@,
+            ));
             assert forall|a: nat| v <= a < v + width * (count + 1) implies #[trigger] o2[a] == o0[a] by {}
             lemma_values_inserted(o0, o2, store.owned(), arrays, (count as int, count as int), value@);
         }

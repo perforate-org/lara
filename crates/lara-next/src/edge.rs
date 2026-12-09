@@ -249,6 +249,18 @@ impl NodeId {
             a.number() == b.number() ==> a == b,
     {
     }
+
+    /// The node numbered `n`.
+    pub closed spec fn numbered(n: u32) -> Self {
+        Self(n)
+    }
+
+    /// The node numbered `n` has number `n`.
+    pub broadcast proof fn lemma_number(n: u32)
+        ensures
+            #[trigger] Self::numbered(n).number() == n,
+    {
+    }
 }
 
 impl Label {
