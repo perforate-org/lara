@@ -4,8 +4,10 @@
 use super::Graph;
 #[cfg(verus_keep_ghost)]
 use super::model::*;
-use crate::bucket::{Bucket, read};
+use super::unlink::{Far, Near};
 #[cfg(verus_keep_ghost)]
+use super::unlink::{far_in, flipped, near_in};
+use crate::bucket::{Bucket, read};
 use crate::edge::Key;
 use crate::edge::{Direction, Label, NodeId};
 use crate::error::Error;
@@ -221,10 +223,10 @@ impl<M: Memory> Graph<M> {
         others: &Neighbors,
         left: u32,
     ) -> u32 {
-        let label = key.0;
-        let direction = key.1;
+        let key = Key::new(key.0, key.1);
         let mut left = left;
         let mut k = 0;
+        let mut spots: (Near, Far) = (None, None);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost left0 = left;
@@ -240,6 +242,8 @@ impl<M: Memory> Graph<M> {
             v.number() < self.nodes(),
             self.state(v) == NodeState::Deleting,
             old(self).state(v) == NodeState::Deleting,
+            near_in(&self.store, &self.labels, self.heads@, v.number() as int, key, spots.0),
+            far_in(&self.store, &self.labels, self.heads@, flipped(key), spots.1),
             others@.len() > 0,
             k <= others@.len(),
             left + k == left0,
@@ -258,21 +262,15 @@ impl<M: Memory> Graph<M> {
             proof_decl! {
                 let ghost before = *self;
             }
-            let (source, target) = match direction {
-                Direction::Out => (v, other),
-                Direction::In => (other, v),
-            };
-            #[cfg_attr(
-                not(verus_keep_ghost),
-                expect(unused_variables, reason = "whether it was there is for the proofs")
-            )]
-            let removed = self.remove_edge(source, label, target);
+            let unlinked = self.unlink((v, key, other), spots);
+            spots = unlinked.1;
             #[cfg(verus_keep_ghost)]
             proof! {
-                if removed {
-                    let val = choose|val: Seq<u8>| #[trigger] before.edges().count((source.number(), label, target.number(), val)) > 0
-                        && self.edges() == before.edges().remove((source.number(), label, target.number(), val));
-                    lemma_removed(before.edges(), (source.number(), label, target.number(), val));
+                if unlinked.0 {
+                    let x = choose|x: (u32, Label, u32, Seq<u8>)| #[trigger] before.edges().count(x) > 0
+                        && self.edges() == before.edges().remove(x)
+                        && (x.0 == v.number() || x.2 == v.number());
+                    lemma_removed(before.edges(), x);
                 }
                 self.lemma_drained(&before, old(self), v);
             }

@@ -1,0 +1,275 @@
+//! Removing every edge of a label between two nodes at once: each end's bucket drained of the
+//! other end, without looking the bucket up again for each edge.
+
+#[cfg(verus_keep_ghost)]
+use super::model::*;
+use super::{Change, Graph};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::Head;
+use crate::bucket::Want;
+use crate::edge::{Direction, Key, Label, NodeId};
+#[cfg(verus_keep_ghost)]
+use crate::labels::Labels;
+#[cfg(verus_keep_ghost)]
+use crate::store::Store;
+use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::multiset::Multiset;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Edge `x` is of `label` from `source` to `target`.
+pub open spec fn between(x: (u32, Label, u32, Seq<u8>), source: NodeId, label: Label, target: NodeId) -> bool {
+    x.0 == source.number() && x.1 == label && x.2 == target.number()
+}
+
+/// `now` is `was` without the edges of `label` from `source` to `target`.
+pub open spec fn without(
+    now: Multiset<(u32, Label, u32, Seq<u8>)>,
+    was: Multiset<(u32, Label, u32, Seq<u8>)>,
+    ends: (NodeId, Label, NodeId),
+) -> bool {
+    forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] now.count(x)
+        == if between(x, ends.0, ends.1, ends.2) { 0 } else { was.count(x) }
+}
+
+/// `at` is the end of the edges of `ends.1` from `ends.0` to `ends.2` that holds them with
+/// key `at.1`, and `other` the other end.
+spec fn sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, NodeId)) -> bool {
+    &&& at.1.label_of() == ends.1
+    &&& at.1.direction_of() == Direction::Out ==> at.0 == ends.0 && other == ends.2
+    &&& at.1.direction_of() == Direction::In ==> at.0 == ends.2 && other == ends.0
+}
+
+/// The edges between the ends are those the bucket at `at` holds with `other` at the end.
+proof fn lemma_sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, NodeId))
+    requires
+        sides(at, other, ends),
+    ensures
+        forall|x: Edge| between(x, ends.0, ends.1, ends.2)
+            ==> #[trigger] edge_of(at.0.number() as int, at.1, back(at.1, x)) == x && back(at.1, x).0 == other.number(),
+        forall|e: (u32, Seq<u8>)| e.0 == other.number()
+            ==> between(#[trigger] edge_of(at.0.number() as int, at.1, e), ends.0, ends.1, ends.2),
+{
+}
+
+/// A half has no edge between the ends when the bucket that would hold them, node `n`'s of
+/// `key`, has none with `other` at the other end, or there is no such bucket.
+proof fn lemma_lacks<M>(
+    store: &Store<M>,
+    labels: &Labels,
+    heads: Seq<Seq<Head>>,
+    at: (int, Key),
+    other: u32,
+    ends: (NodeId, Label, NodeId),
+)
+    requires
+        sound(store, labels, heads),
+        0 <= at.0 <= u32::MAX,
+        forall|x: Edge| between(x, ends.0, ends.1, ends.2)
+            ==> #[trigger] edge_of(at.0, at.1, back(at.1, x)) == x && back(at.1, x).0 == other,
+        has_key(heads, at.0, at.1) ==> {
+            let j = key_at(heads, at.0, at.1);
+            let es = bucket_at(store, heads, at.0, j).edges_in(store, width_at(labels, heads, at.0, j));
+            forall|k: int| 0 <= k < es.len() ==> !Want::Target.admits(#[trigger] es[k], other)
+        },
+    ensures
+        forall|x: Edge| between(x, ends.0, ends.1, ends.2)
+            ==> #[trigger] half(store, labels, heads, at.1.direction_of()).count(x) == 0,
+{
+    assert forall|x: Edge| between(x, ends.0, ends.1, ends.2)
+        implies #[trigger] half(store, labels, heads, at.1.direction_of()).count(x) == 0 by {
+        lemma_half_has(store, labels, heads, at.0, at.1, back(at.1, x));
+        if has_key(heads, at.0, at.1) {
+            let j = key_at(heads, at.0, at.1);
+            let es = bucket_at(store, heads, at.0, j).edges_in(store, width_at(labels, heads, at.0, j));
+            if es.contains(back(at.1, x)) {
+                let k = choose|k: int| 0 <= k < es.len() && es[k] == back(at.1, x);
+                assert(!Want::Target.admits(es[k], other));
+            }
+        }
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> Graph<M> {
+    /// Removes every edge of `label` from `source` to `target`, returning how many there were.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            without(final(self).edges(), old(self).edges(), (source, label, target)),
+            r == 0 <==> !old(self).linked(source, label, target),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_states(old(self)),
+            final(self).nodes() == old(self).nodes(),
+    ))]
+    pub fn remove_edges_between(&mut self, source: NodeId, label: Label, target: NodeId) -> u32 {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = self.store;
+            let ghost h0 = self.heads@;
+            let ghost ends = (source, label, target);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(ends));
+        let removed = self.drain((source, Key::new(label, Direction::Out)), target);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(ends));
+        self.drain((target, Key::new(label, Direction::In)), source);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let was = half(&s0, &self.labels, h0, Direction::Out);
+            assert(old(self).store == s0 && old(self).heads@ == h0 && old(self).labels == self.labels);
+            assert(was == half(&s0, &self.labels, h0, Direction::In));
+            assert(half(&self.store, &self.labels, self.heads@, Direction::Out)
+                =~= half(&self.store, &self.labels, self.heads@, Direction::In));
+            assert(without(self.edges(), old(self).edges(), ends));
+            assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
+                implies was.count((x.0, x.1, x.2, x.3)) > 0 by {}
+            lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
+            if removed == 0 {
+                assert forall|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) == 0 by {
+                    assert(between((source.number(), label, target.number(), v), source, label, target));
+                }
+            } else {
+                let x = choose|x: Edge| between(x, source, label, target) && #[trigger] was.count(x) > 0;
+                assert(old(self).edges().count((source.number(), label, target.number(), x.3)) > 0);
+            }
+            assert forall|n: NodeId| n.number() < old(self).nodes() implies #[trigger] self.state(n) == old(self).state(n) by {
+                assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
+            }
+        }
+        removed
+    }
+
+    /// Removes from `at.0`'s bucket of key `at.1` every edge with `other` at the other end,
+    /// returning how many there were: the half of the key's direction loses the edges of
+    /// `ends.1` from `ends.0` to `ends.2`, which those are.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(ends): Ghost<(NodeId, Label, NodeId)>
+        requires
+            sound(&old(self).store, &old(self).labels, old(self).heads@),
+            old(self).scratch.ready(),
+            labeled(&old(self).labels, old(self).heads@),
+            sides(at, other, ends),
+        ensures
+            sound(&final(self).store, &final(self).labels, final(self).heads@),
+            final(self).scratch.ready(),
+            final(self).labels == old(self).labels,
+            labeled(&final(self).labels, final(self).heads@),
+            without(half(&final(self).store, &final(self).labels, final(self).heads@, at.1.direction_of()),
+                half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()), ends),
+            half(&final(self).store, &final(self).labels, final(self).heads@, flip(at.1.direction_of()))
+                == half(&old(self).store, &old(self).labels, old(self).heads@, flip(at.1.direction_of())),
+            r == 0 <==> forall|x: Edge| between(x, ends.0, ends.1, ends.2)
+                ==> #[trigger] half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()).count(x) == 0,
+            marks_kept(&final(self).store, &old(self).store),
+            final(self).store.nodes() == old(self).store.nodes(),
+    ))]
+    fn drain(&mut self, at: (NodeId, Key), other: NodeId) -> u32 {
+        let node = at.0;
+        let key = at.1;
+        let width = self.labels.width(key.label());
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost n = node.number() as int;
+            let ghost d = key.direction_of();
+            let ghost s0 = self.store;
+            let ghost h0 = self.heads@;
+            let ghost labels = self.labels;
+            let ghost w = self.labels.width_of(key.label_of());
+            lemma_sides(at, other, ends);
+        }
+        let Some(mut bucket) = self.bucket(node, key) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_lacks(&s0, &labels, h0, (n, key), other.number(), ends);
+                assert(without(half(&s0, &labels, h0, d), half(&s0, &labels, h0, d), ends));
+            }
+            return 0;
+        };
+        let mut removed = 0_u32;
+        let mut hint = None;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost len0 = bucket.edges_in(&s0, w).len();
+            self.lemma_bucket_of(n, key);
+            bucket.lemma_count(&s0, n, w);
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            sound(&self.store, &self.labels, self.heads@),
+            self.scratch.ready(),
+            self.labels == labels,
+            old(self).labels == labels,
+            old(self).store == s0,
+            old(self).heads@ == h0,
+            labeled(&self.labels, self.heads@),
+            has_key(self.heads@, n, key),
+            n == node.number() && at == (node, key) && d == key.direction_of(),
+            sides(at, other, ends),
+            w == labels.width_of(key.label_of()),
+            width == w,
+            bucket == bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)),
+            hint matches Some(s) ==> bucket.spot_in(&self.store, s, w),
+            forall|x: Edge| #[trigger] half(&self.store, &self.labels, self.heads@, d).count(x)
+                <= half(&s0, &labels, h0, d).count(x),
+            forall|x: Edge| !between(x, ends.0, ends.1, ends.2) ==> #[trigger] half(&self.store, &self.labels, self.heads@, d).count(x)
+                == half(&s0, &labels, h0, d).count(x),
+            half(&self.store, &self.labels, self.heads@, flip(d)) == half(&s0, &labels, h0, flip(d)),
+            removed + bucket.edges_in(&self.store, w).len() == len0,
+            len0 <= u32::MAX,
+            removed == 0 ==> self.store == s0 && self.heads@ == h0,
+            removed > 0 ==> exists|x: Edge| between(x, ends.0, ends.1, ends.2) && #[trigger] half(&s0, &labels, h0, d).count(x) > 0,
+            marks_kept(&self.store, &s0),
+            self.store.nodes() == s0.nodes(),
+        ensures
+            forall|x: Edge| between(x, ends.0, ends.1, ends.2)
+                ==> #[trigger] half(&self.store, &self.labels, self.heads@, d).count(x) == 0,
+        decreases len0 - removed,
+        ))]
+        loop {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_bucket_of(n, key);
+                lemma_sides(at, other, ends);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(w));
+            let found = bucket.find_from(&self.store, hint, (other.index(), Want::Target));
+            let Some(spot) = found else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_lacks(&self.store, &self.labels, self.heads@, (n, key), other.number(), ends);
+                }
+                break;
+            };
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = *self;
+                let ghost e = bucket.edge_in(&self.store, spot, w);
+                let ghost x = edge_of(n, key, e);
+                assert(bucket.edges_in(&self.store, w).len() > 0);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(key), Ghost((n, key, spot)));
+            let edited = self.apply(bucket, spot, Change::Remove(width));
+            bucket = edited;
+            hint = spot.earlier();
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                broadcast use vstd::multiset::group_multiset_axioms;
+                assert(half(&before.store, &labels, before.heads@, d).count(x) > 0);
+                assert(half(&s0, &labels, h0, d).count(x) > 0);
+            }
+            removed += 1;
+        }
+        removed
+    }
+}

@@ -966,6 +966,9 @@ pub(in crate::bucket) proof fn lemma_hub_kept<M>(after: &Store<M>, before: &Stor
         hub_leaves(after, hub.0) == hub_leaves(before, hub.0),
         hub_pages(after, hub.0) == hub_pages(before, hub.0),
         hub_edges(after, hub.0, hub.2) == hub_edges(before, hub.0, hub.2),
+        tables(after, hub.0) == tables(before, hub.0),
+        forall|i: int| 0 <= i < hub_leaves(before, hub.0).len()
+            ==> #[trigger] leaf_edges(after, hub_leaves(before, hub.0)[i], hub.2) == leaf_edges(before, hub_leaves(before, hub.0)[i], hub.2),
 {
     reveal(root_ok);
     let (top, count, w) = hub;

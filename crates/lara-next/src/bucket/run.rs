@@ -12,9 +12,9 @@
 use super::SCRATCH;
 #[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
-use super::search::{Bound, search, word};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
+use super::search::{search, word};
 use super::{MAX_VALUE, Scratch, index, same, shift};
 #[cfg(verus_keep_ghost)]
 use super::{pairs, records_kept, sorted};
@@ -758,12 +758,21 @@ pub(super) fn position_for<M: Memory>(store: &Store<M>, at: u64, count: u32, tar
         }
         return k;
     }
-    let r = search(store, at, count, target, Bound::Lower);
+    // At the end when no target is above, as when edges come in ascending order or parallel.
+    let last = word(store, at + u64::from(count - 1) * 4);
+    if last <= target {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|k: int| 0 <= k < count implies #[trigger] word_of(store, at + 4 * k) <= target by {
+                assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * (count - 1)));
+            }
+        }
+        return count;
+    }
+    // After any equal targets: a parallel edge is appended to its run, moving the fewest.
+    let r = search(store, at, count, target);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall|j: int| 0 <= j < r implies #[trigger] word_of(store, at + 4 * j) <= target by {
-            assert(word_of(store, at + 4 * j) < target);
-        }
         assert forall|j: int| r <= j < count implies target <= #[trigger] word_of(store, at + 4 * j) by {
             assert(word_of(store, at + 4 * r) <= word_of(store, at + 4 * j));
         }
@@ -1428,7 +1437,7 @@ pub(super) fn find_edge<M: Memory>(
     value: &[u8],
 ) -> Option<u32> {
     // From the last edge to the target back: removing it moves the fewest after it.
-    let high = search(store, arrays.0, count, target, Bound::Upper);
+    let high = search(store, arrays.0, count, target);
     let w = value.len();
     let mut room = [0; MAX_VALUE];
     let got = room.get_mut(..w)?;
@@ -1526,7 +1535,7 @@ pub(super) fn find<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32
         return if k < count { Some(k) } else { None };
     }
     // The last edge to the target: removing it moves the fewest after it.
-    let i = search(store, at, count, target, Bound::Upper);
+    let i = search(store, at, count, target);
     if i > 0 && word(store, at + u64::from(i - 1) * 4) == target {
         Some(i - 1)
     } else {

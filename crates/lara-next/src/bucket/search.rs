@@ -2,10 +2,9 @@
 //!
 //! # Proof
 //!
-//! Checked by Verus (`just verus-next`): [`search`] for [`Bound::Lower`] returns the first index
-//! of an ascending run whose target is not below the one sought, so an edge to that target, if
-//! the run has one, is at that index; for [`Bound::Upper`] the first whose target is above it,
-//! so the last such edge is just before. [`word`] reads the target the store holds at an offset of the graph's.
+//! Checked by Verus (`just verus-next`): [`search`] returns the first index of an ascending run
+//! whose target is above the one sought, so the last edge to that target, if the run has one,
+//! is just before. [`word`] reads the target the store holds at an offset of the graph's.
 
 use super::index;
 use crate::le;
@@ -135,47 +134,8 @@ pub(super) fn word<M: Memory>(store: &Store<M>, at: u64) -> u32 {
     le::u32_from(bytes)
 }
 
-/// Which end of the targets equal to one sought a search finds.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy)]
-pub(super) enum Bound {
-    /// The first not below it.
-    Lower,
-    /// The first above it.
-    Upper,
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-
-/// A target `word` comes before the bound of `target`.
-pub(super) open spec fn before(bound: Bound, word: u32, target: u32) -> bool {
-    match bound {
-        Bound::Lower => word < target,
-        Bound::Upper => word <= target,
-    }
-}
-
-} // verus!
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Bound {
-    /// Whether a target `word` comes before the bound of `target`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == before(self, word, target),
-    ))]
-    #[inline]
-    const fn before(self, word: u32, target: u32) -> bool {
-        match self {
-            Self::Lower => word < target,
-            Self::Upper => word <= target,
-        }
-    }
-}
-
-/// The first index of the ascending run of `count` targets at `at` that does not come before
-/// the bound of `target`.
+/// The first index of the ascending run of `count` targets at `at` whose target is above
+/// `target`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
@@ -185,17 +145,11 @@ impl Bound {
         run_ascending(store, at as int, count as int),
     ensures
         r <= count,
-        forall|k: int| 0 <= k < r ==> before(bound, #[trigger] word_of(store, at + 4 * k), target),
-        r < count ==> !before(bound, word_of(store, at + 4 * r), target),
+        forall|k: int| 0 <= k < r ==> #[trigger] word_of(store, at + 4 * k) <= target,
+        r < count ==> word_of(store, at + 4 * r) > target,
 ))]
 #[inline]
-pub(super) fn search<M: Memory>(
-    store: &Store<M>,
-    at: u64,
-    count: u32,
-    target: u32,
-    bound: Bound,
-) -> u32 {
+pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
     let (mut low, mut high) = (0, count);
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -204,16 +158,16 @@ pub(super) fn search<M: Memory>(
             low <= high <= count,
             at + 4 * count <= u64::MAX,
             run_ascending(store, at as int, count as int),
-            forall|k: int| 0 <= k < low ==> before(bound, #[trigger] word_of(store, at + 4 * k), target),
-            high < count ==> !before(bound, word_of(store, at + 4 * high), target),
+            forall|k: int| 0 <= k < low ==> #[trigger] word_of(store, at + 4 * k) <= target,
+            high < count ==> word_of(store, at + 4 * high) > target,
         decreases high - low,
     ))]
     while high - low > WINDOW {
         let mid = low + (high - low) / 2;
-        if bound.before(word(store, at + u64::from(mid) * 4), target) {
+        if word(store, at + u64::from(mid) * 4) <= target {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert forall|k: int| 0 <= k <= mid implies before(bound, #[trigger] word_of(store, at + 4 * k), target) by {
+                assert forall|k: int| 0 <= k <= mid implies #[trigger] word_of(store, at + 4 * k) <= target by {
                     assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * mid));
                 }
             }
@@ -240,8 +194,8 @@ pub(super) fn search<M: Memory>(
             low <= high <= count,
             from == at + 4 * low,
             forall|j: int| 0 <= j < n ==> #[trigger] word_at(bytes@, j) == word_of(store, from + 4 * j),
-            forall|j: int| 0 <= j < low + k ==> before(bound, #[trigger] word_of(store, at + 4 * j), target),
-            high < count ==> !before(bound, word_of(store, at + 4 * high), target),
+            forall|j: int| 0 <= j < low + k ==> #[trigger] word_of(store, at + 4 * j) <= target,
+            high < count ==> word_of(store, at + 4 * high) > target,
         decreases n - k,
     ))]
     while k < n {
@@ -251,7 +205,7 @@ pub(super) fn search<M: Memory>(
             assert(word_at(bytes@, k as int) == word_of(store, from + 4 * k));
             assert(from + 4 * k == at + 4 * (low + k));
         }
-        if !bound.before(here, target) {
+        if here > target {
             return low + k;
         }
         k += 1;

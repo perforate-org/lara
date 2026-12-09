@@ -440,4 +440,52 @@ pub(in crate::bucket) proof fn lemma_hub_frame<M>(after: &Store<M>, before: &Sto
     }
 }
 
+/// A spot of a right hub whose bytes are all kept is a spot of it still, at the same edge.
+pub(in crate::bucket) proof fn lemma_spot_kept<M>(after: &Store<M>, before: &Store<M>, head: Head, spot: Spot, width: int)
+    requires
+        hub_held(before, head, width),
+        hub_spot(before, head, spot),
+        forall|x: nat| #[trigger] hub_set(before, head).contains(x)
+            ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
+    ensures
+        hub_spot(after, head, spot),
+        spot_edge(after, spot, width) == spot_edge(before, spot, width),
+{
+    lemma_hub_frame(after, before, head, width);
+    if let (Tier::Hub { count, directory: t }, Spot::Leaf { directory, entry, .. }) = (head.tier, spot) {
+        let top = t as int;
+        let pages = hub_pages(before, top);
+        assert forall|x: nat| #[trigger] pages_set(pages).contains(x)
+            implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+            assert(hub_set(before, head).contains(x));
+        }
+        lemma_pages_placed(before, top);
+        lemma_pages(before, top, count as int, width);
+        assert forall|i: int| 0 <= i < pages.len() implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
+            assert forall|a: nat| pages[i] <= a < pages[i] + PAGE implies #[trigger] pages_set(pages).contains(a) by {
+                assert(in_pages(pages, a as int));
+            }
+            lemma_set_kept(after, before, pages_set(pages), pages[i]);
+        }
+        regroup::lemma_hub_kept(after, before, (top, count as int, width));
+        let p = lemma_path_of(before, top, directory, entry);
+        lemma_path(before, top, count as int, width, p);
+        let r = path_r(p);
+        lemma_tables(before, top, count as int, width);
+        lemma_directory(before, top, count as int, width, r);
+        assert(page_kept(after, before, pages[0], Set::empty()));
+        lemma_directory_kept(after, before, top);
+        if level_of(word_of(before, top)) == 1 {
+            assert(pages[1 + r] == directory_of(before, top, r));
+            assert(page_kept(after, before, pages[1 + r], Set::empty()));
+            lemma_directory_kept(after, before, directory_of(before, top, r));
+        }
+        assert(path_ok(after, top, p));
+        lemma_leads_to(after, top, p);
+        lemma_path(after, top, count as int, width, p);
+        assert(path_pos(after, top, p) == path_pos(before, top, p));
+        assert(entry_in(after, directory as int, entry as int) == entry_in(before, directory as int, entry as int));
+    }
+}
+
 } // verus!

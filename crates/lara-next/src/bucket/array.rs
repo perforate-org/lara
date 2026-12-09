@@ -14,6 +14,7 @@ use super::pairs;
 use super::run;
 #[cfg(verus_keep_ghost)]
 use super::run::{arrays_wf, lemma_same_edges, run_edges};
+use super::search::word;
 use super::{ARRAY_MAX, Bucket, Scratch, Tier, Want};
 #[cfg(verus_keep_ghost)]
 use super::{
@@ -994,6 +995,31 @@ impl Bucket {
             }
         }
         store.read(value_at(class, at, i, w), out);
+    }
+
+    /// The target of edge `i` of an array.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
+        requires
+            store.wf(),
+            width >= 0,
+            array_ok(store, self.head_of(), width),
+            self.head_of().tier matches Tier::Array { count, .. } && i < count,
+        ensures
+            r == array_edges(store, self.head_of(), width)[i as int].0,
+    ))]
+    #[inline]
+    pub(super) fn target_array<M: Memory>(&self, store: &Store<M>, i: u32) -> u32 {
+        let Tier::Array { at, .. } = self.head.tier else {
+            return 0;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Tier::Array { count, .. } = self.head.tier {
+                lemma_arrays(store, self.head, width, count as int);
+                run::lemma_item_bounds(arrays_of(self.head, width), count as int, width, i as int);
+            }
+        }
+        word(store, at + u64::from(i) * 4)
     }
 
     /// Writes `value` to edge `i` of an array.

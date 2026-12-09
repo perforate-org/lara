@@ -58,9 +58,9 @@ use super::run::{
     edge_at, kept_outside, lemma_arrays_prefix, lemma_read_key, lemma_same_edges, lemma_zip,
     run_edges, run_of, vals_of, zip,
 };
-use super::search::{Bound, search, word};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
+use super::search::{search, word};
 use super::{
     Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, Want,
     index, merge, page_of, shift,
@@ -92,7 +92,7 @@ use held::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use held::{
     hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_owned,
-    lemma_hub_wide, lemma_spot_in, spot_edge,
+    lemma_hub_wide, lemma_spot_in, lemma_spot_kept, spot_edge,
 };
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
@@ -623,7 +623,7 @@ fn find_in_leaf<M: Memory>(
         return found;
     }
     // The last edge to the target in the sorted part: removing it moves the fewest after it.
-    let i = search(store, entry.leaf, entry.sorted, target, Bound::Upper);
+    let i = search(store, entry.leaf, entry.sorted, target);
     if i > 0 && word(store, entry.leaf + u64::from(i - 1) * 4) == target {
         return Some(i - 1);
     }
@@ -1070,6 +1070,7 @@ impl Bucket {
             hub_edges_of(final(store), final(self).head_of(), width.size() as int).to_multiset()
                 == hub_edges_of(old(store), old(self).head_of(), width.size() as int).to_multiset()
                     .remove(spot_edge(old(store), spot, width.size() as int)),
+            spot.earlier_of() matches Some(s) ==> hub_spot(final(store), final(self).head_of(), s),
     ))]
     pub(super) fn remove_hub<M: Memory>(
         &mut self,
@@ -1154,6 +1155,17 @@ impl Bucket {
             lemma_saved_apart(store, &mid, node, *self, region);
             lemma_hub_apart(store, &mid, (top as int, count - 1, w));
             lemma_changed(store, &mid, old(store), node, *self, region);
+            if let Some(s) = spot.earlier_of() {
+                lemma_leads_to(&mid, top as int, path);
+                assert(hub_spot(&mid, self.head, s));
+                assert forall|x: nat| #[trigger] hub_set(&mid, self.head).contains(x)
+                    implies store.owned().contains_key(x) && store.owned()[x] == mid.owned()[x] by {
+                    assert(region.contains(x));
+                    lemma_hub_owned(&mid, self.head, w);
+                    assert(mid.owned().dom().contains(x));
+                }
+                lemma_spot_kept(store, &mid, self.head, s, w);
+            }
         }
     }
 }
@@ -1178,6 +1190,37 @@ pub(super) fn read_spot<M: Memory>(store: &Store<M>, spot: Spot, out: &mut [u8])
         lemma_spot_leaf(store, head, spot, width);
     }
     store.read(value_at(leaf, index, out.len()), out);
+}
+
+/// The target of the edge at `spot` of the hub of `head`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(head): Ghost<Head>, Ghost(width): Ghost<int>
+    requires
+        store.wf(),
+        hub_held(store, head, width),
+        hub_spot(store, head, spot),
+    ensures
+        r == spot_edge(store, spot, width).0,
+))]
+#[inline]
+pub(super) fn target_at_spot<M: Memory>(store: &Store<M>, spot: Spot) -> u32 {
+    let Spot::Leaf { leaf, index, .. } = spot else {
+        return 0;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_spot_leaf(store, head, spot, width);
+        if let Spot::Leaf { directory, entry, .. } = spot {
+            let e = entry_in(store, directory as int, entry as int);
+            lemma_leaf(width, (e.sorted + e.tail) as int);
+            assert(store.owns(leaf as int, 4 * (e.sorted + e.tail)));
+            assert forall|a: int| leaf + 4 * index <= a < leaf + 4 * index + 4
+                implies #[trigger] store.owned().dom().contains(a as nat) by {
+                assert(leaf <= a < leaf + 4 * (e.sorted + e.tail));
+            }
+        }
+    }
+    word(store, leaf + u64::from(index) * 4)
 }
 
 /// Writes `value` to the edge at `spot` of the hub of `head`.
@@ -1290,8 +1333,8 @@ fn append_tail<M: Memory>(store: &mut Store<M>, path: Path, entry: &mut Entry, e
 }
 
 /// Removes edge `at.2` of the leaf listed as entry `at.1` of the directory at `at.0` (whose
-/// entry is `entry`), then rewrites the entry: a tail edge is replaced by the tail's last, a sorted
-/// one closes the gap.
+/// entry is `entry`), then rewrites the entry: a tail edge, or the last sorted one before a tail,
+/// is replaced by the tail's last, any other sorted one closes the gap.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(path): Ghost<Path>
     requires
@@ -1316,6 +1359,7 @@ fn append_tail<M: Memory>(store: &mut Store<M>, path: Path, entry: &mut Entry, e
         hub_pages(final(store), top) == hub_pages(old(store), top),
         path_ok(final(store), top, path),
         *final(entry) == entry_in(final(store), at.0 as int, at.1 as int),
+        *final(entry) == removed_entry(*old(entry), at.2 as int),
 ))]
 fn remove_in_leaf<M: Memory>(
     store: &mut Store<M>,
@@ -1343,7 +1387,9 @@ fn remove_in_leaf<M: Memory>(
         assert(store.owns(leaf as int, 4 * n));
         assert(w > 0 ==> store.owns(arrays.1 as int, w * n));
     }
-    if index < entry.sorted {
+    // The last sorted edge before a tail takes the tail's last in its place, which joins the
+    // tail, rather than the tail moving down.
+    if index < entry.sorted && !(index + 1 == entry.sorted && entry.tail > 0) {
         remove_at(
             store,
             scratch,
@@ -1386,7 +1432,11 @@ fn remove_in_leaf<M: Memory>(
                 lemma_swap_last(store, &before, arrays, (n as int, index as int), w);
             }
         }
-        entry.tail -= 1;
+        if index < entry.sorted {
+            entry.sorted -= 1;
+        } else {
+            entry.tail -= 1;
+        }
     }
     #[cfg(verus_keep_ghost)]
     proof_decl! {
