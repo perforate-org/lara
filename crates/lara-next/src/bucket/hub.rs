@@ -1070,6 +1070,7 @@ impl Bucket {
             hub_edges_of(final(store), final(self).head_of(), width.size() as int).to_multiset()
                 == hub_edges_of(old(store), old(self).head_of(), width.size() as int).to_multiset()
                     .remove(spot_edge(old(store), spot, width.size() as int)),
+            spot.earlier_of() matches Some(s) ==> hub_spot(final(store), final(self).head_of(), s),
     ))]
     pub(super) fn remove_hub<M: Memory>(
         &mut self,
@@ -1154,6 +1155,17 @@ impl Bucket {
             lemma_saved_apart(store, &mid, node, *self, region);
             lemma_hub_apart(store, &mid, (top as int, count - 1, w));
             lemma_changed(store, &mid, old(store), node, *self, region);
+            if let Some(s) = spot.earlier_of() {
+                lemma_leads_to(&mid, top as int, path);
+                assert(hub_spot(&mid, self.head, s));
+                assert forall|x: nat| #[trigger] hub_set(&mid, self.head).contains(x)
+                    implies store.owned().contains_key(x) && store.owned()[x] == mid.owned()[x] by {
+                    assert(region.contains(x));
+                    lemma_hub_owned(&mid, self.head, w);
+                    assert(mid.owned().dom().contains(x));
+                }
+                lemma_spot_kept(store, &mid, self.head, s, w);
+            }
         }
     }
 }
@@ -1178,6 +1190,37 @@ pub(super) fn read_spot<M: Memory>(store: &Store<M>, spot: Spot, out: &mut [u8])
         lemma_spot_leaf(store, head, spot, width);
     }
     store.read(value_at(leaf, index, out.len()), out);
+}
+
+/// The target of the edge at `spot` of the hub of `head`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(head): Ghost<Head>, Ghost(width): Ghost<int>
+    requires
+        store.wf(),
+        hub_held(store, head, width),
+        hub_spot(store, head, spot),
+    ensures
+        r == spot_edge(store, spot, width).0,
+))]
+#[inline]
+pub(super) fn target_at_spot<M: Memory>(store: &Store<M>, spot: Spot) -> u32 {
+    let Spot::Leaf { leaf, index, .. } = spot else {
+        return 0;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_spot_leaf(store, head, spot, width);
+        if let Spot::Leaf { directory, entry, .. } = spot {
+            let e = entry_in(store, directory as int, entry as int);
+            lemma_leaf(width, (e.sorted + e.tail) as int);
+            assert(store.owns(leaf as int, 4 * (e.sorted + e.tail)));
+            assert forall|a: int| leaf + 4 * index <= a < leaf + 4 * index + 4
+                implies #[trigger] store.owned().dom().contains(a as nat) by {
+                assert(leaf <= a < leaf + 4 * (e.sorted + e.tail));
+            }
+        }
+    }
+    word(store, leaf + u64::from(index) * 4)
 }
 
 /// Writes `value` to the edge at `spot` of the hub of `head`.
@@ -1316,6 +1359,7 @@ fn append_tail<M: Memory>(store: &mut Store<M>, path: Path, entry: &mut Entry, e
         hub_pages(final(store), top) == hub_pages(old(store), top),
         path_ok(final(store), top, path),
         *final(entry) == entry_in(final(store), at.0 as int, at.1 as int),
+        *final(entry) == removed_entry(*old(entry), at.2 as int),
 ))]
 fn remove_in_leaf<M: Memory>(
     store: &mut Store<M>,

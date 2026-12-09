@@ -210,6 +210,58 @@ pub(crate) enum Spot {
     },
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Spot {
+    /// The spot one edge earlier in the same run, if there is one.
+    pub(crate) open spec fn earlier_of(self) -> Option<Spot> {
+        match self {
+            Spot::Index(i) => if i > 0 { Some(Spot::Index((i - 1) as u32)) } else { None },
+            Spot::Leaf { directory, entry, leaf, index } => if index > 0 {
+                Some(Spot::Leaf { directory, entry, leaf, index: (index - 1) as u32 })
+            } else {
+                None
+            },
+        }
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Spot {
+    /// The spot one edge earlier in the same run, if there is one: after the edge at a spot is
+    /// removed, the one before it is still where it was.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.earlier_of(),
+    ))]
+    #[inline]
+    pub(crate) const fn earlier(self) -> Option<Self> {
+        match self {
+            Self::Index(i) => match i.checked_sub(1) {
+                Some(i) => Some(Self::Index(i)),
+                None => None,
+            },
+            Self::Leaf {
+                directory,
+                entry,
+                leaf,
+                index,
+            } => match index.checked_sub(1) {
+                Some(index) => Some(Self::Leaf {
+                    directory,
+                    entry,
+                    leaf,
+                    index,
+                }),
+                None => None,
+            },
+        }
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Head {
     /// How many edges the bucket holds.
@@ -322,6 +374,18 @@ impl Bucket {
     pub(crate) open spec fn edges_of(self, width: Width) -> Seq<(u32, Seq<u8>)> {
         self.head_of().held(self.place_of().slot_of(), width).edges(width.size() as int)
     }
+}
+
+/// Taking one of an element out of a multiset that has it leaves one fewer.
+pub(crate) proof fn lemma_remove_len<V>(m: vstd::multiset::Multiset<V>, x: V)
+    requires
+        m.count(x) > 0,
+    ensures
+        m.remove(x).len() + 1 == m.len(),
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    assert(m.remove(x) =~= m.sub(vstd::multiset::Multiset::singleton(x)));
+    assert(vstd::multiset::Multiset::singleton(x).subset_of(m));
 }
 
 /// Inserting `edge` at `at`, after every edge not above it and before every one after,
@@ -828,6 +892,83 @@ impl Bucket {
         }
     }
 
+    /// Where an edge to `target` is, trying `hint` first: after removing the edge at a spot, the
+    /// one before it is often the next to the same target.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+            hint matches Some(s) ==> self.spot_in(store, s, width),
+        ensures
+            match r {
+                Some(spot) => {
+                    &&& self.spot_in(store, spot, width)
+                    &&& self.edge_in(store, spot, width).0 == target
+                    &&& self.edges_in(store, width).contains(self.edge_in(store, spot, width))
+                },
+                None => forall|k: int| 0 <= k < self.edges_in(store, width).len()
+                    ==> !Want::Target.admits(#[trigger] self.edges_in(store, width)[k], target),
+            },
+    ))]
+    #[inline]
+    pub(crate) fn find_from<M: Memory>(
+        &self,
+        store: &Store<M>,
+        hint: Option<Spot>,
+        target: u32,
+    ) -> Option<Spot> {
+        if let Some(spot) = hint {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(width));
+            let here = self.target_at(store, spot);
+            if here == target {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_spot(store, node, spot, width);
+                }
+                return Some(spot);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        self.find(store, target, Want::Target)
+    }
+
+    /// The target of the edge at `spot`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+            self.spot_in(store, spot, width),
+        ensures
+            r == self.edge_in(store, spot, width).0,
+    ))]
+    #[inline]
+    pub(crate) fn target_at<M: Memory>(&self, store: &Store<M>, spot: Spot) -> u32 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, width);
+        }
+        match (self.head.tier, spot) {
+            (Tier::Inline { .. }, Spot::Index(i)) => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width));
+                self.target_inline(i)
+            }
+            (Tier::Array { .. }, Spot::Index(i)) => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(width.size() as int));
+                self.target_array(store, i)
+            }
+            (_, Spot::Leaf { .. }) => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(self.head), Ghost(width.size() as int));
+                hub::target_at_spot(store, spot)
+            }
+            (Tier::Hub { .. }, Spot::Index(_)) => 0,
+        }
+    }
+
     /// Reads the value of an edge to `target` into `out` (the label's width), if there is one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
@@ -883,6 +1024,8 @@ impl Bucket {
             final(self).edited_from(final(store), old(store), node, *old(self), width),
             final(self).edges_in(final(store), width).to_multiset()
                 == old(self).edges_in(old(store), width).to_multiset().remove(old(self).edge_in(old(store), spot, width)),
+            final(self).edges_in(final(store), width).len() + 1 == old(self).edges_in(old(store), width).len(),
+            spot.earlier_of() matches Some(s) ==> final(self).spot_in(final(store), s, width),
     ))]
     pub(crate) fn remove<M: Memory>(
         &mut self,
@@ -950,6 +1093,8 @@ impl Bucket {
             broadcast use vstd::seq_lib::group_to_multiset_ensures;
             self.lemma_model(store, node, width);
             self.lemma_edited(store, old(store), node, was, width);
+            lemma_spot_listed(old(store), node, was, spot, width);
+            lemma_remove_len(edges.to_multiset(), spot_of(old(store), was, spot, width));
         }
     }
 

@@ -5,8 +5,7 @@
 use super::model::*;
 use super::{Change, Graph};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::Head;
-use crate::bucket::Want;
+use crate::bucket::{Head, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
@@ -195,6 +194,7 @@ impl<M: Memory> Graph<M> {
             return 0;
         };
         let mut removed = 0_u32;
+        let mut hint = None;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost len0 = bucket.edges_in(&s0, w).len();
@@ -216,6 +216,7 @@ impl<M: Memory> Graph<M> {
             w == labels.width_of(key.label_of()),
             width == w,
             bucket == bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)),
+            hint matches Some(s) ==> bucket.spot_in(&self.store, s, w),
             forall|x: Edge| #[trigger] half(&self.store, &self.labels, self.heads@, d).count(x)
                 <= half(&s0, &labels, h0, d).count(x),
             forall|x: Edge| !between(x, ends.0, ends.1, ends.2) ==> #[trigger] half(&self.store, &self.labels, self.heads@, d).count(x)
@@ -240,7 +241,7 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(w));
-            let found = bucket.find(&self.store, other.index(), Want::Target);
+            let found = bucket.find_from(&self.store, hint, other.index());
             let Some(spot) = found else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -259,6 +260,7 @@ impl<M: Memory> Graph<M> {
             proof_with!(Ghost(n), Ghost(key));
             let edited = self.apply(bucket, spot, Change::Remove(width));
             bucket = edited;
+            hint = spot.earlier();
             #[cfg(verus_keep_ghost)]
             proof! {
                 broadcast use vstd::multiset::group_multiset_axioms;

@@ -19,18 +19,6 @@ verus! {
 /// An edge: its source, label, target and value.
 pub(crate) type Edge = (u32, Label, u32, Seq<u8>);
 
-/// Taking one of an element out of a multiset that has it leaves one fewer.
-pub(super) proof fn lemma_remove_len<V>(m: Multiset<V>, x: V)
-    requires
-        m.count(x) > 0,
-    ensures
-        m.remove(x).len() + 1 == m.len(),
-{
-    broadcast use vstd::multiset::group_multiset_axioms;
-    assert(m.remove(x) =~= m.sub(Multiset::singleton(x)));
-    assert(Multiset::singleton(x).subset_of(m));
-}
-
 /// The sum of `f(n, j)` for `j < k`.
 pub(super) open spec fn row(f: spec_fn(int, int) -> Multiset<Edge>, n: int, k: int) -> Multiset<Edge>
     decreases k,

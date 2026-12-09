@@ -897,6 +897,37 @@ impl Bucket {
         }
     }
 
+    /// The target of edge `i` of an inline bucket.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>
+        requires
+            self.head_of().tier is Inline,
+            self.head_of().fits(self.place_of().slot_of()),
+            self.head_of().laid(self.place_of().slot_of(), width),
+            i < self.edges_of(width).len(),
+        ensures
+            r == self.edges_of(width)[i as int].0,
+    ))]
+    #[inline]
+    pub(super) fn target_inline(&self, i: u32) -> u32 {
+        let data = match self.head.tier {
+            Tier::Inline { data, .. } => data,
+            Tier::Array { .. } | Tier::Hub { .. } => return 0,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let count = match self.head.tier {
+                Tier::Inline { count, .. } => count,
+                _ => 0,
+            };
+            self.head.lemma_inline(self.place.slot_of(), width);
+            let targets = data@.subrange(0, 4 * count);
+            assert(targets.len() / 4 == count);
+            lemma_prefix_words(data@, count as int, i as int);
+            assert(self.edges_of(width)[i as int].0 == u32_of(targets.subrange(4 * i, 4 * i + 4)));
+        }
+        word_at(&data, index(i))
+    }
+
     /// The index of an edge `want` admits to `target` in an inline bucket, if there is one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>
         requires

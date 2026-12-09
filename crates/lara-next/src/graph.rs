@@ -1103,6 +1103,8 @@ impl<M: Memory> Graph<M> {
             r == bucket_at(&final(self).store, final(self).heads@, node, key_at(final(self).heads@, node, key)),
             change matches Change::Remove(_) ==> r.edges_in(&final(self).store, old(self).labels.width_of(key.label_of())).len() + 1
                 == bucket.edges_in(&old(self).store, old(self).labels.width_of(key.label_of())).len(),
+            change is Remove ==> (spot.earlier_of() matches Some(s)
+                ==> r.spot_in(&final(self).store, s, old(self).labels.width_of(key.label_of()))),
     ))]
     #[inline]
     fn apply(&mut self, bucket: Bucket, spot: Spot, change: Change<'_>) -> Bucket {
@@ -1123,6 +1125,12 @@ impl<M: Memory> Graph<M> {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(node));
                 bucket.remove(&mut self.store, &mut self.scratch, spot, width);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if let Some(s) = spot.earlier_of() {
+                        assert(bucket.spot_in(&self.store, s, self.labels.width_of(key.label_of())));
+                    }
+                }
             }
             Change::Set(value) => {
                 #[cfg(verus_keep_ghost)]
@@ -1133,10 +1141,6 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_edit_edges(&self.store, &s0, &self.labels, h0, (node, i), bucket, e, change.after_of(e));
-            if change matches Change::Remove(_) {
-                let was = bucket_at(&s0, h0, node, i).edges_in(&s0, width);
-                lemma_remove_len(was.to_multiset(), e);
-            }
             self.heads@ = edit(h0, node, i, bucket.head_of());
             if labeled(&self.labels, h0) {
                 assert forall|n: int, j: int| is_at(self.heads@, n, j)
