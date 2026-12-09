@@ -401,17 +401,17 @@ fn put_in_tail<M: Memory>(
     }
 }
 
-/// Moves the upper half of the `n` entries of the directory at `directory` to the start of the
-/// page at `moved_to`, both then at `level`; returns how many stay.
+/// Moves the upper half of the `n` entries of the directory at `pages.0` to the start of the
+/// page at `pages.1`, both then at `level`; returns how many stay.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         old(store).wf(),
         old(scratch).ready(),
-        page_ok(old(store), directory as int),
-        page_ok(old(store), moved_to as int),
-        directory != moved_to,
-        count_of(word_of(old(store), directory as int)) == n,
+        page_ok(old(store), pages.0 as int),
+        page_ok(old(store), pages.1 as int),
+        pages.0 != pages.1,
+        count_of(word_of(old(store), pages.0 as int)) == n,
         2 <= n <= DIRECTORY_MAX,
     ensures
         final(store).wf(),
@@ -420,22 +420,22 @@ fn put_in_tail<M: Memory>(
         records_kept(final(store), old(store)),
         final(scratch).ready(),
         r == n / 2,
-        table(final(store), directory as int) == table(old(store), directory as int).take(r as int),
-        table(final(store), moved_to as int) == table(old(store), directory as int).skip(r as int),
-        level_of(word_of(final(store), directory as int)) == level,
-        level_of(word_of(final(store), moved_to as int)) == level,
+        table(final(store), pages.0 as int) == table(old(store), pages.0 as int).take(r as int),
+        table(final(store), pages.1 as int) == table(old(store), pages.0 as int).skip(r as int),
+        level_of(word_of(final(store), pages.0 as int)) == level,
+        level_of(word_of(final(store), pages.1 as int)) == level,
         final(store).owned().dom() == old(store).owned().dom(),
-        forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !(directory <= a < directory + PAGE)
-            && !(moved_to <= a < moved_to + PAGE) ==> final(store).owned()[a] == old(store).owned()[a],
+        forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !(pages.0 <= a < pages.0 + PAGE)
+            && !(pages.1 <= a < pages.1 + PAGE) ==> final(store).owned()[a] == old(store).owned()[a],
 ))]
 fn cut_directory<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
-    directory: u64,
+    pages: (u64, u64),
     n: u32,
-    moved_to: u64,
     level: u8,
 ) -> u32 {
+    let (directory, moved_to) = pages;
     let half = n / 2;
     let moved = n - half;
     #[cfg(verus_keep_ghost)]
@@ -748,7 +748,7 @@ fn split_root<M: Memory>(
     proof_decl! {
         let ghost taken = *store;
     }
-    let half = cut_directory(store, scratch, root, n, m, 1);
+    let half = cut_directory(store, scratch, (root, m), n, 1);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost cut = *store;
@@ -857,7 +857,7 @@ fn split_directory<M: Memory>(
     proof_decl! {
         let ghost taken = *store;
     }
-    let half = cut_directory(store, scratch, directory, path.leaves, moved_to, 0);
+    let half = cut_directory(store, scratch, (directory, moved_to), path.leaves, 0);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost cut = *store;
