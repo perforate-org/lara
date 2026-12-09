@@ -59,8 +59,8 @@ impl Label {
     }
 }
 
-/// An edge to add: from `source` to `target` by `label`, carrying a value, or zeros when it has
-/// none.
+/// An edge to add: from `source` to `target` by `label`, or between them when undirected,
+/// carrying a value, or zeros when it has none.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge<'a> {
@@ -68,6 +68,8 @@ pub struct Edge<'a> {
     label: Label,
     target: NodeId,
     value: Option<&'a [u8]>,
+    /// [`Direction::Out`] for a directed edge, [`Direction::Undirected`] for an undirected one.
+    direction: Direction,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -79,6 +81,7 @@ impl<'a> Edge<'a> {
             r.label_of() == label,
             r.target_of() == target,
             r.value_of() is None,
+            r.direction_of() == Direction::Out,
     ))]
     #[must_use]
     pub const fn new(source: NodeId, label: Label, target: NodeId) -> Self {
@@ -87,6 +90,7 @@ impl<'a> Edge<'a> {
             label,
             target,
             value: None,
+            direction: Direction::Out,
         }
     }
 
@@ -97,6 +101,7 @@ impl<'a> Edge<'a> {
             r.label_of() == label,
             r.target_of() == target,
             r.value_of() == Some(value@),
+            r.direction_of() == Direction::Out,
     ))]
     #[must_use]
     pub const fn with(source: NodeId, label: Label, target: NodeId, value: &'a [u8]) -> Self {
@@ -105,7 +110,57 @@ impl<'a> Edge<'a> {
             label,
             target,
             value: Some(value),
+            direction: Direction::Out,
         }
+    }
+
+    /// An undirected edge between `a` and `b`, with a value of zeros if `label` carries values.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.source_of() == a,
+            r.label_of() == label,
+            r.target_of() == b,
+            r.value_of() is None,
+            r.direction_of() == Direction::Undirected,
+    ))]
+    #[must_use]
+    pub const fn undirected(a: NodeId, label: Label, b: NodeId) -> Self {
+        Self {
+            source: a,
+            label,
+            target: b,
+            value: None,
+            direction: Direction::Undirected,
+        }
+    }
+
+    /// An undirected edge between `a` and `b` carrying `value`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.source_of() == a,
+            r.label_of() == label,
+            r.target_of() == b,
+            r.value_of() == Some(value@),
+            r.direction_of() == Direction::Undirected,
+    ))]
+    #[must_use]
+    pub const fn undirected_with(a: NodeId, label: Label, b: NodeId, value: &'a [u8]) -> Self {
+        Self {
+            source: a,
+            label,
+            target: b,
+            value: Some(value),
+            direction: Direction::Undirected,
+        }
+    }
+
+    /// [`Direction::Undirected`] for an undirected edge, else [`Direction::Out`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.direction_of(),
+    ))]
+    pub(crate) const fn direction(&self) -> Direction {
+        self.direction
     }
 
     /// The node the edge leaves.
@@ -338,6 +393,11 @@ impl<'a> Edge<'a> {
             Some(v) => Some(v@),
             None => None,
         }
+    }
+
+    /// [`Direction::Undirected`] for an undirected edge, else [`Direction::Out`].
+    pub closed spec fn direction_of(self) -> Direction {
+        self.direction
     }
 }
 

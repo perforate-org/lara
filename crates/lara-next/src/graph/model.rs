@@ -666,6 +666,58 @@ pub(super) proof fn lemma_alive_same<M>(after: (&Store<M>, &Labels, Seq<Seq<Head
     lemma_undirected_kept(after.0, before.0, half(before.0, before.1, before.2, Direction::Undirected));
 }
 
+/// The undirected edges with `x` added, from both of its ends (once for a self-loop).
+pub(super) open spec fn paired(m: Multiset<Edge>, x: Edge) -> Multiset<Edge> {
+    if x.0 == x.2 {
+        m.insert(x)
+    } else {
+        m.insert(x).insert(mirror(x))
+    }
+}
+
+/// A whole graph with edge `x` between live nodes added, in direction `d` (`Out` for a directed
+/// one), whose nodes keep their marks, is alive in both kinds of half.
+pub(super) proof fn lemma_link_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
+    requires
+        whole(before, labels, heads),
+        marks_kept(after, before),
+        after.nodes() == before.nodes(),
+        x.0 < before.nodes(),
+        x.2 < before.nodes(),
+        !gone(before, x.0 as int),
+        !gone(before, x.2 as int),
+    ensures
+        d != Direction::Undirected ==> alive(after, half(before, labels, heads, Direction::Out).insert(x))
+            && undirected_ok(after, half(before, labels, heads, Direction::Undirected)),
+        d == Direction::Undirected ==> alive(after, half(before, labels, heads, Direction::Out))
+            && undirected_ok(after, paired(half(before, labels, heads, Direction::Undirected), x)),
+{
+    let u = half(before, labels, heads, Direction::Undirected);
+    lemma_undirected_kept(after, before, u);
+    if d == Direction::Undirected {
+        lemma_ends_same(half(before, labels, heads, Direction::Out));
+        lemma_alive(after, before, labels, heads, half(before, labels, heads, Direction::Out));
+        let now = paired(u, x);
+        assert(mark_of(after, x.0 as int) == mark_of(before, x.0 as int));
+        assert(mark_of(after, x.2 as int) == mark_of(before, x.2 as int));
+        assert forall|z: Edge| #[trigger] now.count(z) == now.count(mirror(z)) by {
+            assert(mirror(mirror(z)) == z);
+            assert(u.count(z) == u.count(mirror(z)));
+            if x.0 == x.2 {
+                assert(mirror(x) == x);
+            }
+        }
+        assert forall|z: Edge| #[trigger] now.count(z) > 0 implies z.0 < after.nodes() && z.2 < after.nodes()
+            && !gone(after, z.0 as int) && !gone(after, z.2 as int) by {
+            if z != x && z != mirror(x) {
+                assert(u.count(z) > 0);
+            }
+        }
+    } else {
+        lemma_alive_added(after, before, labels, heads, x);
+    }
+}
+
 /// A whole graph's edges with one more between live nodes, whose nodes keep their marks, have
 /// no deleted end.
 pub(super) proof fn lemma_alive_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
@@ -1493,6 +1545,31 @@ pub(super) proof fn lemma_half_has<M>(store: &Store<M>, labels: &Labels, heads: 
     }
 }
 
+/// An edge of a whole graph's half of direction `d` (`Out` or `Undirected`) is in the bucket
+/// of its label in `d` at its first end, and in the one the other way at its other end.
+pub(super) proof fn lemma_edge_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
+    requires
+        whole(store, labels, heads),
+        d != Direction::In,
+    ensures
+        half(store, labels, heads, d).count(x) > 0
+            <==> holds_at(store, labels, heads, x.0 as int, Key::of(x.1, d), (x.2, x.3)),
+        half(store, labels, heads, d).count(x) > 0
+            <==> holds_at(store, labels, heads, x.2 as int, Key::of(x.1, d.opposite_of()), (x.0, x.3)),
+{
+    if d == Direction::Undirected {
+        let u = Key::of(x.1, d);
+        Key::lemma_of(x.1, d);
+        assert(edge_of(x.0 as int, u, (x.2, x.3)) == x);
+        assert(edge_of(x.2 as int, u, (x.0, x.3)) == mirror(x));
+        assert(half(store, labels, heads, d).count(x) == half(store, labels, heads, d).count(mirror(x)));
+        lemma_half_has(store, labels, heads, x.0 as int, u, (x.2, x.3));
+        lemma_half_has(store, labels, heads, x.2 as int, u, (x.0, x.3));
+    } else {
+        lemma_edge(store, labels, heads, x);
+    }
+}
+
 /// The out-bucket of an edge's label at its source holds it if and only if the in-bucket at its
 /// target does, in a sound graph whose halves hold the same edges: when it is one of its edges.
 pub(super) proof fn lemma_edge<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
@@ -1540,6 +1617,61 @@ pub(super) open spec fn swapped(m: Multiset<Edge>, x: Edge, y: Option<Edge>) -> 
     match y {
         Some(y) => m.remove(x).insert(y),
         None => m.remove(x),
+    }
+}
+
+/// `y` seen from the other end, if any.
+pub(super) open spec fn mirror_opt(y: Option<Edge>) -> Option<Edge> {
+    match y {
+        Some(e) => Some(mirror(e)),
+        None => None,
+    }
+}
+
+/// The undirected edges with edge `x` changed to `y`, if any, from both of its ends (once for a
+/// self-loop).
+pub(super) open spec fn reswapped(m: Multiset<Edge>, x: Edge, y: Option<Edge>) -> Multiset<Edge> {
+    if x.0 == x.2 {
+        swapped(m, x, y)
+    } else {
+        swapped(swapped(m, x, y), mirror(x), mirror_opt(y))
+    }
+}
+
+/// Changing an undirected edge at both of its ends, to one of the same ends or to none, keeps
+/// the undirected edges right.
+pub(super) proof fn lemma_reswapped<M>(after: &Store<M>, before: &Store<M>, m: Multiset<Edge>, x: Edge, y: Option<Edge>)
+    requires
+        undirected_ok(before, m),
+        m.count(x) > 0,
+        y matches Some(e) ==> e.0 == x.0 && e.1 == x.1 && e.2 == x.2,
+        marks_kept(after, before),
+        after.nodes() >= before.nodes(),
+    ensures
+        undirected_ok(after, reswapped(m, x, y)),
+{
+    lemma_undirected_kept(after, before, m);
+    let now = reswapped(m, x, y);
+    let mid = swapped(m, x, y);
+    assert(m.count(mirror(x)) == m.count(x));
+    assert forall|z: Edge| #[trigger] now.count(z) == now.count(mirror(z)) by {
+        assert(mirror(mirror(z)) == z);
+        assert(m.count(z) == m.count(mirror(z)));
+        lemma_swapped(m, x, y, z);
+        lemma_swapped(m, x, y, mirror(z));
+        if x.0 != x.2 {
+            lemma_swapped(mid, mirror(x), mirror_opt(y), z);
+            lemma_swapped(mid, mirror(x), mirror_opt(y), mirror(z));
+            assert(mid.count(mirror(x)) > 0);
+        }
+    }
+    assert forall|z: Edge| #[trigger] now.count(z) > 0 implies z.0 < after.nodes() && z.2 < after.nodes()
+        && !gone(after, z.0 as int) && !gone(after, z.2 as int) by {
+        lemma_swapped(m, x, y, z);
+        if x.0 != x.2 {
+            lemma_swapped(mid, mirror(x), mirror_opt(y), z);
+        }
+        assert(m.count(x) > 0);
     }
 }
 
@@ -1751,7 +1883,7 @@ pub(super) proof fn lemma_next_half<M>(after: &Store<M>, before: &Store<M>, labe
         sound(after, labels, hs.0),
         0 <= n < hs.1.len(),
         0 <= m < hs.1.len(),
-        keys.0 != keys.1,
+        keys.0 != keys.1 || m != n,
         stays(after, before, hs.0, hs.1, n, keys.0),
         m != n ==> places(after, m) == places(before, m),
     ensures
@@ -2069,6 +2201,27 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
     }
     assert(half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out));
     assert(half(after, labels, heads, Direction::In) == half(before, labels, heads, Direction::In));
+}
+
+/// After a label is marked used, the buckets are as they were and their labels still used.
+pub(super) proof fn lemma_label_used<M>(store: &Store<M>, after: &Labels, before: &Labels, heads: Seq<Seq<Head>>, label: Label)
+    requires
+        sound(store, before, heads),
+        labeled(before, heads),
+        forall|l: Label| #[trigger] after.width_of(l) == before.width_of(l),
+        forall|l: Label| l != label ==> #[trigger] after.used(l) == before.used(l),
+        after.used(label),
+    ensures
+        sound(store, after, heads),
+        forall|d: Direction| #[trigger] half(store, after, heads, d) == half(store, before, heads, d),
+        forall|n: int, i: int| is_at(heads, n, i) ==> #[trigger] after.used(heads[n][i].spec_key().label_of()),
+{
+    assert forall|m: int, j: int| is_at(heads, m, j)
+        implies #[trigger] width_at(after, heads, m, j) == width_at(before, heads, m, j) by {}
+    lemma_labels_kept(store, after, before, heads);
+    assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] after.used(heads[n][i].spec_key().label_of()) by {
+        assert(before.used(heads[n][i].spec_key().label_of()));
+    }
 }
 
 /// A label table that gives every label the width it did holds the same graph.

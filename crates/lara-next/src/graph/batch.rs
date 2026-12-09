@@ -145,14 +145,29 @@ impl<M: Memory> Graph<M> {
         )
     }
 
-    /// The edges `es` add.
+    /// The directed edges `es` add.
     pub closed spec fn added<'a>(&self, es: Seq<Edge<'a>>) -> Multiset<(u32, Label, u32, Seq<u8>)>
         decreases es.len(),
     {
         if es.len() == 0 {
             Multiset::empty()
+        } else if es.last().direction_of() == Direction::Undirected {
+            self.added(es.drop_last())
         } else {
             self.added(es.drop_last()).insert(self.edge_from(es.last()))
+        }
+    }
+
+    /// The undirected edges `es` add, each from both of its ends (a self-loop once).
+    pub closed spec fn added_undirected<'a>(&self, es: Seq<Edge<'a>>) -> Multiset<(u32, Label, u32, Seq<u8>)>
+        decreases es.len(),
+    {
+        if es.len() == 0 {
+            Multiset::empty()
+        } else if es.last().direction_of() == Direction::Undirected {
+            paired(self.added_undirected(es.drop_last()), self.edge_from(es.last()))
+        } else {
+            self.added_undirected(es.drop_last())
         }
     }
 
@@ -224,6 +239,7 @@ impl<M: Memory> Graph<M> {
             self.holds_bucket(h.node, Key::of(h.label, Direction::Out), at.2),
             self.targets_ok(h, ts.1),
             self.edges() == before.edges().insert((h.node.number(), h.label, at.0.number(), at.1)),
+            self.undirected() == before.undirected(),
     {
         let sn = h.node.number() as int;
         let tn = at.0.number() as int;
@@ -322,9 +338,11 @@ impl<M: Memory> Graph<M> {
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
             match r {
-                Ok(()) => final(self).edges() == old(self).edges().add(old(self).added(edges@)),
+                Ok(()) => final(self).edges() == old(self).edges().add(old(self).added(edges@))
+                    && final(self).undirected() == old(self).undirected().add(old(self).added_undirected(edges@)),
                 Err(e) => e.spec_index() < edges@.len()
-                    && final(self).edges() == old(self).edges().add(old(self).added(edges@.take(e.spec_index() as int))),
+                    && final(self).edges() == old(self).edges().add(old(self).added(edges@.take(e.spec_index() as int)))
+                    && final(self).undirected() == old(self).undirected().add(old(self).added_undirected(edges@.take(e.spec_index() as int))),
             },
     ))]
     pub fn add_edges(&mut self, edges: &[Edge<'_>]) -> Result<(), BatchError> {
@@ -339,6 +357,7 @@ impl<M: Memory> Graph<M> {
                 forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
                 self.keeps_nodes(old(self)),
                 self.edges() == old(self).edges().add(old(self).added(edges@.take(i as int))),
+                self.undirected() == old(self).undirected().add(old(self).added_undirected(edges@.take(i as int))),
                 targets@.len() == TARGETS,
                 Self::targets_before(targets@, i as int),
                 held matches Some(h) ==> h.round < i && self.held_ok(h) && self.targets_ok(h, targets@),
@@ -363,6 +382,7 @@ impl<M: Memory> Graph<M> {
                 assert(es.last() == *edge);
                 assert(before.edge_from(*edge) == old(self).edge_from(*edge));
                 assert(self.edges() =~= old(self).edges().add(old(self).added(es)));
+                assert(self.undirected() =~= old(self).undirected().add(old(self).added_undirected(es)));
                 assert(self.keeps_nodes(old(self)));
             }
             i += 1;
@@ -391,8 +411,14 @@ impl<M: Memory> Graph<M> {
             final(targets)@.len() == TARGETS,
             match r {
                 Ok(h) => h.round <= round && final(self).held_ok(h) && final(self).targets_ok(h, final(targets)@)
-                    && final(self).edges() == old(self).edges().insert(old(self).edge_from(*edge)),
-                Err(_) => final(self).edges() == old(self).edges(),
+                    && if edge.direction_of() == Direction::Undirected {
+                        final(self).edges() == old(self).edges()
+                            && final(self).undirected() == paired(old(self).undirected(), old(self).edge_from(*edge))
+                    } else {
+                        final(self).edges() == old(self).edges().insert(old(self).edge_from(*edge))
+                            && final(self).undirected() == old(self).undirected()
+                    },
+                Err(_) => final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
             },
     ))]
     fn add_held(
@@ -411,6 +437,19 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(value@ == self.edge_from(*edge).3);
+        }
+        if matches!(edge.direction(), Direction::Undirected) {
+            self.add_link(source, label, target, value, Direction::Undirected)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self.state(source) == old(self).state(source));
+            }
+            return Ok(Held {
+                node: source,
+                label,
+                round,
+                bucket: None,
+            });
         }
         let out = match held {
             Some(h) => {
@@ -515,6 +554,7 @@ impl<M: Memory> Graph<M> {
                     && final(self).edges() == old(self).edges().insert((h.node.number(), h.label, target.number(), value@)),
                 Err(_) => final(self).edges() == old(self).edges() && final(targets)@ == old(targets)@,
             },
+            final(self).undirected() == old(self).undirected(),
     ))]
     #[expect(
         clippy::as_conversions,
