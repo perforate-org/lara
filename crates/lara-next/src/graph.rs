@@ -37,8 +37,9 @@ use vstd::prelude::*;
 
 /// A labeled multigraph on one memory.
 ///
-/// Every edge is kept twice, as an out-edge of its source and an in-edge of its target, each in
-/// the bucket of its node, label and direction, sorted by the other end. Parallel edges are a
+/// Every directed edge is kept twice, as an out-edge of its source and an in-edge of its target,
+/// and every undirected edge as an undirected edge of each of its ends (once for a self-loop),
+/// each in the bucket of its node, label and direction, sorted by the other end. Parallel edges are a
 /// multiset: removing an edge removes one of them. Edges have no ids or positions; a caller that
 /// tells parallel edges apart keeps that apart (a key-value store, or a discriminator at the start
 /// of the edge's value).
