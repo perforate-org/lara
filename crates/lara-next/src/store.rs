@@ -351,6 +351,13 @@ impl<M: Memory> Store<M> {
         ensures
             r matches Ok(store) ==> store.wf(),
     ))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the graph's checked open returns once it checks the buckets too"
+        )
+    )]
     pub(crate) fn open_checked(memory: M) -> Result<Self, OpenError> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
         let bytes = Bytes::new(memory);
