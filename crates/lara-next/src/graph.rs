@@ -1,7 +1,7 @@
 //! The graph: nodes, and labeled edges kept in buckets sorted by their other end.
 
 use crate::bucket::read;
-use crate::bucket::{BUFFER, Bucket, PAGES_PER_EDGE, Scratch, Spot, Want};
+use crate::bucket::{BUFFER, Bucket, PAGES_PER_EDGE, Scratch, Spot};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, Held, numbers, ordered, targets};
 use crate::edge::{Direction, Key, Label, NodeId, Width};
@@ -37,8 +37,9 @@ use vstd::prelude::*;
 
 /// A labeled multigraph on one memory.
 ///
-/// Every edge is kept twice, as an out-edge of its source and an in-edge of its target, each in
-/// the bucket of its node, label and direction, sorted by the other end. Parallel edges are a
+/// Every directed edge is kept twice, as an out-edge of its source and an in-edge of its target,
+/// and every undirected edge as an undirected edge of each of its ends (once for a self-loop),
+/// each in the bucket of its node, label and direction, sorted by the other end. Parallel edges are a
 /// multiset: removing an edge removes one of them. Edges have no ids or positions; a caller that
 /// tells parallel edges apart keeps that apart (a key-value store, or a discriminator at the start
 /// of the edge's value).
@@ -97,10 +98,6 @@ enum Change<'a> {
     Set(&'a [u8]),
 }
 
-/// Out-buckets this small are searched without reading the target's record.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-const SMALL_SIDE: u32 = 32;
-
 impl<M: Memory> Graph<M> {
     /// The width of `label`'s values.
     #[must_use]
@@ -148,6 +145,11 @@ impl<M> Kept<M> {
     /// The graph's edges.
     pub closed spec fn edges(self) -> Multiset<(u32, Label, u32, Seq<u8>)> {
         half(&self.store, &self.labels, self.heads, Direction::Out)
+    }
+
+    /// The graph's undirected edges, as [`Graph::undirected`] has them.
+    pub closed spec fn undirected(self) -> Multiset<(u32, Label, u32, Seq<u8>)> {
+        half(&self.store, &self.labels, self.heads, Direction::Undirected)
     }
 
     /// Where node `node` was in its life.
@@ -213,6 +215,12 @@ impl<M: Memory> Graph<M> {
         half(&self.store, &self.labels, self.heads@, Direction::Out)
     }
 
+    /// The undirected edges, each seen from both of its ends: an edge between `a` and `b` is
+    /// here as `(a, label, b, value)` and as `(b, label, a, value)`, a self-loop once.
+    pub closed spec fn undirected(&self) -> Multiset<(u32, Label, u32, Seq<u8>)> {
+        half(&self.store, &self.labels, self.heads@, Direction::Undirected)
+    }
+
     /// What `node`'s bucket of `label` in `direction` holds, in storage order: each edge's other
     /// end and value. Empty when it has none.
     pub closed spec fn adjacent(&self, node: NodeId, label: Label, direction: Direction) -> Seq<(u32, Seq<u8>)> {
@@ -274,6 +282,64 @@ impl<M: Memory> Graph<M> {
         exists|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, target.number(), v)) > 0
     }
 
+    /// There is an undirected edge of `label` between `a` and `b`.
+    pub open spec fn joins(&self, a: NodeId, label: Label, b: NodeId) -> bool {
+        exists|v: Seq<u8>| #[trigger] self.undirected().count((a.number(), label, b.number(), v)) > 0
+    }
+
+    /// `self` is `before` with edge `x` added in direction `d`: directed for `Out`, from both
+    /// of its ends (a self-loop once) for `Undirected`.
+    spec fn joined(&self, before: &Self, x: (u32, Label, u32, Seq<u8>), d: Direction) -> bool {
+        if d == Direction::Undirected {
+            &&& self.edges() == before.edges()
+            &&& self.undirected() == paired(before.undirected(), x)
+        } else {
+            &&& self.edges() == before.edges().insert(x)
+            &&& self.undirected() == before.undirected()
+        }
+    }
+
+    /// The graph, `was` with edge `x` added in direction `d` between the nodes of records `ends`,
+    /// whose marks are 0, keeps them live and its labels right.
+    proof fn lemma_link_up(&self, was: (&Store<M>, &Labels, Seq<Seq<Head>>), mids: (&Store<M>, &Store<M>), ends: (&Record, &Record), x: (u32, Label, u32, Seq<u8>), d: Direction)
+        requires
+            whole(was.0, was.1, was.2),
+            labels_rise(was.0, self.spills@),
+            self.store.id() == was.0.id(),
+            self.store.nodes() == was.0.nodes(),
+            marks_kept(&self.store, mids.0),
+            marks_kept(mids.0, mids.1),
+            marks_kept(mids.1, was.0),
+            mids.0.nodes() == was.0.nodes(),
+            mids.1.nodes() == was.0.nodes(),
+            ends.0.read_from(was.0),
+            ends.1.read_from(was.0),
+            ends.0.mark_spec() == 0,
+            ends.1.mark_spec() == 0,
+            ends.0.node_of() == x.0,
+            ends.1.node_of() == x.2,
+            x.0 < was.0.nodes(),
+            x.2 < was.0.nodes(),
+        ensures
+            d != Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Out).insert(x))
+                && undirected_ok(&self.store, half(was.0, was.1, was.2, Direction::Undirected)),
+            d == Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Out))
+                && undirected_ok(&self.store, paired(half(was.0, was.1, was.2, Direction::Undirected), x)),
+            labels_rise(&self.store, self.spills@),
+            indexed(was.0, self.spills@, &self.postings) ==> indexed(&self.store, self.spills@, &self.postings),
+            mark_of(was.0, x.0 as int) == 0,
+            mark_of(was.0, x.2 as int) == 0,
+    {
+        assert forall|m: int| 0 <= m < was.0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(was.0, m) && tail_of(&self.store, m) == tail_of(was.0, m) by {
+            assert(mark_of(mids.1, m) == mark_of(was.0, m) && tail_of(mids.1, m) == tail_of(was.0, m));
+            assert(mark_of(mids.0, m) == mark_of(mids.1, m) && tail_of(mids.0, m) == tail_of(mids.1, m));
+        }
+        ends.0.lemma_mark(was.0);
+        ends.1.lemma_mark(was.0);
+        lemma_link_added(&self.store, was.0, was.1, was.2, x, d);
+        lemma_rise_same(&self.store, was.0, self.spills@, &self.postings);
+    }
+
     /// `self` is `before` with `e` put in node `n`'s bucket of `key`: the rest of the store,
     /// the labels and the node records as they were.
     spec fn put_half(&self, before: &Self, n: int, key: Key, e: (u32, Seq<u8>)) -> bool {
@@ -292,8 +358,7 @@ impl<M: Memory> Graph<M> {
         &&& stays(&self.store, &before.store, self.heads@, before.heads@, n, key)
         &&& half(&self.store, &self.labels, self.heads@, key.direction_of())
             == half(&before.store, &before.labels, before.heads@, key.direction_of()).insert(edge_of(n, key, e))
-        &&& half(&self.store, &self.labels, self.heads@, flip(key.direction_of()))
-            == half(&before.store, &before.labels, before.heads@, flip(key.direction_of()))
+        &&& rest_kept(&self.store, &before.store, &self.labels, self.heads@, before.heads@, key.direction_of())
         &&& marks_kept(&self.store, &before.store)
     }
 
@@ -305,54 +370,6 @@ impl<M: Memory> Graph<M> {
                 && b.roomy_in(&self.store),
             None => !has_key(self.heads@, n, key),
         }
-    }
-
-    /// The node and key of a bucket [`Self::smaller_side`] gave.
-    spec fn side_of(&self, source: NodeId, label: Label, target: NodeId, b: Bucket, other: NodeId) -> (int, Key) {
-        if has_key(self.heads@, source.number() as int, Key::of(label, Direction::Out))
-            && b == bucket_at(&self.store, self.heads@, source.number() as int,
-                key_at(self.heads@, source.number() as int, Key::of(label, Direction::Out)))
-            && other.number() == target.number() {
-            (source.number() as int, Key::of(label, Direction::Out))
-        } else {
-            (target.number() as int, Key::of(label, Direction::In))
-        }
-    }
-
-    /// A bucket [`Self::smaller_side`] gave is right, of the label, at the source and looking for
-    /// the target or at the target and looking for the source.
-    proof fn lemma_side(&self, source: NodeId, label: Label, target: NodeId, b: Bucket, other: NodeId)
-        requires
-            sound(&self.store, &self.labels, self.heads@),
-            on_side(&self.store, self.heads@, (source.number() as int, target.number() as int),
-                (Key::of(label, Direction::Out), Key::of(label, Direction::In)), b, other.number() as int),
-        ensures
-            has_key(self.heads@, self.side_of(source, label, target, b, other).0, self.side_of(source, label, target, b, other).1),
-            is_at(self.heads@, self.side_of(source, label, target, b, other).0,
-                key_at(self.heads@, self.side_of(source, label, target, b, other).0, self.side_of(source, label, target, b, other).1)),
-            b == bucket_at(&self.store, self.heads@, self.side_of(source, label, target, b, other).0,
-                key_at(self.heads@, self.side_of(source, label, target, b, other).0, self.side_of(source, label, target, b, other).1)),
-            b.ok(&self.store, self.side_of(source, label, target, b, other).0, width_at(&self.labels, self.heads@,
-                self.side_of(source, label, target, b, other).0,
-                key_at(self.heads@, self.side_of(source, label, target, b, other).0, self.side_of(source, label, target, b, other).1))),
-            width_at(&self.labels, self.heads@, self.side_of(source, label, target, b, other).0,
-                key_at(self.heads@, self.side_of(source, label, target, b, other).0, self.side_of(source, label, target, b, other).1))
-                == self.labels.width_of(label),
-            self.store.wf(),
-            self.side_of(source, label, target, b, other).1 == Key::of(label, Direction::Out)
-                && self.side_of(source, label, target, b, other).0 == source.number() as int
-                && other.number() == target.number()
-            || self.side_of(source, label, target, b, other).1 == Key::of(label, Direction::In)
-                && self.side_of(source, label, target, b, other).0 == target.number() as int
-                && other.number() == source.number(),
-    {
-        let n = self.side_of(source, label, target, b, other).0;
-        let key = self.side_of(source, label, target, b, other).1;
-        let j = key_at(self.heads@, n, key);
-        assert(is_at(self.heads@, n, j) && self.heads@[n][j].spec_key() == key);
-        assert(node_ok(&self.store, &self.labels, self.heads@, n));
-        Key::lemma_of(label, Direction::Out);
-        Key::lemma_of(label, Direction::In);
     }
 
     /// What the bucket of `key` at node `n`, if it has one, is: right, of the key, and of its
@@ -380,19 +397,6 @@ impl<M: Memory> Graph<M> {
         b.lemma_stored(&self.store, n);
     }
 
-    /// An edge is the graph's when the out-bucket of its label at its source holds it, and when
-    /// the in-bucket at its target does.
-    proof fn lemma_linked(&self, source: NodeId, label: Label, target: NodeId, v: Seq<u8>)
-        requires
-            self.inv(),
-        ensures
-            self.edges().count((source.number(), label, target.number(), v)) > 0 <==> holds_at(&self.store, &self.labels, self.heads@,
-                source.number() as int, Key::of(label, Direction::Out), (target.number(), v)),
-            self.edges().count((source.number(), label, target.number(), v)) > 0 <==> holds_at(&self.store, &self.labels, self.heads@,
-                target.number() as int, Key::of(label, Direction::In), (source.number(), v)),
-    {
-        lemma_edge(&self.store, &self.labels, self.heads@, (source.number(), label, target.number(), v));
-    }
 }
 
 } // verus!
@@ -691,18 +695,9 @@ impl<M: Memory> Graph<M> {
             old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
     ))]
     pub fn add_edge(&mut self, source: NodeId, label: Label, target: NodeId) -> Result<(), Error> {
-        let zeros = [0; 16];
-        let width = self.labels.width(label).len();
-        match zeros.get(..width) {
-            Some(value) => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(value@ =~= Seq::new(self.labels.width_of(label).size() as nat, |i: int| 0u8));
-                }
-                self.add_edge_with(source, label, target, value)
-            }
-            None => Err(Error::WrongWidth),
-        }
+        let room = [0; 16];
+        let value = self.zeros(label, &room)?;
+        self.add_edge_with(source, label, target, value)
     }
 
     /// Adds an edge from `source` to `target` carrying `value`. Its edges are as they were when
@@ -723,6 +718,7 @@ impl<M: Memory> Graph<M> {
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             r is Ok ==> final(self).edges() == old(self).edges().insert((source.number(), label, target.number(), value@)),
             r is Err ==> final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
             value@.len() != old(self).width_of(label).size() ==> r == Err::<(), Error>(Error::WrongWidth),
             source.number() >= old(self).nodes() || target.number() >= old(self).nodes() ==> r is Err,
             final(self).keeps_nodes(old(self)),
@@ -735,22 +731,149 @@ impl<M: Memory> Graph<M> {
         target: NodeId,
         value: &[u8],
     ) -> Result<(), Error> {
+        self.add_link(source, label, target, value, Direction::Out)
+    }
+
+    /// Adds an undirected edge between `a` and `b` with a value of zeros.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge_with`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).edges() == old(self).edges(),
+            r is Ok ==> {
+                let z = Seq::new(old(self).width_of(label).size() as nat, |i: int| 0u8);
+                final(self).undirected() == if a == b {
+                    old(self).undirected().insert((a.number(), label, b.number(), z))
+                } else {
+                    old(self).undirected().insert((a.number(), label, b.number(), z)).insert((b.number(), label, a.number(), z))
+                }
+            },
+            r is Err ==> final(self).undirected() == old(self).undirected(),
+            final(self).keeps_nodes(old(self)),
+            old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
+    ))]
+    pub fn add_undirected_edge(&mut self, a: NodeId, label: Label, b: NodeId) -> Result<(), Error> {
+        let room = [0; 16];
+        let value = self.zeros(label, &room)?;
+        self.add_undirected_edge_with(a, label, b, value)
+    }
+
+    /// Adds an undirected edge between `a` and `b` carrying `value`, seen from each end (once
+    /// when `a` is `b`). Its edges are as they were when it fails.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge_with`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).edges() == old(self).edges(),
+            r is Ok ==> final(self).undirected() == if a == b {
+                old(self).undirected().insert((a.number(), label, b.number(), value@))
+            } else {
+                old(self).undirected().insert((a.number(), label, b.number(), value@)).insert((b.number(), label, a.number(), value@))
+            },
+            r is Err ==> final(self).undirected() == old(self).undirected(),
+            value@.len() != old(self).width_of(label).size() ==> r == Err::<(), Error>(Error::WrongWidth),
+            a.number() >= old(self).nodes() || b.number() >= old(self).nodes() ==> r is Err,
+            final(self).keeps_nodes(old(self)),
+            old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
+    ))]
+    pub fn add_undirected_edge_with(
+        &mut self,
+        a: NodeId,
+        label: Label,
+        b: NodeId,
+        value: &[u8],
+    ) -> Result<(), Error> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            NodeId::lemma_numbered(a, b);
+        }
+        self.add_link(a, label, b, value, Direction::Undirected)
+    }
+
+    /// A value of zeros as wide as `label`'s, out of `room`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] if the label's values are wider than `room`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            forall|i: int| 0 <= i < room@.len() ==> room@[i] == 0u8,
+        ensures
+            r matches Ok(z) ==> z@ == Seq::new(self.width_of(label).size() as nat, |i: int| 0u8),
+    ))]
+    fn zeros<'z>(&self, label: Label, room: &'z [u8; 16]) -> Result<&'z [u8], Error> {
+        match room.get(..self.labels.width(label).len()) {
+            Some(z) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(z@ =~= Seq::new(self.labels.width_of(label).size() as nat, |i: int| 0u8));
+                }
+                Ok(z)
+            }
+            None => Err(Error::WrongWidth),
+        }
+    }
+
+    /// Adds an edge between `source` and `target` carrying `value`: a directed one for
+    /// `Direction::Out`, an undirected one for `Direction::Undirected`. Its edges are as they
+    /// were when it fails.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge_with`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+            direction != Direction::In,
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            r is Ok ==> final(self).joined(old(self), (source.number(), label, target.number(), value@), direction),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            value@.len() != old(self).width_of(label).size() ==> r == Err::<(), Error>(Error::WrongWidth),
+            source.number() >= old(self).nodes() || target.number() >= old(self).nodes() ==> r is Err,
+            final(self).keeps_nodes(old(self)),
+            old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
+    ))]
+    #[inline]
+    fn add_link(
+        &mut self,
+        source: NodeId,
+        label: Label,
+        target: NodeId,
+        value: &[u8],
+        direction: Direction,
+    ) -> Result<(), Error> {
         if value.len() != self.labels.width(label).len() {
             return Err(Error::WrongWidth);
         }
-        let (out, into) = (
-            Key::new(label, Direction::Out),
-            Key::new(label, Direction::In),
-        );
+        let out = Key::new(label, direction);
+        let into = Key::new(label, direction.opposite());
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
             let ghost h0 = self.heads@;
             let ghost sn = source.number() as int;
             let ghost tn = target.number() as int;
-            Key::lemma_of(label, Direction::Out);
-            Key::lemma_of(label, Direction::In);
+            Key::lemma_of(label, direction);
+            Key::lemma_of(label, direction.opposite_of());
             NodeId::lemma_numbered(source, target);
+            let ghost x = (source.number(), label, target.number(), value@);
         }
         let Some(from) = Record::read(&self.store, source.index()) else {
             return Err(Error::UnknownNode);
@@ -761,7 +884,8 @@ impl<M: Memory> Graph<M> {
         if from.mark() != 0 || to.mark() != 0 {
             return Err(Self::refused(from.mark() | to.mark()));
         }
-        let (found_out, found_in) = self.found_both((&from, &to), (source, target), label)?;
+        let (found_out, found_in) =
+            self.found_both((&from, &to), (source, target), label, direction)?;
         self.reach(label)?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -787,12 +911,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_ends_kept((&self.store, &sa), &l0, h0, (&from, &to), ((sn, out), (tn, into)));
-            assert forall|m: int, j: int| is_at(h0, m, j)
-                implies #[trigger] width_at(&self.labels, h0, m, j) == width_at(&l0, h0, m, j) by {}
-            lemma_labels_kept(&self.store, &self.labels, &l0, h0);
-            assert forall|n: int, i: int| is_at(h0, n, i) implies #[trigger] self.labels.used(h0[n][i].spec_key().label_of()) by {
-                assert(l0.used(h0[n][i].spec_key().label_of()));
-            }
+            lemma_label_used(&self.store, &self.labels, &l0, h0, label);
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -802,406 +921,36 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost sc = self.store;
+            let ghost hc = self.heads@;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_next_half(&self.store, &sb, &self.labels, (self.heads@, h0), sn, (out, into), tn);
-            assert(edge_of(sn, out, (target.number(), value@)) == edge_of(tn, into, (source.number(), value@)));
+            if out != into || sn != tn {
+                lemma_next_half(&self.store, &sb, &self.labels, (self.heads@, h0), sn, (out, into), tn);
+            }
         }
-        if source.index() == target.index() {
-            let Some(again) = Record::read(&self.store, target.index()) else {
-                return Err(Error::Corrupt);
-            };
-            let found = self.find_key(&again, into);
-            self.insert_half(again, found, into, source, value);
-        } else {
+        if source.index() != target.index() {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(places(&self.store, tn) == places(&sb, tn));
                 to.lemma_read_kept(&self.store, &sb);
             }
             self.insert_half(to, found_in, into, source, value);
+        } else if !matches!(direction, Direction::Undirected) {
+            let Some(again) = Record::read(&self.store, target.index()) else {
+                return Err(Error::Corrupt);
+            };
+            let found = self.find_key(&again, into);
+            self.insert_half(again, found, into, source, value);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
-                assert(mark_of(&sb, m) == mark_of(&s0, m) && tail_of(&sb, m) == tail_of(&s0, m));
-                assert(mark_of(&sc, m) == mark_of(&sb, m) && tail_of(&sc, m) == tail_of(&sb, m));
+            self.lemma_link_up((&s0, &l0, h0), (&sc, &sb), (&from, &to), x, direction);
+            if direction == Direction::Undirected && sn != tn {
+                assert(edge_of(tn, into, (source.number(), value@)) == mirror(x));
             }
-            from.lemma_mark(&s0);
-            to.lemma_mark(&s0);
-            lemma_alive_added(&self.store, &s0, &l0, h0, (source.number(), label, target.number(), value@));
-            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
         }
         Ok(())
-    }
-
-    /// Whether there is an edge from `source` to `target`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.inv(),
-        ensures
-            r == self.linked(source, label, target),
-    ))]
-    #[must_use]
-    pub fn contains_edge(&self, source: NodeId, label: Label, target: NodeId) -> bool {
-        match self.smaller_side(source, label, target) {
-            Some((bucket, other)) => {
-                #[cfg(verus_keep_ghost)]
-                proof_decl! {
-                    let ghost (n, key) = self.side_of(source, label, target, bucket, other);
-                    let ghost width = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
-                    self.lemma_side(source, label, target, bucket, other);
-                }
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(n), Ghost(width));
-                let found = bucket.contains(&self.store, other.index());
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    let es = bucket.edges_in(&self.store, width);
-                    let t = target.number();
-                    if found {
-                        let k = choose|k: int| 0 <= k < es.len() && #[trigger] es[k].0 == other.number();
-                        self.lemma_linked(source, label, target, es[k].1);
-                        assert(es[k] == (es[k].0, es[k].1));
-                    }
-                    if self.linked(source, label, target) {
-                        let v = choose|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, t, v)) > 0;
-                        self.lemma_linked(source, label, target, v);
-                        let e = if n == t as int && key == Key::of(label, Direction::In) { (source.number(), v) } else { (t, v) };
-                        let k = choose|k: int| 0 <= k < es.len() && es[k] == e;
-                        assert(es[k].0 == other.number());
-                    }
-                }
-                found
-            }
-            None => {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    if self.linked(source, label, target) {
-                        let v = choose|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, target.number(), v)) > 0;
-                        self.lemma_linked(source, label, target, v);
-                    }
-                }
-                false
-            }
-        }
-    }
-
-    /// Reads the value of an edge from `source` to `target` into `out`, returning whether there
-    /// is such an edge.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::WrongWidth`] when `out` is not as wide as `label` declares.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.inv(),
-        ensures
-            old(out)@.len() != self.width_of(label).size() ==> r == Err::<bool, Error>(Error::WrongWidth) && final(out)@ == old(out)@,
-            old(out)@.len() == self.width_of(label).size() ==> r == Ok::<bool, Error>(self.linked(source, label, target)),
-            r == Ok::<bool, Error>(true) ==> self.edges().count((source.number(), label, target.number(), final(out)@)) > 0,
-            r != Ok::<bool, Error>(true) ==> final(out)@ == old(out)@,
-    ))]
-    pub fn edge_value(
-        &self,
-        source: NodeId,
-        label: Label,
-        target: NodeId,
-        out: &mut [u8],
-    ) -> Result<bool, Error> {
-        if out.len() != self.labels.width(label).len() {
-            return Err(Error::WrongWidth);
-        }
-        let Some((bucket, other)) = self.smaller_side(source, label, target) else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if self.linked(source, label, target) {
-                    let v = choose|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, target.number(), v)) > 0;
-                    self.lemma_linked(source, label, target, v);
-                }
-            }
-            return Ok(false);
-        };
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost (n, key) = self.side_of(source, label, target, bucket, other);
-            let ghost width = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
-            self.lemma_side(source, label, target, bucket, other);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(n), Ghost(width));
-        let found = bucket.value(&self.store, other.index(), out);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let es = bucket.edges_in(&self.store, width);
-            let t = target.number();
-            if found {
-                let e = choose|e: (u32, Seq<u8>)| #[trigger] es.contains(e) && e.0 == other.number() && e.1 == out@;
-                self.lemma_linked(source, label, target, out@);
-            }
-            if self.linked(source, label, target) {
-                let v = choose|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, t, v)) > 0;
-                self.lemma_linked(source, label, target, v);
-                let e = if n == t as int && key == Key::of(label, Direction::In) { (source.number(), v) } else { (t, v) };
-                let k = choose|k: int| 0 <= k < es.len() && es[k] == e;
-                assert(es[k].0 == other.number());
-            }
-        }
-        Ok(found)
-    }
-
-    /// Removes one edge from `source` to `target`, returning whether there was one.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            r == old(self).linked(source, label, target),
-            r ==> exists|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) > 0
-                && final(self).edges() == old(self).edges().remove((source.number(), label, target.number(), v)),
-            !r ==> final(self).edges() == old(self).edges(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-            final(self).nodes() == old(self).nodes(),
-    ))]
-    pub fn remove_edge(&mut self, source: NodeId, label: Label, target: NodeId) -> bool {
-        let width = self.labels.width(label);
-        let mut room = [0; 16];
-        let Some(was) = room.get_mut(..width.len()) else {
-            return false;
-        };
-        self.change_edge(source, label, target, (was, Change::Remove(width)))
-    }
-
-    /// Sets the value of an edge from `source` to `target`, at both ends, returning whether there
-    /// is such an edge.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::WrongWidth`] when `value` is not as wide as `label` declares.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            value@.len() != old(self).width_of(label).size() ==> r == Err::<bool, Error>(Error::WrongWidth),
-            value@.len() == old(self).width_of(label).size() ==> r == Ok::<bool, Error>(old(self).linked(source, label, target)),
-            r == Ok::<bool, Error>(true) ==> exists|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) > 0
-                && final(self).edges() == old(self).edges().remove((source.number(), label, target.number(), v))
-                    .insert((source.number(), label, target.number(), value@)),
-            r != Ok::<bool, Error>(true) ==> final(self).edges() == old(self).edges(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-            final(self).nodes() == old(self).nodes(),
-    ))]
-    pub fn set_edge_value(
-        &mut self,
-        source: NodeId,
-        label: Label,
-        target: NodeId,
-        value: &[u8],
-    ) -> Result<bool, Error> {
-        let width = self.labels.width(label);
-        if value.len() != width.len() {
-            return Err(Error::WrongWidth);
-        }
-        let mut room = [0; 16];
-        let Some(was) = room.get_mut(..width.len()) else {
-            return Ok(false);
-        };
-        Ok(self.change_edge(source, label, target, (was, Change::Set(value))))
-    }
-
-    /// Changes one edge from `source` to `target` at both ends, its value read into `edit.0`,
-    /// returning whether there was one.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-            old(edit.0)@.len() == old(self).width_of(label).size(),
-            edit.1.fits(old(self).width_of(label)),
-        ensures
-            final(self).spills == old(self).spills,
-            final(self).postings == old(self).postings,
-            final(self).inv(),
-            r == old(self).linked(source, label, target),
-            r ==> exists|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) > 0
-                && final(self).edges() == swapped(old(self).edges(), (source.number(), label, target.number(), v),
-                    edit.1.after((source.number(), label, target.number(), v))),
-            !r ==> final(self).edges() == old(self).edges(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-            final(self).nodes() == old(self).nodes(),
-    ))]
-    #[expect(
-        clippy::inline_always,
-        reason = "inlined into each caller, the change folds away: set_edge_value is 1.3 % cheaper (canbench)"
-    )]
-    #[inline(always)]
-    fn change_edge(
-        &mut self,
-        source: NodeId,
-        label: Label,
-        target: NodeId,
-        edit: (&mut [u8], Change<'_>),
-    ) -> bool {
-        let was = edit.0;
-        let change = edit.1;
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost s = source.number() as int;
-            let ghost t = target.number() as int;
-            let ghost kout = Key::of(label, Direction::Out);
-            let ghost kin = Key::of(label, Direction::In);
-            Key::lemma_of(label, Direction::Out);
-            Key::lemma_of(label, Direction::In);
-            let ghost h0 = self.heads@;
-            let ghost s0 = self.store;
-        }
-        let Some((out, spot)) = self.find_out(source, label, target) else {
-            return false;
-        };
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            self.lemma_bucket_of(s, kout);
-            let ghost width = self.labels.width_of(label);
-            out.lemma_spot(&self.store, s, spot, width);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(s), Ghost(width));
-        out.read(&self.store, spot, was);
-        let was: &[u8] = was;
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost x = (source.number(), label, target.number(), was@);
-            let ghost e = out.edge_in(&self.store, spot, width);
-            assert(edge_of(s, kout, e) == x);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
-        self.apply(out, spot, change);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(half(&self.store, &self.labels, self.heads@, Direction::In).count(x) > 0);
-            assert(edge_of(t, kin, (source.number(), was@)) == x);
-            lemma_half_has(&self.store, &self.labels, self.heads@, t, kin, (source.number(), was@));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost h1 = self.heads@;
-            let ghost s1 = self.store;
-        }
-        let Some(into) = self.bucket(target, Key::new(label, Direction::In)) else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(false);
-            }
-            return true;
-        };
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            self.lemma_bucket_of(t, kin);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(t), Ghost(width));
-        let found = into.find(&self.store, source.index(), Want::Edge(was));
-        let Some(spot) = found else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let es = into.edges_in(&self.store, width);
-                let k = choose|k: int| 0 <= k < es.len() && es[k] == (source.number(), was@);
-                assert(!Want::Edge(was).admits(es[k], source.number()));
-            }
-            return true;
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let e2 = into.edge_in(&self.store, spot, width);
-            assert(edge_of(t, kin, e2) == x);
-            assert(edge_opt(t, kin, change.after_of(e2)) == change.after(x));
-            assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
-        self.apply(into, spot, change);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(half(&s0, &self.labels, h0, Direction::Out).count(x) > 0);
-            assert(half(&self.store, &self.labels, self.heads@, Direction::Out)
-                == swapped(half(&s0, &self.labels, h0, Direction::Out), x, change.after(x)));
-            assert(old(self).store == s0);
-            assert(old(self).heads@ == h0);
-            assert(old(self).labels == self.labels);
-            assert(old(self).edges().count(x) > 0);
-            assert(self.edges() == swapped(old(self).edges(), x, change.after(x)));
-            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
-                assert(mark_of(&s1, m) == mark_of(&s0, m) && tail_of(&s1, m) == tail_of(&s0, m));
-            }
-            lemma_ends_swapped(old(self).edges(), x, change.after(x));
-            lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
-            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
-        }
-        true
-    }
-
-    /// The out-bucket of `label` at `source` and the spot of an edge to `target` in it, if there
-    /// is such an edge.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.inv(),
-        ensures
-            match r {
-                Some((b, spot)) => {
-                    &&& has_key(self.heads@, source.number() as int, Key::of(label, Direction::Out))
-                    &&& b == bucket_at(&self.store, self.heads@, source.number() as int,
-                        key_at(self.heads@, source.number() as int, Key::of(label, Direction::Out)))
-                    &&& b.spot_in(&self.store, spot, self.labels.width_of(label))
-                    &&& b.edge_in(&self.store, spot, self.labels.width_of(label)).0 == target.number()
-                    &&& b.edges_in(&self.store, self.labels.width_of(label)).contains(b.edge_in(&self.store, spot, self.labels.width_of(label)))
-                },
-                None => !self.linked(source, label, target),
-            },
-    ))]
-    #[inline]
-    fn find_out(&self, source: NodeId, label: Label, target: NodeId) -> Option<(Bucket, Spot)> {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost s = source.number() as int;
-            let ghost kout = Key::of(label, Direction::Out);
-            Key::lemma_of(label, Direction::Out);
-            let ghost width = self.labels.width_of(label);
-        }
-        let Some(out) = self.bucket(source, Key::new(label, Direction::Out)) else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if self.linked(source, label, target) {
-                    let v = choose|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, target.number(), v)) > 0;
-                    self.lemma_linked(source, label, target, v);
-                }
-            }
-            return None;
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            self.lemma_bucket_of(s, kout);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(s), Ghost(width));
-        let found = out.find(&self.store, target.index(), Want::Target);
-        let Some(spot) = found else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if self.linked(source, label, target) {
-                    let v = choose|v: Seq<u8>| #[trigger] self.edges().count((source.number(), label, target.number(), v)) > 0;
-                    self.lemma_linked(source, label, target, v);
-                    let es = out.edges_in(&self.store, width);
-                    let k = choose|k: int| 0 <= k < es.len() && es[k] == (target.number(), v);
-                    assert(!Want::Target.admits(es[k], target.number()));
-                }
-            }
-            return None;
-        };
-        Some((out, spot))
     }
 
     /// Applies `change` to the edge at `spot` of `bucket`, node `node`'s bucket of `key`,
@@ -1228,8 +977,7 @@ impl<M: Memory> Graph<M> {
                 == swapped(half(&old(self).store, &old(self).labels, old(self).heads@, key.direction_of()),
                     edge_of(node, key, bucket.edge_in(&old(self).store, spot, old(self).labels.width_of(key.label_of()))),
                     edge_opt(node, key, change.after_of(bucket.edge_in(&old(self).store, spot, old(self).labels.width_of(key.label_of()))))),
-            half(&final(self).store, &final(self).labels, final(self).heads@, flip(key.direction_of()))
-                == half(&old(self).store, &old(self).labels, old(self).heads@, flip(key.direction_of())),
+            rest_kept(&final(self).store, &old(self).store, &old(self).labels, final(self).heads@, old(self).heads@, key.direction_of()),
             marks_kept(&final(self).store, &old(self).store),
             final(self).store.nodes() == old(self).store.nodes(),
             has_key(final(self).heads@, node, key),
@@ -1530,6 +1278,7 @@ impl<M: Memory> Graph<M> {
             final(self).heads@ == old(self).heads@,
             final(self).nodes() == old(self).nodes(),
             final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
             final(self).keeps_nodes(old(self)),
             area_grown(&final(self).store, &old(self).store),
             forall|l: Label| #[trigger] final(self).labels.width_of(l) == old(self).labels.width_of(l),
@@ -1550,37 +1299,6 @@ impl<M: Memory> Graph<M> {
             lemma_rise_same(&self.store, &before.store, self.spills@, &self.postings);
         }
         reached
-    }
-
-    /// The cheaper end to search for an edge from `source` to `target`, with the node to look
-    /// for there; `None` when either end lacks a bucket of `label`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            sound(&self.store, &self.labels, self.heads@),
-        ensures
-            match r {
-                Some((b, other)) => on_side(&self.store, self.heads@, (source.number() as int, target.number() as int),
-                    (Key::of(label, Direction::Out), Key::of(label, Direction::In)), b, other.number() as int),
-                None => !has_key(self.heads@, source.number() as int, Key::of(label, Direction::Out))
-                    || !has_key(self.heads@, target.number() as int, Key::of(label, Direction::In)),
-            },
-    ))]
-    fn smaller_side(
-        &self,
-        source: NodeId,
-        label: Label,
-        target: NodeId,
-    ) -> Option<(Bucket, NodeId)> {
-        let out = self.bucket(source, Key::new(label, Direction::Out))?;
-        if out.count() <= SMALL_SIDE {
-            return Some((out, target));
-        }
-        let into = self.bucket(target, Key::new(label, Direction::In))?;
-        Some(if out.count() <= into.count() {
-            (out, target)
-        } else {
-            (into, source)
-        })
     }
 
     /// The bucket of `key` at `node`, if there is one.
@@ -1688,8 +1406,9 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// The buckets of `label` out of `ends.0` and into `ends.1`, whose records are `records`, if
-    /// there are: each with room for an edge more, and the nodes with room for those missing.
+    /// The buckets of `label` at `ends.0` in `direction` and at `ends.1` the other way, whose
+    /// records are `records`, if there are: each with room for an edge more, and the nodes with
+    /// room for those missing (one bucket for an undirected self-loop).
     ///
     /// # Errors
     ///
@@ -1704,9 +1423,12 @@ impl<M: Memory> Graph<M> {
             records.1.node_of() == ends.1.number(),
         ensures
             r matches Ok(found) ==> {
-                &&& self.found_ok(ends.0.number() as int, Key::of(label, Direction::Out), found.0)
-                &&& self.found_ok(ends.1.number() as int, Key::of(label, Direction::In), found.1)
-                &&& ends.0 == ends.1 ==> lacking(found.0) + lacking(found.1) <= room_of(self.store.record_bytes(ends.0.number() as int))
+                &&& self.found_ok(ends.0.number() as int, Key::of(label, direction), found.0)
+                &&& self.found_ok(ends.1.number() as int, Key::of(label, direction.opposite_of()), found.1)
+                &&& ends.0 == ends.1 && direction != Direction::Undirected
+                    ==> lacking(found.0) + lacking(found.1) <= room_of(self.store.record_bytes(ends.0.number() as int))
+                &&& ends.0 == ends.1 && direction == Direction::Undirected
+                    ==> lacking(found.0) <= room_of(self.store.record_bytes(ends.0.number() as int))
                 &&& ends.0 != ends.1 ==> lacking(found.0) <= room_of(self.store.record_bytes(ends.0.number() as int))
                     && lacking(found.1) <= room_of(self.store.record_bytes(ends.1.number() as int))
             },
@@ -1716,18 +1438,19 @@ impl<M: Memory> Graph<M> {
         records: (&Record, &Record),
         ends: (NodeId, NodeId),
         label: Label,
+        direction: Direction,
     ) -> Result<(Option<Bucket>, Option<Bucket>), Error> {
         let (out, into) = (
-            Key::new(label, Direction::Out),
-            Key::new(label, Direction::In),
+            Key::new(label, direction),
+            Key::new(label, direction.opposite()),
         );
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost h0 = self.heads@;
             let ghost sn = ends.0.number() as int;
             let ghost tn = ends.1.number() as int;
-            Key::lemma_of(label, Direction::Out);
-            Key::lemma_of(label, Direction::In);
+            Key::lemma_of(label, direction);
+            Key::lemma_of(label, direction.opposite_of());
             records.0.lemma_node(&self.store);
             records.1.lemma_node(&self.store);
             NodeId::lemma_numbered(ends.0, ends.1);
@@ -1743,8 +1466,11 @@ impl<M: Memory> Graph<M> {
             Some(_) => 0,
             None => 1,
         };
+        // An undirected self-loop has one half, in the bucket `found_out` names.
+        let lone = loop_edge && matches!(direction, Direction::Undirected);
         let lack_in: usize = match found_in {
             Some(_) => 0,
+            None if lone => 0,
             None => 1,
         };
         #[cfg(verus_keep_ghost)]
@@ -1879,6 +1605,12 @@ impl<M: Memory> Graph<M> {
                 assert(is_at(h1, m, j));
                 assert(self.heads@[m][j].spec_key() == h1[m][j].spec_key());
             }
+            assert(h1[n][i].spec_key() == key);
+            assert forall|o: Direction| o != key.direction_of()
+                implies #[trigger] half(&self.store, &self.labels, self.heads@, o) == half(&s0, &self.labels, h0, o) by {
+                assert(half(&self.store, &self.labels, self.heads@, o) == half(&s1, &self.labels, h1, o));
+                assert(half(&s1, &self.labels, h1, o) == half(&s0, &self.labels, h0, o));
+            }
         }
     }
 }
@@ -1889,10 +1621,13 @@ mod between;
 pub use between::{between, without};
 mod delete;
 #[cfg(verus_keep_ghost)]
+pub use delete::{none_at, shrunk_at};
+#[cfg(verus_keep_ghost)]
 mod indexed;
 #[cfg(verus_keep_ghost)]
 mod model;
 mod node_labels;
+mod single;
 #[cfg(test)]
 mod tests;
 mod unlink;

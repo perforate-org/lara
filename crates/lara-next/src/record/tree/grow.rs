@@ -45,6 +45,23 @@ pub(crate) proof fn lemma_in_page(c: int)
     }
 }
 
+/// Heads written from `base` on, within bounds, are entries there.
+proof fn lemma_entries_of<M>(store: &Store<M>, base: int, heads: Seq<Head>)
+    requires
+        base + STRIDE * heads.len() <= u64::MAX,
+        forall|j: int| 0 <= j < heads.len() ==> {
+            &&& store.owns(base + STRIDE * j, FULL as int)
+            &&& #[trigger] heads[j].fits(Slot::Full)
+            &&& heads[j].written(Slot::Full, bytes_of(store.owned(), (base + STRIDE * j) as nat, FULL as nat))
+        },
+    ensures
+        entries(store, base, heads),
+{
+    assert forall|j: int| 0 <= j < heads.len() implies #[trigger] store.owns(base + STRIDE * j, FULL as int) by {
+        assert(heads[j].fits(Slot::Full));
+    }
+}
+
 /// Bytes of a page that is not `dir`'s, nor `base`'s, are not in either.
 proof fn lemma_other_page(m: int, base: int, dir: int)
     requires
@@ -182,36 +199,37 @@ pub(crate) proof fn lemma_put_in<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>,
     // The grown leaf.
     let hs = leaf_heads(d0, heads, k);
     let grown = later.subrange(f, f + c + 1);
+    assert(leaf_count(d0, k) >= 1);
     assert(entries(s0, base, hs));
-    assert(entries(s1, base, grown)) by {
-        assert forall|j: int| 0 <= j < grown.len() implies {
-            &&& s1.owns(base + STRIDE * j, FULL as int)
-            &&& #[trigger] grown[j].fits(Slot::Full)
-            &&& grown[j].written(Slot::Full, bytes_of(s1.owned(), (base + STRIDE * j) as nat, FULL as nat))
-        } by {
-            lemma_in_page(j);
-            assert(s0.owns(base, PAGE as int));
-            assert forall|a: nat| base + STRIDE * j <= a < base + STRIDE * j + FULL implies #[trigger] s1.owned().dom().contains(a) by {
-                assert(s0.owned().dom().contains(a));
-            }
-            assert(grown[j] == later[f + j]);
-            if j < i {
-                assert(later[f + j] == heads[f + j]);
-                assert(grown[j] == hs[j]);
-                assert(hs[j].fits(Slot::Full));
-                assert(bytes_of(s1.owned(), (base + STRIDE * j) as nat, FULL as nat)
-                    == bytes_of(s0.owned(), (base + STRIDE * j) as nat, FULL as nat));
-            } else if j > i {
-                assert(later[f + j] == heads[f + j - 1]);
-                assert(grown[j] == hs[j - 1]);
-                assert(hs[j - 1].fits(Slot::Full));
-                assert(bytes_of(s1.owned(), (base + STRIDE * j) as nat, FULL as nat)
-                    == bytes_of(s0.owned(), (base + STRIDE * (j - 1)) as nat, FULL as nat));
-            } else {
-                assert(later[p] == fresh);
-            }
+    assert forall|j: int| 0 <= j < grown.len() implies {
+        &&& s1.owns(base + STRIDE * j, FULL as int)
+        &&& #[trigger] grown[j].fits(Slot::Full)
+        &&& grown[j].written(Slot::Full, bytes_of(s1.owned(), (base + STRIDE * j) as nat, FULL as nat))
+    } by {
+        lemma_in_page(j);
+        assert(s0.owns(base, PAGE as int));
+        assert forall|a: nat| base + STRIDE * j <= a < base + STRIDE * j + FULL implies #[trigger] s1.owned().dom().contains(a) by {
+            assert(s0.owned().dom().contains(a));
+        }
+        assert(grown[j] == later[f + j]);
+        if j < i {
+            assert(later[f + j] == heads[f + j]);
+            assert(grown[j] == hs[j]);
+            assert(hs[j].fits(Slot::Full));
+            assert(bytes_of(s1.owned(), (base + STRIDE * j) as nat, FULL as nat)
+                == bytes_of(s0.owned(), (base + STRIDE * j) as nat, FULL as nat));
+        } else if j > i {
+            assert(later[f + j] == heads[f + j - 1]);
+            assert(grown[j] == hs[j - 1]);
+            assert(hs[j - 1].fits(Slot::Full));
+            assert(bytes_of(s1.owned(), (base + STRIDE * j) as nat, FULL as nat)
+                == bytes_of(s0.owned(), (base + STRIDE * (j - 1)) as nat, FULL as nat));
+        } else {
+            assert(later[p] == fresh);
         }
     }
+    assert(base + STRIDE * grown.len() <= u64::MAX);
+    lemma_entries_of(s1, base, grown);
     assert(entries(s2, base, grown)) by {
         lemma_pages_apart(base, dir);
         assert forall|a: nat| base <= a < base + STRIDE * grown.len()
@@ -226,6 +244,7 @@ pub(crate) proof fn lemma_put_in<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>,
         } else {
             assert(same_leaf(d2, m, d0, m));
             lemma_leaf_base(d0, m);
+            assert(leaf_count(d0, m) >= 1 && leaf_count(d0, k) >= 1);
             lemma_other_page(leaf_base(d0, m), base, dir);
             let shift = if m < k { 0 } else { 1 };
             if m < k {

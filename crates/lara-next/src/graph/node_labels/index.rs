@@ -105,6 +105,7 @@ impl<M: Memory> Graph<M> {
         &&& self.store.id() == before.store.id()
         &&& self.nodes() == before.nodes()
         &&& self.edges() == before.edges()
+        &&& self.undirected() == before.undirected()
         &&& self.labels == before.labels
         &&& self.heads@ == before.heads@
         &&& self.spills@ == before.spills@

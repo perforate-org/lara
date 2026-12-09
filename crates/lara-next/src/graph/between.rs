@@ -37,10 +37,11 @@ pub open spec fn without(
 }
 
 /// `at` is the end of the edges of `ends.1` from `ends.0` to `ends.2` that holds them with
-/// key `at.1`, and `other` the other end.
+/// key `at.1`, and `other` the other end: the source for an out or undirected key, the target
+/// for an in key.
 spec fn sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, NodeId)) -> bool {
     &&& at.1.label_of() == ends.1
-    &&& at.1.direction_of() == Direction::Out ==> at.0 == ends.0 && other == ends.2
+    &&& at.1.direction_of() != Direction::In ==> at.0 == ends.0 && other == ends.2
     &&& at.1.direction_of() == Direction::In ==> at.0 == ends.2 && other == ends.0
 }
 
@@ -121,6 +122,11 @@ impl<M: Memory> Graph<M> {
         proof_with!(Ghost(ends));
         let removed = self.drain((source, Key::new(label, Direction::Out)), target);
         #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = self.store;
+            let ghost h1 = self.heads@;
+        }
+        #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(ends));
         self.drain((target, Key::new(label, Direction::In)), source);
         #[cfg(verus_keep_ghost)]
@@ -134,6 +140,7 @@ impl<M: Memory> Graph<M> {
             assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
                 implies was.count((x.0, x.1, x.2, x.3)) > 0 by {}
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
+            lemma_undirected_through((&self.store, self.heads@), (&s1, h1), (&s0, h0), &self.labels);
             lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
             if removed == 0 {
                 assert forall|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) == 0 by {
@@ -169,8 +176,7 @@ impl<M: Memory> Graph<M> {
             labeled(&final(self).labels, final(self).heads@),
             without(half(&final(self).store, &final(self).labels, final(self).heads@, at.1.direction_of()),
                 half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()), ends),
-            half(&final(self).store, &final(self).labels, final(self).heads@, flip(at.1.direction_of()))
-                == half(&old(self).store, &old(self).labels, old(self).heads@, flip(at.1.direction_of())),
+            rest_kept(&final(self).store, &old(self).store, &old(self).labels, final(self).heads@, old(self).heads@, at.1.direction_of()),
             r == 0 <==> forall|x: Edge| between(x, ends.0, ends.1, ends.2)
                 ==> #[trigger] half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()).count(x) == 0,
             marks_kept(&final(self).store, &old(self).store),
@@ -228,7 +234,7 @@ impl<M: Memory> Graph<M> {
                 <= half(&s0, &labels, h0, d).count(x),
             forall|x: Edge| !between(x, ends.0, ends.1, ends.2) ==> #[trigger] half(&self.store, &self.labels, self.heads@, d).count(x)
                 == half(&s0, &labels, h0, d).count(x),
-            half(&self.store, &self.labels, self.heads@, flip(d)) == half(&s0, &labels, h0, flip(d)),
+            rest_kept(&self.store, &s0, &labels, self.heads@, h0, d),
             removed + bucket.edges_in(&self.store, w).len() == len0,
             len0 <= u32::MAX,
             removed == 0 ==> self.store == s0 && self.heads@ == h0,

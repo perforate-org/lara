@@ -463,7 +463,7 @@ pub(super) fn write_full<M: Memory>(store: &mut Store<M>, at: u64, head: &Head) 
         r == rank_of(key),
 ))]
 pub(super) fn rank(key: Key) -> u32 {
-    u32::from(key.label().id()) * 2 + u32::from(key.direction().bit())
+    u32::from(key.label().id()) * 4 + u32::from(key.direction().bit())
 }
 
 /// The rank of the key of the full head at `at`, which the graph owns.
@@ -483,7 +483,7 @@ pub(super) fn rank_at<M: Memory>(store: &Store<M>, at: u64) -> u32 {
     proof! {
         assert(fits(bytes@, 0, 2));
     }
-    u32::from(le::u16_at(&bytes, 0)) * 2 + u32::from(flags & 1)
+    u32::from(le::u16_at(&bytes, 0)) * 4 + u32::from(flags & 3)
 }
 
 /// The first of the `len` heads of the list at `base`, `heads` in rising order, whose key ranks

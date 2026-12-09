@@ -18,25 +18,53 @@ use crate::record::{MARK, Record};
 use crate::record::{places, same_front};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
+use vstd::multiset::Multiset;
+#[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// `now` has the edges of `was` but for some at node `n`: none it lacks has another end, and
+/// none it has more of.
+pub open spec fn shrunk_at(now: Multiset<(u32, Label, u32, Seq<u8>)>, was: Multiset<(u32, Label, u32, Seq<u8>)>, n: u32) -> bool {
+    forall|x: (u32, Label, u32, Seq<u8>)| {
+        &&& #[trigger] now.count(x) <= was.count(x)
+        &&& now.count(x) < was.count(x) ==> x.0 == n || x.2 == n
+    }
+}
+
+/// Shrinking at `n` twice shrinks at `n`.
+proof fn lemma_shrunk_then(now: Multiset<(u32, Label, u32, Seq<u8>)>, mid: Multiset<(u32, Label, u32, Seq<u8>)>, was: Multiset<(u32, Label, u32, Seq<u8>)>, n: u32)
+    requires
+        shrunk_at(now, mid, n),
+        shrunk_at(mid, was, n),
+    ensures
+        shrunk_at(now, was, n),
+{
+    assert forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] now.count(x) <= was.count(x)
+        && (now.count(x) < was.count(x) ==> x.0 == n || x.2 == n) by {
+        assert(now.count(x) <= mid.count(x));
+        assert(mid.count(x) <= was.count(x));
+    }
+}
+
+/// No edge of `m` has node `n` at an end.
+pub open spec fn none_at(m: Multiset<(u32, Label, u32, Seq<u8>)>, n: u32) -> bool {
+    forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] m.count(x) > 0 ==> x.0 != n && x.2 != n
+}
+
 impl<M: Memory> Graph<M> {
-    /// The graph has the edges of `before` but for some of `node`'s: none it lacks has another
-    /// end, and none it has more of.
+    /// The graph has the edges, directed and undirected, of `before` but for some of `node`'s.
     pub open spec fn drained(&self, before: &Self, node: NodeId) -> bool {
-        forall|x: (u32, Label, u32, Seq<u8>)| {
-            &&& #[trigger] self.edges().count(x) <= before.edges().count(x)
-            &&& self.edges().count(x) < before.edges().count(x) ==> x.0 == node.number() || x.2 == node.number()
-        }
+        &&& shrunk_at(self.edges(), before.edges(), node.number())
+        &&& shrunk_at(self.undirected(), before.undirected(), node.number())
     }
 
-    /// No edge has `node` at an end.
+    /// No edge, directed or undirected, has `node` at an end.
     pub open spec fn bare(&self, node: NodeId) -> bool {
-        forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.edges().count(x) > 0
-            ==> x.0 != node.number() && x.2 != node.number()
+        &&& none_at(self.edges(), node.number())
+        &&& none_at(self.undirected(), node.number())
     }
 }
 
@@ -81,6 +109,7 @@ impl<M: Memory> Graph<M> {
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
                 ==> #[trigger] final(self).state(n) == old(self).state(n),
@@ -278,13 +307,7 @@ impl<M: Memory> Graph<M> {
             spots = unlinked.1;
             #[cfg(verus_keep_ghost)]
             proof! {
-                if unlinked.0 {
-                    let x = choose|x: (u32, Label, u32, Seq<u8>)| #[trigger] before.edges().count(x) > 0
-                        && self.edges() == before.edges().remove(x)
-                        && (x.0 == v.number() || x.2 == v.number());
-                    lemma_removed(before.edges(), x);
-                }
-                self.lemma_drained(&before, old(self), v);
+                self.lemma_drained_then(&before, old(self), v);
             }
             left -= 1;
             k += 1;
@@ -307,6 +330,7 @@ impl<M: Memory> Graph<M> {
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
                 ==> #[trigger] final(self).state(n) == old(self).state(n),
@@ -435,6 +459,10 @@ impl<M: Memory> Graph<M> {
                 implies x.0 != v.number() && x.2 != v.number() by {
                 lemma_bare(&self.store, &self.labels, heads, n, x);
             }
+            assert forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.undirected().count(x) > 0
+                implies x.0 != v.number() && x.2 != v.number() by {
+                lemma_bare_undirected(&self.store, &self.labels, heads, n, x);
+            }
         }
         None
     }
@@ -459,27 +487,8 @@ impl<M: Memory> Graph<M> {
         ensures
             self.drained(before, v),
     {
-        assert forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.edges().count(x) <= before.edges().count(x)
-            && (self.edges().count(x) < before.edges().count(x) ==> x.0 == v.number() || x.2 == v.number()) by {
-            assert(self.edges().count(x) <= mid.edges().count(x));
-            assert(mid.edges().count(x) <= before.edges().count(x));
-        }
-    }
-
-    /// A step that drains `v` from `mid` drains it from `before`.
-    proof fn lemma_drained(&self, mid: &Self, before: &Self, v: NodeId)
-        requires
-            mid.drained(before, v),
-            forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.edges().count(x) <= mid.edges().count(x),
-            forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.edges().count(x) < mid.edges().count(x)
-                ==> x.0 == v.number() || x.2 == v.number(),
-        ensures
-            self.drained(before, v),
-    {
-        assert forall|x: (u32, Label, u32, Seq<u8>)| #[trigger] self.edges().count(x) <= before.edges().count(x)
-            && (self.edges().count(x) < before.edges().count(x) ==> x.0 == v.number() || x.2 == v.number()) by {
-            assert(mid.edges().count(x) <= before.edges().count(x));
-        }
+        lemma_shrunk_then(self.edges(), mid.edges(), before.edges(), v.number());
+        lemma_shrunk_then(self.undirected(), mid.undirected(), before.undirected(), v.number());
     }
 }
 

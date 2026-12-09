@@ -236,14 +236,14 @@ pub(crate) open spec fn entry_ok<M>(store: &Store<M>, labels: &Labels, node: int
     &&& heads[i].laid(place.slot_of(), width_for(labels, heads[i]))
 }
 
-/// A key's place in the order of a node's heads: by label, out before in.
+/// A key's place in the order of a node's heads: by label, then out, in and undirected.
 pub(crate) open spec fn rank_of(key: Key) -> int {
-    key.label_of().number() * 2 + key.direction_of().bit_of()
+    key.label_of().number() * 4 + key.direction_of().bit_of()
 }
 
 /// The rank of the key of a head whose first bytes are `bytes`.
 pub(crate) open spec fn rank_in(bytes: Seq<u8>) -> int {
-    u16_of(window(bytes, 0, 2)) * 2 + (bytes[2] & 1)
+    u16_of(window(bytes, 0, 2)) * 4 + (bytes[2] & 3)
 }
 
 /// `heads` rise strictly by their keys' ranks.
@@ -708,7 +708,7 @@ pub(crate) proof fn lemma_rank_unique(a: Key, b: Key)
 {
     if rank_of(a) == rank_of(b) {
         let (x, y) = (a.direction_of().bit_of() as int, b.direction_of().bit_of() as int);
-        assert(0 <= x <= 1 && 0 <= y <= 1);
+        assert(0 <= x <= 2 && 0 <= y <= 2);
         assert(a.label_of().number() == b.label_of().number());
         Label::lemma_numbered(a.label_of(), b.label_of());
         assert(a.direction_of() == b.direction_of());
