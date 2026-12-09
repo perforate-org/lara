@@ -1,7 +1,7 @@
 //! Growing the postings' pages: a root, a directory, a label's table page, taken aside and
 //! zeroed where none is yet. None changes what the postings say.
 
-use super::slots;
+use super::slots::{self, Word};
 #[cfg(verus_keep_ghost)]
 use super::slots::{aside_kept, lemma_zeroed};
 use super::{CELLS, Postings};
@@ -104,7 +104,7 @@ impl Postings {
         let number = page.get();
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut root));
-        slots::put_u32(store, self.root, d, number);
+        slots::put(store, self.root, d, Word::Narrow(number));
         #[cfg(verus_keep_ghost)]
         proof! {
             self.pages.borrow_mut().tracked_insert(-1, root);
@@ -193,11 +193,11 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut dir_page));
-        slots::put_u32(
+        slots::put(
             store,
             u64::from(dir) * 4096,
             16 * (u64::from(label) % CELLS) + 1 + t,
-            number,
+            Word::Narrow(number),
         );
         #[cfg(verus_keep_ghost)]
         proof! {

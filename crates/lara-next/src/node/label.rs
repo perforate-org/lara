@@ -78,10 +78,11 @@ pub(crate) proof fn lemma_insert_set(ls: Seq<u16>, i: int, l: u16)
     requires
         0 <= i <= ls.len(),
     ensures
+        forall|x: u16| #[trigger] ls.insert(i, l).contains(x) == (ls.contains(x) || x == l),
         ls.insert(i, l).to_set() == ls.to_set().insert(l),
 {
     let more = ls.insert(i, l);
-    assert forall|x: u16| more.to_set().contains(x) <==> ls.to_set().insert(l).contains(x) by {
+    assert forall|x: u16| #[trigger] more.contains(x) == (ls.contains(x) || x == l) by {
         if more.contains(x) {
             let k = choose|k: int| 0 <= k < more.len() && more[k] == x;
             if k < i {

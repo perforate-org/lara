@@ -10,6 +10,8 @@ use super::{At, BITMAP, CELLS, CHUNK, ENTRIES, Postings};
 use super::{at_of, bit_in, class_of, count_of, held, held_set, kept_as, list_key};
 use crate::error::Error;
 #[cfg(verus_keep_ghost)]
+use crate::node::label::lemma_insert_set;
+#[cfg(verus_keep_ghost)]
 use crate::node::label::rising;
 use crate::node::listed::{self, Seek};
 #[cfg(verus_keep_ghost)]
@@ -44,6 +46,13 @@ impl Postings {
         &&& self.framed(before)
         &&& forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && 0 <= y < 32768
             ==> #[trigger] self.holds(m, k, y) == (before.holds(m, k, y) || (m == l && k == c && y == x))
+    }
+
+    /// `self` holds what `before` held but label `l`'s chunk `c` offset `x`.
+    pub(super) open spec fn taken(&self, before: &Self, l: int, c: int, x: int) -> bool {
+        &&& self.framed(before)
+        &&& forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && 0 <= y < 32768
+            ==> #[trigger] self.holds(m, k, y) == (before.holds(m, k, y) && !(m == l && k == c && y == x))
     }
 
     /// `self` holds what `before` held, wherever it holds it.
@@ -91,35 +100,34 @@ proof fn lemma_insert_contains(ls: Seq<u16>, i: int, x: u16)
         forall|v: u16| #[trigger] ls.insert(i, x).contains(v) == (ls.contains(v) || v == x),
         forall|j: int| 0 <= j < ls.len() + 1 ==> #[trigger] ls.insert(i, x)[j] == x || ls.contains(ls.insert(i, x)[j]),
 {
+    lemma_insert_set(ls, i, x);
     let more = ls.insert(i, x);
-    assert forall|v: u16| #[trigger] more.contains(v) == (ls.contains(v) || v == x) by {
-        if more.contains(v) {
-            let j = choose|j: int| 0 <= j < more.len() && more[j] == v;
-            if j < i {
-                assert(ls[j] == v);
-            } else if j > i {
-                assert(ls[j - 1] == v);
-            }
-        }
-        if ls.contains(v) {
-            let j = choose|j: int| 0 <= j < ls.len() && ls[j] == v;
-            if j < i {
-                assert(more[j] == v);
-            } else {
-                assert(more[j + 1] == v);
-            }
-        }
-        if v == x {
-            assert(more[i] == v);
-        }
-    }
     assert forall|j: int| 0 <= j < ls.len() + 1 implies #[trigger] more[j] == x || ls.contains(more[j]) by {
-        if j < i {
-            assert(ls[j] == more[j]);
-        } else if j > i {
-            assert(ls[j - 1] == more[j]);
-        }
+        assert(more.contains(more[j]));
     }
+}
+
+/// A set of what `s0` holds but `x`, which it holds, is one smaller.
+pub(super) proof fn lemma_one_less(s1: Set<int>, s0: Set<int>, x: int)
+    requires
+        forall|y: int| #[trigger] s1.contains(y) == (s0.contains(y) && y != x),
+        s0.contains(x),
+    ensures
+        s1.len() + 1 == s0.len(),
+{
+    assert(s1 =~= s0.remove(x));
+}
+
+/// One offset fewer in an entry: the same class and extent.
+pub(super) proof fn lemma_one_down(e: u64)
+    requires
+        count_of(e) >= 1,
+    ensures
+        e >= 1,
+        count_of((e - 1) as u64) + 1 == count_of(e),
+        class_of((e - 1) as u64) == class_of(e),
+        at_of((e - 1) as u64) == at_of(e),
+{
 }
 
 /// One more offset in an entry: the same class and extent.
@@ -232,7 +240,7 @@ impl Postings {
         let placed = if fields.count == 0 {
             self.start(store, &at)
         } else if fields.class == BITMAP {
-            self.set_bit(store, &at, e);
+            self.flip(store, &at, e, Bit::Set);
             Ok(())
         } else if fields.count == 2048 {
             self.make_bitmap(store, &at, e)
@@ -348,9 +356,6 @@ impl Postings {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost label = at.label;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
             let ghost c = at.chunk;
         }
         let x = at.offset;
@@ -401,7 +406,7 @@ impl Postings {
         Ok(())
     }
 
-    /// Sets bit `x` of the bitmap of `label`'s chunk `c`, whose entry is `e`.
+    /// Sets or clears bit `x` of the bitmap of `label`'s chunk `c`, whose entry is `e`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
@@ -410,53 +415,60 @@ impl Postings {
             at.offset < 32768,
             old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
-            count_of(e) != 0,
             class_of(e) == BITMAP,
-            !old(self).holds(at.label as int, at.chunk as int, at.offset as int),
+            bit is Set ==> count_of(e) != 0 && !old(self).holds(at.label as int, at.chunk as int, at.offset as int),
+            bit is Clear ==> count_of(e) > 1 && old(self).holds(at.label as int, at.chunk as int, at.offset as int),
         ensures
             aside_kept(final(store), old(store)),
             final(store).spare() == old(store).spare(),
             final(self).wf(final(store)),
-            final(self).added(old(self), at.label as int, at.chunk as int, at.offset as int),
+            bit is Set ==> final(self).added(old(self), at.label as int, at.chunk as int, at.offset as int),
+            bit is Clear ==> final(self).taken(old(self), at.label as int, at.chunk as int, at.offset as int),
     ))]
-    fn set_bit<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost label = at.label;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost c = at.chunk;
-        }
+    pub(super) fn flip<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64, bit: Bit) {
         let x = at.offset;
         let f = Fields::of(e);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost l = label as int;
-            let ghost key = list_key(l, c as int);
-            assert(self.list_ok(store.id(), l, c as int));
+            let ghost l = at.label as int;
+            let ghost c = at.chunk as int;
+            let ghost key = list_key(l, c);
+            assert(self.list_ok(store.id(), l, c));
             let ghost was = self.lists@[key].bytes();
             lemma_held_set(e, was);
             let tracked mut token = self.lists.borrow_mut().tracked_remove(key);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut token));
-        bits::put_bit(store, f.at, u64::from(x), Bit::Set);
+        bits::put_bit(store, f.at, u64::from(x), bit);
+        let next = match bit {
+            Bit::Set => e + 1,
+            Bit::Clear => e - 1,
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_one_up(e);
-            let next = (e + 1) as u64;
             let bytes = token.bytes();
-            assert forall|y: int| 0 <= y < 32768 implies #[trigger] held(next, bytes, y) == (held(e, was, y) || y == x) by {}
-            lemma_held_set(next, bytes);
-            lemma_one_more(held_set(next, bytes), held_set(e, was), x as int);
+            match bit {
+                Bit::Set => {
+                    lemma_one_up(e);
+                    assert forall|y: int| 0 <= y < 32768 implies #[trigger] held(next, bytes, y) == (held(e, was, y) || y == x) by {}
+                    lemma_held_set(next, bytes);
+                    lemma_one_more(held_set(next, bytes), held_set(e, was), x as int);
+                }
+                Bit::Clear => {
+                    lemma_one_down(e);
+                    assert forall|y: int| 0 <= y < 32768 implies #[trigger] held(next, bytes, y) == (held(e, was, y) && y != x) by {}
+                    lemma_held_set(next, bytes);
+                    lemma_one_less(held_set(next, bytes), held_set(e, was), x as int);
+                }
+            }
             assert(self.lists@.remove(key) =~= old(self).lists@.remove(key));
             self.lemma_same_pages(&old(self), store.id());
-            self.lemma_taken(&old(self), store.id(), l, c as int);
+            self.lemma_taken(&old(self), store.id(), l, c);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(token));
-        self.settle(store, at, e + 1);
+        self.settle(store, at, next);
     }
 
     /// Puts `x` in the list of `label`'s chunk `c`, whose entry is `e`, moving it to an extent
@@ -485,9 +497,6 @@ impl Postings {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost label = at.label;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
             let ghost c = at.chunk;
         }
         #[cfg(verus_keep_ghost)]
@@ -553,9 +562,6 @@ impl Postings {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost label = at.label;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
             let ghost c = at.chunk;
         }
         let f = Fields::of(e);
@@ -639,9 +645,6 @@ impl Postings {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost label = at.label;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
             let ghost c = at.chunk;
         }
         let x = at.offset;
@@ -724,9 +727,6 @@ impl Postings {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost label = at.label;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
             let ghost c = at.chunk;
         }
         let x = at.offset;

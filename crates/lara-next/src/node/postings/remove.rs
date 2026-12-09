@@ -1,10 +1,10 @@
 //! Recording that a node no longer has a label: its offset taken out of its chunk's list or
 //! bitmap, whose extent is given back once empty. Nothing is taken, so nothing fails.
 
-#[cfg(verus_keep_ghost)]
-use super::add::lemma_held_set;
 use super::add::{Fields, class_index};
-use super::bits::{self, Bit};
+#[cfg(verus_keep_ghost)]
+use super::add::{lemma_held_set, lemma_one_down, lemma_one_less};
+use super::bits::Bit;
 #[cfg(verus_keep_ghost)]
 use super::slots::aside_kept;
 use super::{At, BITMAP, CELLS, CHUNK, ENTRIES, Postings};
@@ -22,26 +22,6 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
-
-impl Postings {
-    /// `self` holds what `before` held but label `l`'s chunk `c` offset `x`.
-    pub(super) open spec fn taken(&self, before: &Self, l: int, c: int, x: int) -> bool {
-        &&& self.framed(before)
-        &&& forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && 0 <= y < 32768
-            ==> #[trigger] self.holds(m, k, y) == (before.holds(m, k, y) && !(m == l && k == c && y == x))
-    }
-}
-
-/// A set of what `s0` holds but `x`, which it holds, is one smaller.
-proof fn lemma_one_less(s1: Set<int>, s0: Set<int>, x: int)
-    requires
-        forall|y: int| #[trigger] s1.contains(y) == (s0.contains(y) && y != x),
-        s0.contains(x),
-    ensures
-        s1.len() + 1 == s0.len(),
-{
-    assert(s1 =~= s0.remove(x));
-}
 
 /// A set of one member holds nothing else.
 proof fn lemma_alone(s: Set<int>, x: int)
@@ -96,18 +76,6 @@ proof fn lemma_remove_contains(ls: Seq<u16>, i: int)
     }
 }
 
-/// One offset fewer in an entry: the same class and extent.
-proof fn lemma_one_down(e: u64)
-    requires
-        count_of(e) >= 1,
-    ensures
-        e >= 1,
-        count_of((e - 1) as u64) + 1 == count_of(e),
-        class_of((e - 1) as u64) == class_of(e),
-        at_of((e - 1) as u64) == at_of(e),
-{
-}
-
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -160,7 +128,7 @@ impl Postings {
         if fields.count == 1 {
             self.clear(store, &at, e);
         } else if fields.class == BITMAP {
-            self.clear_bit(store, &at, e);
+            self.flip(store, &at, e, Bit::Clear);
         } else {
             self.take_out(store, &at, e);
         }
@@ -212,9 +180,6 @@ impl Postings {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost label = at.label;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
             let ghost c = at.chunk;
         }
         #[cfg(verus_keep_ghost)]
@@ -263,63 +228,6 @@ impl Postings {
         store.give_aside(class, f.at);
     }
 
-    /// Clears bit `x` of the bitmap of `label`'s chunk `c`, whose entry is `e`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires
-            old(store).wf(),
-            old(self).wf(old(store)),
-            at.chunk < 4096,
-            at.offset < 32768,
-            old(self).locates(at),
-            e == old(self).entry(at.label as int, at.chunk as int),
-            count_of(e) > 1,
-            class_of(e) == BITMAP,
-            old(self).holds(at.label as int, at.chunk as int, at.offset as int),
-        ensures
-            aside_kept(final(store), old(store)),
-            final(self).wf(final(store)),
-            final(self).taken(old(self), at.label as int, at.chunk as int, at.offset as int),
-    ))]
-    fn clear_bit<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost label = at.label;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost c = at.chunk;
-        }
-        let x = at.offset;
-        let f = Fields::of(e);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost l = label as int;
-            let ghost key = list_key(l, c as int);
-            assert(self.list_ok(store.id(), l, c as int));
-            let ghost was = self.lists@[key].bytes();
-            lemma_held_set(e, was);
-            let tracked mut token = self.lists.borrow_mut().tracked_remove(key);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&mut token));
-        bits::put_bit(store, f.at, u64::from(x), Bit::Clear);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_one_down(e);
-            let less = (e - 1) as u64;
-            let bytes = token.bytes();
-            assert forall|y: int| 0 <= y < 32768 implies #[trigger] held(less, bytes, y) == (held(e, was, y) && y != x) by {}
-            lemma_held_set(less, bytes);
-            lemma_one_less(held_set(less, bytes), held_set(e, was), x as int);
-            assert(self.lists@.remove(key) =~= old(self).lists@.remove(key));
-            self.lemma_same_pages(&old(self), store.id());
-            self.lemma_taken(&old(self), store.id(), l, c as int);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(token));
-        self.settle(store, at, e - 1);
-    }
-
     /// Takes `x` out of the list of `label`'s chunk `c`, whose entry is `e`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
@@ -341,9 +249,6 @@ impl Postings {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost label = at.label;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
             let ghost c = at.chunk;
         }
         let x = at.offset;

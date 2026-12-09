@@ -89,51 +89,63 @@ pub(crate) fn fresh_page<M: Memory>(store: &mut Store<M>) -> PageId {
     page
 }
 
-/// Writes `value` at `u32` slot `k` of the page at `at`, whose token is `span`.
+/// A value for one slot of a page: a `u32` or a `u64`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
-    requires
-        old(store).wf(),
-        old(span).id() == old(store).id(),
-        old(span).start() == at,
-        old(span).bytes().len() == PAGE,
-        at < 0x10_0000_0000_0000,
-        k < 1024,
-    ensures
-        aside_written(final(store), old(store)),
-        final(span).id() == old(span).id(),
-        final(span).start() == at,
-        final(span).bytes().len() == PAGE,
-        forall|j: int| 0 <= j < 1024 ==> #[trigger] u32_in(final(span).bytes(), j)
-            == if j == k { value } else { u32_in(old(span).bytes(), j) },
-))]
-pub(crate) fn put_u32<M: Memory>(store: &mut Store<M>, at: u64, k: u64, value: u32) {
-    let four = le::u32_to(value);
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost was = span.bytes();
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Tracked(&mut *span));
-    store.write_aside(at + 4 * k, &four);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_u32();
-        assert(four@ == u32_bytes(value));
-        let now = span.bytes();
-        assert(now == written(was, 4 * k as int, four@));
-        assert forall|j: int| 0 <= j < 1024 implies #[trigger] u32_in(now, j)
-            == if j == k { value } else { u32_in(was, j) } by {
-            if j == k {
-                lemma_written_inside(was, 4 * k as int, four@);
-            } else {
-                lemma_written_outside(was, 4 * k as int, four@, 4 * j, 4);
-            }
-        }
+#[derive(Clone, Copy)]
+pub(crate) enum Word {
+    /// A `u32`, in slot `k` of 1024.
+    Narrow(u32),
+    /// A `u64`, in slot `k` of 512.
+    Wide(u64),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The bytes a word takes.
+pub(crate) open spec fn width(w: Word) -> int {
+    match w {
+        Word::Narrow(_) => 4,
+        Word::Wide(_) => 8,
     }
 }
 
-/// Writes `value` at `u64` slot `k` of the page at `at`, whose token is `span`.
+/// The bytes a word is written as.
+spec fn data(w: Word) -> Seq<u8> {
+    match w {
+        Word::Narrow(v) => u32_bytes(v),
+        Word::Wide(v) => u64_bytes(v),
+    }
+}
+
+/// Writing `data` at slot `k` of width `w` changes slot `k` alone.
+proof fn lemma_slot(was: Seq<u8>, w: int, k: int, data: Seq<u8>, j: int)
+    requires
+        w == 4 || w == 8,
+        data.len() == w,
+        0 <= k,
+        0 <= j,
+        w * k + w <= was.len(),
+        w * j + w <= was.len(),
+    ensures
+        written(was, w * k, data).subrange(w * j, w * j + w)
+            == if j == k { data } else { was.subrange(w * j, w * j + w) },
+{
+    if j == k {
+        lemma_written_inside(was, w * k, data);
+    } else {
+        if j < k {
+            assert(w * j + w <= w * k) by (nonlinear_arith) requires j < k, w > 0;
+        } else {
+            assert(w * k + w <= w * j) by (nonlinear_arith) requires k < j, w > 0;
+        }
+        lemma_written_outside(was, w * k, data, w * j, w);
+    }
+}
+
+} // verus!
+
+/// Writes `word` at slot `k` of the page at `at`, whose token is `span`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
     requires
@@ -142,36 +154,53 @@ pub(crate) fn put_u32<M: Memory>(store: &mut Store<M>, at: u64, k: u64, value: u
         old(span).start() == at,
         old(span).bytes().len() == PAGE,
         at < 0x10_0000_0000_0000,
-        k < 512,
+        width(word) * (k + 1) <= PAGE,
     ensures
         aside_written(final(store), old(store)),
         final(span).id() == old(span).id(),
         final(span).start() == at,
         final(span).bytes().len() == PAGE,
-        forall|j: int| 0 <= j < 512 ==> #[trigger] u64_in(final(span).bytes(), j)
-            == if j == k { value } else { u64_in(old(span).bytes(), j) },
+        word matches Word::Narrow(v) ==> forall|j: int| 0 <= j < 1024 ==> #[trigger] u32_in(final(span).bytes(), j)
+            == if j == k { v } else { u32_in(old(span).bytes(), j) },
+        word matches Word::Wide(v) ==> forall|j: int| 0 <= j < 512 ==> #[trigger] u64_in(final(span).bytes(), j)
+            == if j == k { v } else { u64_in(old(span).bytes(), j) },
 ))]
-pub(crate) fn put_u64<M: Memory>(store: &mut Store<M>, at: u64, k: u64, value: u64) {
-    let eight = le::u64_to(value);
+pub(crate) fn put<M: Memory>(store: &mut Store<M>, at: u64, k: u64, word: Word) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost was = span.bytes();
     }
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Tracked(&mut *span));
-    store.write_aside(at + 8 * k, &eight);
+    match word {
+        Word::Narrow(v) => {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&mut *span));
+            store.write_aside(at + 4 * k, &le::u32_to(v));
+        }
+        Word::Wide(v) => {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&mut *span));
+            store.write_aside(at + 8 * k, &le::u64_to(v));
+        }
+    }
     #[cfg(verus_keep_ghost)]
     proof! {
+        lemma_u32();
         lemma_u64();
-        assert(eight@ == u64_bytes(value));
+        let w = width(word);
         let now = span.bytes();
-        assert(now == written(was, 8 * k as int, eight@));
-        assert forall|j: int| 0 <= j < 512 implies #[trigger] u64_in(now, j)
-            == if j == k { value } else { u64_in(was, j) } by {
-            if j == k {
-                lemma_written_inside(was, 8 * k as int, eight@);
-            } else {
-                lemma_written_outside(was, 8 * k as int, eight@, 8 * j, 8);
+        assert(now == written(was, w * k, data(word)));
+        match word {
+            Word::Narrow(v) => {
+                assert forall|j: int| 0 <= j < 1024 implies #[trigger] u32_in(now, j)
+                    == if j == k { v } else { u32_in(was, j) } by {
+                    lemma_slot(was, 4, k as int, data(word), j);
+                }
+            }
+            Word::Wide(v) => {
+                assert forall|j: int| 0 <= j < 512 implies #[trigger] u64_in(now, j)
+                    == if j == k { v } else { u64_in(was, j) } by {
+                    lemma_slot(was, 8, k as int, data(word), j);
+                }
             }
         }
     }

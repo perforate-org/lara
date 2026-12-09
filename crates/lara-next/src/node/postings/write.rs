@@ -1,6 +1,6 @@
 //! Writing one entry or one count of the postings in place, and what such writes keep.
 
-use super::slots;
+use super::slots::{self, Word};
 use super::{At, CELLS, ENTRIES, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{at_of, class_of, count_of};
@@ -177,7 +177,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut page));
-        slots::put_u64(store, u64::from(table) * 4096, c % ENTRIES, e);
+        slots::put(store, u64::from(table) * 4096, c % ENTRIES, Word::Wide(e));
         #[cfg(verus_keep_ghost)]
         proof! {
             self.pages.borrow_mut().tracked_insert(key, page);
@@ -245,11 +245,11 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut page));
-        slots::put_u32(
+        slots::put(
             store,
             u64::from(dir) * 4096,
             16 * (u64::from(label) % CELLS),
-            count,
+            Word::Narrow(count),
         );
         #[cfg(verus_keep_ghost)]
         proof! {

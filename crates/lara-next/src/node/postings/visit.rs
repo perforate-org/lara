@@ -254,6 +254,15 @@ struct Stretch {
     hi: u64,
 }
 
+/// Part of a label's chunk to visit: `label`'s chunk `c`, offsets `lo` up to `hi`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+struct Part {
+    label: u16,
+    c: u64,
+    lo: u64,
+    hi: u64,
+}
+
 /// What to visit: label `label`'s nodes from `from` up to `upto`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Among {
@@ -628,6 +637,73 @@ fn byte_nodes<B>(
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Postings {
+    /// Calls `f` with the nodes of `part`'s stretch that have its label, rising, until it breaks.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+        requires
+            store.wf(),
+            self.wf(store),
+            part.c < 4096,
+            part.lo < part.hi <= CHUNK,
+            from <= part.c * CHUNK + part.lo,
+            marked == (|n: int| self.has(part.label as int, n)),
+            visited(old(log)@, marked, from, part.c * CHUNK + part.lo, false),
+            forall|t: NodeId| call_requires(*old(f), (t,)),
+            old(buffer)@.len() >= PAGE,
+        ensures
+            visited(final(log)@, marked, from, part.c * CHUNK + part.hi, r is Some),
+            r is None ==> final(buffer)@.len() == old(buffer)@.len(),
+            forall|t: NodeId| call_requires(*final(f), (t,)),
+    ))]
+    fn visit_chunk<M: Memory, B>(
+        &self,
+        store: &Store<M>,
+        part: &Part,
+        buffer: &mut [u8],
+        f: &mut impl FnMut(NodeId) -> ControlFlow<B>,
+    ) -> Option<B> {
+        let c = part.c;
+        let e = self.read_entry(store, part.label, c);
+        let fields = Fields::of(e);
+        let run = Stretch {
+            e,
+            base: c * CHUNK,
+            lo: part.lo,
+            hi: part.hi,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost l = part.label as int;
+            assert(self.list_ok(store.id(), l, c as int));
+        }
+        if fields.count == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|n: int| run.base + run.lo <= n < run.base + run.hi implies !#[trigger] marked(n) by {
+                    lemma_in_chunk(n, c as int);
+                }
+                lemma_skip(log@, marked, from, run.base + run.lo, run.base + run.hi);
+            }
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked span = self.lists.borrow().tracked_borrow(list_key(l, c as int));
+            assert forall|n: int| run.base + run.lo <= n < run.base + run.hi
+                implies #[trigger] marked(n) == held(e, span.bytes(), n - run.base) by {
+                lemma_in_chunk(n, c as int);
+            }
+        }
+        if fields.class == BITMAP {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(span), Ghost(marked), Ghost(from), Tracked(log));
+            visit_bitmap(store, &run, buffer, f)
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(span), Ghost(marked), Ghost(from), Tracked(log));
+            visit_list(store, &run, buffer, f)
+        }
+    }
+
     /// Calls `f` with each node `among` asks for that has its label, rising, until it breaks;
     /// returns the break value.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
@@ -680,51 +756,21 @@ impl Postings {
             let base = c * CHUNK;
             let end = base + CHUNK;
             let hi = if end < upto { end } else { upto };
-            let e = self.read_entry(store, label, c);
-            let fields = Fields::of(e);
+            let part = Part {
+                label,
+                c,
+                lo: done - base,
+                hi: hi - base,
+            };
             #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(self.list_ok(store.id(), l, c as int));
-            }
-            if fields.count == 0 {
+            proof_with!(Ghost(marked), Ghost(from), Tracked(log));
+            let flow = self.visit_chunk(store, &part, buffer, f);
+            if flow.is_some() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert forall|n: int| done <= n < hi implies !#[trigger] marked(n) by {
-                        lemma_in_chunk(n, c as int);
-                    }
-                    lemma_skip(log@, marked, from, done as int, hi as int);
+                    lemma_broke_within(log@, marked, from, hi as int, upto as int);
                 }
-            } else {
-                let run = Stretch {
-                    e,
-                    base,
-                    lo: done - base,
-                    hi: hi - base,
-                };
-                #[cfg(verus_keep_ghost)]
-                proof_decl! {
-                    let tracked span = self.lists.borrow().tracked_borrow(list_key(l, c as int));
-                    assert forall|n: int| run.base + run.lo <= n < run.base + run.hi
-                        implies #[trigger] marked(n) == held(e, span.bytes(), n - run.base) by {
-                        lemma_in_chunk(n, c as int);
-                    }
-                }
-                let flow = if fields.class == BITMAP {
-                    #[cfg(verus_keep_ghost)]
-                    proof_with!(Tracked(span), Ghost(marked), Ghost(from), Tracked(log));
-                    visit_bitmap(store, &run, buffer, f)
-                } else {
-                    #[cfg(verus_keep_ghost)]
-                    proof_with!(Tracked(span), Ghost(marked), Ghost(from), Tracked(log));
-                    visit_list(store, &run, buffer, f)
-                };
-                if flow.is_some() {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        lemma_broke_within(log@, marked, from, (base + run.hi) as int, upto as int);
-                    }
-                    return flow;
-                }
+                return flow;
             }
             done = hi;
         }
