@@ -4,11 +4,13 @@
 use crate::bucket::{Bucket, FULL, Head, Held, Place, changed, in_place, sits, stored};
 use crate::edge::{Direction, Key, Label, MAX_WIDTH, Width};
 use crate::labels::Labels;
+use crate::node::NodeState;
 use crate::record::{
-    contents, entry_ok, fresh_list, in_list, kept_apart, lemma_place, lemma_places_apart,
-    lemma_places_kept, lemma_tidy, list_ok, made, places, tidy, width_for,
+    MARK, RECORD, bytes_at, contents, entry_ok, fresh_list, in_list, kept_apart, lemma_place,
+    lemma_places_apart, lemma_places_kept, lemma_same_front, lemma_tidy, list_ok, made, places,
+    same_front, tidy, width_for,
 };
-use crate::store::Store;
+use crate::store::{NODE_RECORD, Store};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
 
@@ -364,6 +366,219 @@ pub(super) open spec fn whole<M>(store: &Store<M>, labels: &Labels, heads: Seq<S
     &&& half(store, labels, heads, Direction::Out) == half(store, labels, heads, Direction::In)
     &&& labels.wf()
     &&& labeled(labels, heads)
+    &&& alive(store, half(store, labels, heads, Direction::Out))
+}
+
+/// Node `n`'s mark.
+pub(super) open spec fn mark_of<M>(store: &Store<M>, n: int) -> u8 {
+    store.record_bytes(n)[MARK as int]
+}
+
+/// Whether node `n` is deleted.
+pub(super) open spec fn gone<M>(store: &Store<M>, n: int) -> bool {
+    NodeState::of_mark(mark_of(store, n)) == NodeState::Deleted
+}
+
+/// No edge of `edges` has a deleted end.
+pub(super) open spec fn alive<M>(store: &Store<M>, edges: Multiset<Edge>) -> bool {
+    forall|x: Edge| #[trigger] edges.count(x) > 0 ==> !gone(store, x.0 as int) && !gone(store, x.2 as int)
+}
+
+/// Every node of `before` keeps its mark.
+pub(super) open spec fn marks_kept<M>(after: &Store<M>, before: &Store<M>) -> bool {
+    forall|n: int| 0 <= n < before.nodes() ==> #[trigger] mark_of(after, n) == mark_of(before, n)
+}
+
+/// Every edge of `now` joins the ends, by the label, of one of `was`.
+pub(super) open spec fn ends_from(now: Multiset<Edge>, was: Multiset<Edge>) -> bool {
+    forall|x: Edge| #[trigger] now.count(x) > 0 ==> exists|v: Seq<u8>| #[trigger] was.count((x.0, x.1, x.2, v)) > 0
+}
+
+/// An edge's ends are nodes.
+pub(super) proof fn lemma_ends<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
+    requires
+        sound(store, labels, heads),
+        half(store, labels, heads, Direction::Out) == half(store, labels, heads, Direction::In),
+        half(store, labels, heads, Direction::Out).count(x) > 0,
+    ensures
+        x.0 < heads.len(),
+        x.2 < heads.len(),
+{
+    lemma_edge(store, labels, heads, x);
+    let j = key_at(heads, x.0 as int, Key::of(x.1, Direction::Out));
+    let k = key_at(heads, x.2 as int, Key::of(x.1, Direction::In));
+    assert(is_at(heads, x.0 as int, j));
+    assert(is_at(heads, x.2 as int, k));
+}
+
+/// Edges joining the ends of a graph's, whose nodes keep their marks, have no deleted end.
+pub(super) proof fn lemma_alive<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, now: Multiset<Edge>)
+    requires
+        whole(before, labels, heads),
+        marks_kept(after, before),
+        ends_from(now, half(before, labels, heads, Direction::Out)),
+    ensures
+        alive(after, now),
+{
+    let was = half(before, labels, heads, Direction::Out);
+    assert forall|x: Edge| #[trigger] now.count(x) > 0 implies !gone(after, x.0 as int) && !gone(after, x.2 as int) by {
+        let v = choose|v: Seq<u8>| #[trigger] was.count((x.0, x.1, x.2, v)) > 0;
+        lemma_ends(before, labels, heads, (x.0, x.1, x.2, v));
+        assert(mark_of(after, x.0 as int) == mark_of(before, x.0 as int));
+        assert(mark_of(after, x.2 as int) == mark_of(before, x.2 as int));
+    }
+}
+
+/// A bucket of node `n` changed where it was keeps every node's mark: the mark is past the
+/// heads of the record.
+pub(super) proof fn lemma_marks_changed<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>)
+    requires
+        sound(before, labels, heads),
+        is_at(heads, at.0, at.1),
+        changed(after, before, at.0, b, r),
+        b.place_of() == places(before, at.0)[at.1],
+    ensures
+        marks_kept(after, before),
+{
+    let n = at.0;
+    assert(node_ok(before, labels, heads, n));
+    lemma_place(before, labels, n, heads[n], at.1);
+    assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m) by {
+        if m != n {
+            assert(after.record_bytes(m) == before.record_bytes(m));
+        } else {
+            assert(before.record_bytes(n).len() == NODE_RECORD);
+        }
+    }
+}
+
+/// A graph holding the edges another whole one did, whose nodes keep their marks, has no edge
+/// with a deleted end.
+pub(super) proof fn lemma_alive_same<M>(after: (&Store<M>, &Labels, Seq<Seq<Head>>), before: (&Store<M>, &Labels, Seq<Seq<Head>>))
+    requires
+        whole(before.0, before.1, before.2),
+        marks_kept(after.0, before.0),
+        half(after.0, after.1, after.2, Direction::Out) == half(before.0, before.1, before.2, Direction::Out),
+    ensures
+        alive(after.0, half(after.0, after.1, after.2, Direction::Out)),
+{
+    lemma_ends_same(half(before.0, before.1, before.2, Direction::Out));
+    lemma_alive(after.0, before.0, before.1, before.2, half(after.0, after.1, after.2, Direction::Out));
+}
+
+/// A whole graph's edges with one more between live nodes, whose nodes keep their marks, have
+/// no deleted end.
+pub(super) proof fn lemma_alive_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
+    requires
+        whole(before, labels, heads),
+        marks_kept(after, before),
+        x.0 < before.nodes(),
+        x.2 < before.nodes(),
+        !gone(before, x.0 as int),
+        !gone(before, x.2 as int),
+    ensures
+        alive(after, half(before, labels, heads, Direction::Out).insert(x)),
+{
+    let was = half(before, labels, heads, Direction::Out);
+    let now = was.insert(x);
+    assert forall|z: Edge| #[trigger] now.count(z) > 0 implies !gone(after, z.0 as int) && !gone(after, z.2 as int) by {
+        if z != x {
+            assert(was.count(z) > 0);
+            lemma_ends(before, labels, heads, z);
+        }
+        assert(mark_of(after, z.0 as int) == mark_of(before, z.0 as int));
+        assert(mark_of(after, z.2 as int) == mark_of(before, z.2 as int));
+    }
+}
+
+/// A bucket held at node `n`'s place `i` is its bucket `i`.
+pub(super) proof fn lemma_held_at<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket)
+    requires
+        sound(store, labels, heads),
+        is_at(heads, n, i),
+        b.place_of() == places(store, n)[i],
+        crate::record::held(store, n, b),
+    ensures
+        b == bucket_at(store, heads, n, i),
+{
+    assert(node_ok(store, labels, heads, n));
+    assert(entry_ok(store, labels, n, heads[n], i));
+    lemma_place(store, labels, n, heads[n], i);
+    let place = places(store, n)[i];
+    Head::lemma_unique(b.head_of(), heads[n][i], place.slot_of(), bytes_at(store, n, place));
+    b.lemma_parts();
+}
+
+/// A node whose buckets are all empty is no end of an edge.
+pub(super) proof fn lemma_bare<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, x: Edge)
+    requires
+        sound(store, labels, heads),
+        half(store, labels, heads, Direction::Out) == half(store, labels, heads, Direction::In),
+        0 <= n < heads.len(),
+        forall|j: int| 0 <= j < heads[n].len()
+            ==> #[trigger] bucket_at(store, heads, n, j).edges_in(store, width_at(labels, heads, n, j)).len() == 0,
+        half(store, labels, heads, Direction::Out).count(x) > 0,
+    ensures
+        x.0 != n,
+        x.2 != n,
+{
+    lemma_edge(store, labels, heads, x);
+    if x.0 == n {
+        let j = key_at(heads, n, Key::of(x.1, Direction::Out));
+        assert(is_at(heads, n, j));
+        assert(bucket_at(store, heads, n, j).edges_in(store, width_at(labels, heads, n, j)).contains((x.2, x.3)));
+    }
+    if x.2 == n {
+        let j = key_at(heads, n, Key::of(x.1, Direction::In));
+        assert(is_at(heads, n, j));
+        assert(bucket_at(store, heads, n, j).edges_in(store, width_at(labels, heads, n, j)).contains((x.0, x.3)));
+    }
+}
+
+/// A whole graph whose node `v` alone changed its mark, to one deleted only if it is no end of
+/// an edge, has no edge with a deleted end.
+pub(super) proof fn lemma_alive_marked<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, v: int)
+    requires
+        whole(before, labels, heads),
+        half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
+        forall|n: int| 0 <= n < before.nodes() && n != v ==> #[trigger] mark_of(after, n) == mark_of(before, n),
+        gone(after, v) ==> forall|x: Edge| #[trigger] half(before, labels, heads, Direction::Out).count(x) > 0
+            ==> x.0 != v && x.2 != v,
+    ensures
+        alive(after, half(after, labels, heads, Direction::Out)),
+{
+    let was = half(before, labels, heads, Direction::Out);
+    assert forall|x: Edge| #[trigger] was.count(x) > 0 implies !gone(after, x.0 as int) && !gone(after, x.2 as int) by {
+        lemma_ends(before, labels, heads, x);
+        if x.0 != v {
+            assert(mark_of(after, x.0 as int) == mark_of(before, x.0 as int));
+        }
+        if x.2 != v {
+            assert(mark_of(after, x.2 as int) == mark_of(before, x.2 as int));
+        }
+    }
+}
+
+/// Taking one `y` out takes out no other edge and adds none.
+pub(super) proof fn lemma_removed(m: Multiset<Edge>, y: Edge)
+    ensures
+        forall|x: Edge| #[trigger] m.remove(y).count(x) <= m.count(x)
+            && (m.remove(y).count(x) < m.count(x) ==> x == y),
+{
+    assert forall|x: Edge| #[trigger] m.remove(y).count(x) <= m.count(x)
+        && (m.remove(y).count(x) < m.count(x) ==> x == y) by {
+        lemma_swapped(m, y, None, x);
+    }
+}
+
+/// Edges are joined as ever when none is added.
+pub(super) proof fn lemma_ends_same(m: Multiset<Edge>)
+    ensures
+        ends_from(m, m),
+{
+    assert forall|x: Edge| #[trigger] m.count(x) > 0 implies exists|v: Seq<u8>| #[trigger] m.count((x.0, x.1, x.2, v)) > 0 by {
+        assert(x == (x.0, x.1, x.2, x.3));
+    }
 }
 
 /// The store holds the graph whose nodes have `heads`: each node's buckets right, and apart.
@@ -529,11 +744,13 @@ pub(super) proof fn lemma_edit<M>(after: &Store<M>, before: &Store<M>, labels: &
         },
         forall|d: Direction| #[trigger] half(after, labels, edit(heads, n, i, b.head_of()), d).add(half_at(before, labels, heads, d, n, i))
             == half(before, labels, heads, d).add(half_at(after, labels, edit(heads, n, i, b.head_of()), d, n, i)),
+        marks_kept(after, before),
 {
     let was = bucket_at(before, heads, n, i);
     let w = width_at(labels, heads, n, i);
     Bucket::lemma_of(places(before, n)[i], heads[n][i]);
     b.lemma_edited_parts(after, before, n, was, w);
+    lemma_marks_changed(after, before, labels, heads, (n, i), b, was.set_in(before));
     lemma_grow(after, before, labels, heads, (n, i), b, set_at(before, heads, n, i));
 }
 
@@ -978,6 +1195,25 @@ proof fn lemma_swapped(m: Multiset<Edge>, x: Edge, y: Option<Edge>, z: Edge)
     }
 }
 
+/// An edge swapped for one between the same ends, or for none, joins ends the edges did.
+pub(super) proof fn lemma_ends_swapped(m: Multiset<Edge>, x: Edge, y: Option<Edge>)
+    requires
+        m.count(x) > 0,
+        y matches Some(y) ==> y.0 == x.0 && y.1 == x.1 && y.2 == x.2,
+    ensures
+        ends_from(swapped(m, x, y), m),
+{
+    assert forall|z: Edge| #[trigger] swapped(m, x, y).count(z) > 0
+        implies exists|v: Seq<u8>| #[trigger] m.count((z.0, z.1, z.2, v)) > 0 by {
+        lemma_swapped(m, x, y, z);
+        if y == Some(z) {
+            assert(m.count((x.0, x.1, x.2, x.3)) > 0);
+        } else {
+            assert(m.count((z.0, z.1, z.2, z.3)) > 0);
+        }
+    }
+}
+
 /// Sums that differ by a swap in one term differ by it.
 proof fn lemma_add_cancel(a: Multiset<Edge>, b: Multiset<Edge>, c: Multiset<Edge>, x: Edge, y: Option<Edge>)
     requires
@@ -1052,6 +1288,7 @@ pub(super) proof fn lemma_edit_edges<M>(
                 edge_of(at.0, heads[at.0][at.1].spec_key(), e), edge_opt(at.0, heads[at.0][at.1].spec_key(), f)),
         half(after, labels, edit(heads, at.0, at.1, b.head_of()), flip(heads[at.0][at.1].spec_key().direction_of()))
             == half(before, labels, heads, flip(heads[at.0][at.1].spec_key().direction_of())),
+        marks_kept(after, before),
 {
     let (n, i) = (at.0, at.1);
     let hs = edit(heads, n, i, b.head_of());
@@ -1247,6 +1484,7 @@ proof fn lemma_add_insert(a: Multiset<Edge>, b: Multiset<Edge>, c: Multiset<Edge
 
 /// Inserting `e` into node `n`'s bucket `i` keeps the graph sound and puts its edge into the
 /// half of the bucket's direction, the other half kept.
+#[verifier::spinoff_prover]
 pub(super) proof fn lemma_took<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, e: (u32, Seq<u8>))
     requires
         sound(before, labels, heads),
@@ -1271,6 +1509,7 @@ pub(super) proof fn lemma_took<M>(after: &Store<M>, before: &Store<M>, labels: &
         half(after, labels, edit(heads, at.0, at.1, b.head_of()), flip(heads[at.0][at.1].spec_key().direction_of()))
             == half(before, labels, heads, flip(heads[at.0][at.1].spec_key().direction_of())),
         stays(after, before, edit(heads, at.0, at.1, b.head_of()), heads, at.0, heads[at.0][at.1].spec_key()),
+    marks_kept(after, before),
 {
     let (n, i) = (at.0, at.1);
     let hs = edit(heads, n, i, b.head_of());
@@ -1281,6 +1520,7 @@ pub(super) proof fn lemma_took<M>(after: &Store<M>, before: &Store<M>, labels: &
     Bucket::lemma_of(places(before, n)[i], heads[n][i]);
     b.lemma_took_parts(after, before, n, was, w, e);
     let r = was.set_in(before) + b.set_in(after);
+    lemma_marks_changed(after, before, labels, heads, (n, i), b, r);
     assert forall|x: nat| #[trigger] r.contains(x) implies set_at(before, heads, n, i).contains(x) || !before.owned().contains_key(x) by {
         if b.set_in(after).contains(x) {
             assert(was.set_in(before).contains(x) || !before.owned().contains_key(x));
@@ -1313,7 +1553,7 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
         after.owned() == before.owned(),
         after.nodes() == before.nodes(),
         forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
-        forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.record_bytes(i) == before.record_bytes(i),
+        forall|i: int| 0 <= i < before.nodes() ==> same_front(#[trigger] after.record_bytes(i), before.record_bytes(i)),
     ensures
         sound(after, labels, heads),
         half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
@@ -1321,9 +1561,12 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
         forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] roomy_kept(after, before, heads, heads, m, j)
             && bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j),
 {
-    assert forall|m: int| 0 <= m < heads.len() implies places(after, m) == places(before, m) by {
-        assert(after.record_bytes(m) == before.record_bytes(m));
+    assert forall|m: int| 0 <= m < heads.len() implies #[trigger] places(after, m) == places(before, m)
+        && same_front(after.record_bytes(m), before.record_bytes(m)) by {
+        assert(same_front(after.record_bytes(m), before.record_bytes(m)));
         assert(after.spec_record_at(m) == before.spec_record_at(m));
+        assert(node_ok(before, labels, heads, m));
+        lemma_same_front(before.record_bytes(m), after.record_bytes(m), before.spec_record_at(m) as u64);
     }
     assert forall|m: int, j: int| is_at(heads, m, j) implies {
         &&& #[trigger] bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j)
@@ -1344,11 +1587,15 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
     }
     assert forall|m: int| 0 <= m < heads.len() implies #[trigger] node_ok(after, labels, heads, m) by {
         assert(node_ok(before, labels, heads, m));
-        assert(after.record_bytes(m) == before.record_bytes(m));
         assert(places(after, m) == places(before, m));
+        lemma_same_front(before.record_bytes(m), after.record_bytes(m), before.spec_record_at(m) as u64);
         assert forall|j: int| 0 <= j < heads[m].len() implies #[trigger] entry_ok(after, labels, m, heads[m], j) by {
             assert(entry_ok(before, labels, m, heads[m], j));
             assert(is_at(heads, m, j));
+            lemma_place(before, labels, m, heads[m], j);
+            if let Place::Record { from, slot, .. } = places(before, m)[j] {
+                assert(bytes_at(after, m, places(after, m)[j]) == bytes_at(before, m, places(before, m)[j]));
+            }
         }
         assert forall|j: int| 0 <= j < heads[m].len()
             implies #[trigger] bucket_at(after, heads, m, j).ok(after, m, width_at(labels, heads, m, j)) by {
@@ -1357,7 +1604,8 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
         lemma_tidy(after, labels, m, heads[m]);
     }
     assert forall|m: int, x: int| 0 <= m < heads.len() implies #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
-        assert(after.record_bytes(m) == before.record_bytes(m));
+        assert(node_ok(before, labels, heads, m));
+        lemma_same_front(before.record_bytes(m), after.record_bytes(m), before.spec_record_at(m) as u64);
     }
     assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] set_at(after, heads, m, j) == set_at(before, heads, m, j) by {}
     assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] roomy_kept(after, before, heads, heads, m, j)
@@ -1437,7 +1685,7 @@ pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, lab
         after.nodes() <= u32::MAX + 1,
         forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
         forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.record_bytes(i) == before.record_bytes(i),
-        after.record_bytes(before.nodes() as int).len() == crate::store::NODE_RECORD,
+        after.record_bytes(before.nodes() as int).len() == NODE_RECORD,
         crate::record::shape_of(after.record_bytes(before.nodes() as int)) == 0,
     ensures
         sound(after, labels, heads.push(Seq::empty())),
@@ -1698,7 +1946,14 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
         half(after, labels, heads.update(n, later), Direction::In) == half(before, labels, heads, Direction::In),
         stays(after, before, heads.update(n, later), heads, n, b.head_of().spec_key()),
         later[heads[n].len() as int].spec_key() == b.head_of().spec_key(),
+        marks_kept(after, before),
 {
+    assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m) by {
+        if m == n {
+            assert(node_ok(before, labels, heads, n));
+            assert(after.record_bytes(n).subrange(RECORD as int, NODE_RECORD as int)[0] == mark_of(after, n));
+        }
+    }
     let hs = heads.update(n, later);
     let k = heads[n].len() as int;
     let ca = contents(after, labels, n, later);

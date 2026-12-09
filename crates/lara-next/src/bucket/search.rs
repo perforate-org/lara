@@ -4,7 +4,8 @@
 //!
 //! Checked by Verus (`just verus-next`): [`lower_bound`] returns the first index of an ascending
 //! run whose target is not below the one sought, so an edge to that target, if the run has one,
-//! is at that index. [`word`] reads the target the store holds at an offset of the graph's.
+//! is at that index; [`upper_bound`] the first whose target is above it, so the last such edge
+//! is just before. [`word`] reads the target the store holds at an offset of the graph's.
 
 use crate::le;
 #[cfg(verus_keep_ghost)]
@@ -83,6 +84,50 @@ pub(super) fn lower_bound<M: Memory>(store: &Store<M>, at: u64, count: u32, targ
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|k: int| 0 <= k <= mid implies #[trigger] word_of(store, at + 4 * k) < target by {
+                    assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * mid));
+                }
+            }
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// The first index of the ascending run of `count` targets at `at` whose target is above
+/// `target`: just past the last edge to it, if the run has one.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(at as int, 4 * count),
+        at + 4 * count <= u64::MAX,
+        run_ascending(store, at as int, count as int),
+    ensures
+        r <= count,
+        forall|k: int| 0 <= k < r ==> #[trigger] word_of(store, at + 4 * k) <= target,
+        r < count ==> word_of(store, at + 4 * r) > target,
+))]
+pub(super) fn upper_bound<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
+    let (mut low, mut high) = (0, count);
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            store.wf(),
+            store.owns(at as int, 4 * count),
+            low <= high <= count,
+            at + 4 * count <= u64::MAX,
+            run_ascending(store, at as int, count as int),
+            forall|k: int| 0 <= k < low ==> #[trigger] word_of(store, at + 4 * k) <= target,
+            high < count ==> word_of(store, at + 4 * high) > target,
+        decreases high - low,
+    ))]
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if word(store, at + u64::from(mid) * 4) <= target {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|k: int| 0 <= k <= mid implies #[trigger] word_of(store, at + 4 * k) <= target by {
                     assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * mid));
                 }
             }

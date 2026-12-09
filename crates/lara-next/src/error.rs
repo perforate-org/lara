@@ -16,8 +16,14 @@ pub enum Error {
     AddressSpaceExhausted,
     /// Every node id is taken.
     NodeIdsExhausted,
-    /// An edge's end is not a node.
+    /// A node named is not in the graph.
     UnknownNode,
+    /// An edge's end is being deleted.
+    Deleting,
+    /// A node named is deleted.
+    Deleted,
+    /// A node was not being deleted ([`crate::Graph::begin_delete`]).
+    NotDeleting,
     /// A value is not as wide as its label declares.
     WrongWidth,
     /// A node has buckets of as many keys (label and direction) as it can.
@@ -58,7 +64,10 @@ impl fmt::Display for Error {
             Self::OutOfMemory(failed) => write!(f, "the memory could not grow: {failed}"),
             Self::AddressSpaceExhausted => f.write_str("the store's page ids are exhausted"),
             Self::NodeIdsExhausted => f.write_str("every node id is taken"),
-            Self::UnknownNode => f.write_str("an edge's end is not a node"),
+            Self::UnknownNode => f.write_str("a node is not in the graph"),
+            Self::Deleting => f.write_str("an edge's end is being deleted"),
+            Self::Deleted => f.write_str("a node is deleted"),
+            Self::NotDeleting => f.write_str("a node is not being deleted"),
             Self::WrongWidth => f.write_str("a value is not as wide as its label declares"),
             Self::TooManyKeys => f.write_str("a node has as many buckets as it can"),
             Self::BucketFull => f.write_str("a bucket can grow no more"),
