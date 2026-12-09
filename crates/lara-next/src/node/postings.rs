@@ -1,14 +1,14 @@
 //! Label postings: for each node label, the nodes that have it, rising.
 //!
-//! Node ids are cut into chunks of 65,536 (their high bits); a label keeps, for each chunk that
-//! has any of its nodes, a rising list of their low 16 bits ([`listed`](super::listed)). Every
+//! Node ids are cut into chunks of 32,768 (`n / 32768`); a label keeps, for each chunk that has
+//! any of its nodes, a rising list of their offsets in the chunk ([`listed`](super::listed)). Every
 //! page and extent is held aside, outside the bytes the graph's records own; the store's header
 //! names the root.
 //!
 //! ```text
-//! root page        512 directory page ids (u32), one per 128 labels; 0 where none is
-//! directory page   128 cells of 32 bytes: nodes with the label (u32), 4 table page ids (u32)
-//! table page       512 entries (u64), one per chunk: count (12 bits), class (4), offset / 16
+//! root page        1024 directory page ids (u32), one per 64 labels; 0 where none is
+//! directory page   64 cells of 64 bytes: nodes with the label (u32), 8 table page ids (u32)
+//! table page       512 entries (u64), one per chunk: count (16 bits), class (4), offset / 16
 //! list             a rising list of `count` u16 in an extent of the entry's class
 //! ```
 
@@ -33,7 +33,7 @@ use vstd::resource::Loc;
 
 /// Labels per directory page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const CELLS: u64 = 128;
+const CELLS: u64 = 64;
 
 /// Chunks per table page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -44,10 +44,10 @@ const ENTRIES: u64 = 512;
 pub(crate) struct Postings {
     /// The root page's offset, or 0 while no label has a node.
     root: u64,
-    /// The root (key -1), directory (`d`) and table (`512 + 4 l + t`) pages' tokens.
+    /// The root (key -1), directory (`d`) and table (`1024 + 8 l + t`) pages' tokens.
     #[cfg(verus_keep_ghost)]
     pages: Tracked<Map<int, Span>>,
-    /// Each list's token, by `2048 l + c`.
+    /// Each list's token, by `4096 l + c`.
     #[cfg(verus_keep_ghost)]
     lists: Tracked<Map<int, Span>>,
 }
@@ -67,27 +67,27 @@ pub(crate) open spec fn u64_in(bytes: Seq<u8>, i: int) -> u64 {
 
 /// How many values an entry's list holds.
 pub(crate) open spec fn count_of(e: u64) -> nat {
-    (e % 4096) as nat
+    (e % 65536) as nat
 }
 
 /// The class of an entry's extent.
 pub(crate) open spec fn class_of(e: u64) -> int {
-    ((e / 4096) % 16) as int
+    ((e / 65536) % 16) as int
 }
 
 /// The offset of an entry's extent.
 pub(crate) open spec fn at_of(e: u64) -> int {
-    (e / 65536) as int * 16
+    (e / 0x10_0000) as int * 16
 }
 
 /// The key of label `l`'s table page `t`.
 pub(crate) open spec fn table_key(l: int, t: int) -> int {
-    512 + 4 * l + t
+    1024 + 8 * l + t
 }
 
 /// The key of label `l`'s list of chunk `c`.
 pub(crate) open spec fn list_key(l: int, c: int) -> int {
-    2048 * l + c
+    4096 * l + c
 }
 
 /// Whether `span` is a page of authority `id` at page `page`.
@@ -110,7 +110,7 @@ impl Postings {
 
     /// Label `l`'s directory cell's slot `k`: its count (0) or a table page (1 to 4).
     pub(crate) closed spec fn cell(&self, l: int, k: int) -> u32 {
-        if self.dir_id(l / CELLS as int) == 0 { 0 } else { u32_in(self.pages@[l / CELLS as int].bytes(), 8 * (l % CELLS as int) + k) }
+        if self.dir_id(l / CELLS as int) == 0 { 0 } else { u32_in(self.pages@[l / CELLS as int].bytes(), 16 * (l % CELLS as int) + k) }
     }
 
     /// How many nodes have label `l`, as its cell says.
@@ -132,12 +132,12 @@ impl Postings {
 
     /// Whether node `n` has label `l`, as the postings say.
     pub(crate) open spec fn has(&self, l: int, n: int) -> bool {
-        self.chunk(l, n / 65536).contains((n % 65536) as u16)
+        self.chunk(l, n / 32768).contains((n % 32768) as u16)
     }
 
     /// The postings say what `other` says: the same lists and counts.
     pub(crate) open spec fn same_view(&self, other: &Self) -> bool {
-        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 2048 ==> #[trigger] self.chunk(l, c) == other.chunk(l, c)
+        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 ==> #[trigger] self.chunk(l, c) == other.chunk(l, c)
         &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] self.spec_count(l) == other.spec_count(l)
     }
 
@@ -186,9 +186,9 @@ impl Postings {
     pub(crate) closed spec fn wf<M>(&self, store: &Store<M>) -> bool {
         let id = store.id();
         &&& self.root_ok(id)
-        &&& forall|d: int| 0 <= d < 512 ==> #[trigger] self.dir_ok(id, d)
-        &&& forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 4 ==> #[trigger] self.table_ok(id, l, t)
-        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 2048 ==> #[trigger] self.list_ok(id, l, c)
+        &&& forall|d: int| 0 <= d < 1024 ==> #[trigger] self.dir_ok(id, d)
+        &&& forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 8 ==> #[trigger] self.table_ok(id, l, t)
+        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 ==> #[trigger] self.list_ok(id, l, c)
     }
 }
 
@@ -213,7 +213,7 @@ impl Postings {
         requires
             store.wf(),
             self.wf(store),
-            k < 8,
+            k < 16,
         ensures
             r == self.cell(label as int, k as int),
     ))]
@@ -230,12 +230,12 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.pages.borrow().tracked_borrow(d as int)));
-        store.read_aside(u64::from(dir) * 4096 + 4 * (8 * (u64::from(label) % CELLS) + k), &mut four);
+        store.read_aside(u64::from(dir) * 4096 + 4 * (16 * (u64::from(label) % CELLS) + k), &mut four);
         #[cfg(verus_keep_ghost)]
         proof! {
             let l = label as int;
             let bytes = self.pages@[d as int].bytes();
-            let i = 8 * (l % 128) + k;
+            let i = 16 * (l % 64) + k;
             assert(four@ =~= bytes.subrange(4 * i, 4 * i + 4));
             assert(window(four@, 0, 4) =~= four@);
         }
@@ -247,7 +247,7 @@ impl Postings {
         requires
             store.wf(),
             self.wf(store),
-            d < 512,
+            d < 1024,
         ensures
             r == self.dir_id(d as int),
     ))]
