@@ -18,7 +18,7 @@
 //!   inserting into the leaf [`entry_for`] names (lowering the first fence if the target is below
 //!   it), removing, keeping only some of a leaf's targets, and splitting a sorted leaf at its
 //!   middle with the upper half's least target as its fence keep the fences right;
-//! - `lemma_append_keeps`: a leaf of just a target past a leaf, listed after it with that target
+//! - `lemma_append_keeps`: a leaf of targets past a leaf, listed after it with the least of them
 //!   as its fence, keeps them right.
 //!
 //! The hub's code ties this model to its pages (`hub::model`).
@@ -223,29 +223,27 @@ pub(super) proof fn lemma_split_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k
     }
 }
 
-/// A leaf of just `t` listed after leaf `k`, with `t` as its fence, keeps the fences right when
-/// leaf `k`'s fence and targets are not above `t` and the next fence is above it.
-pub(super) proof fn lemma_append_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, t: u32)
+/// A leaf of targets `ts`, none below `t` nor above the fence after leaf `k`, listed after leaf
+/// `k` with `t` as its fence keeps the fences right when no target of leaf `k` is above `t`.
+pub(super) proof fn lemma_append_keeps(fences: Seq<u32>, leaves: Seq<Seq<u32>>, k: int, t: u32, ts: Seq<u32>)
     requires
         fenced(fences, leaves),
         0 <= k < leaves.len(),
         fences[k] <= t,
         forall|x: u32| #[trigger] leaves[k].contains(x) ==> x <= t,
-        k + 1 < fences.len() ==> t < fences[k + 1],
+        k + 1 < fences.len() ==> t <= fences[k + 1],
+        forall|x: u32| #[trigger] ts.contains(x) ==> t <= x && (k + 1 < fences.len() ==> x <= fences[k + 1]),
     ensures
-        fenced(fences.insert(k + 1, t), leaves.insert(k + 1, seq![t])),
+        fenced(fences.insert(k + 1, t), leaves.insert(k + 1, ts)),
 {
     let f = fences.insert(k + 1, t);
-    let l = leaves.insert(k + 1, seq![t]);
+    let l = leaves.insert(k + 1, ts);
     lemma_fence_inserted(fences, k, t);
     assert forall|j: int, x: u32| 0 <= j < l.len() && #[trigger] l[j].contains(x) implies {
         &&& f[j] <= x
         &&& (j + 1 < f.len() ==> x <= f[j + 1])
     } by {
-        if j == k + 1 {
-            let p = choose|p: int| 0 <= p < l[j].len() && l[j][p] == x;
-            assert(x == t);
-        } else {
+        if j != k + 1 {
             let o = if j <= k { j } else { j - 1 };
             assert(l[j] == leaves[o]);
             assert(leaves[o].contains(x));

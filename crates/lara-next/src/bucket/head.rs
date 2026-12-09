@@ -411,8 +411,19 @@ impl Head {
             self.fits(slot),
             self.laid(slot, width),
             self.held(slot, width) == Held::empty(self.spec_key()),
+            self.is_inline(),
+            self.holds_inline(0),
     {
         self.lemma_empty(slot, width);
+    }
+
+    /// An empty bucket's head is inline and counts no edges.
+    pub(in crate::bucket) proof fn lemma_blank_inline(self)
+        requires
+            self.blank(),
+        ensures
+            self.tier matches Tier::Inline { count, .. } && count == 0,
+    {
     }
 
     /// The empty head of `key` fits and is laid out in any slot, and holds nothing.
@@ -583,6 +594,16 @@ proof fn lemma_u40_take(x: u64)
     assert(u64_bytes(x).take(5) + seq![0u8, 0, 0] =~= u64_bytes(x)) by {
         assert(u64_bytes(x) =~= u64_bytes(x).take(5) + u64_bytes(x).skip(5));
     }
+}
+
+/// A blank head holds nothing, in any slot and of any width.
+pub(crate) broadcast proof fn lemma_blank_held(h: Head, slot: Slot, width: Width)
+    requires
+        h.blank(),
+    ensures
+        #[trigger] h.held(slot, width) == Held::empty(h.spec_key()),
+{
+    h.lemma_blank(slot, width);
 }
 
 } // verus!

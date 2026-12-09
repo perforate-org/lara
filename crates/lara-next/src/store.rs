@@ -25,8 +25,8 @@ use header::field;
 use lara_graph::Memory;
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
-pub(crate) use pages::PageId;
-use pages::{MAX_PAGES, Pages};
+use pages::Pages;
+pub(crate) use pages::{MAX_PAGES, PageId};
 pub(crate) use slabs::Class;
 #[cfg(verus_keep_ghost)]
 pub(crate) use slabs::SLAB_CLASSES;

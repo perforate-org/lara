@@ -131,6 +131,7 @@ pub(super) proof fn lemma_one_down(e: u64)
 }
 
 /// One more offset in an entry: the same class and extent.
+#[verifier::spinoff_prover]
 proof fn lemma_one_up(e: u64)
     requires
         count_of(e) < 65535,

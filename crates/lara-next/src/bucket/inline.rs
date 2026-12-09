@@ -703,8 +703,11 @@ impl Bucket {
                     requires count < room / (4 + w), w >= 0, room >= 0;
             }
             #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(node), Ghost(width));
-            self.add_inline(store, target, value);
+            proof_with!(Ghost(width));
+            self.put_inline(target, value);
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node));
+            self.save(store);
             #[cfg(verus_keep_ghost)]
             proof! {
                 self.head.lemma_inline(self.place.slot_of(), width);
@@ -730,11 +733,10 @@ impl Bucket {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
-    /// Inserts `target` and `value` in order into an inline bucket with room for one more edge.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+    /// Inserts `target` and `value` in order into the head of an inline bucket with room for
+    /// one more edge, leaving it unsaved.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(width): Ghost<Width>
         requires
-            old(store).wf(),
-            sits(old(store), node, old(self).place_of()),
             width.size() <= MAX_WIDTH,
             value@.len() == width.size(),
             old(self).head_of().fits(old(self).place_of().slot_of()),
@@ -745,13 +747,13 @@ impl Bucket {
             final(self).head_of().spec_key() == old(self).head_of().spec_key(),
             final(self).head_of().fits(final(self).place_of().slot_of()),
             final(self).head_of().laid(final(self).place_of().slot_of(), width),
-            final(self).head_of().tier is Inline,
-            saved(final(store), old(store), node, *final(self)),
+            final(self).head_of().tier matches Tier::Inline { count, .. }
+                && old(self).head_of().tier matches Tier::Inline { count: was, .. } && count == was + 1,
             final(self).edges_of(width).to_multiset()
                 == old(self).edges_of(width).to_multiset().insert((target, value@)),
             sorted(old(self).edges_of(width)) ==> sorted(final(self).edges_of(width)),
     ))]
-    fn add_inline<M: Memory>(&mut self, store: &mut Store<M>, target: u32, value: &[u8]) {
+    pub(super) fn put_inline(&mut self, target: u32, value: &[u8]) {
         let (count, data) = match self.head.tier {
             Tier::Inline { count, data } => (count, data),
             Tier::Array { .. } | Tier::Hub { .. } => return,
@@ -781,9 +783,6 @@ impl Bucket {
             }
             lemma_added(was, self.head, slot, width, at as int, (target, value@));
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node));
-        self.save(store);
     }
 
     /// Moves the inline edges and the new one, in order, to an array in a new extent.

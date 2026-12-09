@@ -36,6 +36,8 @@ pub enum Error {
     LabelInUse,
     /// The graph's bytes are not what it wrote.
     Corrupt,
+    /// A node already has a bucket the load would fill: a bucket of the label in the direction.
+    NotEmpty,
 }
 
 /// Why [`crate::Graph::add_edges`] stopped: the edge at `index` failed with `error`, and the
@@ -135,6 +137,7 @@ impl fmt::Display for Error {
             Self::TooManyLabels => f.write_str("a node would have more than 2047 labels"),
             Self::LabelInUse => f.write_str("edges of the label were added with another width"),
             Self::Corrupt => f.write_str("the graph's bytes are not what it wrote"),
+            Self::NotEmpty => f.write_str("a node already has edges of a label the load adds"),
         }
     }
 }

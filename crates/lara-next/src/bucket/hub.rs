@@ -32,6 +32,7 @@
 mod branch;
 #[cfg(verus_keep_ghost)]
 mod edits;
+mod fill;
 mod grow;
 #[cfg(verus_keep_ghost)]
 mod held;
@@ -95,6 +96,8 @@ use branch::*;
 pub(super) use edits::lemma_tail_named;
 #[cfg(verus_keep_ghost)]
 use edits::*;
+#[cfg(verus_keep_ghost)]
+pub(super) use fill::{hub_fits, leaves_for};
 #[cfg(verus_keep_ghost)]
 use grow::*;
 use grow::{insert_in_hub, new_hub};
@@ -852,6 +855,12 @@ impl Bucket {
             hub_roomy(final(store), final(self).head_of()),
             hub_edges_of(final(store), final(self).head_of(), width as int)
                 == array_edges(old(store), old(self).head_of(), width as int),
+            final(self).head_of().tier matches Tier::Hub { count, directory } && {
+                &&& level_of(word_of(final(store), directory as int)) == 0
+                &&& hub_leaves(final(store), directory as int).len() == 1
+                &&& hub_leaves(final(store), directory as int)[0].sorted == count
+                &&& hub_leaves(final(store), directory as int)[0].tail == 0
+            },
             final(store).wf(),
             final(store).id() == old(store).id(),
             final(store).spare() + 2 >= old(store).spare(),

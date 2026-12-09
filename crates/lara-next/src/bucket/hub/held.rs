@@ -334,6 +334,8 @@ pub(in crate::bucket) proof fn lemma_hub_given<M>(after: &Store<M>, before: &Sto
         hub_ok(after, hub.0, hub.1, hub.2),
         hub_pages(after, hub.0) == hub_pages(before, hub.0),
         hub_edges(after, hub.0, hub.2) == hub_edges(before, hub.0, hub.2),
+        hub_leaves(after, hub.0) == hub_leaves(before, hub.0),
+        word_of(after, hub.0) == word_of(before, hub.0),
 {
     let pages = hub_pages(before, hub.0);
     lemma_pages_placed(before, hub.0);
