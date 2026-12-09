@@ -1618,7 +1618,7 @@ impl<M: Memory> Graph<M> {
 mod batch;
 mod between;
 #[cfg(verus_keep_ghost)]
-pub use between::{between, without};
+pub use between::{between, unjoined, without};
 mod delete;
 #[cfg(verus_keep_ghost)]
 pub use delete::{none_at, shrunk_at};
