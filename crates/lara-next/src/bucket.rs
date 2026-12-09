@@ -76,9 +76,15 @@ const DIRECTORY_HEADER: u64 = 4;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const ENTRY: u64 = 12;
 
-/// The most entries a directory (or root) lists.
+/// The most entries a directory (or root) lists: as many as fill a page.
+#[cfg(not(test))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const DIRECTORY_MAX: u32 = 341;
+
+/// The most entries a directory (or root) lists in tests: few, so that hubs of thousands of edges
+/// reach every level.
+#[cfg(test)]
+const DIRECTORY_MAX: u32 = 16;
 
 /// The pages one edge's two halves can take at most: per half, two for its list of heads and
 /// six for the insert ([`Bucket::insert`]).

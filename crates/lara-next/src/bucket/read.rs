@@ -19,10 +19,10 @@ use super::hub::lemma_tail_named;
 use super::hub::{self, Entry};
 #[cfg(verus_keep_ghost)]
 use super::hub::{
-    directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_edges_of, hub_fences,
-    hub_held, hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_edges, leaf_ok, lemma_directory,
-    lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root,
-    lemma_tables, lemma_upper, level_of, root_base, roots, tables, count_of,
+    count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_edges_of,
+    hub_fences, hub_held, hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_edges, leaf_ok,
+    lemma_directory, lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays,
+    lemma_leaf_word, lemma_root, lemma_tables, lemma_upper, level_of, root_base, roots, tables,
 };
 use super::merge;
 #[cfg(verus_keep_ghost)]
@@ -54,6 +54,8 @@ use lara_graph::Memory;
 use vstd::prelude::*;
 
 pub(crate) mod first;
+#[cfg(verus_keep_ghost)]
+mod walk;
 
 /// Where a chunk's targets start in the read buffer, after a directory's entries.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -271,186 +273,6 @@ impl Cursor {
     }
 }
 
-impl Cursor {
-    /// The edges a hub's head counts.
-    spec fn hub_count(self) -> int {
-        match self.bucket.head_of().tier {
-            Tier::Hub { count, .. } => count as int,
-            _ => 0,
-        }
-    }
-
-    /// A cursor through a hub reads a right hub: its directory is the hub's and lists the
-    /// hub's leaves from where the cursor's directory starts, and those before the cursor and
-    /// after it are the hub's too.
-    proof fn lemma_hub<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-            self.bucket.head_of().tier is Hub,
-        ensures
-            hub_ok(store, self.top(), self.hub_count(), width.size() as int),
-            ({
-                let ts = tables(store, self.top());
-                let n = self.leaves as int;
-                let d = self.directory as int;
-                let k = self.at(store);
-                &&& 0 <= k < ts.len()
-                &&& flat_at(ts, ts.len() as int) == hub_leaves(store, self.top()).len()
-                &&& flat_at(ts, k + 1) == flat_at(ts, k) + n
-                &&& flat_at(ts, k) + n <= hub_leaves(store, self.top()).len()
-                &&& store.owns(d, DIRECTORY_HEADER + ENTRY * n)
-                &&& forall|l: int| 0 <= l < n ==> #[trigger] hub_leaves(store, self.top())[flat_at(ts, k) + l]
-                    == entry_in(store, d, l)
-            }),
-            self.left(store) >= 0,
-    {
-        assert(hub_held(store, self.bucket.head_of(), width.size() as int));
-        lemma_tables(store, self.top(), self.hub_count(), width.size() as int);
-        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.at(store));
-    }
-
-    /// A cursor past a hub's last directory's last leaf has handed out the hub's edges.
-    proof fn lemma_hub_done<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-            self.bucket.head_of().tier is Hub,
-            self.leaf == self.leaves,
-            self.root + 1 >= self.roots,
-            self.upper + 1 >= self.uppers,
-        ensures
-            self.done(store, width) == bucket_edges(store, self.bucket, width),
-    {
-        self.lemma_hub(store, node, width, buf);
-        let (top, w) = (self.top(), width.size() as int);
-        lemma_tables(store, top, self.hub_count(), w);
-        if level_of(word_of(store, top)) >= 1 {
-            lemma_root(store, top, self.hub_count(), w, self.upper as int);
-        }
-        assert(self.at(store) == tables(store, top).len() - 1);
-        let runs = leaf_runs(store, self.top(), w);
-        assert(runs.take(runs.len() as int) =~= runs);
-        assert(runs =~= hub_leaves(store, self.top()).map_values(|e: Entry| leaf_edges(store, e, w)));
-    }
-
-    /// A cursor has handed out no more edges than its bucket holds.
-    proof fn lemma_done_bounded<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-        ensures
-            self.done(store, width).len() <= bucket_edges(store, self.bucket, width).len(),
-    {
-        if self.bucket.head_of().tier is Hub {
-            self.lemma_hub(store, node, width, buf);
-            let w = width.size() as int;
-            let runs = leaf_runs(store, self.top(), w);
-            assert(runs =~= hub_leaves(store, self.top()).map_values(|e: Entry| leaf_edges(store, e, w)));
-            lemma_flat_prefix(runs, self.pos(store));
-        }
-    }
-
-    /// The entry a cursor through a hub reads next from the buffer is the hub's leaf at its
-    /// position, a right one.
-    proof fn lemma_entry<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-            self.bucket.head_of().tier is Hub,
-            self.leaf < self.leaves,
-        ensures
-            0 <= self.pos(store) < hub_leaves(store, self.top()).len(),
-            ENTRY * self.leaf + ENTRY <= ENTRY * self.leaves <= TARGETS,
-            entry_of(window(buf, ENTRY * self.leaf, ENTRY as int)) == hub_leaves(store, self.top())[self.pos(store)],
-            leaf_ok(store, hub_leaves(store, self.top())[self.pos(store)], width.size() as int),
-    {
-        self.lemma_hub(store, node, width, buf);
-        let ts = tables(store, self.top());
-        let d = self.directory as int;
-        let l = self.leaf as int;
-        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.at(store));
-        assert(directory_ok(store, d));
-        assert(ENTRY * l + ENTRY <= ENTRY * self.leaves <= TARGETS);
-        assert(window(buf, ENTRY * l, ENTRY as int)
-            =~= bytes_of(store.owned(), entry_spec(d, l) as nat, ENTRY as nat)) by {
-            assert(window(buf, ENTRY * l, ENTRY as int)
-                =~= buf.subrange(0, ENTRY * self.leaves).subrange(ENTRY * l, ENTRY * l + ENTRY));
-        }
-        assert(hub_leaves(store, self.top())[flat_at(ts, self.at(store)) + l] == entry_in(store, d, l));
-    }
-
-    /// A cursor through a hub past its directory's last leaf but not the hub's has a next
-    /// directory: the next entry of its root, or the first of the next root.
-    proof fn lemma_next_directory<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-            self.bucket.head_of().tier is Hub,
-            self.leaf == self.leaves,
-            self.root + 1 < self.roots || self.upper + 1 < self.uppers,
-        ensures
-            level_of(word_of(store, self.top())) >= 1,
-            self.root + 1 < self.roots ==> store.owns(entry_spec(self.page as int, self.root + 1), ENTRY as int)
-                && entry_spec(self.page as int, self.root + 1) + ENTRY <= u64::MAX,
-            self.root + 1 >= self.roots ==> {
-                &&& level_of(word_of(store, self.top())) == 2
-                &&& store.owns(entry_spec(self.top(), self.upper + 1), ENTRY as int)
-                &&& entry_spec(self.top(), self.upper + 1) + ENTRY <= u64::MAX
-                &&& entry_in(store, self.top(), self.upper + 1).leaf == roots(store, self.top())[self.upper + 1]
-                &&& store.owns(roots(store, self.top())[self.upper + 1], 4)
-            },
-    {
-        self.lemma_hub(store, node, width, buf);
-        let (top, count, w) = (self.top(), self.hub_count(), width.size() as int);
-        lemma_tables(store, top, count, w);
-        lemma_root(store, top, count, w, self.upper as int);
-        if self.root + 1 >= self.roots {
-            lemma_upper(store, top, count, w);
-            lemma_root(store, top, count, w, self.upper + 1);
-            assert forall|a: nat| roots(store, top)[self.upper + 1] <= a < roots(store, top)[self.upper + 1] + 4
-                implies #[trigger] store.owned().dom().contains(a) by {}
-        }
-    }
-
-    /// A cursor moved on to the next directory's root and index (from `prev`, past its
-    /// directory's last leaf) stands at the next directory, which its root lists.
-    proof fn lemma_moved<M>(prev: Self, next: Self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            prev.wf(store, node, width, buf),
-            prev.bucket.head_of().tier is Hub,
-            prev.leaf == prev.leaves,
-            prev.root + 1 < prev.roots || prev.upper + 1 < prev.uppers,
-            next.bucket == prev.bucket,
-            if prev.root + 1 < prev.roots {
-                next.page == prev.page && next.root == prev.root + 1 && next.roots == prev.roots
-                    && next.upper == prev.upper && next.uppers == prev.uppers
-            } else {
-                &&& next.upper == prev.upper + 1
-                &&& next.uppers == prev.uppers
-                &&& next.page == entry_in(store, prev.top(), prev.upper + 1).leaf
-                &&& next.roots == count_of(word_of(store, next.page as int))
-                &&& next.root == 0
-            },
-        ensures
-            next.at(store) == prev.at(store) + 1,
-            next.root < next.roots,
-            next.upper < next.uppers,
-            next.uppers == roots(store, next.top()).len(),
-            next.page == roots(store, next.top())[next.upper as int],
-            next.roots == count_of(word_of(store, next.page as int)),
-            level_of(word_of(store, next.top())) >= 1,
-            0 <= next.at(store) < tables(store, next.top()).len(),
-            store.owns(entry_spec(next.page as int, next.root as int), ENTRY as int),
-            entry_spec(next.page as int, next.root as int) + ENTRY <= u64::MAX,
-            entry_in(store, next.page as int, next.root as int).leaf == directory_of(store, next.top(), next.at(store)),
-    {
-        prev.lemma_next_directory(store, node, width, buf);
-        prev.lemma_hub(store, node, width, buf);
-        let (top, count, w) = (prev.top(), prev.hub_count(), width.size() as int);
-        lemma_tables(store, top, count, w);
-        lemma_root(store, top, count, w, prev.upper as int);
-        lemma_root(store, top, count, w, next.upper as int);
-        if prev.root + 1 >= prev.roots {
-            lemma_upper(store, top, count, w);
-        }
-    }
-}
 
 /// The edges after `done`, a chunk of `len` in `buf`, extend it to `after`.
 spec fn extended(buf: Seq<u8>, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u8>)>, len: int, values: Values) -> bool {

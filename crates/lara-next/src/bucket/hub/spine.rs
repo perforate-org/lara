@@ -3,8 +3,8 @@
 //! one, whose first fence it keeps, keeps the roots right.
 
 use super::model::*;
-use super::{Entry, Path};
 use super::shape::lemma_directory_kept;
+use super::{Entry, Path};
 use crate::bucket::fence::{fence_of, fences_ascend};
 use crate::bucket::search::word_of;
 use crate::store::Store;

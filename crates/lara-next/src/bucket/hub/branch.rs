@@ -2,17 +2,20 @@
 //! a new directory listed after it in the root. The hub keeps its roots, leaves, edges and
 //! fences, and grows by the new page.
 
+use super::Path;
 use super::lift::{
-    entries_ascend, lemma_ascend, lemma_fine, lemma_fresh_apart, lemma_grown_in, lemma_kept_off_two,
-    lemma_listing_insert, lemma_listing_kept, lemma_page_beside, lemma_rebuilt,
+    entries_ascend, lemma_ascend, lemma_fine, lemma_fresh_apart, lemma_grown_in,
+    lemma_kept_off_two, lemma_listing_insert, lemma_listing_kept, lemma_page_beside, lemma_rebuilt,
 };
 use super::model::*;
-use super::regroup::{cut_off, cut_tables, lemma_cut_off, lemma_pages_apart, listing};
+use super::regroup::{
+    cut_off, cut_tables, lemma_cut_off, lemma_kept_page, lemma_pages_apart, lemma_path_moved,
+    lemma_regrouped, lemma_root_grown, listing, path_moved, regrouped, root_grown,
+};
 use super::shape::*;
-use super::Path;
+use crate::bucket::DIRECTORY_MAX;
 use crate::bucket::fence::fenced;
 use crate::bucket::search::word_of;
-use crate::bucket::DIRECTORY_MAX;
 use crate::store::{PAGE, Store};
 use vstd::prelude::*;
 
@@ -601,6 +604,93 @@ pub(super) proof fn lemma_branch_path<M>(after: &Store<M>, before: &Store<M>, hu
 /// The page of the root over `path`'s directory.
 pub(super) open spec fn p_of(path: Path) -> int {
     path.root.unwrap().0 as int
+}
+
+/// After the directory of `path` is cut ([`cut_off`]), its root is the graph's and lists as many
+/// as it did.
+pub(super) proof fn lemma_cut_root<M>(cut: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+    requires
+        cut_off(cut, before, hub, path, m),
+        path.root is Some,
+    ensures
+        page_ok(cut, path.root.unwrap().0 as int),
+        count_of(word_of(cut, path.root.unwrap().0 as int)) == path.root.unwrap().2,
+{
+    let (top, count, w) = hub;
+    let u = path_u(path);
+    let root = path.root.unwrap().0 as int;
+    lemma_cut_off(cut, before, hub, path, m);
+    lemma_pages(before, top, count, w);
+    lemma_tables(before, top, count, w);
+    lemma_root(before, top, count, w, u);
+    let i = if level_of(word_of(before, top)) == 2 { 1 + u } else { 0 };
+    assert(hub_pages(before, top)[i] == root);
+    assert(hub_pages(before, top)[dir_at(before, top, path_r(before, top, path))] == path.directory);
+    assert(hub_pages(before, top)[i] != path.directory);
+    lemma_page_ok(before, top, count, w, i);
+    lemma_kept_page(cut, before, root);
+    lemma_directory_kept(cut, before, root);
+}
+
+/// The directory of `path` cut ([`cut_off`]) and its upper half listed after it in its root
+/// (`after`) leave the hub [`branched`] under a level-2 top, or else [`regrouped`].
+pub(super) proof fn lemma_half_listed<M>(after: &Store<M>, cut: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+    requires
+        cut_off(cut, before, hub, path, m),
+        path.root is Some,
+        path.root.unwrap().2 < DIRECTORY_MAX,
+        only_page(after, cut, path.root.unwrap().0 as int),
+        table(after, path.root.unwrap().0 as int) == table(cut, path.root.unwrap().0 as int).insert(
+            path.root.unwrap().1 + 1, listing(m, word_of(cut, entry_spec(m, 0)))),
+        level_of(word_of(after, path.root.unwrap().0 as int)) == 1,
+    ensures
+        level_of(word_of(before, hub.0)) == 2 ==> branched(after, before, hub, path, m),
+        level_of(word_of(before, hub.0)) != 2 ==> regrouped(after, before, hub,
+            (path_r(before, hub.0, path), (path.leaves / 2) as int), (hub.0, m)),
+{
+    if level_of(word_of(before, hub.0)) == 2 {
+        lemma_branch_made(after, cut, before, hub, path, m);
+    } else {
+        lemma_tables(before, hub.0, hub.1, hub.2);
+        lemma_root(before, hub.0, hub.1, hub.2, 0);
+        lemma_cut_root(cut, before, hub, path, m);
+        assert(table(cut, hub.0).len() == count_of(word_of(cut, hub.0)));
+        assert(root_grown(after, cut, before, hub, path, m));
+        lemma_root_grown(after, cut, before, hub, path, m);
+    }
+}
+
+/// A hub [`branched`] or [`regrouped`], with the path to the leaf moved to match, is right, holds
+/// the same leaves, edges and fences, and grew; the path leads to the same leaf.
+pub(super) proof fn lemma_split_done<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (int, int), pages: (int, int), path: Path, new: Path)
+    requires
+        path_ok(before, hub.0, path),
+        at.0 == path_r(before, hub.0, path),
+        level_of(word_of(before, hub.0)) == 2 ==> branched(after, before, hub, path, pages.1)
+            && path_branched(path, new, pages.1),
+        level_of(word_of(before, hub.0)) != 2 ==> regrouped(after, before, hub, at, pages)
+            && path_moved(after, path, new, at, pages),
+    ensures
+        ({
+            let top = if level_of(word_of(before, hub.0)) == 2 { hub.0 } else { pages.0 };
+            &&& hub_ok(after, top, hub.1, hub.2)
+            &&& hub_leaves(after, top) == hub_leaves(before, hub.0)
+            &&& hub_edges(after, top, hub.2) == hub_edges(before, hub.0, hub.2)
+            &&& hub_fences(after, top) == hub_fences(before, hub.0)
+            &&& hub_grown(after, before, (top, hub.0))
+            &&& path_ok(after, top, new)
+            &&& path_pos(after, top, new) == path_pos(before, hub.0, path)
+            &&& new.leaves < path.leaves
+            &&& entry_in(after, new.directory as int, new.leaf as int) == entry_in(before, path.directory as int, path.leaf as int)
+        }),
+{
+    if level_of(word_of(before, hub.0)) == 2 {
+        lemma_branched(after, before, hub, path, pages.1);
+        lemma_branch_path(after, before, hub, pages.1, path, new);
+    } else {
+        lemma_regrouped(after, before, hub, at, pages);
+        lemma_path_moved(after, before, hub, at, pages, path, new);
+    }
 }
 
 } // verus!

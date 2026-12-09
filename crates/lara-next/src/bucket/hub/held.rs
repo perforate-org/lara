@@ -3,8 +3,8 @@
 
 use super::model::*;
 use super::regroup;
-use super::spine;
 use super::shape::*;
+use super::spine;
 use super::{Entry, Path};
 use crate::bucket::head::FULL;
 use crate::bucket::search::word_of;

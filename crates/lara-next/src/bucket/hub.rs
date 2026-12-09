@@ -9,8 +9,10 @@
 //! it.
 //!
 //! A directory lists up to [`DIRECTORY_MAX`] leaves. When one fills, it splits in half under a
-//! root page, which lists directories the same way (each with the fence of its first leaf); a
-//! directory page's third byte is its level, 0 for leaves and 1 for directories.
+//! root page, which lists directories the same way (each with the fence of its first leaf). When
+//! a root fills, it splits in half under a top page, which lists roots the same way; the hub is
+//! full when its top is. A directory page's third byte is its level: 0 for leaves, 1 for
+//! directories, 2 for roots.
 //!
 //! # Proof
 //!
@@ -21,8 +23,9 @@
 //! `remove_in_leaf` keep the hub right and add, keep or remove one edge of the multiset, touching
 //! only the hub's pages (`edits`). Inserting an edge (`grow`), with the room it may make first
 //! (splitting a leaf or appending one, `shape`; splitting a directory under a root, made when
-//! there is none, `regroup`), keeps the hub right, adds the edge to the multiset, and only grows
-//! the hub by pages that held nothing. Not yet checked: making a hub, and the bucket's insert and
+//! there is none, `regroup`, or under a root of a top, `branch`; splitting a root under a top,
+//! made when there is none, `lift`), keeps the hub right, adds the edge to the multiset, and only
+//! grows the hub by pages that held nothing. Not yet checked: making a hub, and the bucket's insert and
 //! remove that drive these.
 
 #[cfg(verus_keep_ghost)]
@@ -87,6 +90,8 @@ use crate::store::{PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 #[cfg(verus_keep_ghost)]
+use branch::*;
+#[cfg(verus_keep_ghost)]
 pub(super) use edits::lemma_tail_named;
 #[cfg(verus_keep_ghost)]
 use edits::*;
@@ -102,13 +107,15 @@ pub(super) use held::{
 };
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
+use lift::*;
+#[cfg(verus_keep_ghost)]
 use model::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use model::{
-    directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_fences, hub_leaves,
-    hub_ok, hub_targets, leaf_arrays, leaf_cap_of, leaf_edges, leaf_ok, lemma_directory,
-    lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root,
-    lemma_tables, lemma_upper, level_of, root_base, roots, tables, count_of,
+    count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_fences,
+    hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_cap_of, leaf_edges, leaf_ok,
+    lemma_directory, lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays,
+    lemma_leaf_word, lemma_root, lemma_tables, lemma_upper, level_of, root_base, roots, tables,
 };
 #[cfg(verus_keep_ghost)]
 use regroup::*;
@@ -116,10 +123,6 @@ use regroup::*;
 use shape::*;
 #[cfg(verus_keep_ghost)]
 use spine::*;
-#[cfg(verus_keep_ghost)]
-use lift::*;
-#[cfg(verus_keep_ghost)]
-use branch::*;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -283,7 +286,11 @@ impl Path {
                 lemma_root(store, top as int, count, width, match upper { None => 0, Some(y) => y.1 as int });
             }
             let r = entry_for(store, page, listed, target);
-            (upper, Some((page, r, listed)), Entry::read(store, page, r).leaf)
+            (
+                upper,
+                Some((page, r, listed)),
+                Entry::read(store, page, r).leaf,
+            )
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {

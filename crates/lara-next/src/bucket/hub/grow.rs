@@ -305,23 +305,22 @@ fn make_room<M: Memory>(
         let ghost before = *store;
         let ghost top0 = top as int;
     }
-    let mut top = top;
-    let mut path = path;
     let full = match path.root {
         Some((_, _, listed)) => listed == DIRECTORY_MAX,
         None => false,
     };
-    if full {
+    let lifted = if full {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(count), Ghost(width));
-        let cut = split_root(store, scratch, top, path);
-        top = cut.0;
-        path = cut.1;
-    }
+        split_root(store, scratch, top, path)
+    } else {
+        (top, path)
+    };
+    let path = lifted.1;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost mid = *store;
-        let ghost t = top as int;
+        let ghost t = lifted.0 as int;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -580,6 +579,84 @@ fn make_root<M: Memory>(
     root
 }
 
+/// Puts a level-2 top over the root of `path` when the hub has none; returns the hub's top and
+/// the path to the same leaf.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1,
+        old(scratch).ready(),
+        hub_ok(old(store), top as int, count, width),
+        path_ok(old(store), top as int, path),
+        path.root is Some,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 1 >= old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), r.0 as int, count, width),
+        hub_leaves(final(store), r.0 as int) == hub_leaves(old(store), top as int),
+        hub_edges(final(store), r.0 as int, width) == hub_edges(old(store), top as int, width),
+        hub_fences(final(store), r.0 as int) == hub_fences(old(store), top as int),
+        hub_grown(final(store), old(store), (r.0 as int, top as int)),
+        level_of(word_of(final(store), r.0 as int)) == 2,
+        level_of(word_of(old(store), top as int)) <= 1 || count_of(word_of(old(store), top as int)) < DIRECTORY_MAX
+            ==> count_of(word_of(final(store), r.0 as int)) < DIRECTORY_MAX,
+        path_ok(final(store), r.0 as int, r.1),
+        path_pos(final(store), r.0 as int, r.1) == path_pos(old(store), top as int, path),
+        r.1.upper is Some,
+        r.1.root == path.root,
+        r.1.directory == path.directory,
+        r.1.leaves == path.leaves,
+        r.1.leaf == path.leaf,
+        entry_in(final(store), r.1.directory as int, r.1.leaf as int) == entry_in(old(store), path.directory as int, path.leaf as int),
+))]
+fn lift_top<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    top: u64,
+    path: Path,
+) -> (u64, Path) {
+    if path.upper.is_some() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_frame_grown(store, store, top as int);
+            lemma_tables(store, top as int, count, width);
+        }
+        return (top, path);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost hub = (top as int, count, width);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_pages(store, top as int, count, width);
+        lemma_page_ok(store, top as int, count, width, 0);
+        store.lemma_bounded(top as int, PAGE as int);
+    }
+    let first = Entry {
+        fence: 0,
+        leaf: top,
+        sorted: 0,
+        tail: 0,
+    };
+    let up = start_page(store, scratch, 2, &first);
+    let under = Path {
+        upper: Some((up, 0, 1)),
+        ..path
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(lifted(store, old(store), hub, up as int));
+        lemma_lifted(store, old(store), hub, up as int);
+        lemma_lifted_path(store, old(store), hub, up as int, path, under);
+    }
+    (up, under)
+}
+
 /// Cuts the full root of `path` in half, the upper half moving to a new root listed after it in
 /// the hub's top, which is put over the root first when there is none; returns the hub's top and
 /// the path to the same leaf.
@@ -624,33 +701,13 @@ fn split_root<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost before = *store;
-        let ghost hub = (top as int, count, width);
+        let ghost top0 = top as int;
     }
-    let mut top = top;
-    let mut path = path;
-    if path.upper.is_none() {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_pages(&before, top as int, count, width);
-            lemma_page_ok(&before, top as int, count, width, 0);
-            store.lemma_bounded(top as int, PAGE as int);
-        }
-        let first = Entry {
-            fence: 0,
-            leaf: top,
-            sorted: 0,
-            tail: 0,
-        };
-        let up = start_page(store, scratch, 2, &first);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(lifted(store, &before, hub, up as int));
-            lemma_lifted(store, &before, hub, up as int);
-            lemma_lifted_path(store, &before, hub, up as int, path, Path { upper: Some((up, 0u32, 1u32)), ..path });
-        }
-        path.upper = Some((up, 0, 1));
-        top = up;
-    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(count), Ghost(width));
+    let raised = lift_top(store, scratch, top, path);
+    let top = raised.0;
+    let path = raised.1;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost lifted = *store;
@@ -659,10 +716,6 @@ fn split_root<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        if before == lifted {
-            lemma_frame_grown(&lifted, &before, top as int);
-        }
-        assert(hub_grown(&lifted, &before, (top as int, hub.0)));
         lemma_path(&lifted, top as int, count, width, path);
         lemma_upper(&lifted, top as int, count, width);
         lemma_tables(&lifted, top as int, count, width);
@@ -734,7 +787,7 @@ fn split_root<M: Memory>(
         lemma_root_cut_made(store, &cut, &taken, &lifted, hub2, u as int, m as int);
         lemma_root_cut(store, &lifted, hub2, u as int, m as int);
         lemma_cut_path(store, &lifted, hub2, m as int, old_path, path);
-        lemma_grown_twice(store, &lifted, &before, (top as int, top as int, hub.0));
+        lemma_grown_twice(store, &lifted, &before, (top as int, top as int, top0));
     }
     (top, path)
 }
@@ -833,28 +886,12 @@ fn split_directory<M: Memory>(
         Some((root, r, listed)) => {
             #[cfg(verus_keep_ghost)]
             proof! {
-                let u = path_u(path);
-                lemma_cut_off(&cut, &before, hub, path, moved_to as int);
-                lemma_pages(&before, top, count, width);
-                lemma_tables(&before, top, count, width);
-                lemma_root(&before, top, count, width, u);
-                let i = if level_of(word_of(&before, top)) == 2 { 1 + u } else { 0 };
-                assert(hub_pages(&before, top)[i] == root as int);
-                assert(hub_pages(&before, top)[dir_at(&before, top, path_r(&before, top, path))] == d);
-                assert(hub_pages(&before, top)[i] != d);
-                lemma_page_ok(&before, top, count, width, i);
-                lemma_kept_page(&cut, &before, root as int);
-                lemma_directory_kept(&cut, &before, root as int);
+                lemma_cut_root(&cut, &before, hub, path, moved_to as int);
             }
             insert_entry(store, scratch, (root, r + 1, listed), 1, &upper);
             #[cfg(verus_keep_ghost)]
             proof! {
-                if level_of(word_of(&before, top)) == 2 {
-                    lemma_branch_made(store, &cut, &before, hub, path, moved_to as int);
-                } else {
-                    assert(root_grown(store, &cut, &before, hub, path, moved_to as int));
-                    lemma_root_grown(store, &cut, &before, hub, path, moved_to as int);
-                }
+                lemma_half_listed(store, &cut, &before, hub, path, moved_to as int);
             }
             (root, r, listed + 1)
         }
@@ -882,15 +919,9 @@ fn split_directory<M: Memory>(
     };
     #[cfg(verus_keep_ghost)]
     proof! {
-        if level_of(word_of(&before, top)) == 2 {
-            lemma_branched(store, &before, hub, old_path, moved_to as int);
-            lemma_branch_path(store, &before, hub, moved_to as int, old_path, path);
-        } else {
-            let at = (path_r(&before, top, old_path), half as int);
-            let pages = (root as int, moved_to as int);
-            lemma_regrouped(store, &before, hub, at, pages);
-            lemma_path_moved(store, &before, hub, at, pages, old_path, path);
-        }
+        let at = (path_r(&before, top, old_path), half as int);
+        assert(table(store, root as int).len() == count_of(word_of(store, root as int)));
+        lemma_split_done(store, &before, hub, at, (root as int, moved_to as int), old_path, path);
     }
     (top_page, path)
 }
