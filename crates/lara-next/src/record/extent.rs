@@ -375,26 +375,9 @@ pub(super) fn lay<M: Memory>(
         decreases len + 1 - i,
     ))]
     while i <= len {
-        let head = if i == p {
-            fresh
-        } else {
-            let k = if i < p { i } else { i - 1 };
-            match moved.1 {
-                Some(h) if k == 1 => h,
-                _ => moved.0,
-            }
-        };
+        let head = pick(moved, fresh, p, i);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            assert(head == later[i as int]) by {
-                if i > p {
-                    assert(later[(i - 1) + 1] == listed(moved)[i - 1]);
-                }
-                if i != p {
-                    let k = if i < p { i as int } else { i - 1 };
-                    assert(0 <= k < listed(moved).len());
-                }
-            }
             let ghost was = store.owned();
             assert forall|a: nat| base + STRIDE * i <= a < base + STRIDE * i + FULL implies #[trigger] store.owned().dom().contains(a) by {
                 assert(start.owned().dom().contains(a));
@@ -409,6 +392,31 @@ pub(super) fn lay<M: Memory>(
             }
         }
         i += 1;
+    }
+}
+
+/// Head `i` of `moved`'s heads with `fresh` put at `p` among them.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        p <= listed(moved).len(),
+        i <= listed(moved).len(),
+    ensures
+        r == listed(moved).insert(p as int, fresh)[i as int],
+))]
+fn pick(moved: (Head, Option<Head>), fresh: Head, p: u8, i: u8) -> Head {
+    if i == p {
+        return fresh;
+    }
+    let k = if i < p { i } else { i - 1 };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        listed(moved).insert_ensures(p as int, fresh);
+        assert(0 <= k < listed(moved).len());
+    }
+    match moved.1 {
+        Some(h) if k == 1 => h,
+        _ => moved.0,
     }
 }
 
