@@ -775,4 +775,143 @@ pub(super) proof fn lemma_cut_path<M>(after: &Store<M>, before: &Store<M>, hub: 
     assert(path_ok(after, top, new));
 }
 
+/// A write only to the page at `p` keeps the graph's page at `q`, apart from it.
+pub(in crate::bucket) proof fn lemma_page_beside<M>(after: &Store<M>, before: &Store<M>, p: int, q: int)
+    requires
+        only_page(after, before, p),
+        page_ok(before, q),
+        p + PAGE <= q || q + PAGE <= p,
+    ensures
+        page_kept(after, before, q, Set::empty()),
+        page_ok(after, q),
+{
+    assert forall|a: nat| q <= a < q + PAGE implies #[trigger] after.owned().contains_key(a) by {
+        assert(before.owned().dom().contains(a));
+        assert(after.owned().dom().contains(a));
+    }
+    assert forall|a: nat| q <= a < q + PAGE implies #[trigger] after.owned()[a] == before.owned()[a] by {
+        assert(before.owned().dom().contains(a));
+        assert(before.owned().contains_key(a));
+    }
+    assert forall|a: nat| q <= a < q + PAGE implies #[trigger] after.owned().dom().contains(a) by {
+        assert(before.owned().dom().contains(a));
+    }
+}
+
+/// What a root of a right hub under a level-2 top leaves after a fresh page at `m` is taken
+/// (`taken`) and the root cut into it (`cut`): the top as it was, and the moved half's first
+/// fence where the cut was.
+pub(super) proof fn lemma_cut_top<M>(cut: &Store<M>, taken: &Store<M>, before: &Store<M>, hub: (int, int, int), u: int, m: int)
+    requires
+        hub_ok(before, hub.0, hub.1, hub.2),
+        level_of(word_of(before, hub.0)) == 2,
+        0 <= u < count_of(word_of(before, hub.0)),
+        fresh_page(taken, before, m),
+        cut.owned().dom() == taken.owned().dom(),
+        forall|a: nat| #[trigger] taken.owned().contains_key(a) && !(roots(before, hub.0)[u] <= a < roots(before, hub.0)[u] + PAGE)
+            && !(m <= a < m + PAGE) ==> cut.owned()[a] == taken.owned()[a],
+        table(before, roots(before, hub.0)[u]).len() >= 2,
+        table(cut, m) == table(before, roots(before, hub.0)[u]).skip((table(before, roots(before, hub.0)[u]).len() / 2) as int),
+    ensures
+        page_ok(cut, hub.0),
+        page_ok(cut, m),
+        word_of(cut, hub.0) == word_of(before, hub.0),
+        table(cut, hub.0) == table(before, hub.0),
+        word_of(cut, entry_spec(m, 0)) == table(before, roots(before, hub.0)[u])[(table(before, roots(before, hub.0)[u]).len() / 2) as int].fence,
+{
+    let (top, count, w) = hub;
+    let p = roots(before, top)[u];
+    let pages = hub_pages(before, top);
+    lemma_pages(before, top, count, w);
+    lemma_tables(before, top, count, w);
+    lemma_upper(before, top, count, w);
+    lemma_fresh_apart(before, hub, m);
+    assert(pages[0] == top && pages[1 + u] == p);
+    assert(pages[0] != pages[1 + u]);
+    lemma_root(before, top, count, w, u);
+    lemma_fresh_kept(taken, before, m, top);
+    lemma_pages_apart(top, p);
+    lemma_pages_apart(top, m);
+    assert forall|a: nat| top <= a < top + PAGE implies #[trigger] cut.owned().contains_key(a) by {
+        assert(taken.owned().dom().contains(a));
+    }
+    assert forall|a: nat| top <= a < top + PAGE implies #[trigger] cut.owned()[a] == taken.owned()[a] by {
+        assert(taken.owned().dom().contains(a));
+        assert(taken.owned().contains_key(a));
+    }
+    assert(page_kept(cut, taken, top, Set::empty()));
+    lemma_kept_twice(cut, taken, before, top);
+    lemma_directory_kept(cut, before, top);
+    assert forall|a: nat| m <= a < m + PAGE implies #[trigger] cut.owned().dom().contains(a) by {
+        assert(taken.owned().dom().contains(a));
+    }
+    lemma_entry_place(m, 0);
+    lemma_fence(cut, m, 0);
+    let t = table(before, p);
+    assert(table(cut, m).len() == t.len() - (t.len() / 2) as int);
+    assert(table(cut, m)[0] == entry_in(cut, m, 0));
+}
+
+/// A fresh page at `m` taken (`taken`), root `u` of a right hub under a level-2 top with room cut
+/// into it (`cut`), and the top listing it after the root (`after`), leave the hub [`root_cut`].
+pub(super) proof fn lemma_root_cut_made<M>(after: &Store<M>, cut: &Store<M>, taken: &Store<M>, before: &Store<M>, hub: (int, int, int), u: int, m: int)
+    requires
+        hub_ok(before, hub.0, hub.1, hub.2),
+        level_of(word_of(before, hub.0)) == 2,
+        0 <= u < count_of(word_of(before, hub.0)) < DIRECTORY_MAX,
+        table(before, roots(before, hub.0)[u]).len() >= 2,
+        fresh_page(taken, before, m),
+        cut.owned().dom() == taken.owned().dom(),
+        forall|a: nat| #[trigger] taken.owned().contains_key(a) && !(roots(before, hub.0)[u] <= a < roots(before, hub.0)[u] + PAGE)
+            && !(m <= a < m + PAGE) ==> cut.owned()[a] == taken.owned()[a],
+        table(cut, roots(before, hub.0)[u]) == table(before, roots(before, hub.0)[u]).take((table(before, roots(before, hub.0)[u]).len() / 2) as int),
+        table(cut, m) == table(before, roots(before, hub.0)[u]).skip((table(before, roots(before, hub.0)[u]).len() / 2) as int),
+        level_of(word_of(cut, roots(before, hub.0)[u])) == 1,
+        level_of(word_of(cut, m)) == 1,
+        page_ok(cut, roots(before, hub.0)[u]),
+        only_page(after, cut, hub.0),
+        table(after, hub.0) == table(cut, hub.0).insert(u + 1, listing(m, word_of(cut, entry_spec(m, 0)))),
+        level_of(word_of(after, hub.0)) == 2,
+    ensures
+        root_cut(after, before, hub, u, m),
+{
+    reveal(root_cut);
+    let (top, count, w) = hub;
+    let p = roots(before, top)[u];
+    let t = table(before, p);
+    let pages = hub_pages(before, top);
+    lemma_cut_top(cut, taken, before, hub, u, m);
+    lemma_pages(before, top, count, w);
+    lemma_upper(before, top, count, w);
+    lemma_root(before, top, count, w, u);
+    lemma_fresh_apart(before, hub, m);
+    assert(pages[0] == top && pages[1 + u] == p);
+    assert(pages[0] != pages[1 + u]);
+    lemma_pages_apart(top, p);
+    lemma_pages_apart(top, m);
+    assert(t.len() <= DIRECTORY_MAX);
+    assert(table(cut, p).len() == count_of(word_of(cut, p)));
+    assert(table(cut, m).len() == count_of(word_of(cut, m)));
+    lemma_page_beside(after, cut, top, p);
+    lemma_page_beside(after, cut, top, m);
+    lemma_directory_kept(after, cut, p);
+    lemma_directory_kept(after, cut, m);
+    assert forall|a: nat| top <= a < top + PAGE implies #[trigger] after.owned().dom().contains(a) by {
+        assert(cut.owned().dom().contains(a));
+    }
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) implies after.owned().contains_key(a) by {
+        assert(taken.owned().contains_key(a));
+        assert(cut.owned().dom().contains(a));
+    }
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(p <= a < p + PAGE) && !(top <= a < top + PAGE)
+        implies after.owned()[a] == before.owned()[a] by {
+        assert(taken.owned().contains_key(a));
+        assert(cut.owned().contains_key(a));
+    }
+    assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) implies m <= a < m + PAGE by {
+        assert(cut.owned().dom().contains(a));
+        assert(taken.owned().contains_key(a));
+    }
+}
+
 } // verus!

@@ -30,7 +30,7 @@ pub(in crate::bucket) proof fn lemma_pages_apart(p: int, q: int)
 /// The upper entries, from `h` on, of the `n` of the directory at `d` copied to the start of the
 /// page at `m` (`maps.0`), its header written (`maps.1`), then `d`'s header cut to `h` (`after`):
 /// the two list the halves, and only their pages changed.
-pub(in crate::bucket) proof fn lemma_directory_cut<M>(after: &Store<M>, before: &Store<M>, pages: (int, int), n: int, maps: (Map<nat, u8>, Map<nat, u8>))
+pub(in crate::bucket) proof fn lemma_directory_cut<M>(after: &Store<M>, before: &Store<M>, pages: (int, int), n: int, maps: (Map<nat, u8>, Map<nat, u8>), level: u8)
     requires
         page_ok(before, pages.0),
         page_ok(before, pages.1),
@@ -39,13 +39,13 @@ pub(in crate::bucket) proof fn lemma_directory_cut<M>(after: &Store<M>, before: 
         2 <= n <= DIRECTORY_MAX,
         maps.0 == placed_map(before.owned(), entry_spec(pages.1, 0),
             bytes_of(before.owned(), entry_spec(pages.0, n / 2) as nat, (ENTRY * (n - n / 2)) as nat)),
-        maps.1 == placed_map(maps.0, pages.1, u32_bytes(header_word((n - n / 2) as u32, 0))),
-        after.owned() == placed_map(maps.1, pages.0, u32_bytes(header_word((n / 2) as u32, 0))),
+        maps.1 == placed_map(maps.0, pages.1, u32_bytes(header_word((n - n / 2) as u32, level))),
+        after.owned() == placed_map(maps.1, pages.0, u32_bytes(header_word((n / 2) as u32, level))),
     ensures
         table(after, pages.0) == table(before, pages.0).take(n / 2),
         table(after, pages.1) == table(before, pages.0).skip(n / 2),
-        level_of(word_of(after, pages.0)) == 0,
-        level_of(word_of(after, pages.1)) == 0,
+        level_of(word_of(after, pages.0)) == level,
+        level_of(word_of(after, pages.1)) == level,
         after.owned().dom() == before.owned().dom(),
         forall|a: nat| #[trigger] before.owned().contains_key(a) && !(pages.0 <= a < pages.0 + PAGE)
             && !(pages.1 <= a < pages.1 + PAGE) ==> after.owned()[a] == before.owned()[a],
@@ -56,10 +56,10 @@ pub(in crate::bucket) proof fn lemma_directory_cut<M>(after: &Store<M>, before: 
     let data = bytes_of(m0, entry_spec(d, h) as nat, (ENTRY * (n - h)) as nat);
     lemma_pages_apart(d, m);
     lemma_u32();
-    let (wd, wm) = (header_word(h as u32, 0), header_word((n - h) as u32, 0));
+    let (wd, wm) = (header_word(h as u32, level), header_word((n - h) as u32, level));
     assert(u32_bytes(wd).len() == 4 && u32_bytes(wm).len() == 4);
-    lemma_header_word(h as u32, 0);
-    lemma_header_word((n - h) as u32, 0);
+    lemma_header_word(h as u32, level);
+    lemma_header_word((n - h) as u32, level);
     lemma_entry_place(d, n - 1);
     lemma_entry_place(m, n - h - 1);
     lemma_header_written(after, m2, d, wd);

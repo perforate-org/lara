@@ -1515,10 +1515,10 @@ impl<M: Memory> Graph<M> {
             found is None ==> !has_key(old(self).heads@, record.node_of(), key)
                 && room_of(old(self).store.record_bytes(record.node_of())) >= 1,
             value@.len() == old(self).labels.width_of(key.label_of()).size(),
-            old(self).store.spare() >= 7,
+            old(self).store.spare() >= 8,
         ensures
             final(self).put_half(old(self), record.node_of(), key, (other.number(), value@)),
-            final(self).store.spare() + 7 >= old(self).store.spare(),
+            final(self).store.spare() + 8 >= old(self).store.spare(),
             room_of(final(self).store.record_bytes(record.node_of())) + lacking(found)
                 >= room_of(old(self).store.record_bytes(record.node_of())),
             found is Some ==> final(self).heads@[record.node_of()].len() == old(self).heads@[record.node_of()].len(),

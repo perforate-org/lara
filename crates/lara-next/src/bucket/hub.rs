@@ -496,19 +496,19 @@ impl Entry {
 }
 
 /// Whether the hub under `top`, of `edges` edges, can take an edge more: it can count one more,
-/// and its root has room for a directory more.
+/// and its top can list a root more when it is over roots.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
         store.owns(top as int, 4),
     ensures
-        r == (edges < u32::MAX && (level_of(word_of(store, top as int)) == 0
-            || (level_of(word_of(store, top as int)) == 1 && count_of(word_of(store, top as int)) < DIRECTORY_MAX))),
+        r == (edges < u32::MAX && (level_of(word_of(store, top as int)) <= 1
+            || count_of(word_of(store, top as int)) < DIRECTORY_MAX)),
 ))]
 fn has_room<M: Memory>(store: &Store<M>, top: u64, edges: u32) -> bool {
     let (count, level) = header(store, top);
-    edges < u32::MAX && (level == 0 || (level == 1 && count < DIRECTORY_MAX))
+    edges < u32::MAX && (level <= 1 || count < DIRECTORY_MAX)
 }
 
 /// Where an edge `want` admits to `target` is in the hub under `top`, if there is one.
@@ -1009,7 +1009,7 @@ impl Bucket {
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
         requires
             old(store).wf(),
-            old(store).spare() >= 3,
+            old(store).spare() >= 4,
             old(scratch).ready(),
             sits(old(store), node, old(self).place_of()),
             old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
@@ -1029,7 +1029,7 @@ impl Bucket {
             hub_set(old(store), old(self).head_of()).subset_of(hub_set(final(store), final(self).head_of())),
             forall|x: nat| #[trigger] hub_set(final(store), final(self).head_of()).contains(x)
                 ==> hub_set(old(store), old(self).head_of()).contains(x) || !old(store).owned().contains_key(x),
-            final(store).spare() + 3 >= old(store).spare(),
+            final(store).spare() + 4 >= old(store).spare(),
             final(scratch).ready(),
             hub_edges_of(final(store), final(self).head_of(), value@.len() as int).to_multiset()
                 == hub_edges_of(old(store), old(self).head_of(), value@.len() as int).to_multiset().insert((target, value@)),

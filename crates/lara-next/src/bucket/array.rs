@@ -536,13 +536,13 @@ impl Bucket {
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             old(store).wf(),
-            old(store).spare() >= 5,
+            old(store).spare() >= 6,
             old(scratch).ready(),
             value@.len() == width.size(),
             bucket_ok(old(store), node, *old(self), width),
             old(self).head_of().tier is Array,
         ensures
-            final(store).spare() + 5 >= old(store).spare(),
+            final(store).spare() + 6 >= old(store).spare(),
             final(scratch).ready(),
             took_edge(final(store), old(store), node, (*final(self), *old(self)), width, (target, value@)),
     ))]

@@ -148,12 +148,11 @@ pub(in crate::bucket) open spec fn hub_edges_of<M>(store: &Store<M>, head: Head,
 }
 
 /// A hub head can count one edge more, and its hub can take a leaf more: its top is a directory
-/// of leaves, or a root with room for a directory more.
+/// or a root, or a top over roots with room for a root more.
 pub(in crate::bucket) open spec fn hub_roomy<M>(store: &Store<M>, head: Head) -> bool {
     head.tier matches Tier::Hub { count, directory } && {
         &&& count < u32::MAX
-        &&& level_of(word_of(store, directory as int)) == 0
-            || (level_of(word_of(store, directory as int)) == 1 && count_of(word_of(store, directory as int)) < DIRECTORY_MAX)
+        &&& level_of(word_of(store, directory as int)) <= 1 || count_of(word_of(store, directory as int)) < DIRECTORY_MAX
     }
 }
 

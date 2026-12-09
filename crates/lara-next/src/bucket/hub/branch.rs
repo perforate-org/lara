@@ -4,10 +4,10 @@
 
 use super::lift::{
     entries_ascend, lemma_ascend, lemma_fine, lemma_fresh_apart, lemma_grown_in, lemma_kept_off_two,
-    lemma_listing_insert, lemma_listing_kept, lemma_rebuilt,
+    lemma_listing_insert, lemma_listing_kept, lemma_page_beside, lemma_rebuilt,
 };
 use super::model::*;
-use super::regroup::{cut_off, cut_tables, lemma_cut_off, listing};
+use super::regroup::{cut_off, cut_tables, lemma_cut_off, lemma_pages_apart, listing};
 use super::shape::*;
 use super::Path;
 use crate::bucket::fence::fenced;
@@ -89,8 +89,8 @@ pub(super) proof fn lemma_branch_made<M>(after: &Store<M>, cut: &Store<M>, befor
     assert(table(cut, m).len() == count_of(word_of(cut, m)));
     assert(directory_ok(cut, d));
     assert(directory_ok(cut, m));
-    lemma_pages_apart_of(p, d);
-    lemma_pages_apart_of(p, m);
+    lemma_pages_apart(p, d);
+    lemma_pages_apart(p, m);
     assert forall|a: nat| p <= a < p + PAGE implies #[trigger] cut.owned().contains_key(a) by {
         assert(cut.owned().dom().contains(a));
     }
@@ -115,41 +115,6 @@ pub(super) proof fn lemma_branch_made<M>(after: &Store<M>, cut: &Store<M>, befor
         assert(cut.owned().dom().contains(a));
     }
     assert(page_ok(after, p));
-}
-
-/// Two aligned pages that are not the same lie apart.
-proof fn lemma_pages_apart_of(p: int, q: int)
-    requires
-        p % PAGE as int == 0,
-        q % PAGE as int == 0,
-        p != q,
-    ensures
-        p + PAGE <= q || q + PAGE <= p,
-{
-    super::regroup::lemma_pages_apart(p, q);
-}
-
-/// A write only to the page at `p` keeps the graph's page at `q`, apart from it.
-proof fn lemma_page_beside<M>(after: &Store<M>, before: &Store<M>, p: int, q: int)
-    requires
-        only_page(after, before, p),
-        page_ok(before, q),
-        p + PAGE <= q || q + PAGE <= p,
-    ensures
-        page_kept(after, before, q, Set::empty()),
-        page_ok(after, q),
-{
-    assert forall|a: nat| q <= a < q + PAGE implies #[trigger] after.owned().contains_key(a) by {
-        assert(before.owned().dom().contains(a));
-        assert(after.owned().dom().contains(a));
-    }
-    assert forall|a: nat| q <= a < q + PAGE implies #[trigger] after.owned()[a] == before.owned()[a] by {
-        assert(before.owned().dom().contains(a));
-        assert(before.owned().contains_key(a));
-    }
-    assert forall|a: nat| q <= a < q + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(before.owned().dom().contains(a));
-    }
 }
 
 /// The pages of a hub [`branched`] other than the directory and the root are kept: the top, the
