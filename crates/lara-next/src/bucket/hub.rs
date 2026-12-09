@@ -58,9 +58,9 @@ use super::run::{
     edge_at, kept_outside, lemma_arrays_prefix, lemma_read_key, lemma_same_edges, lemma_zip,
     run_edges, run_of, vals_of, zip,
 };
-use super::search::{Bound, search, word};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
+use super::search::{search, word};
 use super::{
     Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, Want,
     index, merge, page_of, shift,
@@ -623,7 +623,7 @@ fn find_in_leaf<M: Memory>(
         return found;
     }
     // The last edge to the target in the sorted part: removing it moves the fewest after it.
-    let i = search(store, entry.leaf, entry.sorted, target, Bound::Upper);
+    let i = search(store, entry.leaf, entry.sorted, target);
     if i > 0 && word(store, entry.leaf + u64::from(i - 1) * 4) == target {
         return Some(i - 1);
     }
