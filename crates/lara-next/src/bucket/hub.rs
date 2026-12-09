@@ -72,9 +72,9 @@ use super::{
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
-use crate::le;
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
+use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
 #[cfg(verus_keep_ghost)]
 use crate::store::{NODE_RECORD, size_of};
 use crate::store::{PAGE, Store};

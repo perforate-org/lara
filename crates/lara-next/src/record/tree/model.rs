@@ -3,8 +3,8 @@
 
 use super::{LEAVES, TREE};
 use crate::bucket::{FULL, Head, Place};
-use crate::le::{u32_of, window};
 use crate::record::{MOST, STRIDE, entries, entry_at, ordered, rank_of};
+use crate::store::le::{u32_of, window};
 use crate::store::{PAGE, Store, bytes_of, owned};
 use vstd::prelude::*;
 

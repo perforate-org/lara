@@ -33,10 +33,8 @@ mod edge;
 mod error;
 mod graph;
 mod labels;
-mod le;
 mod neighbors;
 mod node;
-mod node_label;
 mod record;
 mod store;
 
@@ -51,5 +49,8 @@ pub use graph::Graph;
 pub use graph::{Kept, between, without};
 pub use lara_graph::{Memory, VecMemory};
 pub use neighbors::{Neighbors, NeighborsIter};
+pub use node::label::NodeLabel;
+/// The specifications of a node's labels.
+#[cfg(verus_keep_ghost)]
+pub use node::label::{label_numbers, rising};
 pub use node::{NodeState, Progress};
-pub use node_label::NodeLabel;

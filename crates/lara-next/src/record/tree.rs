@@ -18,9 +18,9 @@ use super::{entries, lacks, lemma_kept, lemma_rank_at, lemma_splits, ordered, ra
 use crate::bucket::Head;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{FULL, Place, Slot};
-use crate::le;
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{lemma_u32, u32_bytes, window};
+use crate::store::le::{lemma_u32, u32_bytes, window};
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, lemma_inside, lemma_window};

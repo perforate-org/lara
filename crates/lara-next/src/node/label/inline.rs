@@ -9,15 +9,17 @@
 //! One label takes 52 bits, two 26, three 17, four 13, five 10, six 8 and seven 7: a set whose
 //! labels do not fit their slots is kept elsewhere.
 //!
-//! The proved half: the word [`pack`] writes reads back ([`unpacked`]) as the labels it was given,
-//! and it writes one exactly when they fit ([`fits`]).
+//! The proved half: the word [`pack`] writes reads back (`unpacked`) as the labels it was given,
+//! and it writes one exactly when they fit (`fits`).
 
 use super::NodeLabel;
 #[cfg(verus_keep_ghost)]
 use super::label_numbers;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
-use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
+use vstd::arithmetic::div_mod::{
+    lemma_div_is_ordered_by_denominator, lemma_fundamental_div_mod_converse,
+};
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::power2::{
     lemma_pow2_adds, lemma_pow2_pos, lemma_pow2_strictly_increases, lemma2_to64, lemma2_to64_rest,
@@ -210,6 +212,90 @@ proof fn lemma_word(ls: Seq<u16>, word: u64)
     assert(unpacked(word) =~= ls);
 }
 
+/// The labels an inline word keeps fit its slots.
+pub(crate) proof fn lemma_word_fits(word: u64)
+    requires
+        is_inline(word),
+    ensures
+        fits(unpacked(word)),
+{
+    let n = count_of(word);
+    let ls = unpacked(word);
+    if n > 0 {
+        lemma_width(n);
+        let w = width(n);
+        lemma_pow2_pos(w);
+        assert forall|i: int| 0 <= i < n implies (#[trigger] ls[i]) < pow2(w) by {
+            let x = slot((word / 16) as nat, w, i as nat);
+            assert(x < pow2(w));
+            assert(ls[i] == x % 0x10000);
+            if w < 16 {
+                assert(x % 0x10000 <= x) by (nonlinear_arith) requires x >= 0;
+            } else {
+                lemma2_to64();
+                if w > 16 {
+                    lemma_pow2_strictly_increases(16, w);
+                }
+            }
+        }
+    }
+}
+
+/// Labels that fit, packed, make a word below `2^56` that keeps them.
+proof fn lemma_packed_word(ns: Seq<u16>, w: nat, acc: nat)
+    requires
+        1 <= ns.len() <= MOST_INLINE,
+        w == width(ns.len()),
+        w * ns.len() <= 52,
+        acc == packed(ns, w),
+        forall|j: int| 0 <= j < ns.len() ==> (#[trigger] ns[j]) < pow2(w),
+    ensures
+        2 * ns.len() + 16 * acc < 0x100_0000_0000_0000,
+        is_inline((2 * ns.len() + 16 * acc) as u64),
+        unpacked((2 * ns.len() + 16 * acc) as u64) == ns,
+        fits(ns),
+{
+    let n = ns.len();
+    lemma_packed_bound(ns, w);
+    lemma2_to64();
+    lemma2_to64_rest();
+    assert(pow2(w * n) <= pow2(52)) by {
+        if w * n < 52 {
+            lemma_pow2_strictly_increases(w * n, 52);
+        }
+    }
+    assert(pow2(52) == 0x10_0000_0000_0000);
+    assert(acc < 0x10_0000_0000_0000);
+    assert(2 * n + 16 * acc < 0x100_0000_0000_0000);
+    lemma_word(ns, (2 * n + 16 * acc) as u64);
+}
+
+/// Labels that fit still fit with one taken out: fewer slots are as wide or wider.
+pub(crate) proof fn lemma_fits_fewer(ls: Seq<u16>, i: int)
+    requires
+        fits(ls),
+        0 <= i < ls.len(),
+    ensures
+        fits(ls.remove(i)),
+{
+    let n = ls.len();
+    let rest = ls.remove(i);
+    if n > 1 {
+        lemma_div_is_ordered_by_denominator(52, (n - 1) as int, n as int);
+        assert(width((n - 1) as nat) >= width(n));
+        if width((n - 1) as nat) > width(n) {
+            lemma_pow2_strictly_increases(width(n), width((n - 1) as nat));
+        }
+        assert forall|j: int| 0 <= j < rest.len() implies (#[trigger] rest[j]) < pow2(width(rest.len())) by {
+            if j < i {
+                assert(rest[j] == ls[j]);
+            } else {
+                assert(rest[j] == ls[j + 1]);
+            }
+        }
+    }
+}
+
 } // verus!
 
 /// The labels an inline `word` keeps, pushed onto `out` in its order.
@@ -283,6 +369,11 @@ pub(crate) fn unpack(word: u64, out: &mut Vec<NodeLabel>) {
         proof_decl! {
             let ghost was = out@;
         }
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "a remainder of 0x10000 fits a u16; Verus has no `u16::try_from`"
+        )]
         let label = NodeLabel::new((x % pw % 0x10000) as u16);
         out.push(label);
         x /= pw;
@@ -326,7 +417,12 @@ pub(crate) fn pack(ls: &[NodeLabel]) -> Option<u64> {
     proof! {
         assert(ns.len() == n);
     }
-    let w = SLOT_BITS / n as u64;
+    #[expect(
+        clippy::as_conversions,
+        reason = "at most MOST_INLINE; Verus has no `u64::try_from`"
+    )]
+    let count = n as u64;
+    let w = SLOT_BITS / count;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         lemma_width(n as nat);
@@ -354,7 +450,7 @@ pub(crate) fn pack(ls: &[NodeLabel]) -> Option<u64> {
         decreases i,
     ))]
     while i > 0 {
-        let l = u64::from(ls[i - 1].id());
+        let l = u64::from(ls.get(i - 1)?.id());
         if l >= pw {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -392,23 +488,83 @@ pub(crate) fn pack(ls: &[NodeLabel]) -> Option<u64> {
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(ns.subrange(0, n as int) =~= ns);
-        lemma_packed_bound(ns, w as nat);
+        lemma_packed_word(ns, w as nat, acc as nat);
+    }
+    Some(2 * count + 16 * acc)
+}
+
+/// Whether an inline `word` keeps `label`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        is_inline(word),
+    ensures
+        r == unpacked(word).contains(label.number()),
+))]
+pub(crate) fn has(word: u64, label: NodeLabel) -> bool {
+    let count = (word >> 1) & 7;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(count == (word / 2) % 8) by (bit_vector)
+            requires count == (word >> 1) & 7;
+    }
+    if count == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(unpacked(word) =~= Seq::<u16>::empty());
+        }
+        return false;
+    }
+    let bits = SLOT_BITS / count;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        lemma_width(count as nat);
+        assert(bits == width(count as nat));
+        lemma_pow2_strictly_increases(bits as nat, 64);
         lemma2_to64();
         lemma2_to64_rest();
-        assert(pow2((w * n) as nat) <= pow2(52)) by {
-            if w * n < 52 {
-                lemma_pow2_strictly_increases((w * n) as nat, 52);
-            } else {
-                assert((w * n) as nat == 52);
-            }
-        }
-        assert(acc < pow2((w * n) as nat));
-        assert(pow2(52) == 0x10_0000_0000_0000);
-        assert(acc < pow2(52));
-        assert(acc < 0x10_0000_0000_0000);
-        assert(2 * n + 16 * acc < 0x100_0000_0000_0000);
-        lemma_word(ns, (2 * n + 16 * acc) as u64);
-        assert(fits(ns));
+        lemma_pow2_pos(bits as nat);
+        lemma_u64_shl_is_mul(1, bits);
+        let ghost all = (word / 16) as nat;
     }
-    Some(2 * n as u64 + 16 * acc)
+    let pw = 1u64 << bits;
+    let sought = u64::from(label.id());
+    let mut rest = word >> 4;
+    let mut i = 0;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(rest == word / 16) by (bit_vector)
+            requires rest == word >> 4;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            count == count_of(word),
+            bits == width(count as nat),
+            pw == pow2(bits as nat),
+            pw > 0,
+            all == (word / 16) as nat,
+            sought == label.number(),
+            i <= count,
+            rest == shifted(all, bits as nat, i as nat),
+            forall|j: int| 0 <= j < i ==> unpacked(word)[j] != label.number(),
+        decreases count - i,
+    ))]
+    while i < count {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(slot(all, bits as nat, i as nat) == rest % pw);
+            assert(unpacked(word)[i as int] == (rest % pw % 0x10000) as u16);
+            assert(shifted(all, bits as nat, (i + 1) as nat) == shifted(all, bits as nat, i as nat) / pow2(bits as nat));
+        }
+        if rest % pw % 0x10000 == sought {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(unpacked(word)[i as int] == label.number());
+            }
+            return true;
+        }
+        rest /= pw;
+        i += 1;
+    }
+    false
 }

@@ -16,9 +16,9 @@ use super::{Held, page_spec};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Direction, Key, Label, Width};
-use crate::le;
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
+use crate::store::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
 use crate::store::{Class, PAGE};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

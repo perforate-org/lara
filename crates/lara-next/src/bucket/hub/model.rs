@@ -18,8 +18,8 @@ use crate::bucket::run::{
 use crate::bucket::search::{run_ascending, word_of};
 use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, Want, page_spec};
 use crate::edge::MAX_WIDTH;
-use crate::le;
-use crate::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
+use crate::store::le;
+use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use vstd::prelude::*;
 

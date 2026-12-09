@@ -17,7 +17,7 @@
 //! returns that span's bytes, and every write takes one covering what it writes, mutably, and
 //! changes its bytes alone.
 
-use crate::le;
+use crate::store::le;
 use lara_graph::{GrowFailed, Memory};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -29,7 +29,7 @@ use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, bytes_of, changes, range, written};
 #[cfg(verus_keep_ghost)]
-use crate::le::{u32_bytes, u32_of, u64_bytes, u64_of};
+use crate::store::le::{u32_bytes, u32_of, u64_bytes, u64_of};
 
 /// Bytes per page of the memory: [`Bytes::grow`] counts in these.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

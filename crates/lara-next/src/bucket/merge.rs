@@ -10,9 +10,9 @@
 //! that order. [`key`] reads the target at an index, [`put`] copies an edge. [`sort_tail`] sorts
 //! the tail (a merge sort) keeping its entries, and [`gather_tail`] lists them.
 
-use crate::le;
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{fits, placed, u32_of, window};
+use crate::store::le::{fits, placed, u32_of, window};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

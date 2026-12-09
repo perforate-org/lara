@@ -8,7 +8,7 @@ use super::{Entry, Path};
 use crate::bucket::fence::{fence_of, fenced, fences_ascend};
 use crate::bucket::search::word_of;
 use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY};
-use crate::le::{lemma_u32, u32_bytes};
+use crate::store::le::{lemma_u32, u32_bytes};
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, placed_map};
 use vstd::prelude::*;
 

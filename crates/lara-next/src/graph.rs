@@ -16,9 +16,9 @@ use crate::record::Record;
 use crate::record::{
     contents, held, lemma_place, lemma_ranked, made_as, places, room_of, same_front, tidy,
 };
-use crate::store::{NODE_RECORD, Store};
 #[cfg(verus_keep_ghost)]
-use crate::le::lemma_u64_zero;
+use crate::store::le::lemma_u64_zero;
+use crate::store::{NODE_RECORD, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{Saved, Span, view};
 use alloc::vec;
@@ -1801,6 +1801,7 @@ pub use between::{between, without};
 mod delete;
 #[cfg(verus_keep_ghost)]
 mod model;
+mod node_labels;
 #[cfg(test)]
 mod tests;
 mod unlink;

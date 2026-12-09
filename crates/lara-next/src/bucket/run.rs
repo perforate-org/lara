@@ -18,10 +18,10 @@ use super::search::{search, word};
 use super::{MAX_VALUE, Scratch, index, same, shift};
 #[cfg(verus_keep_ghost)]
 use super::{pairs, records_kept, sorted};
-use crate::le;
-#[cfg(verus_keep_ghost)]
-use crate::le::{lemma_u32, u32_bytes, u32_of, window};
 use crate::store::Store;
+use crate::store::le;
+#[cfg(verus_keep_ghost)]
+use crate::store::le::{lemma_u32, u32_bytes, u32_of, window};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, lemma_inside, lemma_outside, lemma_window, owned, placed_map};
 use lara_graph::Memory;

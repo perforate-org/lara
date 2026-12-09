@@ -39,13 +39,13 @@ use super::{Bucket, DIRECTORY_HEADER, TAIL_ROOM, Tier, array, index};
 use crate::edge::NodeId;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
-use crate::le;
-#[cfg(verus_keep_ghost)]
-use crate::le::{u32_of, window};
 #[cfg(verus_keep_ghost)]
 use crate::neighbors;
 use crate::neighbors::Neighbors;
 use crate::store::Store;
+use crate::store::le;
+#[cfg(verus_keep_ghost)]
+use crate::store::le::{u32_of, window};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, bytes_of};
 use alloc::vec::Vec;

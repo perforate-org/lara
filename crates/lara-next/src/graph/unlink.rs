@@ -127,6 +127,7 @@ impl<M: Memory> Graph<M> {
             near_in(&final(self).store, &final(self).labels, final(self).heads@, ends.0.number() as int, ends.1, r.1.0),
             far_in(&final(self).store, &final(self).labels, final(self).heads@, flipped(ends.1), r.1.1),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(super) fn unlink(
         &mut self,
         ends: (NodeId, Key, NodeId),
@@ -178,13 +179,10 @@ impl<M: Memory> Graph<M> {
         proof_with!(Ghost(n), Ghost(key), Ghost(keep));
         let near = self.apply(near, spot, Change::Remove(width));
         #[cfg(verus_keep_ghost)]
-        proof! {
+        proof_decl! {
             assert(half(&self.store, &self.labels, self.heads@, flip(key.direction_of())).count(x) > 0);
             assert(edge_of(t, far_key, (v.number(), was@)) == x);
             lemma_half_has(&self.store, &self.labels, self.heads@, t, far_key, (v.number(), was@));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
             let ghost s1 = self.store;
         }
         // Without values any edge to `v` is the one; a search for the target alone finds the last,

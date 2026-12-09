@@ -8,9 +8,9 @@ use super::{LIST, RECORD, STRIDE};
 use super::{base_of, entries, lemma_kept, lemma_rank_at, listed, ordered, rank_in, rank_of};
 use crate::bucket::{FULL, Head, Slot};
 use crate::edge::Key;
-use crate::le;
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{fits, u64_bytes, window};
+use crate::store::le::{fits, u64_bytes, window};
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_window, size_of};

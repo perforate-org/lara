@@ -4,16 +4,16 @@
 use crate::bucket::{Bucket, FULL, Head, Held, Place, Spot, changed, in_place, sits, stored};
 use crate::edge::{Direction, Key, Label, MAX_WIDTH, Width};
 use crate::labels::{Labels, area_grown};
-use crate::le::u64_of;
-use crate::node_label::inline::{count_of, is_inline, unpacked};
-use crate::node_label::rising;
 use crate::node::NodeState;
+use crate::node::label::inline::{count_of, is_inline, unpacked};
+use crate::node::label::rising;
 use crate::record::{
     MARK, RECORD, Record, base_of, bytes_at, contents, dir_of, entry_ok, fresh_list, in_list,
     is_tree, kept_apart, lemma_dir_held, lemma_list_held, lemma_list_owned, lemma_place,
     lemma_places_apart, lemma_places_kept, lemma_same_front, lemma_tidy, list_ok, made, made_as,
     places, room_of, same_front, tidy, width_for,
 };
+use crate::store::le::u64_of;
 use crate::store::{NODE_RECORD, PAGE, Store};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
@@ -374,9 +374,9 @@ pub(super) open spec fn whole<M>(store: &Store<M>, labels: &Labels, heads: Seq<S
     &&& labels_rise(store)
 }
 
-/// Every node's labels rise.
+/// Every node keeps its labels in its record, rising.
 pub(super) open spec fn labels_rise<M>(store: &Store<M>) -> bool {
-    forall|n: int| 0 <= n < store.nodes() ==> rising(#[trigger] node_labels(store, n))
+    forall|n: int| 0 <= n < store.nodes() ==> is_inline(#[trigger] word_of(store, n)) && rising(node_labels(store, n))
 }
 
 /// Labels rise over a store whose nodes keep their labels' words and whose new nodes have none.
@@ -389,8 +389,9 @@ pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>)
     ensures
         labels_rise(after),
 {
-    assert forall|n: int| 0 <= n < after.nodes() implies rising(#[trigger] node_labels(after, n)) by {
+    assert forall|n: int| 0 <= n < after.nodes() implies is_inline(#[trigger] word_of(after, n)) && rising(node_labels(after, n)) by {
         if n < before.nodes() {
+            assert(word_of(before, n) == word_of(after, n));
             assert(node_labels(after, n) == node_labels(before, n));
         } else {
             assert(word_of(after, n) == 0);

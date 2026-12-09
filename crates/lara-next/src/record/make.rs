@@ -24,9 +24,9 @@ use crate::edge::MAX_WIDTH;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
 use crate::labels::Labels;
-use crate::le;
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
+use crate::store::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{

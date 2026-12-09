@@ -11,9 +11,9 @@
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Label, Width};
 use crate::error::Error;
-use crate::le;
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{fits, placed, u32_bytes, u32_of, window};
+use crate::store::le::{fits, placed, u32_bytes, u32_of, window};
 use crate::store::{PAGE, PageId, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{Span, written};

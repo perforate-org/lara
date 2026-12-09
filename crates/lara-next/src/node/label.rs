@@ -33,6 +33,38 @@ impl NodeLabel {
     }
 }
 
+/// Where `label` goes among `ls`: past every label before the first not below it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r <= ls@.len(),
+        forall|j: int| 0 <= j < r ==> (#[trigger] ls@[j]).number() < label.number(),
+        r < ls@.len() ==> ls@[r as int].number() >= label.number(),
+))]
+pub(crate) fn seek(ls: &[NodeLabel], label: NodeLabel) -> usize {
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= ls@.len(),
+            forall|j: int| 0 <= j < i ==> (#[trigger] ls@[j]).number() < label.number(),
+        ensures
+            i <= ls@.len(),
+            forall|j: int| 0 <= j < i ==> (#[trigger] ls@[j]).number() < label.number(),
+            i < ls@.len() ==> ls@[i as int].number() >= label.number(),
+        decreases ls@.len() - i,
+    ))]
+    while i < ls.len() {
+        let Some(at) = ls.get(i) else {
+            break;
+        };
+        if at.id() >= label.id() {
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
 

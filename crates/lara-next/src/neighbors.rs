@@ -9,9 +9,10 @@ use vstd::std_specs::iter::IteratorSpec;
 
 use alloc::vec::Vec;
 
+use crate::edge::NodeId;
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::u32_of;
-use crate::{edge::NodeId, le};
+use crate::store::le::u32_of;
 
 #[cfg(verus_keep_ghost)]
 verus! {

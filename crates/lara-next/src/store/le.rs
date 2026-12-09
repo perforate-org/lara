@@ -104,6 +104,18 @@ pub(crate) proof fn lemma_u64()
     }
 }
 
+/// The bytes of a number below `2^56` end in a zero.
+pub(crate) proof fn lemma_u64_short(x: u64)
+    requires
+        x < 0x100_0000_0000_0000,
+    ensures
+        u64_bytes(x) == u64_bytes(x).subrange(0, 7).push(0),
+{
+    assert((x >> 56) & 0xff == 0) by (bit_vector)
+        requires x < 0x100_0000_0000_0000u64;
+    assert(u64_bytes(x) =~= u64_bytes(x).subrange(0, 7).push(0));
+}
+
 /// Eight zero bytes spell 0.
 pub(crate) proof fn lemma_u64_zero()
     ensures
