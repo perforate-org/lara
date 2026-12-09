@@ -292,8 +292,7 @@ impl<M: Memory> Graph<M> {
         &&& stays(&self.store, &before.store, self.heads@, before.heads@, n, key)
         &&& half(&self.store, &self.labels, self.heads@, key.direction_of())
             == half(&before.store, &before.labels, before.heads@, key.direction_of()).insert(edge_of(n, key, e))
-        &&& half(&self.store, &self.labels, self.heads@, flip(key.direction_of()))
-            == half(&before.store, &before.labels, before.heads@, flip(key.direction_of()))
+        &&& rest_kept(&self.store, &before.store, &self.labels, self.heads@, before.heads@, key.direction_of())
         &&& marks_kept(&self.store, &before.store)
     }
 
@@ -1139,6 +1138,7 @@ impl<M: Memory> Graph<M> {
             }
             lemma_ends_swapped(old(self).edges(), x, change.after(x));
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
+            lemma_undirected_through((&self.store, self.heads@), (&s1, h1), (&s0, h0), &self.labels);
             lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
         }
         true
@@ -1228,8 +1228,7 @@ impl<M: Memory> Graph<M> {
                 == swapped(half(&old(self).store, &old(self).labels, old(self).heads@, key.direction_of()),
                     edge_of(node, key, bucket.edge_in(&old(self).store, spot, old(self).labels.width_of(key.label_of()))),
                     edge_opt(node, key, change.after_of(bucket.edge_in(&old(self).store, spot, old(self).labels.width_of(key.label_of()))))),
-            half(&final(self).store, &final(self).labels, final(self).heads@, flip(key.direction_of()))
-                == half(&old(self).store, &old(self).labels, old(self).heads@, flip(key.direction_of())),
+            rest_kept(&final(self).store, &old(self).store, &old(self).labels, final(self).heads@, old(self).heads@, key.direction_of()),
             marks_kept(&final(self).store, &old(self).store),
             final(self).store.nodes() == old(self).store.nodes(),
             has_key(final(self).heads@, node, key),
@@ -1878,6 +1877,12 @@ impl<M: Memory> Graph<M> {
                 implies #[trigger] self.labels.used(self.heads@[m][j].spec_key().label_of()) by {
                 assert(is_at(h1, m, j));
                 assert(self.heads@[m][j].spec_key() == h1[m][j].spec_key());
+            }
+            assert(h1[n][i].spec_key() == key);
+            assert forall|o: Direction| o != key.direction_of()
+                implies #[trigger] half(&self.store, &self.labels, self.heads@, o) == half(&s0, &self.labels, h0, o) by {
+                assert(half(&self.store, &self.labels, self.heads@, o) == half(&s1, &self.labels, h1, o));
+                assert(half(&s1, &self.labels, h1, o) == half(&s0, &self.labels, h0, o));
             }
         }
     }

@@ -169,8 +169,7 @@ impl<M: Memory> Graph<M> {
             labeled(&final(self).labels, final(self).heads@),
             without(half(&final(self).store, &final(self).labels, final(self).heads@, at.1.direction_of()),
                 half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()), ends),
-            half(&final(self).store, &final(self).labels, final(self).heads@, flip(at.1.direction_of()))
-                == half(&old(self).store, &old(self).labels, old(self).heads@, flip(at.1.direction_of())),
+            rest_kept(&final(self).store, &old(self).store, &old(self).labels, final(self).heads@, old(self).heads@, at.1.direction_of()),
             r == 0 <==> forall|x: Edge| between(x, ends.0, ends.1, ends.2)
                 ==> #[trigger] half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()).count(x) == 0,
             marks_kept(&final(self).store, &old(self).store),
@@ -228,7 +227,7 @@ impl<M: Memory> Graph<M> {
                 <= half(&s0, &labels, h0, d).count(x),
             forall|x: Edge| !between(x, ends.0, ends.1, ends.2) ==> #[trigger] half(&self.store, &self.labels, self.heads@, d).count(x)
                 == half(&s0, &labels, h0, d).count(x),
-            half(&self.store, &self.labels, self.heads@, flip(d)) == half(&s0, &labels, h0, flip(d)),
+            rest_kept(&self.store, &s0, &labels, self.heads@, h0, d),
             removed + bucket.edges_in(&self.store, w).len() == len0,
             len0 <= u32::MAX,
             removed == 0 ==> self.store == s0 && self.heads@ == h0,
