@@ -7,12 +7,12 @@
 //! is just before. [`word`] reads the target the store holds at an offset of the graph's.
 
 use super::index;
-use crate::le;
-#[cfg(verus_keep_ghost)]
-use crate::le::u32_of;
 use crate::store::Store;
 #[cfg(verus_keep_ghost)]
 use crate::store::bytes_of;
+use crate::store::le;
+#[cfg(verus_keep_ghost)]
+use crate::store::le::u32_of;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

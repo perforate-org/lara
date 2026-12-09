@@ -409,4 +409,5 @@ fn parallel_edges_of_differing_values_stay_paired() {
 mod between;
 mod delete;
 mod labels;
+mod node_labels;
 mod order;

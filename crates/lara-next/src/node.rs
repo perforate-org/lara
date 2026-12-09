@@ -1,4 +1,7 @@
-//! Where a node is in its life, as the mark byte of its record ([`crate::record::MARK`]) says.
+//! Where a node is in its life, as the mark byte of its record ([`crate::record::MARK`]) says,
+//! and its labels ([`label`]).
+
+pub(crate) mod label;
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

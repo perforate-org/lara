@@ -41,33 +41,14 @@ impl NodeId {
     }
 }
 
-/// An edge label, one of [`LABELS`].
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Label(u16);
+numbered!(
+    /// An edge label, one of [`LABELS`].
+    Label,
+    "label"
+);
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Label {
-    /// The label numbered `id`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r.number() == id,
-    ))]
-    #[must_use]
-    pub const fn new(id: u16) -> Self {
-        Self(id)
-    }
-
-    /// The label's number.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == self.number(),
-    ))]
-    #[must_use]
-    pub const fn id(self) -> u16 {
-        self.0
-    }
-
     /// The label's place in the label table.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
@@ -253,11 +234,6 @@ impl NodeId {
 }
 
 impl Label {
-    /// The label's number.
-    pub closed spec fn number(self) -> u16 {
-        self.0
-    }
-
     /// Labels with the same number are the same.
     pub proof fn lemma_numbered(a: Self, b: Self)
         ensures

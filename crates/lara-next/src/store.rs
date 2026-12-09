@@ -51,6 +51,7 @@ pub(crate) use span::{lemma_written_inside, lemma_written_outside, written};
 mod bytes;
 mod claims;
 mod header;
+pub(crate) mod le;
 mod nodes;
 mod open;
 mod pages;

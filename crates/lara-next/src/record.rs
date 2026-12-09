@@ -24,10 +24,10 @@ use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
-use crate::le;
-#[cfg(verus_keep_ghost)]
-use crate::le::{fits, u16_of, u32_of, u64_bytes, u64_of, window};
 use crate::store::Store;
+use crate::store::le;
+#[cfg(verus_keep_ghost)]
+use crate::store::le::{fits, u16_of, u32_of, u64_bytes, u64_of, window};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
     Class, NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_outside, lemma_window,

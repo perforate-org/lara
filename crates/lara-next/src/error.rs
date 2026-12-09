@@ -30,6 +30,8 @@ pub enum Error {
     TooManyKeys,
     /// A bucket can grow no more: its hub's directory is full.
     BucketFull,
+    /// A node's labels do not fit its record.
+    TooManyLabels,
     /// A label's width cannot change: edges of it were added.
     LabelInUse,
     /// The graph's bytes are not what it wrote.
@@ -71,6 +73,7 @@ impl fmt::Display for Error {
             Self::WrongWidth => f.write_str("a value is not as wide as its label declares"),
             Self::TooManyKeys => f.write_str("a node has as many buckets as it can"),
             Self::BucketFull => f.write_str("a bucket can grow no more"),
+            Self::TooManyLabels => f.write_str("a node's labels do not fit its record"),
             Self::LabelInUse => f.write_str("edges of the label were added with another width"),
             Self::Corrupt => f.write_str("the graph's bytes are not what it wrote"),
         }

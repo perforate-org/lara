@@ -107,7 +107,7 @@ impl<M: Memory> Graph<M> {
             without(final(self).edges(), old(self).edges(), (source, label, target)),
             r == 0 <==> !old(self).linked(source, label, target),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_states(old(self)),
+            final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
     pub fn remove_edges_between(&mut self, source: NodeId, label: Label, target: NodeId) -> u32 {
@@ -134,6 +134,7 @@ impl<M: Memory> Graph<M> {
             assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
                 implies was.count((x.0, x.1, x.2, x.3)) > 0 by {}
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
+            lemma_rise_same(&self.store, &s0);
             if removed == 0 {
                 assert forall|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) == 0 by {
                     assert(between((source.number(), label, target.number(), v), source, label, target));

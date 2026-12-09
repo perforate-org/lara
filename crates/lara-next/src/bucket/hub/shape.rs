@@ -12,7 +12,7 @@ use crate::bucket::run::{lemma_same_edges, lemma_sorted_run, run_edges, run_of, 
 use crate::bucket::search::{run_ascending, word_of};
 use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, sorted};
 use crate::edge::MAX_WIDTH;
-use crate::le::{lemma_u32, u32_bytes, u32_of};
+use crate::store::le::{lemma_u32, u32_bytes, u32_of};
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;

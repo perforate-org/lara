@@ -12,7 +12,7 @@ use crate::bucket::Scratch;
 use crate::bucket::run::run_edges;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::sorted;
-use crate::le;
+use crate::store::le;
 use crate::store::{Class, Store};
 use lara_graph::Memory;
 

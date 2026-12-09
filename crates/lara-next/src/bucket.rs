@@ -14,9 +14,9 @@
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Key, Width};
-use crate::le;
+use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::le::{u32_of, u64_bytes, u64_of};
+use crate::store::le::{u32_of, u64_bytes, u64_of};
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{

@@ -5,12 +5,15 @@ use crate::bucket::{Bucket, FULL, Head, Held, Place, Spot, changed, in_place, si
 use crate::edge::{Direction, Key, Label, MAX_WIDTH, Width};
 use crate::labels::{Labels, area_grown};
 use crate::node::NodeState;
+use crate::node::label::inline::{count_of, is_inline, unpacked};
+use crate::node::label::rising;
 use crate::record::{
     MARK, RECORD, Record, base_of, bytes_at, contents, dir_of, entry_ok, fresh_list, in_list,
     is_tree, kept_apart, lemma_dir_held, lemma_list_held, lemma_list_owned, lemma_place,
     lemma_places_apart, lemma_places_kept, lemma_same_front, lemma_tidy, list_ok, made, made_as,
     places, room_of, same_front, tidy, width_for,
 };
+use crate::store::le::u64_of;
 use crate::store::{NODE_RECORD, PAGE, Store};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
@@ -368,6 +371,65 @@ pub(super) open spec fn whole<M>(store: &Store<M>, labels: &Labels, heads: Seq<S
     &&& labels.wf()
     &&& labeled(labels, heads)
     &&& alive(store, half(store, labels, heads, Direction::Out))
+    &&& labels_rise(store)
+}
+
+/// Every node keeps its labels in its record, rising.
+pub(super) open spec fn labels_rise<M>(store: &Store<M>) -> bool {
+    forall|n: int| 0 <= n < store.nodes() ==> is_inline(#[trigger] word_of(store, n)) && rising(node_labels(store, n))
+}
+
+/// Labels rise over a store whose nodes keep their labels' words and whose new nodes have none.
+pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>)
+    requires
+        labels_rise(before),
+        before.nodes() <= after.nodes(),
+        forall|n: int| 0 <= n < before.nodes() ==> #[trigger] word_of(after, n) == word_of(before, n),
+        forall|n: int| before.nodes() <= n < after.nodes() ==> #[trigger] word_of(after, n) == 0,
+    ensures
+        labels_rise(after),
+{
+    assert forall|n: int| 0 <= n < after.nodes() implies is_inline(#[trigger] word_of(after, n)) && rising(node_labels(after, n)) by {
+        if n < before.nodes() {
+            assert(word_of(before, n) == word_of(after, n));
+            assert(node_labels(after, n) == node_labels(before, n));
+        } else {
+            assert(word_of(after, n) == 0);
+            assert(count_of(0) == 0);
+            assert(node_labels(after, n) =~= Seq::<u16>::empty());
+        }
+    }
+}
+
+/// Labels rise over a store whose nodes keep their marks and labels.
+pub(super) proof fn lemma_rise_same<M>(after: &Store<M>, before: &Store<M>)
+    requires
+        labels_rise(before),
+        before.nodes() == after.nodes(),
+        marks_kept(after, before),
+    ensures
+        labels_rise(after),
+{
+    assert forall|n: int| 0 <= n < before.nodes() implies #[trigger] word_of(after, n) == word_of(before, n) by {
+        assert(tail_of(after, n) == tail_of(before, n));
+    }
+    lemma_rise_kept(after, before);
+}
+
+/// Node `n`'s own bytes past its edge part: its mark, then its labels.
+pub(super) open spec fn tail_of<M>(store: &Store<M>, n: int) -> Seq<u8> {
+    store.record_bytes(n).subrange(MARK as int, NODE_RECORD as int)
+}
+
+/// The word of node `n`'s labels: the seven bytes past its mark.
+pub(super) open spec fn word_of<M>(store: &Store<M>, n: int) -> u64 {
+    u64_of(tail_of(store, n).subrange(1, 8).push(0))
+}
+
+/// Node `n`'s labels.
+pub(super) open spec fn node_labels<M>(store: &Store<M>, n: int) -> Seq<u16> {
+    let word = word_of(store, n);
+    if is_inline(word) { unpacked(word) } else { Seq::empty() }
 }
 
 /// Node `n`'s mark.
@@ -385,9 +447,12 @@ pub(super) open spec fn alive<M>(store: &Store<M>, edges: Multiset<Edge>) -> boo
     forall|x: Edge| #[trigger] edges.count(x) > 0 ==> !gone(store, x.0 as int) && !gone(store, x.2 as int)
 }
 
-/// Every node of `before` keeps its mark.
+/// Every node of `before` keeps its mark and labels.
 pub(super) open spec fn marks_kept<M>(after: &Store<M>, before: &Store<M>) -> bool {
-    forall|n: int| 0 <= n < before.nodes() ==> #[trigger] mark_of(after, n) == mark_of(before, n)
+    forall|n: int|
+        #![trigger mark_of(after, n)]
+        #![trigger tail_of(after, n)]
+        0 <= n < before.nodes() ==> mark_of(after, n) == mark_of(before, n) && tail_of(after, n) == tail_of(before, n)
 }
 
 /// Every edge of `now` joins the ends, by the label, of one of `was`.
@@ -444,7 +509,7 @@ pub(super) proof fn lemma_marks_changed<M>(after: &Store<M>, before: &Store<M>, 
     let n = at.0;
     assert(node_ok(before, labels, heads, n));
     lemma_place(before, labels, n, heads[n], at.1);
-    assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m) by {
+    assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m) && tail_of(after, m) == tail_of(before, m) by {
         if m != n {
             assert(after.record_bytes(m) == before.record_bytes(m));
         } else {
@@ -1895,8 +1960,9 @@ pub(super) proof fn lemma_relabeled<M>(after: (&Store<M>, &Labels), before: (&St
     assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] labels.used(heads[n][i].spec_key().label_of()) by {
         assert(before.1.used(heads[n][i].spec_key().label_of()));
     }
-    assert forall|m: int| 0 <= m < before.0.nodes() implies #[trigger] mark_of(store, m) == mark_of(before.0, m) by {}
+    assert forall|m: int| 0 <= m < before.0.nodes() implies #[trigger] mark_of(store, m) == mark_of(before.0, m) && tail_of(store, m) == tail_of(before.0, m) by {}
     lemma_alive_same((store, labels, heads), (before.0, before.1, heads));
+    lemma_rise_same(store, before.0);
 }
 
 /// A store with a node more, whose record names no heads, and the rest kept, holds the graph
@@ -2216,7 +2282,7 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
         marks_kept(after, before),
 {
     let (later, p) = (put.0, put.1);
-    assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m) by {
+    assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m) && tail_of(after, m) == tail_of(before, m) by {
         if m == n {
             assert(node_ok(before, labels, heads, n));
             assert(after.record_bytes(n).subrange(RECORD as int, NODE_RECORD as int)[0] == mark_of(after, n));
@@ -2537,11 +2603,19 @@ pub(super) proof fn lemma_ends_kept<M>(
         has_key(heads, keys.1.0, keys.1.1) ==> roomy_kept(stores.0, stores.1, heads, heads, keys.1.0, key_at(heads, keys.1.0, keys.1.1))
             && bucket_at(stores.0, heads, keys.1.0, key_at(heads, keys.1.0, keys.1.1))
                 == bucket_at(stores.1, heads, keys.1.0, key_at(heads, keys.1.0, keys.1.1)),
-        forall|m: int| 0 <= m < stores.1.nodes() ==> #[trigger] mark_of(stores.0, m) == mark_of(stores.1, m),
+        marks_kept(stores.0, stores.1),
+        labels_rise(stores.1) ==> labels_rise(stores.0),
 {
     let (after, before) = stores;
     assert forall|i: int| 0 <= i < before.nodes() implies same_front(#[trigger] after.record_bytes(i), before.record_bytes(i)) by {
         assert(after.record_bytes(i) == before.record_bytes(i));
+    }
+    assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m)
+        && tail_of(after, m) == tail_of(before, m) by {
+        assert(after.record_bytes(m) == before.record_bytes(m));
+    }
+    if labels_rise(before) {
+        lemma_rise_same(after, before);
     }
     lemma_store_kept(after, before, labels, heads);
     ends.0.lemma_node(before);

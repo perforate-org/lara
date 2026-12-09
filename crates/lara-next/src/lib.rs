@@ -28,12 +28,56 @@ macro_rules! erased {
     };
 }
 
+/// A newtype over a `u16` number: `new` and `id`, and for the proofs the closed `number`.
+macro_rules! numbered {
+    ($(#[$doc:meta])* $name:ident, $what:literal) => {
+        $(#[$doc])*
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(u16);
+
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        impl $name {
+            #[doc = concat!("The ", $what, " numbered `id`.")]
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                ensures
+                    r.number() == id,
+            ))]
+            #[must_use]
+            pub const fn new(id: u16) -> Self {
+                Self(id)
+            }
+
+            #[doc = concat!("The ", $what, "'s number.")]
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                ensures
+                    r == self.number(),
+            ))]
+            #[must_use]
+            pub const fn id(self) -> u16 {
+                self.0
+            }
+        }
+
+        #[cfg(verus_keep_ghost)]
+        verus! {
+
+        impl $name {
+            #[doc = concat!("The ", $what, "'s number.")]
+            pub closed spec fn number(self) -> u16 {
+                self.0
+            }
+        }
+
+        } // verus!
+    };
+}
+
 mod bucket;
 mod edge;
 mod error;
 mod graph;
 mod labels;
-mod le;
 mod neighbors;
 mod node;
 mod record;
@@ -50,4 +94,8 @@ pub use graph::Graph;
 pub use graph::{Kept, between, without};
 pub use lara_graph::{Memory, VecMemory};
 pub use neighbors::{Neighbors, NeighborsIter};
+pub use node::label::NodeLabel;
+/// The specifications of a node's labels.
+#[cfg(verus_keep_ghost)]
+pub use node::label::{label_numbers, rising};
 pub use node::{NodeState, Progress};

@@ -19,7 +19,7 @@ use super::claims::{Claims, UNIT};
 use super::header::{Header, PAGE, field};
 use super::pages::{PageId, Pages};
 #[cfg(verus_keep_ghost)]
-use crate::le::{lemma_u64, u64_bytes, u64_of};
+use crate::store::le::{lemma_u64, u64_bytes, u64_of};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
