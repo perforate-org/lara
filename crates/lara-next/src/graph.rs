@@ -1073,8 +1073,9 @@ impl<M: Memory> Graph<M> {
         Some((out, spot))
     }
 
-    /// Applies `change` to the edge at `spot` of `bucket`, node `node`'s bucket of `key`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>
+    /// Applies `change` to the edge at `spot` of `bucket`, node `node`'s bucket of `key`,
+    /// returning the bucket as it is after.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>
         requires
             sound(&old(self).store, &old(self).labels, old(self).heads@),
             old(self).scratch.ready(),
@@ -1097,9 +1098,14 @@ impl<M: Memory> Graph<M> {
                 == half(&old(self).store, &old(self).labels, old(self).heads@, flip(key.direction_of())),
             marks_kept(&final(self).store, &old(self).store),
             final(self).store.nodes() == old(self).store.nodes(),
+            has_key(final(self).heads@, node, key),
+            key_at(final(self).heads@, node, key) == key_at(old(self).heads@, node, key),
+            r == bucket_at(&final(self).store, final(self).heads@, node, key_at(final(self).heads@, node, key)),
+            change matches Change::Remove(_) ==> r.edges_in(&final(self).store, old(self).labels.width_of(key.label_of())).len() + 1
+                == bucket.edges_in(&old(self).store, old(self).labels.width_of(key.label_of())).len(),
     ))]
     #[inline]
-    fn apply(&mut self, bucket: Bucket, spot: Spot, change: Change<'_>) {
+    fn apply(&mut self, bucket: Bucket, spot: Spot, change: Change<'_>) -> Bucket {
         let mut bucket = bucket;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -1127,6 +1133,10 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_edit_edges(&self.store, &s0, &self.labels, h0, (node, i), bucket, e, change.after_of(e));
+            if change matches Change::Remove(_) {
+                let was = bucket_at(&s0, h0, node, i).edges_in(&s0, width);
+                lemma_remove_len(was.to_multiset(), e);
+            }
             self.heads@ = edit(h0, node, i, bucket.head_of());
             if labeled(&self.labels, h0) {
                 assert forall|n: int, j: int| is_at(self.heads@, n, j)
@@ -1135,7 +1145,9 @@ impl<M: Memory> Graph<M> {
                     assert(self.heads@[n][j].spec_key() == h0[n][j].spec_key());
                 }
             }
+            lemma_key_at(&self.store, &self.labels, self.heads@, node, i);
         }
+        bucket
     }
 
     /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction`, in
@@ -1706,6 +1718,9 @@ impl<M: Memory> Graph<M> {
     }
 }
 
+mod between;
+#[cfg(verus_keep_ghost)]
+pub use between::{between, without};
 mod delete;
 #[cfg(verus_keep_ghost)]
 mod model;

@@ -47,7 +47,7 @@ pub use error::{Error, OpenError};
 pub use graph::Graph;
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]
-pub use graph::Kept;
+pub use graph::{Kept, between, without};
 pub use lara_graph::{Memory, VecMemory};
 pub use neighbors::{Neighbors, NeighborsIter};
 pub use node::{NodeState, Progress};
