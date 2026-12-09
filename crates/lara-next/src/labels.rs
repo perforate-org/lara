@@ -1,44 +1,178 @@
 //! The label table: each label's value width, and whether edges of it were added, one byte per
-//! label in the header's second half.
+//! label.
+//!
+//! The first [`HEAD`] labels' bytes fill the graph's area of the header page, whose last 64 bytes
+//! list the table's pages: page `k` holds the bytes of the 4096 labels from `HEAD + 4096 k`, and is
+//! taken only once one of them is written, so that a graph naming few labels holds no page of the
+//! table. The pages are the table's own, held aside from the bytes the graph's buckets own: the
+//! table keeps their tokens.
 
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
-use crate::edge::{LABELS, Label, Width};
+use crate::edge::{Label, Width};
 use crate::error::Error;
-use crate::store::Store;
+use crate::le;
+#[cfg(verus_keep_ghost)]
+use crate::le::{fits, placed, u32_bytes, u32_of, window};
+use crate::store::{PAGE, PageId, Store};
+#[cfg(verus_keep_ghost)]
+use crate::store::{Span, written};
 use alloc::vec;
 use alloc::vec::Vec;
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
 
 /// The bit of a label's byte saying edges of it were added: its width is then fixed.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const USED: u8 = 0x80;
 
+/// Labels whose bytes lie in the header page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const HEAD: usize = 1984;
+
+/// [`HEAD`], as an offset into the graph's area.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const HEAD_AT: u64 = 1984;
+
+/// Labels per page of the table.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const PER_PAGE: usize = 4096;
+
+/// Pages the table may take: with the header's, a byte for every `u16`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const TABLE_PAGES: usize = 16;
+
+/// Bytes listing the table's pages after [`HEAD`]: a little-endian `u32` page id each, 0 for a
+/// page not taken.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const LIST: usize = 4 * TABLE_PAGES;
+
+const _: () = assert!(
+    HEAD + LIST == 2048
+        && HEAD + TABLE_PAGES * PER_PAGE >= 1 << 16
+        && HEAD_AT == 1984
+        && HEAD == 1984
+        && PAGE == 4096
+        && PER_PAGE == 4096
+);
+
 /// The label table, held in the heap and written through.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Labels {
+    /// The labels' bytes: the header's, then those of each page up to the last taken.
     bytes: Vec<u8>,
+    /// Each page's id, 0 for one not taken.
+    pages: Vec<u32>,
+    /// The token of each page taken.
+    #[cfg(verus_keep_ghost)]
+    spans: Tracked<Map<int, Span>>,
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// Where page `k`'s labels start.
+spec fn start_of(k: int) -> int {
+    HEAD + k * PER_PAGE
+}
+
+/// The page of label `n`, past [`HEAD`].
+spec fn page_of(n: int) -> int {
+    (n - HEAD) / PER_PAGE as int
+}
+
+/// Label `n` lies in page `page_of(n)`, within it.
+proof fn lemma_page_of(n: int)
+    requires
+        HEAD <= n,
+    ensures
+        0 <= page_of(n),
+        start_of(page_of(n)) <= n < start_of(page_of(n)) + PER_PAGE,
+        n < HEAD + TABLE_PAGES * PER_PAGE ==> page_of(n) < TABLE_PAGES,
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(n - HEAD, PER_PAGE as int);
+    let (q, r) = ((n - HEAD) / 4096, (n - HEAD) % 4096);
+    if n < HEAD + TABLE_PAGES * PER_PAGE {
+        assert(q < 16) by (nonlinear_arith)
+            requires n - HEAD == 4096 * q + r, 0 <= r < 4096, n - HEAD < 16 * 4096;
+    }
+}
+
+/// Labels in page `k` are those whose page is `k`.
+proof fn lemma_in_page(n: int, k: int)
+    requires
+        0 <= k,
+        start_of(k) <= n < start_of(k) + PER_PAGE,
+    ensures
+        page_of(n) == k,
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(n - HEAD, PER_PAGE as int, k, n - HEAD - k * PER_PAGE);
+}
+
 impl Labels {
-    /// The width of `label`'s values.
-    pub(crate) closed spec fn width_of(&self, label: Label) -> Width {
-        let n = label.number() as int;
-        if n < self.bytes@.len() && self.bytes@[n] & !USED <= MAX_WIDTH {
-            Width::of_size(self.bytes@[n] & !USED)
-        } else {
-            Width::of_size(0)
-        }
+    /// Label `n`'s byte, 0 past the table's bytes.
+    closed spec fn byte_at(&self, n: int) -> u8 {
+        if 0 <= n < self.bytes@.len() { self.bytes@[n] } else { 0 }
     }
 
-    /// The table has a byte for every label.
+    /// The width of `label`'s values.
+    pub(crate) closed spec fn width_of(&self, label: Label) -> Width {
+        let b = self.byte_at(label.number() as int);
+        if b & !USED <= MAX_WIDTH { Width::of_size(b & !USED) } else { Width::of_size(0) }
+    }
+
+    /// Whether edges of `label` were added, so that its width is fixed.
+    pub(crate) closed spec fn used(&self, label: Label) -> bool {
+        self.byte_at(label.number() as int) & USED != 0
+    }
+
+    /// Page `k`, taken, holds its token, which holds the page's bytes.
+    closed spec fn page_ok(&self, k: int) -> bool {
+        &&& self.spans@.contains_key(k)
+        &&& self.spans@[k].start() == self.pages@[k] * PAGE
+        &&& start_of(k) + PER_PAGE <= self.bytes@.len()
+        &&& self.spans@[k].bytes() == self.bytes@.subrange(start_of(k), start_of(k) + PER_PAGE)
+    }
+
+    /// The table's bytes run whole pages past the header's, each taken page holds its token, and
+    /// the bytes of a page not taken are 0.
     pub(crate) closed spec fn wf(&self) -> bool {
-        self.bytes@.len() == LABELS
+        let len = self.bytes@.len();
+        &&& HEAD <= len <= HEAD + TABLE_PAGES * PER_PAGE
+        &&& (len - HEAD) % PER_PAGE as int == 0
+        &&& self.pages@.len() == TABLE_PAGES
+        &&& forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.pages@[k] != 0 ==> self.page_ok(k)
+        &&& forall|n: int| HEAD <= n < len && self.pages@[page_of(n)] == 0 ==> #[trigger] self.bytes@[n] == 0
+    }
+
+    /// The table's pages are of the memory whose authority is `id`.
+    pub(crate) closed spec fn at(&self, id: Loc) -> bool {
+        forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.pages@[k] != 0 ==> self.spans@[k].id() == id
+    }
+
+    /// Whether `label`'s byte has a place: in the header, or in a page taken.
+    pub(crate) closed spec fn ready(&self, label: Label) -> bool {
+        let n = label.number() as int;
+        n < HEAD || self.pages@[page_of(n)] != 0
+    }
+
+    /// The store's graph area holds the header's labels and the list of the table's pages, whose
+    /// tokens are of the store's memory.
+    pub(crate) closed spec fn stored_in<M>(&self, store: &Store<M>) -> bool {
+        &&& self.at(store.id())
+        &&& HEAD + LIST <= store.area().len()
+        &&& HEAD <= self.bytes@.len()
+        &&& self.bytes@.subrange(0, HEAD as int) == store.area().subrange(0, HEAD as int)
+        &&& forall|k: int| 0 <= k < TABLE_PAGES
+            ==> #[trigger] u32_of(store.area().subrange(HEAD + 4 * k, HEAD + 4 * k + 4)) == self.pages@[k]
+    }
+
+    /// The tokens of the table's pages.
+    pub(crate) closed spec fn tokens(&self) -> Map<int, Span> {
+        self.spans@
     }
 
     /// Every label's width is at most [`MAX_WIDTH`].
@@ -47,43 +181,83 @@ impl Labels {
             self.width_of(label).size() <= MAX_WIDTH,
     {
         Width::lemma_of_size(0);
-        let n = label.number() as int;
-        if n < self.bytes@.len() && self.bytes@[n] & !USED <= MAX_WIDTH {
-            Width::lemma_of_size(self.bytes@[n] & !USED);
+        let b = self.byte_at(label.number() as int);
+        if b & !USED <= MAX_WIDTH {
+            Width::lemma_of_size(b & !USED);
         }
     }
 
-    /// Whether edges of `label` were added, so that its width is fixed.
-    pub(crate) closed spec fn used(&self, label: Label) -> bool {
-        let n = label.number() as int;
-        n < self.bytes@.len() && self.bytes@[n] & USED != 0
-    }
-
-    /// The store's graph area starts with the table.
-    pub(crate) closed spec fn stored_in<M>(&self, store: &Store<M>) -> bool {
-        &&& LABELS <= store.area().len()
-        &&& self.bytes@ == store.area().subrange(0, LABELS as int)
-    }
-
-    /// Tables stored in the same area are the same table.
-    pub(crate) proof fn lemma_stored_alike<M>(&self, other: &Labels, store: &Store<M>, before: &Store<M>)
+    /// Tables of the same header bytes, pages and tokens give every label the same byte.
+    proof fn lemma_alike(&self, other: &Labels)
         requires
-            self.stored_in(store),
-            other.stored_in(before),
-            store.area() == before.area(),
+            self.wf(),
+            other.wf(),
+            self.bytes@.subrange(0, HEAD as int) == other.bytes@.subrange(0, HEAD as int),
+            self.pages@ == other.pages@,
+            self.spans@ == other.spans@,
         ensures
-            self.wf() == other.wf(),
             forall|l: Label| #[trigger] self.width_of(l) == other.width_of(l),
             forall|l: Label| #[trigger] self.used(l) == other.used(l),
+    {
+        assert forall|n: int| 0 <= n < 0x10000 implies #[trigger] self.byte_at(n) == other.byte_at(n) by {
+            if n < HEAD {
+                assert(self.bytes@.len() >= HEAD);
+                assert(other.bytes@.len() >= HEAD);
+                let h = HEAD as int;
+                assert(self.bytes@.subrange(0, h)[n] == self.bytes@[n]);
+                assert(other.bytes@.subrange(0, h)[n] == other.bytes@[n]);
+                assert(self.bytes@.subrange(0, h)[n] == other.bytes@.subrange(0, h)[n]);
+                assert(self.byte_at(n) == other.byte_at(n));
+            } else {
+                lemma_page_of(n);
+                let k = page_of(n);
+                if self.pages@[k] != 0 {
+                    assert(self.page_ok(k) && other.page_ok(k));
+                    assert(self.bytes@[n] == self.bytes@.subrange(start_of(k), start_of(k) + PER_PAGE)[n - start_of(k)]);
+                    assert(other.bytes@[n] == other.bytes@.subrange(start_of(k), start_of(k) + PER_PAGE)[n - start_of(k)]);
+                    assert(self.byte_at(n) == other.byte_at(n));
+                } else {
+                    if n < self.bytes@.len() {
+                        assert(self.bytes@[n] == 0);
+                    }
+                    if n < other.bytes@.len() {
+                        assert(other.bytes@[n] == 0);
+                    }
+                }
+            }
+        }
+        assert forall|l: Label| #[trigger] self.width_of(l) == other.width_of(l) by {
+            assert(self.byte_at(l.number() as int) == other.byte_at(l.number() as int));
+        }
+        assert forall|l: Label| #[trigger] self.used(l) == other.used(l) by {
+            assert(self.byte_at(l.number() as int) == other.byte_at(l.number() as int));
+        }
+    }
+
+    /// A table stored in a store is stored in one of the same authority and graph area, and its
+    /// pages are of that store's memory.
+    pub(crate) proof fn lemma_stored<M>(&self, after: &Store<M>, before: &Store<M>)
+        requires
+            self.stored_in(before),
+            after.id() == before.id(),
+            after.area() == before.area(),
+        ensures
+            self.stored_in(after),
+            self.at(after.id()),
     {
     }
 }
 
 /// The store `after` is `before` with only its label area written.
 pub(crate) open spec fn area_written<M>(after: &Store<M>, before: &Store<M>) -> bool {
+    &&& area_grown(after, before)
+    &&& after.spare() == before.spare()
+}
+
+/// The store `after` is `before` with only its label area written and pages held aside taken.
+pub(crate) open spec fn area_grown<M>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
-    &&& after.spare() == before.spare()
     &&& after.nodes() == before.nodes()
     &&& after.owned() == before.owned()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
@@ -106,16 +280,6 @@ impl Labels {
             Width::lemma_of_size(0);
         }
         let byte = self.byte(label) & !USED;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let n = label.number() as int;
-            if n < self.bytes@.len() {
-                assert(byte == self.bytes@[n] & !USED);
-            } else {
-                assert(byte == 0) by (bit_vector)
-                    requires byte == 0u8 & !USED;
-            }
-        }
         match Width::new(byte) {
             Some(w) => w,
             None => Width::none(),
@@ -125,7 +289,7 @@ impl Labels {
     /// `label`'s byte.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r == (if (label.number() as int) < self.bytes@.len() { self.bytes@[label.number() as int] } else { 0 }),
+            r == self.byte_at(label.number() as int),
     ))]
     fn byte(&self, label: Label) -> u8 {
         match self.bytes.get(label.index()) {
@@ -137,29 +301,218 @@ impl Labels {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Labels {
-    /// The table a reopened store holds.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    /// The table's list of pages, as the store's area holds it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(was): Ghost<Labels>
         requires
             store.wf(),
+            was.wf(),
+            was.stored_in(store),
         ensures
-            r.wf(),
-            r.stored_in(store),
+            r@ == was.pages@,
     ))]
-    pub(crate) fn load<M: Memory>(store: &Store<M>) -> Self {
-        let mut bytes = vec![0; usize::from(LABELS)];
+    fn read_list<M: Memory>(store: &Store<M>) -> Vec<u32> {
         #[cfg(verus_keep_ghost)]
         proof! {
             store.lemma_area_len();
         }
-        store.read_area(0, bytes.as_mut_slice());
-        Self { bytes }
+        let mut list = [0u8; LIST];
+        store.read_area(HEAD_AT, &mut list);
+        let mut pages: Vec<u32> = Vec::new();
+        let mut k: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                store.wf(),
+                was.wf(),
+                was.stored_in(store),
+                list@ == store.area().subrange(HEAD as int, HEAD + LIST),
+                k <= TABLE_PAGES,
+                pages@.len() == k,
+                forall|j: int| 0 <= j < k ==> #[trigger] pages@[j] == was.pages@[j],
+            decreases TABLE_PAGES - k,
+        ))]
+        while k < TABLE_PAGES {
+            let id = le::u32_at(&list, 4 * k);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(window(list@, 4 * k as int, 4) == store.area().subrange(HEAD + 4 * k, HEAD + 4 * k + 4));
+            }
+            pages.push(id);
+            k += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(pages@ =~= was.pages@);
+        }
+        pages
     }
 
-    /// Writes the table to the store's graph area once more, whole.
+    /// The table a reopened store holds, given the tokens of its pages: those of `was`, the
+    /// table the store held when it was saved.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(spans): Tracked<Map<int, Span>>, Ghost(was): Ghost<Labels>
+        requires
+            store.wf(),
+            was.wf(),
+            was.stored_in(store),
+            spans == was.tokens(),
+        ensures
+            r.wf(),
+            r.stored_in(store),
+            r.at(store.id()),
+            forall|l: Label| #[trigger] r.width_of(l) == was.width_of(l),
+            forall|l: Label| #[trigger] r.used(l) == was.used(l),
+    ))]
+    #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+    pub(crate) fn load<M: Memory>(store: &Store<M>) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            store.lemma_area_len();
+        }
+        let mut bytes = vec![0; HEAD];
+        store.read_area(0, bytes.as_mut_slice());
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(was));
+        let pages = Self::read_list(store);
+        let mut k: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                store.wf(),
+                was.wf(),
+                was.stored_in(store),
+                spans == was.spans@,
+                pages@ == was.pages@,
+                k <= TABLE_PAGES,
+                HEAD <= bytes@.len() <= HEAD + TABLE_PAGES * PER_PAGE,
+                (bytes@.len() - HEAD) % PER_PAGE as int == 0,
+                bytes@.subrange(0, HEAD as int) == was.bytes@.subrange(0, HEAD as int),
+                forall|j: int| 0 <= j < k && #[trigger] was.pages@[j] != 0 ==> {
+                    &&& start_of(j) + PER_PAGE <= bytes@.len()
+                    &&& bytes@.subrange(start_of(j), start_of(j) + PER_PAGE) == spans[j].bytes()
+                },
+                forall|n: int| HEAD <= n < bytes@.len() && (page_of(n) >= k || was.pages@[page_of(n)] == 0)
+                    ==> #[trigger] bytes@[n] == 0,
+            decreases TABLE_PAGES - k,
+        ))]
+        while k < TABLE_PAGES {
+            let id = pages[k];
+            if id != 0 {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(was.page_ok(k as int));
+                    assert(spans.contains_key(k as int));
+                }
+                let at = PageId::new(id).offset();
+                let mut page = [0u8; PER_PAGE];
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Tracked(spans.tracked_borrow(k as int)));
+                store.read_aside(at, &mut page);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(page@ =~= spans[k as int].bytes());
+                }
+                Self::cover(&mut bytes, k);
+                let from = HEAD + k * PER_PAGE;
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost before = bytes@;
+                }
+                le::put(bytes.as_mut_slice(), from, &page);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(bytes@ == placed(before, from as int, page@));
+                    assert(bytes@.subrange(from as int, from + PER_PAGE) =~= spans[k as int].bytes());
+                    assert(bytes@.subrange(0, HEAD as int) =~= before.subrange(0, HEAD as int));
+                    assert forall|j: int| 0 <= j < k + 1 && #[trigger] was.pages@[j] != 0 implies {
+                        &&& start_of(j) + PER_PAGE <= bytes@.len()
+                        &&& bytes@.subrange(start_of(j), start_of(j) + PER_PAGE) == spans[j].bytes()
+                    } by {
+                        if j < k {
+                            assert(start_of(j) + PER_PAGE <= start_of(k as int)) by (nonlinear_arith)
+                                requires j < k;
+                            assert(bytes@.subrange(start_of(j), start_of(j) + PER_PAGE)
+                                =~= before.subrange(start_of(j), start_of(j) + PER_PAGE));
+                        }
+                    }
+                    assert forall|n: int| HEAD <= n < bytes@.len() && (page_of(n) >= k + 1 || was.pages@[page_of(n)] == 0)
+                        implies #[trigger] bytes@[n] == 0 by {
+                        lemma_page_of(n);
+                        if from <= n < from + PER_PAGE {
+                            lemma_in_page(n, k as int);
+                        }
+                        assert(bytes@[n] == before[n]);
+                    }
+                }
+            }
+            k += 1;
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {spans: Tracked(spans)}
+        let r = Self {
+            bytes,
+            pages,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            spans: erased!(Tracked),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] r.pages@[j] != 0 implies r.page_ok(j) by {
+                assert(was.page_ok(j));
+            }
+            assert(r.wf());
+            r.lemma_alike(&was);
+        }
+        r
+    }
+
+    /// Lengthens `bytes` with zeros to hold page `k`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            k < TABLE_PAGES,
+            HEAD <= old(bytes)@.len() <= HEAD + TABLE_PAGES * PER_PAGE,
+            (old(bytes)@.len() - HEAD) % PER_PAGE as int == 0,
+        ensures
+            HEAD <= final(bytes)@.len() <= HEAD + TABLE_PAGES * PER_PAGE,
+            (final(bytes)@.len() - HEAD) % PER_PAGE as int == 0,
+            start_of(k as int) + PER_PAGE <= final(bytes)@.len(),
+            final(bytes)@.len() >= old(bytes)@.len(),
+            forall|n: int| 0 <= n < old(bytes)@.len() ==> #[trigger] final(bytes)@[n] == old(bytes)@[n],
+            forall|n: int| old(bytes)@.len() <= n < final(bytes)@.len() ==> #[trigger] final(bytes)@[n] == 0,
+            old(bytes)@.len() >= start_of(k as int) + PER_PAGE ==> final(bytes)@ == old(bytes)@,
+    ))]
+    fn cover(bytes: &mut Vec<u8>, k: usize) {
+        let want = HEAD + (k + 1) * PER_PAGE;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                k < TABLE_PAGES,
+                want == start_of(k as int) + PER_PAGE,
+                HEAD <= bytes@.len() <= HEAD + TABLE_PAGES * PER_PAGE,
+                (bytes@.len() - HEAD) % PER_PAGE as int == 0,
+                bytes@.len() >= old(bytes)@.len(),
+                old(bytes)@.len() >= want ==> bytes@ == old(bytes)@,
+                forall|n: int| 0 <= n < old(bytes)@.len() ==> #[trigger] bytes@[n] == old(bytes)@[n],
+                forall|n: int| old(bytes)@.len() <= n < bytes@.len() ==> #[trigger] bytes@[n] == 0,
+            decreases want - bytes@.len(),
+        ))]
+        while bytes.len() < want {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(bytes@.len() + PER_PAGE <= want) by (nonlinear_arith)
+                    requires
+                        bytes@.len() < want,
+                        (bytes@.len() - 1984) % 4096 == 0,
+                        (want - 1984) % 4096 == 0,
+                        1984 <= bytes@.len();
+            }
+            bytes.extend_from_slice(&[0u8; PER_PAGE]);
+        }
+    }
+
+    /// Writes the header's labels and the list of the table's pages to the store's graph area
+    /// once more, whole.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
             self.wf(),
+            self.at(old(store).id()),
         ensures
             area_written(final(store), old(store)),
             self.stored_in(final(store)),
@@ -169,12 +522,62 @@ impl Labels {
         proof! {
             store.lemma_area_len();
         }
-        store.write_area(0, self.bytes.as_slice());
+        store.write_area(0, le::slice(&self.bytes, 0, HEAD));
+        let list = self.list();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = store.area();
+        }
+        store.write_area(HEAD_AT, &list);
         #[cfg(verus_keep_ghost)]
         proof! {
             store.lemma_area_len();
-            assert(store.area().subrange(0, LABELS as int) =~= self.bytes@);
+            assert(store.area().subrange(0, HEAD as int) =~= self.bytes@.subrange(0, HEAD as int));
+            assert forall|k: int| 0 <= k < TABLE_PAGES implies
+                #[trigger] u32_of(store.area().subrange(HEAD + 4 * k, HEAD + 4 * k + 4)) == self.pages@[k] by {
+                assert(store.area().subrange(HEAD + 4 * k, HEAD + 4 * k + 4) =~= list@.subrange(4 * k, 4 * k + 4));
+            }
         }
+    }
+
+    /// The list of the table's pages, as the graph area holds it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.pages@.len() == TABLE_PAGES,
+        ensures
+            forall|k: int| 0 <= k < TABLE_PAGES ==> #[trigger] u32_of(r@.subrange(4 * k, 4 * k + 4)) == self.pages@[k],
+    ))]
+    #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+    fn list(&self) -> [u8; LIST] {
+        let mut list = [0u8; LIST];
+        let mut k: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.pages@.len() == TABLE_PAGES,
+                list@.len() == LIST,
+                k <= TABLE_PAGES,
+                forall|j: int| 0 <= j < k ==> #[trigger] u32_of(list@.subrange(4 * j, 4 * j + 4)) == self.pages@[j],
+            decreases TABLE_PAGES - k,
+        ))]
+        while k < TABLE_PAGES {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = list@;
+            }
+            le::put_u32(&mut list, 4 * k, self.pages[k]);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                le::lemma_u32();
+                assert(list@.subrange(4 * k as int, 4 * k + 4) =~= u32_bytes(self.pages@[k as int]));
+                assert forall|j: int| 0 <= j < k + 1 implies #[trigger] u32_of(list@.subrange(4 * j, 4 * j + 4)) == self.pages@[j] by {
+                    if j < k {
+                        assert(list@.subrange(4 * j, 4 * j + 4) =~= before.subrange(4 * j, 4 * j + 4));
+                    }
+                }
+            }
+            k += 1;
+        }
+        list
     }
 
     /// An empty table, written to a new store.
@@ -184,30 +587,202 @@ impl Labels {
         ensures
             area_written(final(store), old(store)),
             r.wf(),
+            r.at(final(store).id()),
     ))]
     pub(crate) fn format<M: Memory>(store: &mut Store<M>) -> Self {
-        let bytes = vec![0; usize::from(LABELS)];
-        store.write_area(0, &bytes);
-        Self { bytes }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            store.lemma_area_len();
+        }
+        store.write_area(0, &[0u8; HEAD + LIST]);
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {spans: Tracked(Map::tracked_empty())}
+        Self {
+            bytes: vec![0; HEAD],
+            pages: vec![0; TABLE_PAGES],
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            spans: erased!(Tracked),
+        }
+    }
+
+    /// The tokens of the table's pages, for the graph to save with its memory.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with -> spans: Tracked<Map<int, Span>>
+        ensures
+            spans@ == self.tokens(),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            clippy::unused_unit,
+            clippy::semicolon_if_nothing_returned,
+            reason = "the tokens it gives up, beside the unit, exist only in proofs"
+        )
+    )]
+    pub(crate) fn release(self) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked Labels { spans: Tracked(spans), .. } = self;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(spans));
+        ()
+    }
+
+    /// Makes sure `label`'s byte has a place, taking a page of the table for it if none does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::ensure`]; nothing changes then.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(store).wf(),
+            old(self).wf(),
+            old(self).at(old(store).id()),
+        ensures
+            area_grown(final(store), old(store)),
+            final(self).wf(),
+            final(self).at(final(store).id()),
+            r is Ok ==> final(self).ready(label),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            forall|l: Label| #[trigger] final(self).used(l) == old(self).used(l),
+            forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
+    ))]
+    #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+    #[inline]
+    pub(crate) fn reach<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        label: Label,
+    ) -> Result<(), Error> {
+        let n = label.index();
+        if n < HEAD {
+            return Ok(());
+        }
+        let k = (n - HEAD) / PER_PAGE;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_page_of(n as int);
+        }
+        if self.pages[k] != 0 {
+            return Ok(());
+        }
+        self.add_page(store, label)
+    }
+
+    /// Takes the page of the table that `label`'s byte lies in, which has none yet.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::ensure`]; nothing changes then.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(store).wf(),
+            old(self).wf(),
+            old(self).at(old(store).id()),
+            label.number() >= HEAD,
+            old(self).pages@[page_of(label.number() as int)] == 0,
+        ensures
+            area_grown(final(store), old(store)),
+            final(self).wf(),
+            final(self).at(final(store).id()),
+            r is Ok ==> final(self).ready(label),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            forall|l: Label| #[trigger] final(self).used(l) == old(self).used(l),
+            forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn add_page<M: Memory>(&mut self, store: &mut Store<M>, label: Label) -> Result<(), Error> {
+        let n = label.index();
+        let k = (n - HEAD) / PER_PAGE;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_page_of(n as int);
+        }
+        store.ensure(1)?;
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+        let page = store.take_page();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked mut span = span;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut span));
+        store.write_aside(page.offset(), &[0u8; PER_PAGE]);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.bytes@;
+            assert(span.bytes() =~= Seq::new(PER_PAGE as nat, |_i: int| 0u8));
+        }
+        Self::cover(&mut self.bytes, k);
+        if let Some(slot) = self.pages.get_mut(k) {
+            *slot = page.get();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.spans.borrow_mut().tracked_insert(k as int, span);
+            lemma_page_of(n as int);
+            // The page's bytes were 0, as the bytes the cover added are.
+            assert forall|i: int| start_of(k as int) <= i < start_of(k as int) + PER_PAGE implies #[trigger] self.bytes@[i] == 0 by {
+                lemma_in_page(i, k as int);
+                if i < before.len() {
+                    assert(old(self).pages@[page_of(i)] == 0);
+                }
+            }
+            assert(self.bytes@.subrange(start_of(k as int), start_of(k as int) + PER_PAGE) =~= span.bytes());
+            assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] self.pages@[j] != 0 implies self.page_ok(j) by {
+                if j != k {
+                    assert(old(self).page_ok(j));
+                    assert(self.bytes@.subrange(start_of(j), start_of(j) + PER_PAGE)
+                        =~= before.subrange(start_of(j), start_of(j) + PER_PAGE));
+                }
+            }
+            assert forall|i: int| HEAD <= i < self.bytes@.len() && self.pages@[page_of(i)] == 0
+                implies #[trigger] self.bytes@[i] == 0 by {
+                lemma_page_of(i);
+                if i < before.len() {
+                    assert(old(self).pages@[page_of(i)] == 0);
+                }
+            }
+            assert(self.wf());
+            assert forall|i: int| 0 <= i < 0x10000 implies #[trigger] self.byte_at(i) == old(self).byte_at(i) by {
+                if i < before.len() {
+                } else if i < self.bytes@.len() {
+                    assert(self.bytes@[i] == 0);
+                }
+            }
+            assert forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l) by {
+                assert(self.byte_at(l.number() as int) == old(self).byte_at(l.number() as int));
+            }
+            assert forall|l: Label| #[trigger] self.used(l) == old(self).used(l) by {
+                assert(self.byte_at(l.number() as int) == old(self).byte_at(l.number() as int));
+            }
+        }
+        Ok(())
     }
 
     /// Declares the width of `label`'s values.
     ///
     /// # Errors
     ///
-    /// [`Error::LabelInUse`] when edges of `label` were added with another width.
+    /// [`Error::LabelInUse`] when edges of `label` were added with another width; as
+    /// [`Store::ensure`] when the table needs a page the memory cannot hold.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(store).wf(),
             old(self).wf(),
+            old(self).at(old(store).id()),
         ensures
-            area_written(final(store), old(store)),
+            area_grown(final(store), old(store)),
             final(self).wf(),
+            final(self).at(final(store).id()),
             r is Ok ==> final(self).width_of(label) == width,
-            r is Err ==> r == Err::<(), Error>(Error::LabelInUse) && old(self).used(label),
+            r is Err ==> final(self).width_of(label) == old(self).width_of(label),
+            forall|l: Label| old(self).used(l) ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|l: Label| #[trigger] final(self).used(l) == old(self).used(l),
-            old(self).used(label) ==> final(self).width_of(label) == old(self).width_of(label),
+            forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
     ))]
     pub(crate) fn declare<M: Memory>(
         &mut self,
@@ -215,6 +790,11 @@ impl Labels {
         label: Label,
         width: Width,
     ) -> Result<(), Error> {
+        self.reach(store, label)?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *self;
+        }
         let byte = self.byte(label);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -242,13 +822,32 @@ impl Labels {
         self.set(store, label, bits);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(self.bytes@[label.number() as int] == bits);
+            Width::lemma_of_size(width.size());
+            assert(self.byte_at(label.number() as int) == bits);
             assert(Width::of_size(width.size()) == width);
             assert forall|l: Label| l != label implies #[trigger] self.width_of(l) == old(self).width_of(l) by {
                 Label::lemma_numbered(l, label);
+                assert(self.byte_at(l.number() as int) == mid.byte_at(l.number() as int));
+                assert(mid.width_of(l) == old(self).width_of(l));
             }
+            assert(byte == mid.byte_at(label.number() as int));
+            assert(!mid.used(label));
+            assert(!self.used(label));
             assert forall|l: Label| #[trigger] self.used(l) == old(self).used(l) by {
                 Label::lemma_numbered(l, label);
+                assert(mid.used(l) == old(self).used(l));
+                if l != label {
+                    assert(self.byte_at(l.number() as int) == mid.byte_at(l.number() as int));
+                }
+            }
+            assert forall|l: Label| old(self).used(l) implies #[trigger] self.width_of(l) == old(self).width_of(l) by {
+                assert(mid.used(l));
+                if l == label {
+                    assert(false);
+                }
+            }
+            assert forall|l: Label| old(self).ready(l) implies #[trigger] self.ready(l) by {
+                assert(mid.ready(l));
             }
         }
         Ok(())
@@ -258,18 +857,20 @@ impl Labels {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
+            old(self).wf(),
+            old(self).at(old(store).id()),
+            old(self).ready(label),
         ensures
             area_written(final(store), old(store)),
+            final(self).wf(),
+            final(self).at(final(store).id()),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|l: Label| l != label ==> #[trigger] final(self).used(l) == old(self).used(l),
-            old(self).wf() ==> final(self).wf() && final(self).used(label),
+            final(self).used(label),
+            forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
     ))]
     pub(crate) fn use_label<M: Memory>(&mut self, store: &mut Store<M>, label: Label) {
         let byte = self.byte(label);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(0u8 & 0x80u8 == 0) by (bit_vector);
-        }
         if byte & USED == 0 {
             let marked = byte | USED;
             #[cfg(verus_keep_ghost)]
@@ -280,9 +881,6 @@ impl Labels {
             self.set(store, label, marked);
             #[cfg(verus_keep_ghost)]
             proof! {
-                if old(self).wf() {
-                    assert(self.bytes@[label.number() as int] == marked);
-                }
                 assert forall|l: Label| l != label implies #[trigger] self.used(l) == old(self).used(l) by {
                     Label::lemma_numbered(l, label);
                 }
@@ -297,18 +895,98 @@ impl Labels {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
+            old(self).wf(),
+            old(self).at(old(store).id()),
+            old(self).ready(label),
         ensures
             area_written(final(store), old(store)),
-            final(self).bytes@.len() == old(self).bytes@.len(),
-            (label.number() as int) < old(self).bytes@.len() ==> final(self).bytes@ == old(self).bytes@.update(label.number() as int, byte),
-            (label.number() as int) >= old(self).bytes@.len() ==> final(self).bytes@ == old(self).bytes@,
-            label.number() < LABELS,
+            final(self).wf(),
+            final(self).at(final(store).id()),
+            final(self).pages@ == old(self).pages@,
+            final(self).byte_at(label.number() as int) == byte,
+            forall|n: int| n != label.number() ==> #[trigger] final(self).byte_at(n) == old(self).byte_at(n),
     ))]
+    #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     fn set<M: Memory>(&mut self, store: &mut Store<M>, label: Label, byte: u8) {
-        let id = label.id();
-        if let Some(slot) = self.bytes.get_mut(usize::from(id)) {
-            *slot = byte;
-            store.write_area(u64::from(id), &[byte]);
+        let n = label.index();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.bytes@;
+            if n >= HEAD {
+                lemma_page_of(n as int);
+                assert(self.page_ok(page_of(n as int)));
+            }
+        }
+        self.bytes[n] = byte;
+        if n < HEAD {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                store.lemma_area_len();
+            }
+            store.write_area(u64::from(label.id()), &[byte]);
+        } else {
+            let k = (n - HEAD) / PER_PAGE;
+            let at = PageId::new(self.pages[k]).offset() + (u64::from(label.id()) - HEAD_AT) % PAGE;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(n - HEAD, PER_PAGE as int);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let tracked mut span = self.spans.borrow_mut().tracked_remove(k as int);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&mut span));
+            store.write_aside(at, &[byte]);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(at - old(self).spans@[k as int].start() == n - start_of(k as int));
+                self.spans.borrow_mut().tracked_insert(k as int, span);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] self.pages@[j] != 0 implies self.page_ok(j) by {
+                assert(old(self).page_ok(j));
+                if n >= HEAD && j == page_of(n as int) {
+                    let s = start_of(j);
+                    let off = n - s;
+                    let sb = before.subrange(s, s + PER_PAGE);
+                    let w = written(sb, off, seq![byte]);
+                    assert(old(self).spans@[j].bytes() == sb);
+                    assert(0 <= off < PER_PAGE);
+                    assert(w.len() == PER_PAGE);
+                    assert forall|i: int| 0 <= i < PER_PAGE implies
+                        #[trigger] self.bytes@.subrange(s, s + PER_PAGE)[i] == w[i] by {
+                        if i < off {
+                            assert(w[i] == sb.take(off)[i]);
+                        } else if i == off {
+                            assert(w[i] == byte);
+                        } else {
+                            assert(w[i] == sb.skip(off + 1)[i - off - 1]);
+                        }
+                    }
+                    assert(self.bytes@.subrange(s, s + PER_PAGE) =~= w);
+                    assert(self.spans@[j].bytes() == w);
+                    assert(self.page_ok(j));
+                } else {
+                    assert(self.spans@[j] == old(self).spans@[j]);
+                    if n >= HEAD {
+                        lemma_page_of(n as int);
+                        if start_of(j) <= n < start_of(j) + PER_PAGE {
+                            lemma_in_page(n as int, j);
+                        }
+                    }
+                    assert(self.bytes@.subrange(start_of(j), start_of(j) + PER_PAGE)
+                        =~= before.subrange(start_of(j), start_of(j) + PER_PAGE));
+                }
+            }
+            assert forall|i: int| HEAD <= i < self.bytes@.len() && self.pages@[page_of(i)] == 0
+                implies #[trigger] self.bytes@[i] == 0 by {
+                if i == n {
+                    lemma_page_of(n as int);
+                }
+            }
         }
     }
 }

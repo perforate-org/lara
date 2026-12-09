@@ -684,6 +684,7 @@ impl Bucket {
             old(self).roomy_in(old(store)),
         ensures
             final(store).spare() + 5 >= old(store).spare(),
+            final(store).id() == old(store).id(),
             final(scratch).ready(),
             final(self).took(final(store), old(store), node, *old(self), width, (target, value@)),
     ))]
@@ -1067,6 +1068,7 @@ impl Bucket {
             old(self).spot_in(old(store), spot, width),
         ensures
             final(store).spare() == old(store).spare(),
+            final(store).id() == old(store).id(),
             final(scratch).ready(),
             final(self).edited_from(final(store), old(store), node, *old(self), width),
             final(self).edges_in(final(store), width).to_multiset()
@@ -1155,6 +1157,7 @@ impl Bucket {
             value@.len() == width.size(),
         ensures
             final(store).spare() == old(store).spare(),
+            final(store).id() == old(store).id(),
             final(self).edited_from(final(store), old(store), node, *old(self), width),
             ({
                 let e = old(self).edge_in(old(store), spot, width);

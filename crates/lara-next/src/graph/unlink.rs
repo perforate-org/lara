@@ -55,6 +55,7 @@ impl<M: Memory> Graph<M> {
         requires
             before.inv(),
             self.labels == before.labels,
+            self.store.id() == before.store.id(),
             sound(&self.store, &self.labels, self.heads@),
             self.scratch.ready(),
             labeled(&self.labels, self.heads@),

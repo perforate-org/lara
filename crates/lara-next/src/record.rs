@@ -466,6 +466,7 @@ pub(crate) open spec fn lacks(heads: Seq<Head>, key: Key) -> bool {
 /// list changed, and its heads hold what they held, then `b`'s, which is empty.
 pub(crate) open spec fn made<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket) -> bool {
     &&& after.wf()
+    &&& after.id() == before.id()
     &&& after.nodes() == before.nodes()
     &&& after.spare() + 1 >= before.spare()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
@@ -1560,6 +1561,7 @@ impl Record {
         size_of(list.1.id()) < STRIDE * len + STRIDE,
     ensures
         final(store).wf(),
+        final(store).id() == old(store).id(),
         final(store).spare() + 1 >= old(store).spare(),
         final(store).nodes() == old(store).nodes(),
         forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
@@ -1658,6 +1660,7 @@ fn relocate<M: Memory>(store: &mut Store<M>, list: (u64, Class), len: u8) -> Opt
         base + STRIDE * 3 <= u64::MAX,
     ensures
         final(store).wf(),
+        final(store).id() == old(store).id(),
         final(store).spare() == old(store).spare(),
         final(store).nodes() == old(store).nodes(),
         forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
@@ -1735,6 +1738,7 @@ fn put_head(bytes: &mut [u8; RECORD], at: usize, slot: Slot, head: &Head) {
         old(store).owns(at as int, FULL as int),
     ensures
         final(store).wf(),
+        final(store).id() == old(store).id(),
         final(store).spare() == old(store).spare(),
         final(store).nodes() == old(store).nodes(),
         forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),

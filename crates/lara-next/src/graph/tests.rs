@@ -27,7 +27,7 @@ impl Rng {
 }
 
 fn label(id: u16) -> Label {
-    Label::new(id).unwrap()
+    Label::new(id)
 }
 
 fn node(i: u32) -> NodeId {
@@ -424,3 +424,4 @@ fn parallel_edges_of_differing_values_stay_paired() {
 
 mod between;
 mod delete;
+mod labels;

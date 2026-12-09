@@ -7,14 +7,16 @@ use crate::bucket::{Head, Held, numbers, ordered, targets};
 use crate::edge::{Direction, Key, Label, NodeId, Width};
 use crate::error::{Error, OpenError};
 use crate::labels::Labels;
+#[cfg(verus_keep_ghost)]
+use crate::labels::area_grown;
 use crate::neighbors::Neighbors;
 use crate::node::NodeState;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::record::{MOST, contents, held, lemma_place, places, tidy};
+use crate::record::{MOST, contents, held, lemma_place, places, same_front, tidy};
 use crate::store::{NODE_RECORD, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{Saved, view};
+use crate::store::{Saved, Span, view};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -105,6 +107,7 @@ pub tracked struct Kept<M> {
     ghost store: Store<M>,
     ghost labels: Labels,
     ghost heads: Seq<Seq<Head>>,
+    tracked tokens: Map<int, Span>,
 }
 
 impl<M> Kept<M> {
@@ -114,6 +117,7 @@ impl<M> Kept<M> {
         &&& self.saved.was(&self.store)
         &&& whole(&self.store, &self.labels, self.heads)
         &&& self.labels.stored_in(&self.store)
+        &&& self.tokens == self.labels.tokens()
     }
 
     /// How many nodes the graph had.
@@ -173,6 +177,7 @@ impl<M: Memory> Graph<M> {
     /// out-buckets hold the edges the in-buckets do.
     pub closed spec fn inv(&self) -> bool {
         &&& whole(&self.store, &self.labels, self.heads@)
+        &&& self.labels.at(self.store.id())
         &&& self.scratch.ready()
     }
 
@@ -361,16 +366,21 @@ impl<M: Memory> Graph<M> {
             let ghost before = kept.store;
             let ghost was = kept.labels;
             let ghost heads = kept.heads;
-            let tracked Kept { saved, .. } = kept;
+            let tracked Kept { saved, tokens, .. } = kept;
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(saved), Ghost(before));
         let store = Store::open(memory)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            was.lemma_stored(&store, &before);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(tokens), Ghost(was));
         let labels = Labels::load(&store);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_store_kept(&store, &before, &was, heads);
-            labels.lemma_stored_alike(&was, &store, &before);
             assert forall|m: int, j: int| is_at(heads, m, j)
                 implies #[trigger] width_at(&labels, heads, m, j) == width_at(&was, heads, m, j) by {}
             lemma_labels_kept(&store, &labels, &was, heads);
@@ -426,12 +436,15 @@ impl<M: Memory> Graph<M> {
             lemma_store_kept(&store, &s0, &labels, heads@);
             lemma_alive_same((&store, &labels, heads@), (&s0, &labels, heads@));
             let ghost snapshot = store;
+            let ghost table = labels;
         }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(tokens)))]
+        let () = labels.release();
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(saved)))]
         let memory = store.into_memory();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let tracked kept = Kept { saved, store: snapshot, labels, heads: heads@ };
+            let tracked kept = Kept { saved, store: snapshot, labels: table, heads: heads@, tokens };
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(kept));
@@ -615,14 +628,12 @@ impl<M: Memory> Graph<M> {
         );
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost s0 = self.store;
+            let ghost before = *self;
             let ghost h0 = self.heads@;
-            let ghost l0 = self.labels;
             let ghost sn = source.number() as int;
             let ghost tn = target.number() as int;
             Key::lemma_of(label, Direction::Out);
             Key::lemma_of(label, Direction::In);
-            self.labels.lemma_narrow(label);
             NodeId::lemma_numbered(source, target);
         }
         let Some(from) = Record::read(&self.store, source.index()) else {
@@ -634,16 +645,22 @@ impl<M: Memory> Graph<M> {
         if from.mark() != 0 || to.mark() != 0 {
             return Err(Self::refused(from.mark() | to.mark()));
         }
+        let (found_out, found_in) = self.found_both((&from, &to), (source, target), label)?;
+        self.reach(label)?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = self.store;
+            let ghost l0 = self.labels;
+            self.labels.lemma_narrow(label);
+            assert(old(self).store == before.store);
+            lemma_ends_kept((&s0, &before.store), &before.labels, h0, (&from, &to), ((sn, out), (tn, into)));
+        }
         let ensured = self.store.ensure(PAGES_PER_EDGE);
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_store_kept(&self.store, &s0, &self.labels, h0);
-            from.lemma_read_kept(&self.store, &s0);
-            to.lemma_read_kept(&self.store, &s0);
+            lemma_ends_kept((&self.store, &s0), &self.labels, h0, (&from, &to), ((sn, out), (tn, into)));
         }
         ensured?;
-        let (found_out, found_in) = self.found_both((&from, &to), (source, target), label)?;
-        let loop_edge = source.index() == target.index();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost sa = self.store;
@@ -651,20 +668,12 @@ impl<M: Memory> Graph<M> {
         self.labels.use_label(&mut self.store, label);
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_store_kept(&self.store, &sa, &l0, h0);
+            lemma_ends_kept((&self.store, &sa), &l0, h0, (&from, &to), ((sn, out), (tn, into)));
             assert forall|m: int, j: int| is_at(h0, m, j)
                 implies #[trigger] width_at(&self.labels, h0, m, j) == width_at(&l0, h0, m, j) by {}
             lemma_labels_kept(&self.store, &self.labels, &l0, h0);
             assert forall|n: int, i: int| is_at(h0, n, i) implies #[trigger] self.labels.used(h0[n][i].spec_key().label_of()) by {
                 assert(l0.used(h0[n][i].spec_key().label_of()));
-            }
-            from.lemma_read_kept(&self.store, &sa);
-            to.lemma_read_kept(&self.store, &sa);
-            if has_key(h0, sn, out) {
-                assert(roomy_kept(&self.store, &sa, h0, h0, sn, key_at(h0, sn, out)));
-            }
-            if has_key(h0, tn, into) {
-                assert(roomy_kept(&self.store, &sa, h0, h0, tn, key_at(h0, tn, into)));
             }
         }
         #[cfg(verus_keep_ghost)]
@@ -681,7 +690,7 @@ impl<M: Memory> Graph<M> {
             lemma_next_half(&self.store, &sb, &self.labels, (self.heads@, h0), sn, (out, into), tn);
             assert(edge_of(sn, out, (target.number(), value@)) == edge_of(tn, into, (source.number(), value@)));
         }
-        if loop_edge {
+        if source.index() == target.index() {
             let Some(again) = Record::read(&self.store, target.index()) else {
                 return Err(Error::Corrupt);
             };
@@ -1087,6 +1096,7 @@ impl<M: Memory> Graph<M> {
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
+            final(self).store.id() == old(self).store.id(),
             labeled(&old(self).labels, old(self).heads@) ==> labeled(&final(self).labels, final(self).heads@),
             half(&old(self).store, &old(self).labels, old(self).heads@, key.direction_of())
                 .count(edge_of(node, key, bucket.edge_in(&old(self).store, spot, old(self).labels.width_of(key.label_of())))) > 0,
@@ -1342,7 +1352,8 @@ impl<M: Memory> Graph<M> {
     ///
     /// # Errors
     ///
-    /// [`Error::LabelInUse`] when edges of `label` were added with another width.
+    /// [`Error::LabelInUse`] when edges of `label` were added with another width,
+    /// [`Error::OutOfMemory`] when the label table needs a page the memory cannot hold.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -1350,7 +1361,7 @@ impl<M: Memory> Graph<M> {
             final(self).inv(),
             final(self).edges() == old(self).edges(),
             r is Ok ==> final(self).width_of(label) == width,
-            r is Err ==> r == Err::<(), Error>(Error::LabelInUse) && final(self).width_of(label) == old(self).width_of(label),
+            r is Err ==> final(self).width_of(label) == old(self).width_of(label),
             forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_states(old(self)),
     ))]
@@ -1364,6 +1375,9 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             let heads = self.heads@;
+            assert forall|n: int| 0 <= n < s0.nodes() implies same_front(#[trigger] self.store.record_bytes(n), s0.record_bytes(n)) by {
+                assert(self.store.record_bytes(n) == s0.record_bytes(n));
+            }
             lemma_store_kept(&self.store, &s0, &l0, heads);
             assert forall|m: int, j: int| is_at(heads, m, j)
                 implies #[trigger] width_at(&self.labels, heads, m, j) == width_at(&l0, heads, m, j) by {
@@ -1373,9 +1387,41 @@ impl<M: Memory> Graph<M> {
             assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] self.labels.used(heads[n][i].spec_key().label_of()) by {
                 assert(l0.used(heads[n][i].spec_key().label_of()));
             }
+            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) by {}
             lemma_alive_same((&self.store, &self.labels, heads), (&s0, &l0, heads));
         }
         declared
+    }
+
+    /// Makes sure `label`'s byte in the label table has a place, changing nothing the graph
+    /// shows.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).heads@ == old(self).heads@,
+            final(self).nodes() == old(self).nodes(),
+            final(self).edges() == old(self).edges(),
+            final(self).keeps_states(old(self)),
+            area_grown(&final(self).store, &old(self).store),
+            forall|l: Label| #[trigger] final(self).labels.width_of(l) == old(self).labels.width_of(l),
+            forall|l: Label| #[trigger] final(self).labels.used(l) == old(self).labels.used(l),
+            r is Ok ==> final(self).labels.ready(label),
+    ))]
+    #[inline]
+    fn reach(&mut self, label: Label) -> Result<(), Error> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+        }
+        let reached = self.labels.reach(&mut self.store, label);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_relabeled((&self.store, &self.labels), (&before.store, &before.labels), self.heads@);
+            assert(old(self).store == before.store);
+        }
+        reached
     }
 
     /// The cheaper end to search for an edge from `source` to `target`, with the node to look
@@ -1617,6 +1663,7 @@ impl<M: Memory> Graph<M> {
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
+            final(self).store.id() == old(self).store.id(),
             labeled(&final(self).labels, final(self).heads@),
             final(self).store.spare() + 6 >= old(self).store.spare(),
             final(self).store.nodes() == old(self).store.nodes(),
