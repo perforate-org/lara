@@ -120,9 +120,13 @@ pub(super) fn word(class: u64, count: u64, at: u64) -> Option<u64> {
     ensures
         r is None <==> is_inline(word),
         r matches Some(f) ==> f.0 as int == class_of(word) && f.1 as nat == spilled_count(word)
-            && f.2 as int == spilled_at(word),
+            && f.2 as int == spilled_at(word) && f.1 < 2048 && f.2 < 0x10_0000_0000_0000,
 ))]
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "a call returning the three fields costs more than the shifts; measured"
+)]
+#[inline(always)]
 pub(super) fn fields(word: u64) -> Option<(u64, u64, u64)> {
     if word & 1 == 0 {
         #[cfg(verus_keep_ghost)]

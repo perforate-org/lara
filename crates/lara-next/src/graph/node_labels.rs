@@ -97,6 +97,7 @@ impl<M: Memory> Graph<M> {
             r matches Ok(has) ==> v.number() < self.nodes() && has == self.labels_of(v).contains(label.number()),
             r is Err ==> v.number() >= self.nodes() && r == Err::<bool, Error>(Error::UnknownNode),
     ))]
+    #[inline]
     pub fn has_node_label(&self, v: NodeId, label: NodeLabel) -> Result<bool, Error> {
         let tail = self.tail(v)?;
         if spill::fields(tail.word).is_none() {
@@ -104,25 +105,8 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(v));
-        let ls = self.labels_read(&tail);
-        let i = seek(&ls, label);
-        let found = found(&ls, i, label);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let was = self.labels_of(v);
-            if !found {
-                assert forall|j: int| 0 <= j < was.len() implies #[trigger] was[j] != label.number() by {
-                    if j < i {
-                        assert(ls@[j].number() < label.number());
-                    } else if j > i {
-                        assert(was[i as int] < was[j]);
-                    }
-                }
-            } else {
-                assert(was[i as int] == label.number());
-            }
-        }
-        Ok(found)
+        let has = self.holds_label(tail.word, label);
+        Ok(has)
     }
 
     /// Makes `labels` `v`'s labels (in any order; repeats count once).
