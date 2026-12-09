@@ -15,14 +15,15 @@ use super::ENTRY;
 #[cfg(verus_keep_ghost)]
 use super::array::{arrays_of, lemma_arrays};
 #[cfg(verus_keep_ghost)]
+use super::hub::Entry;
+#[cfg(verus_keep_ghost)]
 use super::hub::lemma_tail_named;
-use super::hub::{self, Entry};
 #[cfg(verus_keep_ghost)]
 use super::hub::{
-    directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_edges_of, hub_fences,
-    hub_held, hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_edges, leaf_ok, lemma_directory,
-    lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root,
-    lemma_tables, level_of, tables,
+    count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_edges_of,
+    hub_fences, hub_held, hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_edges, leaf_ok,
+    lemma_directory, lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays,
+    lemma_leaf_word, lemma_root, lemma_tables, lemma_upper, level_of, root_base, roots, tables,
 };
 use super::merge;
 #[cfg(verus_keep_ghost)]
@@ -35,7 +36,9 @@ use super::run::run_edges;
 use super::search::word_of;
 #[cfg(verus_keep_ghost)]
 use super::sorted;
-use super::{Bucket, DIRECTORY_HEADER, TAIL_ROOM, Tier, array, index};
+use super::{Bucket, TAIL_ROOM, index};
+#[cfg(verus_keep_ghost)]
+use super::{DIRECTORY_HEADER, Tier};
 use crate::edge::NodeId;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
@@ -53,7 +56,10 @@ use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod cursor;
 pub(crate) mod first;
+#[cfg(verus_keep_ghost)]
+mod walk;
 
 /// Where a chunk's targets start in the read buffer, after a directory's entries.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -102,10 +108,16 @@ struct Cursor {
     leaves: u32,
     /// The directory.
     directory: u64,
-    /// The directory's index among the hub's.
+    /// The root listing the directory, for a hub with roots.
+    page: u64,
+    /// The directory's index in its root.
     root: u32,
-    /// How many directories the hub has.
+    /// How many directories the root lists (1 without roots).
     roots: u32,
+    /// The root's index among the hub's.
+    upper: u32,
+    /// How many roots the hub has (1 without roots).
+    uppers: u32,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -197,9 +209,14 @@ impl Cursor {
         }
     }
 
+    /// For a hub, the index of the cursor's directory among the hub's.
+    spec fn at<M>(self, store: &Store<M>) -> int {
+        root_base(store, self.top(), self.upper as int) + self.root
+    }
+
     /// For a hub, how many of its leaves the cursor has read.
     spec fn pos<M>(self, store: &Store<M>) -> int {
-        flat_at(tables(store, self.top()), self.root as int) + self.leaf
+        flat_at(tables(store, self.top()), self.at(store)) + self.leaf
     }
 
     /// The cursor reads a right bucket of node `node`, with values of `width`, and the read
@@ -211,10 +228,18 @@ impl Cursor {
         &&& match self.bucket.head_of().tier {
             Tier::Hub { .. } => {
                 let ts = tables(store, self.top());
-                &&& self.roots == ts.len()
                 &&& self.root < self.roots
-                &&& self.directory == directory_of(store, self.top(), self.root as int)
-                &&& self.leaves == ts[self.root as int].len()
+                &&& self.upper < self.uppers
+                &&& if level_of(word_of(store, self.top())) == 0 {
+                    self.roots == 1 && self.uppers == 1
+                } else {
+                    &&& self.uppers == roots(store, self.top()).len()
+                    &&& self.page == roots(store, self.top())[self.upper as int]
+                    &&& self.roots == count_of(word_of(store, self.page as int))
+                }
+                &&& 0 <= self.at(store) < ts.len()
+                &&& self.directory == directory_of(store, self.top(), self.at(store))
+                &&& self.leaves == ts[self.at(store)].len()
                 &&& self.leaf <= self.leaves
                 &&& buf.subrange(0, ENTRY * self.leaves) == bytes_of(store.owned(),
                     (self.directory + DIRECTORY_HEADER) as nat, (ENTRY * self.leaves) as nat)
@@ -252,104 +277,6 @@ impl Cursor {
     }
 }
 
-impl Cursor {
-    /// The edges a hub's head counts.
-    spec fn hub_count(self) -> int {
-        match self.bucket.head_of().tier {
-            Tier::Hub { count, .. } => count as int,
-            _ => 0,
-        }
-    }
-
-    /// A cursor through a hub reads a right hub: its directory is the hub's and lists the
-    /// hub's leaves from where the cursor's directory starts, and those before the cursor and
-    /// after it are the hub's too.
-    proof fn lemma_hub<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-            self.bucket.head_of().tier is Hub,
-        ensures
-            hub_ok(store, self.top(), self.hub_count(), width.size() as int),
-            ({
-                let ts = tables(store, self.top());
-                let n = self.leaves as int;
-                let d = self.directory as int;
-                &&& ts.len() == self.roots
-                &&& flat_at(ts, ts.len() as int) == hub_leaves(store, self.top()).len()
-                &&& flat_at(ts, self.root + 1) == flat_at(ts, self.root as int) + n
-                &&& flat_at(ts, self.root as int) + n <= hub_leaves(store, self.top()).len()
-                &&& store.owns(d, DIRECTORY_HEADER + ENTRY * n)
-                &&& forall|l: int| 0 <= l < n ==> #[trigger] hub_leaves(store, self.top())[flat_at(ts, self.root as int) + l]
-                    == entry_in(store, d, l)
-            }),
-            self.left(store) >= 0,
-    {
-        assert(hub_held(store, self.bucket.head_of(), width.size() as int));
-        lemma_tables(store, self.top(), self.hub_count(), width.size() as int);
-        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.root as int);
-    }
-
-    /// A cursor past a hub's last directory's last leaf has handed out the hub's edges.
-    proof fn lemma_hub_done<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-            self.bucket.head_of().tier is Hub,
-            self.leaf == self.leaves,
-            self.root + 1 >= self.roots,
-        ensures
-            self.done(store, width) == bucket_edges(store, self.bucket, width),
-    {
-        self.lemma_hub(store, node, width, buf);
-        let w = width.size() as int;
-        let runs = leaf_runs(store, self.top(), w);
-        assert(runs.take(runs.len() as int) =~= runs);
-        assert(runs =~= hub_leaves(store, self.top()).map_values(|e: Entry| leaf_edges(store, e, w)));
-    }
-
-    /// A cursor has handed out no more edges than its bucket holds.
-    proof fn lemma_done_bounded<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-        ensures
-            self.done(store, width).len() <= bucket_edges(store, self.bucket, width).len(),
-    {
-        if self.bucket.head_of().tier is Hub {
-            self.lemma_hub(store, node, width, buf);
-            let w = width.size() as int;
-            let runs = leaf_runs(store, self.top(), w);
-            assert(runs =~= hub_leaves(store, self.top()).map_values(|e: Entry| leaf_edges(store, e, w)));
-            lemma_flat_prefix(runs, self.pos(store));
-        }
-    }
-
-    /// The entry a cursor through a hub reads next from the buffer is the hub's leaf at its
-    /// position, a right one.
-    proof fn lemma_entry<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
-        requires
-            self.wf(store, node, width, buf),
-            self.bucket.head_of().tier is Hub,
-            self.leaf < self.leaves,
-        ensures
-            0 <= self.pos(store) < hub_leaves(store, self.top()).len(),
-            ENTRY * self.leaf + ENTRY <= ENTRY * self.leaves <= TARGETS,
-            entry_of(window(buf, ENTRY * self.leaf, ENTRY as int)) == hub_leaves(store, self.top())[self.pos(store)],
-            leaf_ok(store, hub_leaves(store, self.top())[self.pos(store)], width.size() as int),
-    {
-        self.lemma_hub(store, node, width, buf);
-        let ts = tables(store, self.top());
-        let d = self.directory as int;
-        let l = self.leaf as int;
-        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.root as int);
-        assert(directory_ok(store, d));
-        assert(ENTRY * l + ENTRY <= ENTRY * self.leaves <= TARGETS);
-        assert(window(buf, ENTRY * l, ENTRY as int)
-            =~= bytes_of(store.owned(), entry_spec(d, l) as nat, ENTRY as nat)) by {
-            assert(window(buf, ENTRY * l, ENTRY as int)
-                =~= buf.subrange(0, ENTRY * self.leaves).subrange(ENTRY * l, ENTRY * l + ENTRY));
-        }
-        assert(hub_leaves(store, self.top())[flat_at(ts, self.root as int) + l] == entry_in(store, d, l));
-    }
-}
 
 /// The edges after `done`, a chunk of `len` in `buf`, extend it to `after`.
 spec fn extended(buf: Seq<u8>, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u8>)>, len: int, values: Values) -> bool {
@@ -550,334 +477,6 @@ proof fn lemma_run_read<M>(store: &Store<M>, buf: Seq<u8>, arrays: (u64, u64), f
 }
 
 } // verus!
-
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Cursor {
-    /// A cursor at the start of `bucket`'s edges.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
-        requires
-            store.wf(),
-            bucket_ok(store, node, bucket, width),
-        ensures
-            r.wf(store, node, width, final(buffer)@),
-            r.bucket == bucket,
-            r.done(store, width) == Seq::<(u32, Seq<u8>)>::empty(),
-            r.left(store) >= 0,
-    ))]
-    fn new<M: Memory>(bucket: Bucket, store: &Store<M>, buffer: &mut Vec<u8>) -> Self {
-        if buffer.len() != BUFFER {
-            buffer.resize(BUFFER, 0);
-        }
-        let mut cursor = Self {
-            bucket,
-            leaf: 0,
-            leaves: 0,
-            directory: 0,
-            root: 0,
-            roots: 1,
-        };
-        if let Tier::Hub { directory: top, .. } = bucket.head.tier {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(hub_held(store, bucket.head_of(), width.size() as int));
-                bucket.head_of().lemma_count_tier();
-                lemma_tables(store, top as int, bucket.head_of().count_spec() as int, width.size() as int);
-            }
-            let header = hub::header(store, top);
-            let (count, level) = (header.0, header.1);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(cursor.top() == top as int);
-                assert(level == level_of(word_of(store, top as int)));
-            }
-            if level == 0 {
-                cursor.directory = top;
-            } else {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    lemma_root(store, top as int, bucket.head_of().count_spec() as int, width.size() as int);
-                }
-                cursor.roots = count;
-                cursor.directory = Entry::read(store, top, 0).leaf;
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(node), Ghost(width));
-            cursor.load(store, buffer);
-        }
-        cursor
-    }
-
-    /// Reads the directory's entries into the buffer.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
-        requires
-            store.wf(),
-            bucket_ok(store, node, old(self).bucket, width),
-            old(self).bucket.head_of().tier is Hub,
-            old(buffer)@.len() == BUFFER,
-            old(self).roots == tables(store, old(self).top()).len(),
-            old(self).root < old(self).roots,
-            old(self).directory == directory_of(store, old(self).top(), old(self).root as int),
-        ensures
-            final(self).wf(store, node, width, final(buffer)@),
-            final(self).leaf == 0,
-            final(self).leaves >= 1,
-            final(self).bucket == old(self).bucket,
-            final(self).root == old(self).root,
-            final(self).roots == old(self).roots,
-            final(self).directory == old(self).directory,
-    ))]
-    fn load<M: Memory>(&mut self, store: &Store<M>, buffer: &mut Vec<u8>) {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(hub_held(store, self.bucket.head_of(), width.size() as int));
-            self.bucket.head_of().lemma_count_tier();
-            lemma_directory(store, self.top(), self.bucket.head_of().count_spec() as int, width.size() as int, self.root as int);
-        }
-        let leaves = hub::header(store, self.directory).0;
-        self.leaves = leaves;
-        self.leaf = 0;
-        let len = index(leaves) * 12;
-        if let Some(table) = buffer.as_mut_slice().get_mut(..len) {
-            store.read(self.directory + DIRECTORY_HEADER, table);
-        }
-    }
-
-    /// Whether a hub's cursor stands past its last directory's last leaf.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == (self.leaf == self.leaves && self.root + 1 >= self.roots),
-    ))]
-    const fn past_hub(&self) -> bool {
-        self.leaf == self.leaves && self.root >= self.roots.saturating_sub(1)
-    }
-
-    /// Puts the next chunk of edges into the buffer: their targets, and their values when
-    /// `values` wants them. None once every edge has been.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
-        requires
-            old(self).wf(store, node, width, old(buffer)@),
-            values.wide(width.size() as int),
-        ensures
-            final(self).wf(store, node, width, final(buffer)@),
-            final(self).bucket == old(self).bucket,
-            r is None ==> old(self).done(store, width) == bucket_edges(store, old(self).bucket, width)
-                && *final(self) == *old(self) && final(buffer)@ == old(buffer)@,
-            r matches Some(c) ==> {
-                &&& 0 <= final(self).left(store) < old(self).left(store)
-                &&& c.len <= 1024
-                &&& values matches Values::Read(w) ==> VALUES + w * c.len <= BUFFER
-                &&& extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), c.len as int, values)
-                &&& c.sorted <= c.len
-                &&& c.len - c.sorted <= TAIL_ROOM
-                &&& ascends(final(buffer)@, c.sorted as int)
-                &&& old(self).floor(store) <= final(self).floor(store)
-                &&& between(final(buffer)@, c.len as int, old(self).floor(store), final(self).floor(store))
-            },
-    ))]
-    fn next<M: Memory>(
-        &mut self,
-        store: &Store<M>,
-        buffer: &mut Vec<u8>,
-        values: Values,
-    ) -> Option<Chunk> {
-        match self.bucket.head.tier {
-            Tier::Inline { count, data } => {
-                if self.leaf > 0 {
-                    return None;
-                }
-                self.leaf = 1;
-                let n = usize::from(count);
-                #[cfg(verus_keep_ghost)]
-                proof_decl! {
-                    let ghost slot = self.bucket.place_of().slot_of();
-                    let ghost w = width.size() as int;
-                    self.bucket.head_of().lemma_inline(slot, width);
-                    slot.lemma_room(n as int, w);
-                    let ghost head = buffer@.subrange(0, TARGETS as int);
-                }
-                let (targets, rest) = chunk_areas(buffer);
-                le::put(targets, 0, le::slice(&data, 0, n * 4));
-                if let Values::Read(w) = values {
-                    let from = self.bucket.slot().cap_bytes(w);
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        assert(n * w <= 20) by (nonlinear_arith)
-                            requires n * (4 + w) <= 20, 0 <= w;
-                    }
-                    le::put(rest, 0, le::slice(&data, from, n * w));
-                }
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    let buf = head + targets@ + rest@;
-                    let edges = self.bucket.edges_of(width);
-                    assert forall|k: int| 0 <= k < n implies {
-                        &&& #[trigger] target_at(buf, k) == edges[k].0
-                        &&& value_read(buf, k, values, edges[k].1)
-                    } by {
-                        assert(buf.subrange(TARGETS + 4 * k, TARGETS + 4 * k + 4)
-                            =~= data@.subrange(0, 4 * n).subrange(4 * k, 4 * k + 4));
-                        if let Values::Read(v) = values {
-                            assert(v * k + v <= n * v && 0 <= v * k) by (nonlinear_arith)
-                                requires 0 <= k < n, 0 <= v;
-                            assert(value_at(buf, k, v as int) =~= data@.subrange(slot.values_at(w),
-                                slot.values_at(w) + n * w).subrange(v * k, v * k + v));
-                        }
-                    }
-                    assert(buffer@ =~= buf);
-                    assert forall|k: int| 0 <= k < n implies {
-                        &&& #[trigger] target_at(buffer@, k) == edges[k].0
-                        &&& value_read(buffer@, k, values, edges[k].1)
-                    } by {
-                        assert(target_at(buf, k) == edges[k].0);
-                    }
-                    if let Values::Read(v) = values {
-                        assert(v * n <= 20) by (nonlinear_arith)
-                            requires n * (4 + v) <= 20, 0 <= v;
-                    }
-                    assert(edges.len() == n);
-                    assert(holds_part(buffer@, edges, values));
-                    lemma_whole_chunk(buffer@, edges, values);
-                }
-                Some(Chunk { len: n, sorted: n })
-            }
-            Tier::Array { count, class, at } => {
-                if self.leaf > 0 {
-                    return None;
-                }
-                self.leaf = 1;
-                let n = usize::from(count);
-                #[cfg(verus_keep_ghost)]
-                proof_decl! {
-                    let ghost w = width.size() as int;
-                    lemma_arrays(store, self.bucket.head_of(), w, n as int);
-                }
-                let values_at = match values {
-                    Values::Read(w) => array::values_of(class, at, w),
-                    Values::Skip => 0,
-                };
-                read_run(store, (at, values_at), n, values, buffer);
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    let edges = bucket_edges(store, self.bucket, width);
-                    lemma_run_read(store, buffer@, arrays_of(self.bucket.head_of(), w), values_at, n as int, w, values);
-                    assert(values matches Values::Read(v) ==> VALUES + v * n <= BUFFER);
-                    assert(self.done(store, width) == edges);
-                    lemma_whole_chunk(buffer@, edges, values);
-                }
-                Some(Chunk { len: n, sorted: n })
-            }
-            Tier::Hub { directory: top, .. } => {
-                if self.past_hub() {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        self.lemma_hub_done(store, node, width, buffer@);
-                    }
-                    return None;
-                }
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(node), Ghost(width));
-                let chunk = self.next_leaf(store, buffer, values, top);
-                Some(chunk)
-            }
-        }
-    }
-
-    /// Puts the next leaf's edges into the buffer, moving to the next directory first when the
-    /// cursor has read this one's.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
-        requires
-            old(self).wf(store, node, width, old(buffer)@),
-            old(self).bucket.head_of().tier matches Tier::Hub { directory, .. } && directory == top,
-            old(self).leaf < old(self).leaves || old(self).root + 1 < old(self).roots,
-            values.wide(width.size() as int),
-        ensures
-            final(self).wf(store, node, width, final(buffer)@),
-            final(self).bucket == old(self).bucket,
-            0 <= final(self).left(store) < old(self).left(store),
-            r.len <= 1024,
-            values matches Values::Read(w) ==> VALUES + w * r.len <= BUFFER,
-            extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), r.len as int, values),
-            r.sorted <= r.len,
-            r.len - r.sorted <= TAIL_ROOM,
-            ascends(final(buffer)@, r.sorted as int),
-            old(self).floor(store) <= final(self).floor(store),
-            between(final(buffer)@, r.len as int, old(self).floor(store), final(self).floor(store)),
-    ))]
-    fn next_leaf<M: Memory>(
-        &mut self,
-        store: &Store<M>,
-        buffer: &mut Vec<u8>,
-        values: Values,
-        top: u64,
-    ) -> Chunk {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost w = width.size() as int;
-            let ghost done = self.done(store, width);
-            let ghost pos = self.pos(store);
-            self.lemma_hub(store, node, width, buffer@);
-        }
-        if self.leaf == self.leaves {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_root(store, top as int, self.hub_count(), w);
-            }
-            self.root += 1;
-            self.directory = Entry::read(store, top, self.root).leaf;
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(node), Ghost(width));
-            self.load(store, buffer);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            self.lemma_hub(store, node, width, buffer@);
-            assert(self.pos(store) == pos);
-            self.lemma_entry(store, node, width, buffer@);
-            assert(leaf_ok(store, hub_leaves(store, top as int)[pos], w));
-        }
-        let entry = Entry::decode(le::slice(buffer.as_slice(), index(self.leaf) * 12, 12));
-        self.leaf += 1;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(entry == hub_leaves(store, top as int)[pos]);
-            lemma_leaf_arrays(store, entry, w);
-            lemma_leaf(w, entry.sorted + entry.tail);
-        }
-        let n = index(entry.len());
-        let values_at = match values {
-            Values::Read(w) => hub::value_at(entry.leaf, 0, w),
-            Values::Skip => 0,
-        };
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost table = buffer@.subrange(0, ENTRY * self.leaves);
-        }
-        read_run(store, (entry.leaf, values_at), n, values, buffer);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(buffer@.subrange(0, ENTRY * self.leaves) =~= table) by {
-                assert(buffer@.subrange(0, ENTRY * self.leaves)
-                    =~= buffer@.subrange(0, TARGETS as int).subrange(0, ENTRY * self.leaves));
-            }
-            lemma_run_read(store, buffer@, leaf_arrays(entry.leaf, w), values_at, n as int, w, values);
-            lemma_runs_push(store, top as int, w, pos);
-            let after = self.done(store, width);
-            assert(after.take(done.len() as int) =~= done);
-            assert(after.skip(done.len() as int) =~= leaf_edges(store, entry, w));
-            assert(self.pos(store) == pos + 1);
-            assert(after.skip(done.len() as int) == leaf_edges(store, entry, w));
-            assert forall|k: int| 0 <= k < leaf_edges(store, entry, w).len()
-                implies #[trigger] target_at(buffer@, k) == leaf_edges(store, entry, w)[k].0 by {
-                assert(target_at(buffer@, k) == after.skip(done.len() as int)[k].0);
-            }
-            lemma_leaf_order(store, (top as int, self.hub_count(), w), pos, buffer@);
-        }
-        Chunk {
-            len: n,
-            sorted: index(entry.sorted),
-        }
-    }
-}
 
 /// The read buffer's areas for a chunk's targets and its values.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

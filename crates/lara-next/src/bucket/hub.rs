@@ -9,8 +9,10 @@
 //! it.
 //!
 //! A directory lists up to [`DIRECTORY_MAX`] leaves. When one fills, it splits in half under a
-//! root page, which lists directories the same way (each with the fence of its first leaf); a
-//! directory page's third byte is its level, 0 for leaves and 1 for directories.
+//! root page, which lists directories the same way (each with the fence of its first leaf). When
+//! a root fills, it splits in half under a top page, which lists roots the same way; the hub is
+//! full when its top is. A directory page's third byte is its level: 0 for leaves, 1 for
+//! directories, 2 for roots.
 //!
 //! # Proof
 //!
@@ -21,21 +23,28 @@
 //! `remove_in_leaf` keep the hub right and add, keep or remove one edge of the multiset, touching
 //! only the hub's pages (`edits`). Inserting an edge (`grow`), with the room it may make first
 //! (splitting a leaf or appending one, `shape`; splitting a directory under a root, made when
-//! there is none, `regroup`), keeps the hub right, adds the edge to the multiset, and only grows
-//! the hub by pages that held nothing. Not yet checked: making a hub, and the bucket's insert and
+//! there is none, `regroup`, or under a root of a top, `branch`; splitting a root under a top,
+//! made when there is none, `lift`), keeps the hub right, adds the edge to the multiset, and only
+//! grows the hub by pages that held nothing. Not yet checked: making a hub, and the bucket's insert and
 //! remove that drive these.
 
+#[cfg(verus_keep_ghost)]
+mod branch;
 #[cfg(verus_keep_ghost)]
 mod edits;
 mod grow;
 #[cfg(verus_keep_ghost)]
 mod held;
 #[cfg(verus_keep_ghost)]
+mod lift;
+#[cfg(verus_keep_ghost)]
 mod model;
 #[cfg(verus_keep_ghost)]
 mod regroup;
 #[cfg(verus_keep_ghost)]
 mod shape;
+#[cfg(verus_keep_ghost)]
+mod spine;
 
 #[cfg(verus_keep_ghost)]
 use super::array::{array_edges, array_ok, arrays_of, cap_of, extent_set, lemma_arrays};
@@ -81,6 +90,8 @@ use crate::store::{PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 #[cfg(verus_keep_ghost)]
+use branch::*;
+#[cfg(verus_keep_ghost)]
 pub(super) use edits::lemma_tail_named;
 #[cfg(verus_keep_ghost)]
 use edits::*;
@@ -96,18 +107,22 @@ pub(super) use held::{
 };
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
+use lift::*;
+#[cfg(verus_keep_ghost)]
 use model::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use model::{
-    directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_fences, hub_leaves,
-    hub_ok, hub_targets, leaf_arrays, leaf_cap_of, leaf_edges, leaf_ok, lemma_directory,
-    lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root,
-    lemma_tables, level_of, tables,
+    count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_fences,
+    hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_cap_of, leaf_edges, leaf_ok,
+    lemma_directory, lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays,
+    lemma_leaf_word, lemma_root, lemma_tables, lemma_upper, level_of, root_base, roots, tables,
 };
 #[cfg(verus_keep_ghost)]
 use regroup::*;
 #[cfg(verus_keep_ghost)]
 use shape::*;
+#[cfg(verus_keep_ghost)]
+use spine::*;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -214,10 +229,13 @@ fn set_header<M: Memory>(store: &mut Store<M>, directory: u64, count: u32, level
     }
 }
 
-/// Where a leaf's entry is: its directory, the root above that, if any, and its index.
+/// Where a leaf's entry is: its directory, the root above that and the top above the root, if
+/// any, and its index.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug)]
 struct Path {
+    /// The top over the roots, the root's index in it, and how many it lists.
+    upper: Option<(u64, u32, u32)>,
     /// The root, the directory's index in it, and how many it lists.
     root: Option<(u64, u32, u32)>,
     /// The directory listing the leaf.
@@ -245,30 +263,50 @@ impl Path {
             lemma_tables(store, top as int, count, width);
         }
         let (count_top, level) = header(store, top);
-        let (root, directory) = if level == 0 {
-            (None, top)
+        let (upper, root, directory) = if level == 0 {
+            (None, None, top)
         } else {
+            let (upper, page, listed) = if level == 1 {
+                (None, top, count_top)
+            } else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_upper(store, top as int, count, width);
+                }
+                let u = entry_for(store, top, count_top, target);
+                let page = Entry::read(store, top, u).leaf;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_root(store, top as int, count, width, u as int);
+                }
+                (Some((top, u, count_top)), page, header(store, page).0)
+            };
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_root(store, top as int, count, width);
+                lemma_root(store, top as int, count, width, match upper { None => 0, Some(y) => y.1 as int });
             }
-            let r = entry_for(store, top, count_top, target);
-            (Some((top, r, count_top)), Entry::read(store, top, r).leaf)
+            let r = entry_for(store, page, listed, target);
+            (
+                upper,
+                Some((page, r, listed)),
+                Entry::read(store, page, r).leaf,
+            )
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost r: int = match root {
-                None => 0,
-                Some(x) => x.1 as int,
-            };
+            let ghost probe = Self { upper, root, directory, leaves: 0, leaf: 0 };
+            let ghost r = path_r(store, top as int, probe);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_directory(store, top as int, count, width, r);
+            assert(directory as int == directory_of(store, top as int, r));
+            assert forall|a: nat| directory <= a < directory + 4 implies #[trigger] store.owned().dom().contains(a) by {}
         }
         let leaves = header(store, directory).0;
         let leaf = entry_for(store, directory, leaves, target);
         let path = Self {
+            upper,
             root,
             directory,
             leaves,
@@ -297,6 +335,7 @@ impl Path {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_tables(store, top, count, width);
+            lemma_path(store, top, count, width, self);
         }
         if self.leaf > 0 {
             return Some(Self {
@@ -304,20 +343,32 @@ impl Path {
                 ..self
             });
         }
-        let (root, r, count_top) = self.root?;
-        if r == 0 {
-            return None;
-        }
-        let r = r - 1;
+        let (page, r, listed) = self.root?;
+        let (upper, root) = if r > 0 {
+            (self.upper, (page, r - 1, listed))
+        } else {
+            let (top_page, u, roots) = self.upper?;
+            if u == 0 {
+                return None;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_upper(store, top, count, width);
+                lemma_root(store, top, count, width, u - 1);
+            }
+            let page = Entry::read(store, top_page, u - 1).leaf;
+            let listed = header(store, page).0;
+            (Some((top_page, u - 1, roots)), (page, listed - 1, listed))
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_root(store, top, count, width);
-            lemma_directory(store, top, count, width, r as int);
+            lemma_back(store, (top, count, width), self, upper, root);
         }
-        let directory = Entry::read(store, root, r).leaf;
+        let directory = Entry::read(store, root.0, root.1).leaf;
         let leaves = header(store, directory).0;
         Some(Self {
-            root: Some((root, r, count_top)),
+            upper,
+            root: Some(root),
             directory,
             leaves,
             leaf: leaves - 1,
@@ -452,19 +503,19 @@ impl Entry {
 }
 
 /// Whether the hub under `top`, of `edges` edges, can take an edge more: it can count one more,
-/// and its root has room for a directory more.
+/// and its top can list a root more when it is over roots.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
         store.owns(top as int, 4),
     ensures
-        r == (edges < u32::MAX && (level_of(word_of(store, top as int)) == 0
+        r == (edges < u32::MAX && (level_of(word_of(store, top as int)) <= 1
             || count_of(word_of(store, top as int)) < DIRECTORY_MAX)),
 ))]
 fn has_room<M: Memory>(store: &Store<M>, top: u64, edges: u32) -> bool {
     let (count, level) = header(store, top);
-    edges < u32::MAX && (level == 0 || count < DIRECTORY_MAX)
+    edges < u32::MAX && (level <= 1 || count < DIRECTORY_MAX)
 }
 
 /// Where an edge `want` admits to `target` is in the hub under `top`, if there is one.
@@ -965,7 +1016,7 @@ impl Bucket {
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
         requires
             old(store).wf(),
-            old(store).spare() >= 3,
+            old(store).spare() >= 4,
             old(scratch).ready(),
             sits(old(store), node, old(self).place_of()),
             old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
@@ -985,7 +1036,7 @@ impl Bucket {
             hub_set(old(store), old(self).head_of()).subset_of(hub_set(final(store), final(self).head_of())),
             forall|x: nat| #[trigger] hub_set(final(store), final(self).head_of()).contains(x)
                 ==> hub_set(old(store), old(self).head_of()).contains(x) || !old(store).owned().contains_key(x),
-            final(store).spare() + 3 >= old(store).spare(),
+            final(store).spare() + 4 >= old(store).spare(),
             final(scratch).ready(),
             hub_edges_of(final(store), final(self).head_of(), value@.len() as int).to_multiset()
                 == hub_edges_of(old(store), old(self).head_of(), value@.len() as int).to_multiset().insert((target, value@)),

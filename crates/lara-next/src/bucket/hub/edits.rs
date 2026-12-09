@@ -77,19 +77,17 @@ pub(super) proof fn lemma_tail_leaf<M>(after: &Store<M>, mid: &Store<M>, before:
     let n = e0.sorted + e0.tail;
     let arrays = leaf_arrays(e0.leaf, w);
     let pos = path_pos(before, top, path);
-    let r = path_r(path);
+    let r = path_r(before, hub.0, path);
     lemma_path(before, top, count, w, path);
     lemma_entry_in_fits(before, d, l);
     lemma_entry(e);
     lemma_leaf(w, n + 1);
     assert(leaf_ok(before, e0, w));
     lemma_pages(before, top, count, w);
-    let below = if level_of(word_of(before, top)) == 0 { 0 } else { tables(before, top).len() as int };
-    let di = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + r };
-    if level_of(word_of(before, top)) == 1 {
-        lemma_directory(before, top, count, w, r);
-    }
-    assert(hub_pages(before, top)[di] == d && hub_pages(before, top)[1 + below + pos] == e0.leaf);
+        let di = dir_at(before, top, r);
+    lemma_directory(before, top, count, w, r);
+    lemma_tables(before, top, count, w);
+    assert(hub_pages(before, top)[di] == d && hub_pages(before, top)[leaf_at(before, top, pos)] == e0.leaf);
     assert(d != e0.leaf);
     lemma_page_ok(before, top, count, w, di);
     assert(entry_spec(d, l) + ENTRY <= d + PAGE);
@@ -177,7 +175,7 @@ pub(super) proof fn lemma_tail_put<M>(after: &Store<M>, mid: &Store<M>, before: 
     let e0 = entry_in(before, d, l);
     let e = tail_grown(e0, edge.0, l == 0);
     let pos = path_pos(before, top, path);
-    let r = path_r(path);
+    let r = path_r(before, hub.0, path);
     lemma_tail_leaf(after, mid, before, hub, path, edge);
     lemma_path(before, top, count, w, path);
     lemma_directory(before, top, count, w, r);
@@ -1087,7 +1085,7 @@ proof fn lemma_set_leaf<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, 
         assert(word_of(before, e.leaf + 4 * a) <= word_of(before, e.leaf + 4 * b));
     }
     let entry = bytes_of(before.owned(), entry_spec(d, l) as nat, ENTRY as nat);
-    lemma_directory(before, top, count, w, path_r(path));
+    lemma_directory(before, top, count, w, path_r(before, hub.0, path));
     assert(entry_spec(d, l) + ENTRY <= d + PAGE);
     let wat = v + w * i;
     if w == 0 {

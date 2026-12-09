@@ -86,14 +86,14 @@ fn insert_entry<M: Memory>(
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>
     requires
         old(store).wf(),
-        old(store).spare() >= 3,
+        old(store).spare() >= 4,
         old(scratch).ready(),
         hub_ok(old(store), top as int, count, edge.1@.len() as int),
-        level_of(word_of(old(store), top as int)) == 0 || count_of(word_of(old(store), top as int)) < DIRECTORY_MAX,
+        level_of(word_of(old(store), top as int)) <= 1 || count_of(word_of(old(store), top as int)) < DIRECTORY_MAX,
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
-        final(store).spare() + 3 >= old(store).spare(),
+        final(store).spare() + 4 >= old(store).spare(),
         records_kept(final(store), old(store)),
         final(scratch).ready(),
         hub_ok(final(store), r as int, count + 1, edge.1@.len() as int),
@@ -157,10 +157,10 @@ pub(super) fn insert_in_hub<M: Memory>(
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>
     requires
         old(store).wf(),
-        old(store).spare() >= 3,
+        old(store).spare() >= 4,
         old(scratch).ready(),
         hub_ok(old(store), hub.0 as int, count, edge.1@.len() as int),
-        level_of(word_of(old(store), hub.0 as int)) == 0 || count_of(word_of(old(store), hub.0 as int)) < DIRECTORY_MAX,
+        level_of(word_of(old(store), hub.0 as int)) <= 1 || count_of(word_of(old(store), hub.0 as int)) < DIRECTORY_MAX,
         path_ok(old(store), hub.0 as int, hub.1),
         leaf_for(hub_fences(old(store), hub.0 as int), edge.0, path_pos(old(store), hub.0 as int, hub.1)),
         entry == entry_in(old(store), hub.1.directory as int, hub.1.leaf as int),
@@ -168,7 +168,7 @@ pub(super) fn insert_in_hub<M: Memory>(
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
-        final(store).spare() + 3 >= old(store).spare(),
+        final(store).spare() + 4 >= old(store).spare(),
         records_kept(final(store), old(store)),
         final(scratch).ready(),
         hub_ok(final(store), r as int, count + 1, edge.1@.len() as int),
@@ -206,8 +206,8 @@ fn insert_in_full<M: Memory>(
     }
     if path.leaves == DIRECTORY_MAX {
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(top0), Ghost(count), Ghost(w));
-        let split = split_directory(store, scratch, path);
+        proof_with!(Ghost(count), Ghost(w));
+        let split = make_room(store, scratch, top, path);
         top = split.0;
         path = split.1;
         #[cfg(verus_keep_ghost)]
@@ -224,7 +224,7 @@ fn insert_in_full<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_full_leaf(store, (t, count, w), path, entry);
-        lemma_directory(store, t, count, w, path_r(path));
+        lemma_directory(store, t, count, w, path_r(store, t, path));
         assert(path.leaves < DIRECTORY_MAX);
     }
     let last = word(store, entry.leaf + u64::from(entry.sorted - 1) * 4);
@@ -263,6 +263,83 @@ fn insert_in_full<M: Memory>(
         lemma_grown_twice(store, &split, &before, (t, t, top0));
     }
     top
+}
+
+/// Makes room in the full directory of `path` by splitting it, cutting its root first when that
+/// is full too; returns the hub's top and the path to the same leaf.
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 3,
+        old(scratch).ready(),
+        hub_ok(old(store), top as int, count, width),
+        path_ok(old(store), top as int, path),
+        path.leaves == DIRECTORY_MAX,
+        level_of(word_of(old(store), top as int)) <= 1 || count_of(word_of(old(store), top as int)) < DIRECTORY_MAX,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 3 >= old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), r.0 as int, count, width),
+        hub_leaves(final(store), r.0 as int) == hub_leaves(old(store), top as int),
+        hub_edges(final(store), r.0 as int, width) == hub_edges(old(store), top as int, width),
+        hub_fences(final(store), r.0 as int) == hub_fences(old(store), top as int),
+        hub_grown(final(store), old(store), (r.0 as int, top as int)),
+        path_ok(final(store), r.0 as int, r.1),
+        path_pos(final(store), r.0 as int, r.1) == path_pos(old(store), top as int, path),
+        r.1.leaves < DIRECTORY_MAX,
+        entry_in(final(store), r.1.directory as int, r.1.leaf as int) == entry_in(old(store), path.directory as int, path.leaf as int),
+))]
+fn make_room<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    top: u64,
+    path: Path,
+) -> (u64, Path) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        let ghost top0 = top as int;
+    }
+    let full = match path.root {
+        Some((_, _, listed)) => listed == DIRECTORY_MAX,
+        None => false,
+    };
+    let lifted = if full {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(count), Ghost(width));
+        split_root(store, scratch, top, path)
+    } else {
+        (top, path)
+    };
+    let path = lifted.1;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mid = *store;
+        let ghost t = lifted.0 as int;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if !full {
+            lemma_frame_grown(&mid, &before, t);
+            lemma_path(&before, t, count, width, path);
+            if path.root is Some {
+                lemma_root(&before, t, count, width, path_u(path));
+            }
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(t), Ghost(count), Ghost(width));
+    let split = split_directory(store, scratch, path);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_grown_twice(store, &mid, &before, (split.0 as int, t, top0));
+    }
+    split
 }
 
 /// Writes `edge` at the end of the tail of the leaf of `path` (whose entry is `entry`), merging
@@ -324,17 +401,17 @@ fn put_in_tail<M: Memory>(
     }
 }
 
-/// Moves the upper half of the `n` entries of the directory at `directory` to the start of the
-/// page at `moved_to`; returns how many stay.
+/// Moves the upper half of the `n` entries of the directory at `pages.0` to the start of the
+/// page at `pages.1`, both then at `level`; returns how many stay.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         old(store).wf(),
         old(scratch).ready(),
-        page_ok(old(store), directory as int),
-        page_ok(old(store), moved_to as int),
-        directory != moved_to,
-        count_of(word_of(old(store), directory as int)) == n,
+        page_ok(old(store), pages.0 as int),
+        page_ok(old(store), pages.1 as int),
+        pages.0 != pages.1,
+        count_of(word_of(old(store), pages.0 as int)) == n,
         2 <= n <= DIRECTORY_MAX,
     ensures
         final(store).wf(),
@@ -343,21 +420,22 @@ fn put_in_tail<M: Memory>(
         records_kept(final(store), old(store)),
         final(scratch).ready(),
         r == n / 2,
-        table(final(store), directory as int) == table(old(store), directory as int).take(r as int),
-        table(final(store), moved_to as int) == table(old(store), directory as int).skip(r as int),
-        level_of(word_of(final(store), directory as int)) == 0,
-        level_of(word_of(final(store), moved_to as int)) == 0,
+        table(final(store), pages.0 as int) == table(old(store), pages.0 as int).take(r as int),
+        table(final(store), pages.1 as int) == table(old(store), pages.0 as int).skip(r as int),
+        level_of(word_of(final(store), pages.0 as int)) == level,
+        level_of(word_of(final(store), pages.1 as int)) == level,
         final(store).owned().dom() == old(store).owned().dom(),
-        forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !(directory <= a < directory + PAGE)
-            && !(moved_to <= a < moved_to + PAGE) ==> final(store).owned()[a] == old(store).owned()[a],
+        forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !(pages.0 <= a < pages.0 + PAGE)
+            && !(pages.1 <= a < pages.1 + PAGE) ==> final(store).owned()[a] == old(store).owned()[a],
 ))]
 fn cut_directory<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
-    directory: u64,
+    pages: (u64, u64),
     n: u32,
-    moved_to: u64,
+    level: u8,
 ) -> u32 {
+    let (directory, moved_to) = pages;
     let half = n / 2;
     let moved = n - half;
     #[cfg(verus_keep_ghost)]
@@ -382,17 +460,70 @@ fn cut_directory<M: Memory>(
     proof_decl! {
         let ghost m1 = store.owned();
     }
-    set_header(store, moved_to, moved, 0);
+    set_header(store, moved_to, moved, level);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost m2 = store.owned();
     }
-    set_header(store, directory, half, 0);
+    set_header(store, directory, half, level);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_directory_cut(store, &before, (directory as int, moved_to as int), n as int, (m1, m2));
+        lemma_directory_cut(store, &before, (directory as int, moved_to as int), n as int, (m1, m2), level);
     }
     half
+}
+
+/// Makes a page at `level` listing `first` alone; returns the page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1,
+        old(scratch).ready(),
+        entry_fits(*first),
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 1 >= old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        fresh_page(final(store), old(store), r as int),
+        table(final(store), r as int) == seq![*first],
+        level_of(word_of(final(store), r as int)) == level,
+))]
+fn start_page<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    level: u8,
+    first: &Entry,
+) -> u64 {
+    let page = store.take(Class::page());
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        store.lemma_bounded(page as int, PAGE as int);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mid = *store;
+    }
+    set_header(store, page, 0, level);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_header_only(store, &mid, page as int, header_word(0, level));
+        assert(table(store, page as int) =~= Seq::<Entry>::empty());
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost headed = *store;
+    }
+    insert_entry(store, scratch, (page, 0, 0), level, first);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_only_twice(store, &headed, &mid, page as int);
+        lemma_fresh_written(store, &mid, &old(store), page as int);
+        assert(table(store, page as int) =~= seq![*first]);
+    }
+    page
 }
 
 /// Makes a root listing the directory at `lower` with fence 0, then `upper`; returns its page.
@@ -424,65 +555,263 @@ fn make_root<M: Memory>(
     proof! {
         store.lemma_bounded(lower as int, PAGE as int);
     }
-    let root = store.take(Class::page());
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        store.lemma_bounded(root as int, PAGE as int);
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost mid = *store;
-    }
-    set_header(store, root, 0, 1);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_header_only(store, &mid, root as int, header_word(0, 1));
-        assert(table(store, root as int) =~= Seq::<Entry>::empty());
-    }
     let first = Entry {
         fence: 0,
         leaf: lower,
         sorted: 0,
         tail: 0,
     };
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost headed = *store;
-    }
-    insert_entry(store, scratch, (root, 0, 0), 1, &first);
+    let root = start_page(store, scratch, 1, &first);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost listed = *store;
     }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(table(store, root as int).len() == count_of(word_of(store, root as int)));
+    }
     insert_entry(store, scratch, (root, 1, 1), 1, upper);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_only_twice(&listed, &headed, &mid, root as int);
-        lemma_only_twice(store, &listed, &mid, root as int);
-        lemma_fresh_written(store, &mid, &old(store), root as int);
+        lemma_fresh_written(store, &listed, &old(store), root as int);
         assert(table(store, root as int) =~= seq![first, *upper]);
     }
     root
 }
 
+/// Puts a level-2 top over the root of `path` when the hub has none; returns the hub's top and
+/// the path to the same leaf.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1,
+        old(scratch).ready(),
+        hub_ok(old(store), top as int, count, width),
+        path_ok(old(store), top as int, path),
+        path.root is Some,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 1 >= old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), r.0 as int, count, width),
+        hub_leaves(final(store), r.0 as int) == hub_leaves(old(store), top as int),
+        hub_edges(final(store), r.0 as int, width) == hub_edges(old(store), top as int, width),
+        hub_fences(final(store), r.0 as int) == hub_fences(old(store), top as int),
+        hub_grown(final(store), old(store), (r.0 as int, top as int)),
+        level_of(word_of(final(store), r.0 as int)) == 2,
+        level_of(word_of(old(store), top as int)) <= 1 || count_of(word_of(old(store), top as int)) < DIRECTORY_MAX
+            ==> count_of(word_of(final(store), r.0 as int)) < DIRECTORY_MAX,
+        path_ok(final(store), r.0 as int, r.1),
+        path_pos(final(store), r.0 as int, r.1) == path_pos(old(store), top as int, path),
+        r.1.upper is Some,
+        r.1.root == path.root,
+        r.1.directory == path.directory,
+        r.1.leaves == path.leaves,
+        r.1.leaf == path.leaf,
+        entry_in(final(store), r.1.directory as int, r.1.leaf as int) == entry_in(old(store), path.directory as int, path.leaf as int),
+))]
+fn lift_top<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    top: u64,
+    path: Path,
+) -> (u64, Path) {
+    if path.upper.is_some() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_frame_grown(store, store, top as int);
+            lemma_tables(store, top as int, count, width);
+        }
+        return (top, path);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost hub = (top as int, count, width);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_pages(store, top as int, count, width);
+        lemma_page_ok(store, top as int, count, width, 0);
+        store.lemma_bounded(top as int, PAGE as int);
+    }
+    let first = Entry {
+        fence: 0,
+        leaf: top,
+        sorted: 0,
+        tail: 0,
+    };
+    let up = start_page(store, scratch, 2, &first);
+    let under = Path {
+        upper: Some((up, 0, 1)),
+        ..path
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(lifted(store, old(store), hub, up as int));
+        lemma_lifted(store, old(store), hub, up as int);
+        lemma_lifted_path(store, old(store), hub, up as int, path, under);
+    }
+    (up, under)
+}
+
+/// Cuts the full root of `path` in half, the upper half moving to a new root listed after it in
+/// the hub's top, which is put over the root first when there is none; returns the hub's top and
+/// the path to the same leaf.
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(100))]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 2,
+        old(scratch).ready(),
+        hub_ok(old(store), top as int, count, width),
+        path_ok(old(store), top as int, path),
+        path.root is Some,
+        path.root.unwrap().2 == DIRECTORY_MAX,
+        level_of(word_of(old(store), top as int)) <= 1 || count_of(word_of(old(store), top as int)) < DIRECTORY_MAX,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 2 >= old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        hub_ok(final(store), r.0 as int, count, width),
+        hub_leaves(final(store), r.0 as int) == hub_leaves(old(store), top as int),
+        hub_edges(final(store), r.0 as int, width) == hub_edges(old(store), top as int, width),
+        hub_fences(final(store), r.0 as int) == hub_fences(old(store), top as int),
+        hub_grown(final(store), old(store), (r.0 as int, top as int)),
+        level_of(word_of(final(store), r.0 as int)) == 2,
+        path_ok(final(store), r.0 as int, r.1),
+        path_pos(final(store), r.0 as int, r.1) == path_pos(old(store), top as int, path),
+        r.1.root is Some,
+        r.1.root.unwrap().2 < DIRECTORY_MAX,
+        r.1.leaves == path.leaves,
+        entry_in(final(store), r.1.directory as int, r.1.leaf as int) == entry_in(old(store), path.directory as int, path.leaf as int),
+))]
+fn split_root<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    top: u64,
+    path: Path,
+) -> (u64, Path) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        let ghost top0 = top as int;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(count), Ghost(width));
+    let raised = lift_top(store, scratch, top, path);
+    let top = raised.0;
+    let path = raised.1;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost lifted = *store;
+        let ghost hub2 = (top as int, count, width);
+        let ghost old_path = path;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_path(&lifted, top as int, count, width, path);
+        lemma_upper(&lifted, top as int, count, width);
+        lemma_tables(&lifted, top as int, count, width);
+    }
+    let Some((root, x, n)) = path.root else {
+        return (top, path);
+    };
+    let Some((_, u, listed)) = path.upper else {
+        return (top, path);
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_root(&lifted, top as int, count, width, u as int);
+        lemma_pages(&lifted, top as int, count, width);
+        assert(hub_pages(&lifted, top as int)[1 + u] == root as int);
+        lemma_page_ok(&lifted, top as int, count, width, 1 + u as int);
+        store.lemma_bounded(root as int, PAGE as int);
+    }
+    let m = store.take(Class::page());
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        store.lemma_bounded(m as int, PAGE as int);
+        assert(fresh_page(store, &lifted, m as int));
+        assert(lifted.owned().dom().contains(root as nat));
+        assert(!lifted.owned().contains_key(m as nat));
+        lemma_fresh_kept(store, &lifted, m as int, root as int);
+        lemma_directory_kept(store, &lifted, root as int);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost taken = *store;
+    }
+    let half = cut_directory(store, scratch, (root, m), n, 1);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost cut = *store;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_cut_top(&cut, &taken, &lifted, hub2, u as int, m as int);
+        lemma_entry_place(m as int, 0);
+    }
+    let upper = Entry {
+        fence: word(store, entry_at(m, 0)),
+        leaf: m,
+        sorted: 0,
+        tail: 0,
+    };
+    insert_entry(store, scratch, (top, u + 1, listed), 2, &upper);
+    let path = if x < half {
+        Path {
+            upper: Some((top, u, listed + 1)),
+            root: Some((root, x, half)),
+            directory: path.directory,
+            leaves: path.leaves,
+            leaf: path.leaf,
+        }
+    } else {
+        Path {
+            upper: Some((top, u + 1, listed + 1)),
+            root: Some((m, x - half, n - half)),
+            directory: path.directory,
+            leaves: path.leaves,
+            leaf: path.leaf,
+        }
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_root_cut_made(store, &cut, &taken, &lifted, hub2, u as int, m as int);
+        lemma_root_cut(store, &lifted, hub2, u as int, m as int);
+        lemma_cut_path(store, &lifted, hub2, m as int, old_path, path);
+        lemma_grown_twice(store, &lifted, &before, (top as int, top as int, top0));
+    }
+    (top, path)
+}
+
 /// Splits the full directory of `path` in half, the upper half moving to a new directory listed
 /// after it in the hub's root, which is made when there is none; returns the hub's top and the
 /// path to the same leaf.
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(100))]
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
     requires
         old(store).wf(),
-        old(store).spare() >= 2,
+        old(store).spare() >= 2 || (path.root is Some && old(store).spare() >= 1),
         old(scratch).ready(),
         hub_ok(old(store), top, count, width),
         path_ok(old(store), top, path),
         path.leaves == DIRECTORY_MAX,
-        level_of(word_of(old(store), top)) == 0 || count_of(word_of(old(store), top)) < DIRECTORY_MAX,
+        path.root is None || path.root.unwrap().2 < DIRECTORY_MAX,
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
         final(store).spare() + 2 >= old(store).spare(),
+        path.root is Some ==> final(store).spare() + 1 >= old(store).spare(),
         records_kept(final(store), old(store)),
         final(scratch).ready(),
         hub_ok(final(store), r.0 as int, count, width),
@@ -511,7 +840,7 @@ fn split_directory<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_path(&before, top, count, width, path);
-        lemma_directory(&before, top, count, width, path_r(path));
+        lemma_directory(&before, top, count, width, path_r(&before, top, path));
         store.lemma_bounded(d, PAGE as int);
     }
     let moved_to = store.take(Class::page());
@@ -528,7 +857,7 @@ fn split_directory<M: Memory>(
     proof_decl! {
         let ghost taken = *store;
     }
-    let half = cut_directory(store, scratch, directory, path.leaves, moved_to);
+    let half = cut_directory(store, scratch, (directory, moved_to), path.leaves, 0);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost cut = *store;
@@ -557,25 +886,19 @@ fn split_directory<M: Memory>(
         Some((root, r, listed)) => {
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_cut_off(&cut, &before, hub, path, moved_to as int);
-                lemma_pages(&before, top, count, width);
-                assert(hub_pages(&before, top)[0] == top);
-                assert(hub_pages(&before, top)[0] != d);
-                lemma_page_ok(&before, top, count, width, 0);
-                lemma_kept_page(&cut, &before, top);
-                lemma_directory_kept(&cut, &before, top);
+                lemma_cut_root(&cut, &before, hub, path, moved_to as int);
             }
             insert_entry(store, scratch, (root, r + 1, listed), 1, &upper);
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(root_grown(store, &cut, &before, hub, path, moved_to as int));
-                lemma_root_grown(store, &cut, &before, hub, path, moved_to as int);
+                lemma_half_listed(store, &cut, &before, hub, path, moved_to as int);
             }
             (root, r, listed + 1)
         }
     };
     let path = if path.leaf < half {
         Path {
+            upper: path.upper,
             root: Some((root, r, listed)),
             directory,
             leaves: half,
@@ -583,20 +906,24 @@ fn split_directory<M: Memory>(
         }
     } else {
         Path {
+            upper: path.upper,
             root: Some((root, r + 1, listed)),
             directory: moved_to,
             leaves: path.leaves - half,
             leaf: path.leaf - half,
         }
     };
+    let top_page = match path.upper {
+        Some((upper, _, _)) => upper,
+        None => root,
+    };
     #[cfg(verus_keep_ghost)]
     proof! {
-        let at = (path_r(old_path), half as int);
-        let pages = (root as int, moved_to as int);
-        lemma_regrouped(store, &before, hub, at, pages);
-        lemma_path_moved(store, &before, hub, at, pages, old_path, path);
+        let at = (path_r(&before, top, old_path), half as int);
+        assert(table(store, root as int).len() == count_of(word_of(store, root as int)));
+        lemma_split_done(store, &before, hub, at, (root as int, moved_to as int), old_path, path);
     }
-    (root, path)
+    (top_page, path)
 }
 
 /// Adds a leaf holding just `edge` after the last leaf of the directory of `path`, past all of
@@ -678,7 +1005,7 @@ fn append_leaf<M: Memory>(
         }
         assert(fresh_page(&mid, &before, leaf as int));
         lemma_path(&before, top, count, w, path);
-        lemma_directory(&before, top, count, w, path_r(path));
+        lemma_directory(&before, top, count, w, path_r(&before, top, path));
         lemma_fresh_kept(&mid, &before, leaf as int, path.directory as int);
         lemma_directory_kept(&mid, &before, path.directory as int);
     }
@@ -1000,7 +1327,7 @@ fn split_leaf<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_entry_in_fits(&before, directory as int, i as int);
-        lemma_directory(&before, top, count, w, path_r(path));
+        lemma_directory(&before, top, count, w, path_r(&before, top, path));
         lemma_fresh_kept(&mid, &before, leaf as int, directory as int);
         assert(*entry == (Entry { sorted: half, ..e0 }));
         lemma_entry_place(directory as int, i as int);

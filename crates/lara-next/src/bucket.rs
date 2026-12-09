@@ -76,14 +76,20 @@ const DIRECTORY_HEADER: u64 = 4;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const ENTRY: u64 = 12;
 
-/// The most entries a directory (or root) lists.
+/// The most entries a directory (or root) lists: as many as fill a page.
+#[cfg(not(test))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const DIRECTORY_MAX: u32 = 341;
 
-/// The pages one edge's two halves can take at most: per half, one for a new list of heads and
-/// five for the insert ([`Bucket::insert`]).
+/// The most entries a directory (or root) lists in tests: few, so that hubs of thousands of edges
+/// reach every level.
+#[cfg(test)]
+const DIRECTORY_MAX: u32 = 16;
+
+/// The pages one edge's two halves can take at most: per half, two for its list of heads and
+/// six for the insert ([`Bucket::insert`]).
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const PAGES_PER_EDGE: u64 = 14;
+pub(crate) const PAGES_PER_EDGE: u64 = 16;
 
 /// A bucket's head: its key and where its edges are.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -677,13 +683,13 @@ impl Bucket {
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             old(store).wf(),
-            old(store).spare() >= 5,
+            old(store).spare() >= 6,
             old(scratch).ready(),
             value@.len() == width.size(),
             old(self).ok(old(store), node, width),
             old(self).roomy_in(old(store)),
         ensures
-            final(store).spare() + 5 >= old(store).spare(),
+            final(store).spare() + 6 >= old(store).spare(),
             final(store).id() == old(store).id(),
             final(scratch).ready(),
             final(self).took(final(store), old(store), node, *old(self), width, (target, value@)),

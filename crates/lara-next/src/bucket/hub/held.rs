@@ -4,6 +4,7 @@
 use super::model::*;
 use super::regroup;
 use super::shape::*;
+use super::spine;
 use super::{Entry, Path};
 use crate::bucket::head::FULL;
 use crate::bucket::search::word_of;
@@ -77,7 +78,38 @@ pub(in crate::bucket) proof fn lemma_pages_placed<M>(store: &Store<M>, top: int)
         forall|a: nat| #[trigger] pages_set(hub_pages(store, top)).contains(a) <==> in_pages(hub_pages(store, top), a as int),
 {
     let pages = hub_pages(store, top);
-    assert forall|i: int| 0 <= i < pages.len() implies 0 <= #[trigger] pages[i] by {}
+    let (hs, ds) = (heads(store, top), dirs(store, top));
+    let ls = hub_leaves(store, top).map_values(|e: Entry| e.leaf as int);
+    assert forall|i: int| 0 <= i < pages.len() implies 0 <= #[trigger] pages[i] by {
+        if i < hs.len() {
+            assert(pages[i] == hs[i]);
+            if level_of(word_of(store, top)) == 2 && i > 0 {
+                assert(hs[i] == listed(store, top)[i - 1]);
+                assert(hs[i] == table(store, top)[i - 1].leaf as int);
+            } else {
+                assert(hs[i] == top);
+            }
+        } else if i < hs.len() + ds.len() {
+            let x = ds[i - hs.len()];
+            assert(pages[i] == x);
+            if level_of(word_of(store, top)) == 2 {
+                let gs = groups(store, top);
+                assert(ds.contains(x));
+                lemma_flat_has(gs, x);
+                let u = choose|u: int| 0 <= u < gs.len() && #[trigger] gs[u].contains(x);
+                let j = choose|j: int| 0 <= j < gs[u].len() && gs[u][j] == x;
+                assert(gs[u] == listed(store, roots(store, top)[u]));
+                assert(x == table(store, roots(store, top)[u])[j].leaf as int);
+            } else if level_of(word_of(store, top)) == 1 {
+                assert(x == table(store, top)[i - hs.len()].leaf as int);
+            } else if level_of(word_of(store, top)) == 0 {
+                assert(x == top);
+            }
+        } else {
+            assert(pages[i] == ls[i - hs.len() - ds.len()]);
+            assert(ls[i - hs.len() - ds.len()] == hub_leaves(store, top)[i - hs.len() - ds.len()].leaf as int);
+        }
+    }
     lemma_pages_set(pages);
 }
 
@@ -116,12 +148,11 @@ pub(in crate::bucket) open spec fn hub_edges_of<M>(store: &Store<M>, head: Head,
 }
 
 /// A hub head can count one edge more, and its hub can take a leaf more: its top is a directory
-/// of leaves, or a root with room for a directory more.
+/// or a root, or a top over roots with room for a root more.
 pub(in crate::bucket) open spec fn hub_roomy<M>(store: &Store<M>, head: Head) -> bool {
     head.tier matches Tier::Hub { count, directory } && {
         &&& count < u32::MAX
-        &&& level_of(word_of(store, directory as int)) == 0
-            || count_of(word_of(store, directory as int)) < DIRECTORY_MAX
+        &&& level_of(word_of(store, directory as int)) <= 1 || count_of(word_of(store, directory as int)) < DIRECTORY_MAX
     }
 }
 
@@ -289,7 +320,7 @@ pub(in crate::bucket) proof fn lemma_hub_apart<M>(after: &Store<M>, before: &Sto
             assert(pages_set(pages).contains(a));
         }
     }
-    regroup::lemma_hub_kept(after, before, hub);
+    spine::lemma_hub_kept(after, before, hub);
 }
 
 /// A right hub stays the same hub when the graph gives back bytes apart from its pages.
@@ -316,7 +347,7 @@ pub(in crate::bucket) proof fn lemma_hub_given<M>(after: &Store<M>, before: &Sto
             assert(!given.contains(a));
         }
     }
-    regroup::lemma_hub_kept(after, before, hub);
+    spine::lemma_hub_kept(after, before, hub);
 }
 
 /// The leaf of a spot in a right hub: a path leads to it, it is right, and the spot's value lies
@@ -436,7 +467,7 @@ pub(in crate::bucket) proof fn lemma_hub_frame<M>(after: &Store<M>, before: &Sto
             }
             lemma_set_kept(after, before, pages_set(pages), pages[i]);
         }
-        regroup::lemma_hub_kept(after, before, (top, count as int, width));
+        spine::lemma_hub_kept(after, before, (top, count as int, width));
     }
 }
 
@@ -467,18 +498,17 @@ pub(in crate::bucket) proof fn lemma_spot_kept<M>(after: &Store<M>, before: &Sto
             }
             lemma_set_kept(after, before, pages_set(pages), pages[i]);
         }
-        regroup::lemma_hub_kept(after, before, (top, count as int, width));
+        spine::lemma_hub_kept(after, before, (top, count as int, width));
         let p = lemma_path_of(before, top, directory, entry);
         lemma_path(before, top, count as int, width, p);
-        let r = path_r(p);
+        let r = path_r(before, top, p);
         lemma_tables(before, top, count as int, width);
         lemma_directory(before, top, count as int, width, r);
-        assert(page_kept(after, before, pages[0], Set::empty()));
-        lemma_directory_kept(after, before, top);
-        if level_of(word_of(before, top)) == 1 {
-            assert(pages[1 + r] == directory_of(before, top, r));
-            assert(page_kept(after, before, pages[1 + r], Set::empty()));
-            lemma_directory_kept(after, before, directory_of(before, top, r));
+        assert(pages[dir_at(before, top, r)] == directory_of(before, top, r));
+        assert(page_kept(after, before, pages[dir_at(before, top, r)], Set::empty()));
+        lemma_directory_kept(after, before, directory_of(before, top, r));
+        if p.root is Some {
+            assert(word_of(after, roots(before, top)[path_u(p)]) == word_of(before, roots(before, top)[path_u(p)]));
         }
         assert(path_ok(after, top, p));
         lemma_leads_to(after, top, p);

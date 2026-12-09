@@ -740,10 +740,10 @@ impl<M: Memory> Graph<M> {
             bucket == bucket_at(&old(self).store, old(self).heads@, n, key_at(old(self).heads@, n, key)),
             bucket.roomy_in(&old(self).store),
             value@.len() == old(self).labels.width_of(key.label_of()).size(),
-            old(self).store.spare() >= 7,
+            old(self).store.spare() >= 8,
         ensures
             final(self).put_half(old(self), n, key, (other.number(), value@)),
-            final(self).store.spare() + 7 >= old(self).store.spare(),
+            final(self).store.spare() + 8 >= old(self).store.spare(),
             final(self).heads@[n].len() == old(self).heads@[n].len(),
             has_key(final(self).heads@, n, key),
             r == bucket_at(&final(self).store, final(self).heads@, n, key_at(final(self).heads@, n, key)),

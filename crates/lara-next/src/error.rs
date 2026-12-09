@@ -28,7 +28,7 @@ pub enum Error {
     WrongWidth,
     /// A node has buckets of as many keys (label and direction) as it can.
     TooManyKeys,
-    /// A bucket can grow no more: its hub's directory is full.
+    /// A bucket can grow no more: it holds `u32::MAX` edges, or its hub's top over roots is full.
     BucketFull,
     /// A node would have more labels than it keeps: 2047.
     TooManyLabels,
