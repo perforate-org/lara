@@ -360,7 +360,7 @@ impl<M: Memory> Graph<M> {
             record.lemma_count(&self.store);
         }
         let len = record.len();
-        let mut i: u8 = 0;
+        let mut i: u32 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),

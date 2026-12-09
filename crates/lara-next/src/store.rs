@@ -29,9 +29,11 @@ use nodes::{MAX_NODES, Nodes};
 pub(crate) use pages::PageId;
 use pages::{MAX_PAGES, Pages};
 pub(crate) use slabs::Class;
+#[cfg(verus_keep_ghost)]
+pub(crate) use slabs::SLAB_CLASSES;
 use slabs::Slabs;
 #[cfg(verus_keep_ghost)]
-pub(crate) use slabs::{SLAB_CLASSES, size_of};
+pub(crate) use slabs::size_of;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]

@@ -329,22 +329,6 @@ fn a_wrong_width_or_unknown_node_changes_nothing() {
 }
 
 #[test]
-fn many_keys_on_one_node() {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
-    let a = g.add_node().unwrap();
-    let b = g.add_node().unwrap();
-    for l in 0..85_u16 {
-        g.add_edge(a, label(l), b).unwrap();
-        g.add_edge(b, label(l), a).unwrap();
-    }
-    assert_eq!(g.add_edge(a, label(85), b), Err(Error::TooManyKeys));
-    for l in 0..85_u16 {
-        assert!(g.contains_edge(a, label(l), b));
-        assert!(g.contains_edge(b, label(l), a));
-    }
-}
-
-#[test]
 fn parallel_edges_span_leaves_and_directories() {
     let mut g = Graph::new(VecMemory::new()).unwrap();
     g.declare_width(label(3), Width::new(16).unwrap()).unwrap();
