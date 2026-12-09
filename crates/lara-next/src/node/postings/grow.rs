@@ -67,7 +67,7 @@ impl Postings {
     }
 
     /// Takes directory `d`'s page where none is.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(store).wf(),
             old(self).wf(old(store)),
@@ -75,6 +75,7 @@ impl Postings {
             old(store).spare() >= 1,
             d < 1024,
         ensures
+            r == final(self).dir_id(d as int),
             aside_kept(final(store), old(store)),
             final(store).spare() + 1 >= old(store).spare(),
             final(self).wf(final(store)),
@@ -83,9 +84,10 @@ impl Postings {
             final(self).dir_id(d as int) != 0,
             forall|e: int| 0 <= e < 1024 && old(self).dir_id(e) != 0 ==> #[trigger] final(self).dir_id(e) == old(self).dir_id(e),
     ))]
-    pub(super) fn ensure_dir<M: Memory>(&mut self, store: &mut Store<M>, d: u64) {
-        if self.dir(store, d) != 0 {
-            return;
+    pub(super) fn ensure_dir<M: Memory>(&mut self, store: &mut Store<M>, d: u64) -> u32 {
+        let dir = self.dir(store, d);
+        if dir != 0 {
+            return dir;
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -136,17 +138,20 @@ impl Postings {
             }
             self.lemma_lists_kept(&before, store.id());
         }
+        number
     }
 
     /// Takes label `label`'s table page `t` where none is.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            old(self).dir_id(label as int / 64) != 0,
+            dir != 0,
+            dir == old(self).dir_id(label as int / 64),
             old(store).spare() >= 1,
             t < 8,
         ensures
+            r == final(self).cell(label as int, 1 + t),
             aside_kept(final(store), old(store)),
             final(store).spare() + 1 >= old(store).spare(),
             final(self).wf(final(store)),
@@ -155,12 +160,21 @@ impl Postings {
             final(self).cell(label as int, 1 + t) != 0,
             forall|e: int| 0 <= e < 1024 ==> #[trigger] final(self).dir_id(e) == old(self).dir_id(e),
     ))]
-    pub(super) fn ensure_table<M: Memory>(&mut self, store: &mut Store<M>, label: u16, t: u64) {
-        if self.read_cell(store, label, 1 + t) != 0 {
-            return;
+    pub(super) fn ensure_table<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        label: u16,
+        t: u64,
+        dir: u32,
+    ) -> u32 {
+        let table = self.read_slot(store, dir, label, 1 + t);
+        if table != 0 {
+            return table;
         }
-        let d = u64::from(label) / CELLS;
-        let dir = self.dir(store, d);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost d = label / 64;
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
@@ -227,5 +241,6 @@ impl Postings {
             }
             self.lemma_lists_kept(&before, store.id());
         }
+        number
     }
 }

@@ -285,6 +285,14 @@ impl<M: Memory> Graph<M> {
         let Ok(tail) = self.labelable(v) else {
             return;
         };
+        if tail.word == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(count_of(0) == 0);
+                assert(labels_in(self.spills@, v.number() as int, 0) =~= Seq::<u16>::empty());
+            }
+            return;
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(v));
         let was = self.labels_read(&tail);

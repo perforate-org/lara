@@ -1,7 +1,7 @@
 //! Writing one entry or one count of the postings in place, and what such writes keep.
 
 use super::slots;
-use super::{CELLS, ENTRIES, Postings};
+use super::{At, CELLS, ENTRIES, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{at_of, class_of, count_of};
 #[cfg(verus_keep_ghost)]
@@ -137,30 +137,35 @@ impl Postings {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Postings {
-    /// Writes `e` as `label`'s entry for chunk `c`, in a table page there is.
+    /// Writes `e` as the entry of `at`'s label for its chunk, in its table page.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
             old(self).pages_ok(old(store).id()),
-            c < 4096,
-            old(self).cell(label as int, 1 + c / 512) != 0,
+            old(self).locates(at),
         ensures
             aside_written(final(store), old(store)),
             final(self).pages_ok(final(store).id()),
             final(self).framed(old(self)),
             forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 ==> #[trigger] final(self).entry(m, k)
-                == if m == label && k == c { e } else { old(self).entry(m, k) },
+                == if m == at.label && k == at.chunk { e } else { old(self).entry(m, k) },
             final(self).lists@ == old(self).lists@,
     ))]
-    pub(super) fn write_entry<M: Memory>(
-        &mut self,
-        store: &mut Store<M>,
-        label: u16,
-        c: u64,
-        e: u64,
-    ) {
-        let t = c / ENTRIES;
-        let table = self.read_cell(store, label, 1 + t);
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    pub(super) fn write_entry<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost t = c / ENTRIES;
+        }
+        let table = at.table;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
@@ -202,25 +207,33 @@ impl Postings {
         }
     }
 
-    /// Writes `count` as how many nodes have `label`, in a directory there is.
+    /// Writes `count` as how many nodes have `at`'s label, in its directory page.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
             old(self).pages_ok(old(store).id()),
-            old(self).dir_id(label as int / 64) != 0,
+            old(self).locates(at),
         ensures
             aside_written(final(store), old(store)),
             final(self).pages_ok(final(store).id()),
             final(self).root == old(self).root,
             forall|d: int| 0 <= d < 1024 ==> #[trigger] final(self).dir_id(d) == old(self).dir_id(d),
             forall|m: int, j: int| 0 <= m < 65536 && 0 <= j < 16 ==> #[trigger] final(self).cell(m, j)
-                == if m == label && j == 0 { count } else { old(self).cell(m, j) },
+                == if m == at.label && j == 0 { count } else { old(self).cell(m, j) },
             forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 ==> #[trigger] final(self).entry(m, k) == old(self).entry(m, k),
             final(self).lists@ == old(self).lists@,
     ))]
-    pub(super) fn write_count<M: Memory>(&mut self, store: &mut Store<M>, label: u16, count: u32) {
-        let d = u64::from(label) / CELLS;
-        let dir = self.dir(store, d);
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    pub(super) fn write_count<M: Memory>(&mut self, store: &mut Store<M>, at: &At, count: u32) {
+        let label = at.label;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost d = label / 64;
+        }
+        let dir = at.dir;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;

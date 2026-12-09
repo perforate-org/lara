@@ -5,7 +5,7 @@ use super::bits::{self, Bit};
 #[cfg(verus_keep_ghost)]
 use super::slots::aside_kept;
 use super::write::entry_of;
-use super::{BITMAP, CELLS, CHUNK, ENTRIES, Postings};
+use super::{At, BITMAP, CELLS, CHUNK, ENTRIES, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{at_of, bit_in, class_of, count_of, held, held_set, kept_as, list_key};
 use crate::error::Error;
@@ -23,17 +23,6 @@ use lara_graph::Memory;
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::set_lib::{lemma_int_range, lemma_len_subset, set_int_range};
-
-/// Where an offset sits: a label's chunk and the offset within it.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(super) struct At {
-    /// The label.
-    pub(super) label: u16,
-    /// The chunk.
-    pub(super) chunk: u64,
-    /// The offset within the chunk.
-    pub(super) offset: u16,
-}
 
 /// The fields of an entry.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -211,15 +200,17 @@ impl Postings {
         proof_decl! {
             let ghost s1 = *self;
         }
-        self.ensure_dir(store, u64::from(label) / CELLS);
+        let dir = self.ensure_dir(store, u64::from(label) / CELLS);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s2 = *self;
         }
         let c = n / CHUNK;
-        self.ensure_table(store, label, c / ENTRIES);
+        let table = self.ensure_table(store, label, c / ENTRIES, dir);
         let x = (n % CHUNK) as u16;
-        let e = self.read_entry(store, label, c);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(label));
+        let e = self.read_entry_in(store, table, c);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost mid = *self;
@@ -235,6 +226,8 @@ impl Postings {
             label,
             chunk: c,
             offset: x,
+            dir,
+            table,
         };
         let placed = if fields.count == 0 {
             self.start(store, &at)
@@ -260,8 +253,8 @@ impl Postings {
             let ghost placed_at = *self;
             assert(self.spec_count(l) == mid.spec_count(l));
         }
-        let count = self.count(store, label);
-        self.write_count(store, label, count + 1);
+        let count = self.read_slot(store, dir, label, 0);
+        self.write_count(store, &at, count + 1);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_lists_kept(&placed_at, store.id());
@@ -290,9 +283,8 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).pages_ok(old(store).id()),
-            old(self).lists_ok_but(old(store).id(), label as int, c as int),
-            c < 4096,
-            old(self).cell(label as int, 1 + c / 512) != 0,
+            old(self).lists_ok_but(old(store).id(), at.label as int, at.chunk as int),
+            old(self).locates(at),
             count_of(e) != 0,
             token.id() == old(store).id(),
             token.start() == at_of(e),
@@ -302,19 +294,21 @@ impl Postings {
             aside_written(final(store), old(store)),
             final(self).wf(final(store)),
             final(self).framed(old(self)),
-            final(self).entry(label as int, c as int) == e,
-            forall|y: int| #[trigger] final(self).holds(label as int, c as int, y) == held(e, token.bytes(), y),
-            forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != label || k != c)
+            final(self).entry(at.label as int, at.chunk as int) == e,
+            forall|y: int| #[trigger] final(self).holds(at.label as int, at.chunk as int, y) == held(e, token.bytes(), y),
+            forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != at.label || k != at.chunk)
                 ==> #[trigger] final(self).holds(m, k, y) == old(self).holds(m, k, y),
     ))]
-    pub(super) fn settle<M: Memory>(&mut self, store: &mut Store<M>, label: u16, c: u64, e: u64) {
+    pub(super) fn settle<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
+            let ghost label = at.label;
+            let ghost c = at.chunk;
             let ghost before = *self;
             let ghost l = label as int;
             let ghost key = list_key(l, c as int);
         }
-        self.write_entry(store, label, c, e);
+        self.write_entry(store, at, e);
         #[cfg(verus_keep_ghost)]
         proof! {
             let ghost mid = *self;
@@ -340,7 +334,7 @@ impl Postings {
             old(self).wf(old(store)),
             at.chunk < 4096,
             at.offset < 32768,
-            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            old(self).locates(at),
             count_of(old(self).entry(at.label as int, at.chunk as int)) == 0,
             old(store).spare() >= 1,
         ensures
@@ -351,18 +345,24 @@ impl Postings {
             r is Err ==> final(self).same_view(old(self)),
     ))]
     fn start<M: Memory>(&mut self, store: &mut Store<M>, at: &At) -> Result<(), Error> {
-        let label = at.label;
-        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = at.chunk;
+        }
         let x = at.offset;
         let Some(class) = Class::of(0) else {
             return Err(Error::AddressSpaceExhausted);
         };
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(extent)))]
-        let at = store.take_aside(class);
-        let Some(e) = entry_of(1, 0, at) else {
+        let spot = store.take_aside(class);
+        let Some(e) = entry_of(1, 0, spot) else {
             #[cfg(verus_keep_ghost)]
             proof_with!(Tracked(extent));
-            store.give_aside(class, at);
+            store.give_aside(class, spot);
             return Err(Error::AddressSpaceExhausted);
         };
         let mut two = [0; 2];
@@ -374,7 +374,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut extent));
-        store.write_aside(at, &two);
+        store.write_aside(spot, &two);
         #[cfg(verus_keep_ghost)]
         proof! {
             le::lemma_u16();
@@ -397,7 +397,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(extent));
-        self.settle(store, label, c, e);
+        self.settle(store, at, e);
         Ok(())
     }
 
@@ -408,7 +408,7 @@ impl Postings {
             old(self).wf(old(store)),
             at.chunk < 4096,
             at.offset < 32768,
-            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) != 0,
             class_of(e) == BITMAP,
@@ -420,8 +420,14 @@ impl Postings {
             final(self).added(old(self), at.label as int, at.chunk as int, at.offset as int),
     ))]
     fn set_bit<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
-        let label = at.label;
-        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = at.chunk;
+        }
         let x = at.offset;
         let f = Fields::of(e);
         #[cfg(verus_keep_ghost)]
@@ -450,7 +456,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(token));
-        self.settle(store, label, c, e + 1);
+        self.settle(store, at, e + 1);
     }
 
     /// Puts `x` in the list of `label`'s chunk `c`, whose entry is `e`, moving it to an extent
@@ -461,7 +467,7 @@ impl Postings {
             old(self).wf(old(store)),
             at.chunk < 4096,
             at.offset < 32768,
-            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) != 0,
             count_of(e) < 2048,
@@ -476,8 +482,14 @@ impl Postings {
             r is Err ==> final(self).same_view(old(self)),
     ))]
     fn put<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) -> Result<(), Error> {
-        let label = at.label;
-        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = at.chunk;
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost x = at.offset;
@@ -492,11 +504,7 @@ impl Postings {
             Some(class) => 2 * f.count + 2 <= class.bytes(),
             None => false,
         };
-        let e = if roomy {
-            e
-        } else {
-            self.widen(store, label, c, e)?
-        };
+        let e = if roomy { e } else { self.widen(store, at, e)? };
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(!self.holds(label as int, c as int, x as int));
@@ -516,9 +524,8 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            c < 4096,
-            old(self).cell(label as int, 1 + c / 512) != 0,
-            e == old(self).entry(label as int, c as int),
+            old(self).locates(at),
+            e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) != 0,
             count_of(e) < 2048,
             class_of(e) != BITMAP,
@@ -531,7 +538,7 @@ impl Postings {
             r is Err ==> final(self).same_view(old(self)),
             r matches Ok(w) ==> {
                 &&& final(self).moved(old(self))
-                &&& w == final(self).entry(label as int, c as int)
+                &&& w == final(self).entry(at.label as int, at.chunk as int)
                 &&& count_of(w) == count_of(e)
                 &&& class_of(w) != BITMAP
                 &&& 2 * count_of(w) + 2 <= size_of(class_of(w))
@@ -542,13 +549,15 @@ impl Postings {
         clippy::cast_possible_truncation,
         reason = "at most 4094; Verus has no `usize::try_from`"
     )]
-    fn widen<M: Memory>(
-        &mut self,
-        store: &mut Store<M>,
-        label: u16,
-        c: u64,
-        e: u64,
-    ) -> Result<u64, Error> {
+    fn widen<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) -> Result<u64, Error> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = at.chunk;
+        }
         let f = Fields::of(e);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -568,11 +577,11 @@ impl Postings {
         proof_with!(Tracked(self.lists.borrow().tracked_borrow(key)));
         store.read_aside(f.at, &mut front);
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(extent)))]
-        let at = store.take_aside(next);
-        let Some(w) = entry_of(f.count, u64::from(next.index()), at) else {
+        let spot = store.take_aside(next);
+        let Some(w) = entry_of(f.count, u64::from(next.index()), spot) else {
             #[cfg(verus_keep_ghost)]
             proof_with!(Tracked(extent));
-            store.give_aside(next, at);
+            store.give_aside(next, spot);
             return Err(Error::AddressSpaceExhausted);
         };
         #[cfg(verus_keep_ghost)]
@@ -581,7 +590,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut extent));
-        store.write_aside(at, &front);
+        store.write_aside(spot, &front);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost bytes = extent.bytes();
@@ -599,7 +608,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(extent));
-        self.settle(store, label, c, w);
+        self.settle(store, at, w);
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(old_token));
         store.give_aside(class, f.at);
@@ -613,7 +622,7 @@ impl Postings {
             old(self).wf(old(store)),
             at.chunk < 4096,
             at.offset < 32768,
-            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) != 0,
             count_of(e) < 2048,
@@ -627,8 +636,14 @@ impl Postings {
             final(self).added(old(self), at.label as int, at.chunk as int, at.offset as int),
     ))]
     fn insert<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
-        let label = at.label;
-        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = at.chunk;
+        }
         let x = at.offset;
         let fields = Fields::of(e);
         #[cfg(verus_keep_ghost)]
@@ -676,7 +691,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(token));
-        self.settle(store, label, c, e + 1);
+        self.settle(store, at, e + 1);
     }
 
     /// Moves the list of 2048 offsets of `label`'s chunk `c`, whose entry is `e`, into a bitmap
@@ -687,7 +702,7 @@ impl Postings {
             old(self).wf(old(store)),
             at.chunk < 4096,
             at.offset < 32768,
-            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) == 2048,
             class_of(e) != BITMAP,
@@ -706,8 +721,14 @@ impl Postings {
         at: &At,
         e: u64,
     ) -> Result<(), Error> {
-        let label = at.label;
-        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = at.chunk;
+        }
         let x = at.offset;
         let fields = Fields::of(e);
         #[cfg(verus_keep_ghost)]
@@ -726,11 +747,11 @@ impl Postings {
         let bits = bits::bitmap_of(store, fields.at, fields.count, u64::from(x));
         let page = Class::page();
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(extent)))]
-        let at = store.take_aside(page);
-        let Some(w) = entry_of(fields.count + 1, BITMAP, at) else {
+        let spot = store.take_aside(page);
+        let Some(w) = entry_of(fields.count + 1, BITMAP, spot) else {
             #[cfg(verus_keep_ghost)]
             proof_with!(Tracked(extent));
-            store.give_aside(page, at);
+            store.give_aside(page, spot);
             return Err(Error::AddressSpaceExhausted);
         };
         #[cfg(verus_keep_ghost)]
@@ -739,7 +760,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut extent));
-        store.write_aside(at, &bits);
+        store.write_aside(spot, &bits);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost bytes = extent.bytes();
@@ -756,7 +777,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(extent));
-        self.settle(store, label, c, w);
+        self.settle(store, at, w);
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(old_token));
         store.give_aside(class, fields.at);

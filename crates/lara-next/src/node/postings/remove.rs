@@ -3,11 +3,11 @@
 
 #[cfg(verus_keep_ghost)]
 use super::add::lemma_held_set;
-use super::add::{At, Fields, class_index};
+use super::add::{Fields, class_index};
 use super::bits::{self, Bit};
 #[cfg(verus_keep_ghost)]
 use super::slots::aside_kept;
-use super::{BITMAP, CHUNK, Postings};
+use super::{At, BITMAP, CELLS, CHUNK, ENTRIES, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{at_of, class_of, count_of, held, held_set, kept_as, list_key};
 use crate::node::listed::{self, Seek};
@@ -135,7 +135,11 @@ impl Postings {
     pub(crate) fn remove<M: Memory>(&mut self, store: &mut Store<M>, label: u16, n: u64) {
         let c = n / CHUNK;
         let x = (n % CHUNK) as u16;
-        let e = self.read_entry(store, label, c);
+        let dir = self.dir(store, u64::from(label) / CELLS);
+        let table = self.read_slot(store, dir, label, 1 + c / ENTRIES);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(label));
+        let e = self.read_entry_in(store, table, c);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
@@ -150,6 +154,8 @@ impl Postings {
             label,
             chunk: c,
             offset: x,
+            dir,
+            table,
         };
         if fields.count == 1 {
             self.clear(store, &at, e);
@@ -163,8 +169,8 @@ impl Postings {
             let ghost placed_at = *self;
             assert(self.spec_count(l) == before.spec_count(l));
         }
-        let count = self.count(store, label);
-        self.write_count(store, label, count - 1);
+        let count = self.read_slot(store, dir, label, 0);
+        self.write_count(store, &at, count - 1);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_lists_kept(&placed_at, store.id());
@@ -193,7 +199,7 @@ impl Postings {
             old(self).wf(old(store)),
             at.chunk < 4096,
             at.offset < 32768,
-            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) == 1,
             old(self).holds(at.label as int, at.chunk as int, at.offset as int),
@@ -203,8 +209,14 @@ impl Postings {
             final(self).taken(old(self), at.label as int, at.chunk as int, at.offset as int),
     ))]
     fn clear<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
-        let label = at.label;
-        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = at.chunk;
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost x = at.offset;
@@ -227,7 +239,7 @@ impl Postings {
             };
             class
         };
-        self.write_entry(store, label, c, 0);
+        self.write_entry(store, at, 0);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost mid = *self;
@@ -258,7 +270,7 @@ impl Postings {
             old(self).wf(old(store)),
             at.chunk < 4096,
             at.offset < 32768,
-            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) > 1,
             class_of(e) == BITMAP,
@@ -269,8 +281,14 @@ impl Postings {
             final(self).taken(old(self), at.label as int, at.chunk as int, at.offset as int),
     ))]
     fn clear_bit<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
-        let label = at.label;
-        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = at.chunk;
+        }
         let x = at.offset;
         let f = Fields::of(e);
         #[cfg(verus_keep_ghost)]
@@ -299,7 +317,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(token));
-        self.settle(store, label, c, e - 1);
+        self.settle(store, at, e - 1);
     }
 
     /// Takes `x` out of the list of `label`'s chunk `c`, whose entry is `e`.
@@ -309,7 +327,7 @@ impl Postings {
             old(self).wf(old(store)),
             at.chunk < 4096,
             at.offset < 32768,
-            old(self).cell(at.label as int, 1 + at.chunk / 512) != 0,
+            old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
             count_of(e) > 1,
             class_of(e) != BITMAP,
@@ -320,8 +338,14 @@ impl Postings {
             final(self).taken(old(self), at.label as int, at.chunk as int, at.offset as int),
     ))]
     fn take_out<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
-        let label = at.label;
-        let c = at.chunk;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost label = at.label;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = at.chunk;
+        }
         let x = at.offset;
         let fields = Fields::of(e);
         #[cfg(verus_keep_ghost)]
@@ -366,6 +390,6 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(token));
-        self.settle(store, label, c, e - 1);
+        self.settle(store, at, e - 1);
     }
 }

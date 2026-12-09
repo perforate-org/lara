@@ -60,6 +60,22 @@ pub(crate) const BITMAP: u64 = 15;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const ENTRIES: u64 = 512;
 
+/// Where an offset sits: a label's chunk and the offset within it, and the directory and table
+/// pages that lead there.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+struct At {
+    /// The label.
+    label: u16,
+    /// The chunk.
+    chunk: u64,
+    /// The offset within the chunk.
+    offset: u16,
+    /// The label's directory page.
+    dir: u32,
+    /// The chunk's table page.
+    table: u32,
+}
+
 /// The postings of every node label.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Postings {
@@ -200,6 +216,16 @@ impl Postings {
         &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 ==> #[trigger] self.entry(l, c) == other.entry(l, c)
         &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] self.spec_count(l) == other.spec_count(l)
         &&& self.lists@ == other.lists@
+    }
+
+    /// `at` names its label's directory page and its chunk's table page.
+    spec fn locates(&self, at: &At) -> bool {
+        &&& at.chunk < 4096
+        &&& at.offset < 32768
+        &&& at.dir != 0
+        &&& at.dir == self.dir_id(at.label as int / CELLS as int)
+        &&& at.table != 0
+        &&& at.table == self.cell(at.label as int, 1 + at.chunk / 512)
     }
 
     /// The root page's offset, or 0.
@@ -421,10 +447,32 @@ impl Postings {
             r == self.cell(label as int, k as int),
     ))]
     fn read_cell<M: Memory>(&self, store: &Store<M>, label: u16, k: u64) -> u32 {
-        let d = u64::from(label) / CELLS;
-        let dir = self.dir(store, d);
+        let dir = self.dir(store, u64::from(label) / CELLS);
         if dir == 0 {
             return 0;
+        }
+        self.read_slot(store, dir, label, k)
+    }
+
+    /// Slot `k` of `label`'s directory cell, in its directory page `dir`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            k < 16,
+            dir != 0,
+            dir == self.dir_id(label as int / CELLS as int),
+        ensures
+            r == self.cell(label as int, k as int),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn read_slot<M: Memory>(&self, store: &Store<M>, dir: u32, label: u16, k: u64) -> u32 {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost d = label / 64;
         }
         let mut four = [0; 4];
         #[cfg(verus_keep_ghost)]
@@ -486,10 +534,34 @@ impl Postings {
             r == self.entry(label as int, c as int),
     ))]
     fn read_entry<M: Memory>(&self, store: &Store<M>, label: u16, c: u64) -> u64 {
-        let t = c / ENTRIES;
-        let table = self.read_cell(store, label, 1 + t);
+        let table = self.read_cell(store, label, 1 + c / ENTRIES);
         if table == 0 {
             return 0;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(label));
+        self.read_entry_in(store, table, c)
+    }
+
+    /// Label `label`'s entry for chunk `c`, in its table page `table`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(label): Ghost<u16>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            c < 4096,
+            table != 0,
+            table == self.cell(label as int, 1 + c / 512),
+        ensures
+            r == self.entry(label as int, c as int),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn read_entry_in<M: Memory>(&self, store: &Store<M>, table: u32, c: u64) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost t = c / 512;
         }
         let mut eight = [0; 8];
         #[cfg(verus_keep_ghost)]
