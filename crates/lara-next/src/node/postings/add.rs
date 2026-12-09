@@ -728,6 +728,6 @@ impl Postings {
     clippy::cast_possible_truncation,
     reason = "below 16; Verus has no `u8::try_from`"
 )]
-const fn class_index(class: u64) -> u8 {
+pub(super) const fn class_index(class: u64) -> u8 {
     class as u8
 }
