@@ -667,10 +667,15 @@ pub(super) proof fn lemma_merge_done<M>(after: &Store<M>, before: &Store<M>, hub
     }
 }
 
-/// `s` without item `i`: a sorted one (below `sorted`) or the last closes the gap, any other
-/// takes the last's place.
+/// Whether removing item `i` of `s`, whose first `sorted` are sorted, closes the gap: for a sorted
+/// one, but the last sorted one before a tail, or for the last. Any other takes the last's place.
+pub(in crate::bucket) open spec fn closes(len: int, i: int, sorted: int) -> bool {
+    (i < sorted && !(i == sorted - 1 && sorted < len)) || i == len - 1
+}
+
+/// `s` without item `i`, as [`closes`] says.
 pub(in crate::bucket) open spec fn removed<A>(s: Seq<A>, i: int, sorted: int) -> Seq<A> {
-    if i < sorted || i == s.len() - 1 { s.remove(i) } else { s.update(i, s.last()).drop_last() }
+    if closes(s.len() as int, i, sorted) { s.remove(i) } else { s.update(i, s.last()).drop_last() }
 }
 
 /// [`removed`] takes item `i` out of the multiset.
@@ -683,7 +688,7 @@ pub(in crate::bucket) proof fn lemma_removed<A>(s: Seq<A>, i: int, sorted: int)
 {
     broadcast use vstd::seq_lib::group_to_multiset_ensures;
     broadcast use vstd::multiset::group_multiset_axioms;
-    if !(i < sorted || i == s.len() - 1) {
+    if !closes(s.len() as int, i, sorted) {
         let u = s.update(i, s.last());
         assert(u.drop_last() =~= u.remove(u.len() - 1));
         assert(u.to_multiset() == s.to_multiset().insert(s.last()).remove(s[i]));
@@ -851,7 +856,7 @@ pub(super) proof fn lemma_removed_leaf<M>(after: &Store<M>, mid: &Store<M>, befo
     }
     assert forall|a: int, b: int| 0 <= a <= b < e.sorted implies #[trigger] word_of(after, e.leaf + 4 * a) <= #[trigger] word_of(after, e.leaf + 4 * b) by {
         assert(word_of(after, t + 4 * a) == ra[a] && word_of(after, t + 4 * b) == ra[b]);
-        if i < s {
+        if i < s && closes(n as int, i, s) {
             let (a2, b2) = (if a < i { a } else { a + 1 }, if b < i { b } else { b + 1 });
             assert(ra[a] == ro[a2] && ra[b] == ro[b2]);
             assert(word_of(before, t + 4 * a2) <= word_of(before, t + 4 * b2));

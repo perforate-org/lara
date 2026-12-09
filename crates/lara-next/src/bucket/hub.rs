@@ -92,7 +92,7 @@ use held::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use held::{
     hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_owned,
-    lemma_hub_wide, lemma_spot_in, spot_edge,
+    lemma_hub_wide, lemma_spot_in, lemma_spot_kept, spot_edge,
 };
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
@@ -1333,8 +1333,8 @@ fn append_tail<M: Memory>(store: &mut Store<M>, path: Path, entry: &mut Entry, e
 }
 
 /// Removes edge `at.2` of the leaf listed as entry `at.1` of the directory at `at.0` (whose
-/// entry is `entry`), then rewrites the entry: a tail edge is replaced by the tail's last, a sorted
-/// one closes the gap.
+/// entry is `entry`), then rewrites the entry: a tail edge, or the last sorted one before a tail,
+/// is replaced by the tail's last, any other sorted one closes the gap.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(path): Ghost<Path>
     requires
@@ -1387,7 +1387,9 @@ fn remove_in_leaf<M: Memory>(
         assert(store.owns(leaf as int, 4 * n));
         assert(w > 0 ==> store.owns(arrays.1 as int, w * n));
     }
-    if index < entry.sorted {
+    // The last sorted edge before a tail takes the tail's last in its place, which joins the
+    // tail, rather than the tail moving down.
+    if index < entry.sorted && !(index + 1 == entry.sorted && entry.tail > 0) {
         remove_at(
             store,
             scratch,
@@ -1430,7 +1432,11 @@ fn remove_in_leaf<M: Memory>(
                 lemma_swap_last(store, &before, arrays, (n as int, index as int), w);
             }
         }
-        entry.tail -= 1;
+        if index < entry.sorted {
+            entry.sorted -= 1;
+        } else {
+            entry.tail -= 1;
+        }
     }
     #[cfg(verus_keep_ghost)]
     proof_decl! {
