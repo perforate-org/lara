@@ -400,19 +400,7 @@ impl<M: Memory> Graph<M> {
         let target = edge.target();
         let width = self.labels.width(label).len();
         let zeros = [0; 16];
-        let value = match edge.value() {
-            Some(v) => v,
-            None => match zeros.get(..width) {
-                Some(z) => {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        assert(z@ =~= Seq::new(self.labels.width_of(label).size() as nat, |i: int| 0u8));
-                    }
-                    z
-                }
-                None => return Err(Error::WrongWidth),
-            },
-        };
+        let value = self.value_for(edge, &zeros)?;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(value@ == self.edge_from(*edge).3);
@@ -466,6 +454,35 @@ impl<M: Memory> Graph<M> {
             round,
             bucket: None,
         })
+    }
+
+    /// The value `edge` carries: its own, or else zeros of its label's width out of `zeros`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] if the label's values are wider than `zeros`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            forall|i: int| 0 <= i < zeros@.len() ==> zeros@[i] == 0u8,
+        ensures
+            r matches Ok(v) ==> v@ == self.edge_from(*edge).3,
+    ))]
+    fn value_for<'a>(&self, edge: &Edge<'a>, zeros: &'a [u8; 16]) -> Result<&'a [u8], Error> {
+        let label = edge.label();
+        let width = self.labels.width(label).len();
+        match edge.value() {
+            Some(v) => Ok(v),
+            None => match zeros.get(..width) {
+                Some(z) => {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(z@ =~= Seq::new(self.labels.width_of(label).size() as nat, |i: int| 0u8));
+                    }
+                    Ok(z)
+                }
+                None => Err(Error::WrongWidth),
+            },
+        }
     }
 
     /// Adds an edge out of `h`'s node into `target`, its out half into `out`, `h`'s node's
