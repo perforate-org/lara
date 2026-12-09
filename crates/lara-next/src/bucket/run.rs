@@ -758,6 +758,17 @@ pub(super) fn position_for<M: Memory>(store: &Store<M>, at: u64, count: u32, tar
         }
         return k;
     }
+    // At the end when no target is above, as when edges come in ascending order or parallel.
+    let last = word(store, at + u64::from(count - 1) * 4);
+    if last <= target {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|k: int| 0 <= k < count implies #[trigger] word_of(store, at + 4 * k) <= target by {
+                assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * (count - 1)));
+            }
+        }
+        return count;
+    }
     // After any equal targets: a parallel edge is appended to its run, moving the fewest.
     let r = search(store, at, count, target);
     #[cfg(verus_keep_ghost)]
