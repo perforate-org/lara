@@ -461,6 +461,37 @@ impl Head {
 }
 
 impl Head {
+    /// Heads holding the same are of one key, both inline or neither, and the same head unless
+    /// inline.
+    pub(in crate::bucket) proof fn lemma_held_same(self, other: Self, slots: (Slot, Slot), widths: (Width, Width))
+        requires
+            self.held(slots.0, widths.0) == other.held(slots.1, widths.1),
+        ensures
+            self.spec_key() == other.spec_key(),
+            (self.tier is Inline) == (other.tier is Inline),
+            !(self.tier is Inline) ==> self == other,
+    {
+    }
+
+    /// Heads holding the same are of one key.
+    pub(crate) proof fn lemma_held_key(self, other: Self, slots: (Slot, Slot), widths: (Width, Width))
+        requires
+            self.held(slots.0, widths.0) == other.held(slots.1, widths.1),
+        ensures
+            self.spec_key() == other.spec_key(),
+    {
+        self.lemma_held_same(other, slots, widths);
+    }
+
+    /// A head that is not inline holds itself.
+    pub(in crate::bucket) proof fn lemma_held_other(self, slot: Slot, width: Width)
+        requires
+            !(self.tier is Inline),
+        ensures
+            self.held(slot, width) == (Held::Other { head: self }),
+    {
+    }
+
     /// What an inline head is: of its key; fitting `slot` and laid out there exactly when its
     /// count and data are; holding its data's targets and values.
     pub(in crate::bucket) proof fn lemma_inline(self, slot: Slot, width: Width)
@@ -908,6 +939,38 @@ pub(in crate::bucket) open spec fn moved_data(data: Seq<u8>, count: int, from: S
         == data.subrange(from.values_at(width), from.values_at(width) + count * width)
     &&& forall|i: int| 0 <= i < 20 && !(i < 4 * count) && !(to.values_at(width) <= i < to.values_at(width) + count * width)
         ==> #[trigger] out[i] == 0
+}
+
+impl Head {
+    /// How many edges the head says its bucket holds.
+    pub(crate) closed spec fn count_spec(self) -> u32 {
+        match self.tier {
+            Tier::Inline { count, .. } => count as u32,
+            Tier::Array { count, .. } => count as u32,
+            Tier::Hub { count, .. } => count,
+        }
+    }
+
+    /// What a head counts, by its tier.
+    pub(in crate::bucket) proof fn lemma_count_tier(self)
+        ensures
+            match self.tier {
+                Tier::Inline { count, .. } => self.count_spec() == count as u32,
+                Tier::Array { count, .. } => self.count_spec() == count as u32,
+                Tier::Hub { count, .. } => self.count_spec() == count,
+            },
+    {
+    }
+
+    /// An inline head that fits its slot holds as many edges as it counts.
+    pub(in crate::bucket) proof fn lemma_count(self, slot: Slot, width: Width)
+        requires
+            self.fits(slot),
+            self.tier is Inline,
+        ensures
+            self.held(slot, width).edges(width.size() as int).len() == self.count_spec(),
+    {
+    }
 }
 
 } // verus!

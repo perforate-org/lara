@@ -158,6 +158,7 @@ impl<M> Store<M> {
             0 <= id < self.nodes(),
         ensures
             self.record_bytes(id).len() == NODE_RECORD,
+            0 <= self.spec_record_at(id) <= u64::MAX,
     {
         self.nodes.lemma_record_len(&self.header, id);
     }
@@ -191,7 +192,7 @@ impl<M: Memory> Store<M> {
     /// when the memory holds more bytes than page ids reach.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r matches Ok(store) ==> store.wf(),
+            r matches Ok(store) ==> store.wf() && store.nodes() == 0,
     ))]
     pub(crate) fn format(memory: M) -> Result<Self, Error> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
@@ -428,6 +429,12 @@ impl<M: Memory> Store<M> {
             final(self).wf(),
             r is Ok ==> final(self).spare() >= count,
             final(self).spare() >= old(self).spare(),
+            final(self).id() == old(self).id(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).area() == old(self).area(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
     ))]
     pub(crate) fn ensure(&mut self, count: u64) -> Result<(), Error> {
         self.pages.ensure(&mut self.bytes, &self.header, count)
@@ -604,6 +611,7 @@ impl<M: Memory> Store<M> {
             final(self).spare() == old(self).spare(),
             final(self).nodes() == old(self).nodes(),
             final(self).owned() == old(self).owned(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
             final(self).area() == written(old(self).area(), from as int, data@),
     ))]
@@ -680,6 +688,13 @@ impl<M: Memory> Store<M> {
             old(self).wf(),
         ensures
             final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).owned() == old(self).owned(),
+            forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            r is Ok ==> final(self).nodes() <= MAX_NODES && MAX_NODES < u32::MAX,
+            r matches Ok(id) ==> id == old(self).nodes() && final(self).nodes() == old(self).nodes() + 1,
+            r is Err ==> final(self).nodes() == old(self).nodes(),
     ))]
     pub(crate) fn add_node(&mut self) -> Result<u64, Error> {
         if self.nodes.len() >= MAX_NODES {

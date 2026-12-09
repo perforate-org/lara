@@ -14,7 +14,7 @@
 
 use crate::bucket::{Bucket, FULL, Head, Place, Slot};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::{Held, names_of, rewrote, saved};
+use crate::bucket::{Held, in_place, names_of, rewrote, saved};
 use crate::edge::Key;
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
@@ -204,6 +204,12 @@ pub(crate) open spec fn contents<M>(store: &Store<M>, labels: &Labels, node: int
 pub(crate) open spec fn kept_apart(after: Map<nat, u8>, before: Map<nat, u8>, bytes: Seq<u8>) -> bool {
     forall|a: nat| #[trigger] before.contains_key(a) && !in_list(bytes, a as int)
         ==> after.contains_key(a) && after[a] == before[a]
+}
+
+/// Every byte of the list a record's bytes `after` name is one of the list `before` named, or one
+/// the graph did not own: a new list is a new extent.
+pub(crate) open spec fn fresh_list(after: Seq<u8>, before: Seq<u8>, owned: Map<nat, u8>) -> bool {
+    forall|a: int| #[trigger] in_list(after, a) ==> in_list(before, a) || !owned.contains_key(a as nat)
 }
 
 /// `head` is an empty bucket's: it fits and is laid out in any slot, and holds nothing.
@@ -458,12 +464,92 @@ pub(crate) open spec fn made<M>(after: &Store<M>, before: &Store<M>, labels: &La
     &&& after.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
         == before.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
     &&& kept_apart(after.owned(), before.owned(), before.record_bytes(node))
+    &&& fresh_list(after.record_bytes(node), before.record_bytes(node), before.owned())
     &&& exists|later: Seq<Head>| {
         &&& #[trigger] tidy(after, labels, node, later)
         &&& contents(after, labels, node, later) == contents(before, labels, node, heads).push(Held::empty(b.head_of().spec_key()))
         &&& later.last() == b.head_of()
         &&& places(after, node).last() == b.place_of()
     }
+}
+
+/// Entry `i` of the list a tidy record's bytes `rb` name is the graph's.
+proof fn lemma_entry_owned<M>(store: &Store<M>, rb: Seq<u8>, i: int)
+    requires
+        shape_of(rb) == LIST,
+        list_ok(store, rb),
+        0 <= i < len_of(rb),
+    ensures
+        store.owns(base_of(rb) + STRIDE * i, FULL as int),
+        base_of(rb) + STRIDE * i + FULL <= base_of(rb) + size_of(rb[2] as int),
+{
+    assert(STRIDE * i + FULL <= STRIDE * len_of(rb)) by (nonlinear_arith)
+        requires 0 <= i < len_of(rb), STRIDE == 24, FULL == 23;
+}
+
+/// What a tidy node's place `i` is: a slot of its record past the shape byte, in a record that
+/// names no list, or an entry of its list, of bytes the graph owns.
+pub(crate) proof fn lemma_place<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int)
+    requires
+        tidy(store, labels, node, heads),
+        0 <= i < heads.len(),
+    ensures
+        places(store, node)[i] matches Place::Record { from, slot, .. } ==> {
+            &&& 1 <= from
+            &&& from + slot.size() <= RECORD
+            &&& shape_of(store.record_bytes(node)) != LIST
+        },
+        forall|x: int| #[trigger] in_place(places(store, node)[i], x)
+            ==> in_list(store.record_bytes(node), x) && store.owned().contains_key(x as nat),
+{
+    let rb = store.record_bytes(node);
+    if shape_of(rb) == LIST {
+        lemma_entry_owned(store, rb, i);
+        assert(STRIDE * i <= STRIDE * len_of(rb)) by (nonlinear_arith)
+            requires 0 <= i < len_of(rb), STRIDE == 24;
+        assert forall|x: int| #[trigger] in_place(places(store, node)[i], x)
+            implies in_list(rb, x) && store.owned().contains_key(x as nat) by {
+            assert(store.owned().dom().contains(x as nat));
+        }
+    }
+}
+
+/// Two places of a tidy node share no byte: two slots of its record, or two entries of its list.
+pub(crate) proof fn lemma_places_apart<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, j: int)
+    requires
+        tidy(store, labels, node, heads),
+        0 <= i < heads.len(),
+        0 <= j < heads.len(),
+        i != j,
+    ensures
+        match (places(store, node)[i], places(store, node)[j]) {
+            (Place::Record { from: a, slot: s, .. }, Place::Record { from: b, slot: t, .. }) => a + s.size() <= b || b + t.size() <= a,
+            _ => true,
+        },
+        forall|x: int| !(#[trigger] in_place(places(store, node)[i], x) && in_place(places(store, node)[j], x)),
+{
+    let rb = store.record_bytes(node);
+    if shape_of(rb) == LIST {
+        assert(STRIDE * i < STRIDE * len_of(rb) && STRIDE * j < STRIDE * len_of(rb)) by (nonlinear_arith)
+            requires 0 <= i < len_of(rb), 0 <= j < len_of(rb), STRIDE == 24;
+        assert(STRIDE * i + STRIDE <= STRIDE * j || STRIDE * j + STRIDE <= STRIDE * i) by (nonlinear_arith)
+            requires 0 <= i, 0 <= j, i != j, STRIDE == 24;
+    }
+}
+
+/// A record changed only past its shape byte, in one that names no list, names the same places
+/// and still no list.
+pub(crate) proof fn lemma_places_kept<M>(after: &Store<M>, before: &Store<M>, node: int)
+    requires
+        after.spec_record_at(node) == before.spec_record_at(node),
+        after.record_bytes(node).len() == before.record_bytes(node).len(),
+        before.record_bytes(node).len() >= 1,
+        after.record_bytes(node)[0] == before.record_bytes(node)[0],
+        shape_of(before.record_bytes(node)) != LIST,
+    ensures
+        places(after, node) == places(before, node),
+        forall|x: int| !#[trigger] in_list(after.record_bytes(node), x) && !in_list(before.record_bytes(node), x),
+{
 }
 
 impl Record {
@@ -492,6 +578,28 @@ impl Record {
     /// How many heads the record names.
     pub(crate) closed spec fn count(&self) -> int {
         places_of(self.bytes@, self.at).len() as int
+    }
+
+    /// Read from a store that keeps its node's record where it was, it is read from that too.
+    pub(crate) proof fn lemma_read_kept<M>(&self, after: &Store<M>, before: &Store<M>)
+        requires
+            self.read_from(before),
+            after.nodes() == before.nodes(),
+            after.spec_record_at(self.node_of()) == before.spec_record_at(self.node_of()),
+            after.record_bytes(self.node_of()) == before.record_bytes(self.node_of()),
+        ensures
+            self.read_from(after),
+    {
+    }
+
+    /// The record read is a node's.
+    pub(crate) proof fn lemma_node<M>(&self, store: &Store<M>)
+        requires
+            self.read_from(store),
+        ensures
+            0 <= self.node_of() < store.nodes(),
+            self.node_of() <= u32::MAX,
+    {
     }
 
     /// Read from the store, the record names as many heads as its node's record does.
@@ -536,6 +644,60 @@ impl Record {
         }
     }
 
+    /// The heads of a tidy node are the buckets its record names and holds: each is named and
+    /// held at its place, and any bucket named and held is one of them.
+    pub(crate) proof fn lemma_heads<M>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>)
+        requires
+            self.read_from(store),
+            tidy(store, labels, self.node_of(), heads),
+        ensures
+            self.lists_owned(store),
+            forall|i: int| 0 <= i < heads.len() ==> {
+                &&& self.names(#[trigger] places(store, self.node_of())[i])
+                &&& held(store, self.node_of(), Bucket::of(places(store, self.node_of())[i], heads[i]))
+            },
+            forall|b: Bucket| self.names(b.place_of()) && #[trigger] held(store, self.node_of(), b)
+                ==> exists|i: int| 0 <= i < heads.len() && places(store, self.node_of())[i] == b.place_of()
+                    && heads[i] == b.head_of(),
+    {
+        let node = self.node@;
+        let rb = store.record_bytes(node);
+        let ps = places(store, node);
+        assert(self.bytes@[0] == rb[0] && self.bytes@[1] == rb[1] && self.bytes@[2] == rb[2]);
+        assert(window(self.bytes@, 8, 8) == window(rb, 8, 8));
+        assert(shape_of(self.bytes@) == shape_of(rb));
+        if shape_of(rb) == LIST {
+            assert(STRIDE * len_of(rb) <= size_of(rb[2] as int));
+        }
+        assert forall|i: int| 0 <= i < heads.len() implies {
+            &&& self.names(#[trigger] places(store, self.node_of())[i])
+            &&& held(store, self.node_of(), Bucket::of(places(store, self.node_of())[i], heads[i]))
+        } by {
+            assert(entry_ok(store, labels, node, heads, i));
+            Bucket::lemma_of(ps[i], heads[i]);
+            if shape_of(rb) == LIST {
+                assert(ps[i] == entry_at(base_of(rb), i));
+                lemma_entry_owned(store, rb, i);
+            }
+        }
+        assert forall|b: Bucket| self.names(b.place_of()) && #[trigger] held(store, node, b)
+            implies exists|i: int| 0 <= i < heads.len() && ps[i] == b.place_of() && heads[i] == b.head_of() by {
+            let place = b.place_of();
+            let i = if shape_of(rb) == LIST {
+                choose|i: int| 0 <= i < len_of(rb) && place == #[trigger] entry_at(base_of(rb), i)
+            } else if shape_of(rb) == TWO && place == (Place::Record { from: 12, slot: Slot::Compact, at: self.at }) {
+                1
+            } else {
+                0
+            };
+            assert(ps[i] == place);
+            assert(entry_ok(store, labels, node, heads, i));
+            let slot = place.slot_of();
+            assert(b.head_of().fits(slot));
+            Head::lemma_unique(b.head_of(), heads[i], slot, bytes_at(store, node, place));
+        }
+    }
+
     /// Where a head with `slot`'s room from byte `from` of the record is.
     pub(crate) closed spec fn place_spec(&self, from: u8, slot: Slot) -> Place {
         Place::Record { from, slot, at: self.at }
@@ -563,7 +725,7 @@ impl Record {
         requires
             store.wf(),
         ensures
-            r matches Some(record) ==> record.read_from(store) && record.node_of() == node,
+            r matches Some(record) ==> record.read_from(store) && record.node_of() == node && node < store.nodes(),
             r is None ==> node >= store.nodes(),
     ))]
     pub(crate) fn read<M: Memory>(store: &Store<M>, node: u32) -> Option<Self> {
@@ -987,6 +1149,7 @@ impl Record {
                     assert(taken.owned().contains_key(a));
                 }
             }
+            assert(fresh_list(after, rb, before.owned()));
         }
         Some(Bucket::new(place, fresh))
     }
@@ -1042,6 +1205,7 @@ impl Record {
             #[cfg(verus_keep_ghost)]
             proof! {
                 moved = true;
+                assert(forall|a: nat| to <= a < to + size_of(larger.id()) ==> !#[trigger] before.owned().contains_key(a));
                 le::lemma_u64();
                 assert(window(self.bytes@, 8, 8) =~= u64_bytes(base));
             }
@@ -1080,6 +1244,17 @@ impl Record {
                 lemma_kept(store.owned(), relocated.owned(), (base + STRIDE * i) as nat, FULL as nat);
             }
             lemma_appended(&before, store, labels, node, heads, fresh, (base, class.id()));
+            assert(fresh_list(after, rb, before.owned())) by {
+                if moved {
+                    assert(forall|a: nat| base <= a < base + size_of(class.id()) ==> !#[trigger] before.owned().contains_key(a));
+                    assert forall|a: int| #[trigger] in_list(after, a) implies !before.owned().contains_key(a as nat) by {
+                        assert(base <= (a as nat) < base + size_of(class.id()));
+                    }
+                } else {
+                    assert(after[2] == rb[2]);
+                    assert(base == old_base);
+                }
+            }
         }
         Some(Bucket::new(Place::Listed { at }, fresh))
     }

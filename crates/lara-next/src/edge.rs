@@ -14,17 +14,27 @@ pub const LABELS: u16 = 2048;
 pub const MAX_WIDTH: u8 = 16;
 
 /// A node's id: nodes are numbered from 0 in the order they were added.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(u32);
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl NodeId {
     /// The node numbered `index`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.number() == index,
+    ))]
     #[must_use]
     pub const fn new(index: u32) -> Self {
         Self(index)
     }
 
     /// The node's number.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.number(),
+    ))]
     #[must_use]
     pub const fn index(self) -> u32 {
         self.0
@@ -53,9 +63,14 @@ impl Label {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.number(),
+            r < LABELS,
     ))]
     #[must_use]
     pub const fn id(self) -> u16 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            use_type_invariant(&self);
+        }
         self.0
     }
 
@@ -144,9 +159,14 @@ impl Width {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.size(),
+            r <= MAX_WIDTH,
     ))]
     #[must_use]
     pub const fn bytes(self) -> u8 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            use_type_invariant(&self);
+        }
         self.0
     }
 
@@ -182,6 +202,7 @@ impl Key {
     /// The key of `label`'s edges in `direction`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
+            r == Self::of(label, direction),
             r.label_of() == label,
             r.direction_of() == direction,
     ))]
@@ -216,6 +237,20 @@ impl Key {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+impl NodeId {
+    /// The node's number.
+    pub closed spec fn number(self) -> u32 {
+        self.0
+    }
+
+    /// Nodes with the same number are the same.
+    pub proof fn lemma_numbered(a: Self, b: Self)
+        ensures
+            a.number() == b.number() ==> a == b,
+    {
+    }
+}
+
 impl Label {
     /// The label's number.
     pub closed spec fn number(self) -> u16 {
@@ -240,6 +275,12 @@ impl Width {
     /// The width in bytes.
     pub closed spec fn size(self) -> u8 {
         self.0
+    }
+
+    /// A width is at most [`MAX_WIDTH`].
+    #[verifier::type_invariant]
+    closed spec fn narrow(self) -> bool {
+        self.0 <= MAX_WIDTH
     }
 
     /// The width of `bytes` bytes.
@@ -267,6 +308,20 @@ impl Direction {
 }
 
 impl Key {
+    /// The key of `label`'s edges in `direction`.
+    pub(crate) closed spec fn of(label: Label, direction: Direction) -> Self {
+        Key { label, direction }
+    }
+
+    /// The key of a label and direction has them, and a key is the key of its own.
+    pub(crate) proof fn lemma_of(label: Label, direction: Direction)
+        ensures
+            Self::of(label, direction).label_of() == label,
+            Self::of(label, direction).direction_of() == direction,
+            forall|k: Self| #[trigger] Self::of(k.label_of(), k.direction_of()) == k,
+    {
+    }
+
     /// The label.
     pub(crate) closed spec fn label_of(self) -> Label {
         self.label

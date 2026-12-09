@@ -45,6 +45,8 @@ mod search;
 pub(crate) use head::names_of;
 pub(crate) use head::{FULL, Slot};
 #[cfg(verus_keep_ghost)]
+pub(crate) use model::stored;
+#[cfg(verus_keep_ghost)]
 use model::*;
 pub(crate) use read::Visit;
 
@@ -76,9 +78,10 @@ const ENTRY: u64 = 12;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const DIRECTORY_MAX: u32 = 341;
 
-/// The pages one edge's two halves can take at most: per half, a list of heads, an array, and a
-/// hub's leaf and directory.
-pub(crate) const PAGES_PER_EDGE: u64 = 8;
+/// The pages one edge's two halves can take at most: per half, one for a new list of heads and
+/// five for the insert ([`Bucket::insert`]).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const PAGES_PER_EDGE: u64 = 12;
 
 /// A bucket's head: its key and where its edges are.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -205,9 +208,18 @@ pub(crate) enum Spot {
     },
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Head {
     /// How many edges the bucket holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.count_spec(),
+    ))]
     fn count(&self) -> u32 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_count_tier();
+        }
         match self.tier {
             Tier::Inline { count, .. } => u32::from(count),
             Tier::Array { count, .. } => u32::from(count),
@@ -578,8 +590,13 @@ impl Bucket {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
     /// How many edges the bucket holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.head_of().count_spec(),
+    ))]
     pub(crate) fn count(&self) -> u32 {
         self.head.count()
     }

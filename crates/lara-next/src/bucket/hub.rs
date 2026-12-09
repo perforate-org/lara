@@ -90,7 +90,8 @@ use grow::{insert_in_hub, new_hub};
 use held::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use held::{
-    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_wide, lemma_spot_in, spot_edge,
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_owned,
+    lemma_hub_wide, lemma_spot_in, spot_edge,
 };
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]

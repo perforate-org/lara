@@ -82,6 +82,32 @@ pub(super) open spec fn array_ok<M>(store: &Store<M>, head: Head, width: int) ->
     }
 }
 
+/// A right array whose extent's bytes are all kept is the same array, holding the same edges.
+pub(super) proof fn lemma_array_frame<M>(after: &Store<M>, before: &Store<M>, head: Head, width: int)
+    requires
+        array_ok(before, head, width),
+        forall|x: nat| #[trigger] extent_set(head).contains(x)
+            ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
+    ensures
+        array_ok(after, head, width),
+        array_edges(after, head, width) == array_edges(before, head, width),
+{
+    if let Tier::Array { count, class, at } = head.tier {
+        lemma_arrays(before, head, width, count as int);
+        let (t, v) = arrays_of(head, width);
+        assert forall|x: nat| at <= x < at + size_of(class.id()) implies #[trigger] after.owned().dom().contains(x) by {
+            assert(extent_set(head).contains(x));
+        }
+        assert forall|x: nat| t <= x < t + 4 * count implies #[trigger] after.owned()[x] == before.owned()[x] by {
+            assert(extent_set(head).contains(x));
+        }
+        assert forall|x: nat| v <= x < v + width * count implies #[trigger] after.owned()[x] == before.owned()[x] by {
+            assert(extent_set(head).contains(x));
+        }
+        lemma_same_edges(after, before, (t, v), count as int, width);
+    }
+}
+
 /// The arrays of an array head hold `count` of its edges, apart from each other within its
 /// extent, when `count` is at most its capacity.
 pub(super) proof fn lemma_arrays<M>(store: &Store<M>, head: Head, width: int, count: int)

@@ -53,7 +53,10 @@ verus:
 # sorted run find the first target not below the one sought; a search by target and value finds an
 # edge carrying that value wherever the bucket holds one, so that both halves of one edge change
 # together; inserting into or removing from a
-# sorted run keeps it ascending and changes its multiset by that edge alone. Verifies `lara-graph` first (a dependency of the feature).
+# sorted run keeps it ascending and changes its multiset by that edge alone; and the graph: every
+# node's buckets stay right and apart, the out-buckets hold the same multiset of edges as the
+# in-buckets, and adding, removing and changing an edge, adding a node and declaring a width change
+# that multiset as they say. Verifies `lara-graph` first (a dependency of the feature).
 verus-next:
     sh scripts/verus-0.2026.10.18 cargo verus verify -p {{next}} --features verus -- --triggers-mode silent
 
