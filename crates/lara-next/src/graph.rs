@@ -12,6 +12,8 @@ use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{MOST, contents, held, lemma_place, places, tidy};
 use crate::store::{NODE_RECORD, Store};
+#[cfg(verus_keep_ghost)]
+use crate::store::{Saved, view};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -84,22 +86,6 @@ enum Change<'a> {
 const SMALL_SIDE: u32 = 32;
 
 impl<M: Memory> Graph<M> {
-    /// The graph a memory holds: one that [`Self::into_memory`] gave back, unchanged since.
-    ///
-    /// The proofs take that as a precondition rather than check it: they hand what the graph saved
-    /// of itself back to the store. Only the header is checked here, cheaply, so that a memory
-    /// holding something else is refused.
-    ///
-    /// # Errors
-    ///
-    /// [`OpenError::NotAGraph`] when the memory does not hold one, [`OpenError::Corrupt`] when its
-    /// header is inconsistent.
-    pub fn open(memory: M) -> Result<Self, OpenError> {
-        let store = Store::open(memory)?;
-        let labels = Labels::load(&store);
-        Ok(Self::with(store, labels))
-    }
-
     /// The graph a memory holds, checked through: unlike [`Self::open`], nothing is taken on
     /// trust. Every free list and the node table are read and checked, so a memory that another
     /// program wrote, or that changed since [`Self::into_memory`] gave it back, opens only if
@@ -113,23 +99,14 @@ impl<M: Memory> Graph<M> {
     pub fn open_checked(memory: M) -> Result<Self, OpenError> {
         let store = Store::open_checked(memory)?;
         let labels = Labels::load(&store);
-        Ok(Self::with(store, labels))
-    }
-
-    fn with(store: Store<M>, labels: Labels) -> Self {
-        Self {
+        Ok(Self {
             store,
             labels,
             scratch: Scratch::new(),
             buffer: Buffer::new(),
             #[cfg(verus_keep_ghost)]
             heads: Ghost::assume_new_fallback(|| unreachable!()),
-        }
-    }
-
-    /// The memory back.
-    pub fn into_memory(self) -> M {
-        self.store.into_memory()
+        })
     }
 
     /// The width of `label`'s values.
@@ -141,6 +118,41 @@ impl<M: Memory> Graph<M> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// What a graph saves of itself when it gives its memory back: what the store saves, and the
+/// graph the memory holds. [`Graph::open`] takes it back.
+#[verifier::reject_recursive_types(M)]
+pub tracked struct Kept<M> {
+    tracked saved: Saved,
+    ghost store: Store<M>,
+    ghost labels: Labels,
+    ghost heads: Seq<Seq<Head>>,
+}
+
+impl<M> Kept<M> {
+    /// The graph saved it when it gave back `memory`, which holds what it held then.
+    pub closed spec fn holds(self, memory: &M) -> bool {
+        &&& self.saved.holds(view(memory))
+        &&& self.saved.was(&self.store)
+        &&& whole(&self.store, &self.labels, self.heads)
+        &&& self.labels.stored_in(&self.store)
+    }
+
+    /// How many nodes the graph had.
+    pub closed spec fn nodes(self) -> nat {
+        self.store.nodes()
+    }
+
+    /// The graph's edges.
+    pub closed spec fn edges(self) -> Multiset<(u32, Label, u32, Seq<u8>)> {
+        half(&self.store, &self.labels, self.heads, Direction::Out)
+    }
+
+    /// The width of `label`'s values.
+    pub closed spec fn width_of(self, label: Label) -> Width {
+        self.labels.width_of(label)
+    }
+}
 
 /// A bucket to make: 1 when none was found.
 spec fn lacking(found: Option<Bucket>) -> int {
@@ -177,12 +189,8 @@ impl<M: Memory> Graph<M> {
     /// The graph is right: its store holds every node's buckets, right and apart, and the
     /// out-buckets hold the edges the in-buckets do.
     pub closed spec fn inv(&self) -> bool {
-        &&& sound(&self.store, &self.labels, self.heads@)
-        &&& half(&self.store, &self.labels, self.heads@, Direction::Out)
-            == half(&self.store, &self.labels, self.heads@, Direction::In)
+        &&& whole(&self.store, &self.labels, self.heads@)
         &&& self.scratch.ready()
-        &&& self.labels.wf()
-        &&& labeled(&self.labels, self.heads@)
     }
 
     /// The edges, as often as each was added and not removed: source, label, target and value.
@@ -319,6 +327,104 @@ impl<M: Memory> Graph<M> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
+    /// The graph a memory holds: one that [`Self::into_memory`] gave back, unchanged since.
+    ///
+    /// That is the precondition: the proofs take back what the graph saved of itself. Unproved
+    /// callers, such as a canister reopening its stable memory after an upgrade, take it on
+    /// trust; the header is still checked, cheaply, so that a memory holding something else is
+    /// refused.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenError::NotAGraph`] when the memory does not hold one, [`OpenError::Corrupt`] when its
+    /// header is inconsistent.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(kept): Tracked<Kept<M>>
+        requires
+            kept.holds(&memory),
+        ensures
+            r matches Ok(g) ==> g.inv() && g.nodes() == kept.nodes() && g.edges() == kept.edges()
+                && forall|l: Label| #[trigger] g.width_of(l) == kept.width_of(l),
+    ))]
+    pub fn open(memory: M) -> Result<Self, OpenError> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = kept.store;
+            let ghost was = kept.labels;
+            let ghost heads = kept.heads;
+            let tracked Kept { saved, .. } = kept;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(saved), Ghost(before));
+        let store = Store::open(memory)?;
+        let labels = Labels::load(&store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_store_kept(&store, &before, &was, heads);
+            labels.lemma_stored_alike(&was, &store, &before);
+            assert forall|m: int, j: int| is_at(heads, m, j)
+                implies #[trigger] width_at(&labels, heads, m, j) == width_at(&was, heads, m, j) by {}
+            lemma_labels_kept(&store, &labels, &was, heads);
+            assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] labels.used(heads[n][i].spec_key().label_of()) by {
+                assert(was.used(heads[n][i].spec_key().label_of()));
+            }
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {heads: Ghost(heads)}
+        let graph = Self {
+            store,
+            labels,
+            scratch: Scratch::new(),
+            buffer: Buffer::new(),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            heads: erased!(Ghost),
+        };
+        Ok(graph)
+    }
+
+    /// The memory back, with the label table written once more so that [`Self::open`] reads
+    /// back the same graph.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> kept: Tracked<Kept<M>>
+        requires
+            self.inv(),
+        ensures
+            kept@.holds(&r),
+            kept@.nodes() == self.nodes(),
+            kept@.edges() == self.edges(),
+            forall|l: Label| #[trigger] kept@.width_of(l) == self.width_of(l),
+    ))]
+    pub fn into_memory(self) -> M {
+        #[cfg(verus_keep_ghost)]
+        let Self {
+            mut store,
+            labels,
+            heads,
+            ..
+        } = self;
+        #[cfg(not(verus_keep_ghost))]
+        let Self {
+            mut store, labels, ..
+        } = self;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = store;
+        }
+        labels.save(&mut store);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            lemma_store_kept(&store, &s0, &labels, heads@);
+            let ghost snapshot = store;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(saved)))]
+        let memory = store.into_memory();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked kept = Kept { saved, store: snapshot, labels, heads: heads@ };
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(kept));
+        memory
+    }
+
     /// An empty graph in `memory`, which it formats.
     ///
     /// # Errors

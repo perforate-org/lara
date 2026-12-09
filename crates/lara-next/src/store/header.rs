@@ -115,9 +115,11 @@ impl Header {
         self.span@.id()
     }
 
-    /// Whether every field outside `[from, to)` holds what it holds in `other`.
+    /// Whether every field outside `[from, to)` holds what it holds in `other`, and the graph's
+    /// area too.
     pub(crate) open spec fn same_outside(&self, other: &Header, from: int, to: int) -> bool {
         &&& self.id() == other.id()
+        &&& self.area() == other.area()
         &&& forall|f: int| 0 <= f < FIELDS && !(from <= f < to) ==> #[trigger] self.value(f) == other.value(f)
     }
 
@@ -257,6 +259,7 @@ impl Header {
             lemma_u64();
             let data = u64_bytes(value);
             lemma_written_inside(before, 8 + 8 * field, data);
+            lemma_written_outside(before, 8 + 8 * field, data, GRAPH_AREA as int, PAGE - GRAPH_AREA);
             assert forall|f: int| 0 <= f < FIELDS implies #[trigger] field_at(self.span@.bytes(), f) == self.values@[f] by {
                 if f != field {
                     assert(field_at(before, f) == was[f]);
@@ -277,6 +280,15 @@ impl Header {
     /// What the header page's second half, the graph's area, holds.
     pub(crate) closed spec fn area(&self) -> Seq<u8> {
         self.span@.bytes().subrange(GRAPH_AREA as int, PAGE as int)
+    }
+
+    /// The graph's area is the header page's second half.
+    pub(crate) proof fn lemma_area_len(&self)
+        requires
+            self.wf(),
+        ensures
+            self.area().len() == PAGE - GRAPH_AREA,
+    {
     }
 
     /// The header page's token, which a read of the graph's area goes through.

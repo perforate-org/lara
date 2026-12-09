@@ -357,6 +357,15 @@ pub(super) open spec fn labeled(labels: &Labels, heads: Seq<Seq<Head>>) -> bool 
     forall|n: int, i: int| is_at(heads, n, i) ==> #[trigger] labels.used(heads[n][i].spec_key().label_of())
 }
 
+/// The store holds the graph whose nodes have `heads`, and the out-buckets hold the edges the
+/// in-buckets do.
+pub(super) open spec fn whole<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
+    &&& sound(store, labels, heads)
+    &&& half(store, labels, heads, Direction::Out) == half(store, labels, heads, Direction::In)
+    &&& labels.wf()
+    &&& labeled(labels, heads)
+}
+
 /// The store holds the graph whose nodes have `heads`: each node's buckets right, and apart.
 pub(super) open spec fn sound<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
     &&& store.wf()
