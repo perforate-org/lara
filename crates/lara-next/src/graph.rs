@@ -409,9 +409,26 @@ impl<M: Memory> Graph<M> {
             lemma_alive_same((&store, &labels, heads), (&before, &was, heads));
             lemma_rise_same(&store, &before, spills);
         }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads), Tracked(spills));
+        let graph = Self::assemble(store, labels);
+        Ok(graph)
+    }
+
+    /// A graph of `store` and `labels`, with fresh room for reads and the given ghost state.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        with Ghost(heads): Ghost<Seq<Seq<Head>>>, Tracked(spills): Tracked<Map<int, Span>>
+        ensures
+            r.store == store,
+            r.labels == labels,
+            r.heads@ == heads,
+            r.spills@ == spills,
+            r.scratch.ready(),
+    ))]
+    fn assemble(store: Store<M>, labels: Labels) -> Self {
         #[cfg(verus_keep_ghost_body)]
         proof_with! {heads: Ghost(heads), spills: Tracked(spills)}
-        let graph = Self {
+        Self {
             store,
             labels,
             scratch: Scratch::new(),
@@ -420,8 +437,7 @@ impl<M: Memory> Graph<M> {
             heads: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             spills: erased!(Tracked),
-        };
-        Ok(graph)
+        }
     }
 
     /// The memory back, with the label table written once more so that [`Self::open`] reads
@@ -488,18 +504,9 @@ impl<M: Memory> Graph<M> {
     pub fn new(memory: M) -> Result<Self, Error> {
         let mut store = Store::format(memory)?;
         let labels = Labels::format(&mut store);
-        #[cfg(verus_keep_ghost_body)]
-        proof_with! {heads: Ghost(Seq::empty()), spills: Tracked(Map::tracked_empty())}
-        let graph = Self {
-            store,
-            labels,
-            scratch: Scratch::new(),
-            buffer: Buffer::new(),
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            heads: erased!(Ghost),
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            spills: erased!(Tracked),
-        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(Seq::empty()), Tracked(Map::tracked_empty()));
+        let graph = Self::assemble(store, labels);
         Ok(graph)
     }
 
