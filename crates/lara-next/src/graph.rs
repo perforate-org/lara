@@ -13,7 +13,9 @@ use crate::neighbors::Neighbors;
 use crate::node::NodeState;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::record::{MOST, contents, held, lemma_place, places, same_front, tidy};
+use crate::record::{
+    MOST, contents, held, lemma_place, lemma_ranked, made_as, places, same_front, tidy,
+};
 use crate::store::{NODE_RECORD, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{Saved, Span, view};
@@ -1505,7 +1507,10 @@ impl<M: Memory> Graph<M> {
             record.lemma_node(&self.store);
             assert(node_ok(&self.store, &self.labels, self.heads@, n));
             record.lemma_heads(&self.store, &self.labels, self.heads@[n]);
+            lemma_ranked(&self.store, &self.labels, n, self.heads@[n]);
         }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.heads@[record.node_of()]));
         let found = record.find(&self.store, key);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1719,24 +1724,17 @@ impl<M: Memory> Graph<M> {
             };
             #[cfg(verus_keep_ghost)]
             proof! {
-                let later = choose|later: Seq<Head>| {
-                    &&& #[trigger] tidy(&self.store, &self.labels, n, later)
-                    &&& contents(&self.store, &self.labels, n, later)
-                        == contents(&s0, &self.labels, n, h0[n]).push(Held::empty(b.head_of().spec_key()))
-                    &&& later.last() == b.head_of()
-                    &&& places(&self.store, n).last() == b.place_of()
-                };
-                lemma_made(&self.store, &s0, &self.labels, h0, n, b, later);
-                self.heads@ = h0.update(n, later);
-                let k = h0[n].len() as int;
-                lemma_key_at(&self.store, &self.labels, self.heads@, n, k);
+                let put = choose|put: (Seq<Head>, int)| #[trigger] made_as(&self.store, &s0, &self.labels, n, h0[n], b, put);
+                lemma_made(&self.store, &s0, &self.labels, h0, n, b, put);
+                self.heads@ = h0.update(n, put.0);
+                lemma_key_at(&self.store, &self.labels, self.heads@, n, put.1);
                 assert forall|m: int, i: int| is_at(self.heads@, m, i)
                     implies #[trigger] self.labels.used(self.heads@[m][i].spec_key().label_of()) by {
                     if m != n {
                         assert(self.heads@[m] == h0[m]);
                         assert(is_at(h0, m, i));
-                    } else if i < k {
-                        assert(is_at(h0, m, i));
+                    } else if i != put.1 {
+                        assert(is_at(h0, m, back_from(i, put.1)));
                     }
                 }
             }

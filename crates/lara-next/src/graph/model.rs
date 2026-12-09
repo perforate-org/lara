@@ -8,7 +8,7 @@ use crate::node::NodeState;
 use crate::record::{
     MARK, RECORD, Record, bytes_at, contents, entry_ok, fresh_list, in_list, kept_apart,
     lemma_place, lemma_places_apart, lemma_places_kept, lemma_same_front, lemma_tidy, list_ok,
-    made, places, same_front, tidy, width_for,
+    made, made_as, places, same_front, tidy, width_for,
 };
 use crate::store::{NODE_RECORD, Store};
 use vstd::multiset::Multiset;
@@ -1394,21 +1394,56 @@ pub(super) open spec fn roomy_kept<M>(after: &Store<M>, before: &Store<M>, hs: S
     bucket_at(after, hs, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
 }
 
+/// Which bucket of a node's old heads its bucket `i` is, once one was put at `p`.
+pub(super) open spec fn back_from(i: int, p: int) -> int {
+    if i > p { i - 1 } else { i }
+}
+
+/// Which bucket of node `at.0`'s old heads its bucket `at.1` is, once one was put at node
+/// `put.0`'s place `put.1`.
+pub(super) open spec fn back_from_at(at: (int, int), put: (int, int)) -> int {
+    if at.0 == put.0 { back_from(at.1, put.1) } else { at.1 }
+}
+
+/// Where node `at.0`'s bucket `at.1` of `heads` is among `hs`, which put one more at node
+/// `put.0`'s place `put.1` when that node has one more: those from there on moved one on.
+pub(super) open spec fn moved_to(hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, at: (int, int), put: (int, int)) -> int {
+    if at.0 == put.0 && hs[at.0].len() > heads[at.0].len() && at.1 >= put.1 {
+        at.1 + 1
+    } else {
+        at.1
+    }
+}
+
+/// Node `at.0`'s bucket `at.1` of `heads`, at `before`, as bucket `i` of `hs`, at `after`, has
+/// room as it had.
+pub(super) open spec fn roomy_moved<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, at: (int, int), i: int) -> bool {
+    bucket_at(after, hs, at.0, i).roomy_in(after) == bucket_at(before, heads, at.0, at.1).roomy_in(before)
+}
+
 /// The heads `hs` after an insert of `key` at node `n` are `heads`: the same but for node `n`,
 /// whose buckets keep their keys, with one more of `key` at most, and every bucket but `n`'s of
 /// `key` has room as it had.
 pub(super) open spec fn stays<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, n: int, key: Key) -> bool {
-    &&& hs.len() == heads.len()
-    &&& forall|m: int| 0 <= m < heads.len() && m != n ==> #[trigger] hs[m] == heads[m]
-    &&& heads[n].len() <= hs[n].len() <= heads[n].len() + 1
-    &&& forall|j: int| heads[n].len() <= j < hs[n].len() ==> #[trigger] hs[n][j].spec_key() == key
-    &&& forall|j: int| 0 <= j < heads[n].len() ==> #[trigger] hs[n][j].spec_key() == heads[n][j].spec_key()
-    &&& forall|m: int, j: int| is_at(heads, m, j) && !(m == n && heads[m][j].spec_key() == key)
-        ==> #[trigger] roomy_kept(after, before, hs, heads, m, j)
+    exists|p: int| #[trigger] stays_at(after, before, hs, heads, n, key, p)
 }
 
-/// After an insert of `keys.0` at node `n`, node `m` has a bucket of `keys.1` when it had, the
-/// same one, with room as it had.
+/// [`stays`], with the bucket of `key`, if one was put, at node `n`'s place `p`.
+pub(super) open spec fn stays_at<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, n: int, key: Key, p: int) -> bool {
+    &&& hs.len() == heads.len()
+    &&& 0 <= n < heads.len()
+    &&& forall|m: int| 0 <= m < heads.len() && m != n ==> #[trigger] hs[m] == heads[m]
+    &&& heads[n].len() <= hs[n].len() <= heads[n].len() + 1
+    &&& 0 <= p <= heads[n].len()
+    &&& hs[n].len() > heads[n].len() ==> hs[n][p].spec_key() == key
+    &&& forall|j: int| 0 <= j < heads[n].len()
+        ==> hs[n][#[trigger] moved_to(hs, heads, (n, j), (n, p))].spec_key() == heads[n][j].spec_key()
+    &&& forall|m: int, j: int| is_at(heads, m, j) && !(m == n && heads[m][j].spec_key() == key)
+        ==> roomy_moved(after, before, hs, heads, (m, j), #[trigger] moved_to(hs, heads, (m, j), (n, p)))
+}
+
+/// After an insert of `keys.0` at node `n`, node `m` has a bucket of `keys.1` when it had, with
+/// room as it had, the same one when `m` is another node.
 pub(super) proof fn lemma_next_half<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, hs: (Seq<Seq<Head>>, Seq<Seq<Head>>), n: int, keys: (Key, Key), m: int)
     requires
         sound(before, labels, hs.1),
@@ -1420,34 +1455,39 @@ pub(super) proof fn lemma_next_half<M>(after: &Store<M>, before: &Store<M>, labe
         m != n ==> places(after, m) == places(before, m),
     ensures
         has_key(hs.0, m, keys.1) == has_key(hs.1, m, keys.1),
-        has_key(hs.1, m, keys.1) ==> key_at(hs.0, m, keys.1) == key_at(hs.1, m, keys.1)
-            && bucket_at(after, hs.0, m, key_at(hs.0, m, keys.1)).roomy_in(after)
-                == bucket_at(before, hs.1, m, key_at(hs.1, m, keys.1)).roomy_in(before),
-        has_key(hs.1, m, keys.1) && m != n
-            ==> bucket_at(after, hs.0, m, key_at(hs.0, m, keys.1)) == bucket_at(before, hs.1, m, key_at(hs.1, m, keys.1)),
+        has_key(hs.1, m, keys.1) ==> bucket_at(after, hs.0, m, key_at(hs.0, m, keys.1)).roomy_in(after)
+            == bucket_at(before, hs.1, m, key_at(hs.1, m, keys.1)).roomy_in(before),
+        has_key(hs.1, m, keys.1) && m != n ==> key_at(hs.0, m, keys.1) == key_at(hs.1, m, keys.1)
+            && bucket_at(after, hs.0, m, key_at(hs.0, m, keys.1)) == bucket_at(before, hs.1, m, key_at(hs.1, m, keys.1)),
 {
     let (h, h0) = (hs.0, hs.1);
     let key = keys.1;
+    let p = choose|p: int| #[trigger] stays_at(after, before, h, h0, n, keys.0, p);
     if has_key(h0, m, key) {
         let j = key_at(h0, m, key);
         assert(is_at(h0, m, j) && h0[m][j].spec_key() == key);
+        let i = moved_to(h, h0, (m, j), (n, p));
         if m != n {
             assert(h[m] == h0[m]);
-        }
-        assert(h[m][j].spec_key() == key);
-        lemma_key_at(after, labels, h, m, j);
-        assert(roomy_kept(after, before, h, h0, m, j));
-    } else if has_key(h, m, key) {
-        let j = key_at(h, m, key);
-        assert(is_at(h, m, j) && h[m][j].spec_key() == key);
-        if m != n {
-            assert(h[m] == h0[m]);
-            assert(is_at(h0, m, j));
-        } else if j < h0[n].len() {
-            assert(h[n][j].spec_key() == h0[n][j].spec_key());
-            assert(is_at(h0, m, j));
         } else {
-            assert(h[n][j].spec_key() == keys.0);
+            assert(h[n][i].spec_key() == h0[n][j].spec_key());
+        }
+        assert(is_at(h, m, i) && h[m][i].spec_key() == key);
+        lemma_key_at(after, labels, h, m, i);
+        assert(roomy_moved(after, before, h, h0, (m, j), i));
+    } else if has_key(h, m, key) {
+        let i = key_at(h, m, key);
+        assert(is_at(h, m, i) && h[m][i].spec_key() == key);
+        if m != n {
+            assert(h[m] == h0[m]);
+            assert(is_at(h0, m, i));
+        } else if h[n].len() > h0[n].len() && i == p {
+            assert(h[n][i].spec_key() == keys.0);
+        } else {
+            let j = if h[n].len() > h0[n].len() && i > p { i - 1 } else { i };
+            assert(moved_to(h, h0, (n, j), (n, p)) == i);
+            assert(h[n][i].spec_key() == h0[n][j].spec_key());
+            assert(is_at(h0, m, j));
         }
     }
 }
@@ -1467,23 +1507,35 @@ pub(super) proof fn lemma_stays_then<M>(
     ensures
         stays(stores.2, stores.0, hs.2, hs.0, n, key),
 {
-    assert forall|j: int| 0 <= j < hs.0[n].len() implies #[trigger] hs.2[n][j].spec_key() == hs.0[n][j].spec_key() by {
-        assert(hs.1[n][j].spec_key() == hs.0[n][j].spec_key());
+    let p = choose|p: int| #[trigger] stays_at(stores.1, stores.0, hs.1, hs.0, n, key, p);
+    let q = choose|q: int| #[trigger] stays_at(stores.2, stores.1, hs.2, hs.1, n, key, q);
+    assert forall|m: int| 0 <= m < hs.0.len() && m != n implies #[trigger] hs.2[m] == hs.0[m] by {
+        assert(hs.1[m] == hs.0[m]);
     }
-    assert forall|j: int| hs.0[n].len() <= j < hs.2[n].len() implies #[trigger] hs.2[n][j].spec_key() == key by {
-        assert(hs.1[n][j].spec_key() == key);
+    if hs.2[n].len() > hs.0[n].len() {
+        assert(moved_to(hs.2, hs.1, (n, p), (n, q)) == p);
+    }
+    assert forall|j: int| 0 <= j < hs.0[n].len()
+        implies hs.2[n][#[trigger] moved_to(hs.2, hs.0, (n, j), (n, p))].spec_key() == hs.0[n][j].spec_key() by {
+        let i = moved_to(hs.1, hs.0, (n, j), (n, p));
+        assert(hs.1[n][i].spec_key() == hs.0[n][j].spec_key());
+        assert(moved_to(hs.2, hs.1, (n, i), (n, q)) == i);
+        assert(hs.2[n][i].spec_key() == hs.1[n][i].spec_key());
     }
     assert forall|m: int, j: int| is_at(hs.0, m, j) && !(m == n && hs.0[m][j].spec_key() == key)
-        implies #[trigger] roomy_kept(stores.2, stores.0, hs.2, hs.0, m, j) by {
-        assert(roomy_kept(stores.1, stores.0, hs.1, hs.0, m, j));
+        implies roomy_moved(stores.2, stores.0, hs.2, hs.0, (m, j), #[trigger] moved_to(hs.2, hs.0, (m, j), (n, p))) by {
+        let i = moved_to(hs.1, hs.0, (m, j), (n, p));
+        assert(roomy_moved(stores.1, stores.0, hs.1, hs.0, (m, j), i));
         if m != n {
             assert(hs.1[m] == hs.0[m]);
         } else {
-            assert(hs.1[n][j].spec_key() == hs.0[n][j].spec_key());
+            assert(hs.1[n][i].spec_key() == hs.0[n][j].spec_key());
         }
-        assert(is_at(hs.1, m, j));
-        assert(roomy_kept(stores.2, stores.1, hs.2, hs.1, m, j));
+        assert(is_at(hs.1, m, i));
+        assert(moved_to(hs.2, hs.1, (m, i), (n, q)) == i);
+        assert(roomy_moved(stores.2, stores.1, hs.2, hs.1, (m, i), i));
     }
+    assert(stays_at(stores.2, stores.0, hs.2, hs.0, n, key, p));
 }
 
 /// What an insert into node `n`'s bucket `i` keeps, as [`stays`] says.
@@ -1504,15 +1556,19 @@ proof fn lemma_took_stays<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 {
     let (n, i) = (at.0, at.1);
     let hs = edit(heads, n, i, b.head_of());
-    assert forall|j: int| 0 <= j < heads[n].len() implies #[trigger] hs[n][j].spec_key() == heads[n][j].spec_key() by {
+    let p = heads[n].len() as int;
+    assert forall|j: int| 0 <= j < heads[n].len()
+        implies hs[n][#[trigger] moved_to(hs, heads, (n, j), (n, p))].spec_key() == heads[n][j].spec_key() by {
         if j != i {
             assert(is_at(heads, n, j));
         }
     }
     assert forall|m: int, j: int| is_at(heads, m, j) && !(m == n && heads[m][j].spec_key() == heads[n][i].spec_key())
-        implies #[trigger] roomy_kept(after, before, hs, heads, m, j) by {
+        implies roomy_moved(after, before, hs, heads, (m, j), #[trigger] moved_to(hs, heads, (m, j), (n, p))) by {
         assert(!(m == n && j == i));
     }
+    assert forall|m: int| 0 <= m < heads.len() && m != n implies #[trigger] hs[m] == heads[m] by {}
+    assert(stays_at(after, before, hs, heads, n, heads[n][i].spec_key(), p));
 }
 
 /// Putting `e` into what a bucket holds puts its edge into the bucket's edges.
@@ -1872,18 +1928,18 @@ pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, lab
     assert(half(after, labels, hs, Direction::In) == half(before, labels, heads, Direction::In));
 }
 
-/// What node `m`'s bucket `j` of `heads`, at `before`, is as bucket `j` of `hs`, at `after`: of
+/// What node `m`'s bucket `j` of `heads`, at `before`, is as bucket `i` of `hs`, at `after`: of
 /// the same key and width, right, taking the same bytes, holding the same edges, with room as it
 /// had.
-pub(super) open spec fn carried<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, m: int, j: int) -> bool {
-    &&& hs[m][j].spec_key() == heads[m][j].spec_key()
-    &&& width_at(labels, hs, m, j) == width_at(labels, heads, m, j)
-    &&& bucket_at(after, hs, m, j).ok(after, m, width_at(labels, heads, m, j))
-    &&& bucket_at(after, hs, m, j).stored_in(after, m)
-    &&& set_at(after, hs, m, j) == set_at(before, heads, m, j)
-    &&& bucket_at(after, hs, m, j).edges_in(after, width_at(labels, heads, m, j))
+pub(super) open spec fn carried<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, m: int, j: int, i: int) -> bool {
+    &&& hs[m][i].spec_key() == heads[m][j].spec_key()
+    &&& width_at(labels, hs, m, i) == width_at(labels, heads, m, j)
+    &&& bucket_at(after, hs, m, i).ok(after, m, width_at(labels, heads, m, j))
+    &&& bucket_at(after, hs, m, i).stored_in(after, m)
+    &&& set_at(after, hs, m, i) == set_at(before, heads, m, j)
+    &&& bucket_at(after, hs, m, i).edges_in(after, width_at(labels, heads, m, j))
         == bucket_at(before, heads, m, j).edges_in(before, width_at(labels, heads, m, j))
-    &&& bucket_at(after, hs, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
+    &&& bucket_at(after, hs, m, i).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
 }
 
 /// A tidy node's place `j` is one a head sits at.
@@ -1922,7 +1978,7 @@ proof fn lemma_made_other<M>(after: &Store<M>, before: &Store<M>, labels: &Label
         at.0 != n,
     ensures
         bucket_at(after, heads, at.0, at.1) == bucket_at(before, heads, at.0, at.1),
-        carried(after, before, labels, heads, heads, at.0, at.1),
+        carried(after, before, labels, heads, heads, at.0, at.1, at.1),
 {
     let (m, j) = (at.0, at.1);
     let bm = bucket_at(before, heads, m, j);
@@ -1952,40 +2008,42 @@ proof fn lemma_made_other<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 }
 
 /// A bucket of the node that made a bucket, moved to the place it has now, is carried as it was.
-proof fn lemma_made_moved<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, j: int)
+proof fn lemma_made_moved<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, at: (int, int))
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
-        0 <= j < heads[n].len(),
+        0 <= at.0 < heads[n].len(),
+        0 <= at.1 < later.len(),
         after.wf(),
         kept_apart(after.owned(), before.owned(), before.record_bytes(n)),
         fresh_list(after.record_bytes(n), before.record_bytes(n), before.owned()),
         tidy(after, labels, n, later),
         later.len() == heads[n].len() + 1,
-        contents(after, labels, n, later)[j] == contents(before, labels, n, heads[n])[j],
+        contents(after, labels, n, later)[at.1] == contents(before, labels, n, heads[n])[at.0],
     ensures
-        carried(after, before, labels, heads.update(n, later), heads, n, j),
+        carried(after, before, labels, heads.update(n, later), heads, n, at.0, at.1),
 {
+    let (j, i) = (at.0, at.1);
     let hs = heads.update(n, later);
     let was = bucket_at(before, heads, n, j);
-    let pa = places(after, n)[j];
-    let nb = Bucket::of(pa, later[j]);
-    later[j].lemma_held_key(heads[n][j], (pa.slot_of(), places(before, n)[j].slot_of()),
-        (width_for(labels, later[j]), width_for(labels, heads[n][j])));
+    let pa = places(after, n)[i];
+    let nb = Bucket::of(pa, later[i]);
+    later[i].lemma_held_key(heads[n][j], (pa.slot_of(), places(before, n)[j].slot_of()),
+        (width_for(labels, later[i]), width_for(labels, heads[n][j])));
     let w = width_at(labels, heads, n, j);
     assert(hs[n] == later);
-    assert(width_at(labels, hs, n, j) == w);
+    assert(width_at(labels, hs, n, i) == w);
     assert(node_ok(before, labels, heads, n));
     assert(was.ok(before, n, w));
     Bucket::lemma_of(places(before, n)[j], heads[n][j]);
     was.lemma_ok(before, n, w);
-    lemma_sits(after, labels, later, n, j);
-    assert(entry_ok(after, labels, n, later, j));
+    lemma_sits(after, labels, later, n, i);
+    assert(entry_ok(after, labels, n, later, i));
     assert forall|x: nat| #[trigger] was.set_in(before).contains(x)
         implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] && !in_place(pa, x as int) by {
         assert(set_at(before, heads, n, j).contains(x));
         assert(!listed_at(before, n, x as int));
-        lemma_place(after, labels, n, later, j);
+        lemma_place(after, labels, n, later, i);
         if in_place(pa, x as int) {
             assert(in_list(after.record_bytes(n), x as int));
         }
@@ -1995,63 +2053,65 @@ proof fn lemma_made_moved<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 }
 
 /// The bucket a node made is right, empty, takes no bytes and has room.
-proof fn lemma_made_new<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, later: Seq<Head>)
+proof fn lemma_made_new<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, put: (Seq<Head>, int))
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
         after.wf(),
         after.nodes() == before.nodes(),
-        tidy(after, labels, n, later),
-        later.len() == heads[n].len() + 1,
-        contents(after, labels, n, later).last() == Held::empty(b.head_of().spec_key()),
-        later.last() == b.head_of(),
-        places(after, n).last() == b.place_of(),
+        tidy(after, labels, n, put.0),
+        put.0.len() == heads[n].len() + 1,
+        0 <= put.1 < put.0.len(),
+        contents(after, labels, n, put.0)[put.1] == Held::empty(b.head_of().spec_key()),
+        put.0[put.1] == b.head_of(),
+        places(after, n)[put.1] == b.place_of(),
         width_for(labels, b.head_of()).size() <= MAX_WIDTH,
     ensures
-        bucket_at(after, heads.update(n, later), n, heads[n].len() as int) == b,
-        b.ok(after, n, width_at(labels, heads.update(n, later), n, heads[n].len() as int)),
+        bucket_at(after, heads.update(n, put.0), n, put.1) == b,
+        b.ok(after, n, width_at(labels, heads.update(n, put.0), n, put.1)),
         b.stored_in(after, n),
         b.set_in(after) == Set::<nat>::empty(),
-        b.edges_in(after, width_at(labels, heads.update(n, later), n, heads[n].len() as int)) == Seq::<(u32, Seq<u8>)>::empty(),
+        b.edges_in(after, width_at(labels, heads.update(n, put.0), n, put.1)) == Seq::<(u32, Seq<u8>)>::empty(),
         b.roomy_in(after),
 {
-    let k = heads[n].len() as int;
+    let (later, p) = (put.0, put.1);
     let hs = heads.update(n, later);
     assert(hs[n] == later);
     b.lemma_parts();
-    assert(bucket_at(after, hs, n, k) == b);
-    lemma_sits(after, labels, later, n, k);
-    assert(entry_ok(after, labels, n, later, k));
+    assert(bucket_at(after, hs, n, p) == b);
+    assert(contents(after, labels, n, later)[p] == b.head_of().held(places(after, n)[p].slot_of(), width_for(labels, b.head_of())));
+    lemma_sits(after, labels, later, n, p);
+    assert(entry_ok(after, labels, n, later, p));
     after.lemma_record_len(n);
     b.lemma_empty_ok(after, n, width_for(labels, b.head_of()));
 }
 
-/// A store where node `n` made the empty bucket `b`, its heads now `later`, holds the graph
-/// with that bucket, every other carried as it was, and the same edges.
-pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, later: Seq<Head>)
+/// A store where node `n` made the empty bucket `b`, its heads now `put.0` with `b`'s at
+/// `put.1`, holds the graph with that bucket, every other carried as it was, and the same edges.
+pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, put: (Seq<Head>, int))
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
         made(after, before, labels, n, heads[n], b),
-        tidy(after, labels, n, later),
-        contents(after, labels, n, later) == contents(before, labels, n, heads[n]).push(Held::empty(b.head_of().spec_key())),
-        later.last() == b.head_of(),
-        places(after, n).last() == b.place_of(),
+        made_as(after, before, labels, n, heads[n], b, put),
         width_for(labels, b.head_of()).size() <= MAX_WIDTH,
     ensures
-        sound(after, labels, heads.update(n, later)),
-        later.len() == heads[n].len() + 1,
-        bucket_at(after, heads.update(n, later), n, heads[n].len() as int) == b,
+        sound(after, labels, heads.update(n, put.0)),
+        put.0.len() == heads[n].len() + 1,
+        0 <= put.1 <= heads[n].len(),
+        bucket_at(after, heads.update(n, put.0), n, put.1) == b,
         b.roomy_in(after),
-        forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] carried(after, before, labels, heads.update(n, later), heads, m, j),
         forall|m: int| 0 <= m < heads.len() && m != n ==> #[trigger] places(after, m) == places(before, m)
             && after.record_bytes(m) == before.record_bytes(m),
-        half(after, labels, heads.update(n, later), Direction::Out) == half(before, labels, heads, Direction::Out),
-        half(after, labels, heads.update(n, later), Direction::In) == half(before, labels, heads, Direction::In),
-        stays(after, before, heads.update(n, later), heads, n, b.head_of().spec_key()),
-        later[heads[n].len() as int].spec_key() == b.head_of().spec_key(),
+        half(after, labels, heads.update(n, put.0), Direction::Out) == half(before, labels, heads, Direction::Out),
+        half(after, labels, heads.update(n, put.0), Direction::In) == half(before, labels, heads, Direction::In),
+        stays(after, before, heads.update(n, put.0), heads, n, b.head_of().spec_key()),
+        put.0[put.1].spec_key() == b.head_of().spec_key(),
+        forall|i: int| 0 <= i < put.0.len() && i != put.1
+            ==> is_at(heads, n, #[trigger] back_from(i, put.1)) && put.0[i].spec_key() == heads[n][back_from(i, put.1)].spec_key(),
         marks_kept(after, before),
 {
+    let (later, p) = (put.0, put.1);
     assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m) by {
         if m == n {
             assert(node_ok(before, labels, heads, n));
@@ -2062,39 +2122,58 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
     let k = heads[n].len() as int;
     let ca = contents(after, labels, n, later);
     let cb = contents(before, labels, n, heads[n]);
+    cb.insert_ensures(p, Held::empty(b.head_of().spec_key()));
     assert(ca.len() == later.len());
     assert(later.len() == k + 1);
     assert(hs[n] == later);
+    assert(ca[p] == Held::empty(b.head_of().spec_key()));
     assert forall|m: int| 0 <= m < heads.len() && m != n implies #[trigger] places(after, m) == places(before, m)
         && after.record_bytes(m) == before.record_bytes(m) by {
         assert(after.record_bytes(m) == before.record_bytes(m));
     }
-    assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] carried(after, before, labels, hs, heads, m, j) by {
+    assert forall|m: int, j: int| is_at(heads, m, j)
+        implies #[trigger] carried(after, before, labels, hs, heads, m, j, moved_to(hs, heads, (m, j), (n, p))) by {
         if m == n {
-            assert(ca[j] == cb[j]);
-            lemma_made_moved(after, before, labels, heads, n, later, j);
+            let i = moved_to(hs, heads, (m, j), (n, p));
+            if j >= p {
+                assert(ca[j + 1] == cb[j]);
+            } else {
+                assert(ca[j] == cb[j]);
+            }
+            lemma_made_moved(after, before, labels, heads, n, later, (j, i));
         } else {
             assert(hs[m] == heads[m]);
             lemma_made_other(after, before, labels, heads, n, b, (m, j));
         }
     }
-    lemma_made_new(after, before, labels, heads, n, b, later);
-    assert forall|m: int, j: int| is_at(hs, m, j) && !(m == n && j == k) implies is_at(heads, m, j) by {
+    lemma_made_new(after, before, labels, heads, n, b, (later, p));
+    // Every bucket of `hs` but the new one was one of `heads`, carried.
+    assert forall|m: int, i: int| is_at(hs, m, i) && !(m == n && i == p) implies {
+        &&& is_at(heads, m, back_from_at((m, i), (n, p)))
+        &&& moved_to(hs, heads, (m, back_from_at((m, i), (n, p))), (n, p)) == i
+        &&& carried(after, before, labels, hs, heads, m, back_from_at((m, i), (n, p)), i)
+    } by {
         if m != n {
             assert(hs[m] == heads[m]);
         }
+        let j = back_from_at((m, i), (n, p));
+        assert(is_at(heads, m, j));
+        assert(carried(after, before, labels, hs, heads, m, j, moved_to(hs, heads, (m, j), (n, p))));
     }
     // Each node is right.
     assert forall|m: int| 0 <= m < hs.len() implies #[trigger] node_ok(after, labels, hs, m) by {
         if m == n {
             assert forall|j: int| 0 <= j < hs[m].len() implies
                 #[trigger] bucket_at(after, hs, m, j).ok(after, m, width_at(labels, hs, m, j)) by {
-                if j < k {
-                    assert(is_at(heads, m, j));
-                    assert(carried(after, before, labels, hs, heads, m, j));
+                if j != p {
+                    assert(is_at(hs, m, j));
                 }
             }
         } else {
+            assert forall|j: int| 0 <= j < heads[m].len() implies #[trigger] carried(after, before, labels, hs, heads, m, j, j) by {
+                assert(is_at(heads, m, j));
+                assert(moved_to(hs, heads, (m, j), (n, p)) == j);
+            }
             lemma_made_node(after, before, labels, heads, n, b, later, m);
         }
     }
@@ -2103,18 +2182,21 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
         is_at(hs, n1, i1) && is_at(hs, n2, i2) && (n1 != n2 || i1 != i2)
             && #[trigger] set_at(after, hs, n1, i1).contains(x)
             implies !#[trigger] set_at(after, hs, n2, i2).contains(x) by {
-        if !(n1 == n && i1 == k) && !(n2 == n && i2 == k) {
-            assert(carried(after, before, labels, hs, heads, n1, i1));
-            assert(carried(after, before, labels, hs, heads, n2, i2));
+        if !(n1 == n && i1 == p) && !(n2 == n && i2 == p) {
+            let (j1, j2) = (back_from_at((n1, i1), (n, p)), back_from_at((n2, i2), (n, p)));
+            assert(carried(after, before, labels, hs, heads, n1, j1, i1));
+            assert(carried(after, before, labels, hs, heads, n2, j2, i2));
+            assert(n1 != n2 || j1 != j2);
         }
     }
     assert forall|n1: int, i1: int, n2: int, x: nat|
         is_at(hs, n1, i1) && 0 <= n2 < hs.len() && #[trigger] set_at(after, hs, n1, i1).contains(x)
             implies !#[trigger] listed_at(after, n2, x as int) by {
-        assert(!(n1 == n && i1 == k));
-        assert(carried(after, before, labels, hs, heads, n1, i1));
-        assert(set_at(before, heads, n1, i1).contains(x));
-        lemma_set_owned(before, labels, heads, n1, i1);
+        assert(!(n1 == n && i1 == p));
+        let j1 = back_from_at((n1, i1), (n, p));
+        assert(carried(after, before, labels, hs, heads, n1, j1, i1));
+        assert(set_at(before, heads, n1, j1).contains(x));
+        lemma_set_owned(before, labels, heads, n1, j1);
         assert(before.owned().contains_key(x));
         if n2 == n {
             assert(!listed_at(before, n, x as int));
@@ -2164,17 +2246,24 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
             assert(!listed_at(before, n2, x));
         }
     }
-    lemma_made_halves(after, before, labels, heads, n, later, Direction::Out);
-    lemma_made_halves(after, before, labels, heads, n, later, Direction::In);
-    assert forall|j: int| 0 <= j < heads[n].len() implies #[trigger] hs[n][j].spec_key() == heads[n][j].spec_key() by {
+    lemma_made_halves(after, before, labels, heads, n, (later, p), Direction::Out);
+    lemma_made_halves(after, before, labels, heads, n, (later, p), Direction::In);
+    assert forall|j: int| 0 <= j < heads[n].len()
+        implies hs[n][#[trigger] moved_to(hs, heads, (n, j), (n, p))].spec_key() == heads[n][j].spec_key() by {
         assert(is_at(heads, n, j));
-        assert(carried(after, before, labels, hs, heads, n, j));
+        assert(carried(after, before, labels, hs, heads, n, j, moved_to(hs, heads, (n, j), (n, p))));
     }
     assert forall|m: int, j: int| is_at(heads, m, j) && !(m == n && heads[m][j].spec_key() == b.head_of().spec_key())
-        implies #[trigger] roomy_kept(after, before, hs, heads, m, j) by {
-        assert(carried(after, before, labels, hs, heads, m, j));
+        implies roomy_moved(after, before, hs, heads, (m, j), #[trigger] moved_to(hs, heads, (m, j), (n, p))) by {
+        assert(carried(after, before, labels, hs, heads, m, j, moved_to(hs, heads, (m, j), (n, p))));
     }
     assert forall|m: int| 0 <= m < heads.len() && m != n implies #[trigger] hs[m] == heads[m] by {}
+    assert(stays_at(after, before, hs, heads, n, b.head_of().spec_key(), p));
+    assert forall|i: int| 0 <= i < later.len() && i != p
+        implies is_at(heads, n, #[trigger] back_from(i, p)) && later[i].spec_key() == heads[n][back_from(i, p)].spec_key() by {
+        assert(is_at(hs, n, i));
+        assert(back_from(i, p) == back_from_at((n, i), (n, p)));
+    }
 }
 
 /// A node other than the one that made a bucket is right as it was.
@@ -2185,7 +2274,7 @@ proof fn lemma_made_node<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
         0 <= m < heads.len(),
         m != n,
         made(after, before, labels, n, heads[n], b),
-        forall|k: int, j: int| is_at(heads, k, j) ==> #[trigger] carried(after, before, labels, heads.update(n, later), heads, k, j),
+        forall|j: int| 0 <= j < heads[m].len() ==> #[trigger] carried(after, before, labels, heads.update(n, later), heads, m, j, j),
     ensures
         node_ok(after, labels, heads.update(n, later), m),
 {
@@ -2204,49 +2293,61 @@ proof fn lemma_made_node<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
         }
     }
     assert forall|j: int| 0 <= j < hs[m].len() implies #[trigger] entry_ok(after, labels, m, hs[m], j) by {
-        assert(is_at(heads, m, j));
-        assert(carried(after, before, labels, hs, heads, m, j));
+        assert(carried(after, before, labels, hs, heads, m, j, j));
         assert(entry_ok(before, labels, m, heads[m], j));
         Bucket::lemma_of(places(after, m)[j], hs[m][j]);
         bucket_at(after, hs, m, j).lemma_stored(after, m);
     }
     assert forall|j: int| 0 <= j < hs[m].len() implies
         #[trigger] bucket_at(after, hs, m, j).ok(after, m, width_at(labels, hs, m, j)) by {
-        assert(is_at(heads, m, j));
-        assert(carried(after, before, labels, hs, heads, m, j));
+        assert(carried(after, before, labels, hs, heads, m, j, j));
     }
     lemma_tidy(after, labels, m, hs[m]);
 }
 
 /// The halves are as they were once a node made an empty bucket, every other carried.
-proof fn lemma_made_halves<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, d: Direction)
+proof fn lemma_made_halves<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, put: (Seq<Head>, int), d: Direction)
     requires
         0 <= n < heads.len(),
-        later.len() == heads[n].len() + 1,
-        forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] carried(after, before, labels, heads.update(n, later), heads, m, j),
-        half_at(after, labels, heads.update(n, later), d, n, heads[n].len() as int) == Multiset::<Edge>::empty(),
+        put.0.len() == heads[n].len() + 1,
+        0 <= put.1 <= heads[n].len(),
+        forall|m: int, j: int| is_at(heads, m, j)
+            ==> #[trigger] carried(after, before, labels, heads.update(n, put.0), heads, m, j, moved_to(heads.update(n, put.0), heads, (m, j), (n, put.1))),
+        half_at(after, labels, heads.update(n, put.0), d, n, put.1) == Multiset::<Edge>::empty(),
     ensures
-        half(after, labels, heads.update(n, later), d) == half(before, labels, heads, d),
+        half(after, labels, heads.update(n, put.0), d) == half(before, labels, heads, d),
 {
+    let (later, p) = (put.0, put.1);
     let hs = heads.update(n, later);
     let f = |m: int, j: int| half_at(before, labels, heads, d, m, j);
     let g = |m: int, j: int| half_at(after, labels, hs, d, m, j);
     let lens = |m: int| heads[m].len() as int;
     let lens2 = |m: int| hs[m].len() as int;
-    assert forall|m: int, j: int| 0 <= m < heads.len() && 0 <= j < lens(m) implies #[trigger] f(m, j) == g(m, j) by {
+    assert forall|m: int, j: int| 0 <= m < heads.len() && m != n && 0 <= j < lens(m) implies #[trigger] f(m, j) == g(m, j) by {
         assert(is_at(heads, m, j));
-        assert(carried(after, before, labels, hs, heads, m, j));
+        assert(moved_to(hs, heads, (m, j), (n, p)) == j);
+        assert(carried(after, before, labels, hs, heads, m, j, j));
+    }
+    assert forall|j: int| 0 <= j < lens(n) implies #[trigger] f(n, j) == g(n, if j >= p { j + 1 } else { j }) by {
+        assert(is_at(heads, n, j));
+        let i = moved_to(hs, heads, (n, j), (n, p));
+        assert(i == if j >= p { j + 1 } else { j });
+        assert(carried(after, before, labels, hs, heads, n, j, i));
     }
     assert forall|m: int| 0 <= m < heads.len() implies #[trigger] lens2(m) == lens(m) + if m == n { 1int } else { 0 } by {}
-    lemma_rows_grow(f, g, (lens, lens2), heads.len() as int, n);
+    lemma_rows_grow(f, g, (lens, lens2), heads.len() as int, (n, p));
 }
 
-/// Rows the same but for one more term, empty, in row `n` sum the same.
-proof fn lemma_rows_grow(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, lens: (spec_fn(int) -> int, spec_fn(int) -> int), k: int, n: int)
+/// Rows the same but for one more term, empty, at `at.1` of row `at.0`, sum the same.
+proof fn lemma_rows_grow(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, lens: (spec_fn(int) -> int, spec_fn(int) -> int), k: int, at: (int, int))
     requires
-        forall|m: int, j: int| 0 <= m < k && 0 <= j < lens.0(m) ==> #[trigger] f(m, j) == g(m, j),
-        forall|m: int| 0 <= m < k ==> #[trigger] lens.1(m) == lens.0(m) + if m == n { 1int } else { 0 },
-        0 <= n < k ==> g(n, lens.0(n)) == Multiset::<Edge>::empty(),
+        forall|m: int, j: int| 0 <= m < k && m != at.0 && 0 <= j < lens.0(m) ==> #[trigger] f(m, j) == g(m, j),
+        forall|m: int| 0 <= m < k ==> #[trigger] lens.1(m) == lens.0(m) + if m == at.0 { 1int } else { 0 },
+        0 <= at.0 < k ==> {
+            &&& 0 <= at.1 <= lens.0(at.0)
+            &&& g(at.0, at.1) == Multiset::<Edge>::empty()
+            &&& forall|j: int| 0 <= j < lens.0(at.0) ==> #[trigger] f(at.0, j) == g(at.0, if j >= at.1 { j + 1 } else { j })
+        },
         forall|m: int| 0 <= m < k ==> 0 <= #[trigger] lens.0(m),
     ensures
         rows(g, lens.1, k) == rows(f, lens.0, k),
@@ -2254,14 +2355,37 @@ proof fn lemma_rows_grow(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int,
 {
     if k > 0 {
         let m = k - 1;
-        lemma_rows_grow(f, g, lens, m, n);
-        assert(lens.1(m) == lens.0(m) + if m == n { 1int } else { 0 });
-        assert forall|j: int| 0 <= j < lens.0(m) implies #[trigger] f(m, j) == g(m, j) by {}
-        lemma_row_same(f, g, m, lens.0(m));
-        if m == n {
-            assert(row(g, m, lens.1(m)) == row(g, m, lens.0(m)).add(g(m, lens.0(m))));
-            assert(row(g, m, lens.0(m)).add(Multiset::empty()) =~= row(g, m, lens.0(m)));
+        lemma_rows_grow(f, g, lens, m, at);
+        assert(lens.1(m) == lens.0(m) + if m == at.0 { 1int } else { 0 });
+        if m == at.0 {
+            lemma_row_put(f, g, m, at.1, lens.0(m));
+        } else {
+            assert forall|j: int| 0 <= j < lens.0(m) implies #[trigger] f(m, j) == g(m, j) by {}
+            lemma_row_same(f, g, m, lens.0(m));
         }
+    }
+}
+
+/// A row with one more term, empty, at `p`, the rest moved on from there, sums the same.
+proof fn lemma_row_put(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, n: int, p: int, len: int)
+    requires
+        0 <= p <= len,
+        g(n, p) == Multiset::<Edge>::empty(),
+        forall|j: int| 0 <= j < len ==> #[trigger] f(n, j) == g(n, if j >= p { j + 1 } else { j }),
+    ensures
+        row(g, n, len + 1) == row(f, n, len),
+    decreases len - p,
+{
+    if len == p {
+        assert forall|j: int| 0 <= j < p implies #[trigger] f(n, j) == g(n, j) by {
+            assert(f(n, j) == g(n, if j >= p { j + 1 } else { j }));
+        }
+        lemma_row_same(f, g, n, p);
+        assert(row(g, n, p + 1) == row(g, n, p).add(g(n, p)));
+        assert(row(g, n, p).add(Multiset::empty()) =~= row(g, n, p));
+    } else {
+        lemma_row_put(f, g, n, p, len - 1);
+        assert(f(n, len - 1) == g(n, len));
     }
 }
 
