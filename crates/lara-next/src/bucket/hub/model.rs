@@ -2,6 +2,7 @@
 //! into its leaves, each leaf's edges, the pages it takes, and what keeps it right
 //! ([`hub_ok`]); and lemmas on how rewriting a leaf and its entry changes them.
 
+use super::spine::{lemma_kept_but, lemma_path_kept, lemma_spine};
 use super::{Entry, Path};
 use crate::bucket::fence::{
     fence_of, fenced, fences_ascend, leaf_for, lemma_fewer_keeps, lemma_insert_keeps,
@@ -101,13 +102,54 @@ pub(in crate::bucket) open spec fn table<M>(store: &Store<M>, d: int) -> Seq<Ent
     Seq::new(count_of(word_of(store, d)) as nat, |i: int| entry_in(store, d, i))
 }
 
+/// The directories the page at `p` lists, in order.
+pub(in crate::bucket) open spec fn listed<M>(store: &Store<M>, p: int) -> Seq<int> {
+    table(store, p).map_values(|e: Entry| e.leaf as int)
+}
+
+/// The roots of the hub under `top`: none under a lone directory, the top at level 1, and the
+/// pages the top lists at level 2.
+pub(in crate::bucket) open spec fn roots<M>(store: &Store<M>, top: int) -> Seq<int> {
+    if level_of(word_of(store, top)) == 1 {
+        seq![top]
+    } else if level_of(word_of(store, top)) == 2 {
+        listed(store, top)
+    } else {
+        Seq::empty()
+    }
+}
+
+/// The directories of the hub under `top`, root by root.
+pub(in crate::bucket) open spec fn groups<M>(store: &Store<M>, top: int) -> Seq<Seq<int>> {
+    roots(store, top).map_values(|p: int| listed(store, p))
+}
+
+/// The directories of the hub under `top`, in order: the top, the root's, or its roots'.
+pub(in crate::bucket) open spec fn dirs<M>(store: &Store<M>, top: int) -> Seq<int> {
+    if level_of(word_of(store, top)) == 0 {
+        seq![top]
+    } else if level_of(word_of(store, top)) == 1 {
+        listed(store, top)
+    } else if level_of(word_of(store, top)) == 2 {
+        groups(store, top).flatten()
+    } else {
+        Seq::empty()
+    }
+}
+
+/// The pages of the hub under `top` above its directories: none, the root, or the top and its
+/// roots.
+pub(in crate::bucket) open spec fn heads<M>(store: &Store<M>, top: int) -> Seq<int> {
+    if level_of(word_of(store, top)) == 2 {
+        seq![top] + roots(store, top)
+    } else {
+        roots(store, top)
+    }
+}
+
 /// The leaf entries of the hub under `top`, by directory.
 pub(in crate::bucket) open spec fn tables<M>(store: &Store<M>, top: int) -> Seq<Seq<Entry>> {
-    if level_of(word_of(store, top)) == 0 {
-        seq![table(store, top)]
-    } else {
-        table(store, top).map_values(|e: Entry| table(store, e.leaf as int))
-    }
+    dirs(store, top).map_values(|d: int| table(store, d))
 }
 
 /// The leaf entries of the hub under `top`, in order.
@@ -145,26 +187,38 @@ pub(in crate::bucket) open spec fn directory_ok<M>(store: &Store<M>, d: int) -> 
     &&& 1 <= count_of(word_of(store, d)) <= DIRECTORY_MAX
 }
 
-/// The pages of the hub under `top`: its top, the directories under a root, then its leaves.
+/// The pages of the hub under `top`: those above its directories, its directories, then its
+/// leaves.
 pub(in crate::bucket) open spec fn hub_pages<M>(store: &Store<M>, top: int) -> Seq<int> {
-    let below = if level_of(word_of(store, top)) == 0 {
-        Seq::empty()
-    } else {
-        table(store, top).map_values(|e: Entry| e.leaf as int)
-    };
-    seq![top] + below + hub_leaves(store, top).map_values(|e: Entry| e.leaf as int)
+    heads(store, top) + dirs(store, top) + hub_leaves(store, top).map_values(|e: Entry| e.leaf as int)
 }
 
-/// A root at `top`, if it is one, lists directories of leaves that are the graph's, with fences
-/// that ascend: each directory's first leaf's, but the first, 0.
+/// The root at `p` sends each target to the right directory: its fences ascend, and each is its
+/// directory's first leaf's, but the hub's first root's first, 0.
+pub(in crate::bucket) open spec fn root_fine<M>(store: &Store<M>, p: int, first: bool) -> bool {
+    &&& forall|r: int| 0 <= r < count_of(word_of(store, p)) && (r > 0 || !first)
+        ==> #[trigger] table(store, p)[r].fence == table(store, table(store, p)[r].leaf as int)[0].fence
+    &&& fences_ascend(store, p, count_of(word_of(store, p)) as int)
+    &&& first ==> table(store, p)[0].fence == 0
+}
+
+/// The hub under `top` has right directories, and right roots above them: at level 1 the top,
+/// at level 2 the roots the top lists, with fences that ascend, each its root's first, but the
+/// first, 0.
 #[verifier::opaque]
 pub(in crate::bucket) open spec fn root_ok<M>(store: &Store<M>, top: int) -> bool {
-    level_of(word_of(store, top)) == 1 ==> {
-        &&& forall|r: int| 0 <= r < count_of(word_of(store, top)) ==> {
-            let d = #[trigger] table(store, top)[r].leaf as int;
-            &&& directory_ok(store, d)
-            &&& level_of(word_of(store, d)) == 0
-            &&& r > 0 ==> table(store, top)[r].fence == table(store, d)[0].fence
+    &&& forall|k: int| 0 <= k < dirs(store, top).len() ==> {
+        &&& directory_ok(store, #[trigger] dirs(store, top)[k])
+        &&& level_of(word_of(store, dirs(store, top)[k])) == 0
+    }
+    &&& level_of(word_of(store, top)) == 1 ==> root_fine(store, top, true)
+    &&& level_of(word_of(store, top)) == 2 ==> {
+        &&& forall|u: int| 0 <= u < count_of(word_of(store, top)) ==> {
+            let p = #[trigger] table(store, top)[u].leaf as int;
+            &&& directory_ok(store, p)
+            &&& level_of(word_of(store, p)) == 1
+            &&& root_fine(store, p, u == 0)
+            &&& u > 0 ==> table(store, top)[u].fence == table(store, p)[0].fence
         }
         &&& fences_ascend(store, top, count_of(word_of(store, top)) as int)
         &&& table(store, top)[0].fence == 0
@@ -178,7 +232,7 @@ pub(in crate::bucket) open spec fn root_ok<M>(store: &Store<M>, top: int) -> boo
 pub(in crate::bucket) open spec fn hub_ok<M>(store: &Store<M>, top: int, count: int, width: int) -> bool {
     &&& 0 <= width <= MAX_WIDTH
     &&& directory_ok(store, top)
-    &&& level_of(word_of(store, top)) <= 1
+    &&& level_of(word_of(store, top)) <= 2
     &&& root_ok(store, top)
     &&& forall|i: int| 0 <= i < hub_leaves(store, top).len() ==> leaf_ok(store, #[trigger] hub_leaves(store, top)[i], width)
     &&& forall|i: int, j: int| 0 <= i < j < hub_pages(store, top).len() ==> #[trigger] hub_pages(store, top)[i] != #[trigger] hub_pages(store, top)[j]
@@ -187,13 +241,13 @@ pub(in crate::bucket) open spec fn hub_ok<M>(store: &Store<M>, top: int, count: 
 }
 
 /// Leaf `l` of directory `r` is leaf `flat_at(tables, r) + l` of them all.
-pub(in crate::bucket) open spec fn flat_at(tables: Seq<Seq<Entry>>, r: int) -> int {
+pub(in crate::bucket) open spec fn flat_at<A>(tables: Seq<Seq<A>>, r: int) -> int {
     tables.take(r).flatten().len() as int
 }
 
 /// Leaf `l` of directory `r` is at `flat_at(tables, r) + l` of them all, and the directories
 /// before and after it hold the leaves before and after.
-pub(in crate::bucket) proof fn lemma_flat(tables: Seq<Seq<Entry>>, r: int, l: int)
+pub(in crate::bucket) proof fn lemma_flat<A>(tables: Seq<Seq<A>>, r: int, l: int)
     requires
         0 <= r < tables.len(),
         0 <= l < tables[r].len(),
@@ -229,6 +283,18 @@ pub(in crate::bucket) proof fn lemma_flat_push<A>(tables: Seq<Seq<A>>, r: int)
     }
 }
 
+/// Flattening one sequence gives it back.
+pub(in crate::bucket) proof fn lemma_flat_one<A>(s: Seq<A>)
+    ensures
+        seq![s].flatten() == s,
+{
+    let one = seq![s];
+    assert(one.drop_first() =~= Seq::<Seq<A>>::empty());
+    assert(one.drop_first().flatten() =~= Seq::<A>::empty());
+    assert(one.flatten() == one[0] + one.drop_first().flatten());
+    assert(one.flatten() =~= s);
+}
+
 /// The first `r` directories' leaves start the leaves of them all.
 pub(in crate::bucket) proof fn lemma_flat_prefix<A>(tables: Seq<Seq<A>>, r: int)
     requires
@@ -251,7 +317,7 @@ pub(in crate::bucket) proof fn lemma_flat_prefix<A>(tables: Seq<Seq<A>>, r: int)
 /// The directory holding the hub's leaves of index `r` in [`tables`]: the top, or the root's
 /// entry `r`.
 pub(in crate::bucket) open spec fn directory_of<M>(store: &Store<M>, top: int, r: int) -> int {
-    if level_of(word_of(store, top)) == 0 { top } else { table(store, top)[r].leaf as int }
+    dirs(store, top)[r]
 }
 
 /// What a right hub's directory `r` holds: its entries are the leaves from [`flat_at`] on, the
@@ -266,6 +332,7 @@ pub(in crate::bucket) proof fn lemma_directory<M>(store: &Store<M>, top: int, co
             let n = count_of(word_of(store, d)) as int;
             &&& ts[r] == table(store, d)
             &&& directory_ok(store, d)
+            &&& level_of(word_of(store, d)) == 0
             &&& n == ts[r].len()
             &&& store.owns(d, DIRECTORY_HEADER + ENTRY * n)
             &&& d + DIRECTORY_HEADER + ENTRY * n <= u64::MAX
@@ -283,9 +350,7 @@ pub(in crate::bucket) proof fn lemma_directory<M>(store: &Store<M>, top: int, co
     reveal(root_ok);
     let (d, ts) = (directory_of(store, top, r), tables(store, top));
     let n = count_of(word_of(store, d)) as int;
-    if level_of(word_of(store, top)) == 1 {
-        assert(directory_ok(store, table(store, top)[r].leaf as int));
-    }
+    assert(directory_ok(store, dirs(store, top)[r]));
     assert(ts[r] =~= table(store, d));
     assert forall|a: nat| d <= a < d + DIRECTORY_HEADER + ENTRY * n implies #[trigger] store.owned().dom().contains(a) by {}
     lemma_flat(ts, r, 0);
@@ -322,46 +387,122 @@ pub(in crate::bucket) proof fn lemma_flat_mono<A>(tables: Seq<Seq<A>>, a: int, b
     }
 }
 
-/// What a right hub's root holds: an entry for each directory, whose fence is that of the
-/// directory's first leaf, and fences that ascend.
-pub(in crate::bucket) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width: int)
+/// The first directory of root `u` of the hub under `top` is directory `root_base(..)` of them
+/// all.
+pub(in crate::bucket) open spec fn root_base<M>(store: &Store<M>, top: int, u: int) -> int {
+    flat_at(groups(store, top), u)
+}
+
+/// What a right hub's root `u` holds: an entry for each of its directories, whose fence is that
+/// of the directory's first leaf (but the hub's first's), and fences that ascend.
+pub(in crate::bucket) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width: int, u: int)
     requires
         hub_ok(store, top, count, width),
-        level_of(word_of(store, top)) == 1,
+        0 <= u < roots(store, top).len(),
+    ensures
+        ({
+            let p = roots(store, top)[u];
+            let (n, ts, b) = (count_of(word_of(store, p)) as int, tables(store, top), root_base(store, top, u));
+            &&& directory_ok(store, p)
+            &&& level_of(word_of(store, p)) == 1
+            &&& n == groups(store, top)[u].len()
+            &&& 0 <= b
+            &&& b + n <= ts.len()
+            &&& root_base(store, top, u + 1) == b + n
+            &&& store.owns(p, DIRECTORY_HEADER + ENTRY * n)
+            &&& p + DIRECTORY_HEADER + ENTRY * n <= u64::MAX
+            &&& fences_ascend(store, p, n)
+            &&& u == 0 ==> fence_of(store, p, 0) == 0
+            &&& forall|r: int| #![trigger fence_of(store, p, r)] #![trigger entry_in(store, p, r)] 0 <= r < n ==> {
+                &&& (r > 0 || u > 0) ==> fence_of(store, p, r) == hub_fences(store, top)[flat_at(ts, b + r)]
+                &&& table(store, p)[r] == entry_in(store, p, r)
+                &&& dirs(store, top)[b + r] == entry_in(store, p, r).leaf
+                &&& store.owns(entry_spec(p, r), ENTRY as int)
+                &&& entry_spec(p, r) + ENTRY <= u64::MAX
+            }
+        }),
+{
+    reveal(root_ok);
+    let p = roots(store, top)[u];
+    let (n, ts, b) = (count_of(word_of(store, p)) as int, tables(store, top), root_base(store, top, u));
+    let gs = groups(store, top);
+    lemma_tables(store, top, count, width);
+    if level_of(word_of(store, top)) == 2 {
+        assert(table(store, top)[u].leaf == p);
+    }
+    assert(gs[u] == listed(store, p));
+    lemma_flat_bounds(gs, u);
+    assert(dirs(store, top) == gs.flatten()) by {
+        if level_of(word_of(store, top)) == 1 {
+            lemma_flat_one(listed(store, top));
+            assert(gs =~= seq![listed(store, top)]);
+        }
+    }
+    assert forall|a: nat| p <= a < p + DIRECTORY_HEADER + ENTRY * n implies #[trigger] store.owned().dom().contains(a) by {}
+    assert forall|r: int| #![trigger fence_of(store, p, r)] #![trigger entry_in(store, p, r)] 0 <= r < n implies {
+        &&& (r > 0 || u > 0) ==> fence_of(store, p, r) == hub_fences(store, top)[flat_at(ts, b + r)]
+        &&& table(store, p)[r] == entry_in(store, p, r)
+        &&& dirs(store, top)[b + r] == entry_in(store, p, r).leaf
+        &&& store.owns(entry_spec(p, r), ENTRY as int)
+        &&& entry_spec(p, r) + ENTRY <= u64::MAX
+    } by {
+        assert forall|a: nat| entry_spec(p, r) <= a < entry_spec(p, r) + ENTRY implies #[trigger] store.owned().dom().contains(a) by {}
+        lemma_fence(store, p, r);
+        lemma_flat(gs, u, r);
+        let d = dirs(store, top)[b + r];
+        assert(d == table(store, p)[r].leaf);
+        lemma_directory(store, top, count, width, b + r);
+        assert(table(store, p)[r].fence == table(store, d)[0].fence || (r == 0 && u == 0));
+        assert(hub_leaves(store, top)[flat_at(ts, b + r) + 0] == entry_in(store, d, 0));
+        assert(hub_fences(store, top)[flat_at(ts, b + r)] == hub_leaves(store, top)[flat_at(ts, b + r)].fence);
+    }
+    if u == 0 {
+        lemma_fence(store, p, 0);
+    }
+}
+
+/// What a right hub's top holds at level 2: an entry for each root, whose fence is that of the
+/// root's first leaf (but the first's, 0), and fences that ascend.
+pub(in crate::bucket) proof fn lemma_upper<M>(store: &Store<M>, top: int, count: int, width: int)
+    requires
+        hub_ok(store, top, count, width),
+        level_of(word_of(store, top)) == 2,
     ensures
         ({
             let (n, ts) = (count_of(word_of(store, top)) as int, tables(store, top));
-            &&& ts.len() == n
+            &&& roots(store, top).len() == n
+            &&& root_base(store, top, n) == ts.len()
             &&& store.owns(top, DIRECTORY_HEADER + ENTRY * n)
             &&& top + DIRECTORY_HEADER + ENTRY * n <= u64::MAX
             &&& fences_ascend(store, top, n)
-            &&& forall|r: int| 0 <= r < n ==> {
-                &&& r > 0 ==> #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
-                &&& table(store, top)[r] == entry_in(store, top, r)
-                &&& store.owns(entry_spec(top, r), ENTRY as int)
-                &&& entry_spec(top, r) + ENTRY <= u64::MAX
+            &&& forall|u: int| #![trigger fence_of(store, top, u)] #![trigger entry_in(store, top, u)] 0 <= u < n ==> {
+                &&& u > 0 ==> fence_of(store, top, u) == hub_fences(store, top)[flat_at(ts, root_base(store, top, u))]
+                &&& entry_in(store, top, u).leaf == roots(store, top)[u]
+                &&& store.owns(entry_spec(top, u), ENTRY as int)
+                &&& entry_spec(top, u) + ENTRY <= u64::MAX
             }
         }),
 {
     reveal(root_ok);
     let (n, ts) = (count_of(word_of(store, top)) as int, tables(store, top));
+    let gs = groups(store, top);
+    lemma_tables(store, top, count, width);
+    assert(gs.take(n) =~= gs);
     assert forall|a: nat| top <= a < top + DIRECTORY_HEADER + ENTRY * n implies #[trigger] store.owned().dom().contains(a) by {}
-    assert forall|k: int| 0 <= k < ts.len() implies #[trigger] ts[k].len() >= 1 by {
-        lemma_directory(store, top, count, width, k);
-    }
-    assert forall|r: int| 0 <= r < n implies {
-        &&& r > 0 ==> #[trigger] fence_of(store, top, r) == hub_fences(store, top)[flat_at(ts, r)]
-        &&& table(store, top)[r] == entry_in(store, top, r)
-        &&& store.owns(entry_spec(top, r), ENTRY as int)
-        &&& entry_spec(top, r) + ENTRY <= u64::MAX
+    assert forall|u: int| #![trigger fence_of(store, top, u)] #![trigger entry_in(store, top, u)] 0 <= u < n implies {
+        &&& u > 0 ==> fence_of(store, top, u) == hub_fences(store, top)[flat_at(ts, root_base(store, top, u))]
+        &&& entry_in(store, top, u).leaf == roots(store, top)[u]
+        &&& store.owns(entry_spec(top, u), ENTRY as int)
+        &&& entry_spec(top, u) + ENTRY <= u64::MAX
     } by {
-        assert forall|a: nat| entry_spec(top, r) <= a < entry_spec(top, r) + ENTRY implies #[trigger] store.owned().dom().contains(a) by {}
-        lemma_fence(store, top, r);
-        lemma_directory(store, top, count, width, r);
-        let d = table(store, top)[r].leaf as int;
-        assert(r > 0 ==> table(store, top)[r].fence == table(store, d)[0].fence);
-        assert(hub_leaves(store, top)[flat_at(ts, r) + 0] == entry_in(store, d, 0));
-        assert(hub_fences(store, top)[flat_at(ts, r)] == hub_leaves(store, top)[flat_at(ts, r)].fence);
+        assert forall|a: nat| entry_spec(top, u) <= a < entry_spec(top, u) + ENTRY implies #[trigger] store.owned().dom().contains(a) by {}
+        lemma_fence(store, top, u);
+        let p = table(store, top)[u].leaf as int;
+        if u > 0 {
+            lemma_root(store, top, count, width, u);
+            lemma_fence(store, p, 0);
+            assert(table(store, top)[u].fence == table(store, p)[0].fence);
+        }
     }
 }
 
@@ -516,53 +657,6 @@ pub(in crate::bucket) proof fn lemma_table_kept<M>(after: &Store<M>, before: &St
     }
 }
 
-/// Rewriting entry `l` of directory `r` of a right hub, its directory pages otherwise kept,
-/// rewrites that leaf's entry and nothing else of the hub's shape.
-pub(in crate::bucket) proof fn lemma_hub_entry<M>(after: &Store<M>, before: &Store<M>, top: int, count: int, width: int, at: (int, int), e: Entry)
-    requires
-        hub_ok(before, top, count, width),
-        0 <= at.0 < tables(before, top).len(),
-        0 <= at.1 < tables(before, top)[at.0].len(),
-        entry_fits(e),
-        page_kept(after, before, directory_of(before, top, at.0), entry_set(directory_of(before, top, at.0), at.1)),
-        bytes_of(after.owned(), entry_spec(directory_of(before, top, at.0), at.1) as nat, ENTRY as nat) == entry_bytes(e),
-        forall|r: int| 0 <= r < tables(before, top).len() && r != at.0
-            ==> page_kept(after, before, #[trigger] directory_of(before, top, r), Set::empty()),
-        level_of(word_of(before, top)) == 1 ==> page_kept(after, before, top, Set::empty()),
-    ensures
-        word_of(after, top) == word_of(before, top),
-        tables(after, top) == tables(before, top).update(at.0, tables(before, top)[at.0].update(at.1, e)),
-        hub_leaves(after, top) == hub_leaves(before, top).update(flat_at(tables(before, top), at.0) + at.1, e),
-        flat_at(tables(after, top), at.0) == flat_at(tables(before, top), at.0),
-        forall|r: int| 0 <= r < tables(before, top).len() ==> #[trigger] directory_of(after, top, r) == directory_of(before, top, r),
-        level_of(word_of(before, top)) == 1 ==> table(after, top) == table(before, top),
-{
-    let (r, l) = at;
-    let ts = tables(before, top);
-    let d = directory_of(before, top, r);
-    lemma_directory(before, top, count, width, r);
-    lemma_table_kept(after, before, d, entry_set(d, l), l);
-    lemma_entry(e);
-    assert(entry_in(after, d, l) == e);
-    assert(table(after, d) =~= table(before, d).update(l, e));
-    if level_of(word_of(before, top)) == 0 {
-        assert(word_of(after, top) == word_of(before, top));
-        assert(tables(after, top) =~= ts.update(r, ts[r].update(l, e)));
-    } else {
-        lemma_table_kept(after, before, top, Set::empty(), 0);
-        assert(table(after, top) =~= table(before, top));
-        assert forall|k: int| 0 <= k < ts.len() implies #[trigger] tables(after, top)[k] == ts.update(r, ts[r].update(l, e))[k] by {
-            if k != r {
-                lemma_directory(before, top, count, width, k);
-                lemma_table_kept(after, before, directory_of(before, top, k), Set::empty(), 0);
-                assert(table(after, directory_of(before, top, k)) =~= table(before, directory_of(before, top, k)));
-            }
-        }
-        assert(tables(after, top) =~= ts.update(r, ts[r].update(l, e)));
-    }
-    lemma_flat_update(ts, r, l, e);
-}
-
 /// A leaf whose page is kept holds the same edges, and is still right.
 pub(in crate::bucket) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Store<M>, e: Entry, width: int)
     requires
@@ -596,24 +690,70 @@ pub(in crate::bucket) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Sto
     }
 }
 
-/// Where the hub's pages are among [`hub_pages`]: the top first, then a root's directories, then
-/// the leaves.
+/// Where directory `r` of the hub under `top` is among [`hub_pages`].
+pub(in crate::bucket) open spec fn dir_at<M>(store: &Store<M>, top: int, r: int) -> int {
+    heads(store, top).len() + r
+}
+
+/// Where leaf `i` of the hub under `top` is among [`hub_pages`].
+pub(in crate::bucket) open spec fn leaf_at<M>(store: &Store<M>, top: int, i: int) -> int {
+    heads(store, top).len() + dirs(store, top).len() + i
+}
+
+/// Where the hub's pages are among [`hub_pages`]: the top first, then those above the
+/// directories, the directories, then the leaves.
 pub(in crate::bucket) proof fn lemma_pages<M>(store: &Store<M>, top: int, count: int, width: int)
     requires
         hub_ok(store, top, count, width),
     ensures
         ({
             let (pages, ts) = (hub_pages(store, top), tables(store, top));
+            &&& pages.len() == leaf_at(store, top, hub_leaves(store, top).len() as int)
+            &&& pages[0] == top
+            &&& heads(store, top).len() == if level_of(word_of(store, top)) == 0 { 0 }
+                else if level_of(word_of(store, top)) == 1 { 1 } else { 1 + count_of(word_of(store, top)) }
+            &&& forall|h: int| 0 <= h < heads(store, top).len() ==> #[trigger] pages[h] == heads(store, top)[h]
+            &&& forall|r: int| 0 <= r < ts.len() ==> #[trigger] directory_of(store, top, r) == pages[dir_at(store, top, r)]
+            &&& forall|i: int| 0 <= i < hub_leaves(store, top).len() ==> #[trigger] hub_leaves(store, top)[i].leaf
+                == pages[leaf_at(store, top, i)]
+        }),
+{
+    lemma_tables(store, top, count, width);
+    if level_of(word_of(store, top)) == 2 {
+        lemma_upper(store, top, count, width);
+    }
+}
+
+/// Where the pages of a hub without a level-2 top are among [`hub_pages`]: the top first, then a
+/// root's directories, then the leaves.
+pub(in crate::bucket) proof fn lemma_pages_low<M>(store: &Store<M>, top: int, count: int, width: int)
+    requires
+        hub_ok(store, top, count, width),
+        level_of(word_of(store, top)) <= 1,
+    ensures
+        ({
+            let (pages, ts) = (hub_pages(store, top), tables(store, top));
             let below = if level_of(word_of(store, top)) == 0 { 0 } else { ts.len() as int };
             &&& pages.len() == 1 + below + hub_leaves(store, top).len()
             &&& pages[0] == top
+            &&& level_of(word_of(store, top)) == 0 ==> dirs(store, top)[0] == top && ts.len() == 1
             &&& forall|r: int| 0 <= r < ts.len() ==> #[trigger] directory_of(store, top, r)
                 == pages[if level_of(word_of(store, top)) == 0 { 0 } else { 1 + r }]
             &&& forall|i: int| 0 <= i < hub_leaves(store, top).len() ==> #[trigger] hub_leaves(store, top)[i].leaf
                 == pages[1 + below + i]
         }),
 {
+    lemma_pages(store, top, count, width);
     lemma_tables(store, top, count, width);
+    let (pages, ts) = (hub_pages(store, top), tables(store, top));
+    assert forall|r: int| 0 <= r < ts.len() implies #[trigger] directory_of(store, top, r)
+        == pages[if level_of(word_of(store, top)) == 0 { 0 } else { 1 + r }] by {
+        assert(directory_of(store, top, r) == pages[dir_at(store, top, r)]);
+    }
+    assert forall|i: int| 0 <= i < hub_leaves(store, top).len() implies #[trigger] hub_leaves(store, top)[i].leaf
+        == pages[1 + (if level_of(word_of(store, top)) == 0 { 0 } else { ts.len() as int }) + i] by {
+        assert(hub_leaves(store, top)[i].leaf == pages[leaf_at(store, top, i)]);
+    }
 }
 
 /// What [`lemma_leaf_rewrite`] asks of `after`: the leaf of `path` and its entry rewritten to
@@ -630,58 +770,70 @@ pub(super) open spec fn rewrote_leaf<M>(after: &Store<M>, before: &Store<M>, hub
     &&& after.owned().dom() == before.owned().dom()
 }
 
-/// The shape of a hub whose leaf of `path` was rewritten: the same pages and directories, the
-/// leaf's entry replaced, and every other leaf kept.
 /// The directories of a hub whose leaf of `path` was rewritten ([`rewrote_leaf`]): the same, but
-/// the leaf's entry.
+/// the leaf's entry; its roots are as they were, and right if a directory's first leaf but the
+/// hub's first keeps its fence.
+#[verifier::rlimit(40)]
 pub(super) proof fn lemma_rewrite_tables<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
         rewrote_leaf(after, before, hub, path, e),
     ensures
-        forall|k: int| 0 <= k < tables(before, hub.0).len() ==> {
-            &&& #[trigger] directory_of(after, hub.0, k) == directory_of(before, hub.0, k)
-            &&& word_of(after, directory_of(before, hub.0, k)) == word_of(before, directory_of(before, hub.0, k))
-            &&& tables(after, hub.0)[k] == table(after, directory_of(before, hub.0, k))
-        },
-        tables(after, hub.0).len() == tables(before, hub.0).len(),
-        word_of(after, hub.0) == word_of(before, hub.0),
-        level_of(word_of(before, hub.0)) == 1 ==> table(after, hub.0) == table(before, hub.0),
-        tables(after, hub.0) == tables(before, hub.0).update(path_r(path), tables(before, hub.0)[path_r(path)].update(path.leaf as int, e)),
-        hub_leaves(after, hub.0) == hub_leaves(before, hub.0).update(path_pos(before, hub.0, path), e),
-        flat_at(tables(after, hub.0), path_r(path)) == flat_at(tables(before, hub.0), path_r(path)),
+        ({
+            let top = hub.0;
+            let ts = tables(before, top);
+            let r = path_r(before, top, path);
+            &&& forall|k: int| 0 <= k < ts.len() ==> {
+                &&& #[trigger] directory_of(after, top, k) == directory_of(before, top, k)
+                &&& word_of(after, directory_of(before, top, k)) == word_of(before, directory_of(before, top, k))
+                &&& tables(after, top)[k] == table(after, directory_of(before, top, k))
+            }
+            &&& tables(after, top).len() == ts.len()
+            &&& level_of(word_of(after, top)) == level_of(word_of(before, top))
+            &&& word_of(after, top) == word_of(before, top)
+            &&& heads(after, top) == heads(before, top)
+            &&& roots(after, top) == roots(before, top)
+            &&& groups(after, top) == groups(before, top)
+            &&& dirs(after, top) == dirs(before, top)
+            &&& forall|u: int| 0 <= u < roots(before, top).len()
+                ==> word_of(after, #[trigger] roots(before, top)[u]) == word_of(before, roots(before, top)[u])
+            &&& tables(after, top) == ts.update(r, ts[r].update(path.leaf as int, e))
+            &&& hub_leaves(after, top) == hub_leaves(before, top).update(path_pos(before, top, path), e)
+            &&& flat_at(tables(after, top), r) == flat_at(ts, r)
+            &&& (r > 0 && path.leaf == 0 ==> e.fence == ts[r][0].fence) ==> root_ok(after, top) && directory_ok(after, top)
+        }),
 {
     let (top, count, width) = hub;
-    let (ts, pages) = (tables(before, top), hub_pages(before, top));
-    let (r, l, d) = (path_r(path), path.leaf as int, path.directory as int);
+    let ts = tables(before, top);
+    let (r, l, d) = (path_r(before, top, path), path.leaf as int, path.directory as int);
     let pos = path_pos(before, top, path);
     lemma_path(before, top, count, width, path);
-    lemma_pages(before, top, count, width);
     lemma_tables(before, top, count, width);
-    let dir_index = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + r };
-    assert(pages[dir_index] == d);
-    assert forall|k: int| 0 <= k < ts.len() && k != r implies page_kept(after, before, #[trigger] directory_of(before, top, k), Set::empty()) by {
-        let ki = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + k };
-        assert(pages[ki] == directory_of(before, top, k));
+    lemma_directory(before, top, count, width, r);
+    lemma_kept_but(after, before, hub, r, pos);
+    lemma_table_kept(after, before, d, entry_set(d, l), l);
+    lemma_entry(e);
+    assert(entry_in(after, d, l) == e);
+    let t = ts[r].update(l, e);
+    assert(table(after, d) =~= t);
+    assert(directory_ok(after, d)) by {
+        assert forall|a: nat| d <= a < d + PAGE implies #[trigger] after.owned().dom().contains(a) by {
+            assert(before.owned().dom().contains(a));
+        }
     }
-    if level_of(word_of(before, top)) == 1 {
-        assert(pages[0] == top);
-    }
-    lemma_hub_entry(after, before, top, count, width, (r, l), e);
+    lemma_spine(after, before, hub, r, t);
     assert forall|k: int| 0 <= k < ts.len() implies {
         &&& #[trigger] directory_of(after, top, k) == directory_of(before, top, k)
         &&& word_of(after, directory_of(before, top, k)) == word_of(before, directory_of(before, top, k))
         &&& tables(after, top)[k] == table(after, directory_of(before, top, k))
-    } by {
-        lemma_directory(before, top, count, width, k);
-        let dk = directory_of(before, top, k);
-        if k != r {
-            lemma_table_kept(after, before, dk, Set::empty(), 0);
-        } else {
-            lemma_table_kept(after, before, dk, entry_set(d, l), l);
-        }
+    } by {}
+    if level_of(word_of(before, top)) == 0 {
+        assert(dirs(before, top)[0] == top);
     }
+    lemma_flat_update(ts, r, l, e);
 }
 
+/// The shape of a hub whose leaf of `path` was rewritten: the same pages and directories, the
+/// leaf's entry replaced, and every other leaf kept.
 #[verifier::spinoff_prover]
 pub(super) proof fn lemma_rewrite_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
@@ -706,33 +858,30 @@ pub(super) proof fn lemma_rewrite_shape<M>(after: &Store<M>, before: &Store<M>, 
                 &&& tables(after, top)[k] == table(after, directory_of(before, top, k))
             }
             &&& tables(after, top).len() == tables(before, top).len()
-            &&& level_of(word_of(before, top)) == 1 ==> table(after, top) == table(before, top)
-            &&& tables(after, top) == tables(before, top).update(path_r(path), tables(before, top)[path_r(path)].update(path.leaf as int, e))
+            &&& dirs(after, top) == dirs(before, top)
+            &&& tables(after, top) == tables(before, top).update(path_r(before, top, path), tables(before, top)[path_r(before, top, path)].update(path.leaf as int, e))
+            &&& (path_r(before, top, path) > 0 && path.leaf == 0 ==> e.fence == tables(before, top)[path_r(before, top, path)][0].fence)
+                ==> root_ok(after, top) && directory_ok(after, top)
         }),
 {
     let (top, count, width) = hub;
-    let (ts, pages, leaves) = (tables(before, top), hub_pages(before, top), hub_leaves(before, top));
-    let (r, l, d) = (path_r(path), path.leaf as int, path.directory as int);
+    let (pages, leaves) = (hub_pages(before, top), hub_leaves(before, top));
+    let r = path_r(before, top, path);
     let pos = path_pos(before, top, path);
     lemma_path(before, top, count, width, path);
-    lemma_pages(before, top, count, width);
-    lemma_tables(before, top, count, width);
-    let below = if level_of(word_of(before, top)) == 0 { 0 } else { ts.len() as int };
-    let dir_index = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + r };
-    assert(pages[dir_index] == d && pages[1 + below + pos] == e.leaf);
     lemma_rewrite_tables(after, before, hub, path, e);
+    lemma_kept_but(after, before, hub, r, pos);
     assert forall|i: int| 0 <= i < leaves.len() && i != pos implies {
         &&& #[trigger] leaf_edges(after, leaves[i], width) == leaf_edges(before, leaves[i], width)
         &&& leaf_ok(after, leaves[i], width)
     } by {
-        assert(pages[1 + below + i] == leaves[i].leaf);
         lemma_leaf_kept(after, before, leaves[i], width);
     }
     lemma_directory(before, top, count, width, r);
     assert(hub_pages(after, top) =~= pages);
-    assert(directory_of(after, top, r) == d);
-    assert(word_of(after, d) == word_of(before, d));
-    assert(path_ok(after, top, path));
+    assert(directory_of(after, top, r) == directory_of(before, top, r));
+    assert(word_of(after, path.directory as int) == word_of(before, path.directory as int));
+    lemma_path_kept(after, before, top, path);
 }
 
 /// The edges, fences and targets of a hub whose leaf `pos` was replaced by `e`, every other
@@ -780,7 +929,7 @@ pub(super) proof fn lemma_leaf_rewrite<M>(after: &Store<M>, before: &Store<M>, h
             hub_fences(before, hub.0).update(path_pos(before, hub.0, path), e.fence),
             hub_targets(before, hub.0, hub.2).update(path_pos(before, hub.0, path), leaf_edges(after, e, hub.2).map_values(|x: (u32, Seq<u8>)| x.0)),
         ),
-        path_r(path) > 0 && path.leaf == 0 ==> e.fence == entry_in(before, path.directory as int, 0).fence,
+        path_r(before, hub.0, path) > 0 && path.leaf == 0 ==> e.fence == entry_in(before, path.directory as int, 0).fence,
     ensures
         ({
             let (top, count, width) = hub;
@@ -795,7 +944,6 @@ pub(super) proof fn lemma_leaf_rewrite<M>(after: &Store<M>, before: &Store<M>, h
                 == hub_edges(before, top, width).to_multiset().add(leaf_edges(after, e, width).to_multiset())
         }),
 {
-    reveal(root_ok);
     let (top, count, width) = hub;
     let pos = path_pos(before, top, path);
     lemma_rewrite_shape(after, before, hub, path, e);
@@ -809,37 +957,10 @@ pub(super) proof fn lemma_leaf_rewrite<M>(after: &Store<M>, before: &Store<M>, h
             assert(leaves2[i] == e);
         }
     }
-    let r = path_r(path);
+    let r = path_r(before, top, path);
     lemma_directory(before, top, count, width, r);
-    if level_of(word_of(before, top)) == 1 {
-        assert forall|k: int| 0 <= k < count_of(word_of(after, top)) implies {
-            let dk = #[trigger] table(after, top)[k].leaf as int;
-            &&& directory_ok(after, dk)
-            &&& level_of(word_of(after, dk)) == 0
-            &&& k > 0 ==> table(after, top)[k].fence == table(after, dk)[0].fence
-        } by {
-            lemma_directory(before, top, count, width, k);
-            let dk = directory_of(before, top, k);
-            assert(directory_of(after, top, k) == dk);
-            if k == r && path.leaf == 0 {
-                assert(table(after, dk)[0] == e);
-            } else if k == r {
-                assert(table(after, dk)[0] == table(before, dk)[0]);
-            } else {
-                assert(tables(after, top)[k] == tables(before, top)[k]);
-            }
-        }
-        assert(fences_ascend(after, top, count_of(word_of(after, top)) as int)) by {
-            assert forall|a: int, b: int| 0 <= a <= b < count_of(word_of(after, top)) implies
-                #[trigger] fence_of(after, top, a) <= #[trigger] fence_of(after, top, b) by {
-                lemma_root(before, top, count, width);
-                lemma_fence(after, top, a);
-                lemma_fence(after, top, b);
-                lemma_fence(before, top, a);
-                lemma_fence(before, top, b);
-            }
-        }
-    }
+    lemma_path(before, top, count, width, path);
+    assert(tables(before, top)[r][0] == entry_in(before, path.directory as int, 0));
 }
 
 /// Whether `a` is in one of the pages at `pages`.
@@ -877,14 +998,18 @@ pub(in crate::bucket) proof fn lemma_page_ok<M>(store: &Store<M>, top: int, coun
         page_ok(store, hub_pages(store, top)[i]),
 {
     lemma_pages(store, top, count, width);
+    lemma_tables(store, top, count, width);
     let (pages, ts) = (hub_pages(store, top), tables(store, top));
-    let below = if level_of(word_of(store, top)) == 0 { 0 } else { ts.len() as int };
-    if i >= 1 + below {
-        assert(hub_leaves(store, top)[i - 1 - below].leaf == pages[i]);
-        assert(leaf_ok(store, hub_leaves(store, top)[i - 1 - below], width));
+    let hs = heads(store, top).len() as int;
+    if i >= hs + ts.len() {
+        assert(hub_leaves(store, top)[i - hs - ts.len()].leaf == pages[i]);
+        assert(leaf_ok(store, hub_leaves(store, top)[i - hs - ts.len()], width));
+    } else if i >= hs {
+        lemma_directory(store, top, count, width, i - hs);
+        assert(directory_of(store, top, i - hs) == pages[i]);
     } else if i >= 1 {
-        lemma_directory(store, top, count, width, i - 1);
-        assert(directory_of(store, top, i - 1) == pages[i]);
+        lemma_upper(store, top, count, width);
+        lemma_root(store, top, count, width, i - 1);
     }
 }
 
@@ -917,10 +1042,9 @@ pub(super) proof fn lemma_touched_leaf<M>(after: &Store<M>, before: &Store<M>, h
     let pos = path_pos(before, top, path);
     lemma_path(before, top, count, width, path);
     lemma_pages(before, top, count, width);
-    lemma_directory(before, top, count, width, path_r(path));
-    let below = if level_of(word_of(before, top)) == 0 { 0 } else { ts.len() as int };
-    let di = if level_of(word_of(before, top)) == 0 { 0 } else { 1 + path_r(path) };
-    let li = 1 + below + pos;
+    lemma_directory(before, top, count, width, path_r(before, hub.0, path));
+        let di = dir_at(before, top, path_r(before, hub.0, path));
+    let li = leaf_at(before, top, pos);
     assert(pages[di] == d && pages[li] == e.leaf);
     assert(di != li);
     assert(d != e.leaf);
@@ -981,16 +1105,14 @@ pub(super) proof fn lemma_leaf_apart<M>(store: &Store<M>, hub: (int, int, int), 
     let (top, count, w) = hub;
     let (d, l) = (path.directory as int, path.leaf as int);
     let leaf = entry_in(store, d, l).leaf;
-    let r = path_r(path);
+    let r = path_r(store, hub.0, path);
     let pos = path_pos(store, top, path);
     lemma_path(store, top, count, w, path);
     lemma_pages(store, top, count, w);
-    let below = if level_of(word_of(store, top)) == 0 { 0 } else { tables(store, top).len() as int };
-    let di = if level_of(word_of(store, top)) == 0 { 0 } else { 1 + r };
-    if level_of(word_of(store, top)) == 1 {
-        lemma_directory(store, top, count, w, r);
-    }
-    assert(hub_pages(store, top)[di] == d && hub_pages(store, top)[1 + below + pos] == leaf);
+    let di = dir_at(store, top, r);
+    lemma_directory(store, top, count, w, r);
+    lemma_tables(store, top, count, w);
+    assert(hub_pages(store, top)[di] == d && hub_pages(store, top)[leaf_at(store, top, pos)] == leaf);
     assert(d != leaf);
     lemma_page_ok(store, top, count, w, di);
     assert(leaf_ok(store, entry_in(store, d, l), w));
@@ -1061,28 +1183,45 @@ pub(in crate::bucket) proof fn lemma_leaf_arrays<M>(store: &Store<M>, e: Entry, 
     lemma_leaf(width, e.sorted + e.tail);
 }
 
-/// The index of the path's directory in [`tables`].
-pub(super) open spec fn path_r(p: Path) -> int {
-    match p.root {
+/// The index of the path's root among the hub's.
+pub(super) open spec fn path_u(p: Path) -> int {
+    match p.upper {
         None => 0,
         Some(x) => x.1 as int,
     }
 }
 
+/// The index of the path's directory in [`tables`].
+pub(super) open spec fn path_r<M>(store: &Store<M>, top: int, p: Path) -> int {
+    match p.root {
+        None => 0,
+        Some(x) => root_base(store, top, path_u(p)) + x.1,
+    }
+}
+
 /// The index of the path's leaf among the hub's leaves.
 pub(super) open spec fn path_pos<M>(store: &Store<M>, top: int, p: Path) -> int {
-    flat_at(tables(store, top), path_r(p)) + p.leaf
+    flat_at(tables(store, top), path_r(store, top, p)) + p.leaf
 }
 
 /// The path names a leaf of the hub under `top`.
 pub(super) open spec fn path_ok<M>(store: &Store<M>, top: int, p: Path) -> bool {
-    &&& 0 <= path_r(p) < tables(store, top).len()
-    &&& p.directory == directory_of(store, top, path_r(p))
+    &&& 0 <= path_r(store, top, p) < tables(store, top).len()
+    &&& p.directory == directory_of(store, top, path_r(store, top, p))
     &&& p.leaves == count_of(word_of(store, p.directory as int))
     &&& p.leaf < p.leaves
     &&& match p.root {
-        None => level_of(word_of(store, top)) == 0,
-        Some(x) => level_of(word_of(store, top)) == 1 && x.0 == top && x.2 == count_of(word_of(store, top)),
+        None => level_of(word_of(store, top)) == 0 && p.upper is None,
+        Some(x) => {
+            &&& 0 <= path_u(p) < roots(store, top).len()
+            &&& x.0 == roots(store, top)[path_u(p)]
+            &&& x.2 == count_of(word_of(store, x.0 as int))
+            &&& x.1 < x.2
+            &&& match p.upper {
+                None => level_of(word_of(store, top)) == 1,
+                Some(y) => level_of(word_of(store, top)) == 2 && y.0 == top && y.2 == count_of(word_of(store, top)),
+            }
+        },
     }
 }
 
@@ -1091,13 +1230,39 @@ pub(in crate::bucket) proof fn lemma_tables<M>(store: &Store<M>, top: int, count
     requires
         hub_ok(store, top, count, width),
     ensures
-        tables(store, top).len() == if level_of(word_of(store, top)) == 0 { 1 } else { count_of(word_of(store, top)) as int },
+        tables(store, top).len() == dirs(store, top).len(),
+        level_of(word_of(store, top)) <= 1 ==> tables(store, top).len()
+            == if level_of(word_of(store, top)) == 0 { 1 } else { count_of(word_of(store, top)) as int },
+        level_of(word_of(store, top)) >= 1 ==> roots(store, top).len()
+            == if level_of(word_of(store, top)) == 1 { 1 } else { count_of(word_of(store, top)) as int },
         flat_at(tables(store, top), tables(store, top).len() as int) == hub_leaves(store, top).len(),
         flat_at(tables(store, top), 0) == 0,
+        root_base(store, top, 0) == 0,
+        level_of(word_of(store, top)) >= 1 ==> root_base(store, top, roots(store, top).len() as int) == tables(store, top).len(),
 {
     let ts = tables(store, top);
+    let gs = groups(store, top);
     assert(ts.take(ts.len() as int) =~= ts);
     assert(ts.take(0) =~= Seq::<Seq<Entry>>::empty());
+    assert(gs.take(0) =~= Seq::<Seq<int>>::empty());
+    assert(gs.take(gs.len() as int) =~= gs);
+    if level_of(word_of(store, top)) == 1 {
+        lemma_flat_one(listed(store, top));
+        assert(gs =~= seq![listed(store, top)]);
+    }
+}
+
+/// The flattening of sequences up to `u`, and up to `u + 1`, lie within it.
+pub(in crate::bucket) proof fn lemma_flat_bounds<A>(seqs: Seq<Seq<A>>, u: int)
+    requires
+        0 <= u < seqs.len(),
+    ensures
+        0 <= flat_at(seqs, u),
+        flat_at(seqs, u + 1) == flat_at(seqs, u) + seqs[u].len(),
+        flat_at(seqs, u + 1) <= seqs.flatten().len(),
+{
+    lemma_flat_push(seqs, u);
+    lemma_flat_prefix(seqs, u + 1);
 }
 
 /// The path names leaf [`path_pos`] of the hub, whose entry is in its directory.
@@ -1111,11 +1276,13 @@ pub(super) proof fn lemma_path<M>(store: &Store<M>, top: int, count: int, width:
         store.owns(entry_spec(p.directory as int, p.leaf as int), ENTRY as int),
         entry_spec(p.directory as int, p.leaf as int) + ENTRY <= u64::MAX,
 {
-    lemma_directory(store, top, count, width, path_r(p));
+    lemma_directory(store, top, count, width, path_r(store, top, p));
 }
 
-/// A path whose directory entries are the last with fences not above `target` leads where
-/// `target` belongs.
+/// A path whose entries are the last with fences not above `target`, in its directory, its root
+/// and the top above that, leads where `target` belongs.
+#[verifier::rlimit(60)]
+#[verifier::spinoff_prover]
 pub(super) proof fn lemma_path_to<M>(store: &Store<M>, hub: (int, int, int), path: Path, target: u32)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
@@ -1123,38 +1290,115 @@ pub(super) proof fn lemma_path_to<M>(store: &Store<M>, hub: (int, int, int), pat
         path.leaf == 0 || fence_of(store, path.directory as int, path.leaf as int) <= target,
         forall|j: int| path.leaf < j < path.leaves ==> #[trigger] fence_of(store, path.directory as int, j) > target,
         path.root matches Some(x) ==> {
-            &&& (x.1 == 0 || fence_of(store, hub.0, x.1 as int) <= target)
-            &&& forall|j: int| x.1 < j < x.2 ==> #[trigger] fence_of(store, hub.0, j) > target
+            &&& (x.1 == 0 || fence_of(store, x.0 as int, x.1 as int) <= target)
+            &&& forall|j: int| x.1 < j < x.2 ==> #[trigger] fence_of(store, x.0 as int, j) > target
+        },
+        path.upper matches Some(y) ==> {
+            &&& (y.1 == 0 || fence_of(store, hub.0, y.1 as int) <= target)
+            &&& forall|j: int| y.1 < j < y.2 ==> #[trigger] fence_of(store, hub.0, j) > target
         },
     ensures
         leaf_for(hub_fences(store, hub.0), target, path_pos(store, hub.0, path)),
 {
     let (t, count, width) = hub;
     let (ts, fences) = (tables(store, t), hub_fences(store, t));
-    let r = path_r(path);
+    let r = path_r(store, t, path);
     let (directory, leaf, leaves) = (path.directory, path.leaf, path.leaves);
+    let u = path_u(path);
     lemma_tables(store, t, count, width);
     lemma_directory(store, t, count, width, r);
-    if level_of(word_of(store, t)) == 1 {
-        lemma_root(store, t, count, width);
-    }
     let pos = path_pos(store, t, path);
     let fa = flat_at(ts, r);
     assert(hub_leaves(store, t)[fa + leaf] == entry_in(store, directory as int, leaf as int));
-    if leaf == 0 && r > 0 {
-        assert(hub_leaves(store, t)[fa + 0] == entry_in(store, directory as int, 0));
-    }
-    assert forall|j: int| pos < j < fences.len() implies #[trigger] fences[j] > target by {
-        if j < fa + leaves {
+    if let Some(x) = path.root {
+        lemma_root(store, t, count, width, u);
+        let b = root_base(store, t, u);
+        if path.upper is Some {
+            lemma_upper(store, t, count, width);
+        }
+        if leaf == 0 {
+            assert(hub_leaves(store, t)[fa + 0] == entry_in(store, directory as int, 0));
+            if x.1 == 0 && u > 0 {
+                assert(fence_of(store, t, u) == fences[flat_at(ts, b)]);
+            }
+        }
+        assert forall|j: int| pos < j < fences.len() implies #[trigger] fences[j] > target by {
+            if j < fa + leaves {
+                assert(hub_leaves(store, t)[fa + (j - fa)] == entry_in(store, directory as int, j - fa));
+            } else {
+                lemma_directory(store, t, count, width, r + 1);
+                let fb = flat_at(ts, r + 1);
+                assert(hub_leaves(store, t)[fb + 0] == entry_in(store, directory_of(store, t, r + 1), 0));
+                assert(fences[fb] <= fences[j]);
+                if x.1 + 1 < x.2 {
+                    assert(fence_of(store, x.0 as int, x.1 + 1) == fences[flat_at(ts, b + x.1 + 1)]);
+                } else {
+                    let y = path.upper.unwrap();
+                    lemma_upper(store, t, count, width);
+                    assert(root_base(store, t, u + 1) == r + 1);
+                    assert(fence_of(store, t, u + 1) == fences[flat_at(ts, root_base(store, t, u + 1))]);
+                }
+            }
+        }
+    } else {
+        assert forall|j: int| pos < j < fences.len() implies #[trigger] fences[j] > target by {
             assert(hub_leaves(store, t)[fa + (j - fa)] == entry_in(store, directory as int, j - fa));
-        } else {
-            lemma_directory(store, t, count, width, r + 1);
-            let fb = flat_at(ts, r + 1);
-            assert(hub_leaves(store, t)[fb + 0] == entry_in(store, directory_of(store, t, r + 1), 0));
-            assert(fences[fb] <= fences[j]);
-            assert(fence_of(store, t, r + 1) == fences[fb]);
         }
     }
+}
+
+/// The path to the last leaf of the directory before that of `path`, at its first leaf: by
+/// `root`, the entry before in its root, or the last of the root before.
+pub(super) proof fn lemma_back<M>(store: &Store<M>, hub: (int, int, int), path: Path, upper: Option<(u64, u32, u32)>, root: (u64, u32, u32))
+    requires
+        hub_ok(store, hub.0, hub.1, hub.2),
+        path_ok(store, hub.0, path),
+        path.leaf == 0,
+        path.root is Some,
+        ({
+            let x = path.root.unwrap();
+            ||| x.1 > 0 && upper == path.upper && root == (x.0, (x.1 - 1) as u32, x.2)
+            ||| x.1 == 0 && path.upper is Some && path.upper.unwrap().1 > 0
+                && upper == Some((path.upper.unwrap().0, (path.upper.unwrap().1 - 1) as u32, path.upper.unwrap().2))
+                && root.0 == entry_in(store, hub.0, path.upper.unwrap().1 - 1).leaf
+                && root.2 == count_of(word_of(store, root.0 as int)) && root.1 == root.2 - 1
+        }),
+    ensures
+        store.owns(entry_spec(root.0 as int, root.1 as int), ENTRY as int),
+        entry_spec(root.0 as int, root.1 as int) + ENTRY <= u64::MAX,
+        ({
+            let d = entry_in(store, root.0 as int, root.1 as int).leaf;
+            let n = count_of(word_of(store, d as int));
+            let p = Path { upper, root: Some(root), directory: d, leaves: n, leaf: (n - 1) as u32 };
+            &&& store.owns(d as int, 4)
+            &&& n >= 1
+            &&& path_ok(store, hub.0, p)
+            &&& path_pos(store, hub.0, p) == path_pos(store, hub.0, path) - 1
+        }),
+{
+    let (top, count, width) = hub;
+    let ts = tables(store, top);
+    let r = path_r(store, top, path);
+    let x = path.root.unwrap();
+    let u = path_u(path);
+    lemma_tables(store, top, count, width);
+    lemma_root(store, top, count, width, u);
+    let u2 = match upper { None => 0, Some(y) => y.1 as int };
+    if x.1 == 0 {
+        lemma_upper(store, top, count, width);
+        lemma_root(store, top, count, width, u - 1);
+    }
+    lemma_root(store, top, count, width, u2);
+    let p0 = Path { upper, root: Some(root), directory: 0, leaves: 0, leaf: 0 };
+    assert(path_r(store, top, p0) == r - 1);
+    lemma_directory(store, top, count, width, r - 1);
+    let d = entry_in(store, root.0 as int, root.1 as int).leaf;
+    if x.1 == 0 {
+        assert(entry_in(store, top, u - 1).leaf == roots(store, top)[u - 1]);
+    }
+    assert(root_base(store, top, u2) + root.1 == r - 1);
+    assert(d == directory_of(store, top, r - 1));
+    assert forall|a: nat| d <= a < d + 4 implies #[trigger] store.owned().dom().contains(a) by {}
 }
 
 /// Some path of the hub under `top` names entry `entry` of the directory at `directory`.

@@ -89,7 +89,7 @@ fn insert_entry<M: Memory>(
         old(store).spare() >= 3,
         old(scratch).ready(),
         hub_ok(old(store), top as int, count, edge.1@.len() as int),
-        level_of(word_of(old(store), top as int)) == 0 || count_of(word_of(old(store), top as int)) < DIRECTORY_MAX,
+        level_of(word_of(old(store), top as int)) == 0 || (level_of(word_of(old(store), top as int)) == 1 && count_of(word_of(old(store), top as int)) < DIRECTORY_MAX),
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
@@ -160,7 +160,7 @@ pub(super) fn insert_in_hub<M: Memory>(
         old(store).spare() >= 3,
         old(scratch).ready(),
         hub_ok(old(store), hub.0 as int, count, edge.1@.len() as int),
-        level_of(word_of(old(store), hub.0 as int)) == 0 || count_of(word_of(old(store), hub.0 as int)) < DIRECTORY_MAX,
+        level_of(word_of(old(store), hub.0 as int)) == 0 || (level_of(word_of(old(store), hub.0 as int)) == 1 && count_of(word_of(old(store), hub.0 as int)) < DIRECTORY_MAX),
         path_ok(old(store), hub.0 as int, hub.1),
         leaf_for(hub_fences(old(store), hub.0 as int), edge.0, path_pos(old(store), hub.0 as int, hub.1)),
         entry == entry_in(old(store), hub.1.directory as int, hub.1.leaf as int),
@@ -224,7 +224,7 @@ fn insert_in_full<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_full_leaf(store, (t, count, w), path, entry);
-        lemma_directory(store, t, count, w, path_r(path));
+        lemma_directory(store, t, count, w, path_r(store, t, path));
         assert(path.leaves < DIRECTORY_MAX);
     }
     let last = word(store, entry.leaf + u64::from(entry.sorted - 1) * 4);
@@ -468,6 +468,7 @@ fn make_root<M: Memory>(
 /// Splits the full directory of `path` in half, the upper half moving to a new directory listed
 /// after it in the hub's root, which is made when there is none; returns the hub's top and the
 /// path to the same leaf.
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(100))]
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
@@ -478,7 +479,7 @@ fn make_root<M: Memory>(
         hub_ok(old(store), top, count, width),
         path_ok(old(store), top, path),
         path.leaves == DIRECTORY_MAX,
-        level_of(word_of(old(store), top)) == 0 || count_of(word_of(old(store), top)) < DIRECTORY_MAX,
+        level_of(word_of(old(store), top)) == 0 || (level_of(word_of(old(store), top)) == 1 && count_of(word_of(old(store), top)) < DIRECTORY_MAX),
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
@@ -511,7 +512,7 @@ fn split_directory<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_path(&before, top, count, width, path);
-        lemma_directory(&before, top, count, width, path_r(path));
+        lemma_directory(&before, top, count, width, path_r(&before, top, path));
         store.lemma_bounded(d, PAGE as int);
     }
     let moved_to = store.take(Class::page());
@@ -576,6 +577,7 @@ fn split_directory<M: Memory>(
     };
     let path = if path.leaf < half {
         Path {
+            upper: path.upper,
             root: Some((root, r, listed)),
             directory,
             leaves: half,
@@ -583,6 +585,7 @@ fn split_directory<M: Memory>(
         }
     } else {
         Path {
+            upper: path.upper,
             root: Some((root, r + 1, listed)),
             directory: moved_to,
             leaves: path.leaves - half,
@@ -591,7 +594,7 @@ fn split_directory<M: Memory>(
     };
     #[cfg(verus_keep_ghost)]
     proof! {
-        let at = (path_r(old_path), half as int);
+        let at = (path_r(&before, top, old_path), half as int);
         let pages = (root as int, moved_to as int);
         lemma_regrouped(store, &before, hub, at, pages);
         lemma_path_moved(store, &before, hub, at, pages, old_path, path);
@@ -678,7 +681,7 @@ fn append_leaf<M: Memory>(
         }
         assert(fresh_page(&mid, &before, leaf as int));
         lemma_path(&before, top, count, w, path);
-        lemma_directory(&before, top, count, w, path_r(path));
+        lemma_directory(&before, top, count, w, path_r(&before, top, path));
         lemma_fresh_kept(&mid, &before, leaf as int, path.directory as int);
         lemma_directory_kept(&mid, &before, path.directory as int);
     }
@@ -1000,7 +1003,7 @@ fn split_leaf<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_entry_in_fits(&before, directory as int, i as int);
-        lemma_directory(&before, top, count, w, path_r(path));
+        lemma_directory(&before, top, count, w, path_r(&before, top, path));
         lemma_fresh_kept(&mid, &before, leaf as int, directory as int);
         assert(*entry == (Entry { sorted: half, ..e0 }));
         lemma_entry_place(directory as int, i as int);

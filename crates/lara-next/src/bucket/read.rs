@@ -22,7 +22,7 @@ use super::hub::{
     directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_edges_of, hub_fences,
     hub_held, hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_edges, leaf_ok, lemma_directory,
     lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root,
-    lemma_tables, level_of, tables,
+    lemma_tables, lemma_upper, level_of, root_base, roots, tables, count_of,
 };
 use super::merge;
 #[cfg(verus_keep_ghost)]
@@ -102,10 +102,16 @@ struct Cursor {
     leaves: u32,
     /// The directory.
     directory: u64,
-    /// The directory's index among the hub's.
+    /// The root listing the directory, for a hub with roots.
+    page: u64,
+    /// The directory's index in its root.
     root: u32,
-    /// How many directories the hub has.
+    /// How many directories the root lists (1 without roots).
     roots: u32,
+    /// The root's index among the hub's.
+    upper: u32,
+    /// How many roots the hub has (1 without roots).
+    uppers: u32,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -197,9 +203,14 @@ impl Cursor {
         }
     }
 
+    /// For a hub, the index of the cursor's directory among the hub's.
+    spec fn at<M>(self, store: &Store<M>) -> int {
+        root_base(store, self.top(), self.upper as int) + self.root
+    }
+
     /// For a hub, how many of its leaves the cursor has read.
     spec fn pos<M>(self, store: &Store<M>) -> int {
-        flat_at(tables(store, self.top()), self.root as int) + self.leaf
+        flat_at(tables(store, self.top()), self.at(store)) + self.leaf
     }
 
     /// The cursor reads a right bucket of node `node`, with values of `width`, and the read
@@ -211,10 +222,18 @@ impl Cursor {
         &&& match self.bucket.head_of().tier {
             Tier::Hub { .. } => {
                 let ts = tables(store, self.top());
-                &&& self.roots == ts.len()
                 &&& self.root < self.roots
-                &&& self.directory == directory_of(store, self.top(), self.root as int)
-                &&& self.leaves == ts[self.root as int].len()
+                &&& self.upper < self.uppers
+                &&& if level_of(word_of(store, self.top())) == 0 {
+                    self.roots == 1 && self.uppers == 1
+                } else {
+                    &&& self.uppers == roots(store, self.top()).len()
+                    &&& self.page == roots(store, self.top())[self.upper as int]
+                    &&& self.roots == count_of(word_of(store, self.page as int))
+                }
+                &&& 0 <= self.at(store) < ts.len()
+                &&& self.directory == directory_of(store, self.top(), self.at(store))
+                &&& self.leaves == ts[self.at(store)].len()
                 &&& self.leaf <= self.leaves
                 &&& buf.subrange(0, ENTRY * self.leaves) == bytes_of(store.owned(),
                     (self.directory + DIRECTORY_HEADER) as nat, (ENTRY * self.leaves) as nat)
@@ -274,19 +293,20 @@ impl Cursor {
                 let ts = tables(store, self.top());
                 let n = self.leaves as int;
                 let d = self.directory as int;
-                &&& ts.len() == self.roots
+                let k = self.at(store);
+                &&& 0 <= k < ts.len()
                 &&& flat_at(ts, ts.len() as int) == hub_leaves(store, self.top()).len()
-                &&& flat_at(ts, self.root + 1) == flat_at(ts, self.root as int) + n
-                &&& flat_at(ts, self.root as int) + n <= hub_leaves(store, self.top()).len()
+                &&& flat_at(ts, k + 1) == flat_at(ts, k) + n
+                &&& flat_at(ts, k) + n <= hub_leaves(store, self.top()).len()
                 &&& store.owns(d, DIRECTORY_HEADER + ENTRY * n)
-                &&& forall|l: int| 0 <= l < n ==> #[trigger] hub_leaves(store, self.top())[flat_at(ts, self.root as int) + l]
+                &&& forall|l: int| 0 <= l < n ==> #[trigger] hub_leaves(store, self.top())[flat_at(ts, k) + l]
                     == entry_in(store, d, l)
             }),
             self.left(store) >= 0,
     {
         assert(hub_held(store, self.bucket.head_of(), width.size() as int));
         lemma_tables(store, self.top(), self.hub_count(), width.size() as int);
-        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.root as int);
+        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.at(store));
     }
 
     /// A cursor past a hub's last directory's last leaf has handed out the hub's edges.
@@ -296,11 +316,17 @@ impl Cursor {
             self.bucket.head_of().tier is Hub,
             self.leaf == self.leaves,
             self.root + 1 >= self.roots,
+            self.upper + 1 >= self.uppers,
         ensures
             self.done(store, width) == bucket_edges(store, self.bucket, width),
     {
         self.lemma_hub(store, node, width, buf);
-        let w = width.size() as int;
+        let (top, w) = (self.top(), width.size() as int);
+        lemma_tables(store, top, self.hub_count(), w);
+        if level_of(word_of(store, top)) >= 1 {
+            lemma_root(store, top, self.hub_count(), w, self.upper as int);
+        }
+        assert(self.at(store) == tables(store, top).len() - 1);
         let runs = leaf_runs(store, self.top(), w);
         assert(runs.take(runs.len() as int) =~= runs);
         assert(runs =~= hub_leaves(store, self.top()).map_values(|e: Entry| leaf_edges(store, e, w)));
@@ -339,7 +365,7 @@ impl Cursor {
         let ts = tables(store, self.top());
         let d = self.directory as int;
         let l = self.leaf as int;
-        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.root as int);
+        lemma_directory(store, self.top(), self.hub_count(), width.size() as int, self.at(store));
         assert(directory_ok(store, d));
         assert(ENTRY * l + ENTRY <= ENTRY * self.leaves <= TARGETS);
         assert(window(buf, ENTRY * l, ENTRY as int)
@@ -347,7 +373,82 @@ impl Cursor {
             assert(window(buf, ENTRY * l, ENTRY as int)
                 =~= buf.subrange(0, ENTRY * self.leaves).subrange(ENTRY * l, ENTRY * l + ENTRY));
         }
-        assert(hub_leaves(store, self.top())[flat_at(ts, self.root as int) + l] == entry_in(store, d, l));
+        assert(hub_leaves(store, self.top())[flat_at(ts, self.at(store)) + l] == entry_in(store, d, l));
+    }
+
+    /// A cursor through a hub past its directory's last leaf but not the hub's has a next
+    /// directory: the next entry of its root, or the first of the next root.
+    proof fn lemma_next_directory<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+        requires
+            self.wf(store, node, width, buf),
+            self.bucket.head_of().tier is Hub,
+            self.leaf == self.leaves,
+            self.root + 1 < self.roots || self.upper + 1 < self.uppers,
+        ensures
+            level_of(word_of(store, self.top())) >= 1,
+            self.root + 1 < self.roots ==> store.owns(entry_spec(self.page as int, self.root + 1), ENTRY as int)
+                && entry_spec(self.page as int, self.root + 1) + ENTRY <= u64::MAX,
+            self.root + 1 >= self.roots ==> {
+                &&& level_of(word_of(store, self.top())) == 2
+                &&& store.owns(entry_spec(self.top(), self.upper + 1), ENTRY as int)
+                &&& entry_spec(self.top(), self.upper + 1) + ENTRY <= u64::MAX
+                &&& entry_in(store, self.top(), self.upper + 1).leaf == roots(store, self.top())[self.upper + 1]
+                &&& store.owns(roots(store, self.top())[self.upper + 1], 4)
+            },
+    {
+        self.lemma_hub(store, node, width, buf);
+        let (top, count, w) = (self.top(), self.hub_count(), width.size() as int);
+        lemma_tables(store, top, count, w);
+        lemma_root(store, top, count, w, self.upper as int);
+        if self.root + 1 >= self.roots {
+            lemma_upper(store, top, count, w);
+            lemma_root(store, top, count, w, self.upper + 1);
+            assert forall|a: nat| roots(store, top)[self.upper + 1] <= a < roots(store, top)[self.upper + 1] + 4
+                implies #[trigger] store.owned().dom().contains(a) by {}
+        }
+    }
+
+    /// A cursor moved on to the next directory's root and index (from `prev`, past its
+    /// directory's last leaf) stands at the next directory, which its root lists.
+    proof fn lemma_moved<M>(prev: Self, next: Self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+        requires
+            prev.wf(store, node, width, buf),
+            prev.bucket.head_of().tier is Hub,
+            prev.leaf == prev.leaves,
+            prev.root + 1 < prev.roots || prev.upper + 1 < prev.uppers,
+            next.bucket == prev.bucket,
+            if prev.root + 1 < prev.roots {
+                next.page == prev.page && next.root == prev.root + 1 && next.roots == prev.roots
+                    && next.upper == prev.upper && next.uppers == prev.uppers
+            } else {
+                &&& next.upper == prev.upper + 1
+                &&& next.uppers == prev.uppers
+                &&& next.page == entry_in(store, prev.top(), prev.upper + 1).leaf
+                &&& next.roots == count_of(word_of(store, next.page as int))
+                &&& next.root == 0
+            },
+        ensures
+            next.at(store) == prev.at(store) + 1,
+            next.root < next.roots,
+            next.upper < next.uppers,
+            next.uppers == roots(store, next.top()).len(),
+            next.page == roots(store, next.top())[next.upper as int],
+            next.roots == count_of(word_of(store, next.page as int)),
+            level_of(word_of(store, next.top())) >= 1,
+            0 <= next.at(store) < tables(store, next.top()).len(),
+            store.owns(entry_spec(next.page as int, next.root as int), ENTRY as int),
+            entry_spec(next.page as int, next.root as int) + ENTRY <= u64::MAX,
+            entry_in(store, next.page as int, next.root as int).leaf == directory_of(store, next.top(), next.at(store)),
+    {
+        prev.lemma_next_directory(store, node, width, buf);
+        prev.lemma_hub(store, node, width, buf);
+        let (top, count, w) = (prev.top(), prev.hub_count(), width.size() as int);
+        lemma_tables(store, top, count, w);
+        lemma_root(store, top, count, w, prev.upper as int);
+        lemma_root(store, top, count, w, next.upper as int);
+        if prev.root + 1 >= prev.roots {
+            lemma_upper(store, top, count, w);
+        }
     }
 }
 
@@ -573,8 +674,11 @@ impl Cursor {
             leaf: 0,
             leaves: 0,
             directory: 0,
+            page: 0,
             root: 0,
             roots: 1,
+            upper: 0,
+            uppers: 1,
         };
         if let Tier::Hub { directory: top, .. } = bucket.head.tier {
             #[cfg(verus_keep_ghost)]
@@ -593,12 +697,23 @@ impl Cursor {
             if level == 0 {
                 cursor.directory = top;
             } else {
+                let page = if level == 1 {
+                    top
+                } else {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        lemma_upper(store, top as int, bucket.head_of().count_spec() as int, width.size() as int);
+                    }
+                    cursor.uppers = count;
+                    Entry::read(store, top, 0).leaf
+                };
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    lemma_root(store, top as int, bucket.head_of().count_spec() as int, width.size() as int);
+                    lemma_root(store, top as int, bucket.head_of().count_spec() as int, width.size() as int, 0);
                 }
-                cursor.roots = count;
-                cursor.directory = Entry::read(store, top, 0).leaf;
+                cursor.page = page;
+                cursor.roots = hub::header(store, page).0;
+                cursor.directory = Entry::read(store, page, 0).leaf;
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(width));
@@ -614,16 +729,27 @@ impl Cursor {
             bucket_ok(store, node, old(self).bucket, width),
             old(self).bucket.head_of().tier is Hub,
             old(buffer)@.len() == BUFFER,
-            old(self).roots == tables(store, old(self).top()).len(),
             old(self).root < old(self).roots,
-            old(self).directory == directory_of(store, old(self).top(), old(self).root as int),
+            old(self).upper < old(self).uppers,
+            if level_of(word_of(store, old(self).top())) == 0 {
+                old(self).roots == 1 && old(self).uppers == 1
+            } else {
+                &&& old(self).uppers == roots(store, old(self).top()).len()
+                &&& old(self).page == roots(store, old(self).top())[old(self).upper as int]
+                &&& old(self).roots == count_of(word_of(store, old(self).page as int))
+            },
+            0 <= old(self).at(store) < tables(store, old(self).top()).len(),
+            old(self).directory == directory_of(store, old(self).top(), old(self).at(store)),
         ensures
             final(self).wf(store, node, width, final(buffer)@),
             final(self).leaf == 0,
             final(self).leaves >= 1,
             final(self).bucket == old(self).bucket,
+            final(self).page == old(self).page,
             final(self).root == old(self).root,
             final(self).roots == old(self).roots,
+            final(self).upper == old(self).upper,
+            final(self).uppers == old(self).uppers,
             final(self).directory == old(self).directory,
     ))]
     fn load<M: Memory>(&mut self, store: &Store<M>, buffer: &mut Vec<u8>) {
@@ -631,7 +757,8 @@ impl Cursor {
         proof! {
             assert(hub_held(store, self.bucket.head_of(), width.size() as int));
             self.bucket.head_of().lemma_count_tier();
-            lemma_directory(store, self.top(), self.bucket.head_of().count_spec() as int, width.size() as int, self.root as int);
+            lemma_directory(store, self.top(), self.bucket.head_of().count_spec() as int, width.size() as int, self.at(store));
+            assert forall|a: nat| self.directory <= a < self.directory + 4 implies #[trigger] store.owned().dom().contains(a) by {}
         }
         let leaves = hub::header(store, self.directory).0;
         self.leaves = leaves;
@@ -645,10 +772,12 @@ impl Cursor {
     /// Whether a hub's cursor stands past its last directory's last leaf.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r == (self.leaf == self.leaves && self.root + 1 >= self.roots),
+            r == (self.leaf == self.leaves && self.root + 1 >= self.roots && self.upper + 1 >= self.uppers),
     ))]
     const fn past_hub(&self) -> bool {
-        self.leaf == self.leaves && self.root >= self.roots.saturating_sub(1)
+        self.leaf == self.leaves
+            && self.root >= self.roots.saturating_sub(1)
+            && self.upper >= self.uppers.saturating_sub(1)
     }
 
     /// Puts the next chunk of edges into the buffer: their targets, and their values when
@@ -788,7 +917,7 @@ impl Cursor {
         requires
             old(self).wf(store, node, width, old(buffer)@),
             old(self).bucket.head_of().tier matches Tier::Hub { directory, .. } && directory == top,
-            old(self).leaf < old(self).leaves || old(self).root + 1 < old(self).roots,
+            old(self).leaf < old(self).leaves || old(self).root + 1 < old(self).roots || old(self).upper + 1 < old(self).uppers,
             values.wide(width.size() as int),
         ensures
             final(self).wf(store, node, width, final(buffer)@),
@@ -815,15 +944,27 @@ impl Cursor {
             let ghost w = width.size() as int;
             let ghost done = self.done(store, width);
             let ghost pos = self.pos(store);
+            let ghost prev = *self;
             self.lemma_hub(store, node, width, buffer@);
         }
         if self.leaf == self.leaves {
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_root(store, top as int, self.hub_count(), w);
+                self.lemma_next_directory(store, node, width, buffer@);
             }
-            self.root += 1;
-            self.directory = Entry::read(store, top, self.root).leaf;
+            if self.root + 1 < self.roots {
+                self.root += 1;
+            } else {
+                self.upper += 1;
+                self.page = Entry::read(store, top, self.upper).leaf;
+                self.roots = hub::header(store, self.page).0;
+                self.root = 0;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                Self::lemma_moved(prev, *self, store, node, width, buffer@);
+            }
+            self.directory = Entry::read(store, self.page, self.root).leaf;
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(width));
             self.load(store, buffer);
