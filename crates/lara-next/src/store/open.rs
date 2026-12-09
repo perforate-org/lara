@@ -17,9 +17,9 @@ use lara_graph::Memory;
 use vstd::prelude::*;
 
 /// The header's fields, as stored.
-type Fields = [u64; 21];
+type Fields = [u64; 22];
 
-const _: () = assert!(FIELDS == 21);
+const _: () = assert!(FIELDS == 22);
 
 /// Field `field` of `fields`.
 fn get(fields: &Fields, field: u64) -> u64 {
@@ -61,7 +61,10 @@ fn check_fields(fields: &Fields, len: u64) -> Result<Checked, OpenError> {
     });
     let nodes = get(fields, field::NODES);
     let root = get(fields, field::NODE_ROOT);
-    if !slabs_ok || !(1..minted).contains(&root) || nodes > MAX_NODES {
+    let aside = get(fields, field::ASIDE_ROOT);
+    let aside_ok =
+        aside == 0 || ((1..minted).contains(&(aside / PAGE)) && aside.is_multiple_of(PAGE));
+    if !slabs_ok || !aside_ok || !(1..minted).contains(&root) || nodes > MAX_NODES {
         return Err(OpenError::Corrupt);
     }
     let node_pages = nodes.div_ceil(PER_PAGE);
@@ -81,7 +84,7 @@ pub(super) fn check<M: Memory>(bytes: &Bytes<M>) -> Result<(), OpenError> {
     if len < PAGE {
         return Err(OpenError::NotAGraph);
     }
-    let mut fields: Fields = [0; 21];
+    let mut fields: Fields = [0; 22];
     for (at, value) in (8..).step_by(8).zip(fields.iter_mut()) {
         *value = bytes.peek_u64(at);
     }

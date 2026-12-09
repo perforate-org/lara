@@ -98,4 +98,7 @@ pub use node::label::NodeLabel;
 /// The specifications of a node's labels.
 #[cfg(verus_keep_ghost)]
 pub use node::label::{label_numbers, rising};
+/// The specification of visiting a label's nodes.
+#[cfg(verus_keep_ghost)]
+pub use node::postings::visited;
 pub use node::{NodeState, Progress};

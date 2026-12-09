@@ -78,10 +78,11 @@ pub(crate) proof fn lemma_insert_set(ls: Seq<u16>, i: int, l: u16)
     requires
         0 <= i <= ls.len(),
     ensures
+        forall|x: u16| #[trigger] ls.insert(i, l).contains(x) == (ls.contains(x) || x == l),
         ls.insert(i, l).to_set() == ls.to_set().insert(l),
 {
     let more = ls.insert(i, l);
-    assert forall|x: u16| more.to_set().contains(x) <==> ls.to_set().insert(l).contains(x) by {
+    assert forall|x: u16| #[trigger] more.contains(x) == (ls.contains(x) || x == l) by {
         if more.contains(x) {
             let k = choose|k: int| 0 <= k < more.len() && more[k] == x;
             if k < i {
@@ -299,4 +300,67 @@ pub(crate) fn gather(labels: &[NodeLabel]) -> Vec<NodeLabel> {
         assert(labels@.subrange(0, labels@.len() as int) =~= labels@);
     }
     set
+}
+
+/// Whether `ls` (rising) lacks `label`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        rising(label_numbers(ls@)),
+    ensures
+        r == !label_numbers(ls@).contains(label.number()),
+))]
+pub(crate) fn lacks(ls: &[NodeLabel], label: NodeLabel) -> bool {
+    let i = seek(ls, label);
+    let r = found(ls, i, label);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let ns = label_numbers(ls@);
+        if ns.contains(label.number()) {
+            let j = choose|j: int| 0 <= j < ns.len() && ns[j] == label.number();
+            assert(ls@[j].number() == label.number());
+            if (i as int) < j {
+                assert(ns[i as int] < ns[j]);
+            }
+        }
+        if r {
+            assert(ns[i as int] == label.number());
+        }
+    }
+    !r
+}
+
+/// A copy of `ls`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r@ == ls@,
+))]
+pub(crate) fn copied(ls: &[NodeLabel]) -> Vec<NodeLabel> {
+    let mut r = Vec::with_capacity(ls.len());
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= ls@.len(),
+            r@ == ls@.subrange(0, i as int),
+        ensures
+            r@ == ls@,
+        decreases ls@.len() - i,
+    ))]
+    while i < ls.len() {
+        let Some(&label) = ls.get(i) else {
+            break;
+        };
+        r.push(label);
+        i += 1;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(r@ =~= ls@.subrange(0, i as int));
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ls@.subrange(0, ls@.len() as int) =~= ls@);
+    }
+    r
 }

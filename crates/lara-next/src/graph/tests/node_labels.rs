@@ -82,7 +82,8 @@ fn edges_and_deletion_keep_labels() {
     g.remove_edge(a, label(0), b);
     g.begin_delete(b).unwrap();
     while g.delete_step(b, 64).unwrap() == Progress::Remaining {}
-    let sets: Sets = vec![[3, 9, 100].into(), [5].into()];
+    // Deleted nodes lose their labels.
+    let sets: Sets = vec![[3, 9, 100].into(), BTreeSet::new()];
     check(&g, &sets);
     assert_eq!(g.add_node_label(b, NodeLabel::new(1)), Err(Error::Deleted));
     assert_eq!(

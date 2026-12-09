@@ -87,6 +87,7 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> v.number() < old(self).nodes() && old(self).state(v) != NodeState::Deleted
                 && final(self).state(v) == NodeState::Deleting,
             r is Err ==> final(self).state(v) == old(self).state(v),
+            forall|n: NodeId| n.number() < old(self).nodes() ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
             v.number() >= old(self).nodes() ==> r == Err::<(), Error>(Error::UnknownNode),
             v.number() < old(self).nodes() && old(self).state(v) == NodeState::Deleted
                 ==> r == Err::<(), Error>(Error::Deleted),
@@ -128,7 +129,11 @@ impl<M: Memory> Graph<M> {
                 ==> #[trigger] final(self).state(n) == old(self).state(n),
             final(self).drained(old(self), v),
             r is Ok ==> v.number() < old(self).nodes() && old(self).state(v) == NodeState::Deleting,
-            r == Ok::<Progress, Error>(Progress::Done) ==> final(self).state(v) == NodeState::Deleted,
+            r == Ok::<Progress, Error>(Progress::Done) ==> final(self).state(v) == NodeState::Deleted
+                && final(self).labels_of(v).len() == 0,
+            r != Ok::<Progress, Error>(Progress::Done) ==> final(self).labels_of(v) == old(self).labels_of(v),
+            forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
+                ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
             r == Ok::<Progress, Error>(Progress::Remaining) ==> final(self).state(v) == NodeState::Deleting,
             r is Err ==> final(self).edges() == old(self).edges() && final(self).state(v) == old(self).state(v),
             v.number() >= old(self).nodes() ==> r == Err::<Progress, Error>(Error::UnknownNode),
@@ -153,6 +158,7 @@ impl<M: Memory> Graph<M> {
         invariant
             self.inv(),
             self.spills == old(self).spills,
+            self.postings == old(self).postings,
             self.nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
             self.keeps_nodes(old(self)),
@@ -164,6 +170,7 @@ impl<M: Memory> Graph<M> {
         ))]
         loop {
             let Some(bucket) = self.first_full(v) else {
+                self.unlabel(v);
                 self.mark(v, NodeState::Deleted);
                 return Ok(Progress::Done);
             };
@@ -210,6 +217,7 @@ impl<M: Memory> Graph<M> {
             left > 0,
         ensures
             final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -251,6 +259,7 @@ impl<M: Memory> Graph<M> {
             left + k == left0,
             left0 > 0,
             self.spills == old(self).spills,
+            self.postings == old(self).postings,
         invariant_except_break
             left > 0,
         ensures
@@ -294,6 +303,7 @@ impl<M: Memory> Graph<M> {
             state == NodeState::Deleted ==> old(self).bare(v),
         ensures
             final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).edges() == old(self).edges(),
@@ -301,6 +311,7 @@ impl<M: Memory> Graph<M> {
             forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
                 ==> #[trigger] final(self).state(n) == old(self).state(n),
             final(self).state(v) == state,
+            forall|n: NodeId| n.number() < old(self).nodes() ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
     ))]
     fn mark(&mut self, v: NodeId, state: NodeState) {
         let id = u64::from(v.index());
@@ -334,7 +345,11 @@ impl<M: Memory> Graph<M> {
                     assert(tail_of(&self.store, m).subrange(1, 8) =~= tail_of(&s0, m).subrange(1, 8));
                 }
             }
-            lemma_rise_kept(&self.store, &s0, self.spills@);
+            lemma_rise_kept(&self.store, &s0, self.spills@, &self.postings);
+            assert(old(self).store == s0);
+            assert forall|m: NodeId| m.number() < s0.nodes() implies #[trigger] self.labels_of(m) == old(self).labels_of(m) by {
+                assert(word_of(&self.store, m.number() as int) == word_of(&s0, m.number() as int));
+            }
         }
     }
 

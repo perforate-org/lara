@@ -2,13 +2,17 @@
 //! while they fit ([`inline`]), else in an extent held aside ([`aside`]).
 
 mod aside;
+mod index;
 mod inline;
 mod spill;
+mod visit;
 
+#[cfg(verus_keep_ghost)]
+pub(super) use crate::node::listed::listed;
 #[cfg(verus_keep_ghost)]
 pub(super) use inline::{count_of, is_inline, unpacked};
 #[cfg(verus_keep_ghost)]
-pub(super) use spill::{class_of, listed, spilled_at, spilled_count};
+pub(super) use spill::{class_of, spilled_at, spilled_count};
 
 use super::Graph;
 #[cfg(verus_keep_ghost)]
@@ -19,7 +23,7 @@ use crate::edge::NodeId;
 use crate::error::Error;
 use crate::node::NodeState;
 use crate::node::label::NodeLabel;
-use crate::node::label::{found, gather, rises, seek};
+use crate::node::label::{copied, found, gather, rises, seek};
 #[cfg(verus_keep_ghost)]
 use crate::node::label::{label_numbers, rising};
 #[cfg(verus_keep_ghost)]
@@ -131,16 +135,15 @@ impl<M: Memory> Graph<M> {
     ))]
     pub fn set_node_labels(&mut self, v: NodeId, labels: &[NodeLabel]) -> Result<(), Error> {
         let tail = self.labelable(v)?;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(v));
+        let was = self.labels_read(&tail);
         if rises(labels) {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(v));
-            self.write_labels(&tail, labels)?;
+            self.relabel(v, &tail, &was, labels)?;
             return Ok(());
         }
         let set = gather(labels);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(v));
-        self.write_labels(&tail, &set)?;
+        self.relabel(v, &tail, &was, &set)?;
         Ok(())
     }
 
@@ -195,6 +198,7 @@ impl<M: Memory> Graph<M> {
                 }
             }
         }
+        let before = copied(&ls);
         ls.insert(i, label);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -203,9 +207,7 @@ impl<M: Memory> Graph<M> {
             lemma_rising_insert(was, i as int, label.number());
             lemma_insert_set(was, i as int, label.number());
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(v));
-        self.write_labels(&tail, &ls)?;
+        self.relabel(v, &tail, &before, &ls)?;
         Ok(true)
     }
 
@@ -255,6 +257,7 @@ impl<M: Memory> Graph<M> {
             }
             return Ok(false);
         }
+        let before = copied(&ls);
         ls.remove(i);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -263,10 +266,44 @@ impl<M: Memory> Graph<M> {
             lemma_rising_remove(was, i as int);
             lemma_remove_set(was, i as int);
         }
+        self.relabel(v, &tail, &before, &ls)?;
+        Ok(true)
+    }
+
+    /// Takes all of `v`'s labels away, and `v` from their postings.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).inv(),
+            v.number() < old(self).nodes(),
+            old(self).state(v) != NodeState::Deleted,
+        ensures
+            final(self).inv(),
+            final(self).relabeled(old(self), v),
+            final(self).labels_of(v).len() == 0,
+    ))]
+    pub(super) fn unlabel(&mut self, v: NodeId) {
+        let Ok(tail) = self.labelable(v) else {
+            return;
+        };
+        if tail.word == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(count_of(0) == 0);
+                assert(labels_in(self.spills@, v.number() as int, 0) =~= Seq::<u16>::empty());
+            }
+            return;
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(v));
-        self.write_labels(&tail, &ls)?;
-        Ok(true)
+        let was = self.labels_read(&tail);
+        let cleared = self.relabel(v, &tail, &was, &[]);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(cleared is Ok);
+            assert(label_numbers(Seq::<NodeLabel>::empty()).len() == 0);
+        }
+        // Clearing takes no room, so it cannot fail.
+        let _ = cleared;
     }
 
     /// `v`'s labels, given its tail.
@@ -306,6 +343,8 @@ impl<M: Memory> Graph<M> {
             v.number() >= self.nodes() ==> r == Err::<Tail, Error>(Error::UnknownNode),
             v.number() < self.nodes() && self.state(v) == NodeState::Deleted ==> r == Err::<Tail, Error>(Error::Deleted),
             r is Err ==> r == Err::<Tail, Error>(Error::UnknownNode) || r == Err::<Tail, Error>(Error::Deleted),
+            r == Err::<Tail, Error>(Error::UnknownNode) ==> v.number() >= self.nodes(),
+            r == Err::<Tail, Error>(Error::Deleted) ==> self.state(v) == NodeState::Deleted,
     ))]
     fn labelable(&self, v: NodeId) -> Result<Tail, Error> {
         let tail = self.tail(v)?;

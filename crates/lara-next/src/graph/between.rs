@@ -134,7 +134,7 @@ impl<M: Memory> Graph<M> {
             assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
                 implies was.count((x.0, x.1, x.2, x.3)) > 0 by {}
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
-            lemma_rise_same(&self.store, &s0, self.spills@);
+            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
             if removed == 0 {
                 assert forall|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) == 0 by {
                     assert(between((source.number(), label, target.number(), v), source, label, target));
@@ -161,6 +161,7 @@ impl<M: Memory> Graph<M> {
             sides(at, other, ends),
         ensures
             final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
@@ -208,6 +209,7 @@ impl<M: Memory> Graph<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.spills == old(self).spills,
+            self.postings == old(self).postings,
             sound(&self.store, &self.labels, self.heads@),
             self.scratch.ready(),
             self.labels == labels,
@@ -270,8 +272,7 @@ impl<M: Memory> Graph<M> {
             #[cfg(verus_keep_ghost)]
             proof! {
                 broadcast use vstd::multiset::group_multiset_axioms;
-                assert(half(&before.store, &labels, before.heads@, d).count(x) > 0);
-                assert(half(&s0, &labels, h0, d).count(x) > 0);
+                assert(half(&before.store, &labels, before.heads@, d).count(x) > 0 && half(&s0, &labels, h0, d).count(x) > 0);
             }
             removed += 1;
         }

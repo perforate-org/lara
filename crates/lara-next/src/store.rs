@@ -21,7 +21,6 @@ use claims::Claims;
 use header::GRAPH_AREA;
 use header::Header;
 pub(crate) use header::PAGE;
-#[cfg(verus_keep_ghost)]
 use header::field;
 use lara_graph::Memory;
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
@@ -117,6 +116,7 @@ pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool 
     &&& after.nodes() == before.nodes()
     &&& after.owned() == before.owned()
     &&& after.area() == before.area()
+    &&& after.aside_root() == before.aside_root()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
@@ -130,6 +130,11 @@ impl<M> Store<M> {
         &&& self.nodes.wf(&self.header)
         &&& self.nodes.settled()
         &&& self.graph@.id() == self.header.id()
+    }
+
+    /// The page the graph holds aside to find its others from, or 0.
+    pub(crate) closed spec fn aside_root(&self) -> u64 {
+        self.header.value(field::ASIDE_ROOT as int)
     }
 
     /// Whether the graph owns the `len` bytes at `offset`.
@@ -182,6 +187,16 @@ impl<M> Store<M> {
             0 <= self.spec_record_at(id) <= u64::MAX,
     {
         self.nodes.lemma_record_len(&self.header, id);
+    }
+
+    /// There are at most 2^27 nodes.
+    pub(crate) proof fn lemma_most_nodes(&self)
+        requires
+            self.wf(),
+        ensures
+            self.nodes() <= 0x800_0000,
+    {
+        self.nodes.lemma_most(&self.header);
     }
 
     /// What the graph's area of the header page holds.
@@ -766,6 +781,49 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.header.restore(before, was, page, from as int, data@);
+            self.pages.lemma_keeps(&before, &self.header, &before_bytes, &self.bytes);
+            self.nodes.lemma_keeps(&before, &self.header);
+            self.slabs.lemma_keeps(&before, &self.header);
+        }
+    }
+
+    /// The page the graph holds aside to find its others from, or 0 when none is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            r == self.aside_root(),
+    ))]
+    pub(crate) fn read_aside_root(&self) -> u64 {
+        self.header.get(&self.bytes, field::ASIDE_ROOT)
+    }
+
+    /// Names `page` as the one the graph finds its pages held aside from.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() == old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            final(self).aside_root() == page,
+    ))]
+    pub(crate) fn write_aside_root(&mut self, page: u64) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.header;
+            let ghost before_bytes = self.bytes;
+        }
+        self.header.set(&mut self.bytes, field::ASIDE_ROOT, page);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
+            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
             self.pages.lemma_keeps(&before, &self.header, &before_bytes, &self.bytes);
             self.nodes.lemma_keeps(&before, &self.header);
             self.slabs.lemma_keeps(&before, &self.header);

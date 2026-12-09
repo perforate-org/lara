@@ -198,6 +198,19 @@ impl Nodes {
         self.count as nat
     }
 
+    /// No table reaches past [`MAX_NODES`] nodes.
+    pub(crate) proof fn lemma_most(&self, header: &Header)
+        requires
+            self.wf(header),
+        ensures
+            self.spec_len() <= MAX_NODES,
+    {
+        let pl = self.pages@.len();
+        let tl = self.tables@.len();
+        assert(self.count <= MAX_NODES) by (nonlinear_arith)
+            requires self.count <= pl * 128, pl <= tl * 1024, tl <= 1024;
+    }
+
     /// The table names the same node pages as `other`, through the same tokens: their records
     /// lie at the same places and hold the same bytes.
     pub(crate) closed spec fn same_records(&self, other: &Nodes) -> bool {

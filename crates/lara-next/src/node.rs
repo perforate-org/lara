@@ -2,6 +2,8 @@
 //! and its labels ([`label`]).
 
 pub(crate) mod label;
+pub(crate) mod listed;
+pub(crate) mod postings;
 
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
