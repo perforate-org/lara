@@ -181,7 +181,7 @@ impl<M: Memory> Graph<M> {
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(width));
-            read::first_targets(&bucket, &self.store, &mut buffer, &mut others);
+            read::first::first_targets(&bucket, &self.store, &mut buffer, &mut others);
             self.buffer.put(buffer);
             let key = bucket.key();
             #[cfg(verus_keep_ghost)]
