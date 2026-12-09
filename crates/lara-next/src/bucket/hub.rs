@@ -31,6 +31,8 @@ mod grow;
 #[cfg(verus_keep_ghost)]
 mod held;
 #[cfg(verus_keep_ghost)]
+mod lift;
+#[cfg(verus_keep_ghost)]
 mod model;
 #[cfg(verus_keep_ghost)]
 mod regroup;
@@ -112,6 +114,8 @@ use regroup::*;
 use shape::*;
 #[cfg(verus_keep_ghost)]
 use spine::*;
+#[cfg(verus_keep_ghost)]
+use lift::*;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

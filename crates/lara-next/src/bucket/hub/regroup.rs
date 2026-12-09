@@ -98,7 +98,7 @@ pub(in crate::bucket) open spec fn dirs_of<M>(store: &Store<M>, top: int) -> Seq
 }
 
 /// The directories of a hub after its directory `r` is cut at `h`.
-pub(in crate::bucket) open spec fn cut_tables(ts: Seq<Seq<Entry>>, r: int, h: int) -> Seq<Seq<Entry>> {
+pub(in crate::bucket) open spec fn cut_tables<A>(ts: Seq<Seq<A>>, r: int, h: int) -> Seq<Seq<A>> {
     ts.update(r, ts[r].take(h)).insert(r + 1, ts[r].skip(h))
 }
 
