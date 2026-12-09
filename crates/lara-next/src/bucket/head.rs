@@ -1,9 +1,9 @@
 //! A head's bytes.
 //!
-//! Three bytes name the bucket: the label (two bytes), then the direction (bit 0), the tier (bits
-//! 1 and 2) and an inline bucket's count (bits 3 to 7). An inline bucket holds at most five
-//! edges, so bits 6 and 7 are 0 in every head written: they are left for two more bits of the
-//! label, should labels outgrow a `u16`. The rest is the tier's:
+//! Three bytes name the bucket: the label (two bytes), then the direction (bits 0 and 1), the
+//! tier (bits 2 and 3) and an inline bucket's count (bits 4 to 7). An inline bucket holds at most
+//! five edges, so bit 7 is 0 in every head written: it is left for one more bit of the label,
+//! should labels outgrow a `u16`. The rest is the tier's:
 //!
 //! - inline: the targets and values, 20 bytes in a full slot, 8 in a compact one;
 //! - array: the count (two bytes), the class (one) and the extent's offset in 16-byte units
@@ -158,30 +158,31 @@ impl Slot {
     }
 }
 
-/// A head's flags byte: the direction's bit, the tier's code and an inline bucket's count.
+/// A head's flags byte: the direction's bits, the tier's code and an inline bucket's count.
 spec fn flag_bits(direction: u8, tier: u8, count: u8) -> u8 {
-    direction | tier << 1 | count << 3
+    direction | tier << 2 | count << 4
 }
 
-/// The flags of a direction bit, a tier code (1 to 3) and a count below 32 give each back.
+/// The flags of direction bits (0 to 2), a tier code (1 to 3) and a count below 16 give each
+/// back.
 proof fn lemma_flag_bits()
     ensures
         forall|d: u8, t: u8, c: u8|
-            d <= 1 && 1 <= t <= 3 && c < 32 ==> {
-                &&& #[trigger] flag_bits(d, t, c) & 1 == d
-                &&& (flag_bits(d, t, c) >> 1) & 3 == t
-                &&& flag_bits(d, t, c) >> 3 == c
+            d <= 2 && 1 <= t <= 3 && c < 16 ==> {
+                &&& #[trigger] flag_bits(d, t, c) & 3 == d
+                &&& (flag_bits(d, t, c) >> 2) & 3 == t
+                &&& flag_bits(d, t, c) >> 4 == c
             },
 {
-    assert forall|d: u8, t: u8, c: u8| d <= 1 && 1 <= t <= 3 && c < 32 implies {
-        &&& #[trigger] flag_bits(d, t, c) & 1 == d
-        &&& (flag_bits(d, t, c) >> 1) & 3 == t
-        &&& flag_bits(d, t, c) >> 3 == c
+    assert forall|d: u8, t: u8, c: u8| d <= 2 && 1 <= t <= 3 && c < 16 implies {
+        &&& #[trigger] flag_bits(d, t, c) & 3 == d
+        &&& (flag_bits(d, t, c) >> 2) & 3 == t
+        &&& flag_bits(d, t, c) >> 4 == c
     } by {
-        assert(d <= 1 && 1 <= t <= 3 && c < 32 ==> {
-            &&& (d | t << 1 | c << 3) & 1 == d
-            &&& ((d | t << 1 | c << 3) >> 1) & 3 == t
-            &&& (d | t << 1 | c << 3) >> 3 == c
+        assert(d <= 2 && 1 <= t <= 3 && c < 16 ==> {
+            &&& (d | t << 2 | c << 4) & 3 == d
+            &&& ((d | t << 2 | c << 4) >> 2) & 3 == t
+            &&& (d | t << 2 | c << 4) >> 4 == c
         }) by (bit_vector);
     }
 }
@@ -189,9 +190,9 @@ proof fn lemma_flag_bits()
 /// Any flags byte is the flags of its own parts.
 proof fn lemma_flags_split(f: u8)
     ensures
-        f == flag_bits(f & 1, (f >> 1) & 3, f >> 3),
+        f == flag_bits(f & 3, (f >> 2) & 3, f >> 4),
 {
-    assert(f == (f & 1) | ((f >> 1) & 3) << 1 | (f >> 3) << 3) by (bit_vector);
+    assert(f == (f & 3) | ((f >> 2) & 3) << 2 | (f >> 4) << 4) by (bit_vector);
 }
 
 /// The tier's code in a head's flags.
@@ -216,7 +217,7 @@ pub(crate) open spec fn names_of(bytes: Seq<u8>, key: Key) -> bool {
     &&& fits(bytes, 0, 2)
     &&& u16_of(window(bytes, 0, 2)) == key.label_of().number()
     &&& bytes.len() > 2
-    &&& bytes[2] & 1 == key.direction_of().bit_of()
+    &&& bytes[2] & 3 == key.direction_of().bit_of()
 }
 
 impl Head {
@@ -551,10 +552,11 @@ impl Head {
 proof fn lemma_held(slot: Slot, bytes: Seq<u8>)
     ensures
         (exists|h: Head| h.fits(slot) && h.written(slot, bytes)) ==> {
-            &&& (bytes[2] >> 1) & 3 != 0
-            &&& (bytes[2] >> 1) & 3 == INLINE ==> bytes[2] >> 3 <= slot.room() / 4
-            &&& (bytes[2] >> 1) & 3 != INLINE ==> bytes[2] >> 3 == 0
-            &&& (bytes[2] >> 1) & 3 == ARRAY ==> bytes[5] <= 8
+            &&& bytes[2] & 3 != 3
+            &&& (bytes[2] >> 2) & 3 != 0
+            &&& (bytes[2] >> 2) & 3 == INLINE ==> bytes[2] >> 4 <= slot.room() / 4
+            &&& (bytes[2] >> 2) & 3 != INLINE ==> bytes[2] >> 4 == 0
+            &&& (bytes[2] >> 2) & 3 == ARRAY ==> bytes[5] <= 8
         },
 {
     if exists|h: Head| h.fits(slot) && h.written(slot, bytes) {
@@ -691,14 +693,14 @@ impl Head {
         let name = [
             (id & 0xff) as u8,
             ((id >> 8) & 0xff) as u8,
-            self.key.direction().bit() | INLINE << 1,
+            self.key.direction().bit() | INLINE << 2,
         ];
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_flag_bits();
             let d = self.key.direction_of().bit_of();
-            assert(d | INLINE << 1 == flag_bits(d, INLINE, 0)) by {
-                assert(d | 1u8 << 1 == d | 1u8 << 1 | 0u8 << 3) by (bit_vector);
+            assert(d | INLINE << 2 == flag_bits(d, INLINE, 0)) by {
+                assert(d | 1u8 << 2 == d | 1u8 << 2 | 0u8 << 4) by (bit_vector);
             }
             assert forall|slot: Slot, bytes: Seq<u8>| bytes.len() >= slot.size() && bytes.subrange(0, 3) == name@
                 && (forall|i: int| 3 <= i < slot.size() ==> bytes[i] == 0) implies #[trigger] self.written(slot, bytes) by {
@@ -761,7 +763,7 @@ impl Head {
         le::put(
             out,
             2,
-            &[self.key.direction().bit() | tier << 1 | inline << 3],
+            &[self.key.direction().bit() | tier << 2 | inline << 4],
         );
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -792,7 +794,7 @@ impl Head {
     pub(crate) fn names(bytes: &[u8], key: Key) -> bool {
         le::u16_at(bytes, 0) == key.label().id()
             && match bytes.get(2) {
-                Some(flags) => *flags & 1 == key.direction().bit(),
+                Some(flags) => *flags & 3 == key.direction().bit(),
                 None => false,
             }
     }
@@ -822,10 +824,10 @@ impl Head {
         proof! {
             lemma_flags_split(flags);
         }
-        let key = Key::new(label, Direction::of_bit(flags));
-        let tier = match (flags >> 1) & 3 {
+        let key = Key::new(label, Direction::of_bit(flags)?);
+        let tier = match (flags >> 2) & 3 {
             INLINE => {
-                let count = flags >> 3;
+                let count = flags >> 4;
                 if count > slot.cap(0) {
                     return None;
                 }
@@ -837,7 +839,7 @@ impl Head {
                 }
                 Tier::Inline { count, data }
             }
-            ARRAY if flags >> 3 == 0 => {
+            ARRAY if flags >> 4 == 0 => {
                 let count = le::u16_at(bytes, NAME);
                 let class = Class::of(*bytes.get(NAME + 2)?)?;
                 let mut unit = [0; 8];
@@ -856,7 +858,7 @@ impl Head {
                     at: le::u64_from(unit) * 16,
                 }
             }
-            HUB if flags >> 3 == 0 => {
+            HUB if flags >> 4 == 0 => {
                 let count = le::u32_at(bytes, NAME);
                 let page = le::u32_at(bytes, NAME + 4);
                 #[cfg(verus_keep_ghost)]

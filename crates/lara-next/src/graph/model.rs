@@ -211,7 +211,7 @@ pub(super) proof fn lemma_rows_found(f: spec_fn(int, int) -> Multiset<Edge>, len
 /// The edge a bucket of `key` at node `n` holds as `e`.
 pub(super) open spec fn edge_of(n: int, key: Key, e: (u32, Seq<u8>)) -> Edge {
     match key.direction_of() {
-        Direction::Out => (n as u32, key.label_of(), e.0, e.1),
+        Direction::Out | Direction::Undirected => (n as u32, key.label_of(), e.0, e.1),
         Direction::In => (e.0, key.label_of(), n as u32, e.1),
     }
 }
@@ -219,7 +219,7 @@ pub(super) open spec fn edge_of(n: int, key: Key, e: (u32, Seq<u8>)) -> Edge {
 /// What a bucket of `key` holds of edge `x`: its other end and value.
 pub(super) open spec fn back(key: Key, x: Edge) -> (u32, Seq<u8>) {
     match key.direction_of() {
-        Direction::Out => (x.2, x.3),
+        Direction::Out | Direction::Undirected => (x.2, x.3),
         Direction::In => (x.0, x.3),
     }
 }
@@ -1113,6 +1113,7 @@ pub(super) proof fn lemma_grow<M>(after: &Store<M>, before: &Store<M>, labels: &
         match d {
             Direction::Out => {}
             Direction::In => {}
+            Direction::Undirected => {}
         }
     }
 }
@@ -1439,6 +1440,7 @@ pub(super) open spec fn flip(d: Direction) -> Direction {
     match d {
         Direction::Out => Direction::In,
         Direction::In => Direction::Out,
+        Direction::Undirected => Direction::Undirected,
     }
 }
 

@@ -11,7 +11,9 @@ use crate::bucket::{Bucket, Spot, Want};
 use crate::edge::Label;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
-use crate::edge::{Direction, Key, NodeId};
+#[cfg(verus_keep_ghost)]
+use crate::edge::Direction;
+use crate::edge::{Key, NodeId};
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
@@ -100,11 +102,7 @@ impl<M: Memory> Graph<M> {
 ))]
 #[inline]
 fn flip_key(key: Key) -> Key {
-    let direction = match key.direction() {
-        Direction::Out => Direction::In,
-        Direction::In => Direction::Out,
-    };
-    Key::new(key.label(), direction)
+    Key::new(key.label(), key.direction().opposite())
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
