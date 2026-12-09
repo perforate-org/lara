@@ -637,6 +637,15 @@ impl Cursor {
         }
     }
 
+    /// Whether a hub's cursor stands past its last directory's last leaf.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (self.leaf == self.leaves && self.root + 1 >= self.roots),
+    ))]
+    const fn past_hub(&self) -> bool {
+        self.leaf == self.leaves && self.root >= self.roots.saturating_sub(1)
+    }
+
     /// Puts the next chunk of edges into the buffer: their targets, and their values when
     /// `values` wants them. None once every edge has been.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
@@ -753,7 +762,7 @@ impl Cursor {
                 Some(Chunk { len: n, sorted: n })
             }
             Tier::Hub { directory: top, .. } => {
-                if self.leaf == self.leaves && self.root + 1 >= self.roots {
+                if self.past_hub() {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         self.lemma_hub_done(store, node, width, buffer@);
