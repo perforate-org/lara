@@ -14,7 +14,7 @@ use crate::node::NodeState;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{
-    MOST, contents, held, lemma_place, lemma_ranked, made_as, places, same_front, tidy,
+    contents, held, lemma_place, lemma_ranked, made_as, places, room_of, same_front, tidy,
 };
 use crate::store::{NODE_RECORD, Store};
 #[cfg(verus_keep_ghost)]
@@ -1527,7 +1527,7 @@ impl<M: Memory> Graph<M> {
                     if has_key(heads, n, key) {
                         let j = key_at(heads, n, key);
                         Bucket::lemma_of(places(store, n)[j], heads[n][j]);
-                        assert(record.names(places(store, n)[j]));
+                        assert(record.names(store, places(store, n)[j]));
                         assert(held(store, n, bucket_at(store, heads, n, j)));
                     }
                 }
@@ -1580,9 +1580,9 @@ impl<M: Memory> Graph<M> {
             r matches Ok(found) ==> {
                 &&& self.found_ok(ends.0.number() as int, Key::of(label, Direction::Out), found.0)
                 &&& self.found_ok(ends.1.number() as int, Key::of(label, Direction::In), found.1)
-                &&& ends.0 == ends.1 ==> self.heads@[ends.0.number() as int].len() + lacking(found.0) + lacking(found.1) <= MOST
-                &&& ends.0 != ends.1 ==> self.heads@[ends.0.number() as int].len() + lacking(found.0) <= MOST
-                    && self.heads@[ends.1.number() as int].len() + lacking(found.1) <= MOST
+                &&& ends.0 == ends.1 ==> lacking(found.0) + lacking(found.1) <= room_of(self.store.record_bytes(ends.0.number() as int))
+                &&& ends.0 != ends.1 ==> lacking(found.0) <= room_of(self.store.record_bytes(ends.0.number() as int))
+                    && lacking(found.1) <= room_of(self.store.record_bytes(ends.1.number() as int))
             },
     ))]
     fn found_both(
@@ -1625,8 +1625,8 @@ impl<M: Memory> Graph<M> {
         proof! {
             assert(node_ok(&self.store, &self.labels, h0, sn));
             assert(node_ok(&self.store, &self.labels, h0, tn));
-            records.0.lemma_count(&self.store);
-            records.1.lemma_count(&self.store);
+            records.0.lemma_room(&self.store);
+            records.1.lemma_room(&self.store);
         }
         let room = if loop_edge {
             records.0.has_room_for(lack_out + lack_in)
@@ -1661,16 +1661,18 @@ impl<M: Memory> Graph<M> {
                 && b == bucket_at(&old(self).store, old(self).heads@, record.node_of(), key_at(old(self).heads@, record.node_of(), key))
                 && b.roomy_in(&old(self).store),
             found is None ==> !has_key(old(self).heads@, record.node_of(), key)
-                && old(self).heads@[record.node_of()].len() < MOST,
+                && room_of(old(self).store.record_bytes(record.node_of())) >= 1,
             value@.len() == old(self).labels.width_of(key.label_of()).size(),
-            old(self).store.spare() >= 6,
+            old(self).store.spare() >= 7,
         ensures
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
             final(self).store.id() == old(self).store.id(),
             labeled(&final(self).labels, final(self).heads@),
-            final(self).store.spare() + 6 >= old(self).store.spare(),
+            final(self).store.spare() + 7 >= old(self).store.spare(),
+            room_of(final(self).store.record_bytes(record.node_of())) + lacking(found)
+                >= room_of(old(self).store.record_bytes(record.node_of())),
             final(self).store.nodes() == old(self).store.nodes(),
             forall|i: int| #[trigger] final(self).store.spec_record_at(i) == old(self).store.spec_record_at(i),
             forall|m: int| 0 <= m < old(self).heads@.len() && m != record.node_of()
@@ -1700,6 +1702,7 @@ impl<M: Memory> Graph<M> {
             let ghost h0 = self.heads@;
             assert(old(self).store == s0 && old(self).heads@ == h0);
             record.lemma_node(&s0);
+            record.lemma_room(&s0);
             assert(node_ok(&s0, &self.labels, h0, n));
             self.labels.lemma_narrow(key.label_of());
         }
