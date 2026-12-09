@@ -77,6 +77,22 @@ struct Leaf {
     base: u64,
 }
 
+/// A tree: its directory's page and how many leaves it names.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+struct Tree {
+    dir: u64,
+    leaves: u16,
+}
+
+/// Entry `k` of a tree's directory, read.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+struct Entry {
+    k: u16,
+    leaf: Leaf,
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
 
@@ -501,18 +517,18 @@ pub(super) fn plant<M: Memory>(store: &mut Store<M>, base: u64) -> u64 {
     dir
 }
 
-/// Puts `fresh` into leaf `k` of the tree at `dir`, entry `leaf` of its directory, which has room,
-/// at its entry `i`; returns where it went.
+/// Puts `fresh` into the leaf of `tree` read `at`, which has room, at its entry `i`; returns
+/// where it went.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
     requires
         old(store).wf(),
-        holds(old(store), dir as int, leaves as int, heads),
-        k < leaves,
-        is_entry(leaf, dir_bytes(old(store).owned(), dir as int), k as int),
-        leaf.count < MOST,
-        i <= leaf.count,
-        splits(heads, fresh.spec_key(), start(dir_bytes(old(store).owned(), dir as int), k as int) + i),
+        holds(old(store), tree.dir as int, tree.leaves as int, heads),
+        at.k < tree.leaves,
+        is_entry(at.leaf, dir_bytes(old(store).owned(), tree.dir as int), at.k as int),
+        at.leaf.count < MOST,
+        i <= at.leaf.count,
+        splits(heads, fresh.spec_key(), start(dir_bytes(old(store).owned(), tree.dir as int), at.k as int) + i),
         fresh.fits(Slot::Full),
     ensures
         final(store).wf(),
@@ -521,32 +537,24 @@ pub(super) fn plant<M: Memory>(store: &mut Store<M>, base: u64) -> u64 {
         final(store).nodes() == old(store).nodes(),
         forall|j: int| #[trigger] final(store).spec_record_at(j) == old(store).spec_record_at(j),
         forall|j: int| #[trigger] final(store).record_bytes(j) == old(store).record_bytes(j),
-        grew_tree(final(store), old(store), dir as int, leaves as int, leaves as int),
-        put_as(final(store), dir as int, leaves as int, heads, *fresh, r,
-            start(dir_bytes(old(store).owned(), dir as int), k as int) + i),
+        grew_tree(final(store), old(store), tree.dir as int, tree.leaves as int, tree.leaves as int),
+        put_as(final(store), tree.dir as int, tree.leaves as int, heads, *fresh, r,
+            start(dir_bytes(old(store).owned(), tree.dir as int), at.k as int) + i),
 ))]
-#[cfg_attr(
-    not(verus_keep_ghost),
-    expect(unused_variables, reason = "the leaf count is for the proofs")
-)]
-fn put_in<M: Memory>(
-    store: &mut Store<M>,
-    dir: u64,
-    leaves: u16,
-    k: u16,
-    leaf: Leaf,
-    i: u8,
-    fresh: &Head,
-) -> u64 {
+fn put_in<M: Memory>(store: &mut Store<M>, tree: Tree, at: Entry, i: u8, fresh: &Head) -> u64 {
+    let dir = tree.dir;
+    let k = at.k;
+    let leaf = at.leaf;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
+        let ghost leaves = tree.leaves;
         let ghost s0 = *store;
         let ghost d0 = dir_bytes(s0.owned(), dir as int);
         lemma_leaf_base(d0, k as int);
         lemma_in_page(MOST as int);
         assert forall|a: nat| leaf.base <= a < leaf.base + PAGE implies #[trigger] s0.owned().dom().contains(a) by {}
     }
-    let at = put_entry(store, (leaf.base, leaf.count), i, fresh);
+    let went = put_entry(store, (leaf.base, leaf.count), i, fresh);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost s1 = *store;
@@ -574,7 +582,7 @@ fn put_in<M: Memory>(
         lemma_put_in(&s0, &s1, store, (dir as int, leaves as int, k as int), heads, *fresh, i as int);
         lemma_grew_in_place(store, &s0, (dir as int, leaves as int, k as int));
     }
-    at
+    went
 }
 
 /// Copies the heads of the full leaf at `base` from `s` on to a page it takes, whose offset it
@@ -658,17 +666,17 @@ fn copy_tail<M: Memory>(store: &mut Store<M>, base: u64, s: u8) -> u64 {
     page
 }
 
-/// Splits the full leaf `k` of the tree at `dir`, entry `left` of its directory, at `s`: its heads
-/// from there on go to a new leaf after it, whose entry it returns.
+/// Splits the full leaf of `tree` read `at` at `s`: its heads from there on go to a new leaf
+/// after it, whose entry it returns.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
     requires
         old(store).wf(),
         old(store).spare() >= 1,
-        holds(old(store), dir as int, leaves as int, heads),
-        k < leaves < LEAVES,
-        is_entry(left, dir_bytes(old(store).owned(), dir as int), k as int),
-        left.count == MOST,
+        holds(old(store), tree.dir as int, tree.leaves as int, heads),
+        at.k < tree.leaves < LEAVES,
+        is_entry(at.leaf, dir_bytes(old(store).owned(), tree.dir as int), at.k as int),
+        at.leaf.count == MOST,
         1 <= s < MOST,
     ensures
         final(store).wf(),
@@ -677,22 +685,19 @@ fn copy_tail<M: Memory>(store: &mut Store<M>, base: u64, s: u8) -> u64 {
         final(store).nodes() == old(store).nodes(),
         forall|j: int| #[trigger] final(store).spec_record_at(j) == old(store).spec_record_at(j),
         forall|j: int| #[trigger] final(store).record_bytes(j) == old(store).record_bytes(j),
-        grew_tree(final(store), old(store), dir as int, leaves as int, leaves + 1),
-        holds(final(store), dir as int, leaves + 1, heads),
-        is_entry(Leaf { rank: left.rank, count: s, base: left.base }, dir_bytes(final(store).owned(), dir as int), k as int),
-        is_entry(r, dir_bytes(final(store).owned(), dir as int), k + 1),
+        grew_tree(final(store), old(store), tree.dir as int, tree.leaves as int, tree.leaves + 1),
+        holds(final(store), tree.dir as int, tree.leaves + 1, heads),
+        is_entry(Leaf { rank: at.leaf.rank, count: s, base: at.leaf.base }, dir_bytes(final(store).owned(), tree.dir as int), at.k as int),
+        is_entry(r, dir_bytes(final(store).owned(), tree.dir as int), at.k + 1),
         r.count == MOST - s,
-        start(dir_bytes(final(store).owned(), dir as int), k as int) == start(dir_bytes(old(store).owned(), dir as int), k as int),
-        start(dir_bytes(final(store).owned(), dir as int), k + 1) == start(dir_bytes(old(store).owned(), dir as int), k as int) + s,
+        start(dir_bytes(final(store).owned(), tree.dir as int), at.k as int) == start(dir_bytes(old(store).owned(), tree.dir as int), at.k as int),
+        start(dir_bytes(final(store).owned(), tree.dir as int), at.k + 1) == start(dir_bytes(old(store).owned(), tree.dir as int), at.k as int) + s,
 ))]
-fn split<M: Memory>(
-    store: &mut Store<M>,
-    dir: u64,
-    leaves: u16,
-    k: u16,
-    left: Leaf,
-    s: u8,
-) -> Leaf {
+fn split<M: Memory>(store: &mut Store<M>, tree: Tree, at: Entry, s: u8) -> Leaf {
+    let dir = tree.dir;
+    let leaves = tree.leaves;
+    let k = at.k;
+    let left = at.leaf;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost s0 = *store;
@@ -786,16 +791,16 @@ fn split<M: Memory>(
     right
 }
 
-/// Puts `fresh`, whose key ranks `rank`, into a leaf of its own after leaf `k` of the tree at
-/// `dir`; returns where it went, the first byte of a new page.
+/// Puts `fresh`, whose key ranks `rank`, into a leaf of its own after leaf `k` of `tree`; returns
+/// where it went, the first byte of a new page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
     requires
         old(store).wf(),
         old(store).spare() >= 1,
-        holds(old(store), dir as int, leaves as int, heads),
-        k < leaves < LEAVES,
-        splits(heads, fresh.spec_key(), start(dir_bytes(old(store).owned(), dir as int), k + 1)),
+        holds(old(store), tree.dir as int, tree.leaves as int, heads),
+        k < tree.leaves < LEAVES,
+        splits(heads, fresh.spec_key(), start(dir_bytes(old(store).owned(), tree.dir as int), k + 1)),
         fresh.fits(Slot::Full),
         rank == rank_of(fresh.spec_key()),
     ensures
@@ -805,18 +810,13 @@ fn split<M: Memory>(
         final(store).nodes() == old(store).nodes(),
         forall|j: int| #[trigger] final(store).spec_record_at(j) == old(store).spec_record_at(j),
         forall|j: int| #[trigger] final(store).record_bytes(j) == old(store).record_bytes(j),
-        grew_tree(final(store), old(store), dir as int, leaves as int, leaves + 1),
-        put_as(final(store), dir as int, leaves + 1, heads, *fresh, r,
-            start(dir_bytes(old(store).owned(), dir as int), k + 1)),
+        grew_tree(final(store), old(store), tree.dir as int, tree.leaves as int, tree.leaves + 1),
+        put_as(final(store), tree.dir as int, tree.leaves + 1, heads, *fresh, r,
+            start(dir_bytes(old(store).owned(), tree.dir as int), k + 1)),
 ))]
-fn own_leaf<M: Memory>(
-    store: &mut Store<M>,
-    dir: u64,
-    leaves: u16,
-    k: u16,
-    fresh: &Head,
-    rank: u32,
-) -> u64 {
+fn own_leaf<M: Memory>(store: &mut Store<M>, tree: Tree, k: u16, fresh: &Head, rank: u32) -> u64 {
+    let dir = tree.dir;
+    let leaves = tree.leaves;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost s0 = *store;
@@ -901,19 +901,19 @@ fn own_leaf<M: Memory>(
     at
 }
 
-/// Splits the full leaf `k` of the tree at `dir`, entry `left` of its directory, and puts `fresh`
-/// at its entry `i` into the half it falls in; returns where it went.
+/// Splits the full leaf of `tree` read `at`, and puts `fresh` at its entry `i` into the half it
+/// falls in; returns where it went.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
     requires
         old(store).wf(),
         old(store).spare() >= 1,
-        holds(old(store), dir as int, leaves as int, heads),
-        k < leaves < LEAVES,
-        is_entry(left, dir_bytes(old(store).owned(), dir as int), k as int),
-        left.count == MOST,
+        holds(old(store), tree.dir as int, tree.leaves as int, heads),
+        at.k < tree.leaves < LEAVES,
+        is_entry(at.leaf, dir_bytes(old(store).owned(), tree.dir as int), at.k as int),
+        at.leaf.count == MOST,
         i < MOST,
-        splits(heads, fresh.spec_key(), start(dir_bytes(old(store).owned(), dir as int), k as int) + i),
+        splits(heads, fresh.spec_key(), start(dir_bytes(old(store).owned(), tree.dir as int), at.k as int) + i),
         fresh.fits(Slot::Full),
     ensures
         final(store).wf(),
@@ -922,19 +922,15 @@ fn own_leaf<M: Memory>(
         final(store).nodes() == old(store).nodes(),
         forall|j: int| #[trigger] final(store).spec_record_at(j) == old(store).spec_record_at(j),
         forall|j: int| #[trigger] final(store).record_bytes(j) == old(store).record_bytes(j),
-        grew_tree(final(store), old(store), dir as int, leaves as int, leaves + 1),
-        put_as(final(store), dir as int, leaves + 1, heads, *fresh, r,
-            start(dir_bytes(old(store).owned(), dir as int), k as int) + i),
+        grew_tree(final(store), old(store), tree.dir as int, tree.leaves as int, tree.leaves + 1),
+        put_as(final(store), tree.dir as int, tree.leaves + 1, heads, *fresh, r,
+            start(dir_bytes(old(store).owned(), tree.dir as int), at.k as int) + i),
 ))]
-fn split_put<M: Memory>(
-    store: &mut Store<M>,
-    dir: u64,
-    leaves: u16,
-    k: u16,
-    left: Leaf,
-    i: u8,
-    fresh: &Head,
-) -> u64 {
+fn split_put<M: Memory>(store: &mut Store<M>, tree: Tree, at: Entry, i: u8, fresh: &Head) -> u64 {
+    let dir = tree.dir;
+    let leaves = tree.leaves;
+    let k = at.k;
+    let left = at.leaf;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost s0 = *store;
@@ -944,39 +940,53 @@ fn split_put<M: Memory>(
     let s = if k + 1 == leaves && i > HALF { i } else { HALF };
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(heads));
-    let right = split(store, dir, leaves, k, left, s);
+    let right = split(store, Tree { dir, leaves }, Entry { k, leaf: left }, s);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost s1 = *store;
         let ghost d1 = dir_bytes(s1.owned(), dir as int);
     }
-    let at = if i < s {
+    let went = if i < s {
+        let kept = Leaf {
+            rank: left.rank,
+            count: s,
+            base: left.base,
+        };
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
         put_in(
             store,
-            dir,
-            leaves + 1,
-            k,
-            Leaf {
-                rank: left.rank,
-                count: s,
-                base: left.base,
+            Tree {
+                dir,
+                leaves: leaves + 1,
             },
+            Entry { k, leaf: kept },
             i,
             fresh,
         )
     } else {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
-        put_in(store, dir, leaves + 1, k + 1, right, i - s, fresh)
+        put_in(
+            store,
+            Tree {
+                dir,
+                leaves: leaves + 1,
+            },
+            Entry {
+                k: k + 1,
+                leaf: right,
+            },
+            i - s,
+            fresh,
+        )
     };
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_grew_trans(store, &s1, &s0, dir as int, (leaves as int, leaves + 1, leaves + 1));
-        assert(put_as(store, dir as int, leaves + 1, heads, *fresh, at, f + i));
+        assert(put_as(store, dir as int, leaves + 1, heads, *fresh, went, f + i));
     }
-    at
+    went
 }
 
 /// Puts `fresh` into the tree at `dir` of `leaves` leaves where its key ranks, splitting its leaf
@@ -1008,6 +1018,7 @@ pub(super) fn put<M: Memory>(
     fresh: &Head,
 ) -> (u64, u16) {
     let rank = rank(fresh.key());
+    let tree = Tree { dir, leaves };
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(heads));
     let k = leaf_for(store, dir, leaves, rank);
@@ -1040,7 +1051,7 @@ pub(super) fn put<M: Memory>(
     if left.count < MOST {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
-        let at = put_in(store, dir, leaves, k, left, i, fresh);
+        let at = put_in(store, tree, Entry { k, leaf: left }, i, fresh);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_split_at(heads, fresh.spec_key(), f + i);
@@ -1059,7 +1070,16 @@ pub(super) fn put<M: Memory>(
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(heads));
-                let at = put_in(store, dir, leaves, k + 1, next, 0, fresh);
+                let at = put_in(
+                    store,
+                    tree,
+                    Entry {
+                        k: k + 1,
+                        leaf: next,
+                    },
+                    0,
+                    fresh,
+                );
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(f + left.count == start(d0, k + 1));
@@ -1071,7 +1091,7 @@ pub(super) fn put<M: Memory>(
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
-        let at = own_leaf(store, dir, leaves, k, fresh, rank);
+        let at = own_leaf(store, tree, k, fresh, rank);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(f + left.count == start(d0, k + 1));
@@ -1082,7 +1102,7 @@ pub(super) fn put<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(heads));
-    let at = split_put(store, dir, leaves, k, left, i, fresh);
+    let at = split_put(store, tree, Entry { k, leaf: left }, i, fresh);
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_split_at(heads, fresh.spec_key(), f + i);

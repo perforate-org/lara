@@ -623,24 +623,49 @@ pub(crate) proof fn lemma_split_leaf<M>(s0: &Store<M>, s1: &Store<M>, t: (int, i
             }
         }
     }
-    assert(s1.owns(dir, PAGE as int)) by {
-        assert forall|a: nat| dir <= a < dir + PAGE implies #[trigger] s1.owned().dom().contains(a) by {
-            assert(s0.owned().dom().contains(a));
-            if page <= a < page + PAGE {
-                assert(!s0.owned().contains_key(a));
-            }
+    assert forall|j: int| 0 <= j <= k implies #[trigger] leaf_base(d1, j) == leaf_base(d0, j) by {
+        if j < k {
+            assert(same_leaf(d1, j, d0, j));
         }
     }
-    assert forall|a: int| #[trigger] in_leaves(d1, leaves + 1, a)
-        implies in_leaves(d0, leaves, a) || page <= a < page + PAGE by {
-        let j = choose|j: int| 0 <= j < leaves + 1 && #[trigger] leaf_base(d1, j) <= a < leaf_base(d1, j) + PAGE;
+    assert forall|j: int| k + 1 < j <= leaves implies #[trigger] leaf_base(d1, j) == leaf_base(d0, j - 1) by {
+        assert(same_leaf(d1, j, d0, j - 1));
+    }
+    lemma_leaves_grown(s0, s1, (dir, leaves, k), page);
+}
+
+/// A tree whose leaves after `t.2` moved up one for a new leaf at `page` keeps its directory
+/// page, and its leaves are those it had or the new one.
+proof fn lemma_leaves_grown<M>(s0: &Store<M>, s1: &Store<M>, t: (int, int, int), page: int)
+    requires
+        owned(s0.owned(), t.0, PAGE as int),
+        grew_page(s1, s0, t.0, page),
+        0 <= t.2 < t.1,
+        leaf_base(dir_bytes(s1.owned(), t.0), t.2 + 1) == page,
+        forall|j: int| 0 <= j <= t.2
+            ==> #[trigger] leaf_base(dir_bytes(s1.owned(), t.0), j) == leaf_base(dir_bytes(s0.owned(), t.0), j),
+        forall|j: int| t.2 + 1 < j <= t.1
+            ==> #[trigger] leaf_base(dir_bytes(s1.owned(), t.0), j) == leaf_base(dir_bytes(s0.owned(), t.0), j - 1),
+    ensures
+        s1.owns(t.0, PAGE as int),
+        forall|a: int| #[trigger] in_leaves(dir_bytes(s1.owned(), t.0), t.1 + 1, a)
+            ==> in_leaves(dir_bytes(s0.owned(), t.0), t.1, a) || page <= a < page + PAGE,
+{
+    let dir = t.0;
+    let k = t.2;
+    let d0 = dir_bytes(s0.owned(), dir);
+    let d1 = dir_bytes(s1.owned(), dir);
+    assert forall|a: nat| dir <= a < dir + PAGE implies #[trigger] s1.owned().dom().contains(a) by {
+        assert(s0.owned().dom().contains(a));
+        if page <= a < page + PAGE {
+            assert(!s0.owned().contains_key(a));
+        }
+    }
+    assert forall|a: int| #[trigger] in_leaves(d1, t.1 + 1, a) implies in_leaves(d0, t.1, a) || page <= a < page + PAGE by {
+        let j = choose|j: int| 0 <= j < t.1 + 1 && #[trigger] leaf_base(d1, j) <= a < leaf_base(d1, j) + PAGE;
         if j != k + 1 {
             let o = if j < k + 1 { j } else { j - 1 };
-            if j < k {
-                assert(same_leaf(d1, j, d0, j));
-            } else if j > k + 1 {
-                assert(same_leaf(d1, j, d0, j - 1));
-            }
+            assert(leaf_base(d1, j) == leaf_base(d0, o));
             assert(leaf_base(d0, o) <= a < leaf_base(d0, o) + PAGE);
         }
     }
@@ -791,28 +816,14 @@ pub(crate) proof fn lemma_own_leaf<M>(s0: &Store<M>, s1: &Store<M>, t: (int, int
             }
         }
     }
-    assert(s1.owns(dir, PAGE as int)) by {
-        assert forall|a: nat| dir <= a < dir + PAGE implies #[trigger] s1.owned().dom().contains(a) by {
-            assert(s0.owned().dom().contains(a));
-            if page <= a < page + PAGE {
-                assert(!s0.owned().contains_key(a));
-            }
-        }
-    }
     lemma_tree_entry(d1, leaves + 1, k + 1, 0);
-    assert forall|a: int| #[trigger] in_leaves(d1, leaves + 1, a)
-        implies in_leaves(d0, leaves, a) || page <= a < page + PAGE by {
-        let j = choose|j: int| 0 <= j < leaves + 1 && #[trigger] leaf_base(d1, j) <= a < leaf_base(d1, j) + PAGE;
-        if j != k + 1 {
-            let o = if j < k + 1 { j } else { j - 1 };
-            if j <= k {
-                assert(same_leaf(d1, j, d0, j));
-            } else if j > k + 1 {
-                assert(same_leaf(d1, j, d0, j - 1));
-            }
-            assert(leaf_base(d0, o) <= a < leaf_base(d0, o) + PAGE);
-        }
+    assert forall|j: int| 0 <= j <= k implies #[trigger] leaf_base(d1, j) == leaf_base(d0, j) by {
+        assert(same_leaf(d1, j, d0, j));
     }
+    assert forall|j: int| k + 1 < j <= leaves implies #[trigger] leaf_base(d1, j) == leaf_base(d0, j - 1) by {
+        assert(same_leaf(d1, j, d0, j - 1));
+    }
+    lemma_leaves_grown(s0, s1, (dir, leaves, k), page);
 }
 
 /// A tree grown by a page grew.

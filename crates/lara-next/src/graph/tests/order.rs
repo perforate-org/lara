@@ -70,3 +70,26 @@ fn many_keys_grow_a_tree_of_leaves() {
         assert!(!g.contains_edge(other, label(id), hub));
     }
 }
+
+#[test]
+fn many_keys_on_one_node() {
+    let mut g = Graph::new(VecMemory::new()).unwrap();
+    let a = g.add_node().unwrap();
+    let b = g.add_node().unwrap();
+    let mut keys: u32 = 0;
+    let refused = (0..=u16::MAX).find_map(|l| {
+        for (from, to) in [(a, b), (b, a)] {
+            match g.add_edge(from, label(l), to) {
+                Ok(()) => keys += 1,
+                Err(e) => return Some((l, e)),
+            }
+        }
+        None
+    });
+    assert_eq!(refused.map(|(_, e)| e), Some(Error::TooManyKeys));
+    assert!(keys >= 512 * 168, "{keys}");
+    for l in (0..refused.unwrap().0).step_by(97) {
+        assert!(g.contains_edge(a, label(l), b));
+        assert!(g.contains_edge(b, label(l), a));
+    }
+}
