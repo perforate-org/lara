@@ -7,6 +7,7 @@
 //! is at that index; [`upper_bound`] the first whose target is above it, so the last such edge
 //! is just before. [`word`] reads the target the store holds at an offset of the graph's.
 
+use super::index;
 use crate::le;
 #[cfg(verus_keep_ghost)]
 use crate::le::u32_of;
@@ -34,7 +35,90 @@ pub(super) open spec fn run_ascending<M>(store: &Store<M>, at: int, count: int) 
         )
 }
 
+/// Target `k` of bytes read whole.
+spec fn word_at(bytes: Seq<u8>, k: int) -> u32 {
+    u32_of(seq![bytes[4 * k], bytes[4 * k + 1], bytes[4 * k + 2], bytes[4 * k + 3]])
+}
+
+/// Target `k` of bytes read whole from `at` is the one the store holds there.
+proof fn lemma_window<M>(store: &Store<M>, bytes: Seq<u8>, at: int, len: int, k: int)
+    requires
+        0 <= at,
+        0 <= k,
+        4 * k + 4 <= len <= bytes.len(),
+        bytes.subrange(0, len) == bytes_of(store.owned(), at as nat, len as nat),
+    ensures
+        word_at(bytes, k) == word_of(store, at + 4 * k),
+{
+    let read = bytes.subrange(0, len);
+    assert(read[4 * k] == bytes[4 * k] && read[4 * k + 1] == bytes[4 * k + 1]);
+    assert(read[4 * k + 2] == bytes[4 * k + 2] && read[4 * k + 3] == bytes[4 * k + 3]);
+    assert(bytes_of(store.owned(), (at + 4 * k) as nat, 4)
+        =~= seq![bytes[4 * k], bytes[4 * k + 1], bytes[4 * k + 2], bytes[4 * k + 3]]);
+}
+
 } // verus!
+
+/// How many targets a search narrows to by single reads before it reads them whole.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const WINDOW: u32 = 16;
+
+/// The bytes of [`WINDOW`] targets.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const WINDOW_BYTES: usize = 64;
+
+/// The `n` targets at `at`, read whole.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        n <= WINDOW,
+        store.owns(at as int, 4 * n),
+    ensures
+        forall|k: int| 0 <= k < n ==> #[trigger] word_at(r@, k) == word_of(store, at + 4 * k),
+))]
+#[inline]
+fn window<M: Memory>(store: &Store<M>, at: u64, n: u32) -> [u8; WINDOW_BYTES] {
+    let mut bytes = [0; WINDOW_BYTES];
+    let len = index(n) * 4;
+    if let Some(part) = bytes.get_mut(..len) {
+        store.read(at, part);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(bytes@.subrange(0, len as int) == part@);
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|k: int| 0 <= k < n implies #[trigger] word_at(bytes@, k) == word_of(store, at + 4 * k) by {
+            lemma_window(store, bytes@, at as int, len as int, k);
+        }
+    }
+    bytes
+}
+
+/// Target `k` of a window.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        k < WINDOW,
+    ensures
+        r == word_at(bytes@, k as int),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "in bounds, as Verus proves; the compiler drops the checks"
+)]
+#[inline]
+fn window_word(bytes: &[u8; WINDOW_BYTES], k: u32) -> u32 {
+    let at = index(k) * 4;
+    let word = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(word@ =~= seq![bytes@[4 * k], bytes@[4 * k + 1], bytes@[4 * k + 2], bytes@[4 * k + 3]]);
+    }
+    le::u32_from(word)
+}
 
 /// The `u32` at `at`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -78,7 +162,7 @@ pub(super) fn lower_bound<M: Memory>(store: &Store<M>, at: u64, count: u32, targ
             high < count ==> word_of(store, at + 4 * high) >= target,
         decreases high - low,
     ))]
-    while low < high {
+    while high - low > WINDOW {
         let mid = low + (high - low) / 2;
         if word(store, at + u64::from(mid) * 4) < target {
             #[cfg(verus_keep_ghost)]
@@ -92,7 +176,45 @@ pub(super) fn lower_bound<M: Memory>(store: &Store<M>, at: u64, count: u32, targ
             high = mid;
         }
     }
-    low
+    let n = high - low;
+    let from = at + u64::from(low) * 4;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|a: int| from <= a < from + 4 * n implies #[trigger] store.owned().dom().contains(a as nat) by {
+            assert(at <= a < at + 4 * count);
+        }
+    }
+    let bytes = window(store, from, n);
+    let mut k = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= n,
+            n == high - low,
+            n <= WINDOW,
+            low <= high <= count,
+            from == at + 4 * low,
+            forall|j: int| 0 <= j < n ==> #[trigger] word_at(bytes@, j) == word_of(store, from + 4 * j),
+            forall|j: int| 0 <= j < low + k ==> #[trigger] word_of(store, at + 4 * j) < target,
+            high < count ==> word_of(store, at + 4 * high) >= target,
+        decreases n - k,
+    ))]
+    while k < n {
+        if window_word(&bytes, k) >= target {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(word_at(bytes@, k as int) == word_of(store, from + 4 * k));
+                assert(from + 4 * k == at + 4 * (low + k));
+            }
+            return low + k;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(word_at(bytes@, k as int) == word_of(store, from + 4 * k));
+            assert(from + 4 * k == at + 4 * (low + k));
+        }
+        k += 1;
+    }
+    high
 }
 
 /// The first index of the ascending run of `count` targets at `at` whose target is above
@@ -122,7 +244,7 @@ pub(super) fn upper_bound<M: Memory>(store: &Store<M>, at: u64, count: u32, targ
             high < count ==> word_of(store, at + 4 * high) > target,
         decreases high - low,
     ))]
-    while low < high {
+    while high - low > WINDOW {
         let mid = low + (high - low) / 2;
         if word(store, at + u64::from(mid) * 4) <= target {
             #[cfg(verus_keep_ghost)]
@@ -136,5 +258,43 @@ pub(super) fn upper_bound<M: Memory>(store: &Store<M>, at: u64, count: u32, targ
             high = mid;
         }
     }
-    low
+    let n = high - low;
+    let from = at + u64::from(low) * 4;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|a: int| from <= a < from + 4 * n implies #[trigger] store.owned().dom().contains(a as nat) by {
+            assert(at <= a < at + 4 * count);
+        }
+    }
+    let bytes = window(store, from, n);
+    let mut k = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= n,
+            n == high - low,
+            n <= WINDOW,
+            low <= high <= count,
+            from == at + 4 * low,
+            forall|j: int| 0 <= j < n ==> #[trigger] word_at(bytes@, j) == word_of(store, from + 4 * j),
+            forall|j: int| 0 <= j < low + k ==> #[trigger] word_of(store, at + 4 * j) <= target,
+            high < count ==> word_of(store, at + 4 * high) > target,
+        decreases n - k,
+    ))]
+    while k < n {
+        if window_word(&bytes, k) > target {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(word_at(bytes@, k as int) == word_of(store, from + 4 * k));
+                assert(from + 4 * k == at + 4 * (low + k));
+            }
+            return low + k;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(word_at(bytes@, k as int) == word_of(store, from + 4 * k));
+            assert(from + 4 * k == at + 4 * (low + k));
+        }
+        k += 1;
+    }
+    high
 }
