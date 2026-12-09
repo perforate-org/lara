@@ -5,7 +5,8 @@
 use super::model::*;
 use super::{Change, Graph};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::{Head, Want};
+use crate::bucket::Head;
+use crate::bucket::Want;
 use crate::edge::{Direction, Key, Label, NodeId};
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
@@ -241,7 +242,7 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(w));
-            let found = bucket.find_from(&self.store, hint, other.index());
+            let found = bucket.find_from(&self.store, hint, (other.index(), Want::Target));
             let Some(spot) = found else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -257,7 +258,7 @@ impl<M: Memory> Graph<M> {
                 assert(bucket.edges_in(&self.store, w).len() > 0);
             }
             #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(key));
+            proof_with!(Ghost(n), Ghost(key), Ghost((n, key, spot)));
             let edited = self.apply(bucket, spot, Change::Remove(width));
             bucket = edited;
             hint = spot.earlier();

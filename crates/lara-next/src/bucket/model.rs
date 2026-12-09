@@ -6,7 +6,7 @@ use super::array::{array_edges, array_ok, extent_set, lemma_array_frame};
 use super::head::FULL;
 use super::hub::{
     hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_owned,
-    lemma_hub_wide, lemma_spot_in, spot_edge,
+    lemma_hub_wide, lemma_spot_in, lemma_spot_kept, spot_edge,
 };
 use super::{
     Bucket, Held, Place, Slot, Spot, Tier, changed, in_place, kept_but, lemma_changed,
@@ -454,12 +454,24 @@ impl Bucket {
             self.set_in(after) == self.set_in(before),
             self.edges_in(after, width) == self.edges_in(before, width),
             self.roomy_in(after) == self.roomy_in(before),
+            forall|s: Spot| #[trigger] self.spot_in(before, s, width) ==> self.spot_in(after, s, width)
+                && self.edge_in(after, s, width) == self.edge_in(before, s, width),
     {
         assert forall|x: nat| #[trigger] bucket_set(before, self).contains(x)
             implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
             assert(self.set_in(before).contains(x));
         }
         lemma_bucket_frame(after, before, node, self, width);
+        assert forall|s: Spot| #[trigger] self.spot_in(before, s, width) implies self.spot_in(after, s, width)
+            && self.edge_in(after, s, width) == self.edge_in(before, s, width) by {
+            if self.head_of().tier is Hub {
+                assert forall|x: nat| #[trigger] hub_set(before, self.head_of()).contains(x)
+                    implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+                    assert(bucket_set(before, self).contains(x));
+                }
+                lemma_spot_kept(after, before, self.head_of(), s, width.size() as int);
+            }
+        }
     }
 
     /// A bucket whose head holds what a right one's did, moved to a place apart from that one's

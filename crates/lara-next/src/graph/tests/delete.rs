@@ -204,3 +204,34 @@ fn a_hub_deleted_in_steps() {
     assert_eq!(g.add_edge(hub, label(0), others[1]), Err(Error::Deleted));
     assert_eq!(g.node_state(node(9999)), Err(Error::UnknownNode));
 }
+
+/// A hub of parallel edges of differing values, in runs across leaves with tails, deleted in
+/// steps: each step takes just its budget, the same edges at both ends.
+#[test]
+fn parallel_runs_of_a_hub_deleted_in_steps() {
+    let mut g = Graph::new(VecMemory::new()).unwrap();
+    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
+    let s = g.add_node().unwrap();
+    let ts: Vec<NodeId> = (0..40).map(|_| g.add_node().unwrap()).collect();
+    let mut rng = Rng(33);
+    for round in 0..20_000_u64 {
+        let t = ts[usize::try_from(rng.below(40)).unwrap()];
+        g.add_edge_with(s, label(1), t, &round.to_le_bytes())
+            .unwrap();
+    }
+    g.begin_delete(s).unwrap();
+    let mut left = 20_000_u32;
+    loop {
+        let budget = u32::try_from(rng.below(700)).unwrap() + 1;
+        let done = g.delete_step(s, budget).unwrap() == Progress::Done;
+        left = left.saturating_sub(budget);
+        assert_eq!(g.degree(s, label(1), Direction::Out), left);
+        let [out, into] = both_halves(&g, s, &ts);
+        assert_eq!(out, into);
+        if done {
+            break;
+        }
+    }
+    assert_eq!(left, 0);
+    assert_eq!(g.node_state(s), Ok(NodeState::Deleted));
+}

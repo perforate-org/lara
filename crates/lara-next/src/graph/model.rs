@@ -1,7 +1,7 @@
 //! The graph's model: every node's heads, each bucket right and apart from the others, and the
 //! edges the out-buckets hold the same as those the in-buckets hold.
 
-use crate::bucket::{Bucket, FULL, Head, Held, Place, changed, in_place, sits, stored};
+use crate::bucket::{Bucket, FULL, Head, Held, Place, Spot, changed, in_place, sits, stored};
 use crate::edge::{Direction, Key, Label, MAX_WIDTH, Width};
 use crate::labels::Labels;
 use crate::node::NodeState;
@@ -637,6 +637,35 @@ pub(super) open spec fn kept_at<M>(after: &Store<M>, before: &Store<M>, labels: 
     &&& half_at(after, labels, edit(heads, e.0, e.1, e.2), Direction::In, m, j) == half_at(before, labels, heads, Direction::In, m, j)
 }
 
+/// Every spot of bucket `b`, with values of `width` bytes, is one in `after` too, at the same
+/// edge.
+pub(super) open spec fn spots_kept<M>(after: &Store<M>, before: &Store<M>, b: Bucket, width: Width) -> bool {
+    forall|s: Spot| #[trigger] b.spot_in(before, s, width)
+        ==> b.spot_in(after, s, width) && b.edge_in(after, s, width) == b.edge_in(before, s, width)
+}
+
+/// When the edited bucket, node `edited.0`'s of key `edited.1`, is not node `keep.0`'s of key
+/// `keep.1`, the edit keeps that bucket, and spot `keep.2` in it, at the same edge.
+pub(super) open spec fn kept_spot<M>(
+    after: &Store<M>,
+    before: &Store<M>,
+    labels: &Labels,
+    heads: (Seq<Seq<Head>>, Seq<Seq<Head>>),
+    edited: (int, Key),
+    keep: (int, Key, Spot),
+) -> bool {
+    let (m, k, s) = (keep.0, keep.1, keep.2);
+    let b = bucket_at(before, heads.1, m, key_at(heads.1, m, k));
+    let w = labels.width_of(k.label_of());
+    has_key(heads.1, m, k) && !(m == edited.0 && k == edited.1) && b.spot_in(before, s, w) ==> {
+        &&& has_key(heads.0, m, k)
+        &&& key_at(heads.0, m, k) == key_at(heads.1, m, k)
+        &&& bucket_at(after, heads.0, m, key_at(heads.0, m, k)) == b
+        &&& b.spot_in(after, s, w)
+        &&& b.edge_in(after, s, w) == b.edge_in(before, s, w)
+    }
+}
+
 /// An edit of node `n`'s bucket `i` where it was keeps every node's places and lists.
 proof fn lemma_edit_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket, r: Set<nat>)
     requires
@@ -681,6 +710,7 @@ proof fn lemma_other_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Label
         bucket_at(before, heads, at.2, at.3).edges_in(after, width_at(labels, heads, at.2, at.3))
             == bucket_at(before, heads, at.2, at.3).edges_in(before, width_at(labels, heads, at.2, at.3)),
         bucket_at(before, heads, at.2, at.3).roomy_in(after) == bucket_at(before, heads, at.2, at.3).roomy_in(before),
+        spots_kept(after, before, bucket_at(before, heads, at.2, at.3), width_at(labels, heads, at.2, at.3)),
 {
     let (n, i, m, j) = (at.0, at.1, at.2, at.3);
     let bm = bucket_at(before, heads, m, j);
@@ -726,6 +756,45 @@ proof fn lemma_other_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Label
     bm.lemma_frame(after, before, m, w);
 }
 
+/// An edit of node `at.0`'s bucket `at.1` keeps any other bucket's spot ([`kept_spot`]).
+pub(super) proof fn lemma_kept_spot<M>(
+    after: &Store<M>,
+    before: &Store<M>,
+    labels: &Labels,
+    heads: Seq<Seq<Head>>,
+    at: (int, int),
+    b: Bucket,
+    keep: (int, Key, Spot),
+)
+    requires
+        sound(before, labels, heads),
+        sound(after, labels, edit(heads, at.0, at.1, b.head_of())),
+        is_at(heads, at.0, at.1),
+        edit(heads, at.0, at.1, b.head_of())[at.0][at.1].spec_key() == heads[at.0][at.1].spec_key(),
+        forall|m: int, j: int| is_at(heads, m, j) && !(m == at.0 && j == at.1) ==> {
+            &&& #[trigger] bucket_at(after, edit(heads, at.0, at.1, b.head_of()), m, j) == bucket_at(before, heads, m, j)
+            &&& edit(heads, at.0, at.1, b.head_of())[m][j] == heads[m][j]
+            &&& spots_kept(after, before, bucket_at(before, heads, m, j), width_at(labels, heads, m, j))
+        },
+    ensures
+        kept_spot(after, before, labels, (edit(heads, at.0, at.1, b.head_of()), heads), (at.0, heads[at.0][at.1].spec_key()), keep),
+{
+    let hs = edit(heads, at.0, at.1, b.head_of());
+    let (m, k, s) = (keep.0, keep.1, keep.2);
+    if has_key(heads, m, k) && !(m == at.0 && k == heads[at.0][at.1].spec_key()) {
+        let j = key_at(heads, m, k);
+        assert(is_at(heads, m, j) && heads[m][j].spec_key() == k);
+        assert(!(m == at.0 && j == at.1));
+        assert(hs[m][j] == heads[m][j]);
+        assert(hs.len() == heads.len() && hs[m].len() == heads[m].len());
+        assert(is_at(hs, m, j));
+        lemma_key_at(after, labels, hs, m, j);
+        assert(node_ok(before, labels, heads, m));
+        assert(entry_ok(before, labels, m, heads[m], j));
+        assert(width_at(labels, heads, m, j) == labels.width_of(k.label_of()));
+    }
+}
+
 /// Editing node `n`'s bucket `i` where it was, within the bytes it takes, keeps the graph sound
 /// with the bucket's new head, and every other bucket as it was.
 pub(super) proof fn lemma_edit<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket)
@@ -741,6 +810,7 @@ pub(super) proof fn lemma_edit<M>(after: &Store<M>, before: &Store<M>, labels: &
         forall|m: int, j: int| is_at(heads, m, j) && !(m == n && j == i) ==> {
             &&& #[trigger] bucket_at(after, edit(heads, n, i, b.head_of()), m, j) == bucket_at(before, heads, m, j)
             &&& edit(heads, n, i, b.head_of())[m][j] == heads[m][j]
+            &&& spots_kept(after, before, bucket_at(before, heads, m, j), width_at(labels, heads, m, j))
         },
         forall|d: Direction| #[trigger] half(after, labels, edit(heads, n, i, b.head_of()), d).add(half_at(before, labels, heads, d, n, i))
             == half(before, labels, heads, d).add(half_at(after, labels, edit(heads, n, i, b.head_of()), d, n, i)),
@@ -782,6 +852,7 @@ pub(super) proof fn lemma_grow<M>(after: &Store<M>, before: &Store<M>, labels: &
             &&& #[trigger] bucket_at(after, edit(heads, at.0, at.1, b.head_of()), m, j) == bucket_at(before, heads, m, j)
             &&& edit(heads, at.0, at.1, b.head_of())[m][j] == heads[m][j]
             &&& bucket_at(before, heads, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
+            &&& spots_kept(after, before, bucket_at(before, heads, m, j), width_at(labels, heads, m, j))
         },
         forall|m: int| 0 <= m < heads.len() && m != at.0 ==> #[trigger] places(after, m) == places(before, m)
             && after.record_bytes(m) == before.record_bytes(m),
@@ -801,7 +872,8 @@ pub(super) proof fn lemma_grow<M>(after: &Store<M>, before: &Store<M>, labels: &
         lemma_other_kept(after, before, labels, heads, (n, i, m, j), b, r);
     }
     assert forall|m: int, j: int| is_at(heads, m, j) && !(m == n && j == i) implies
-        #[trigger] bucket_at(before, heads, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before) by {
+        #[trigger] bucket_at(before, heads, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
+            && spots_kept(after, before, bucket_at(before, heads, m, j), width_at(labels, heads, m, j)) by {
         lemma_other_kept(after, before, labels, heads, (n, i, m, j), b, r);
     }
     assert forall|m: int, j: int| is_at(heads, m, j) && !(m == n && j == i) implies {
@@ -1424,6 +1496,7 @@ proof fn lemma_took_stays<M>(after: &Store<M>, before: &Store<M>, labels: &Label
             &&& #[trigger] bucket_at(after, edit(heads, at.0, at.1, b.head_of()), m, j) == bucket_at(before, heads, m, j)
             &&& edit(heads, at.0, at.1, b.head_of())[m][j] == heads[m][j]
             &&& bucket_at(before, heads, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
+            &&& spots_kept(after, before, bucket_at(before, heads, m, j), width_at(labels, heads, m, j))
         },
         edit(heads, at.0, at.1, b.head_of())[at.0][at.1].spec_key() == heads[at.0][at.1].spec_key(),
     ensures
@@ -1498,6 +1571,7 @@ pub(super) proof fn lemma_took<M>(after: &Store<M>, before: &Store<M>, labels: &
             &&& #[trigger] bucket_at(after, edit(heads, at.0, at.1, b.head_of()), m, j) == bucket_at(before, heads, m, j)
             &&& edit(heads, at.0, at.1, b.head_of())[m][j] == heads[m][j]
             &&& bucket_at(before, heads, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
+            &&& spots_kept(after, before, bucket_at(before, heads, m, j), width_at(labels, heads, m, j))
         },
         forall|m: int| 0 <= m < heads.len() && m != at.0 ==> #[trigger] places(after, m) == places(before, m)
             && after.record_bytes(m) == before.record_bytes(m),

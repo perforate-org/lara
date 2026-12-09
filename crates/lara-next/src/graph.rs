@@ -948,7 +948,7 @@ impl<M: Memory> Graph<M> {
             assert(edge_of(s, kout, e) == x);
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(s), Ghost(kout));
+        proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
         self.apply(out, spot, change);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -992,7 +992,7 @@ impl<M: Memory> Graph<M> {
             assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(t), Ghost(kin));
+        proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
         self.apply(into, spot, change);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1075,7 +1075,7 @@ impl<M: Memory> Graph<M> {
 
     /// Applies `change` to the edge at `spot` of `bucket`, node `node`'s bucket of `key`,
     /// returning the bucket as it is after.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>, Ghost(keep): Ghost<(int, Key, Spot)>
         requires
             sound(&old(self).store, &old(self).labels, old(self).heads@),
             old(self).scratch.ready(),
@@ -1105,6 +1105,7 @@ impl<M: Memory> Graph<M> {
                 == bucket.edges_in(&old(self).store, old(self).labels.width_of(key.label_of())).len(),
             change is Remove ==> (spot.earlier_of() matches Some(s)
                 ==> r.spot_in(&final(self).store, s, old(self).labels.width_of(key.label_of()))),
+            kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
     #[inline]
     fn apply(&mut self, bucket: Bucket, spot: Spot, change: Change<'_>) -> Bucket {
@@ -1150,6 +1151,8 @@ impl<M: Memory> Graph<M> {
                 }
             }
             lemma_key_at(&self.store, &self.labels, self.heads@, node, i);
+            lemma_edit(&self.store, &s0, &self.labels, h0, node, i, bucket);
+            lemma_kept_spot(&self.store, &s0, &self.labels, h0, (node, i), bucket, keep);
         }
         bucket
     }
@@ -1730,3 +1733,4 @@ mod delete;
 mod model;
 #[cfg(test)]
 mod tests;
+mod unlink;

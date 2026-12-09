@@ -892,22 +892,23 @@ impl Bucket {
         }
     }
 
-    /// Where an edge to `target` is, trying `hint` first: after removing the edge at a spot, the
-    /// one before it is often the next to the same target.
+    /// Where an edge `sought.1` admits to `sought.0` is, trying `hint` first: after removing the edge
+    /// at a spot, the one before it is often the next to the same target.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             store.wf(),
             self.ok(store, node, width),
             hint matches Some(s) ==> self.spot_in(store, s, width),
+            sought.1.wide(width.size() as int),
         ensures
             match r {
                 Some(spot) => {
                     &&& self.spot_in(store, spot, width)
-                    &&& self.edge_in(store, spot, width).0 == target
+                    &&& sought.1.admits(self.edge_in(store, spot, width), sought.0)
                     &&& self.edges_in(store, width).contains(self.edge_in(store, spot, width))
                 },
                 None => forall|k: int| 0 <= k < self.edges_in(store, width).len()
-                    ==> !Want::Target.admits(#[trigger] self.edges_in(store, width)[k], target),
+                    ==> !sought.1.admits(#[trigger] self.edges_in(store, width)[k], sought.0),
             },
     ))]
     #[inline]
@@ -915,13 +916,15 @@ impl Bucket {
         &self,
         store: &Store<M>,
         hint: Option<Spot>,
-        target: u32,
+        sought: (u32, Want<'_>),
     ) -> Option<Spot> {
+        let target = sought.0;
+        let want = sought.1;
         if let Some(spot) = hint {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(width));
-            let here = self.target_at(store, spot);
-            if here == target {
+            let held = self.holds_at(store, spot, target, want);
+            if held {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_spot(store, node, spot, width);
@@ -931,7 +934,51 @@ impl Bucket {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(width));
-        self.find(store, target, Want::Target)
+        self.find(store, target, want)
+    }
+
+    /// Whether `want` admits the edge at `spot` to `target`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            self.ok(store, node, width),
+            self.spot_in(store, spot, width),
+            want.wide(width.size() as int),
+        ensures
+            r == want.admits(self.edge_in(store, spot, width), target),
+    ))]
+    #[inline]
+    fn holds_at<M: Memory>(
+        &self,
+        store: &Store<M>,
+        spot: Spot,
+        target: u32,
+        want: Want<'_>,
+    ) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let here = self.target_at(store, spot);
+        if here != target {
+            return false;
+        }
+        match want {
+            Want::Target => true,
+            Want::Edge(value) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_model(store, node, width);
+                    assert(width.size() <= MAX_WIDTH);
+                }
+                let mut room = [0; MAX_VALUE];
+                let Some(got) = room.get_mut(..value.len()) else {
+                    return false;
+                };
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(width));
+                self.read(store, spot, got);
+                same(got, value)
+            }
+        }
     }
 
     /// The target of the edge at `spot`.
