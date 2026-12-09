@@ -2,10 +2,10 @@
 //!
 //! # Proof
 //!
-//! Checked by Verus (`just verus-next`): [`lower_bound`] returns the first index of an ascending
-//! run whose target is not below the one sought, so an edge to that target, if the run has one,
-//! is at that index; [`upper_bound`] the first whose target is above it, so the last such edge
-//! is just before. [`word`] reads the target the store holds at an offset of the graph's.
+//! Checked by Verus (`just verus-next`): [`search`] for [`Bound::Lower`] returns the first index
+//! of an ascending run whose target is not below the one sought, so an edge to that target, if
+//! the run has one, is at that index; for [`Bound::Upper`] the first whose target is above it,
+//! so the last such edge is just before. [`word`] reads the target the store holds at an offset of the graph's.
 
 use super::index;
 use crate::le;
@@ -138,7 +138,7 @@ pub(super) fn word<M: Memory>(store: &Store<M>, at: u64) -> u32 {
 /// Which end of the targets equal to one sought a search finds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
-enum Bound {
+pub(super) enum Bound {
     /// The first not below it.
     Lower,
     /// The first above it.
@@ -149,7 +149,7 @@ enum Bound {
 verus! {
 
 /// A target `word` comes before the bound of `target`.
-spec fn before(bound: Bound, word: u32, target: u32) -> bool {
+pub(super) open spec fn before(bound: Bound, word: u32, target: u32) -> bool {
     match bound {
         Bound::Lower => word < target,
         Bound::Upper => word <= target,
@@ -189,7 +189,13 @@ impl Bound {
         r < count ==> !before(bound, word_of(store, at + 4 * r), target),
 ))]
 #[inline]
-fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32, bound: Bound) -> u32 {
+pub(super) fn search<M: Memory>(
+    store: &Store<M>,
+    at: u64,
+    count: u32,
+    target: u32,
+    bound: Bound,
+) -> u32 {
     let (mut low, mut high) = (0, count);
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -251,42 +257,4 @@ fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32, bound: 
         k += 1;
     }
     high
-}
-
-/// The first index of the ascending run of `count` targets at `at` whose target is not below
-/// `target`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        store.wf(),
-        store.owns(at as int, 4 * count),
-        at + 4 * count <= u64::MAX,
-        run_ascending(store, at as int, count as int),
-    ensures
-        r <= count,
-        forall|k: int| 0 <= k < r ==> #[trigger] word_of(store, at + 4 * k) < target,
-        r < count ==> word_of(store, at + 4 * r) >= target,
-))]
-#[inline]
-pub(super) fn lower_bound<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
-    search(store, at, count, target, Bound::Lower)
-}
-
-/// The first index of the ascending run of `count` targets at `at` whose target is above
-/// `target`: just past the last edge to it, if the run has one.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        store.wf(),
-        store.owns(at as int, 4 * count),
-        at + 4 * count <= u64::MAX,
-        run_ascending(store, at as int, count as int),
-    ensures
-        r <= count,
-        forall|k: int| 0 <= k < r ==> #[trigger] word_of(store, at + 4 * k) <= target,
-        r < count ==> word_of(store, at + 4 * r) > target,
-))]
-#[inline]
-pub(super) fn upper_bound<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
-    search(store, at, count, target, Bound::Upper)
 }

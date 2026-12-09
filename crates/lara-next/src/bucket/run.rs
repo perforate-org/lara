@@ -12,7 +12,7 @@
 use super::SCRATCH;
 #[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
-use super::search::{lower_bound, upper_bound, word};
+use super::search::{Bound, search, word};
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
 use super::{MAX_VALUE, Scratch, index, same, shift};
@@ -758,7 +758,7 @@ pub(super) fn position_for<M: Memory>(store: &Store<M>, at: u64, count: u32, tar
         }
         return k;
     }
-    let r = lower_bound(store, at, count, target);
+    let r = search(store, at, count, target, Bound::Lower);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall|j: int| 0 <= j < r implies #[trigger] word_of(store, at + 4 * j) <= target by {
@@ -1428,7 +1428,7 @@ pub(super) fn find_edge<M: Memory>(
     value: &[u8],
 ) -> Option<u32> {
     // From the last edge to the target back: removing it moves the fewest after it.
-    let high = upper_bound(store, arrays.0, count, target);
+    let high = search(store, arrays.0, count, target, Bound::Upper);
     let w = value.len();
     let mut room = [0; MAX_VALUE];
     let got = room.get_mut(..w)?;
@@ -1526,7 +1526,7 @@ pub(super) fn find<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32
         return if k < count { Some(k) } else { None };
     }
     // The last edge to the target: removing it moves the fewest after it.
-    let i = upper_bound(store, at, count, target);
+    let i = search(store, at, count, target, Bound::Upper);
     if i > 0 && word(store, at + u64::from(i - 1) * 4) == target {
         Some(i - 1)
     } else {
