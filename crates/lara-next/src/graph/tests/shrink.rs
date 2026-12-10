@@ -289,3 +289,33 @@ fn emptied_buckets_leave_the_tree() {
         assert_eq!(g.contains_edge(a, label(l), b), l >= 3000 && l % 2 == 0);
     }
 }
+
+/// Nodes whose trees gain a leaf for one head, past their full last leaves, give the leaves'
+/// pages back once the heads leave: each is taken again by the next.
+#[test]
+fn leaves_of_one_give_their_pages_back() {
+    const PAIRS: u32 = 100;
+    let (mut g, memory) = watched();
+    for _ in 0..2 * (PAIRS + 1) {
+        g.add_node().unwrap();
+    }
+    // Two full leaves each.
+    for i in 0..=PAIRS {
+        for l in 2..342 {
+            g.add_edge(node(2 * i), label(l), node(2 * i + 1)).unwrap();
+        }
+    }
+    // The label table grows, and a page is set free, before the rounds.
+    let (c, d) = (node(2 * PAIRS), node(2 * PAIRS + 1));
+    g.add_edge(c, label(400), d).unwrap();
+    assert!(g.remove_edge(c, label(400), d));
+    let before = memory.size();
+    for i in 0..PAIRS {
+        let (a, b) = (node(2 * i), node(2 * i + 1));
+        g.add_edge(a, label(400), b).unwrap();
+        assert!(g.remove_edge(a, label(400), b));
+        assert!(g.contains_edge(a, label(341), b));
+        assert!(!g.contains_edge(a, label(400), b));
+    }
+    assert_eq!(memory.size(), before);
+}

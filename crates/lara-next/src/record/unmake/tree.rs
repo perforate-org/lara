@@ -19,8 +19,8 @@ use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Record {
-    /// Drops the head of `key`, head `p` of the node's `heads`, from the node's tree, when its leaf
-    /// holds another, and returns whether it did.
+    /// Drops the head of `key`, head `p` of the node's `heads`, from the node's tree, unless it is
+    /// the tree's only one, and returns whether it did.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>, Ghost(p): Ghost<int>
         requires
             old(store).wf(),
@@ -58,10 +58,9 @@ impl Record {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads), Ghost(p));
-        let taken = tree::take::take(store, dir, leaves, extent::rank(key));
-        if !taken {
+        let Some(left) = tree::take::take(store, dir, leaves, extent::rank(key)) else {
             return false;
-        }
+        };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s1 = *store;
@@ -77,18 +76,18 @@ impl Record {
         proof! {
             assert(shrunk.read_from(store));
         }
-        shrunk.save_tree(store, total - 1, dir, leaves);
+        shrunk.save_tree(store, total - 1, dir, left);
         #[cfg(verus_keep_ghost)]
         proof! {
             let later = heads.remove(p);
             let after = store.record_bytes(node);
-            tree::lemma_holds_same(store, &s1, dir as int, leaves as int, later);
+            tree::lemma_holds_same(store, &s1, dir as int, left as int, later);
             tree::lemma_tree_unmade(&s0, store, labels, node, heads, p);
             assert(kept_apart(store.owned(), s0.owned(), rb));
             assert(fresh_list(store.owned(), after, s0.owned(), rb)) by {
                 assert forall|a: int| #[trigger] in_list(store.owned(), after, a)
                     implies in_list(s0.owned(), rb, a) || !s0.owned().contains_key(a as nat) by {
-                    assert(tree::in_tree(s1.owned(), dir as int, leaves as int, a));
+                    assert(tree::in_tree(s1.owned(), dir as int, left as int, a));
                 }
             }
             assert(unmade_as(store, &s0, labels, node, heads, (p, later)));
