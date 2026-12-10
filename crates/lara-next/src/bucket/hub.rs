@@ -41,6 +41,7 @@ mod join;
 mod joined;
 #[cfg(verus_keep_ghost)]
 mod lift;
+pub(super) mod lone;
 #[cfg(verus_keep_ghost)]
 mod model;
 #[cfg(verus_keep_ghost)]
@@ -114,6 +115,8 @@ pub(super) use held::{
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use lift::*;
+#[cfg(verus_keep_ghost)]
+pub(super) use lone::{lone_hub, lone_merged};
 #[cfg(verus_keep_ghost)]
 use model::*;
 #[cfg(verus_keep_ghost)]

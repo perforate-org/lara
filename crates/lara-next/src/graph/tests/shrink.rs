@@ -108,3 +108,17 @@ fn emptied_hub_leaves_are_taken_again_in_reverse() {
     });
     assert!(second <= first, "{first} then {second}");
 }
+
+#[test]
+fn emptied_hubs_move_back_and_give_their_pages() {
+    let (first, last) = rounds(300, |g, u, v| assert!(g.remove_edge(u, label(1), v)));
+    assert_eq!(first, last);
+}
+
+#[test]
+fn hubs_emptied_between_move_back_and_give_their_pages() {
+    let (first, last) = rounds(300, |g, u, v| {
+        assert_eq!(g.remove_edges_between(u, label(1), v), 1);
+    });
+    assert_eq!(first, last);
+}
