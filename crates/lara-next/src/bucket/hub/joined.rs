@@ -18,51 +18,6 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Entries `k + 1` to `n` of the directory at `d` moved one down (`moved`), and the header
-/// rewritten to count `n - 1` (`after`): the directory no longer lists entry `k`, and only its
-/// page changed.
-pub(super) proof fn lemma_entry_removed<M>(after: &Store<M>, before: &Store<M>, d: int, at: (int, int), moved: Map<nat, u8>, word: u32)
-    requires
-        page_ok(before, d),
-        0 <= at.0 < at.1 <= DIRECTORY_MAX,
-        count_of(word_of(before, d)) == at.1,
-        moved == placed_map(before.owned(), entry_spec(d, at.0),
-            bytes_of(before.owned(), entry_spec(d, at.0 + 1) as nat, (ENTRY * (at.1 - at.0 - 1)) as nat)),
-        after.owned() == placed_map(moved, d, u32_bytes(word)),
-        count_of(word) == at.1 - 1,
-    ensures
-        table(after, d) == table(before, d).remove(at.0),
-        only_page(after, before, d),
-{
-    let (k, n) = at;
-    let m0 = before.owned();
-    let a = entry_spec(d, k);
-    let data = bytes_of(m0, entry_spec(d, k + 1) as nat, (ENTRY * (n - k - 1)) as nat);
-    lemma_header_written(after, moved, d, word);
-    crate::store::le::lemma_u32();
-    assert(u32_bytes(word).len() == 4);
-    lemma_entry_place(d, n - 1);
-    lemma_entry_place(d, k);
-    assert(after.owned().dom() =~= m0.dom());
-    assert forall|x: nat| #[trigger] m0.contains_key(x) && !(d <= x < d + PAGE) implies after.owned()[x] == m0[x] by {
-        assert(moved[x] == m0[x]);
-    }
-    assert forall|i: int| 0 <= i < n - 1 implies #[trigger] entry_in(after, d, i) == table(before, d).remove(k)[i] by {
-        let x = entry_spec(d, i);
-        lemma_entry_place(d, i);
-        lemma_outside(moved, d, u32_bytes(word), x, ENTRY as int);
-        if i < k {
-            lemma_outside(m0, a, data, x, ENTRY as int);
-        } else {
-            lemma_entry_place(d, i + 1);
-            lemma_inside(m0, a, data, ENTRY * (i - k), ENTRY as int);
-            assert(data.subrange(ENTRY * (i - k), ENTRY * (i - k) + ENTRY)
-                =~= bytes_of(m0, entry_spec(d, i + 1) as nat, ENTRY as nat));
-        }
-    }
-    assert(table(after, d) =~= table(before, d).remove(k));
-}
-
 /// Removing entry `l` of sequence `r` removes it from the flattening at `r`'s start plus `l`.
 pub(in crate::bucket) proof fn lemma_flat_remove<A>(ts: Seq<Seq<A>>, r: int, l: int)
     requires

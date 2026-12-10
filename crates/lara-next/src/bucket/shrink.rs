@@ -14,7 +14,10 @@
 use super::ARRAY_MAX;
 #[cfg(verus_keep_ghost)]
 use super::array::{array_edges, arrays_of, lemma_arrays};
+#[cfg(verus_keep_ghost)]
+use super::changed;
 use super::hub::lone;
+use super::hub::lone::Stature;
 #[cfg(verus_keep_ghost)]
 use super::hub::{leaf_cap_of, lemma_hub_owned, lemma_leaf, lone_hub};
 #[cfg(verus_keep_ghost)]
@@ -154,14 +157,31 @@ impl Bucket {
             Tier::Hub { count, .. } => {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(node), Ghost(width));
-                let lone = self.lone(store);
-                if !lone {
+                let stature = self.stature(store);
+                if !matches!(stature, Stature::Lone) {
                     #[cfg(verus_keep_ghost)]
                     proof_with!(Ghost(node));
                     self.shrink_hub(store, scratch, hint);
+                    if matches!(stature, Stature::Flat) {
+                        #[cfg(verus_keep_ghost)]
+                        proof! {
+                            self.lemma_took_all(store, old(store), node, *self, width, Seq::empty());
+                        }
+                        return;
+                    }
+                    #[cfg(verus_keep_ghost)]
+                    proof_decl! {
+                        let ghost mid = *store;
+                        let ghost was = *self;
+                        lemma_hub_owned(&mid, was.head_of(), width.size() as int);
+                    }
+                    #[cfg(verus_keep_ghost)]
+                    proof_with!(Ghost(node), Ghost(width));
+                    self.lower(store);
                     #[cfg(verus_keep_ghost)]
                     proof! {
-                        self.lemma_took_all(store, old(store), node, *self, width, Seq::empty());
+                        lemma_took_then(store, &mid, old(store), node, (*self, was), width);
+                        self.lemma_took_all(store, old(store), node, was, width, Seq::empty());
                     }
                     return;
                 }
@@ -627,6 +647,49 @@ spec fn kept_but_set<M>(after: &Store<M>, before: &Store<M>, was: Bucket) -> boo
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !bucket_set(before, was).contains(a)
         ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) ==> before.owned().contains_key(a)
+}
+
+/// A bucket that took no edges since `mid`, which took none since `before` and held no byte
+/// `before` did not, took none since `before`.
+proof fn lemma_took_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width)
+    requires
+        took_run(after, mid, node, bs, width, Seq::empty()),
+        took_run(mid, before, node, (bs.1, bs.1), width, Seq::empty()),
+        forall|x: nat| #[trigger] mid.owned().contains_key(x) ==> before.owned().contains_key(x),
+        forall|x: nat| #[trigger] bucket_set(mid, bs.1).contains(x) ==> mid.owned().contains_key(x),
+        records_kept(mid, before),
+    ensures
+        took_run(after, before, node, bs, width, Seq::empty()),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    let (b, was) = bs;
+    let rs0 = bucket_set(before, was) + bucket_set(mid, was);
+    let rs1 = bucket_set(mid, was) + bucket_set(after, b);
+    let r = bucket_set(before, was) + bucket_set(after, b);
+    lemma_changed_then(after, mid, before, node, b, (rs0, rs1));
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !r.contains(a) && !in_place(b.place_of(), a as int)
+        implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+        if bucket_set(mid, was).contains(a) {
+            assert(bucket_set(before, was).contains(a) || !before.owned().contains_key(a));
+        }
+    }
+    assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) implies r.contains(a) by {
+        assert(!mid.owned().contains_key(a));
+    }
+    assert(changed(after, before, node, b, r));
+    assert forall|x: nat| #[trigger] bucket_set(after, b).contains(x)
+        implies bucket_set(before, was).contains(x) || !before.owned().contains_key(x) by {
+        if !mid.owned().contains_key(x) && before.owned().contains_key(x) && !bucket_set(before, was).contains(x) {
+            if let Place::Listed { at } = b.place_of() {
+                if in_place(b.place_of(), x as int) {
+                    assert(mid.owned().dom().contains(x));
+                }
+            }
+            assert(in_place(b.place_of(), x as int));
+        }
+    }
+    let m = bucket_edges(before, was, width).to_multiset();
+    assert(m.add(Seq::<(u32, Seq<u8>)>::empty().to_multiset()) =~= m);
 }
 
 /// A store that gave back the extent of array bucket `was` kept the rest.

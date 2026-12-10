@@ -122,3 +122,42 @@ fn hubs_emptied_between_move_back_and_give_their_pages() {
     });
     assert_eq!(first, last);
 }
+
+/// Fills one node's bucket after another with `fan` edges, enough for a hub over directories,
+/// and removes them again with `remove`, returning the memory's size, in pages, after the
+/// second round and after the last.
+fn tall_rounds(fan: u32, remove: impl Fn(&mut Graph<VecMemory>, NodeId, NodeId)) -> (u64, u64) {
+    const ROUNDS: u32 = 64;
+    let (mut g, memory) = watched();
+    let targets: Vec<NodeId> = (0..fan).map(|_| g.add_node().unwrap()).collect();
+    let sources: Vec<NodeId> = (0..ROUNDS).map(|_| g.add_node().unwrap()).collect();
+    let mut second = 0;
+    for (r, &source) in sources.iter().enumerate() {
+        for &t in &targets {
+            g.add_edge(source, label(1), t).unwrap();
+        }
+        for &t in &targets {
+            remove(&mut g, source, t);
+        }
+        assert_eq!(g.degree(source, label(1), Direction::Out), 0);
+        if r == 1 {
+            second = memory.size();
+        }
+    }
+    (second, memory.size())
+}
+
+#[test]
+fn emptied_hubs_over_directories_give_their_pages() {
+    // With directories of 16 leaves in tests, 8000 edges make a hub over directories.
+    let (second, last) = tall_rounds(8000, |g, u, v| assert!(g.remove_edge(u, label(1), v)));
+    assert_eq!(second, last);
+}
+
+#[test]
+fn hubs_over_directories_emptied_in_reverse_give_their_pages() {
+    let (second, last) = tall_rounds(8000, |g, u, v| {
+        assert_eq!(g.remove_edges_between(u, label(1), v), 1);
+    });
+    assert_eq!(second, last);
+}

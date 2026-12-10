@@ -47,22 +47,39 @@ pub(in crate::bucket) open spec fn lone_merged<M>(after: &Store<M>, before: &Sto
 
 } // verus!
 
+/// How tall a hub bucket stands ([`Bucket::stature`]).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+pub(in crate::bucket) enum Stature {
+    /// One leaf under a lone directory.
+    Lone,
+    /// Leaves under one directory.
+    Flat,
+    /// Directories under a root, which may come down to one directory.
+    Tall,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
-    /// Whether the bucket, a hub, has one leaf under a lone directory.
+    /// How tall the bucket, a hub, stands: one leaf under a lone directory, other leaves under one
+    /// directory, or directories under a root.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             store.wf(),
             bucket_ok(store, node, *self, width),
             self.head_of().tier is Hub,
         ensures
-            r == lone_hub(store, self.head_of()),
+            (r is Lone) == lone_hub(store, self.head_of()),
     ))]
-    pub(in crate::bucket) fn lone<M: Memory>(&self, store: &Store<M>) -> bool {
+    pub(in crate::bucket) fn stature<M: Memory>(&self, store: &Store<M>) -> Stature {
         let Tier::Hub { directory, .. } = self.head.tier else {
-            return false;
+            return Stature::Flat;
         };
-        header(store, directory) == (1, 0)
+        match header(store, directory) {
+            (1, 0) => Stature::Lone,
+            (_, 0) => Stature::Flat,
+            _ => Stature::Tall,
+        }
     }
 
     /// Merges the tail of the lone leaf of the bucket, a hub with values of `width`, and returns

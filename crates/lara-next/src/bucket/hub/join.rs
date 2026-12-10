@@ -2,13 +2,13 @@
 //! go after the first's, whose tail is merged first, the directory stops listing the second,
 //! and its page goes back to the store.
 
+use super::gather;
 #[cfg(verus_keep_ghost)]
 use super::joined::*;
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{
-    ENTRY, Entry, Path, entry_at, header, index, leaf_cap, merge_tail, set_header, shift, value_at,
-    values_of,
+    Entry, Path, header, index, leaf_cap, merge_tail, remove_entry, shift, value_at, values_of,
 };
 #[cfg(verus_keep_ghost)]
 use crate::bucket::model::{bucket_edges, bucket_ok, bucket_set, grew, stored, took_run};
@@ -18,58 +18,6 @@ use crate::bucket::{Place, changed, in_place, records_kept};
 use crate::edge::Width;
 use crate::store::{Class, Store};
 use lara_graph::Memory;
-
-/// Stops listing entry `place.1` of the directory at `place.0`, which lists `place.2`: the
-/// entries after it move one down, and the header counts one fewer, at level 0.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires
-        old(store).wf(),
-        old(scratch).ready(),
-        page_ok(old(store), place.0 as int),
-        count_of(word_of(old(store), place.0 as int)) == place.2,
-        place.1 < place.2 <= DIRECTORY_MAX,
-    ensures
-        final(store).wf(),
-        final(store).id() == old(store).id(),
-        final(store).spare() == old(store).spare(),
-        records_kept(final(store), old(store)),
-        final(scratch).ready(),
-        only_page(final(store), old(store), place.0 as int),
-        table(final(store), place.0 as int) == table(old(store), place.0 as int).remove(place.1 as int),
-        level_of(word_of(final(store), place.0 as int)) == 0,
-))]
-fn remove_entry<M: Memory>(store: &mut Store<M>, scratch: &mut Scratch, place: (u64, u32, u32)) {
-    let (directory, k, n) = place;
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost before = *store;
-        let ghost d = directory as int;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_entry_place(d, n - 1);
-        lemma_entry_place(d, k as int);
-        assert(store.owns(entry_spec(d, k as int), ENTRY * (n - k)));
-    }
-    let at = entry_at(directory, k);
-    shift(
-        store,
-        scratch.one.as_mut_slice(),
-        at + ENTRY,
-        at,
-        index(n - k - 1) * 12,
-    );
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost moved = store.owned();
-    }
-    set_header(store, directory, n - 1, 0);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_entry_removed(store, &before, d, (k as int, n as int), moved, header_word((n - 1) as u32, 0));
-    }
-}
 
 /// Copies the `nm.1` edges of the leaf at `leaves.1` after the `nm.0` of the leaf at
 /// `leaves.0`, values `width` bytes each.
@@ -170,7 +118,8 @@ fn copy_after<M: Memory>(
 /// Joins the leaf of `path`, entry `at.1` of the `at.2` the directory at `at.0` lists, and the
 /// next one, which together hold at most a leaf of edges: the next one's edges go after the
 /// leaf's, whose tail is merged first, the directory stops listing the next one, and its page
-/// goes back to the store.
+/// goes back to the store. Then, unless the directory is the top `hub.0` itself, gathers the
+/// directory where `hub.1` belongs with a neighbour ([`gather::gather`]).
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(path): Ghost<Path>
     requires
@@ -179,6 +128,7 @@ fn copy_after<M: Memory>(
         hub_ok(old(store), top, count, width as int),
         path_ok(old(store), top, path),
         at == (path.directory, path.leaf, path.leaves),
+        hub.0 == top,
         path.leaf + 1 < path.leaves,
         entry_in(old(store), path.directory as int, path.leaf as int).sorted
             + entry_in(old(store), path.directory as int, path.leaf as int).tail
@@ -198,6 +148,7 @@ fn join_leaves<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
     at: (u64, u32, u32),
+    hub: (u64, u32),
     width: usize,
 ) {
     let (directory, l, leaves) = at;
@@ -257,7 +208,7 @@ fn join_leaves<M: Memory>(
         let ghost written = *store;
         lemma_join_listing(store, &copied, &mid, (top, count, w), path, joined);
     }
-    remove_entry(store, scratch, (directory, l + 1, leaves));
+    remove_entry(store, scratch, (directory, l + 1, leaves), 0);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost after = *store;
@@ -269,8 +220,19 @@ fn join_leaves<M: Memory>(
     }
     store.give(Class::page(), second.leaf);
     #[cfg(verus_keep_ghost)]
-    proof! {
+    proof_decl! {
         lemma_join_done(store, &after, &mid, old(store), (top, count, w), leaf_at(&mid, top, pos + 1));
+        let ghost joined = *store;
+    }
+    if directory == hub.0 {
+        return;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(count), Ghost(w));
+    gather::gather(store, scratch, hub);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_shrunk_then(store, &joined, old(store), top);
     }
 }
 
@@ -306,6 +268,8 @@ impl Bucket {
             final(store).id() == old(store).id(),
             final(scratch).ready(),
             took_run(final(store), old(store), node, (*self, *self), hint.0, Seq::empty()),
+            forall|x: nat| #[trigger] final(store).owned().contains_key(x) ==> old(store).owned().contains_key(x),
+            records_kept(final(store), old(store)),
     ))]
     pub(in crate::bucket) fn shrink_hub<M: Memory>(
         &self,
@@ -362,7 +326,8 @@ impl Bucket {
             lemma_directory(store, top as int, count as int, wi, path_r(store, top as int, path));
             lemma_leaf(wi, 0);
         }
-        let here = Entry::read(store, directory, l).len();
+        let entry = Entry::read(store, directory, l);
+        let (here, fence) = (entry.len(), entry.fence);
         let cap = leaf_cap(w);
         if here > cap / 4 {
             return;
@@ -381,7 +346,7 @@ impl Bucket {
             if joinable(here, next, half) {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(top as int), Ghost(count as int), Ghost(path));
-                join_leaves(store, scratch, (directory, l, leaves), w);
+                join_leaves(store, scratch, (directory, l, leaves), (top, fence), w);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_hub_joined(store, old(store), node, width);
@@ -400,7 +365,7 @@ impl Bucket {
             if joinable(before, here, half) {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(top as int), Ghost(count as int), Ghost(back));
-                join_leaves(store, scratch, (directory, l - 1, leaves), w);
+                join_leaves(store, scratch, (directory, l - 1, leaves), (top, fence), w);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_hub_joined(store, old(store), node, width);
@@ -486,6 +451,22 @@ impl Bucket {
             assert(grew(after, before, self, self));
             let m = bucket_edges(before, self, width).to_multiset();
             assert(m.add(Seq::<(u32, Seq<u8>)>::empty().to_multiset()) =~= m);
+        }
+    }
+}
+
+/// A hub that shrank twice shrank.
+proof fn lemma_shrunk_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, top: int)
+    requires
+        hub_shrunk(after, mid, top),
+        hub_shrunk(mid, before, top),
+    ensures
+        hub_shrunk(after, before, top),
+{
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(hub_pages(before, top), a as int)
+        implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+        if in_pages(hub_pages(mid, top), a as int) {
+            assert(in_pages(hub_pages(before, top), a as int));
         }
     }
 }

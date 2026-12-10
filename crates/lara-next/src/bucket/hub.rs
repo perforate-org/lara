@@ -33,6 +33,9 @@ mod branch;
 #[cfg(verus_keep_ghost)]
 mod edits;
 mod fill;
+mod gather;
+#[cfg(verus_keep_ghost)]
+mod gathered;
 mod grow;
 #[cfg(verus_keep_ghost)]
 mod held;
@@ -42,6 +45,7 @@ mod joined;
 #[cfg(verus_keep_ghost)]
 mod lift;
 pub(super) mod lone;
+mod lower;
 #[cfg(verus_keep_ghost)]
 mod model;
 #[cfg(verus_keep_ghost)]
@@ -382,6 +386,63 @@ impl Path {
             leaves,
             leaf: leaves - 1,
         })
+    }
+}
+
+/// Stops listing entry `place.1` of the directory at `place.0`, which lists `place.2`: the
+/// entries after it move one down, and the header counts one fewer, at `level`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(store).wf(),
+        old(scratch).ready(),
+        page_ok(old(store), place.0 as int),
+        count_of(word_of(old(store), place.0 as int)) == place.2,
+        place.1 < place.2 <= DIRECTORY_MAX,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        only_page(final(store), old(store), place.0 as int),
+        table(final(store), place.0 as int) == table(old(store), place.0 as int).remove(place.1 as int),
+        level_of(word_of(final(store), place.0 as int)) == level,
+))]
+pub(super) fn remove_entry<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    place: (u64, u32, u32),
+    level: u8,
+) {
+    let (directory, k, n) = place;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        let ghost d = directory as int;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_entry_place(d, n - 1);
+        lemma_entry_place(d, k as int);
+        assert(store.owns(entry_spec(d, k as int), ENTRY * (n - k)));
+    }
+    let at = entry_at(directory, k);
+    shift(
+        store,
+        scratch.one.as_mut_slice(),
+        at + ENTRY,
+        at,
+        index(n - k - 1) * 12,
+    );
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost moved = store.owned();
+    }
+    set_header(store, directory, n - 1, level);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_entry_removed(store, &before, d, (k as int, n as int), moved, header_word((n - 1) as u32, level));
     }
 }
 
