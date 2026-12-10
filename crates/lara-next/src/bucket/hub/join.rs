@@ -415,7 +415,7 @@ verus! {
 
 impl Bucket {
     /// A hub bucket left as it was took no edges, and its hub is right.
-    proof fn lemma_hub_kept<M>(self, store: &Store<M>, node: int, width: Width)
+    pub(super) proof fn lemma_hub_kept<M>(self, store: &Store<M>, node: int, width: Width)
         requires
             store.wf(),
             bucket_ok(store, node, self, width),
@@ -433,7 +433,7 @@ impl Bucket {
 
     /// A hub bucket whose hub shrank ([`hub_shrunk`]), right and holding the same edges, took
     /// no edges.
-    proof fn lemma_hub_joined<M>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
+    pub(super) proof fn lemma_hub_joined<M>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
         requires
             bucket_ok(before, node, self, width),
             stored(before, node, self),

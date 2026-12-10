@@ -11,22 +11,22 @@
 //! Checked by Verus (`just verus-next`): [`Bucket::shrink`] leaves the bucket holding the edges
 //! it held, as `took_run` says for no edges added.
 
-#[cfg(verus_keep_ghost)]
 use super::ARRAY_MAX;
 #[cfg(verus_keep_ghost)]
-use super::array::{array_edges, arrays_of, extent_set, lemma_arrays};
+use super::array::{array_edges, arrays_of, lemma_arrays};
+use super::hub::lone;
 #[cfg(verus_keep_ghost)]
-use super::hub::leaf_cap_of;
+use super::hub::{leaf_cap_of, lemma_hub_owned, lemma_leaf, lone_hub};
 #[cfg(verus_keep_ghost)]
 use super::model::{
     bucket_edges, bucket_ok, bucket_set, grew, lemma_changed_then, lemma_kept_changed,
-    lemma_saved_in, regrown, took_run,
+    lemma_saved_in, regrown, stored, took_run,
 };
 #[cfg(verus_keep_ghost)]
 use super::run::lemma_pairs_read;
 use super::{Bucket, Head, Removed, Scratch, Tier, array};
 #[cfg(verus_keep_ghost)]
-use super::{Place, in_place, pairs, records_kept, saved};
+use super::{Place, in_place, pairs, records_kept, saved, sorted};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
@@ -61,19 +61,19 @@ impl Bucket {
     pub(crate) fn loose(&self, width: Width) -> bool {
         match self.head.tier {
             Tier::Array { count, class, .. } => self
-                .fit(u32::from(count), class, usize::from(width.bytes()))
+                .fit(u32::from(count), Some(class), usize::from(width.bytes()))
                 .is_some(),
             Tier::Hub { .. } => true,
             Tier::Inline { .. } => false,
         }
     }
 
-    /// Where an array of `n` edges of class `class` with values of `width` bytes moves: the
-    /// smallest place with room for `2 * n` edges, if it is the head or a smaller class.
+    /// Where `n` edges with values of `width` bytes, an array's of class `class` or a hub's
+    /// (`None`), move: the smallest place with room for `2 * n` edges, if it is the head or a
+    /// smaller class.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             width <= MAX_WIDTH,
-            n <= u16::MAX,
         ensures
             r matches Some(Fit::Head) ==> 2 * n * (4 + width) <= self.place_of().slot_of().room(),
             r matches Some(Fit::Extent) ==> {
@@ -85,7 +85,10 @@ impl Bucket {
         clippy::as_conversions,
         reason = "Verus has no `u64::from(usize)`; widths are below 17"
     )]
-    fn fit(&self, n: u32, class: Class, width: usize) -> Option<Fit> {
+    fn fit(&self, n: u32, class: Option<Class>, width: usize) -> Option<Fit> {
+        if n > ARRAY_MAX {
+            return None;
+        }
         let room = 2 * n;
         let cap = u32::from(self.slot().cap(width));
         #[cfg(verus_keep_ghost)]
@@ -102,6 +105,9 @@ impl Bucket {
         if room > array::most(width) {
             return None;
         }
+        let Some(class) = class else {
+            return Some(Fit::Extent);
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(room * (4 + width) <= 256 * 20) by (nonlinear_arith)
@@ -142,17 +148,24 @@ impl Bucket {
             self.lemma_model(store, node, width);
             self.lemma_edited(store, store, node, *self, width);
         }
-        let (count, class) = match self.head.tier {
-            Tier::Array { count, class, .. } => (count, class),
-            Tier::Hub { .. } => {
+        let w = width.len();
+        let (n, class) = match self.head.tier {
+            Tier::Array { count, class, .. } => (u32::from(count), Some(class)),
+            Tier::Hub { count, .. } => {
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(node));
-                self.shrink_hub(store, scratch, hint);
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    self.lemma_took_all(store, old(store), node, *self, width, Seq::empty());
+                proof_with!(Ghost(node), Ghost(width));
+                let lone = self.lone(store);
+                if !lone {
+                    #[cfg(verus_keep_ghost)]
+                    proof_with!(Ghost(node));
+                    self.shrink_hub(store, scratch, hint);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        self.lemma_took_all(store, old(store), node, *self, width, Seq::empty());
+                    }
+                    return;
                 }
-                return;
+                (count, None)
             }
             Tier::Inline { .. } => {
                 #[cfg(verus_keep_ghost)]
@@ -162,7 +175,6 @@ impl Bucket {
                 return;
             }
         };
-        let (n, w) = (u32::from(count), width.len());
         let Some(fit) = self.fit(n, class, w) else {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -188,9 +200,15 @@ impl Bucket {
             self.lemma_kept_in(store, old(store), node, width);
             let ghost was = *self;
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node));
-        self.relocate(store, scratch, (n, fit), width);
+        if class.is_some() {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node));
+            self.relocate(store, scratch, (n, fit), width);
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node));
+            self.collapse(store, scratch, (n, fit), width);
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_took_kept(store, &s0, old(store), node, was, width);
@@ -267,13 +285,125 @@ impl Bucket {
             assert(pairs(targets@, values@, wi) == array_edges(store, was.head, wi));
         }
         store.give(class, at);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_gave_extent(store, &s0, was);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width), Ghost(was), Ghost(s0));
+        self.refill(store, (&*targets, &*values), (n, fit));
+    }
+
+    /// Moves a hub bucket of `sizes.0` edges, one leaf under a lone directory, to the smaller
+    /// place `sizes.1`, and gives its pages back.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
+        requires
+            old(store).wf(),
+            old(scratch).ready(),
+            bucket_ok(old(store), node, *old(self), width),
+            stored(old(store), node, *old(self)),
+            old(self).head_of().tier matches Tier::Hub { count, .. } && count == sizes.0,
+            lone_hub(old(store), old(self).head_of()),
+            sizes.1 matches Fit::Head
+                ==> 2 * sizes.0 * (4 + width.size()) <= old(self).place_of().slot_of().room(),
+            sizes.1 matches Fit::Extent ==> {
+                &&& 2 * sizes.0 <= ARRAY_MAX
+                &&& 2 * sizes.0 <= leaf_cap_of(width.size() as int)
+                &&& old(store).spare() >= 1
+            },
+        ensures
+            final(store).spare() + 1 >= old(store).spare(),
+            final(store).id() == old(store).id(),
+            final(scratch).ready(),
+            final(self).took_all(final(store), old(store), node, *old(self), width, Seq::empty()),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no `usize::from(u32)`; the hub holds at most 128 edges"
+    )]
+    fn collapse<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        sizes: (u32, Fit),
+        width: Width,
+    ) {
+        let (n, fit) = sizes;
+        let Tier::Hub { directory: top, .. } = self.head.tier else {
+            return;
+        };
+        let w = width.len();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = *store;
+            let ghost was = *self;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
+        let leaf = self.merge_lone(store, scratch, width);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost wi = w as int;
+            lemma_leaf(wi, n as int);
+        }
+        let (one_targets, one_values) = scratch.one.split_at_mut(4096);
+        let (Some(targets), Some(values)) = (
+            one_targets.get_mut(..n as usize * 4),
+            one_values.get_mut(..n as usize * w),
+        ) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_took_all(store, old(store), node, *self, width, Seq::empty());
+            }
+            return;
+        };
+        lone::read_lone(store, leaf, targets, values, w);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(s0), Ghost(was.head));
+        lone::give_lone(store, top, leaf.leaf);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width), Ghost(was), Ghost(s0));
+        self.refill(store, (&*targets, &*values), (n, fit));
+    }
+
+    /// Empties the bucket `was`, whose edges in `before` were taken out as `run`, sorted, and
+    /// whose extent or pages were given back, and fills it with them in the place `sizes.1` for
+    /// `sizes.0` edges.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>, Ghost(was): Ghost<Bucket>, Ghost(before): Ghost<Store<M>>
+        requires
+            old(store).wf(),
+            old(store).id() == before.id(),
+            records_kept(old(store), &before),
+            kept_but_set(old(store), &before, was),
+            bucket_ok(&before, node, was, width),
+            *old(self) == was,
+            run.0@.len() == 4 * sizes.0,
+            run.1@.len() == width.size() * sizes.0,
+            sorted(pairs(run.0@, run.1@, width.size() as int)),
+            pairs(run.0@, run.1@, width.size() as int).to_multiset() == bucket_edges(&before, was, width).to_multiset(),
+            sizes.1 matches Fit::Head
+                ==> 2 * sizes.0 * (4 + width.size()) <= was.place_of().slot_of().room(),
+            sizes.1 matches Fit::Extent ==> {
+                &&& 2 * sizes.0 <= ARRAY_MAX
+                &&& 2 * sizes.0 <= leaf_cap_of(width.size() as int)
+                &&& old(store).spare() >= 1
+            },
+        ensures
+            final(store).spare() + 1 >= old(store).spare(),
+            final(store).id() == old(store).id(),
+            final(self).took_all(final(store), &before, node, was, width, Seq::empty()),
+    ))]
+    fn refill<M: Memory>(&mut self, store: &mut Store<M>, run: (&[u8], &[u8]), sizes: (u32, Fit)) {
+        let (n, fit) = sizes;
         self.head = Head::empty(self.head.key());
         #[cfg(verus_keep_ghost)]
         proof_decl! {
+            let ghost wi = width.size() as int;
             let ghost s1 = *store;
             let ghost emptied = *self;
-            self.lemma_emptied(store, &s0, node, was, width);
+            self.lemma_emptied(store, &before, node, was, width);
             self.head.lemma_blank_inline();
+            lemma_run_count(run, n as int, wi, bucket_edges(&before, was, width));
         }
         if n == 0 {
             #[cfg(verus_keep_ghost)]
@@ -281,11 +411,10 @@ impl Bucket {
             self.save(store);
             #[cfg(verus_keep_ghost)]
             proof! {
-                self.lemma_saved_empty(store, &s1, &s0, node, was, width);
+                self.lemma_saved_empty(store, &s1, &before, node, was, width);
             }
             return;
         }
-        let run = (&*targets, &*values);
         match fit {
             Fit::Head => {
                 #[cfg(verus_keep_ghost)]
@@ -306,7 +435,7 @@ impl Bucket {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_refilled(store, &s1, &s0, node, (was, emptied), width, pairs(targets@, values@, wi));
+            self.lemma_refilled(store, &s1, &before, node, (was, emptied), width, pairs(run.0@, run.1@, wi));
         }
     }
 }
@@ -333,12 +462,11 @@ impl Bucket {
         self.lemma_took_all(store, store, node, self, width, Seq::empty());
     }
 
-    /// An array bucket is the same in a store that kept the graph's bytes and records.
+    /// A bucket is the same in a store that kept the graph's bytes and records.
     proof fn lemma_kept_in<M>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
         requires
             bucket_ok(before, node, self, width),
             self.stored_in(before, node),
-            self.head_of().tier is Array,
             same_store(after, before),
         ensures
             bucket_ok(after, node, self, width),
@@ -361,6 +489,9 @@ impl Bucket {
                 assert(before.owned().dom().contains(x));
             }
         }
+        if self.head_of().tier is Hub {
+            lemma_hub_owned(before, self.head_of(), width.size() as int);
+        }
         self.lemma_frame(after, before, node, width);
     }
 
@@ -378,13 +509,12 @@ impl Bucket {
         self.lemma_took_all(after, before, node, was, width, Seq::empty());
     }
 
-    /// An array bucket whose extent was given back, its head emptied but not yet saved, is right
-    /// and holds nothing.
+    /// A bucket whose extent or pages were given back, its head emptied but not yet saved, is
+    /// right and holds nothing.
     proof fn lemma_emptied<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         requires
             bucket_ok(before, node, was, width),
-            was.head_of().tier matches Tier::Array { class, at, .. }
-                && after.owned() == before.owned().remove_keys(Set::<nat>::range(at as nat, (at + size_of(class.id())) as nat)),
+            kept_but_set(after, before, was),
             after.wf(),
             records_kept(after, before),
             self.place_of() == was.place_of(),
@@ -393,7 +523,6 @@ impl Bucket {
         ensures
             bucket_ok(after, node, self, width),
             bucket_set(after, self) == Set::<nat>::empty(),
-            kept_but_extent(after, before, was),
     {
         self.head_of().lemma_blank(self.place_of().slot_of(), width);
         self.head_of().lemma_blank_inline();
@@ -418,9 +547,8 @@ impl Bucket {
             self.head_of().blank(),
             self.place_of() == was.place_of(),
             self.head_of().spec_key() == was.head_of().spec_key(),
-            was.head_of().tier is Array,
             bucket_edges(before, was, width).len() == 0,
-            kept_but_extent(mid, before, was),
+            kept_but_set(mid, before, was),
             records_kept(mid, before),
             mid.id() == before.id(),
         ensures
@@ -432,7 +560,7 @@ impl Bucket {
         self.head_of().lemma_blank_inline();
         assert(self.edges_of(width) =~= Seq::<(u32, Seq<u8>)>::empty());
         assert(bucket_ok(after, node, self, width));
-        let ext = extent_set(was.head_of());
+        let ext = bucket_set(before, was);
         lemma_changed_then(after, mid, before, node, self, (ext, Set::empty()));
         assert(ext + Set::<nat>::empty() =~= bucket_set(before, was) + bucket_set(after, self));
         assert(bucket_edges(after, self, width) =~= bucket_edges(before, was, width));
@@ -458,9 +586,8 @@ impl Bucket {
             bs.1.head_of().blank(),
             bs.1.place_of() == bs.0.place_of(),
             bs.1.head_of().spec_key() == bs.0.head_of().spec_key(),
-            bs.0.head_of().tier is Array,
-            es == bucket_edges(before, bs.0, width),
-            kept_but_extent(mid, before, bs.0),
+            es.to_multiset() == bucket_edges(before, bs.0, width).to_multiset(),
+            kept_but_set(mid, before, bs.0),
             records_kept(mid, before),
             mid.id() == before.id(),
         ensures
@@ -472,7 +599,7 @@ impl Bucket {
         emptied.head_of().lemma_blank_inline();
         assert(emptied.edges_of(width) =~= Seq::<(u32, Seq<u8>)>::empty());
         assert(bucket_edges(mid, emptied, width) =~= Seq::<(u32, Seq<u8>)>::empty());
-        let ext = extent_set(was.head_of());
+        let ext = bucket_set(before, was);
         let set = bucket_set(after, self);
         lemma_changed_then(after, mid, before, node, self, (ext, Set::<nat>::empty() + set));
         assert(ext + (Set::<nat>::empty() + set) =~= bucket_set(before, was) + set);
@@ -494,11 +621,40 @@ spec fn same_store<M>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& records_kept(after, before)
 }
 
-/// `after` is `before` with only the extent of array bucket `was` gone.
-spec fn kept_but_extent<M>(after: &Store<M>, before: &Store<M>, was: Bucket) -> bool {
-    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !extent_set(was.head_of()).contains(a)
+/// `after` holds no byte `before` did not, and those of them outside what bucket `was` took
+/// beyond its head as they were.
+spec fn kept_but_set<M>(after: &Store<M>, before: &Store<M>, was: Bucket) -> bool {
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !bucket_set(before, was).contains(a)
         ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) ==> before.owned().contains_key(a)
+}
+
+/// A store that gave back the extent of array bucket `was` kept the rest.
+proof fn lemma_gave_extent<M>(after: &Store<M>, before: &Store<M>, was: Bucket)
+    requires
+        was.head_of().tier matches Tier::Array { class, at, .. }
+            && after.owned() == before.owned().remove_keys(Set::<nat>::range(at as nat, (at + size_of(class.id())) as nat)),
+    ensures
+        kept_but_set(after, before, was),
+{
+}
+
+/// A run of `n` edges, as many as `es` in some order, holds no edge when `n` is 0.
+proof fn lemma_run_count(run: (&[u8], &[u8]), n: int, width: int, es: Seq<(u32, Seq<u8>)>)
+    requires
+        run.0@.len() == 4 * n,
+        0 <= width,
+        pairs(run.0@, run.1@, width).to_multiset() == es.to_multiset(),
+    ensures
+        n == 0 ==> es.len() == 0,
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    if n == 0 {
+        let ps = pairs(run.0@, run.1@, width);
+        assert(ps.len() == 0);
+        assert(ps.to_multiset().len() == 0);
+        assert(es.to_multiset().len() == es.len());
+    }
 }
 
 } // verus!
