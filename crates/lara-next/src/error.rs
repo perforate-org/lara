@@ -132,6 +132,37 @@ impl fmt::Display for OpenError {
 
 impl core::error::Error for OpenError {}
 
+/// Why [`crate::Graph::load`] or [`crate::Graph::read_from`] gave no graph.
+#[cfg(feature = "std")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum LoadError {
+    /// The bytes could not be read.
+    Io(std::io::Error),
+    /// The bytes are not a graph's.
+    Open(OpenError),
+}
+
+#[cfg(feature = "std")]
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "the graph could not be read: {error}"),
+            Self::Open(error) => write!(f, "the bytes read are no graph: {error}"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl core::error::Error for LoadError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Open(error) => Some(error),
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

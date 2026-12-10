@@ -14,7 +14,9 @@ publish = false
 workspace = true
 
 [features]
-default = []
+default = ["std"]
+# Files: snapshots of a heap memory (`save`/`load`).
+std = []
 # Every ic-stable-structures memory is a lara-next memory.
 ic-stable-structures = ["dep:ic-stable-structures"]
 # Verification builds only (`just verus-next`): the real Verus macros and vstd.

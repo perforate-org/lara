@@ -6,6 +6,9 @@ use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+mod snapshot;
+
 /// Bytes per page; [`Memory::grow`] counts in pages.
 pub const PAGE_SIZE: u64 = 65_536;
 

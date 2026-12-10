@@ -423,6 +423,8 @@ mod node_labels;
 mod order;
 mod postings;
 mod shrink;
+#[cfg(feature = "std")]
+mod snapshot;
 mod undirected;
 mod valued;
 

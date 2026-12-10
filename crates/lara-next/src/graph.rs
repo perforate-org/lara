@@ -5,6 +5,8 @@ use crate::bucket::{BUFFER, Bucket, PAGES_PER_EDGE, Scratch, Spot};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, Held, numbers, ordered, targets};
 use crate::edge::{Direction, Key, Label, NodeId, Width};
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+use crate::error::LoadError;
 use crate::error::{Error, OpenError};
 use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
@@ -518,6 +520,53 @@ impl Graph {
     pub fn new() -> Self {
         let store = Store::format_page(one_page());
         Self::formatted(store)
+    }
+}
+
+/// Snapshots: a graph on the heap saved whole to a file or stream and read back.
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+impl Graph {
+    /// Saves the graph to the file at `path`, replacing it at once: a crash leaves the old
+    /// snapshot or the new one ([`HeapMemory::save`]). The edge counts are written back first
+    /// ([`Self::sync`]), so the loaded graph knows them.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing, syncing and renaming the file.
+    pub fn save(&mut self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        self.sync();
+        self.memory().save(path)
+    }
+
+    /// Writes the graph to `out`, as [`Self::save`] writes a file.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing to `out`.
+    pub fn write_to(&mut self, out: impl std::io::Write) -> std::io::Result<()> {
+        self.sync();
+        self.memory().write_to(out)
+    }
+
+    /// The graph [`Self::save`] saved to the file at `path`.
+    ///
+    /// The file is taken on trust, as [`Self::open`] takes a memory: its header is checked.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Io`] when the file cannot be read or is not whole pages, and
+    /// [`LoadError::Open`] when its bytes are not a graph's.
+    pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, LoadError> {
+        Self::open(HeapMemory::load(path).map_err(LoadError::Io)?).map_err(LoadError::Open)
+    }
+
+    /// The graph [`Self::write_to`] wrote to `input`, read to its end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`].
+    pub fn read_from(input: impl std::io::Read) -> Result<Self, LoadError> {
+        Self::open(HeapMemory::read_from(input).map_err(LoadError::Io)?).map_err(LoadError::Open)
     }
 }
 
