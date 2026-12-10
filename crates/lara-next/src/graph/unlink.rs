@@ -273,7 +273,8 @@ fn flip_key(key: Key) -> Key {
 impl<M: Memory> Graph<M> {
     /// Removes an edge of key `ends.1` at `ends.0` with `ends.2` at the other end, if there is
     /// one, trying the spots of `spots` first, returning whether there was one and the spots to
-    /// try for the next.
+    /// try for the next. The bucket at the other end may move to a smaller place unless a spot
+    /// in it is kept to try first.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -297,9 +298,7 @@ impl<M: Memory> Graph<M> {
         ends: (NodeId, Key, NodeId),
         spots: (Near, Far),
     ) -> (bool, (Near, Far)) {
-        let v = ends.0;
-        let key = ends.1;
-        let u = ends.2;
+        let (v, key, u) = ends;
         let far_key = flip_key(key);
         let width = self.labels.width(key.label());
         #[cfg(verus_keep_ghost)]
@@ -328,6 +327,13 @@ impl<M: Memory> Graph<M> {
         near.read(&self.store, spot, was);
         let was: &[u8] = was;
         let kept = kept_for(spots.1, u);
+        // Without values any edge to `v` is the one; a search for the target alone finds the last,
+        // which moves the fewest when removed.
+        let want = if was.is_empty() {
+            Want::Target
+        } else {
+            Want::Edge(was)
+        };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost x = edge_of(n, key, (u.number(), was@));
@@ -364,16 +370,6 @@ impl<M: Memory> Graph<M> {
             }
             assert(half(&self.store, &self.labels, self.heads@, far_key.direction_of()).count(y) > 0);
             let ghost s1 = self.store;
-        }
-        // Without values any edge to `v` is the one; a search for the target alone finds the last,
-        // which moves the fewest when removed.
-        let want = if was.is_empty() {
-            Want::Target
-        } else {
-            Want::Edge(was)
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! {
             self.lemma_far_held(t, far_key, (v.number(), was@), want, v.number());
         }
         #[cfg(verus_keep_ghost)]
@@ -397,7 +393,60 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_cut(old(self), &s1, x, v, key.direction_of());
         }
-        (true, (ahead(near, spot), far_ahead(u, far, far_spot)))
+        let (near_next, far_next) = (ahead(near, spot), far_ahead(u, far, far_spot));
+        if far_next.is_none() && !far.in_head() {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost((v, near_next)));
+            self.settle_far((u, key), far);
+        }
+        (true, (near_next, far_next))
+    }
+
+    /// Moves `bucket`, node `far.0`'s of the key the other way from `far.1`, to a smaller place
+    /// if removals left it far from full, keeping the spot `near.1` in node `near.0`'s bucket of
+    /// `far.1`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(near): Ghost<(NodeId, Near)>
+        requires
+            old(self).inv(),
+            far.0.number() != near.0.number() || flipped(far.1) != far.1,
+            has_key(old(self).heads@, far.0.number() as int, flipped(far.1)),
+            bucket == bucket_at(&old(self).store, old(self).heads@, far.0.number() as int,
+                key_at(old(self).heads@, far.0.number() as int, flipped(far.1))),
+            near_in(&old(self).store, &old(self).labels, old(self).heads@, near.0.number() as int, far.1, near.1),
+        ensures
+            final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+            near_in(&final(self).store, &final(self).labels, final(self).heads@, near.0.number() as int, far.1, near.1),
+    ))]
+    pub(super) fn settle_far(&mut self, far: (NodeId, Key), bucket: Bucket) {
+        let key = far.1;
+        let width = self.labels.width(key.label());
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost keep = match near.1 {
+                Some(p) => (near.0.number() as int, key, p.1),
+                None => (near.0.number() as int, key, Spot::Index(0)),
+            };
+            let ghost before = *self;
+            Key::lemma_of(key.label_of(), flip(key.direction_of()));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(
+            Ghost(far.0.number() as int),
+            Ghost(flipped(key)),
+            Ghost(keep)
+        );
+        self.settle_at(bucket, width);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_settled(&before);
+        }
     }
 
     /// Node `at.0`'s bucket of key `at.1`, `resumed` if given, and where in it an edge `sought.1`

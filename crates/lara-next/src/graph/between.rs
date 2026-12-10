@@ -186,6 +186,10 @@ impl<M: Memory> Graph<M> {
                 assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
             }
         }
+        if removed > 0 {
+            self.settle(source, Key::new(label, Direction::Out));
+            self.settle(target, Key::new(label, Direction::In));
+        }
         removed
     }
 
@@ -249,6 +253,10 @@ impl<M: Memory> Graph<M> {
             assert forall|n: NodeId| n.number() < old(self).nodes() implies #[trigger] self.state(n) == old(self).state(n) by {
                 assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
             }
+        }
+        if removed > 0 {
+            self.settle(a, key);
+            self.settle(b, key);
         }
         removed
     }

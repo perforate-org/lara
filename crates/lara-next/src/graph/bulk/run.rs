@@ -127,27 +127,6 @@ proof fn lemma_put_keys(labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: S
     }
 }
 
-/// Changing node `n`'s head `i` to one of the same key keeps the heads labeled and their keys.
-proof fn lemma_edit_keys(labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, h: Head)
-    requires
-        labeled(labels, heads),
-        is_at(heads, n, i),
-        h.spec_key() == heads[n][i].spec_key(),
-    ensures
-        labeled(labels, edit(heads, n, i, h)),
-        forall|m: int, k: Key| #[trigger] has_key(edit(heads, n, i, h), m, k) ==> has_key(heads, m, k),
-{
-    let hs = edit(heads, n, i, h);
-    assert forall|m: int, j: int| is_at(hs, m, j) implies #[trigger] labels.used(hs[m][j].spec_key().label_of()) by {
-        assert(is_at(heads, m, j));
-        assert(hs[m][j].spec_key() == heads[m][j].spec_key());
-    }
-    assert forall|m: int, k: Key| #[trigger] has_key(hs, m, k) implies has_key(heads, m, k) by {
-        let j = choose|j: int| is_at(hs, m, j) && #[trigger] hs[m][j].spec_key() == k;
-        assert(is_at(heads, m, j) && heads[m][j].spec_key() == k);
-    }
-}
-
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]

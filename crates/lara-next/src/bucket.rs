@@ -47,6 +47,7 @@ pub(crate) use read::BUFFER;
 pub use read::{numbers, ordered, targets};
 mod run;
 mod search;
+mod shrink;
 
 #[cfg(verus_keep_ghost)]
 pub(crate) use head::lemma_blank_held;

@@ -1,0 +1,489 @@
+//! Shrinking a bucket that removals left far from full: an array moves to a smaller extent, or
+//! back into its head, and gives its extent back.
+//!
+//! A bucket moves only once it holds at most half of what the smaller place holds, so that it
+//! takes as many edges again before it grows back: a bucket moves only after about as many
+//! edges as it holds were added or removed, and inserts and removals that alternate never move
+//! it each time.
+//!
+//! # Proof
+//!
+//! Checked by Verus (`just verus-next`): [`Bucket::shrink`] leaves the bucket holding the edges
+//! it held, as `took_run` says for no edges added.
+
+#[cfg(verus_keep_ghost)]
+use super::ARRAY_MAX;
+#[cfg(verus_keep_ghost)]
+use super::array::{array_edges, arrays_of, extent_set, lemma_arrays};
+#[cfg(verus_keep_ghost)]
+use super::hub::leaf_cap_of;
+#[cfg(verus_keep_ghost)]
+use super::model::{
+    bucket_edges, bucket_ok, bucket_set, grew, lemma_changed_then, lemma_kept_changed,
+    lemma_saved_in, regrown, took_run,
+};
+#[cfg(verus_keep_ghost)]
+use super::run::lemma_pairs_read;
+use super::{Bucket, Head, Scratch, Tier, array};
+#[cfg(verus_keep_ghost)]
+use super::{Place, in_place, pairs, records_kept, saved};
+#[cfg(verus_keep_ghost)]
+use crate::edge::MAX_WIDTH;
+use crate::edge::Width;
+use crate::store::{Class, Store};
+#[cfg(verus_keep_ghost)]
+use crate::store::{bytes_of, size_of};
+use lara_graph::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+/// Where a shrinking bucket's edges go.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+enum Fit {
+    /// Into the head.
+    Head,
+    /// Into an extent of a smaller class.
+    Extent,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
+    /// Whether the bucket's edges are in its head, where it cannot shrink.
+    #[inline]
+    pub(crate) const fn in_head(&self) -> bool {
+        matches!(self.head.tier, Tier::Inline { .. })
+    }
+
+    /// Whether removals left the bucket so far from full that it moves to a smaller place.
+    #[inline]
+    pub(crate) fn loose(&self, width: Width) -> bool {
+        match self.head.tier {
+            Tier::Array { count, class, .. } => self
+                .fit(u32::from(count), class, usize::from(width.bytes()))
+                .is_some(),
+            Tier::Inline { .. } | Tier::Hub { .. } => false,
+        }
+    }
+
+    /// Where an array of `n` edges of class `class` with values of `width` bytes moves: the
+    /// smallest place with room for `2 * n` edges, if it is the head or a smaller class.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width <= MAX_WIDTH,
+            n <= u16::MAX,
+        ensures
+            r matches Some(Fit::Head) ==> 2 * n * (4 + width) <= self.place_of().slot_of().room(),
+            r matches Some(Fit::Extent) ==> {
+                &&& 2 * n <= ARRAY_MAX
+                &&& 2 * n <= leaf_cap_of(width as int)
+            },
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no `u64::from(usize)`; widths are below 17"
+    )]
+    fn fit(&self, n: u32, class: Class, width: usize) -> Option<Fit> {
+        let room = 2 * n;
+        let cap = u32::from(self.slot().cap(width));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place.slot_of();
+            if room <= cap {
+                assert(room * (4 + width) <= slot.room()) by (nonlinear_arith)
+                    requires room <= slot.room() / (4 + width as int), width >= 0, slot.room() >= 0;
+            }
+        }
+        if room <= cap {
+            return Some(Fit::Head);
+        }
+        if room > array::most(width) {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(room * (4 + width) <= 256 * 20) by (nonlinear_arith)
+                requires room <= 256, width <= 16;
+        }
+        match Class::fitting(u64::from(room) * (4 + width as u64)) {
+            Some(smaller) if smaller.index() < class.index() => Some(Fit::Extent),
+            Some(_) | None => None,
+        }
+    }
+
+    /// Moves the bucket to a smaller place if removals left it holding at most half of what that
+    /// place holds: an array to a smaller extent, or into the head. It stays when it would move
+    /// to an extent and the store cannot take a page.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
+        requires
+            old(store).wf(),
+            old(scratch).ready(),
+            old(self).ok(old(store), node, width),
+            old(self).stored_in(old(store), node),
+        ensures
+            final(store).spare() + 1 >= old(store).spare(),
+            final(store).id() == old(store).id(),
+            final(scratch).ready(),
+            final(self).took_all(final(store), old(store), node, *old(self), width, Seq::empty()),
+    ))]
+    pub(crate) fn shrink<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        width: Width,
+    ) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_model(store, node, width);
+            self.lemma_edited(store, store, node, *self, width);
+        }
+        let (count, class) = match self.head.tier {
+            Tier::Array { count, class, .. } => (count, class),
+            Tier::Inline { .. } | Tier::Hub { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_kept(store, node, width);
+                }
+                return;
+            }
+        };
+        let (n, w) = (u32::from(count), width.len());
+        let Some(fit) = self.fit(n, class, w) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_kept(store, node, width);
+            }
+            return;
+        };
+        if matches!(fit, Fit::Extent) && store.ensure(1).is_err() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_kept_in(store, old(store), node, width);
+                self.lemma_kept(store, node, width);
+                self.lemma_took_kept(store, store, old(store), node, *self, width);
+            }
+            return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = *store;
+            if fit is Head {
+                assert(s0 == *old(store));
+            }
+            self.lemma_kept_in(store, old(store), node, width);
+            let ghost was = *self;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
+        self.relocate(store, scratch, (n, fit), width);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_took_kept(store, &s0, old(store), node, was, width);
+        }
+    }
+
+    /// Moves an array bucket of `sizes.0` edges to the smaller place `sizes.1`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
+        requires
+            old(store).wf(),
+            old(scratch).ready(),
+            bucket_ok(old(store), node, *old(self), width),
+            old(self).stored_in(old(store), node),
+            old(self).head_of().tier matches Tier::Array { count, .. } && count == sizes.0,
+            sizes.1 matches Fit::Head
+                ==> 2 * sizes.0 * (4 + width.size()) <= old(self).place_of().slot_of().room(),
+            sizes.1 matches Fit::Extent ==> {
+                &&& 2 * sizes.0 <= ARRAY_MAX
+                &&& 2 * sizes.0 <= leaf_cap_of(width.size() as int)
+                &&& old(store).spare() >= 1
+            },
+        ensures
+            final(store).spare() + 1 >= old(store).spare(),
+            final(store).id() == old(store).id(),
+            final(scratch).ready(),
+            final(self).took_all(final(store), old(store), node, *old(self), width, Seq::empty()),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no `usize::from(u32)`; an array holds at most 256 edges"
+    )]
+    fn relocate<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        scratch: &mut Scratch,
+        sizes: (u32, Fit),
+        width: Width,
+    ) {
+        let (n, fit) = sizes;
+        let (class, at) = match self.head.tier {
+            Tier::Array { class, at, .. } => (class, at),
+            Tier::Inline { .. } | Tier::Hub { .. } => return,
+        };
+        let w = width.len();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = *store;
+            let ghost was = *self;
+            let ghost wi = w as int;
+            let ghost arrays = arrays_of(self.head, wi);
+            self.head.lemma_array(self.place.slot_of(), width);
+            lemma_arrays(store, self.head, wi, n as int);
+            class.lemma_valid();
+            assert(4 * n <= 4096 && wi * n <= 4096);
+        }
+        let (one_targets, one_values) = scratch.one.split_at_mut(4096);
+        let (Some(targets), Some(values)) = (
+            one_targets.get_mut(..n as usize * 4),
+            one_values.get_mut(..n as usize * w),
+        ) else {
+            return;
+        };
+        store.read(at, targets);
+        if w > 0 {
+            store.read(array::values_of(class, at, w), values);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if wi == 0 {
+                assert(values@ =~= bytes_of(store.owned(), arrays.1 as nat, 0));
+            }
+            assert(wi * n == n * wi) by (nonlinear_arith);
+            lemma_pairs_read(store, arrays, n as int, wi);
+            assert(pairs(targets@, values@, wi) == array_edges(store, was.head, wi));
+        }
+        store.give(class, at);
+        self.head = Head::empty(self.head.key());
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = *store;
+            let ghost emptied = *self;
+            self.lemma_emptied(store, &s0, node, was, width);
+            self.head.lemma_blank_inline();
+        }
+        if n == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node));
+            self.save(store);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_saved_empty(store, &s1, &s0, node, was, width);
+            }
+            return;
+        }
+        let run = (&*targets, &*values);
+        match fit {
+            Fit::Head => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let room = self.place.slot_of().room();
+                    assert(n * (4 + wi) <= room) by (nonlinear_arith)
+                        requires 2 * n * (4 + wi) <= room, wi >= 0;
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(width));
+                self.fill_inline(store, run, n);
+            }
+            Fit::Extent => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(width));
+                self.fill_array(store, run, (n, 2 * n));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_refilled(store, &s1, &s0, node, (was, emptied), width, pairs(targets@, values@, wi));
+        }
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Bucket {
+    /// A bucket left as it was took no edges.
+    proof fn lemma_kept<M>(self, store: &Store<M>, node: int, width: Width)
+        requires
+            store.wf(),
+            bucket_ok(store, node, self, width),
+            self.stored_in(store, node),
+        ensures
+            self.took_all(store, store, node, self, width, Seq::empty()),
+    {
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        self.lemma_edited(store, store, node, self, width);
+        let r = bucket_set(store, self) + bucket_set(store, self);
+        lemma_kept_changed(store, store, node, self, r);
+        let m = bucket_edges(store, self, width).to_multiset();
+        assert(m.add(Seq::<(u32, Seq<u8>)>::empty().to_multiset()) =~= m);
+        self.lemma_took_all(store, store, node, self, width, Seq::empty());
+    }
+
+    /// An array bucket is the same in a store that kept the graph's bytes and records.
+    proof fn lemma_kept_in<M>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
+        requires
+            bucket_ok(before, node, self, width),
+            self.stored_in(before, node),
+            self.head_of().tier is Array,
+            same_store(after, before),
+        ensures
+            bucket_ok(after, node, self, width),
+            self.stored_in(after, node),
+            bucket_edges(after, self, width) == bucket_edges(before, self, width),
+            bucket_set(after, self) == bucket_set(before, self),
+    {
+        self.lemma_model(before, node, width);
+        self.lemma_model(after, node, width);
+        assert forall|x: nat| #[trigger] in_place(self.place_of(), x as int)
+            implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+            if let Place::Listed { at } = self.place_of() {
+                assert(before.owned().dom().contains(x));
+            }
+        }
+        if let Tier::Array { class, at, .. } = self.head_of().tier {
+            assert forall|x: nat| #[trigger] bucket_set(before, self).contains(x)
+                implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+                assert(at <= x < at + size_of(class.id()));
+                assert(before.owned().dom().contains(x));
+            }
+        }
+        self.lemma_frame(after, before, node, width);
+    }
+
+    /// Taking no edges since a store that `before` is the same as is taking none since `before`.
+    proof fn lemma_took_kept<M>(self, after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+        requires
+            self.took_all(after, mid, node, was, width, Seq::empty()),
+            same_store(mid, before),
+            bucket_edges(mid, was, width) == bucket_edges(before, was, width),
+            bucket_set(mid, was) == bucket_set(before, was),
+        ensures
+            self.took_all(after, before, node, was, width, Seq::empty()),
+    {
+        self.lemma_took_all(after, mid, node, was, width, Seq::empty());
+        self.lemma_took_all(after, before, node, was, width, Seq::empty());
+    }
+
+    /// An array bucket whose extent was given back, its head emptied but not yet saved, is right
+    /// and holds nothing.
+    proof fn lemma_emptied<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+        requires
+            bucket_ok(before, node, was, width),
+            was.head_of().tier matches Tier::Array { class, at, .. }
+                && after.owned() == before.owned().remove_keys(Set::<nat>::range(at as nat, (at + size_of(class.id())) as nat)),
+            after.wf(),
+            records_kept(after, before),
+            self.place_of() == was.place_of(),
+            self.head_of().spec_key() == was.head_of().spec_key(),
+            self.head_of().blank(),
+        ensures
+            bucket_ok(after, node, self, width),
+            bucket_set(after, self) == Set::<nat>::empty(),
+            kept_but_extent(after, before, was),
+    {
+        self.head_of().lemma_blank(self.place_of().slot_of(), width);
+        self.head_of().lemma_blank_inline();
+        assert(self.edges_of(width) =~= Seq::<(u32, Seq<u8>)>::empty());
+        if let Place::Listed { at: p } = self.place_of() {
+            assert forall|x: nat| p <= x < p + super::FULL implies #[trigger] after.owned().dom().contains(x) by {
+                assert(before.owned().dom().contains(x));
+                assert(in_place(was.place_of(), x as int));
+                assert(!bucket_set(before, was).contains(x));
+            }
+        }
+    }
+}
+
+impl Bucket {
+    /// An emptied array bucket saved holds what it held: nothing.
+    proof fn lemma_saved_empty<M>(self, after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+        requires
+            saved(after, mid, node, self),
+            bucket_ok(mid, node, self, width),
+            bucket_set(mid, self) == Set::<nat>::empty(),
+            self.head_of().blank(),
+            self.place_of() == was.place_of(),
+            self.head_of().spec_key() == was.head_of().spec_key(),
+            was.head_of().tier is Array,
+            bucket_edges(before, was, width).len() == 0,
+            kept_but_extent(mid, before, was),
+            records_kept(mid, before),
+            mid.id() == before.id(),
+        ensures
+            self.took_all(after, before, node, was, width, Seq::empty()),
+    {
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        lemma_saved_in(after, mid, node, self, Set::empty());
+        self.head_of().lemma_blank(self.place_of().slot_of(), width);
+        self.head_of().lemma_blank_inline();
+        assert(self.edges_of(width) =~= Seq::<(u32, Seq<u8>)>::empty());
+        assert(bucket_ok(after, node, self, width));
+        let ext = extent_set(was.head_of());
+        lemma_changed_then(after, mid, before, node, self, (ext, Set::empty()));
+        assert(ext + Set::<nat>::empty() =~= bucket_set(before, was) + bucket_set(after, self));
+        assert(bucket_edges(after, self, width) =~= bucket_edges(before, was, width));
+        let m = bucket_edges(before, was, width).to_multiset();
+        assert(m.add(Seq::<(u32, Seq<u8>)>::empty().to_multiset()) =~= m);
+        self.lemma_took_all(after, before, node, was, width, Seq::empty());
+    }
+
+    /// An emptied array bucket filled with the edges it held holds what it held.
+    proof fn lemma_refilled<M>(
+        self,
+        after: &Store<M>,
+        mid: &Store<M>,
+        before: &Store<M>,
+        node: int,
+        bs: (Bucket, Bucket),
+        width: Width,
+        es: Seq<(u32, Seq<u8>)>,
+    )
+        requires
+            took_run(after, mid, node, (self, bs.1), width, es),
+            bucket_set(mid, bs.1) == Set::<nat>::empty(),
+            bs.1.head_of().blank(),
+            bs.1.place_of() == bs.0.place_of(),
+            bs.1.head_of().spec_key() == bs.0.head_of().spec_key(),
+            bs.0.head_of().tier is Array,
+            es == bucket_edges(before, bs.0, width),
+            kept_but_extent(mid, before, bs.0),
+            records_kept(mid, before),
+            mid.id() == before.id(),
+        ensures
+            self.took_all(after, before, node, bs.0, width, Seq::empty()),
+    {
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        let (was, emptied) = bs;
+        emptied.head_of().lemma_blank(emptied.place_of().slot_of(), width);
+        emptied.head_of().lemma_blank_inline();
+        assert(emptied.edges_of(width) =~= Seq::<(u32, Seq<u8>)>::empty());
+        assert(bucket_edges(mid, emptied, width) =~= Seq::<(u32, Seq<u8>)>::empty());
+        let ext = extent_set(was.head_of());
+        let set = bucket_set(after, self);
+        lemma_changed_then(after, mid, before, node, self, (ext, Set::<nat>::empty() + set));
+        assert(ext + (Set::<nat>::empty() + set) =~= bucket_set(before, was) + set);
+        assert forall|x: nat| #[trigger] set.contains(x) implies bucket_set(before, was).contains(x) || !before.owned().contains_key(x) by {
+            assert(!mid.owned().contains_key(x));
+        }
+        let none = Seq::<(u32, Seq<u8>)>::empty().to_multiset();
+        assert(none.add(es.to_multiset()) =~= es.to_multiset());
+        assert(es.to_multiset().add(none) =~= es.to_multiset());
+        self.lemma_took_all(after, before, node, was, width, Seq::empty());
+    }
+}
+
+/// `after` holds the graph's bytes and node records `before` did.
+spec fn same_store<M>(after: &Store<M>, before: &Store<M>) -> bool {
+    &&& after.wf()
+    &&& after.id() == before.id()
+    &&& after.owned() == before.owned()
+    &&& records_kept(after, before)
+}
+
+/// `after` is `before` with only the extent of array bucket `was` gone.
+spec fn kept_but_extent<M>(after: &Store<M>, before: &Store<M>, was: Bucket) -> bool {
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !extent_set(was.head_of()).contains(a)
+        ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
+    &&& forall|a: nat| #[trigger] after.owned().contains_key(a) ==> before.owned().contains_key(a)
+}
+
+} // verus!

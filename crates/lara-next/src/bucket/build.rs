@@ -101,18 +101,19 @@ pub(crate) fn fill_pages(n: u32, width: usize) -> Option<u64> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
-    /// Moves an empty inline bucket to an array of the `n` edges whose targets and values are
-    /// `run`, sorted.
+    /// Moves an empty inline bucket to an array of the `sizes.0` edges whose targets and values
+    /// are `run`, sorted, in an extent with room for `sizes.1` edges.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             old(store).wf(),
             old(store).spare() >= 1,
             bucket_ok(old(store), node, *old(self), width),
             old(self).head_of().tier matches Tier::Inline { count, .. } && count == 0,
-            1 <= n <= ARRAY_MAX,
-            n <= leaf_cap_of(width.size() as int),
-            run.0@.len() == 4 * n,
-            run.1@.len() == width.size() * n,
+            1 <= sizes.0 <= sizes.1,
+            sizes.1 <= ARRAY_MAX,
+            sizes.1 <= leaf_cap_of(width.size() as int),
+            run.0@.len() == 4 * sizes.0,
+            run.1@.len() == width.size() * sizes.0,
             sorted(pairs(run.0@, run.1@, width.size() as int)),
         ensures
             final(store).spare() + 1 >= old(store).spare(),
@@ -127,8 +128,9 @@ impl Bucket {
         &mut self,
         store: &mut Store<M>,
         run: (&[u8], &[u8]),
-        n: u32,
+        sizes: (u32, u32),
     ) {
+        let (n, room) = sizes;
         let width_len = run.1.len() / n as usize;
         let last = n as usize - 1;
         #[cfg(verus_keep_ghost)]
@@ -144,23 +146,23 @@ impl Bucket {
             vstd::arithmetic::div_mod::lemma_div_multiples_vanish(w, n as int);
             assert(w * n == n * w) by (nonlinear_arith);
             assert(width_len == w);
-            assert(n * (4 + w) <= PAGE) by (nonlinear_arith)
-                requires n <= PAGE as int / (4 + w), w >= 0;
+            assert(room * (4 + w) <= PAGE) by (nonlinear_arith)
+                requires room <= PAGE as int / (4 + w), w >= 0;
             lemma_pairs_last(run.0@, run.1@, w, n as int);
             assert(w * (n - 1) + w == w * n) by (nonlinear_arith);
             assert(last * width_len == w * (n - 1)) by (nonlinear_arith)
                 requires last == n - 1, width_len == w;
             self.head.lemma_inline(slot, width);
         }
-        let Some(class) = Class::fitting(u64::from(n) * (4 + width_len as u64)) else {
+        let Some(class) = Class::fitting(u64::from(room) * (4 + width_len as u64)) else {
             return;
         };
         #[cfg(verus_keep_ghost)]
         proof! {
             let size = size_of(class.id()) as int;
             vstd::arithmetic::div_mod::lemma_fundamental_div_mod(size, 4 + w);
-            assert(n <= size / (4 + w)) by (nonlinear_arith)
-                requires n * (4 + w) <= size, 0 <= w, size == (4 + w) * (size / (4 + w)) + size % (4 + w),
+            assert(room <= size / (4 + w)) by (nonlinear_arith)
+                requires room * (4 + w) <= size, 0 <= w, size == (4 + w) * (size / (4 + w)) + size % (4 + w),
                     size % (4 + w) < 4 + w;
         }
         let moved = array::spill_out(
@@ -281,7 +283,7 @@ impl Bucket {
         } else if n <= array::most(width_len) {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(width));
-            self.fill_array(store, run, n);
+            self.fill_array(store, run, (n, n));
         } else {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(width));
@@ -313,7 +315,12 @@ impl Bucket {
         clippy::as_conversions,
         reason = "Verus has no `usize::from(u32)`; an inline bucket holds at most 5 edges"
     )]
-    fn fill_inline<M: Memory>(&mut self, store: &mut Store<M>, run: (&[u8], &[u8]), n: u32) {
+    pub(super) fn fill_inline<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        run: (&[u8], &[u8]),
+        n: u32,
+    ) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost w = width.size() as int;

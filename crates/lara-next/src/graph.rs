@@ -1629,6 +1629,7 @@ mod indexed;
 #[cfg(verus_keep_ghost)]
 mod model;
 mod node_labels;
+mod shrink;
 mod single;
 #[cfg(test)]
 mod tests;
