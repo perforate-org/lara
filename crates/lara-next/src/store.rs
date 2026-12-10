@@ -43,7 +43,7 @@ use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::Span;
 #[cfg(verus_keep_ghost)]
-pub(crate) use span::bytes_of;
+pub(crate) use span::{bytes_of, range};
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::{lemma_written_inside, lemma_written_outside, written};
 
@@ -563,7 +563,7 @@ impl<M: Memory> Store<M> {
             final(self).id() == old(self).id(),
             final(self).area() == old(self).area(),
             final(self).spare() >= old(self).spare(),
-            final(self).owned() == old(self).owned().remove_keys(span::range(offset as nat, size_of(class.id()))),
+            final(self).owned() == old(self).owned().remove_keys(range(offset as nat, size_of(class.id()))),
             final(self).nodes() == old(self).nodes(),
             forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
@@ -573,8 +573,8 @@ impl<M: Memory> Store<M> {
         proof_decl! {
             let ghost before = self.header;
             let ghost len = size_of(class.id());
-            assert(span::range(offset as nat, len) <= self.graph@@.dom());
-            let tracked piece = self.graph.borrow_mut().split(span::range(offset as nat, len));
+            assert(range(offset as nat, len) <= self.graph@@.dom());
+            let tracked piece = self.graph.borrow_mut().split(range(offset as nat, len));
             let tracked extent = Span::of(piece, offset as nat, len);
         }
         #[cfg(verus_keep_ghost)]
