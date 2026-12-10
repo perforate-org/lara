@@ -8,6 +8,9 @@ use super::{Change, Graph};
 use crate::bucket::Head;
 use crate::bucket::Want;
 use crate::edge::{Direction, Key, Label, NodeId};
+use crate::graph::count::Counts;
+#[cfg(verus_keep_ghost)]
+use crate::graph::count::{lemma_loops_remove, loops};
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
@@ -20,6 +23,26 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// Half `after` is half `before` less `r` edges between `ends`: as many fewer, and as many fewer
+/// self-loops should the ends be one node.
+pub(super) open spec fn fewer(after: Multiset<Edge>, before: Multiset<Edge>, r: nat, ends: (NodeId, Label, NodeId)) -> bool {
+    &&& after.len() + r == before.len()
+    &&& loops(after) + (if ends.0.number() == ends.2.number() { r } else { 0nat }) == loops(before)
+}
+
+/// Removing edge `x` between `ends` from `before`, which holds it, leaves one fewer.
+pub(super) proof fn lemma_one_fewer(after: Multiset<Edge>, before: Multiset<Edge>, first: Multiset<Edge>, r: nat, x: Edge, ends: (NodeId, Label, NodeId))
+    requires
+        fewer(before, first, r, ends),
+        before.count(x) > 0,
+        after == before.remove(x),
+        between(x, ends.0, ends.1, ends.2),
+    ensures
+        fewer(after, first, r + 1, ends),
+{
+    lemma_loops_remove(before, x);
+}
 
 /// Edge `x` is of `label` from `source` to `target`.
 pub open spec fn between(x: (u32, Label, u32, Seq<u8>), source: NodeId, label: Label, target: NodeId) -> bool {
@@ -144,6 +167,12 @@ impl<M: Memory> Graph<M> {
             final(self).nodes() == old(self).nodes(),
     ))]
     pub fn remove_edges_between(&mut self, source: NodeId, label: Label, target: NodeId) -> u32 {
+        self.stain();
+        let tally = self.tally;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost g0 = *self;
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s0 = self.store;
@@ -162,33 +191,44 @@ impl<M: Memory> Graph<M> {
         proof_with!(Ghost(ends));
         self.drain((target, Key::new(label, Direction::In)), source);
         #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(g0.counts()));
+        let shrunk = tally.shrunk(Counts::new(u64::from(removed), 0, 0));
+        self.tally = shrunk;
+        #[cfg(verus_keep_ghost)]
         proof! {
             let was = half(&s0, &self.labels, h0, Direction::Out);
-            assert(old(self).store == s0 && old(self).heads@ == h0 && old(self).labels == self.labels);
+            assert(g0.store == s0 && g0.heads@ == h0 && g0.labels == self.labels);
             assert(was == half(&s0, &self.labels, h0, Direction::In));
             assert(half(&self.store, &self.labels, self.heads@, Direction::Out)
                 =~= half(&self.store, &self.labels, self.heads@, Direction::In));
-            assert(without(self.edges(), old(self).edges(), ends));
+            assert(without(self.edges(), g0.edges(), ends));
             assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
                 implies was.count((x.0, x.1, x.2, x.3)) > 0 by {}
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
             lemma_undirected_through((&self.store, self.heads@), (&s1, h1), (&s0, h0), &self.labels);
             lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
             if removed == 0 {
-                assert forall|v: Seq<u8>| #[trigger] old(self).edges().count((source.number(), label, target.number(), v)) == 0 by {
+                assert forall|v: Seq<u8>| #[trigger] g0.edges().count((source.number(), label, target.number(), v)) == 0 by {
                     assert(between((source.number(), label, target.number(), v), source, label, target));
                 }
             } else {
                 let x = choose|x: Edge| between(x, source, label, target) && #[trigger] was.count(x) > 0;
-                assert(old(self).edges().count((source.number(), label, target.number(), x.3)) > 0);
+                assert(g0.edges().count((source.number(), label, target.number(), x.3)) > 0);
             }
-            assert forall|n: NodeId| n.number() < old(self).nodes() implies #[trigger] self.state(n) == old(self).state(n) by {
+            assert forall|n: NodeId| n.number() < g0.nodes() implies #[trigger] self.state(n) == g0.state(n) by {
                 assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
             }
         }
         if removed > 0 {
             self.settle(source, Key::new(label, Direction::Out), target.index());
             self.settle(target, Key::new(label, Direction::In), source.index());
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|n: NodeId| n.number() < old(self).nodes()
+                implies #[trigger] self.state(n) == old(self).state(n) && self.labels_of(n) == old(self).labels_of(n) by {
+                assert(g0.state(n) == old(self).state(n) && g0.labels_of(n) == old(self).labels_of(n));
+            }
         }
         removed
     }
@@ -208,6 +248,12 @@ impl<M: Memory> Graph<M> {
             final(self).nodes() == old(self).nodes(),
     ))]
     pub fn remove_undirected_edges_between(&mut self, a: NodeId, label: Label, b: NodeId) -> u32 {
+        self.stain();
+        let tally = self.tally;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost g0 = *self;
+        }
         let key = Key::new(label, Direction::Undirected);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -225,38 +271,52 @@ impl<M: Memory> Graph<M> {
             let ghost s1 = self.store;
             let ghost h1 = self.heads@;
         }
-        if a.index() != b.index() {
+        let (ends_gone, loops_gone) = if a.index() == b.index() {
+            (u64::from(removed), u64::from(removed))
+        } else {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost((b, label, a)));
-            self.drain((b, key), a);
-        }
+            let mirrored = self.drain((b, key), a);
+            (u64::from(removed) + u64::from(mirrored), 0)
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(g0.counts()));
+        let shrunk = tally.shrunk(Counts::new(0, ends_gone, loops_gone));
+        self.tally = shrunk;
         #[cfg(verus_keep_ghost)]
         proof! {
             let was = half(&s0, &self.labels, h0, u);
-            assert(old(self).store == s0 && old(self).heads@ == h0 && old(self).labels == self.labels);
-            assert(unjoined(self.undirected(), old(self).undirected(), ends));
+            assert(g0.store == s0 && g0.heads@ == h0 && g0.labels == self.labels);
+            assert(unjoined(self.undirected(), g0.undirected(), ends));
             assert(half(&self.store, &self.labels, self.heads@, Direction::Out) == half(&s0, &self.labels, h0, Direction::Out));
             assert(half(&self.store, &self.labels, self.heads@, Direction::In) == half(&s0, &self.labels, h0, Direction::In));
             assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
-                implies old(self).edges().count((x.0, x.1, x.2, x.3)) > 0 by {}
+                implies g0.edges().count((x.0, x.1, x.2, x.3)) > 0 by {}
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
             lemma_unjoined(&self.store, &s0, self.undirected(), was, ends);
             lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
             if removed == 0 {
-                assert forall|v: Seq<u8>| #[trigger] old(self).undirected().count((a.number(), label, b.number(), v)) == 0 by {
+                assert forall|v: Seq<u8>| #[trigger] g0.undirected().count((a.number(), label, b.number(), v)) == 0 by {
                     assert(between((a.number(), label, b.number(), v), a, label, b));
                 }
             } else {
                 let x = choose|x: Edge| between(x, a, label, b) && #[trigger] was.count(x) > 0;
-                assert(old(self).undirected().count((a.number(), label, b.number(), x.3)) > 0);
+                assert(g0.undirected().count((a.number(), label, b.number(), x.3)) > 0);
             }
-            assert forall|n: NodeId| n.number() < old(self).nodes() implies #[trigger] self.state(n) == old(self).state(n) by {
+            assert forall|n: NodeId| n.number() < g0.nodes() implies #[trigger] self.state(n) == g0.state(n) by {
                 assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
             }
         }
         if removed > 0 {
             self.settle(a, key, b.index());
             self.settle(b, key, a.index());
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|n: NodeId| n.number() < old(self).nodes()
+                implies #[trigger] self.state(n) == old(self).state(n) && self.labels_of(n) == old(self).labels_of(n) by {
+                assert(g0.state(n) == old(self).state(n) && g0.labels_of(n) == old(self).labels_of(n));
+            }
         }
         removed
     }
@@ -283,12 +343,13 @@ impl<M: Memory> Graph<M> {
             rest_kept(&final(self).store, &old(self).store, &old(self).labels, final(self).heads@, old(self).heads@, at.1.direction_of()),
             r == 0 <==> forall|x: Edge| between(x, ends.0, ends.1, ends.2)
                 ==> #[trigger] half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()).count(x) == 0,
+            fewer(half(&final(self).store, &final(self).labels, final(self).heads@, at.1.direction_of()),
+                half(&old(self).store, &old(self).labels, old(self).heads@, at.1.direction_of()), r as nat, ends),
             marks_kept(&final(self).store, &old(self).store),
             final(self).store.nodes() == old(self).store.nodes(),
     ))]
     fn drain(&mut self, at: (NodeId, Key), other: NodeId) -> u32 {
-        let node = at.0;
-        let key = at.1;
+        let (node, key) = at;
         let width = self.labels.width(key.label());
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -323,9 +384,7 @@ impl<M: Memory> Graph<M> {
             sound(&self.store, &self.labels, self.heads@),
             self.scratch.ready(),
             self.labels == labels,
-            old(self).labels == labels,
-            old(self).store == s0,
-            old(self).heads@ == h0,
+            old(self).labels == labels && old(self).store == s0 && old(self).heads@ == h0,
             labeled(&self.labels, self.heads@),
             has_key(self.heads@, n, key),
             n == node.number() && at == (node, key) && d == key.direction_of(),
@@ -340,12 +399,11 @@ impl<M: Memory> Graph<M> {
                 == half(&s0, &labels, h0, d).count(x),
             rest_kept(&self.store, &s0, &labels, self.heads@, h0, d),
             removed + bucket.edges_in(&self.store, w).len() == len0,
+            fewer(half(&self.store, &self.labels, self.heads@, d), half(&s0, &labels, h0, d), removed as nat, ends),
             len0 <= u32::MAX,
             removed == 0 ==> self.store == s0 && self.heads@ == h0,
             removed > 0 ==> exists|x: Edge| between(x, ends.0, ends.1, ends.2) && #[trigger] half(&s0, &labels, h0, d).count(x) > 0,
-            marks_kept(&self.store, &s0),
-            self.store.nodes() == s0.nodes(),
-            self.store.id() == s0.id(),
+            marks_kept(&self.store, &s0) && self.store.nodes() == s0.nodes() && self.store.id() == s0.id(),
         ensures
             forall|x: Edge| between(x, ends.0, ends.1, ends.2)
                 ==> #[trigger] half(&self.store, &self.labels, self.heads@, d).count(x) == 0,
@@ -383,6 +441,8 @@ impl<M: Memory> Graph<M> {
             proof! {
                 broadcast use vstd::multiset::group_multiset_axioms;
                 assert(half(&before.store, &labels, before.heads@, d).count(x) > 0 && half(&s0, &labels, h0, d).count(x) > 0);
+                assert(between(x, ends.0, ends.1, ends.2));
+                lemma_one_fewer(half(&self.store, &self.labels, self.heads@, d), half(&before.store, &labels, before.heads@, d), half(&s0, &labels, h0, d), removed as nat, x, ends);
             }
             removed += 1;
         }

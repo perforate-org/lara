@@ -6,7 +6,7 @@ use crate::edge::NodeId;
 use crate::error::Error;
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
-use crate::graph::indexed::*;
+use crate::graph::model::indexed::*;
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
 use crate::node::label::{NodeLabel, lacks};
@@ -109,6 +109,7 @@ impl<M: Memory> Graph<M> {
         &&& self.labels == before.labels
         &&& self.heads@ == before.heads@
         &&& self.spills@ == before.spills@
+        &&& self.tally == before.tally
         &&& forall|m: int| 0 <= m < before.nodes() ==> #[trigger] mark_of(&self.store, m) == mark_of(&before.store, m)
         &&& forall|m: int| 0 <= m < before.nodes() ==> #[trigger] word_of(&self.store, m) == word_of(&before.store, m)
         &&& forall|i: int| #[trigger] self.store.spec_record_at(i) == before.store.spec_record_at(i)
@@ -125,6 +126,7 @@ impl<M: Memory> Graph<M> {
             self.heads@ == before.heads@,
             self.spills@ == before.spills@,
             self.scratch == before.scratch,
+            self.tally == before.tally,
         ensures
             self.shaped(),
             self.aside_only(before),
@@ -173,6 +175,7 @@ impl<M: Memory> Graph<M> {
             node_labels(&before.store, before.spills@, v) == a,
             self.indexed_as(v, joined(a, b, 0, 0)),
             self.shaped(),
+            self.tallied(self.tally),
         ensures
             self.inv(),
             node_labels(&self.store, self.spills@, v) == a,
@@ -222,6 +225,7 @@ impl<M: Memory> Graph<M> {
             !old(self).postings.has(label as int, v as int),
             old(self).postings.spec_count(label as int) < u32::MAX,
         ensures
+            final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).aside_only(old(self)),
             final(self).postings.wf(&final(self).store),
@@ -254,6 +258,7 @@ impl<M: Memory> Graph<M> {
             old(self).postings.has(label as int, v as int),
             old(self).postings.spec_count(label as int) >= 1,
         ensures
+            final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).aside_only(old(self)),
             final(self).postings.wf(&final(self).store),
@@ -289,6 +294,7 @@ impl<M: Memory> Graph<M> {
             rising(label_numbers(was@)),
             rising(label_numbers(ls@)),
         ensures
+            final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).aside_only(old(self)),
             r is Ok ==> final(self).indexed_as(v as int,
@@ -378,6 +384,7 @@ impl<M: Memory> Graph<M> {
             rising(label_numbers(extra@)),
             old(self).indexed_as(v as int, joined(label_numbers(keep@), label_numbers(extra@), 0, upto as int)),
         ensures
+            final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).aside_only(old(self)),
             final(self).indexed_as(v as int, joined(label_numbers(keep@), label_numbers(extra@), 0, 0)),

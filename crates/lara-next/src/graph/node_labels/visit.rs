@@ -2,7 +2,7 @@
 
 use super::super::Graph;
 #[cfg(verus_keep_ghost)]
-use super::super::indexed::{has_label, with_label};
+use super::super::model::indexed::{has_label, with_label};
 #[cfg(verus_keep_ghost)]
 use super::super::model::node_labels;
 use crate::bucket::read::BUFFER;

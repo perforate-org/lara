@@ -251,6 +251,7 @@ impl<M: Memory> Graph<M> {
             word < 0x100_0000_0000_0000,
             word_ok(old(self).store.id(), old(self).spills@, v.number() as int, word),
         ensures
+            final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).kept_but(old(self), v.number() as int),
             final(self).spills == old(self).spills,
@@ -308,6 +309,7 @@ impl<M: Memory> Graph<M> {
             !is_inline(word),
             word_ok(old(self).store.id(), old(self).spills@, v.number() as int, word),
         ensures
+            final(self).tally == old(self).tally,
             final(self).inv_but(v.number() as int),
             final(self).kept_but(old(self), v.number() as int),
             final(self).spills@ == old(self).spills@.remove(v.number() as int),
@@ -365,6 +367,7 @@ impl<M: Memory> Graph<M> {
             tail.word == word_of(&old(self).store, v.number() as int),
             rising(label_numbers(ls@)),
         ensures
+            final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).kept_but(old(self), v.number() as int),
             r is Ok ==> final(self).labels_of(v) == label_numbers(ls@),
@@ -424,6 +427,7 @@ impl<M: Memory> Graph<M> {
             rising(label_numbers(ls@)),
             ls@.len() <= MOST_SPILLED,
         ensures
+            final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).kept_but(old(self), v.number() as int),
             r is Ok ==> final(self).labels_of(v) == label_numbers(ls@),

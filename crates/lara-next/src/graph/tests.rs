@@ -199,8 +199,16 @@ fn run(seed: u64, n: u32, steps: u32) {
         }
     }
     check(&g, &model, n);
+    check_count(&g, model.values().map(|&k| u64::from(k)).sum());
     let g = Graph::open(g.into_memory()).unwrap();
     check(&g, &model, n);
+    check_count(&g, model.values().map(|&k| u64::from(k)).sum());
+}
+
+/// The graph counts `want` edges, as it keeps them and as a walk of its buckets finds them.
+fn check_count(g: &Graph, want: u64) {
+    assert_eq!(g.edge_count(), want);
+    assert_eq!(g.walked_count(), want);
 }
 
 #[test]
@@ -408,6 +416,7 @@ fn parallel_edges_of_differing_values_stay_paired() {
 mod batch;
 mod between;
 mod bulk;
+mod count;
 mod delete;
 mod labels;
 mod node_labels;

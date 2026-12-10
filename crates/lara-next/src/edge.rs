@@ -504,6 +504,17 @@ impl Key {
     {
     }
 
+    /// The keys of `label` both ways, `direction` and its opposite, are made of their parts.
+    pub(crate) proof fn lemma_both(label: Label, direction: Direction)
+        ensures
+            Self::of(label, direction).label_of() == label,
+            Self::of(label, direction).direction_of() == direction,
+            Self::of(label, direction.opposite_of()).label_of() == label,
+            Self::of(label, direction.opposite_of()).direction_of() == direction.opposite_of(),
+            forall|k: Self| #[trigger] Self::of(k.label_of(), k.direction_of()) == k,
+    {
+    }
+
     /// The label.
     pub(crate) closed spec fn label_of(self) -> Label {
         self.label

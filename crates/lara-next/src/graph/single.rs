@@ -9,6 +9,8 @@ use super::{Change, Graph};
 use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::error::Error;
+#[cfg(verus_keep_ghost)]
+use crate::graph::count::{lemma_loops_remove, lemma_loops_swap, lemma_pair_removed, looped};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
@@ -52,9 +54,20 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// The graph is right again once edge `x` of direction `d` became `y`, if any, in each half
-    /// that holds it.
-    proof fn lemma_edited(&self, before: &Self, x: (u32, Label, u32, Seq<u8>), y: Option<(u32, Label, u32, Seq<u8>)>, d: Direction)
+    /// What an edit of edge `x` of direction `d` does to the counts: a removal takes the
+    /// directed edge, or the undirected edge's ends (one end and a loop for a self-loop); a new
+    /// value takes nothing.
+    spec fn recounted(&self, before: &Self, x: (u32, Label, u32, Seq<u8>), change: Change<'_>, d: Direction) -> bool {
+        let (c, b) = (self.counts(), before.counts());
+        &&& change is Set ==> c == b
+        &&& change is Remove && d != Direction::Undirected ==> c.0 + 1 == b.0 && c.1 == b.1 && c.2 == b.2
+        &&& change is Remove && d == Direction::Undirected && looped(x) ==> c.0 == b.0 && c.1 + 1 == b.1 && c.2 + 1 == b.2
+        &&& change is Remove && d == Direction::Undirected && !looped(x) ==> c.0 == b.0 && c.1 + 2 == b.1 && c.2 == b.2
+    }
+
+    /// The graph is right again once edge `x` of direction `d` was changed by `change` in each
+    /// half that holds it, its counts as `recounted` gives.
+    proof fn lemma_edited(&self, before: &Self, x: (u32, Label, u32, Seq<u8>), change: Change<'_>, d: Direction)
         requires
             before.inv(),
             self.labels == before.labels,
@@ -67,25 +80,26 @@ impl<M: Memory> Graph<M> {
             marks_kept(&self.store, &before.store),
             self.store.nodes() == before.store.nodes(),
             half(&before.store, &before.labels, before.heads@, d).count(x) > 0,
-            y matches Some(e) ==> e.0 == x.0 && e.1 == x.1 && e.2 == x.2,
+            change.after(x) matches Some(e) ==> e.0 == x.0 && e.1 == x.1 && e.2 == x.2,
             d == Direction::Undirected ==> {
-                &&& half(&self.store, &self.labels, self.heads@, d) == reswapped(half(&before.store, &before.labels, before.heads@, d), x, y)
+                &&& half(&self.store, &self.labels, self.heads@, d) == reswapped(half(&before.store, &before.labels, before.heads@, d), x, change.after(x))
                 &&& half(&self.store, &self.labels, self.heads@, Direction::Out) == half(&before.store, &before.labels, before.heads@, Direction::Out)
                 &&& half(&self.store, &self.labels, self.heads@, Direction::In) == half(&before.store, &before.labels, before.heads@, Direction::In)
             },
             d != Direction::Undirected ==> {
-                &&& half(&self.store, &self.labels, self.heads@, Direction::Out) == swapped(half(&before.store, &before.labels, before.heads@, Direction::Out), x, y)
-                &&& half(&self.store, &self.labels, self.heads@, Direction::In) == swapped(half(&before.store, &before.labels, before.heads@, Direction::In), x, y)
+                &&& half(&self.store, &self.labels, self.heads@, Direction::Out) == swapped(half(&before.store, &before.labels, before.heads@, Direction::Out), x, change.after(x))
+                &&& half(&self.store, &self.labels, self.heads@, Direction::In) == swapped(half(&before.store, &before.labels, before.heads@, Direction::In), x, change.after(x))
                 &&& half(&self.store, &self.labels, self.heads@, Direction::Undirected) == half(&before.store, &before.labels, before.heads@, Direction::Undirected)
             },
         ensures
-            self.inv(),
+            self.fit(),
             self.keeps_nodes(before),
             self.nodes() == before.nodes(),
             d == Direction::Undirected ==> self.edges() == before.edges()
-                && self.undirected() == reswapped(before.undirected(), x, y),
-            d != Direction::Undirected ==> self.edges() == swapped(before.edges(), x, y)
+                && self.undirected() == reswapped(before.undirected(), x, change.after(x)),
+            d != Direction::Undirected ==> self.edges() == swapped(before.edges(), x, change.after(x))
                 && self.undirected() == before.undirected(),
+            self.recounted(before, x, change, d),
     {
         let s0 = before.store;
         let h0 = before.heads@;
@@ -93,15 +107,51 @@ impl<M: Memory> Graph<M> {
         if d == u {
             lemma_ends_same(before.edges());
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
-            lemma_reswapped(&self.store, &s0, before.undirected(), x, y);
+            lemma_reswapped(&self.store, &s0, before.undirected(), x, change.after(x));
         } else {
-            lemma_ends_swapped(before.edges(), x, y);
+            lemma_ends_swapped(before.edges(), x, change.after(x));
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
             lemma_undirected_kept(&self.store, &s0, before.undirected());
         }
         lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
         assert forall|n: NodeId| n.number() < before.nodes() implies #[trigger] self.state(n) == before.state(n) by {
             assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
+        }
+        self.lemma_edit_counts(before, x, change, d);
+    }
+
+    /// The counts are those `recounted` gives.
+    proof fn lemma_edit_counts(&self, before: &Self, x: Edge, change: Change<'_>, d: Direction)
+        requires
+            before.inv(),
+            self.edited(before, x, change, d),
+            before.half_in(d).count(x) > 0,
+        ensures
+            self.recounted(before, x, change, d),
+    {
+        broadcast use vstd::multiset::group_multiset_axioms;
+        let m = before.half_in(d);
+        if d == Direction::Undirected {
+            assert(undirected_ok(&before.store, before.undirected()));
+            assert(m.count(x) == m.count(mirror(x)));
+        }
+        match change {
+            Change::Set(v) => {
+                let y = (x.0, x.1, x.2, v@);
+                lemma_loops_swap(m, x, y);
+                if d == Direction::Undirected && !looped(x) {
+                    let m1 = m.remove(x).insert(y);
+                    assert(m1.count(mirror(x)) == m.count(mirror(x)));
+                    lemma_loops_swap(m1, mirror(x), mirror(y));
+                }
+            },
+            Change::Remove(_) => {
+                if d == Direction::Undirected {
+                    lemma_pair_removed(m, x, self.undirected());
+                } else {
+                    lemma_loops_remove(m, x);
+                }
+            },
         }
     }
 
@@ -383,6 +433,11 @@ impl<M: Memory> Graph<M> {
             final(self).nodes() == old(self).nodes(),
     ))]
     pub fn remove_edge(&mut self, source: NodeId, label: Label, target: NodeId) -> bool {
+        self.stain();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost g0 = *self;
+        }
         let width = self.labels.width(label);
         let mut room = [0; 16];
         let Some(was) = room.get_mut(..width.len()) else {
@@ -393,9 +448,9 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             if r {
-                let v = choose|v: Seq<u8>| #[trigger] old(self).half_in(Direction::Out).count((source.number(), label, target.number(), v)) > 0
-                    && self.edited(old(self), (source.number(), label, target.number(), v), change, Direction::Out);
-                assert(old(self).edges().count((source.number(), label, target.number(), v)) > 0);
+                let v = choose|v: Seq<u8>| #[trigger] g0.half_in(Direction::Out).count((source.number(), label, target.number(), v)) > 0
+                    && self.edited(&g0, (source.number(), label, target.number(), v), change, Direction::Out);
+                assert(g0.edges().count((source.number(), label, target.number(), v)) > 0);
             }
         }
         r
@@ -422,6 +477,11 @@ impl<M: Memory> Graph<M> {
             final(self).nodes() == old(self).nodes(),
     ))]
     pub fn remove_undirected_edge(&mut self, a: NodeId, label: Label, b: NodeId) -> bool {
+        self.stain();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost g0 = *self;
+        }
         let width = self.labels.width(label);
         let mut room = [0; 16];
         let Some(was) = room.get_mut(..width.len()) else {
@@ -433,9 +493,9 @@ impl<M: Memory> Graph<M> {
         proof! {
             NodeId::lemma_numbered(a, b);
             if r {
-                let v = choose|v: Seq<u8>| #[trigger] old(self).half_in(Direction::Undirected).count((a.number(), label, b.number(), v)) > 0
-                    && self.edited(old(self), (a.number(), label, b.number(), v), change, Direction::Undirected);
-                assert(old(self).undirected().count((a.number(), label, b.number(), v)) > 0);
+                let v = choose|v: Seq<u8>| #[trigger] g0.half_in(Direction::Undirected).count((a.number(), label, b.number(), v)) > 0
+                    && self.edited(&g0, (a.number(), label, b.number(), v), change, Direction::Undirected);
+                assert(g0.undirected().count((a.number(), label, b.number(), v)) > 0);
             }
         }
         r
@@ -571,6 +631,8 @@ impl<M: Memory> Graph<M> {
         reason = "inlined into each caller, the change folds away: set_edge_value is 1.3 % cheaper (canbench)"
     )]
     #[inline(always)]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
     fn change_edge(
         &mut self,
         ends: (NodeId, Label, NodeId),
@@ -578,17 +640,15 @@ impl<M: Memory> Graph<M> {
         d: Direction,
     ) -> bool {
         let ((source, label, target), (was, change)) = (ends, edit);
+        let tally = self.tally;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = source.number() as int;
             let ghost t = target.number() as int;
             let ghost kout = Key::of(label, d);
             let ghost kin = Key::of(label, d.opposite_of());
-            Key::lemma_of(label, d);
-            Key::lemma_of(label, d.opposite_of());
+            Key::lemma_both(label, d);
             NodeId::lemma_numbered(source, target);
-            let ghost h0 = self.heads@;
-            let ghost s0 = self.store;
         }
         let Some((out, spot)) = self.find_near(source, label, target, d) else {
             return false;
@@ -610,7 +670,7 @@ impl<M: Memory> Graph<M> {
             let ghost e = out.edge_in(&self.store, spot, width);
             assert(edge_of(s, kout, e) == x);
             self.lemma_linked(ends, was@, d);
-            assert(half(&s0, &self.labels, h0, d).count(y) > 0);
+            assert(half(&old(self).store, &self.labels, old(self).heads@, d).count(y) > 0);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
@@ -622,8 +682,9 @@ impl<M: Memory> Graph<M> {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
-                self.lemma_edited(old(self), x, change.after(x), d);
+                self.lemma_edited(old(self), x, change, d);
             }
+            self.count_off(tally, change.gone(d, (source, target)));
             self.drop_if_none(source, Key::new(label, d), out_left);
             return true;
         }
@@ -670,11 +731,12 @@ impl<M: Memory> Graph<M> {
         let into_left = self.settle_removed(into, (change, spot));
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
-                assert(mark_of(&s1, m) == mark_of(&s0, m) && tail_of(&s1, m) == tail_of(&s0, m));
+            assert forall|m: int| 0 <= m < old(self).store.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&old(self).store, m) && tail_of(&self.store, m) == tail_of(&old(self).store, m) by {
+                assert(mark_of(&s1, m) == mark_of(&old(self).store, m) && tail_of(&s1, m) == tail_of(&old(self).store, m));
             }
-            self.lemma_edited(old(self), x, change.after(x), d);
+            self.lemma_edited(old(self), x, change, d);
         }
+        self.count_off(tally, change.gone(d, (source, target)));
         self.drop_ends(ends, d, (out_left, into_left));
         true
     }

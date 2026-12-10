@@ -21,6 +21,8 @@ pub(crate) use bytes::one_page;
 #[cfg(verus_keep_ghost)]
 pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_map, view};
 use claims::Claims;
+#[cfg(verus_keep_ghost)]
+use header::FIELDS;
 use header::GRAPH_AREA;
 use header::Header;
 pub(crate) use header::PAGE;
@@ -119,6 +121,7 @@ pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool 
     &&& after.owned() == before.owned()
     &&& after.area() == before.area()
     &&& after.aside_root() == before.aside_root()
+    &&& after.tally_fields() == before.tally_fields()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
@@ -137,6 +140,17 @@ impl<M> Store<M> {
     /// The page the graph holds aside to find its others from, or 0.
     pub(crate) closed spec fn aside_root(&self) -> u64 {
         self.header.value(field::ASIDE_ROOT as int)
+    }
+
+    /// The graph's counts of its edges as the header holds them: directed edges, undirected
+    /// ends and self-loops, and 0 when they hold or 1 once the graph changed since.
+    pub(crate) closed spec fn tally_fields(&self) -> (u64, u64, u64, u64) {
+        (
+            self.header.value(field::DIRECTED as int),
+            self.header.value(field::ENDS as int),
+            self.header.value(field::LOOPS as int),
+            self.header.value(field::STALE as int),
+        )
     }
 
     /// Whether the graph owns the `len` bytes at `offset`.
@@ -857,14 +871,96 @@ impl<M: Memory> Store<M> {
             forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
             final(self).aside_root() == page,
+            final(self).tally_fields() == old(self).tally_fields(),
     ))]
     pub(crate) fn write_aside_root(&mut self, page: u64) {
+        self.write_field(field::ASIDE_ROOT, page);
+    }
+
+    /// The graph's counts of its edges as the header holds them ([`Self::write_tally`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            r == self.tally_fields(),
+    ))]
+    pub(crate) fn read_tally(&self) -> (u64, u64, u64, u64) {
+        (
+            self.header.get(&self.bytes, field::DIRECTED),
+            self.header.get(&self.bytes, field::ENDS),
+            self.header.get(&self.bytes, field::LOOPS),
+            self.header.get(&self.bytes, field::STALE),
+        )
+    }
+
+    /// Writes the graph's counts of its edges, `fields` as `tally_fields` has them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() == old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            final(self).aside_root() == old(self).aside_root(),
+            final(self).tally_fields() == fields,
+    ))]
+    pub(crate) fn write_tally(&mut self, fields: (u64, u64, u64, u64)) {
+        self.write_field(field::DIRECTED, fields.0);
+        self.write_field(field::ENDS, fields.1);
+        self.write_field(field::LOOPS, fields.2);
+        self.write_field(field::STALE, fields.3);
+    }
+
+    /// Marks the counts of the graph's edges the header holds as no longer holding.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() == old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            final(self).aside_root() == old(self).aside_root(),
+            final(self).tally_fields().3 == 1,
+    ))]
+    pub(crate) fn mark_stale(&mut self) {
+        self.write_field(field::STALE, 1);
+    }
+
+    /// Writes `value` to `f`, one of the fields the header keeps for the graph: its aside root or
+    /// the counts of its edges.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+            field::ASIDE_ROOT <= f < FIELDS,
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() == old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            final(self).header.same_but(&old(self).header, f as int),
+            final(self).header.value(f as int) == value,
+    ))]
+    fn write_field(&mut self, f: u64, value: u64) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = self.header;
             let ghost before_bytes = self.bytes;
         }
-        self.header.set(&mut self.bytes, field::ASIDE_ROOT, page);
+        self.header.set(&mut self.bytes, f, value);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));

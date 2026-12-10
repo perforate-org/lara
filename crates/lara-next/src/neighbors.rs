@@ -50,6 +50,22 @@ macro_rules! walks_ahead {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// How many of `ts` are `n`.
+pub(crate) open spec fn at_node(ts: Seq<u32>, n: int) -> nat
+    decreases ts.len(),
+{
+    if ts.len() == 0 {
+        0
+    } else {
+        at_node(ts.drop_last(), n) + if ts.last() == n { 1nat } else { 0nat }
+    }
+}
+
+} // verus!
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
 /// The numbers that `bytes` spell, four bytes each, least significant first.
 pub(crate) open spec fn words(bytes: Seq<u8>) -> Seq<u32> {
     Seq::new(bytes.len() / 4, |k: int| u32_of(bytes.subrange(4 * k, 4 * k + 4)))
@@ -207,6 +223,40 @@ impl Neighbors {
             assert(r.remaining().map_values(|n: NodeId| n.number()) =~= self@);
         }
         r
+    }
+
+    /// How many of the nodes are node `node`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == at_node(self@, node as int),
+            r <= self@.len(),
+    ))]
+    pub(crate) fn count_of(&self, node: u64) -> u64 {
+        let mut count: u64 = 0;
+        let mut k: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= self@.len(),
+            count == at_node(self@.take(k as int), node as int),
+            count <= k,
+        decreases self@.len() - k,
+        ))]
+        while k < self.len() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self@.take(k as int + 1).drop_last() =~= self@.take(k as int));
+            }
+            match self.get(k) {
+                Some(m) if u64::from(m.index()) == node => count += 1,
+                _ => {}
+            }
+            k += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self@.take(self@.len() as int) =~= self@);
+        }
+        count
     }
 
     /// Drops every node.

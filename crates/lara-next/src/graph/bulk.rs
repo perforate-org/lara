@@ -22,6 +22,9 @@ use crate::record::{Record, rank};
 use crate::record::{lemma_rank_unique, made_as, places, rank_of, room_of};
 use crate::store::MAX_PAGES;
 
+use crate::graph::count::Tally;
+#[cfg(verus_keep_ghost)]
+use crate::graph::count::lemma_loops_add;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_of};
 use crate::store::memory::Memory;
@@ -455,7 +458,18 @@ impl<M: Memory> Graph<M> {
                     && final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
             },
     ))]
+    #[expect(
+        clippy::let_and_return,
+        reason = "`proof_with!` gives the counts only to a `let`"
+    )]
     pub fn bulk_load(&mut self, edges: &[Edge<'_>]) -> Result<(), BatchError> {
+        self.stain();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost g0 = *self;
+        }
+        let tally = self.tally;
+        let added = self.added_counts(edges);
         let zeros = [0; 16];
         let halves = self.halves(edges, &zeros)?;
         #[cfg(verus_keep_ghost)]
@@ -498,16 +512,16 @@ impl<M: Memory> Graph<M> {
             lemma_ends_same(wo);
             lemma_alive(&self.store, &before.store, &self.labels, self.heads@, wo);
             lemma_undirected_kept(&self.store, &before.store, half(&before.store, &before.labels, before.heads@, Direction::Undirected));
-            assert forall|n: NodeId| n.number() < old(self).nodes() implies #[trigger] self.state(n) == old(self).state(n)
-                && self.labels_of(n) == old(self).labels_of(n) by {
+            assert forall|n: NodeId| n.number() < g0.nodes() implies #[trigger] self.state(n) == g0.state(n)
+                && self.labels_of(n) == g0.labels_of(n) by {
                 assert(self.store.record_bytes(n.number() as int) == before.store.record_bytes(n.number() as int));
-                assert(before.state(n) == old(self).state(n) && before.labels_of(n) == old(self).labels_of(n));
+                assert(before.state(n) == g0.state(n) && before.labels_of(n) == g0.labels_of(n));
             }
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l) by {
-                assert(g1.width_of(l) == old(self).width_of(l));
+            assert forall|l: Label| #[trigger] self.width_of(l) == g0.width_of(l) by {
+                assert(g1.width_of(l) == g0.width_of(l));
             }
         }
         if let Err(error) = ensured {
@@ -524,8 +538,21 @@ impl<M: Memory> Graph<M> {
         self.load_runs(&sorted);
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_loaded(&grown, &*old(self), s, edges@);
+            self.lemma_loaded(&grown, &g0, s, edges@);
+            lemma_loops_add(g0.edges(), g0.added(edges@));
+            lemma_loops_add(g0.undirected(), g0.added_undirected(edges@));
+            g0.lemma_added_same(old(self), edges@);
         }
+        let grown = match added {
+            Some(by) => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(g0.counts()));
+                let grown = tally.grown(by);
+                grown
+            }
+            None => Tally::Unknown,
+        };
+        self.retally(grown);
         Ok(())
     }
 

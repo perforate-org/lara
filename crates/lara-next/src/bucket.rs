@@ -204,6 +204,23 @@ pub(crate) enum Want<'a> {
     Edge(&'a [u8]),
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<'a> Want<'a> {
+    /// The search for an edge carrying `value`. Without a value any edge to the target is the
+    /// one, and a search for the target alone finds the last, which moves the fewest when removed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (if value@.len() == 0 { Want::Target } else { Want::Edge(value) }),
+    ))]
+    pub(crate) fn carrying(value: &'a [u8]) -> Self {
+        if value.is_empty() {
+            Want::Target
+        } else {
+            Want::Edge(value)
+        }
+    }
+}
+
 /// Where an edge was removed from a bucket, for the bucket to check whether it shrinks there.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug)]
