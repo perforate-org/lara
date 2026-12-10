@@ -28,12 +28,12 @@ use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, u16_of, u32_of, u64_bytes, u64_of, window};
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{
     Class, NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_outside, lemma_window,
     lemma_written_inside, lemma_written_outside, owned, placed_map, size_of,
 };
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

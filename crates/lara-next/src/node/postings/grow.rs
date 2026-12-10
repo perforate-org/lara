@@ -10,7 +10,7 @@ use super::{list_key, page_at, table_key, u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
 use crate::store::PAGE;
 use crate::store::Store;
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

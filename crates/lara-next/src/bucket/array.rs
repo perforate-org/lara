@@ -24,10 +24,10 @@ use super::{
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, size_of};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

@@ -14,9 +14,9 @@ use crate::store::PAGE;
 use crate::store::Span;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
+use crate::store::memory::Memory;
 use crate::store::{Store, le};
 use core::ops::ControlFlow;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
 #[cfg(verus_keep_ghost)]

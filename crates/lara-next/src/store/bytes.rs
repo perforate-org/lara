@@ -8,6 +8,8 @@
 //! the view's bytes, a write in bounds changes them and nothing else, and growing appends zeros
 //! or, failing, changes nothing. They, and that no code but the store writes the memory while
 //! a store holds it, are all the store's proofs rest on.
+//! One more function, `one_page`, takes on trust that a new [`HeapMemory`] grows by its first
+//! page, which is what lets `Graph::new` return a graph rather than a `Result`.
 //!
 //! # The rest: proved
 //!
@@ -17,8 +19,9 @@
 //! returns that span's bytes, and every write takes one covering what it writes, mutably, and
 //! changes its bytes alone.
 
+use crate::error::GrowFailed;
 use crate::store::le;
-use lara_graph::{GrowFailed, Memory};
+use crate::store::memory::{HeapMemory, Memory};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -34,7 +37,7 @@ use crate::store::le::{u32_bytes, u32_of, u64_bytes, u64_of};
 /// Bytes per page of the memory: [`Bytes::grow`] counts in these.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const MEMORY_PAGE: u64 = 65_536;
-const _: () = assert!(MEMORY_PAGE == lara_graph::PAGE_SIZE);
+const _: () = assert!(MEMORY_PAGE == crate::store::memory::PAGE_SIZE);
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -186,10 +189,6 @@ fn size_of<M: Memory>(memory: &M) -> u64 {
             Err(_) => view(final(memory)) == view(old(memory)),
         },
 ))]
-#[expect(
-    clippy::needless_pass_by_ref_mut,
-    reason = "the memory changes behind `&self`: `&mut` is what tells the proofs"
-)]
 fn grow_by<M: Memory>(memory: &mut M, pages: u64) -> Result<(), GrowFailed> {
     memory.grow(pages).map(|_| ())
 }
@@ -228,12 +227,21 @@ fn read_into<M: Memory>(memory: &M, offset: u64, buf: &mut [u8]) {
     ensures
         view(final(memory)) == written(view(old(memory)), offset as int, data@),
 ))]
-#[expect(
-    clippy::needless_pass_by_ref_mut,
-    reason = "the memory changes behind `&self`: `&mut` is what tells the proofs"
-)]
 fn write_at<M: Memory>(memory: &mut M, offset: u64, data: &[u8]) {
     memory.write(offset, data);
+}
+
+/// A heap memory of one page of zeros: [`HeapMemory`] grows by appending zeros, and one page
+/// fits any address space.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        view(&r) == Seq::new(MEMORY_PAGE as nat, |_i: int| 0u8),
+))]
+pub(crate) fn one_page() -> HeapMemory {
+    let mut memory = HeapMemory::new();
+    let _grown = memory.grow(1);
+    memory
 }
 
 // Proved from the contract.
@@ -430,6 +438,11 @@ impl<M: Memory> Bytes<M> {
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             auth: erased!(Tracked),
         }
+    }
+
+    /// The memory, to read.
+    pub(crate) const fn memory(&self) -> &M {
+        &self.memory
     }
 
     /// The memory back, for a store that is done with it, and the authority over its bytes.

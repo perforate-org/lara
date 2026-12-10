@@ -93,6 +93,7 @@ use crate::edge::Width;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{NODE_RECORD, size_of};
 use crate::store::{PAGE, Store};
@@ -116,7 +117,6 @@ pub(super) use held::{
     hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_owned,
     lemma_hub_wide, lemma_leads_kept, lemma_spot_in, lemma_spot_kept, spot_edge,
 };
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use lift::*;
 #[cfg(verus_keep_ghost)]

@@ -16,8 +16,8 @@ use crate::bucket::{Bucket, Removed, Scratch, Spot, Tier};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Place, changed, in_place, records_kept};
 use crate::edge::Width;
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
-use lara_graph::Memory;
 
 /// Copies the `nm.1` edges of the leaf at `leaves.1` after the `nm.0` of the leaf at
 /// `leaves.0`, values `width` bytes each.

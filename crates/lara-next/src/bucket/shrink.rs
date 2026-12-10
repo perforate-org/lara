@@ -33,10 +33,10 @@ use super::{Place, in_place, pairs, records_kept, saved, sorted};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::Width;
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, size_of};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

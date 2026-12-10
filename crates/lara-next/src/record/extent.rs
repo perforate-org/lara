@@ -11,10 +11,10 @@ use crate::edge::Key;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, u64_bytes, window};
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_window, size_of};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

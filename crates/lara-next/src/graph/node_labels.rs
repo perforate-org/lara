@@ -30,8 +30,8 @@ use crate::node::label::{label_numbers, rising};
 use crate::node::label::{
     lemma_insert_set, lemma_remove_set, lemma_rising_insert, lemma_rising_remove,
 };
+use crate::store::memory::Memory;
 use alloc::vec::Vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

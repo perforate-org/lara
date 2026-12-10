@@ -5,22 +5,23 @@ use super::Store;
 use super::header::PAGE;
 use super::nodes::PER_PAGE;
 use super::slabs::{Class, SLAB_CLASSES};
+use crate::error::GrowFailed;
 use crate::error::{Error, OpenError};
+use crate::store::memory::{HeapMemory, Memory};
 use alloc::vec::Vec;
 use core::cell::Cell;
-use lara_graph::{GrowFailed, Memory, VecMemory};
 
 /// A memory that refuses to grow past `cap` pages.
 #[derive(Clone)]
 struct Capped {
-    inner: VecMemory,
+    inner: HeapMemory,
     cap: alloc::rc::Rc<Cell<u64>>,
 }
 
 impl Capped {
     fn new(cap: u64) -> Self {
         Self {
-            inner: VecMemory::new(),
+            inner: HeapMemory::new(),
             cap: alloc::rc::Rc::new(Cell::new(cap)),
         }
     }
@@ -31,7 +32,7 @@ impl Memory for Capped {
         self.inner.size()
     }
 
-    fn grow(&self, pages: u64) -> Result<u64, GrowFailed> {
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
         if self.inner.size() + pages > self.cap.get() {
             return Err(GrowFailed::new(self.inner.size(), pages));
         }
@@ -42,7 +43,7 @@ impl Memory for Capped {
         self.inner.read(offset, buf);
     }
 
-    fn write(&self, offset: u64, buf: &[u8]) {
+    fn write(&mut self, offset: u64, buf: &[u8]) {
         self.inner.write(offset, buf);
     }
 }
@@ -92,7 +93,7 @@ fn check<M: Memory>(store: &Store<M>, held: &[Held]) {
 
 fn run(seed: u64, steps: u32) {
     let mut rng = Rng(seed);
-    let mut store = Store::format(VecMemory::new()).unwrap();
+    let mut store = Store::format(HeapMemory::new()).unwrap();
     let mut held: Vec<Held> = Vec::new();
     let mut nodes = 0;
     for step in 0..steps {
@@ -144,7 +145,7 @@ fn extents_never_overlap_and_keep_their_bytes() {
 
 #[test]
 fn freed_extents_are_taken_again_before_new_ones() {
-    let mut store = Store::format(VecMemory::new()).unwrap();
+    let mut store = Store::format(HeapMemory::new()).unwrap();
     store.ensure(4).unwrap();
     let class = Class::fitting(100).unwrap();
     let a = store.take(class);
@@ -160,7 +161,7 @@ fn freed_extents_are_taken_again_before_new_ones() {
 
 #[test]
 fn many_nodes_span_table_pages_and_survive_reopening() {
-    let mut store = Store::format(VecMemory::new()).unwrap();
+    let mut store = Store::format(HeapMemory::new()).unwrap();
     // Past one table page: 1024 node pages of PER_PAGE records.
     let count = 1024 * PER_PAGE + 5;
     for i in 0..count {
@@ -204,17 +205,17 @@ fn a_memory_that_cannot_grow_fails_the_write_and_changes_nothing() {
 #[test]
 fn opening_refuses_what_is_not_a_store() {
     assert!(matches!(
-        Store::open(VecMemory::new()),
+        Store::open(HeapMemory::new()),
         Err(OpenError::NotAGraph)
     ));
-    let memory = VecMemory::new();
+    let mut memory = HeapMemory::new();
     memory.grow(1).unwrap();
     assert!(matches!(
         Store::open(memory.clone()),
         Err(OpenError::NotAGraph)
     ));
     let store = Store::format(memory).unwrap();
-    let memory = store.into_memory();
+    let mut memory = store.into_memory();
     // Minted pages past the memory's size.
     memory.write(8, &u64::MAX.to_le_bytes());
     assert!(matches!(Store::open(memory), Err(OpenError::Corrupt)));
@@ -238,8 +239,8 @@ fn field_at(field: u64) -> u64 {
 
 /// A store with a node, two free pages and a free extent of the smallest class, and the
 /// offsets of the pages (the list's head first) and of the extent.
-fn with_free_lists() -> (VecMemory, [u64; 2], u64) {
-    let mut store = Store::format(VecMemory::new()).unwrap();
+fn with_free_lists() -> (HeapMemory, [u64; 2], u64) {
+    let mut store = Store::format(HeapMemory::new()).unwrap();
     store.add_node().unwrap();
     store.ensure(3).unwrap();
     let page = Class::fitting(PAGE).unwrap();
@@ -254,7 +255,7 @@ fn with_free_lists() -> (VecMemory, [u64; 2], u64) {
 }
 
 /// Opens `memory` checked, expecting it refused as corrupt.
-fn refused(memory: VecMemory) {
+fn refused(memory: HeapMemory) {
     assert!(matches!(
         Store::open_checked(memory),
         Err(OpenError::Corrupt)
@@ -270,7 +271,7 @@ fn a_checked_open_accepts_what_the_store_wrote() {
 
 #[test]
 fn a_checked_open_refuses_a_free_list_that_names_a_page_twice() {
-    let (memory, [head, last], _) = with_free_lists();
+    let (mut memory, [head, last], _) = with_free_lists();
     // The list's last page links back to its head, and the header counts one page more.
     memory.write(last, &u32::try_from(head / PAGE).unwrap().to_le_bytes());
     memory.write(field_at(2), &3_u64.to_le_bytes());
@@ -279,28 +280,28 @@ fn a_checked_open_refuses_a_free_list_that_names_a_page_twice() {
 
 #[test]
 fn a_checked_open_refuses_a_free_list_longer_than_it_says() {
-    let (memory, _, _) = with_free_lists();
+    let (mut memory, _, _) = with_free_lists();
     memory.write(field_at(2), &1_u64.to_le_bytes());
     refused(memory);
 }
 
 #[test]
 fn a_checked_open_refuses_an_extent_in_the_header() {
-    let (memory, _, extent) = with_free_lists();
+    let (mut memory, _, extent) = with_free_lists();
     memory.write(extent, &64_u64.to_le_bytes());
     refused(memory);
 }
 
 #[test]
 fn a_checked_open_refuses_an_extent_inside_a_free_page() {
-    let (memory, [head, _], extent) = with_free_lists();
+    let (mut memory, [head, _], extent) = with_free_lists();
     memory.write(extent, &(head + 64).to_le_bytes());
     refused(memory);
 }
 
 #[test]
 fn a_checked_open_refuses_a_node_table_naming_a_free_page() {
-    let (memory, [head, _], _) = with_free_lists();
+    let (mut memory, [head, _], _) = with_free_lists();
     let mut root = [0; 8];
     memory.read(field_at(4), &mut root);
     let root = u64::from_le_bytes(root) * PAGE;

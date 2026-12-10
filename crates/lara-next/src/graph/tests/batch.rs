@@ -31,7 +31,7 @@ fn random_batch(rng: &mut Rng, n: u32, len: usize) -> Vec<(u32, u16, u32)> {
     out
 }
 
-fn add_batch(g: &mut Graph<VecMemory>, batch: &[(u32, u16, u32)]) -> Result<(), BatchError> {
+fn add_batch(g: &mut Graph, batch: &[(u32, u16, u32)]) -> Result<(), BatchError> {
     let values: Vec<Vec<u8>> = batch.iter().map(|&(u, l, v)| value_of(l, u, v)).collect();
     let edges: Vec<Edge<'_>> = batch
         .iter()
@@ -90,13 +90,7 @@ fn a_hub_to_few_targets_in_one_batch() {
 
 /// The batch stops at its first edge that cannot be added: those before it are added, it
 /// and those after are not.
-fn stops_at(
-    g: &mut Graph<VecMemory>,
-    model: &mut Model,
-    batch: &[(u32, u16, u32)],
-    at: usize,
-    error: Error,
-) {
+fn stops_at(g: &mut Graph, model: &mut Model, batch: &[(u32, u16, u32)], at: usize, error: Error) {
     let got = add_batch(g, batch).unwrap_err();
     assert_eq!((got.index(), got.error()), (at, error));
     for &e in &batch[..at] {

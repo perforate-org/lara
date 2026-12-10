@@ -13,10 +13,10 @@ use super::{at_of, class_of, count_of, held, held_set, kept_as, list_key};
 use crate::node::listed::{self, Seek};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::{aside_written, listed};
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, size_of};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

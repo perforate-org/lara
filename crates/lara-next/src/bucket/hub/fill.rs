@@ -28,7 +28,7 @@ use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
 

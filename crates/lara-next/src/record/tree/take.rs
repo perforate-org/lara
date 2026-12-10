@@ -19,10 +19,10 @@ use crate::record::{MOST, STRIDE};
 use crate::record::{entries, lemma_entries_moved, lemma_rank_at, rank_of};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, bytes_of, lemma_inside};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

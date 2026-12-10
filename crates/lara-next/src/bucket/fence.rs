@@ -28,7 +28,7 @@ use super::search::word;
 use super::search::word_of;
 use super::{DIRECTORY_HEADER, ENTRY};
 use crate::store::Store;
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

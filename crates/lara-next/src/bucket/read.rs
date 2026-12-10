@@ -49,10 +49,10 @@ use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{u32_of, window};
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, bytes_of};
 use alloc::vec::Vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

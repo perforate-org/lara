@@ -12,9 +12,12 @@
 //! formed for any bytes the memory holds.
 
 use crate::error::{Error, OpenError};
+use crate::store::memory::Memory;
 use bytes::Bytes;
+pub(crate) mod memory;
 #[cfg(verus_keep_ghost)]
 use bytes::MEMORY_PAGE;
+pub(crate) use bytes::one_page;
 #[cfg(verus_keep_ghost)]
 pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_map, view};
 use claims::Claims;
@@ -22,7 +25,6 @@ use header::GRAPH_AREA;
 use header::Header;
 pub(crate) use header::PAGE;
 use header::field;
-use lara_graph::Memory;
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
 use pages::Pages;
@@ -259,6 +261,45 @@ impl<M: Memory> Store<M> {
             return Err(Error::AddressSpaceExhausted);
         }
         #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(whole));
+        let store = Self::lay(bytes);
+        Ok(store)
+    }
+
+    /// Formats the one page of the memory `memory` holds as an empty store.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            view(&memory).len() == MEMORY_PAGE,
+        ensures
+            r.wf() && r.nodes() == 0,
+    ))]
+    pub(crate) fn format_page(memory: M) -> Self {
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
+        let bytes = Bytes::new(memory);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(whole));
+        Self::lay(bytes)
+    }
+
+    /// Lays an empty store over `bytes`, which `whole` covers.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(whole): Tracked<Span>
+        requires
+            bytes.wf(),
+            whole.id() == bytes.id(),
+            whole.start() == 0,
+            whole.bytes().len() == bytes.backed(),
+            bytes.backed() >= MEMORY_PAGE,
+            bytes.backed() % (MEMORY_PAGE as nat) == 0,
+            bytes.backed() <= MAX_PAGES * PAGE,
+        ensures
+            r.wf() && r.nodes() == 0,
+    ))]
+    #[expect(
+        clippy::let_and_return,
+        reason = "`proof_with!` gives a struct's tracked fields only to a `let`"
+    )]
+    fn lay(mut bytes: Bytes<M>) -> Self {
+        #[cfg(verus_keep_ghost)]
         proof_decl! {
             assert(bytes.backed() >= MEMORY_PAGE);
             assert(bytes.backed() % (PAGE as nat) == 0);
@@ -291,7 +332,7 @@ impl<M: Memory> Store<M> {
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             graph: erased!(Tracked),
         };
-        Ok(store)
+        store
     }
 
     /// Reopens the store in `memory`, which [`Self::into_memory`] gave back with `saved`.
@@ -324,9 +365,10 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(header));
         let header = Header::reopen();
-        if bytes.len() < PAGE || header.magic(&bytes) != header::MAGIC {
+        if bytes.len() < PAGE {
             return Err(OpenError::NotAGraph);
         }
+        header::named(header.magic(&bytes))?;
         open::check(&bytes)?;
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(pages));
@@ -395,9 +437,7 @@ impl<M: Memory> Store<M> {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let header = Header::adopt();
-        if header.magic(&bytes) != header::MAGIC {
-            return Err(OpenError::NotAGraph);
-        }
+        header::named(header.magic(&bytes))?;
         open::check(&bytes)?;
         let (pages, slabs, nodes) =
             Self::check_parts(&bytes, &header, &mut claims).ok_or(OpenError::Corrupt)?;
@@ -444,6 +484,11 @@ impl<M: Memory> Store<M> {
         let slabs = Slabs::check(bytes, header, claims)?;
         let nodes = Nodes::check(bytes, header, claims)?;
         Some((pages, slabs, nodes))
+    }
+
+    /// The memory, to read.
+    pub(crate) const fn memory(&self) -> &M {
+        self.bytes.memory()
     }
 
     /// The memory back, and what the store saves of itself to reopen it ([`Self::open`]).

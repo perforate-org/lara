@@ -16,7 +16,7 @@ use crate::node::{NodeState, Progress};
 use crate::record::{MARK, Record};
 #[cfg(verus_keep_ghost)]
 use crate::record::{places, same_front};
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]

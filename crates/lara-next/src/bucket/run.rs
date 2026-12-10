@@ -22,9 +22,9 @@ use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_bytes, u32_of, window};
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, lemma_inside, lemma_outside, lemma_window, owned, placed_map};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

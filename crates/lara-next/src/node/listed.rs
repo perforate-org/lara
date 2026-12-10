@@ -14,11 +14,11 @@ use crate::store::le;
 use crate::store::le::{lemma_u16, u16_bytes};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{u16_of, window};
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::written;
 use alloc::vec;
 use alloc::vec::Vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

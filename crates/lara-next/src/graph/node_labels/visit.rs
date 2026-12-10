@@ -11,8 +11,8 @@ use crate::node::label::NodeLabel;
 use crate::node::postings::Among;
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::visited;
+use crate::store::memory::Memory;
 use core::ops::ControlFlow;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

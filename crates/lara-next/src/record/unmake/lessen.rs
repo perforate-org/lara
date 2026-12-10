@@ -13,10 +13,10 @@ use crate::labels::Labels;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{u64_bytes, window};
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, bytes_of, size_of};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

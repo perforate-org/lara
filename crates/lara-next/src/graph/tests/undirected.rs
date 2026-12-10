@@ -51,7 +51,7 @@ fn joints_at(joints: &Joints, u: u32, l: u16) -> Vec<(u32, Vec<u8>)> {
     out
 }
 
-fn check_all(g: &Graph<VecMemory>, models: &Models, n: u32) {
+fn check_all(g: &Graph, models: &Models, n: u32) {
     check(g, &models.directed, n);
     for u in 0..n {
         for l in 0..3_u16 {
@@ -75,7 +75,7 @@ fn check_all(g: &Graph<VecMemory>, models: &Models, n: u32) {
 }
 
 /// A random undirected edge is in the graph from either end exactly when it is in the model.
-fn probe_joint(g: &Graph<VecMemory>, models: &Models, rng: &mut Rng, n: u32) {
+fn probe_joint(g: &Graph, models: &Models, rng: &mut Rng, n: u32) {
     let a = u32::try_from(rng.below(u64::from(n))).unwrap();
     let b = u32::try_from(rng.below(u64::from(n))).unwrap();
     let l = u16::try_from(rng.below(3)).unwrap();
@@ -103,7 +103,7 @@ fn probe_joint(g: &Graph<VecMemory>, models: &Models, rng: &mut Rng, n: u32) {
 }
 
 /// Removes a random undirected edge of the model, named from a random end.
-fn unjoin_one(g: &mut Graph<VecMemory>, models: &mut Models, rng: &mut Rng) {
+fn unjoin_one(g: &mut Graph, models: &mut Models, rng: &mut Rng) {
     let k = usize::try_from(rng.below(u64::try_from(models.joints.len()).unwrap())).unwrap();
     let e = *models.joints.keys().nth(k).unwrap();
     let (x, y) = if rng.below(2) == 0 {
@@ -125,7 +125,7 @@ fn unjoin_one(g: &mut Graph<VecMemory>, models: &mut Models, rng: &mut Rng) {
 
 /// Removes every undirected edge between the ends of a random one of the model, named from a
 /// random end: both ends lose them all, and a second call finds none.
-fn unjoin_all(g: &mut Graph<VecMemory>, models: &mut Models, rng: &mut Rng) {
+fn unjoin_all(g: &mut Graph, models: &mut Models, rng: &mut Rng) {
     let k = usize::try_from(rng.below(u64::try_from(models.joints.len()).unwrap())).unwrap();
     let e = *models.joints.keys().nth(k).unwrap();
     let (x, y) = if rng.below(2) == 0 {
@@ -147,7 +147,7 @@ fn unjoin_all(g: &mut Graph<VecMemory>, models: &mut Models, rng: &mut Rng) {
 }
 
 /// Adds a batch mixing directed and undirected edges, some self-loops.
-fn add_mixed(g: &mut Graph<VecMemory>, models: &mut Models, rng: &mut Rng, n: u32) {
+fn add_mixed(g: &mut Graph, models: &mut Models, rng: &mut Rng, n: u32) {
     let len = usize::try_from(rng.below(30) + 1).unwrap();
     let mut picks = Vec::with_capacity(len);
     for step in 0..len {

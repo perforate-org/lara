@@ -10,7 +10,7 @@ fn delete_in_model(model: &mut Model, d: u32) {
 
 /// Reads back how many of each edge at `d` the graph still holds, into the model, returning
 /// how many there are in all.
-fn reread(g: &Graph<VecMemory>, model: &mut Model, d: u32) -> u32 {
+fn reread(g: &Graph, model: &mut Model, d: u32) -> u32 {
     let mut left = 0_u32;
     model.retain(|&(a, lab, b), c| {
         if a != d && b != d {
@@ -36,7 +36,7 @@ struct Deletions {
 impl Deletions {
     /// Begins deleting a random node of `n`: a live node is being deleted after, one being
     /// deleted stays so, and a deleted one is refused.
-    fn begin(&mut self, g: &mut Graph<VecMemory>, rng: &mut Rng, n: u32) {
+    fn begin(&mut self, g: &mut Graph, rng: &mut Rng, n: u32) {
         let d = u32::try_from(rng.below(u64::from(n))).unwrap();
         let before = g.node_state(node(d)).unwrap();
         let got = g.begin_delete(node(d));
@@ -53,7 +53,7 @@ impl Deletions {
 
     /// A step of deleting one of the nodes being deleted, by a random budget, checked against
     /// the model: done once its edges fit the budget, else short of them by just the budget.
-    fn step(&mut self, g: &mut Graph<VecMemory>, model: &mut Model, rng: &mut Rng) {
+    fn step(&mut self, g: &mut Graph, model: &mut Model, rng: &mut Rng) {
         let k = usize::try_from(rng.below(u64::try_from(self.deleting.len()).unwrap())).unwrap();
         let d = self.deleting[k];
         let budget = u32::try_from(rng.below(40)).unwrap();
@@ -95,7 +95,7 @@ impl Deletions {
     }
 
     /// Adds an edge, or sees it refused.
-    fn add(&self, g: &mut Graph<VecMemory>, model: &mut Model, (u, l, v): (u32, u16, u32)) {
+    fn add(&self, g: &mut Graph, model: &mut Model, (u, l, v): (u32, u16, u32)) {
         let got = g.add_edge_with(node(u), label(l), node(v), &value_of(l, u, v));
         if let Some(e) = self.refusal(u, v) {
             assert_eq!(got, Err(e));
@@ -111,7 +111,7 @@ impl Deletions {
     }
 
     /// Each node keeps its state.
-    fn kept(&self, g: &Graph<VecMemory>) {
+    fn kept(&self, g: &Graph) {
         for &d in &self.deleted {
             assert_eq!(g.node_state(node(d)).unwrap(), NodeState::Deleted);
         }
@@ -209,7 +209,7 @@ fn a_hub_deleted_in_steps() {
 /// steps: each step takes just its budget, the same edges at both ends.
 #[test]
 fn parallel_runs_of_a_hub_deleted_in_steps() {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
+    let mut g = Graph::new();
     g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
     let s = g.add_node().unwrap();
     let ts: Vec<NodeId> = (0..40).map(|_| g.add_node().unwrap()).collect();

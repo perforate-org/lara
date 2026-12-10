@@ -6,9 +6,9 @@ use super::*;
 use super::{BUFFER, Chunk, Cursor, Values, chunk_areas, read_run};
 use crate::bucket::hub::{self, Entry};
 use crate::bucket::{Bucket, DIRECTORY_HEADER, Tier, array, index};
+use crate::store::memory::Memory;
 use crate::store::{Store, le};
 use alloc::vec::Vec;
-use lara_graph::Memory;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Cursor {

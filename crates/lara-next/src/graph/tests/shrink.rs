@@ -3,21 +3,20 @@
 
 use super::*;
 use crate::node::Progress;
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 
-/// A graph as [`graph`] makes, and its memory, to watch its size.
-fn watched() -> (Graph<VecMemory>, VecMemory) {
-    let memory = VecMemory::new();
-    let mut g = Graph::new(memory.clone()).unwrap();
+/// A graph as [`graph`] makes, to watch its memory's size.
+fn watched() -> Graph {
+    let mut g = Graph::new();
     g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
-    (g, memory)
+    g
 }
 
 /// Fills one node's bucket after another with `fan` edges and removes them again with `remove`,
 /// returning the memory's size, in pages, after the first round and after the last.
-fn rounds(fan: u32, remove: impl Fn(&mut Graph<VecMemory>, NodeId, NodeId)) -> (u64, u64) {
+fn rounds(fan: u32, remove: impl Fn(&mut Graph, NodeId, NodeId)) -> (u64, u64) {
     const ROUNDS: u32 = 256;
-    let (mut g, memory) = watched();
+    let mut g = watched();
     for _ in 0..ROUNDS + fan {
         g.add_node().unwrap();
     }
@@ -31,10 +30,10 @@ fn rounds(fan: u32, remove: impl Fn(&mut Graph<VecMemory>, NodeId, NodeId)) -> (
         }
         assert_eq!(g.degree(node(r), label(1), Direction::Out), 0);
         if r == 0 {
-            first = memory.size();
+            first = g.memory().size();
         }
     }
-    (first, memory.size())
+    (first, g.memory().size())
 }
 
 #[test]
@@ -54,7 +53,7 @@ fn removing_all_between_gives_arrays_back() {
 #[test]
 fn deleting_a_node_gives_arrays_back_at_both_ends() {
     const ROUNDS: u32 = 256;
-    let (mut g, memory) = watched();
+    let mut g = watched();
     let mut first = 0;
     for r in 0..ROUNDS {
         let (doomed, kept) = (g.add_node().unwrap(), g.add_node().unwrap());
@@ -65,17 +64,17 @@ fn deleting_a_node_gives_arrays_back_at_both_ends() {
         while g.delete_step(doomed, 16).unwrap() != Progress::Done {}
         assert_eq!(g.degree(kept, label(1), Direction::In), 0);
         if r == 0 {
-            first = memory.size();
+            first = g.memory().size();
         }
     }
-    assert_eq!(first, memory.size());
+    assert_eq!(first, g.memory().size());
 }
 
 /// Fills a hub at one node and empties it with `remove`, then does the same at another,
 /// returning the memory's size, in pages, after each fill.
-fn hub_turns(remove: impl Fn(&mut Graph<VecMemory>, NodeId, NodeId)) -> (u64, u64) {
+fn hub_turns(remove: impl Fn(&mut Graph, NodeId, NodeId)) -> (u64, u64) {
     const FAN: u32 = 4000;
-    let (mut g, memory) = watched();
+    let mut g = watched();
     let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
     let targets: Vec<NodeId> = (0..FAN).map(|_| g.add_node().unwrap()).collect();
     let mut sizes = [0; 2];
@@ -84,7 +83,7 @@ fn hub_turns(remove: impl Fn(&mut Graph<VecMemory>, NodeId, NodeId)) -> (u64, u6
             g.add_edge(source, label(1), t).unwrap();
         }
         if let Some(size) = sizes.get_mut(turn) {
-            *size = memory.size();
+            *size = g.memory().size();
         }
         for &t in &targets {
             remove(&mut g, source, t);
@@ -126,9 +125,9 @@ fn hubs_emptied_between_move_back_and_give_their_pages() {
 /// Fills one node's bucket after another with `fan` edges, enough for a hub over directories,
 /// and removes them again with `remove`, returning the memory's size, in pages, after the
 /// second round and after the last.
-fn tall_rounds(fan: u32, remove: impl Fn(&mut Graph<VecMemory>, NodeId, NodeId)) -> (u64, u64) {
+fn tall_rounds(fan: u32, remove: impl Fn(&mut Graph, NodeId, NodeId)) -> (u64, u64) {
     const ROUNDS: u32 = 64;
-    let (mut g, memory) = watched();
+    let mut g = watched();
     let targets: Vec<NodeId> = (0..fan).map(|_| g.add_node().unwrap()).collect();
     let sources: Vec<NodeId> = (0..ROUNDS).map(|_| g.add_node().unwrap()).collect();
     let mut second = 0;
@@ -141,10 +140,10 @@ fn tall_rounds(fan: u32, remove: impl Fn(&mut Graph<VecMemory>, NodeId, NodeId))
         }
         assert_eq!(g.degree(source, label(1), Direction::Out), 0);
         if r == 1 {
-            second = memory.size();
+            second = g.memory().size();
         }
     }
-    (second, memory.size())
+    (second, g.memory().size())
 }
 
 #[test]
@@ -166,11 +165,11 @@ fn hubs_over_directories_emptied_in_reverse_give_their_pages() {
 /// it no longer has: its record never grows a list.
 #[test]
 fn emptied_buckets_leave_the_record() {
-    let (mut g, memory) = watched();
+    let mut g = watched();
     let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
     let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
     g.add_edge(a, label(5000), b).unwrap();
-    let cycle = |g: &mut Graph<VecMemory>, (a, b): (NodeId, NodeId)| {
+    let cycle = |g: &mut Graph, (a, b): (NodeId, NodeId)| {
         for l in 2..2000 {
             g.add_edge(a, label(l), b).unwrap();
             assert!(g.remove_edge(a, label(l), b));
@@ -178,11 +177,11 @@ fn emptied_buckets_leave_the_record() {
     };
     // The label table grows with the labels the first round uses.
     cycle(&mut g, (c, d));
-    let before = memory.size();
+    let before = g.memory().size();
     cycle(&mut g, (a, b));
     g.add_undirected_edge(a, label(2), b).unwrap();
     assert!(g.remove_undirected_edge(a, label(2), b));
-    assert_eq!(memory.size(), before);
+    assert_eq!(g.memory().size(), before);
     assert!(g.contains_edge(a, label(5000), b));
     assert!(g.remove_edge(a, label(5000), b));
     g.add_edge(b, label(3), a).unwrap();
@@ -194,14 +193,14 @@ fn emptied_buckets_leave_the_record() {
 /// came and went: its list never grows.
 #[test]
 fn emptied_buckets_leave_the_list() {
-    let (mut g, memory) = watched();
+    let mut g = watched();
     let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
     let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
     for (s, t) in [(a, b), (c, d)] {
         g.add_edge_with(s, label(1), t, &[1; 8]).unwrap();
         g.add_edge(s, label(5000), t).unwrap();
     }
-    let cycle = |g: &mut Graph<VecMemory>, (a, b): (NodeId, NodeId)| {
+    let cycle = |g: &mut Graph, (a, b): (NodeId, NodeId)| {
         for l in 2..2000 {
             g.add_edge(a, label(l), b).unwrap();
             assert!(g.remove_edge(a, label(l), b));
@@ -209,9 +208,9 @@ fn emptied_buckets_leave_the_list() {
     };
     // The label table grows with the labels the first round uses.
     cycle(&mut g, (c, d));
-    let before = memory.size();
+    let before = g.memory().size();
     cycle(&mut g, (a, b));
-    assert_eq!(memory.size(), before);
+    assert_eq!(g.memory().size(), before);
     assert!(g.contains_edge(a, label(1), b));
     assert!(g.contains_edge(a, label(5000), b));
     assert_eq!(g.degree(a, label(1999), Direction::Out), 0);
@@ -222,7 +221,7 @@ fn emptied_buckets_leave_the_list() {
 #[test]
 fn lists_of_one_go_back_to_the_record() {
     const PAIRS: u32 = 2000;
-    let (mut g, memory) = watched();
+    let mut g = watched();
     for _ in 0..2 * PAIRS {
         g.add_node().unwrap();
     }
@@ -235,13 +234,13 @@ fn lists_of_one_go_back_to_the_record() {
         )
         .unwrap();
     }
-    let before = memory.size();
+    let before = g.memory().size();
     for i in 0..PAIRS {
         let (a, b) = (node(2 * i), node(2 * i + 1));
         g.add_edge(a, label(2), b).unwrap();
         assert!(g.remove_edge(a, label(2), b));
     }
-    assert_eq!(memory.size(), before);
+    assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let mut value = [0; 8];
         assert!(
@@ -257,7 +256,7 @@ fn lists_of_one_go_back_to_the_record() {
 /// middle.
 #[test]
 fn emptied_buckets_leave_the_tree() {
-    let (mut g, memory) = watched();
+    let mut g = watched();
     let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
     let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
     // The label table grows with the labels the rounds use.
@@ -273,7 +272,7 @@ fn emptied_buckets_leave_the_tree() {
         g.add_edge(a, label(l), b).unwrap();
         assert!(g.remove_edge(a, label(l), b));
     }
-    let before = memory.size();
+    let before = g.memory().size();
     for round in 0..4 {
         for l in 2 + 700 * round..2 + 700 * (round + 1) {
             g.add_edge(a, label(l), b).unwrap();
@@ -284,7 +283,7 @@ fn emptied_buckets_leave_the_tree() {
             g.add_edge(a, label(l), b).unwrap();
         }
     }
-    assert_eq!(memory.size(), before);
+    assert_eq!(g.memory().size(), before);
     for l in 2..3800 {
         assert_eq!(g.contains_edge(a, label(l), b), l >= 3000 && l % 2 == 0);
     }
@@ -295,7 +294,7 @@ fn emptied_buckets_leave_the_tree() {
 #[test]
 fn leaves_of_one_give_their_pages_back() {
     const PAIRS: u32 = 100;
-    let (mut g, memory) = watched();
+    let mut g = watched();
     for _ in 0..2 * (PAIRS + 1) {
         g.add_node().unwrap();
     }
@@ -309,7 +308,7 @@ fn leaves_of_one_give_their_pages_back() {
     let (c, d) = (node(2 * PAIRS), node(2 * PAIRS + 1));
     g.add_edge(c, label(400), d).unwrap();
     assert!(g.remove_edge(c, label(400), d));
-    let before = memory.size();
+    let before = g.memory().size();
     for i in 0..PAIRS {
         let (a, b) = (node(2 * i), node(2 * i + 1));
         g.add_edge(a, label(400), b).unwrap();
@@ -317,7 +316,7 @@ fn leaves_of_one_give_their_pages_back() {
         assert!(g.contains_edge(a, label(341), b));
         assert!(!g.contains_edge(a, label(400), b));
     }
-    assert_eq!(memory.size(), before);
+    assert_eq!(g.memory().size(), before);
 }
 
 /// Nodes whose trees shrink to one leaf of half a list name it as a list again and give the
@@ -325,7 +324,7 @@ fn leaves_of_one_give_their_pages_back() {
 #[test]
 fn small_trees_go_back_to_lists() {
     const PAIRS: u32 = 100;
-    let (mut g, memory) = watched();
+    let mut g = watched();
     for _ in 0..4 * PAIRS {
         g.add_node().unwrap();
     }
@@ -346,13 +345,13 @@ fn small_trees_go_back_to_lists() {
             assert!(g.remove_edge(a, label(l), b));
         }
     }
-    let before = memory.size();
+    let before = g.memory().size();
     for i in 0..PAIRS {
         let (c, d) = pair(PAIRS + i);
         g.add_edge(c, label(173), d).unwrap();
         g.add_edge(c, label(172), d).unwrap();
     }
-    assert_eq!(memory.size(), before);
+    assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
         for l in 2..174 {
@@ -367,7 +366,7 @@ fn small_trees_go_back_to_lists() {
 #[test]
 fn shrinking_lists_move_to_smaller_extents() {
     const PAIRS: u32 = 200;
-    let (mut g, memory) = watched();
+    let mut g = watched();
     for _ in 0..4 * PAIRS {
         g.add_node().unwrap();
     }
@@ -387,14 +386,14 @@ fn shrinking_lists_move_to_smaller_extents() {
             assert!(g.remove_edge(a, label(l), b));
         }
     }
-    let before = memory.size();
+    let before = g.memory().size();
     for i in 0..PAIRS {
         let (c, d) = pair(PAIRS + i);
         for l in 12..40 {
             g.add_edge(c, label(l), d).unwrap();
         }
     }
-    assert_eq!(memory.size(), before);
+    assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
         for l in 2..170 {
@@ -409,7 +408,7 @@ fn shrinking_lists_move_to_smaller_extents() {
 #[test]
 fn sparse_leaves_merge() {
     const PAIRS: u32 = 100;
-    let (mut g, memory) = watched();
+    let mut g = watched();
     for _ in 0..4 * PAIRS {
         g.add_node().unwrap();
     }
@@ -433,14 +432,14 @@ fn sparse_leaves_merge() {
             }
         }
     }
-    let before = memory.size();
+    let before = g.memory().size();
     for i in 0..PAIRS {
         let (c, d) = pair(PAIRS + i);
         for l in 172..300 {
             g.add_edge(c, label(l), d).unwrap();
         }
     }
-    assert_eq!(memory.size(), before);
+    assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
         for l in 2..682 {

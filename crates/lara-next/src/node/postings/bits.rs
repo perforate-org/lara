@@ -7,12 +7,12 @@ use super::bit_in;
 use crate::node::listed::{aside_written, listed};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, le};
 #[cfg(verus_keep_ghost)]
 use crate::store::{Span, written};
 use alloc::vec;
 use alloc::vec::Vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

@@ -19,7 +19,8 @@ use crate::record::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::store::le::lemma_u64_zero;
-use crate::store::{NODE_RECORD, Store};
+use crate::store::memory::{HeapMemory, Memory};
+use crate::store::{NODE_RECORD, Store, one_page};
 #[cfg(verus_keep_ghost)]
 use crate::store::{Saved, Span, view};
 use alloc::vec;
@@ -27,7 +28,6 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 #[cfg(verus_keep_ghost)]
 use indexed::*;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use model::*;
 #[cfg(verus_keep_ghost)]
@@ -45,7 +45,7 @@ use vstd::prelude::*;
 /// of the edge's value).
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(M))]
-pub struct Graph<M: Memory> {
+pub struct Graph<M: Memory = HeapMemory> {
     store: Store<M>,
     labels: Labels,
     scratch: Scratch,
@@ -402,7 +402,46 @@ impl<M: Memory> Graph<M> {
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Graph {
+    /// An empty graph on the heap.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.inv() && r.nodes() == 0 && r.edges() == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
+    ))]
+    #[must_use]
+    pub fn new() -> Self {
+        let store = Store::format_page(one_page());
+        Self::formatted(store)
+    }
+}
+
+impl Default for Graph {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
+    /// The graph `memory` holds, or an empty one when the memory is empty: the call for a
+    /// canister's state, the same on the first install and on every upgrade. A memory that holds
+    /// something else is refused, not overwritten.
+    ///
+    /// The graph is opened as [`Self::open`] opens it, on the same trust.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenError::Format`] when an empty memory cannot be formatted, and [`Self::open`]'s errors
+    /// otherwise.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub fn init(memory: M) -> Result<Self, OpenError> {
+        if memory.size() == 0 {
+            Self::create_in(memory).map_err(OpenError::Format)
+        } else {
+            Self::open(memory)
+        }
+    }
+
     /// The graph a memory holds: one that [`Self::into_memory`] gave back, unchanged since.
     ///
     /// That is the precondition: the proofs take back what the graph saved of itself. Unproved
@@ -572,8 +611,21 @@ impl<M: Memory> Graph<M> {
         ensures
             r matches Ok(g) ==> g.inv() && g.nodes() == 0 && g.edges() == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
     ))]
-    pub fn new(memory: M) -> Result<Self, Error> {
-        let mut store = Store::format(memory)?;
+    pub fn create_in(memory: M) -> Result<Self, Error> {
+        let store = Store::format(memory)?;
+        let graph = Self::formatted(store);
+        Ok(graph)
+    }
+
+    /// The empty graph of the empty `store`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            store.nodes() == 0,
+        ensures
+            r.inv() && r.nodes() == 0 && r.edges() == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
+    ))]
+    fn formatted(mut store: Store<M>) -> Self {
         let labels = Labels::format(&mut store);
         let postings = Postings::new();
         #[cfg(verus_keep_ghost)]
@@ -586,8 +638,13 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(Seq::empty()), Tracked(Map::tracked_empty()));
-        let graph = Self::assemble(store, labels, postings);
-        Ok(graph)
+        Self::assemble(store, labels, postings)
+    }
+
+    /// The memory the graph lives in, to read: its size, say.
+    #[must_use]
+    pub const fn memory(&self) -> &M {
+        self.store.memory()
     }
 
     /// How many nodes there are.

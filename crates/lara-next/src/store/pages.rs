@@ -25,7 +25,7 @@ use super::header::{Header, PAGE, field};
 use crate::error::Error;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_bytes, u32_of};
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]

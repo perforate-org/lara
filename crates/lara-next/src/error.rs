@@ -1,7 +1,7 @@
 //! Errors.
 
 use core::fmt;
-use lara_graph::GrowFailed;
+pub use lara_graph::GrowFailed;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -108,6 +108,10 @@ pub enum OpenError {
     NotAGraph,
     /// The header's fields contradict each other or the memory's size.
     Corrupt,
+    /// The memory holds a graph of another layout version, the one given.
+    UnsupportedVersion(u8),
+    /// [`crate::Graph::init`] found the memory empty and could not format it.
+    Format(Error),
 }
 
 impl fmt::Display for OpenError {
@@ -115,6 +119,13 @@ impl fmt::Display for OpenError {
         match self {
             Self::NotAGraph => f.write_str("the memory does not hold a graph"),
             Self::Corrupt => f.write_str("the graph's header is corrupt"),
+            Self::UnsupportedVersion(version) => {
+                write!(
+                    f,
+                    "the graph is of layout version {version}, which this library does not read"
+                )
+            }
+            Self::Format(error) => write!(f, "the empty memory could not be formatted: {error}"),
         }
     }
 }

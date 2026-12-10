@@ -8,8 +8,8 @@ use crate::bucket::model::bucket_edges;
 use crate::edge::Width;
 use crate::neighbors::Neighbors;
 use crate::store::Store;
+use crate::store::memory::Memory;
 use alloc::vec::Vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

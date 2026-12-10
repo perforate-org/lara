@@ -17,6 +17,7 @@ use crate::edge::{Key, Width};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_bytes, u32_of, u64_bytes, u64_of, window};
+use crate::store::memory::Memory;
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
@@ -25,7 +26,6 @@ use crate::store::{
 };
 use alloc::vec;
 use alloc::vec::Vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
