@@ -14,7 +14,11 @@ publish = false
 workspace = true
 
 [features]
-default = []
+default = ["std"]
+# Files: snapshots of a heap memory (`save`/`load`).
+std = []
+# A memory that maps a file (`MmapMemory`), through memmap2.
+mmap = ["std", "dep:memmap2"]
 # Every ic-stable-structures memory is a lara-next memory.
 ic-stable-structures = ["dep:ic-stable-structures"]
 # Verification builds only (`just verus-next`): the real Verus macros and vstd.
@@ -24,6 +28,7 @@ verus = ["dep:vstd", "lara-graph/verus"]
 # Until lara-next takes its place, the error a memory reports is lara-graph's.
 lara-graph = { path = "../lara-graph" }
 ic-stable-structures = { version = "0.7", optional = true }
+memmap2 = { version = "0.9", optional = true }
 vstd = { version = "=0.0.0-2026-10-18-0147", optional = true, default-features = false, features = ["alloc"] }
 
 [package.metadata.verus]

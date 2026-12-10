@@ -5,6 +5,8 @@ use crate::bucket::{BUFFER, Bucket, PAGES_PER_EDGE, Scratch, Spot};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, Held, numbers, ordered, targets};
 use crate::edge::{Direction, Key, Label, NodeId, Width};
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+use crate::error::LoadError;
 use crate::error::{Error, OpenError};
 use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
@@ -19,6 +21,10 @@ use crate::record::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::store::le::lemma_u64_zero;
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+use crate::store::memory::Durable;
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+use crate::store::memory::FileMemory;
 use crate::store::memory::{HeapMemory, Memory};
 use crate::store::{NODE_RECORD, Store, one_page};
 #[cfg(verus_keep_ghost)]
@@ -518,6 +524,83 @@ impl Graph {
     pub fn new() -> Self {
         let store = Store::format_page(one_page());
         Self::formatted(store)
+    }
+}
+
+/// Snapshots: a graph on the heap saved whole to a file or stream and read back.
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+impl Graph {
+    /// Saves the graph to the file at `path`, replacing it at once: a crash leaves the old
+    /// snapshot or the new one ([`HeapMemory::save`]). The edge counts are written back first
+    /// ([`Self::sync`]), so the loaded graph knows them.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing, syncing and renaming the file.
+    pub fn save(&mut self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        self.sync();
+        self.memory().save(path)
+    }
+
+    /// Writes the graph to `out`, as [`Self::save`] writes a file.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing to `out`.
+    pub fn write_to(&mut self, out: impl std::io::Write) -> std::io::Result<()> {
+        self.sync();
+        self.memory().write_to(out)
+    }
+
+    /// The graph [`Self::save`] saved to the file at `path`.
+    ///
+    /// The file is taken on trust, as [`Self::open`] takes a memory: its header is checked.
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Io`] when the file cannot be read or is not whole pages, and
+    /// [`LoadError::Open`] when its bytes are not a graph's.
+    pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, LoadError> {
+        Self::open(HeapMemory::load(path).map_err(LoadError::Io)?).map_err(LoadError::Open)
+    }
+
+    /// The graph [`Self::write_to`] wrote to `input`, read to its end.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`].
+    pub fn read_from(input: impl std::io::Read) -> Result<Self, LoadError> {
+        Self::open(HeapMemory::read_from(input).map_err(LoadError::Io)?).map_err(LoadError::Open)
+    }
+}
+
+/// A graph in a file, read and written in place ([`FileMemory`]): not crash-safe.
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+impl Graph<FileMemory> {
+    /// The graph the file at `path` holds, or an empty one in a new or empty file
+    /// ([`Self::init`]).
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Io`] when the file cannot be opened or is not whole pages, and
+    /// [`LoadError::Open`] when it holds something else or cannot be formatted.
+    pub fn open_file(path: impl AsRef<std::path::Path>) -> Result<Self, LoadError> {
+        Self::init(FileMemory::open(path).map_err(LoadError::Io)?).map_err(LoadError::Open)
+    }
+}
+
+/// A graph in a file ([`FileMemory`], or `MmapMemory` with the `mmap` feature).
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+impl<M: Durable> Graph<M> {
+    /// Writes the edge counts back ([`Self::sync`]) and syncs the file to its device.
+    ///
+    /// # Errors
+    ///
+    /// The first read or write of the file that failed since it was opened, after which the
+    /// graph is not to be trusted, and the errors of syncing.
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        self.sync();
+        self.memory().sync()
     }
 }
 

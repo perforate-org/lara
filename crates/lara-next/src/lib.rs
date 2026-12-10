@@ -6,12 +6,19 @@
 //! A graph lives in a [`Memory`]. [`Graph::new`] puts it on the heap, in a [`HeapMemory`];
 //! [`Graph::create_in`] and [`Graph::open`] take any other memory, such as the IC's stable memory
 //! with the `ic-stable-structures` feature.
+//!
+//! With the `std` feature, on by default, a graph on the heap is kept in a file as a snapshot:
+//! `Graph::save` replaces the file whole, so a crash leaves the old snapshot or the new one, and
+//! `Graph::load` reads it back. A `FileMemory` instead reads and writes a file in place
+//! (`Graph::open_file`, `Graph::flush`): no load or save, but not crash-safe.
 
 #![no_std]
 // Verus reads loop invariants from attributes on loops (`just verus-next`).
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 // vstd is used only under Verus (`verus_keep_ghost`); a plain build with the feature links it
 // unused.
@@ -90,6 +97,8 @@ mod store;
 #[cfg(verus_keep_ghost)]
 pub use bucket::{numbers, ordered, targets};
 pub use edge::{Direction, Edge, LABELS, Label, MAX_WIDTH, NodeId, Width};
+#[cfg(feature = "std")]
+pub use error::LoadError;
 pub use error::{BatchError, Error, GrowFailed, OpenError};
 pub use graph::Graph;
 /// What a graph saves of itself to be opened again, for the proofs.
@@ -109,4 +118,10 @@ pub use node::label::{label_numbers, rising};
 #[cfg(verus_keep_ghost)]
 pub use node::postings::visited;
 pub use node::{NodeState, Progress};
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+pub use store::memory::Durable;
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+pub use store::memory::FileMemory;
+#[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
+pub use store::memory::MmapMemory;
 pub use store::memory::{HeapMemory, Memory, PAGE_SIZE};
