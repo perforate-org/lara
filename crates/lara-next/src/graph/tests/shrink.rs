@@ -251,3 +251,41 @@ fn lists_of_one_go_back_to_the_record() {
         assert_eq!(value.get(..4), Some(&i.to_le_bytes()[..]));
     }
 }
+
+/// A node whose heads are in a tree keeps no head for the labels whose edges came and went: once
+/// its full leaves split, they never split again, whether the head left a leaf's front or its
+/// middle.
+#[test]
+fn emptied_buckets_leave_the_tree() {
+    let (mut g, memory) = watched();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
+    // The label table grows with the labels the rounds use.
+    for l in 2..3800 {
+        g.add_edge(c, label(l), d).unwrap();
+        assert!(g.remove_edge(c, label(l), d));
+    }
+    for l in (3000..3800).step_by(2) {
+        g.add_edge(a, label(l), b).unwrap();
+    }
+    // The full leaves split.
+    for l in (3001..3800).step_by(2) {
+        g.add_edge(a, label(l), b).unwrap();
+        assert!(g.remove_edge(a, label(l), b));
+    }
+    let before = memory.size();
+    for round in 0..4 {
+        for l in 2 + 700 * round..2 + 700 * (round + 1) {
+            g.add_edge(a, label(l), b).unwrap();
+            assert!(g.remove_edge(a, label(l), b));
+        }
+        for l in (3000..3800).step_by(6) {
+            assert!(g.remove_edge(a, label(l), b));
+            g.add_edge(a, label(l), b).unwrap();
+        }
+    }
+    assert_eq!(memory.size(), before);
+    for l in 2..3800 {
+        assert_eq!(g.contains_edge(a, label(l), b), l >= 3000 && l % 2 == 0);
+    }
+}

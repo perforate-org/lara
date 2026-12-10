@@ -10,6 +10,9 @@ mod grow;
 mod model;
 #[cfg(verus_keep_ghost)]
 mod node;
+pub(super) mod take;
+#[cfg(verus_keep_ghost)]
+mod taken;
 
 use super::extent::{put_entry, rank, rank_at};
 use super::{MOST, STRIDE};
@@ -48,7 +51,7 @@ use model::{
 #[cfg(verus_keep_ghost)]
 pub(crate) use model::{lemma_holds_same, lemma_submap};
 #[cfg(verus_keep_ghost)]
-pub(crate) use node::{lemma_holds_of, lemma_tree_made, lemma_tree_place};
+pub(crate) use node::{lemma_holds_of, lemma_tree_made, lemma_tree_place, lemma_tree_unmade};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

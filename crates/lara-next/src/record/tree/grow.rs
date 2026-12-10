@@ -46,7 +46,7 @@ pub(crate) proof fn lemma_in_page(c: int)
 }
 
 /// Heads written from `base` on, within bounds, are entries there.
-proof fn lemma_entries_of<M>(store: &Store<M>, base: int, heads: Seq<Head>)
+pub(super) proof fn lemma_entries_of<M>(store: &Store<M>, base: int, heads: Seq<Head>)
     requires
         base + STRIDE * heads.len() <= u64::MAX,
         forall|j: int| 0 <= j < heads.len() ==> {
@@ -63,7 +63,7 @@ proof fn lemma_entries_of<M>(store: &Store<M>, base: int, heads: Seq<Head>)
 }
 
 /// Bytes of a page that is not `dir`'s, nor `base`'s, are not in either.
-proof fn lemma_other_page(m: int, base: int, dir: int)
+pub(super) proof fn lemma_other_page(m: int, base: int, dir: int)
     requires
         0 <= m,
         0 <= base,
@@ -116,7 +116,7 @@ proof fn lemma_leaf_moved(d: Seq<u8>, heads: Seq<Head>, fresh: Head, p: int, m: 
 
 /// Leaf `m` of a tree, apart from a leaf `k` and the directory that changed, holds the heads it
 /// held, wherever they are among `later`.
-proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Store<M>, t: (int, int), heads: Seq<Head>, m: int, j: int, later: Seq<Head>, shift: int)
+pub(super) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Store<M>, t: (int, int), heads: Seq<Head>, m: int, j: int, later: Seq<Head>, shift: int)
     requires
         holds(before, t.0, t.1, heads),
         0 <= m < t.1,
