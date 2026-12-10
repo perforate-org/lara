@@ -188,7 +188,8 @@ const fn reach_of(a: u64, upto: u64) -> u64 {
     if a <= upto { a } else { upto }
 }
 
-/// A block to visit: its number, its entry, and the stretch of its nodes, by offset.
+/// A block to visit: its number, its entry, the stretch of its nodes, by offset, and how its
+/// values lie against the bounds of the scan.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Block {
     /// The block's number.
@@ -199,6 +200,8 @@ struct Block {
     lo: u64,
     /// Past the last node offset to visit.
     hi: u64,
+    /// How its values lie against the bounds of the scan.
+    reach: Reach,
 }
 
 /// How a block's values lie against the bounds of a scan, as its own bounds tell.
@@ -236,8 +239,8 @@ impl Reach {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Columns {
-    /// Calls `f` with each node from `from` up to `upto` that has a value in `column`, which is
-    /// declared, and the value, ascending, until it breaks; returns the break value. The proofs
+    /// Calls `f` with each node from `from` on that has a value in `column`, which is declared,
+    /// within `bounds`, and the value, ascending, until it breaks; returns the break value. The proofs
     /// note each node in `log` and its value in `values`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>, Tracked(values): Tracked<&mut Ghost<Seq<Seq<u8>>>>
@@ -245,12 +248,12 @@ impl Columns {
             store.wf(),
             self.wf(store),
             self.width_of(column as int) != 0,
-            from <= upto <= 0x800_0000,
+            from <= 0x800_0000,
             old(log)@.len() == 0,
             old(values)@.len() == 0,
             forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
         ensures
-            visited(final(log)@, |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int), from as int, upto as int, r is Some),
+            visited(final(log)@, |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int), from as int, 0x800_0000, r is Some),
             self.shown(column as int, final(log)@, final(values)@),
     ))]
     pub(crate) fn visit<M: Memory, B>(
@@ -258,7 +261,6 @@ impl Columns {
         store: &Store<M>,
         column: u16,
         from: u64,
-        upto: u64,
         bounds: (u64, u64),
         f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
@@ -268,6 +270,7 @@ impl Columns {
             let ghost marked = |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int);
             lemma_none(marked, from as int);
         }
+        let upto: u64 = 0x800_0000;
         if from >= upto {
             return None;
         }
@@ -278,7 +281,7 @@ impl Columns {
         invariant
             store.wf() && self.wf(store) && c == column as int,
             marked == |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int),
-            self.at(&slot, column, from) && from < upto <= 0x800_0000,
+            self.at(&slot, column, from) && from < upto && upto == 0x800_0000,
             b <= 0x8_0000 && lo < 256 && b * 256 + lo >= from,
             lo != 0 ==> b * 256 + lo == from,
             visited(log@, marked, from as int, reach(b * 256 + lo, upto as int), false),
@@ -311,23 +314,17 @@ impl Columns {
             proof! {
                 assert(512 * (b / 512) + b % 512 == b);
             }
-            let block = Block {
+            let mut block = Block {
                 number: b,
                 entry,
                 lo,
                 hi,
+                reach: Reach::Partly,
             };
-            let lie = if entry == 0 {
-                Reach::Outside
-            } else {
-                self.lie(store, &slot, &block, bounds)
-            };
-            if let Reach::Outside = lie {
+            block.reach = self.lie(store, &slot, &block, bounds);
+            if let Reach::Outside = block.reach {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    if entry == 0 {
-                        self.lemma_no_entry(c, b as int, b * 256 + lo, b * 256 + hi);
-                    }
                     assert forall|n: int| b * 256 + lo <= n < b * 256 + hi implies !#[trigger] marked(n) by {
                         assert(!self.holds_in(c, b * 256 + (n - b * 256), bounds.0 as int, bounds.1 as int));
                     }
@@ -347,7 +344,7 @@ impl Columns {
                 Tracked(&mut *values),
                 Ghost(from as int)
             );
-            let r = self.visit_block(store, &slot, &block, bounds, lie, f);
+            let r = self.visit_block(store, &slot, &block, bounds, f);
             if r.is_some() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -361,8 +358,8 @@ impl Columns {
         None
     }
 
-    /// How the values of `block`, which has a body, lie against `bounds`, as the body's own
-    /// bounds tell.
+    /// How the values of `block` lie against `bounds`, as its body's own bounds tell: outside
+    /// when it has no body.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             store.wf(),
@@ -370,9 +367,9 @@ impl Columns {
             1 <= slot.width <= 8,
             slot.width == self.width_of(slot.column as int),
             block.number < 0x8_0000,
-            block.entry != 0,
             block.entry == self.entry(slot.column as int, block.number as int),
         ensures
+            block.entry == 0 ==> r is Outside,
             r is Outside ==> forall|x: int| 0 <= x < 256 ==>
                 !#[trigger] self.holds_in(slot.column as int, block.number * 256 + x, bounds.0 as int, bounds.1 as int),
             r is Within ==> forall|x: int| 0 <= x < 256 && #[trigger] self.holds(slot.column as int, block.number * 256 + x) ==>
@@ -397,6 +394,19 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost (c, b, w) = (slot.column as int, block.number as int, slot.width as int);
+        }
+        if block.entry == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_no_entry(c, b, b * 256, b * 256 + 256);
+                assert forall|x: int| 0 <= x < 256 implies !#[trigger] self.holds_in(c, b * 256 + x, bounds.0 as int, bounds.1 as int) by {
+                    assert(!self.holds(c, b * 256 + x));
+                }
+            }
+            return Reach::Outside;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
             let ghost (key, bytes) = (body_key(c, b), self.body(c, b));
             assert(self.body_ok(store.id(), c, b));
             assert(body_as(block.entry, w, bytes) && bounded(bytes, w));
@@ -441,10 +451,10 @@ impl Columns {
             block.number < 0x8_0000,
             block.entry != 0,
             block.entry == self.entry(slot.column as int, block.number as int),
-            block.lo <= block.hi <= 256,
+            block.lo < block.hi <= 256,
             block.number * 256 + block.hi <= 0x800_0000,
             from <= block.number * 256 + block.lo,
-            lie is Within ==> forall|x: int| 0 <= x < 256 && #[trigger] self.holds(slot.column as int, block.number * 256 + x) ==>
+            block.reach is Within ==> forall|x: int| 0 <= x < 256 && #[trigger] self.holds(slot.column as int, block.number * 256 + x) ==>
                 self.holds_in(slot.column as int, block.number * 256 + x, bounds.0 as int, bounds.1 as int),
             visited(old(log)@, |n: int| self.holds_in(slot.column as int, n, bounds.0 as int, bounds.1 as int), from, block.number * 256 + block.lo, false),
             self.shown(slot.column as int, old(log)@, old(values)@),
@@ -470,7 +480,6 @@ impl Columns {
         slot: &super::Slot,
         block: &Block,
         bounds: (u64, u64),
-        lie: Reach,
         f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
         #[cfg(verus_keep_ghost)]
@@ -480,10 +489,7 @@ impl Columns {
             let ghost (key, bytes) = (body_key(c, b), self.body(c, b));
             assert(self.body_ok(store.id(), c, b));
         }
-        let (width, lo, hi) = (slot.width, block.lo, block.hi);
-        if lo >= hi {
-            return None;
-        }
+        let (width, lo, hi, reach) = (slot.width, block.lo, block.hi, block.reach);
         let (at, base) = (block.entry - block.entry % 16, block.number * 256);
         let first = lo / 8;
         #[cfg(verus_keep_ghost)]
@@ -519,7 +525,7 @@ impl Columns {
             forall|k: int| 0 <= k < vals@.len() ==> #[trigger] vals@[k] == bytes[32 + lo * w + k],
             visited(log@, marked, from, base + x, false) && self.shown(c, log@, values@),
             forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
-            lie is Within ==> forall|y: int| 0 <= y < 256 && #[trigger] self.holds(c, b * 256 + y) ==> marked(b * 256 + y),
+            reach == block.reach && (reach is Within ==> forall|y: int| 0 <= y < 256 && #[trigger] self.holds(c, b * 256 + y) ==> marked(b * 256 + y)),
         ensures
             visited(log@, marked, from, base + block.hi, false),
         decreases block.hi - x,
@@ -550,7 +556,7 @@ impl Columns {
                     self.lemma_value_read(c, b, x as int, lo as int, vals@, value@);
                 }
             }
-            if (byte >> (x % 8)) & 1 == 1 && lie.keeps(value, bounds) {
+            if (byte >> (x % 8)) & 1 == 1 && reach.keeps(value, bounds) {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(bit_in(bytes, x as int) && self.holds(c, b * 256 + x));

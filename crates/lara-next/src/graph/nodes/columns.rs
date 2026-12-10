@@ -393,7 +393,7 @@ impl<M: Memory> Graph<M> {
         proof_with!(Tracked(log), Tracked(values));
         let r = self
             .columns
-            .visit(&self.store, column.id(), from, REACH, (0, u64::MAX), &mut f);
+            .visit(&self.store, column.id(), from, (0, u64::MAX), &mut f);
         #[cfg(verus_keep_ghost)]
         proof! {
             let c = column.number() as int;
@@ -446,7 +446,7 @@ impl<M: Memory> Graph<M> {
         let bounds = (number(low), number(high));
         Ok(self
             .columns
-            .visit(&self.store, column.id(), from, REACH, bounds, &mut f))
+            .visit(&self.store, column.id(), from, bounds, &mut f))
     }
 
     /// `v`'s number, when it is a node of the graph.
