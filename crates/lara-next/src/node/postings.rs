@@ -460,12 +460,7 @@ impl Postings {
     )]
     fn read_slot<M: Memory>(&self, store: &Store<M>, dir: u32, label: u16, k: u64) -> u32 {
         #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost d = label / 64;
-            assert(self.dir_ok(store.id(), d as int));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.pages.borrow().tracked_borrow(d as int)));
+        proof_with!(Tracked(self.dir_page(store.id(), label as int / 64)));
         aside::page_word(store, dir, 16 * (u64::from(label) % CELLS) + k)
     }
 
@@ -562,6 +557,7 @@ impl Postings {
 held_aside!(
     Postings,
     lists,
+    1024,
     "Postings of no label, until a node is given one.",
     "The root page's offset, or 0 while no label has a node, for the store to name.",
     "postings"

@@ -438,6 +438,7 @@ impl Columns {
 held_aside!(
     Columns,
     bodies,
+    256,
     "Columns of none declared.",
     "The root page's offset, or 0 while no column is declared, for the store to name.",
     "columns"
@@ -487,12 +488,7 @@ impl Columns {
     )]
     fn read_cell<M: Memory>(&self, store: &Store<M>, dir: u32, column: u16, k: u64) -> u32 {
         #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost d = column / 256;
-            assert(self.dir_ok(store.id(), d as int));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.pages.borrow().tracked_borrow(d as int)));
+        proof_with!(Tracked(self.dir_page(store.id(), column as int / 256)));
         aside::page_word(store, dir, 4 * (u64::from(column) % CELLS) + k)
     }
 

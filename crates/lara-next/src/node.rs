@@ -2,10 +2,29 @@
 //! and its labels ([`label`]).
 
 /// The handles of an index kept on pages held aside, a root page's offset and two maps of
-/// tokens, `pages` and `$rest`: making one empty, naming its root, and giving its tokens up
-/// and back.
+/// tokens, `pages` and `$rest`, the root's `$dirs` directories among the pages: making one
+/// empty, naming its root, giving its tokens up and back, and lending a directory's.
 macro_rules! held_aside {
-    ($name:ident, $rest:ident, $empty:literal, $root:literal, $what:literal) => {
+    ($name:ident, $rest:ident, $dirs:literal, $empty:literal, $root:literal, $what:literal) => {
+        #[cfg(verus_keep_ghost)]
+        verus! {
+            impl $name {
+                /// The token of the page of directory `d`, which the root names.
+                proof fn dir_page(tracked &self, id: Loc, d: int) -> (tracked r: &Span)
+                    requires
+                        self.pages_ok(id),
+                        0 <= d < $dirs,
+                        self.dir_id(d) != 0,
+                    ensures
+                        page_at(*r, id, self.dir_id(d)),
+                        *r == self.pages@[d],
+                {
+                    assert(self.dir_ok(id, d));
+                    self.pages.borrow().tracked_borrow(d)
+                }
+            }
+        }
+
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         impl $name {
             #[doc = $empty]
