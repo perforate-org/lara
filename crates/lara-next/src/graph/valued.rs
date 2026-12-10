@@ -141,6 +141,15 @@ fn decoded<V: Value>(bytes: &[u8]) -> Option<V> {
     Some(V::from_bytes(&kept))
 }
 
+/// The value of type `V` that `read` finds, reading its bytes into the room given.
+fn read_into<V: Value>(
+    read: impl FnOnce(&mut [u8]) -> Result<bool, Error>,
+) -> Result<Option<V>, Error> {
+    let mut bytes = V::Bytes::default();
+    let found = read(bytes.as_mut())?;
+    Ok(found.then(|| V::from_bytes(&bytes)))
+}
+
 impl<M: Memory> Graph<M> {
     /// Declares that `label`'s edges carry values of type `V`, returning the relation to read
     /// and write them through. Declaring a label again with a type of the same width is allowed.
@@ -199,9 +208,7 @@ impl<M: Memory> Graph<M> {
         relation: Relation<V>,
         target: NodeId,
     ) -> Result<Option<V>, Error> {
-        let mut bytes = V::Bytes::default();
-        let found = self.edge_value(source, relation.label, target, bytes.as_mut())?;
-        Ok(found.then(|| V::from_bytes(&bytes)))
+        read_into(|out| self.edge_value(source, relation.label, target, out))
     }
 
     /// The value of an undirected edge of `relation` between `a` and `b`, if there is one.
@@ -215,9 +222,7 @@ impl<M: Memory> Graph<M> {
         relation: Relation<V>,
         b: NodeId,
     ) -> Result<Option<V>, Error> {
-        let mut bytes = V::Bytes::default();
-        let found = self.undirected_edge_value(a, relation.label, b, bytes.as_mut())?;
-        Ok(found.then(|| V::from_bytes(&bytes)))
+        read_into(|out| self.undirected_edge_value(a, relation.label, b, out))
     }
 
     /// Sets the value of an edge of `relation` from `source` to `target` to `value`, returning
