@@ -13,6 +13,23 @@ mod snapshot;
 mod file;
 #[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
 pub use file::FileMemory;
+#[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
+mod mapped;
+#[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
+pub use mapped::MmapMemory;
+
+/// A memory whose bytes live in a file, which [`Self::sync`] makes durable:
+/// [`crate::Graph::flush`] calls it.
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+pub trait Durable: Memory {
+    /// Syncs the bytes written to the file's device.
+    ///
+    /// # Errors
+    ///
+    /// The first read or write that failed since the file was opened, after which the memory
+    /// does not hold what was written, and the errors of syncing.
+    fn sync(&self) -> std::io::Result<()>;
+}
 
 /// Bytes per page; [`Memory::grow`] counts in pages.
 pub const PAGE_SIZE: u64 = 65_536;

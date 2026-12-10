@@ -97,3 +97,40 @@ fn a_failed_write_is_reported() {
     assert!(g.flush().is_err());
     fs::remove_file(&path).unwrap();
 }
+
+/// The graph a mapped file at `path` holds, or an empty one.
+#[cfg(feature = "mmap")]
+#[expect(unsafe_code, reason = "the test's file is its own")]
+fn mapped(path: &std::path::Path) -> Graph<crate::store::memory::MmapMemory> {
+    // SAFETY: nothing else opens the test's file.
+    let memory = unsafe { crate::store::memory::MmapMemory::open(path) }.unwrap();
+    Graph::init(memory).unwrap()
+}
+
+#[cfg(feature = "mmap")]
+#[test]
+fn a_mapped_graph_opens_again_as_it_was_left() {
+    let path = scratch("mapped");
+    let mut g = mapped(&path);
+    assert_eq!(g.node_count(), 0);
+    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
+    for i in 0..300_u32 {
+        let n = g.add_node().unwrap();
+        assert_eq!(n, node(i));
+    }
+    for i in 0..3000_u32 {
+        g.add_edge(node(i % 300), label(0), node(i * 7 % 300))
+            .unwrap();
+    }
+    g.flush().unwrap();
+    let size = g.memory().size();
+    drop(g);
+    assert_eq!(fs::metadata(&path).unwrap().len(), size * 65536);
+    let g = mapped(&path);
+    assert!(g.counts_known());
+    assert_eq!(g.edge_count(), 3000);
+    assert_eq!(g.walked_count(), 3000);
+    assert!(g.contains_edge(node(5), label(0), node(35)));
+    assert!(g.memory().failure().is_none());
+    fs::remove_file(&path).unwrap();
+}

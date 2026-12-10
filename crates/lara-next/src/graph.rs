@@ -21,6 +21,8 @@ use crate::record::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::store::le::lemma_u64_zero;
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+use crate::store::memory::Durable;
 #[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
 use crate::store::memory::FileMemory;
 use crate::store::memory::{HeapMemory, Memory};
@@ -585,7 +587,11 @@ impl Graph<FileMemory> {
     pub fn open_file(path: impl AsRef<std::path::Path>) -> Result<Self, LoadError> {
         Self::init(FileMemory::open(path).map_err(LoadError::Io)?).map_err(LoadError::Open)
     }
+}
 
+/// A graph in a file ([`FileMemory`], or `MmapMemory` with the `mmap` feature).
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+impl<M: Durable> Graph<M> {
     /// Writes the edge counts back ([`Self::sync`]) and syncs the file to its device.
     ///
     /// # Errors

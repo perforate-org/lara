@@ -4,7 +4,7 @@
 //! the file holding part of it: a file memory is not crash-safe. A graph that must survive
 //! crashes is kept on the heap and saved as a snapshot ([`super::HeapMemory::save`]).
 
-use super::{Memory, PAGE_SIZE};
+use super::{Durable, Memory, PAGE_SIZE};
 use crate::error::GrowFailed;
 use core::cell::OnceCell;
 use std::fs::{File, OpenOptions};
@@ -15,7 +15,7 @@ use std::path::Path;
 ///
 /// The [`Memory`] trait's reads and writes cannot fail, but a file's can. The first failure is
 /// kept: a read that fails gives zeros, a write that fails is lost, and from then on the graph's
-/// contents are not what it wrote. [`Self::sync`] reports that failure, and so does
+/// contents are not what it wrote. [`Durable::sync`] reports that failure, and so does
 /// [`crate::Graph::flush`]; a graph whose file failed is to be dropped, not trusted.
 ///
 /// Not crash-safe: writes reach the file as the graph makes them, so a crash in the middle of a
@@ -67,21 +67,6 @@ impl FileMemory {
         })
     }
 
-    /// Syncs the file to its device.
-    ///
-    /// # Errors
-    ///
-    /// The first read or write that failed since the file was opened, and the errors of syncing.
-    pub fn sync(&self) -> io::Result<()> {
-        if let Some(failure) = self.failure.get() {
-            return Err(io::Error::new(
-                failure.kind(),
-                alloc::string::ToString::to_string(failure),
-            ));
-        }
-        self.file.sync_all()
-    }
-
     /// The first read or write that failed, if one did: the graph's contents are then not what
     /// it wrote.
     #[must_use]
@@ -98,6 +83,15 @@ impl FileMemory {
     /// Keeps `error` if it is the first failure.
     fn fail(&self, error: io::Error) {
         let _first = self.failure.set(error);
+    }
+}
+
+impl Durable for FileMemory {
+    fn sync(&self) -> io::Result<()> {
+        if let Some(failure) = self.failure.get() {
+            return Err(copied(failure));
+        }
+        self.file.sync_all()
     }
 }
 
@@ -128,6 +122,11 @@ impl Memory for FileMemory {
             self.fail(error);
         }
     }
+}
+
+/// An error like `error`, of its kind and message.
+pub(super) fn copied(error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), alloc::string::ToString::to_string(error))
 }
 
 /// Fills `buf` from `file` at `offset`.

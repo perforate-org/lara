@@ -118,6 +118,10 @@ pub use node::label::{label_numbers, rising};
 #[cfg(verus_keep_ghost)]
 pub use node::postings::visited;
 pub use node::{NodeState, Progress};
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+pub use store::memory::Durable;
 #[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
 pub use store::memory::FileMemory;
+#[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
+pub use store::memory::MmapMemory;
 pub use store::memory::{HeapMemory, Memory, PAGE_SIZE};
