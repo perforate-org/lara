@@ -139,6 +139,64 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// Deletes `v` and every edge at it in one call: [`Self::begin_delete`], then
+    /// [`Self::delete_step`] until it is done. Deleting a node of many edges in steps, as on the
+    /// IC, where a message has an instruction limit, takes those two calls instead.
+    ///
+    /// The proofs show that when it returns, `v` is deleted; that it returns rests on each step
+    /// removing edges, which they do not yet show.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownNode`] when `v` is not a node, [`Error::Deleted`] when it is deleted.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
+                ==> #[trigger] final(self).state(n) == old(self).state(n),
+            final(self).drained(old(self), v),
+            r is Ok ==> final(self).state(v) == NodeState::Deleted && final(self).bare(v),
+            v.number() >= old(self).nodes() ==> r == Err::<(), Error>(Error::UnknownNode),
+    ))]
+    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
+    pub fn remove_node(&mut self, v: NodeId) -> Result<(), Error> {
+        self.begin_delete(v)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_drained_refl(v);
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.inv(),
+            self.nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
+            forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
+                ==> #[trigger] self.state(n) == old(self).state(n),
+            self.drained(old(self), v),
+            v.number() < self.nodes(),
+            self.state(v) == NodeState::Deleting,
+        ))]
+        loop {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = *self;
+            }
+            let step = self.delete_step(v, u32::MAX)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_drained_then(&before, old(self), v);
+            }
+            match step {
+                Progress::Done => return Ok(()),
+                Progress::Remaining => {}
+            }
+        }
+    }
+
     /// Removes up to `budget` of a deleting node's edges, both halves of each. Between steps the
     /// graph is whole: every edge is at both ends or gone. When `v` has no edges left it is
     /// [`NodeState::Deleted`] and the step is [`Progress::Done`], with any budget, 0 too.
@@ -159,7 +217,7 @@ impl<M: Memory> Graph<M> {
             final(self).drained(old(self), v),
             r is Ok ==> v.number() < old(self).nodes() && old(self).state(v) == NodeState::Deleting,
             r == Ok::<Progress, Error>(Progress::Done) ==> final(self).state(v) == NodeState::Deleted
-                && final(self).labels_of(v).len() == 0,
+                && final(self).labels_of(v).len() == 0 && final(self).bare(v),
             r != Ok::<Progress, Error>(Progress::Done) ==> final(self).labels_of(v) == old(self).labels_of(v),
             forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
                 ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),

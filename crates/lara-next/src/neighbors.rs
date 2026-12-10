@@ -14,6 +14,39 @@ use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::u32_of;
 
+/// Specifies a walk over neighbours by its `ahead()`: it yields exactly those
+/// nodes, in order, then stops.
+#[cfg(verus_keep_ghost)]
+macro_rules! walks_ahead {
+    ($walk:ty $(, $lt:lifetime)?) => {
+        verus! {
+            impl$(<$lt>)? vstd::std_specs::iter::IteratorSpecImpl for $walk {
+                open spec fn obeys_prophetic_iter_laws(&self) -> bool {
+                    true
+                }
+
+                /// The nodes not yet walked.
+                open spec fn remaining(&self) -> Seq<NodeId> {
+                    self.ahead()
+                }
+
+                open spec fn will_return_none(&self) -> bool {
+                    true
+                }
+
+                /// The nodes not yet walked.
+                open spec fn decrease(&self) -> Option<nat> {
+                    Some(self.ahead().len())
+                }
+
+                open spec fn peek(&self, index: int) -> Option<NodeId> {
+                    None
+                }
+            }
+        }
+    };
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
 
@@ -294,31 +327,11 @@ impl<'a> NeighborsIter<'a> {
     }
 }
 
-impl<'a> vstd::std_specs::iter::IteratorSpecImpl for NeighborsIter<'a> {
-    open spec fn obeys_prophetic_iter_laws(&self) -> bool {
-        true
-    }
-
-    /// The nodes not yet walked.
-    open spec fn remaining(&self) -> Seq<NodeId> {
-        self.ahead()
-    }
-
-    open spec fn will_return_none(&self) -> bool {
-        true
-    }
-
-    /// The nodes not yet walked.
-    open spec fn decrease(&self) -> Option<nat> {
-        Some(self.ahead().len())
-    }
-
-    open spec fn peek(&self, index: int) -> Option<NodeId> {
-        None
-    }
-}
 
 } // verus!
+
+#[cfg(verus_keep_ghost)]
+walks_ahead!(NeighborsIter<'a>, 'a);
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Iterator for NeighborsIter<'_> {
@@ -371,5 +384,82 @@ impl<'a> IntoIterator for &'a Neighbors {
 
     fn into_iter(self) -> NeighborsIter<'a> {
         self.iter()
+    }
+}
+
+/// Walks [`Neighbors`] in order, owning them: what `for n in g.neighbors(..)` walks.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Debug)]
+pub struct IntoNeighbors {
+    /// The nodes.
+    of: Neighbors,
+    /// How many have been walked.
+    walked: usize,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl IntoNeighbors {
+    /// No more nodes walked than there are.
+    #[verifier::type_invariant]
+    closed spec fn within(self) -> bool {
+        self.walked <= self.of@.len()
+    }
+
+    /// The nodes not yet walked.
+    pub closed spec fn ahead(self) -> Seq<NodeId> {
+        self.of@.subrange(self.walked as int, self.of@.len() as int).map_values(|n: u32| NodeId::numbered(n))
+    }
+}
+
+
+} // verus!
+
+#[cfg(verus_keep_ghost)]
+walks_ahead!(IntoNeighbors);
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Iterator for IntoNeighbors {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            use_type_invariant(&*self);
+            let ghost was = self.ahead();
+        }
+        let next = self.of.get(self.walked);
+        if let Some(_n) = next {
+            if self.walked < self.of.len() {
+                self.walked += 1;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                NodeId::lemma_number(_n.number());
+                NodeId::lemma_numbered(_n, NodeId::numbered(_n.number()));
+                assert(was.len() > 0);
+                assert(self.ahead() =~= was.drop_first());
+            }
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(was.len() == 0);
+            }
+        }
+        next
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl IntoIterator for Neighbors {
+    type Item = NodeId;
+    type IntoIter = IntoNeighbors;
+
+    fn into_iter(self) -> IntoNeighbors {
+        IntoNeighbors {
+            of: self,
+            walked: 0,
+        }
     }
 }

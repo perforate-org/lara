@@ -89,7 +89,7 @@ fn check_bucket(g: &Graph, (u, l, direction): (u32, u16, Direction), want: &[u32
     g.sorted_neighbors(node(u), label(l), direction, &mut got);
     assert_eq!(got, want_ids, "sorted {u} {l} {direction:?}");
     let mut found = Neighbors::new();
-    g.neighbors(node(u), label(l), direction, &mut found);
+    g.neighbors_into(node(u), label(l), direction, &mut found);
     assert_eq!(found.len(), want.len(), "neighbors {u} {l} {direction:?}");
     let by_index: Vec<NodeId> = (0..found.len()).filter_map(|i| found.get(i)).collect();
     got = found.iter().collect();
@@ -456,4 +456,43 @@ fn init_serves_a_canister_on_install_and_upgrade() {
     let manager = MemoryManager::init(stable);
     let g = Graph::init(manager.get(MemoryId::new(0))).unwrap();
     assert_eq!(g.degree(a, label(1), Direction::Out), 1);
+}
+
+#[test]
+fn neighbors_are_walked_by_a_for_loop() {
+    let mut g = Graph::new();
+    let hub = g.add_node().unwrap();
+    let others: Vec<NodeId> = (0..5).map(|_| g.add_node().unwrap()).collect();
+    for &t in others.iter().rev() {
+        g.add_edge(hub, Label::DEFAULT, t).unwrap();
+    }
+    let mut seen = Vec::new();
+    for n in g.neighbors(hub, Label::DEFAULT, Direction::Out) {
+        seen.push(n);
+    }
+    assert_eq!(seen, others);
+    assert_eq!(
+        g.neighbors(others[0], Label::DEFAULT, Direction::In).len(),
+        1
+    );
+}
+
+#[test]
+fn remove_node_deletes_a_node_and_its_edges_in_one_call() {
+    let mut g = Graph::new();
+    let (a, b, c) = (
+        g.add_node().unwrap(),
+        g.add_node().unwrap(),
+        g.add_node().unwrap(),
+    );
+    g.add_edge(a, Label::DEFAULT, b).unwrap();
+    g.add_edge(c, Label::DEFAULT, a).unwrap();
+    g.add_undirected_edge(a, label(2), c).unwrap();
+    g.remove_node(a).unwrap();
+    assert_eq!(g.node_state(a), Ok(NodeState::Deleted));
+    assert_eq!(g.degree(b, Label::DEFAULT, Direction::In), 0);
+    assert_eq!(g.degree(c, Label::DEFAULT, Direction::Out), 0);
+    assert_eq!(g.degree(c, label(2), Direction::Undirected), 0);
+    assert_eq!(g.remove_node(a), Err(Error::Deleted));
+    assert_eq!(g.remove_node(NodeId::new(9)), Err(Error::UnknownNode));
 }
