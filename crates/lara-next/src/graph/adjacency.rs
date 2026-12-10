@@ -4,9 +4,11 @@
 use super::Graph;
 #[cfg(verus_keep_ghost)]
 use super::model::*;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::Bucket;
 use crate::bucket::read;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::{Bucket, numbers, ordered, targets};
+use crate::bucket::{numbers, ordered, targets};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::neighbors::Neighbors;
 use crate::record::Record;
@@ -221,6 +223,42 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// The nodes that both `a` and `b` reach by edges of `label` in `direction`, ascending, each
+    /// once, into `out` (cleared first).
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+        ensures
+            ascending(numbers(final(out)@)),
+            forall|t: u32| #[trigger] numbers(final(out)@).contains(t) <==>
+                targets(self.adjacent(a, label, direction)).contains(t)
+                && targets(self.adjacent(b, label, direction)).contains(t),
+    ))]
+    pub fn common_neighbors(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: Label,
+        direction: Direction,
+        out: &mut Vec<NodeId>,
+    ) {
+        let mut xs = Vec::new();
+        let mut ys = Vec::new();
+        self.sorted_neighbors(a, label, direction, &mut xs);
+        self.sorted_neighbors(b, label, direction, &mut ys);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            broadcast use vstd::seq_lib::group_to_multiset_ensures;
+            assert forall|t: u32| numbers(xs@).contains(t) <==> #[trigger] targets(self.adjacent(a, label, direction)).contains(t) by {
+                assert(numbers(xs@).to_multiset().count(t) == targets(self.adjacent(a, label, direction)).to_multiset().count(t));
+            }
+            assert forall|t: u32| numbers(ys@).contains(t) <==> #[trigger] targets(self.adjacent(b, label, direction)).contains(t) by {
+                assert(numbers(ys@).to_multiset().count(t) == targets(self.adjacent(b, label, direction)).to_multiset().count(t));
+            }
+        }
+        intersect(&xs, &ys, out);
+    }
+
     /// Whether `node` has edges of `label` in `direction`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
@@ -346,6 +384,151 @@ impl<M: Memory> Graph<M> {
     }
 }
 
+/// The nodes in both `xs` and `ys`, each ascending, into `out` (cleared first): ascending, each
+/// once.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        ordered(numbers(xs@)),
+        ordered(numbers(ys@)),
+    ensures
+        ascending(numbers(final(out)@)),
+        forall|t: u32| #[trigger] numbers(final(out)@).contains(t) <==>
+            numbers(xs@).contains(t) && numbers(ys@).contains(t),
+))]
+fn intersect(xs: &[NodeId], ys: &[NodeId], out: &mut Vec<NodeId>) {
+    out.clear();
+    let mut j: usize = 0;
+    let mut i: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        ordered(numbers(xs@)),
+        ordered(numbers(ys@)),
+        i <= xs@.len(),
+        j <= ys@.len(),
+        ascending(numbers(out@)),
+        i == 0 ==> out@.len() == 0,
+        forall|k: int| 0 <= k < j && i < xs@.len() ==> #[trigger] ys@[k].number() < xs@[i as int].number(),
+        forall|k: int| 0 <= k < out@.len() && i > 0 ==> #[trigger] out@[k].number() <= xs@[i - 1].number(),
+        forall|t: u32| #[trigger] numbers(out@).contains(t) <==>
+            (exists|k: int| 0 <= k < i && #[trigger] xs@[k].number() == t) && numbers(ys@).contains(t),
+    ensures
+        ascending(numbers(out@)),
+        forall|t: u32| #[trigger] numbers(out@).contains(t) <==>
+            (exists|k: int| 0 <= k < xs@.len() && #[trigger] xs@[k].number() == t) && numbers(ys@).contains(t),
+    decreases xs@.len() - i,
+    ))]
+    while i < xs.len() {
+        let Some(&x) = xs.get(i) else {
+            break;
+        };
+        j = first_from(ys, j, x);
+        let met = match ys.get(j) {
+            Some(&y) => y.index() == x.index(),
+            None => false,
+        };
+        let fresh = match out.len().checked_sub(1) {
+            Some(k) => match out.get(k) {
+                Some(&last) => last.index() != x.index(),
+                None => true,
+            },
+            None => true,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = out@;
+            lemma_met(ys@, j as int, x.number());
+            if i > 0 {
+                assert(numbers(xs@)[i - 1] <= numbers(xs@)[i as int]);
+            }
+        }
+        if met && fresh {
+            out.push(x);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_rising_step(before, out@, x, met && fresh, i, xs@);
+            assert forall|t: u32| #[trigger] numbers(out@).contains(t) <==>
+                (exists|k: int| 0 <= k < i + 1 && #[trigger] xs@[k].number() == t) && numbers(ys@).contains(t) by {
+                if numbers(out@).contains(t) && !numbers(before).contains(t) {
+                    let k = choose|k: int| 0 <= k < numbers(out@).len() && numbers(out@)[k] == t;
+                    if k < before.len() {
+                        assert(numbers(before)[k] == t);
+                    }
+                    assert(xs@[i as int].number() == t);
+                }
+                if (exists|k: int| 0 <= k < i + 1 && #[trigger] xs@[k].number() == t) && numbers(ys@).contains(t)
+                    && !(exists|k: int| 0 <= k < i && #[trigger] xs@[k].number() == t) {
+                    let k = choose|k: int| 0 <= k < i + 1 && #[trigger] xs@[k].number() == t;
+                    assert(k == i);
+                    assert(t == x.number());
+                    if met && fresh {
+                        assert(numbers(out@)[before.len() as int] == t);
+                    }
+                    if !fresh {
+                        assert(before[before.len() - 1].number() == t);
+                        assert(numbers(before)[before.len() - 1] == t);
+                    }
+                }
+                if numbers(before).contains(t) {
+                    let k = choose|k: int| 0 <= k < numbers(before).len() && numbers(before)[k] == t;
+                    assert(numbers(out@)[k] == t);
+                }
+            }
+            if i + 1 < xs@.len() {
+                assert forall|k: int| 0 <= k < j implies #[trigger] ys@[k].number() < xs@[i + 1].number() by {
+                    assert(numbers(xs@)[i as int] <= numbers(xs@)[i + 1]);
+                }
+            }
+        }
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_in_numbers(xs@);
+    }
+}
+
+/// The first place from `j` on where `ys`, ascending, holds `x` or a node past it; its length if
+/// none does.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        ordered(numbers(ys@)),
+        j <= ys@.len(),
+        forall|k: int| 0 <= k < j ==> #[trigger] ys@[k].number() < x.number(),
+    ensures
+        j <= r <= ys@.len(),
+        forall|k: int| 0 <= k < r ==> #[trigger] ys@[k].number() < x.number(),
+        r < ys@.len() ==> ys@[r as int].number() >= x.number(),
+))]
+fn first_from(ys: &[NodeId], mut j: usize, x: NodeId) -> usize {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost j0 = j;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        j0 <= j <= ys@.len(),
+        forall|k: int| 0 <= k < j ==> #[trigger] ys@[k].number() < x.number(),
+    ensures
+        j0 <= j <= ys@.len(),
+        forall|k: int| 0 <= k < j ==> #[trigger] ys@[k].number() < x.number(),
+        j < ys@.len() ==> ys@[j as int].number() >= x.number(),
+    decreases ys@.len() - j,
+    ))]
+    while j < ys.len() {
+        let Some(&y) = ys.get(j) else {
+            break;
+        };
+        if y.index() >= x.index() {
+            break;
+        }
+        j += 1;
+    }
+    j
+}
+
 /// Whether `a` and `b` are one direction.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -372,6 +555,84 @@ spec fn filled<M: Memory>(g: &Graph<M>, n: int, k: int) -> bool {
 /// Whether one of node `n`'s first `i` buckets is of `label` in `direction` and holds an edge.
 spec fn labeled_before<M: Memory>(g: &Graph<M>, n: int, label: Label, direction: Direction, i: int) -> bool {
     exists|k: int| 0 <= k < i && #[trigger] g.heads@[n][k].spec_key() == Key::of(label, direction) && filled(g, n, k)
+}
+
+/// Whether `nodes` ascend strictly: each above the one before, so each once.
+pub open spec fn ascending(nodes: Seq<u32>) -> bool {
+    forall|a: int, b: int| 0 <= a < b < nodes.len() ==> #[trigger] nodes[a] < #[trigger] nodes[b]
+}
+
+/// `x` is among `ys`, ascending, exactly when it is at `j`, the first place not below it.
+proof fn lemma_met(ys: Seq<NodeId>, j: int, x: u32)
+    requires
+        ordered(numbers(ys)),
+        0 <= j <= ys.len(),
+        forall|k: int| 0 <= k < j ==> #[trigger] ys[k].number() < x,
+        j < ys.len() ==> ys[j].number() >= x,
+    ensures
+        numbers(ys).contains(x) <==> j < ys.len() && ys[j].number() == x,
+{
+    if numbers(ys).contains(x) {
+        let k = choose|k: int| 0 <= k < numbers(ys).len() && numbers(ys)[k] == x;
+        if k >= j {
+            assert(numbers(ys)[j] <= numbers(ys)[k]);
+        }
+    }
+    if j < ys.len() && ys[j].number() == x {
+        assert(numbers(ys)[j] == x);
+    }
+}
+
+/// A number is among `xs`' numbers exactly when some node of `xs` has it.
+proof fn lemma_in_numbers(xs: Seq<NodeId>)
+    ensures
+        forall|t: u32| #[trigger] numbers(xs).contains(t) <==> exists|k: int| 0 <= k < xs.len() && #[trigger] xs[k].number() == t,
+{
+    assert forall|t: u32| #[trigger] numbers(xs).contains(t) <==> exists|k: int| 0 <= k < xs.len() && #[trigger] xs[k].number() == t by {
+        if numbers(xs).contains(t) {
+            let k = choose|k: int| 0 <= k < numbers(xs).len() && numbers(xs)[k] == t;
+            assert(xs[k].number() == t);
+        }
+        if exists|k: int| 0 <= k < xs.len() && #[trigger] xs[k].number() == t {
+            let k = choose|k: int| 0 <= k < xs.len() && #[trigger] xs[k].number() == t;
+            assert(numbers(xs)[k] == t);
+        }
+    }
+}
+
+/// Pushing `x`, at least every node of `before` and not its last, onto a rising `before` keeps it
+/// rising, and every node then is at most `xs[i]`, which `x` is.
+proof fn lemma_rising_step(before: Seq<NodeId>, after: Seq<NodeId>, x: NodeId, pushed: bool, i: usize, xs: Seq<NodeId>)
+    requires
+        i < xs.len(),
+        x == xs[i as int],
+        ascending(numbers(before)),
+        forall|k: int| 0 <= k < before.len() && i > 0 ==> #[trigger] before[k].number() <= xs[i - 1].number(),
+        i > 0 ==> xs[i - 1].number() <= xs[i as int].number(),
+        i == 0 ==> before.len() == 0,
+        pushed ==> after == before.push(x),
+        pushed ==> before.len() == 0 || before[before.len() - 1].number() != x.number(),
+        !pushed ==> after == before,
+    ensures
+        ascending(numbers(after)),
+        forall|k: int| 0 <= k < after.len() ==> #[trigger] after[k].number() <= xs[i as int].number(),
+{
+    if pushed {
+        assert forall|a: int, b: int| 0 <= a < b < numbers(after).len() implies #[trigger] numbers(after)[a] < #[trigger] numbers(after)[b] by {
+            if b == before.len() {
+                let last = before.len() - 1;
+                assert(before[a].number() <= before[last].number()) by {
+                    if a < last {
+                        assert(numbers(before)[a] < numbers(before)[last]);
+                    }
+                }
+            } else {
+                assert(numbers(before)[a] < numbers(before)[b]);
+            }
+        }
+    } else {
+        assert(numbers(after) == numbers(before));
+    }
 }
 
 /// A value not in a list without duplicates leaves none when pushed.
