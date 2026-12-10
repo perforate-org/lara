@@ -199,6 +199,17 @@ impl Tally {
 }
 
 impl<M: Memory> Graph<M> {
+    /// The graph holds the edges, nodes, label widths, node states and node labels `before`
+    /// does.
+    pub open spec fn same_as(&self, before: &Self) -> bool {
+        &&& self.edges() == before.edges()
+        &&& self.undirected() == before.undirected()
+        &&& self.nodes() == before.nodes()
+        &&& forall|l: Label| #[trigger] self.width_of(l) == before.width_of(l)
+        &&& forall|n: NodeId| #[trigger] self.state(n) == before.state(n)
+        &&& forall|n: NodeId| #[trigger] self.labels_of(n) == before.labels_of(n)
+    }
+
     /// The graph's counts are `before`'s with one edge from node `s` to node `t` added in
     /// direction `d`: a directed edge, or an undirected one's two ends, or a self-loop's one end.
     pub(super) open spec fn linked_counts(&self, before: &Self, d: Direction, s: u32, t: u32) -> bool {
@@ -370,12 +381,7 @@ impl<M: Memory> Graph<M> {
             old(self).inv(),
         ensures
             final(self).inv(),
-            final(self).edges() == old(self).edges(),
-            final(self).undirected() == old(self).undirected(),
-            final(self).nodes() == old(self).nodes(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            forall|n: NodeId| #[trigger] final(self).state(n) == old(self).state(n),
-            forall|n: NodeId| #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
+            final(self).same_as(old(self)),
     ))]
     #[expect(
         clippy::let_and_return,
@@ -764,12 +770,7 @@ impl<M: Memory> Graph<M> {
             old(self).inv(),
         ensures
             final(self).inv(),
-            final(self).edges() == old(self).edges(),
-            final(self).undirected() == old(self).undirected(),
-            final(self).nodes() == old(self).nodes(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            forall|n: NodeId| #[trigger] final(self).state(n) == old(self).state(n),
-            forall|n: NodeId| #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
+            final(self).same_as(old(self)),
     ))]
     pub fn sync(&mut self) {
         #[cfg(verus_keep_ghost)]
