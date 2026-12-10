@@ -432,8 +432,16 @@ impl Record {
             final(store).record_bytes(old(self).node_of())[0] == old(store).record_bytes(old(self).node_of())[0],
             final(store).record_bytes(old(self).node_of()).subrange(RECORD as int, NODE_RECORD as int)
                 == old(store).record_bytes(old(self).node_of()).subrange(RECORD as int, NODE_RECORD as int),
+            final(self).node_of() == old(self).node_of(),
+            final(self).read_from(final(store)),
     ))]
-    fn save_tree<M: Memory>(&mut self, store: &mut Store<M>, total: u32, dir: u64, leaves: u16) {
+    pub(super) fn save_tree<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        total: u32,
+        dir: u64,
+        leaves: u16,
+    ) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost node = self.node@;

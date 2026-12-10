@@ -1,6 +1,8 @@
 //! Unmaking a bucket: the head of an emptied bucket leaves the record, which shrinks to the
 //! shape that holds the heads left.
 
+mod tree;
+
 use super::make::put_head;
 use super::tree::TREE;
 use super::{EMPTY, LIST, ONE, RECORD, Record, STRIDE, TWO, extent};
@@ -227,7 +229,14 @@ impl Record {
             LIST => {
                 let (len, class, base) = self.list();
                 if class == TREE {
-                    return false;
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        self.lemma_read(store);
+                    }
+                    #[cfg(verus_keep_ghost)]
+                    proof_with!(Ghost(heads), Ghost(p));
+                    let untreed = self.untree(store, labels, key);
+                    return untreed;
                 }
                 #[cfg(verus_keep_ghost)]
                 proof! {

@@ -170,4 +170,51 @@ pub(crate) proof fn lemma_tree_made<M>(before: &Store<M>, after: &Store<M>, labe
     }
 }
 
+/// A node whose record now names a tree holding its heads but for head `p` is tidy, and holds
+/// what it held but for head `p`'s.
+pub(crate) proof fn lemma_tree_unmade<M>(before: &Store<M>, after: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, p: int)
+    requires
+        tidy(before, labels, node, heads),
+        shape_of(before.record_bytes(node)) == LIST,
+        0 <= p < heads.len(),
+        0 <= node < after.nodes(),
+        after.record_bytes(node).len() == NODE_RECORD,
+        after.spec_record_at(node) == before.spec_record_at(node),
+        is_tree(after.record_bytes(node)),
+        holds(after, base_of(after.record_bytes(node)), leaves_of(after.record_bytes(node)), heads.remove(p)),
+        total_of(after.record_bytes(node)) == heads.len() - 1,
+    ensures
+        tidy(after, labels, node, heads.remove(p)),
+        contents(after, labels, node, heads.remove(p)) == contents(before, labels, node, heads).remove(p),
+{
+    let later = heads.remove(p);
+    let rb = after.record_bytes(node);
+    let dir = base_of(rb);
+    let n = leaves_of(rb);
+    let d = dir_bytes(after.owned(), dir);
+    lemma_start(d, 0, n);
+    assert forall|i: int| 0 <= i < later.len() implies #[trigger] entry_ok(after, labels, node, later, i) by {
+        let kj = lemma_holds_at(after, dir, n, later, i);
+        let o = if i < p { i } else { i + 1 };
+        assert(later[i] == heads[o]);
+        assert(entry_ok(before, labels, node, heads, o));
+        crate::record::lemma_listed_slot(before, labels, node, heads, o);
+    }
+    assert forall|i: int, j: int| 0 <= i < j < later.len()
+        implies #[trigger] later[i].spec_key() != #[trigger] later[j].spec_key() by {
+        assert(rank_of(later[i].spec_key()) < rank_of(later[j].spec_key()));
+    }
+    crate::record::lemma_tidy(after, labels, node, later);
+    let was = contents(before, labels, node, heads);
+    assert(contents(after, labels, node, later) =~= was.remove(p)) by {
+        assert forall|i: int| 0 <= i < later.len()
+            implies #[trigger] contents(after, labels, node, later)[i] == was.remove(p)[i] by {
+            let kj = lemma_holds_at(after, dir, n, later, i);
+            let o = if i < p { i } else { i + 1 };
+            crate::record::lemma_listed_slot(before, labels, node, heads, o);
+            assert(was.remove(p)[i] == was[o]);
+        }
+    }
+}
+
 } // verus!

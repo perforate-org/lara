@@ -251,3 +251,113 @@ fn lists_of_one_go_back_to_the_record() {
         assert_eq!(value.get(..4), Some(&i.to_le_bytes()[..]));
     }
 }
+
+/// A node whose heads are in a tree keeps no head for the labels whose edges came and went: once
+/// its full leaves split, they never split again, whether the head left a leaf's front or its
+/// middle.
+#[test]
+fn emptied_buckets_leave_the_tree() {
+    let (mut g, memory) = watched();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
+    // The label table grows with the labels the rounds use.
+    for l in 2..3800 {
+        g.add_edge(c, label(l), d).unwrap();
+        assert!(g.remove_edge(c, label(l), d));
+    }
+    for l in (3000..3800).step_by(2) {
+        g.add_edge(a, label(l), b).unwrap();
+    }
+    // The full leaves split.
+    for l in (3001..3800).step_by(2) {
+        g.add_edge(a, label(l), b).unwrap();
+        assert!(g.remove_edge(a, label(l), b));
+    }
+    let before = memory.size();
+    for round in 0..4 {
+        for l in 2 + 700 * round..2 + 700 * (round + 1) {
+            g.add_edge(a, label(l), b).unwrap();
+            assert!(g.remove_edge(a, label(l), b));
+        }
+        for l in (3000..3800).step_by(6) {
+            assert!(g.remove_edge(a, label(l), b));
+            g.add_edge(a, label(l), b).unwrap();
+        }
+    }
+    assert_eq!(memory.size(), before);
+    for l in 2..3800 {
+        assert_eq!(g.contains_edge(a, label(l), b), l >= 3000 && l % 2 == 0);
+    }
+}
+
+/// Nodes whose trees gain a leaf for one head, past their full last leaves, give the leaves'
+/// pages back once the heads leave: each is taken again by the next.
+#[test]
+fn leaves_of_one_give_their_pages_back() {
+    const PAIRS: u32 = 100;
+    let (mut g, memory) = watched();
+    for _ in 0..2 * (PAIRS + 1) {
+        g.add_node().unwrap();
+    }
+    // Two full leaves each.
+    for i in 0..=PAIRS {
+        for l in 2..342 {
+            g.add_edge(node(2 * i), label(l), node(2 * i + 1)).unwrap();
+        }
+    }
+    // The label table grows, and a page is set free, before the rounds.
+    let (c, d) = (node(2 * PAIRS), node(2 * PAIRS + 1));
+    g.add_edge(c, label(400), d).unwrap();
+    assert!(g.remove_edge(c, label(400), d));
+    let before = memory.size();
+    for i in 0..PAIRS {
+        let (a, b) = (node(2 * i), node(2 * i + 1));
+        g.add_edge(a, label(400), b).unwrap();
+        assert!(g.remove_edge(a, label(400), b));
+        assert!(g.contains_edge(a, label(341), b));
+        assert!(!g.contains_edge(a, label(400), b));
+    }
+    assert_eq!(memory.size(), before);
+}
+
+/// Nodes whose trees shrink to one leaf of half a list name it as a list again and give the
+/// directory back: other nodes' lists grow into trees on the pages they gave.
+#[test]
+fn small_trees_go_back_to_lists() {
+    const PAIRS: u32 = 100;
+    let (mut g, memory) = watched();
+    for _ in 0..4 * PAIRS {
+        g.add_node().unwrap();
+    }
+    let pair = |i: u32| (node(2 * i), node(2 * i + 1));
+    // Trees of two leaves, and full lists.
+    for i in 0..PAIRS {
+        let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
+        for l in 2..174 {
+            g.add_edge(a, label(l), b).unwrap();
+            if l < 172 {
+                g.add_edge(c, label(l), d).unwrap();
+            }
+        }
+    }
+    for i in 0..PAIRS {
+        let (a, b) = pair(i);
+        for l in (87..174).rev() {
+            assert!(g.remove_edge(a, label(l), b));
+        }
+    }
+    let before = memory.size();
+    for i in 0..PAIRS {
+        let (c, d) = pair(PAIRS + i);
+        g.add_edge(c, label(173), d).unwrap();
+        g.add_edge(c, label(172), d).unwrap();
+    }
+    assert_eq!(memory.size(), before);
+    for i in 0..PAIRS {
+        let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
+        for l in 2..174 {
+            assert_eq!(g.contains_edge(a, label(l), b), l < 87);
+            assert!(g.contains_edge(c, label(l), d));
+        }
+    }
+}
