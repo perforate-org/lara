@@ -423,17 +423,8 @@ fn intersect(xs: &[NodeId], ys: &[NodeId], out: &mut Vec<NodeId>) {
             break;
         };
         j = first_from(ys, j, x);
-        let met = match ys.get(j) {
-            Some(&y) => y.index() == x.index(),
-            None => false,
-        };
-        let fresh = match out.len().checked_sub(1) {
-            Some(k) => match out.get(k) {
-                Some(&last) => last.index() != x.index(),
-                None => true,
-            },
-            None => true,
-        };
+        let met = holds(ys, j, x);
+        let fresh = !is_last(out, x);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = out@;
@@ -527,6 +518,32 @@ fn first_from(ys: &[NodeId], mut j: usize, x: NodeId) -> usize {
         j += 1;
     }
     j
+}
+
+/// Whether `nodes` holds `x` at `j`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (j < nodes@.len() && nodes@[j as int].number() == x.number()),
+))]
+fn holds(nodes: &[NodeId], j: usize, x: NodeId) -> bool {
+    match nodes.get(j) {
+        Some(&y) => y.index() == x.index(),
+        None => false,
+    }
+}
+
+/// Whether `x` is the last of `nodes`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (nodes@.len() > 0 && nodes@[nodes@.len() - 1].number() == x.number()),
+))]
+fn is_last(nodes: &[NodeId], x: NodeId) -> bool {
+    match nodes.len().checked_sub(1) {
+        Some(k) => holds(nodes, k, x),
+        None => false,
+    }
 }
 
 /// Whether `a` and `b` are one direction.
