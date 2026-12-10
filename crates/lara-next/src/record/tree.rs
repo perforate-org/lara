@@ -38,8 +38,8 @@ use lara_graph::Memory;
 pub(crate) use model::lemma_dir_kept as lemma_dir_same;
 #[cfg(verus_keep_ghost)]
 pub(crate) use model::{
-    dir_bytes, dir_ok, grew_tree, holds, in_leaves, in_tree, leaf_base, leaf_count, leaf_rank,
-    lemma_holds_at, lemma_leaf_base, lemma_pages_apart, lemma_start, lemma_start_most,
+    dir_bytes, dir_ok, grew_tree, holds, in_leaves, in_tree, leaf_base, leaf_count, leaf_places,
+    leaf_rank, lemma_holds_at, lemma_leaf_base, lemma_pages_apart, lemma_start, lemma_start_most,
     lemma_tree_at, lemma_tree_entry, start, tree_places,
 };
 #[cfg(verus_keep_ghost)]
@@ -421,6 +421,19 @@ fn locate<M: Memory>(store: &Store<M>, dir: u64, leaves: u16, rank: u32) -> (Ent
         }
     }
     (Entry { k, leaf: found }, i)
+}
+
+/// Where the first leaf of the directory at `dir` is.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(dir as int, PAGE as int),
+    ensures
+        r as int == leaf_base(dir_bytes(store.owned(), dir as int), 0),
+))]
+pub(super) fn first_leaf<M: Memory>(store: &Store<M>, dir: u64) -> u64 {
+    leaf(store, dir, 0).base
 }
 
 /// Where the tree's head `i` is, counting across its leaves.

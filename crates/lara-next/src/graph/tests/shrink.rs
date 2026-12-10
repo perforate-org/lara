@@ -319,3 +319,45 @@ fn leaves_of_one_give_their_pages_back() {
     }
     assert_eq!(memory.size(), before);
 }
+
+/// Nodes whose trees shrink to one leaf of half a list name it as a list again and give the
+/// directory back: other nodes' lists grow into trees on the pages they gave.
+#[test]
+fn small_trees_go_back_to_lists() {
+    const PAIRS: u32 = 100;
+    let (mut g, memory) = watched();
+    for _ in 0..4 * PAIRS {
+        g.add_node().unwrap();
+    }
+    let pair = |i: u32| (node(2 * i), node(2 * i + 1));
+    // Trees of two leaves, and full lists.
+    for i in 0..PAIRS {
+        let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
+        for l in 2..174 {
+            g.add_edge(a, label(l), b).unwrap();
+            if l < 172 {
+                g.add_edge(c, label(l), d).unwrap();
+            }
+        }
+    }
+    for i in 0..PAIRS {
+        let (a, b) = pair(i);
+        for l in (87..174).rev() {
+            assert!(g.remove_edge(a, label(l), b));
+        }
+    }
+    let before = memory.size();
+    for i in 0..PAIRS {
+        let (c, d) = pair(PAIRS + i);
+        g.add_edge(c, label(173), d).unwrap();
+        g.add_edge(c, label(172), d).unwrap();
+    }
+    assert_eq!(memory.size(), before);
+    for i in 0..PAIRS {
+        let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
+        for l in 2..174 {
+            assert_eq!(g.contains_edge(a, label(l), b), l < 87);
+            assert!(g.contains_edge(c, label(l), d));
+        }
+    }
+}

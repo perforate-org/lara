@@ -432,6 +432,8 @@ impl Record {
             final(store).record_bytes(old(self).node_of())[0] == old(store).record_bytes(old(self).node_of())[0],
             final(store).record_bytes(old(self).node_of()).subrange(RECORD as int, NODE_RECORD as int)
                 == old(store).record_bytes(old(self).node_of()).subrange(RECORD as int, NODE_RECORD as int),
+            final(self).node_of() == old(self).node_of(),
+            final(self).read_from(final(store)),
     ))]
     pub(super) fn save_tree<M: Memory>(
         &mut self,
