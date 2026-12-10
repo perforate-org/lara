@@ -438,6 +438,116 @@ impl<M: Memory> Graph<M> {
         }
         out
     }
+
+    /// Every label and direction of `node`'s edges, each once with how many edges it has, in
+    /// the order the node keeps its buckets: one read of the node's record, where
+    /// [`Graph::edge_labels`] and [`Graph::degree`] read it once per call.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r@.no_duplicates(),
+            forall|e: (Label, Direction, u32)| #[trigger] r@.contains(e) ==>
+                e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len(),
+            forall|l: Label, d: Direction| #[trigger] self.adjacent(node, l, d).len() > 0 ==>
+                exists|c: u32| #[trigger] r@.contains((l, d, c)),
+    ))]
+    #[must_use]
+    pub fn edge_degrees(&self, node: NodeId) -> Vec<(Label, Direction, u32)> {
+        let mut out = Vec::new();
+        let Some(record) = Record::read(&self.store, node.index()) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|l: Label, d: Direction| self.adjacent(node, l, d).len() == 0 by {
+                    let key = Key::of(l, d);
+                    if has_key(self.heads@, node.number() as int, key) {
+                        let j = choose|j: int| is_at(self.heads@, node.number() as int, j) && #[trigger] self.heads@[node.number() as int][j].spec_key() == key;
+                    }
+                }
+            }
+            return out;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost heads = self.heads@;
+            let ghost n = node.number() as int;
+            record.lemma_node(&self.store);
+            assert(node_ok(&self.store, &self.labels, heads, n));
+            record.lemma_heads(&self.store, &self.labels, heads[n]);
+            record.lemma_count(&self.store);
+        }
+        let len = record.len();
+        let mut i: u32 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.inv(),
+            record.read_from(&self.store),
+            record.lists_owned(&self.store),
+            record.node_of() == n,
+            n == node.number() as int,
+            heads == self.heads@,
+            0 <= n < heads.len(),
+            len == heads[n].len(),
+            len == record.count(),
+            i <= len,
+            out@.no_duplicates(),
+            forall|e: (Label, Direction, u32)| #[trigger] out@.contains(e) ==>
+                e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len()
+                && labeled_before(self, n, e.0, e.1, i as int),
+            forall|l: Label, d: Direction| #[trigger] labeled_before(self, n, l, d, i as int) ==>
+                exists|c: u32| #[trigger] out@.contains((l, d, c)),
+        decreases len - i,
+        ))]
+        while i < len {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(node_ok(&self.store, &self.labels, heads, n));
+                record.lemma_heads(&self.store, &self.labels, heads[n]);
+                Bucket::lemma_of(places(&self.store, n)[i as int], heads[n][i as int]);
+                assert(held(&self.store, n, bucket_at(&self.store, heads, n, i as int)));
+            }
+            let Some(b) = record.nth(&self.store, i) else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(false);
+                }
+                return out;
+            };
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost j = i as int;
+                let ghost width = width_at(&self.labels, heads, n, j);
+                lemma_held_at(&self.store, &self.labels, heads, n, j, b);
+                lemma_key_at(&self.store, &self.labels, heads, n, j);
+                self.lemma_bucket_of(n, heads[n][j].spec_key());
+                b.lemma_count(&self.store, n, width);
+                assert(b.head_of() == heads[n][j]);
+            }
+            let key = b.key();
+            let count = b.count();
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = out@;
+                Key::lemma_both(key.label_of(), key.direction_of());
+                assert(Key::of(key.label_of(), key.direction_of()) == key);
+                assert(heads[n][j].spec_key() == key);
+                assert(count == self.adjacent(node, key.label_of(), key.direction_of()).len());
+            }
+            if count > 0 {
+                out.push((key.label(), key.direction(), count));
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_degrees_step(node, j, before, out@);
+            }
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_degrees_all(node, out@);
+        }
+        out
+    }
 }
 
 /// The nodes in both `xs` and `ys`, each ascending, into `out` (cleared first): ascending, each
@@ -774,6 +884,108 @@ impl<M: Memory> Graph<M> {
             if before.contains(l) {
                 let k = choose|k: int| 0 <= k < j && #[trigger] heads[n][k].spec_key() == Key::of(l, direction) && filled(self, n, k);
                 assert(0 <= k < j + 1);
+            }
+        }
+    }
+
+    /// What [`Graph::edge_degrees`] holds after node `n`'s first `j + 1` buckets, `after`:
+    /// what it held after its first `j`, `before`, and bucket `j`'s label, direction and count
+    /// if it holds an edge.
+    proof fn lemma_degrees_step(&self, node: NodeId, j: int, before: Seq<(Label, Direction, u32)>, after: Seq<(Label, Direction, u32)>)
+        requires
+            self.inv(),
+            0 <= node.number() < self.heads@.len(),
+            0 <= j < self.heads@[node.number() as int].len(),
+            forall|e: (Label, Direction, u32)| #[trigger] before.contains(e) ==>
+                e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len()
+                && labeled_before(self, node.number() as int, e.0, e.1, j),
+            forall|l: Label, d: Direction| #[trigger] labeled_before(self, node.number() as int, l, d, j) ==>
+                exists|c: u32| #[trigger] before.contains((l, d, c)),
+            before.no_duplicates(),
+            ({
+                let key = self.heads@[node.number() as int][j].spec_key();
+                let count = self.adjacent(node, key.label_of(), key.direction_of()).len();
+                if filled(self, node.number() as int, j) {
+                    0 < count <= u32::MAX
+                    && after == before.push((key.label_of(), key.direction_of(), count as u32))
+                } else {
+                    after == before
+                }
+            }),
+        ensures
+            forall|e: (Label, Direction, u32)| #[trigger] after.contains(e) ==>
+                e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len()
+                && labeled_before(self, node.number() as int, e.0, e.1, j + 1),
+            forall|l: Label, d: Direction| #[trigger] labeled_before(self, node.number() as int, l, d, j + 1) ==>
+                exists|c: u32| #[trigger] after.contains((l, d, c)),
+            after.no_duplicates(),
+    {
+        let heads = self.heads@;
+        let n = node.number() as int;
+        let key = heads[n][j].spec_key();
+        Key::lemma_both(key.label_of(), key.direction_of());
+        if filled(self, n, j) {
+            let entry = (key.label_of(), key.direction_of(), self.adjacent(node, key.label_of(), key.direction_of()).len() as u32);
+            if before.contains(entry) {
+                let k = choose|k: int| 0 <= k < j && #[trigger] heads[n][k].spec_key() == Key::of(entry.0, entry.1) && filled(self, n, k);
+                lemma_key_at(&self.store, &self.labels, heads, n, k);
+                lemma_key_at(&self.store, &self.labels, heads, n, j);
+            }
+            lemma_pushed_new(before, entry);
+        }
+        assert forall|e: (Label, Direction, u32)| #[trigger] after.contains(e) implies
+            e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len()
+            && labeled_before(self, n, e.0, e.1, j + 1) by {
+            let x = choose|x: int| 0 <= x < after.len() && after[x] == e;
+            if x < before.len() {
+                assert(before[x] == e);
+                assert(before.contains(e));
+                let k = choose|k: int| 0 <= k < j && #[trigger] heads[n][k].spec_key() == Key::of(e.0, e.1) && filled(self, n, k);
+                assert(0 <= k < j + 1);
+            } else {
+                assert(heads[n][j].spec_key() == Key::of(e.0, e.1));
+            }
+        }
+        assert forall|l: Label, d: Direction| #[trigger] labeled_before(self, n, l, d, j + 1) implies
+            exists|c: u32| #[trigger] after.contains((l, d, c)) by {
+            Key::lemma_both(l, d);
+            if labeled_before(self, n, l, d, j) {
+                let c = choose|c: u32| #[trigger] before.contains((l, d, c));
+                let x = choose|x: int| 0 <= x < before.len() && before[x] == (l, d, c);
+                assert(after[x] == (l, d, c));
+                assert(after.contains((l, d, c)));
+            } else {
+                let k = choose|k: int| 0 <= k < j + 1 && #[trigger] heads[n][k].spec_key() == Key::of(l, d) && filled(self, n, k);
+                assert(k == j);
+                let c = self.adjacent(node, l, d).len() as u32;
+                assert(after[before.len() as int] == (l, d, c));
+                assert(after.contains((l, d, c)));
+            }
+        }
+    }
+
+    /// What [`Graph::edge_degrees`] holds after all of `node`'s buckets lists every label and
+    /// direction of its edges.
+    proof fn lemma_degrees_all(&self, node: NodeId, out: Seq<(Label, Direction, u32)>)
+        requires
+            self.inv(),
+            0 <= node.number() < self.heads@.len(),
+            forall|l: Label, d: Direction| #[trigger] labeled_before(self, node.number() as int, l, d, self.heads@[node.number() as int].len() as int) ==>
+                exists|c: u32| #[trigger] out.contains((l, d, c)),
+        ensures
+            forall|l: Label, d: Direction| #[trigger] self.adjacent(node, l, d).len() > 0 ==>
+                exists|c: u32| #[trigger] out.contains((l, d, c)),
+    {
+        let heads = self.heads@;
+        let n = node.number() as int;
+        assert forall|l: Label, d: Direction| #[trigger] self.adjacent(node, l, d).len() > 0 implies
+            exists|c: u32| #[trigger] out.contains((l, d, c)) by {
+            let key = Key::of(l, d);
+            if has_key(heads, n, key) {
+                self.lemma_bucket_of(n, key);
+                let k = key_at(heads, n, key);
+                assert(heads[n][k].spec_key() == key && filled(self, n, k));
+                assert(labeled_before(self, n, l, d, heads[n].len() as int));
             }
         }
     }

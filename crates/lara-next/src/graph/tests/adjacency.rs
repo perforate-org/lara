@@ -1,5 +1,5 @@
-//! Reads, checked against the model: of one bucket, of the labels of a node's edges and of the
-//! neighbours two nodes share; and threads that share a graph to read it.
+//! Reads, checked against the model: of one bucket, of the labels of a node's edges and their
+//! counts, and of the neighbours two nodes share; and threads that share a graph to read it.
 
 use super::*;
 
@@ -12,6 +12,21 @@ pub(super) fn check_labels(g: &Graph, m: &Ends, u: u32, direction: Direction) {
         .map(label)
         .collect();
     assert_eq!(got, want, "edge labels {u} {direction:?}");
+    let mut degrees: Vec<(Label, usize)> = g
+        .edge_degrees(node(u))
+        .into_iter()
+        .filter(|&(_, d, _)| d == direction)
+        .map(|(l, _, count)| (l, usize::try_from(count).unwrap()))
+        .collect();
+    degrees.sort_unstable();
+    let counts: Vec<(Label, usize)> = (0..3_u16)
+        .filter_map(|l| {
+            m.get(&(u, l))
+                .filter(|ends| !ends.is_empty())
+                .map(|ends| (label(l), ends.len()))
+        })
+        .collect();
+    assert_eq!(degrees, counts, "edge degrees {u} {direction:?}");
     for l in 0..3_u16 {
         assert_eq!(
             g.has_edges(node(u), label(l), direction),
