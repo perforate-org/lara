@@ -1858,7 +1858,6 @@ impl<M: Memory> Graph<M> {
     }
 }
 
-mod batch;
 mod between;
 mod bulk;
 mod count;
@@ -1877,3 +1876,8 @@ mod single;
 #[cfg(test)]
 mod tests;
 mod unlink;
+// Unverified, like a caller: the proofs neither cover nor rely on it.
+#[cfg(not(verus_keep_ghost))]
+mod valued;
+#[cfg(not(verus_keep_ghost))]
+pub use valued::{Relation, Value};

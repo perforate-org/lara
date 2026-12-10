@@ -424,6 +424,7 @@ mod order;
 mod postings;
 mod shrink;
 mod undirected;
+mod valued;
 
 #[test]
 fn a_new_graph_lives_on_the_heap_and_moves_between_threads() {

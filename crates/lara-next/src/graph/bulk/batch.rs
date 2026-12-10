@@ -1,17 +1,17 @@
 //! [`Graph::add_edges`]: many edges in order, holding the bucket out of the source while edges
 //! keep leaving it, and the buckets into the targets they went to.
 
-use super::Graph;
-#[cfg(verus_keep_ghost)]
-use super::model::*;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
 use crate::bucket::{Bucket, PAGES_PER_EDGE};
 use crate::edge::{Direction, Edge, Key, Label, NodeId};
 use crate::error::{BatchError, Error};
+use crate::graph::Graph;
 use crate::graph::count::{Counts, link_counts};
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_insert, lemma_no_loops, lemma_pair_added, loops};
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::*;
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
 use crate::record::Record;
