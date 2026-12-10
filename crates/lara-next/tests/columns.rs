@@ -39,6 +39,28 @@ fn visited(graph: &Graph, column: u16, after: Option<NodeId>) -> Vec<(u32, Vec<u
     seen
 }
 
+/// The values of `column` from `low` to `high` the graph visits.
+fn visited_in(graph: &Graph, column: u16, (low, high): (&[u8], &[u8])) -> Vec<(u32, Vec<u8>)> {
+    let mut seen = Vec::new();
+    graph
+        .visit_node_values_in(Column::new(column), None, (low, high), |n, value| {
+            seen.push((n.index(), value.to_vec()));
+            ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
+    seen
+}
+
+/// The graph's range scans of `column` keep what the model's values from `low` to `high` are.
+fn check_range(graph: &Graph, model: &Model, column: u16, (low, high): (&[u8], &[u8])) {
+    let expected: Vec<_> = model
+        .iter()
+        .filter(|((m, _), v)| *m == column && low <= v.as_slice() && v.as_slice() <= high)
+        .map(|((_, n), v)| (*n, v.clone()))
+        .collect();
+    assert_eq!(visited_in(graph, column, (low, high)), expected);
+}
+
 /// The graph holds what the model holds.
 fn check(graph: &Graph, model: &Model, nodes: u32) {
     for (c, width) in (0..).zip(WIDTHS) {
@@ -51,6 +73,14 @@ fn check(graph: &Graph, model: &Model, nodes: u32) {
         if let Some((n, _)) = expected.get(expected.len() / 2) {
             let after: Vec<_> = expected.iter().filter(|(m, _)| m > n).cloned().collect();
             assert_eq!(visited(graph, c, Some(NodeId::new(*n))), after);
+        }
+        let (zeros, ones) = (vec![0; usize::from(width)], vec![0xFF; usize::from(width)]);
+        check_range(graph, model, c, (&zeros, &ones));
+        if let (Some((_, a)), Some((_, b))) = (
+            expected.get(expected.len() / 3),
+            expected.get(expected.len() / 2),
+        ) {
+            check_range(graph, model, c, (a.min(b), a.max(b)));
         }
         for n in (0..nodes).step_by(37) {
             let mut out = vec![0xAA; usize::from(width)];
@@ -104,6 +134,48 @@ fn columns_agree_with_a_model() {
         check(&graph, &model, nodes);
         let graph: Graph = Graph::open(graph.into_memory()).unwrap();
         check(&graph, &model, nodes);
+    }
+}
+
+/// Values that rise with the node give each block narrow bounds: a range scan passes over the
+/// blocks outside it, takes those within it whole and compares the values of those across its
+/// ends, and bounds left wide by values taken away still keep what is there.
+#[test]
+fn range_scans_pass_over_blocks_by_their_bounds() {
+    let mut graph = Graph::new();
+    let nodes = 2000_u32;
+    for _ in 0..nodes {
+        graph.add_node().unwrap();
+    }
+    let column = 2;
+    graph.declare_column(Column::new(column), 8).unwrap();
+    let mut model = Model::new();
+    for n in 0..nodes {
+        let value = (u64::from(n) * 3).to_be_bytes().to_vec();
+        graph
+            .set_node_value(NodeId::new(n), Column::new(column), &value)
+            .unwrap();
+        model.insert((column, n), value);
+    }
+    let bound = |n: u64| n.to_be_bytes();
+    for (low, high) in [(0, 0), (300, 1500), (767, 769), (5000, 9000), (0, u64::MAX)] {
+        check_range(&graph, &model, column, (&bound(low), &bound(high)));
+    }
+    for n in (0..nodes).step_by(3) {
+        assert!(
+            graph
+                .clear_node_value(NodeId::new(n), Column::new(column))
+                .unwrap()
+        );
+        model.remove(&(column, n));
+    }
+    let value = bound(7);
+    graph
+        .set_node_value(NodeId::new(1999), Column::new(column), &value)
+        .unwrap();
+    model.insert((column, 1999), value.to_vec());
+    for (low, high) in [(0, 10), (300, 1500), (767, 769), (5000, 9000)] {
+        check_range(&graph, &model, column, (&bound(low), &bound(high)));
     }
 }
 

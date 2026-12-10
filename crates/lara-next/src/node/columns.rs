@@ -12,7 +12,9 @@
 //! table page       512 entries (u64), one per block: its body's offset plus its class, 0 where
 //!                  none is
 //! body             32 bytes of bitmap, bit `x % 8` of byte `x / 8` set where node offset `x`
-//!                  has a value, then 256 values of the column's width
+//!                  has a value, then 256 values of the column's width, then two more: one no
+//!                  greater and one no less than each value the bitmap marks, compared as
+//!                  big-endian numbers, so that a range scan passes over a block outside it
 //! ```
 
 mod visit;
@@ -135,13 +137,40 @@ pub(crate) open spec fn value_at(w: int, x: int) -> int {
     32 + x * w
 }
 
+/// Where a body of values `w` wide keeps the bound below its values, and the one above them
+/// past it.
+pub(crate) open spec fn floor_at(w: int) -> int {
+    32 + 256 * w
+}
+
+/// `bytes` read as a big-endian number.
+pub(crate) open spec fn be(bytes: Seq<u8>) -> nat
+    decreases bytes.len(),
+{
+    if bytes.len() == 0 { 0 } else { be(bytes.drop_last()) * 256 + bytes.last() as nat }
+}
+
+/// The `w` bytes of `bytes` at `at`, as a big-endian number.
+pub(crate) open spec fn be_at(bytes: Seq<u8>, at: int, w: int) -> nat {
+    be(bytes.subrange(at, at + w))
+}
+
+/// Whether each value the bitmap of `bytes`, a body of values `w` wide, marks lies between
+/// the body's bounds.
+pub(crate) open spec fn bounded(bytes: Seq<u8>, w: int) -> bool {
+    forall|x: int| 0 <= x < 256 && #[trigger] bit_in(bytes, x) ==> {
+        &&& be_at(bytes, floor_at(w), w) <= be_at(bytes, value_at(w, x), w)
+        &&& be_at(bytes, value_at(w, x), w) <= be_at(bytes, floor_at(w) + w, w)
+    }
+}
+
 /// Whether `bytes`, a body of values `w` wide, is as entry `e` says: an extent of `e`'s class,
-/// with room for 256 values.
+/// with room for 256 values and their bounds.
 pub(crate) open spec fn body_as(e: u64, w: int, bytes: Seq<u8>) -> bool {
     &&& 0 <= class_of(e) <= SLAB_CLASSES
     &&& bytes.len() == size_of(class_of(e))
     &&& 1 <= w <= 8
-    &&& 32 + 256 * w <= bytes.len()
+    &&& 32 + 258 * w <= bytes.len()
     &&& at_of(e) >= PAGE
     &&& at_of(e) < 0x10_0000_0000_0000
     &&& at_of(e) % 16 == 0
@@ -262,6 +291,7 @@ impl Columns {
             &&& self.bodies@[body_key(c, b)].id() == id
             &&& self.bodies@[body_key(c, b)].start() == at_of(e)
             &&& body_as(e, self.width_of(c) as int, self.body(c, b))
+            &&& bounded(self.body(c, b), self.width_of(c) as int)
         }
     }
 
@@ -433,7 +463,80 @@ impl Columns {
     }
 }
 
+/// `256` to the `n`th: one past the greatest number `n` bytes spell.
+pub(crate) open spec fn room(n: nat) -> nat
+    decreases n,
+{
+    if n == 0 { 1 } else { 256 * room((n - 1) as nat) }
+}
+
+/// No more than 8 bytes spell no number past a `u64`.
+pub(crate) proof fn lemma_room(n: nat)
+    requires
+        n <= 8,
+    ensures
+        1 <= room(n) <= 0x1_0000_0000_0000_0000,
+        n < 8 ==> room(n) <= 0x1_0000_0000_0000_00,
+{
+    reveal_with_fuel(room, 9);
+    if n == 0 {} else if n == 1 {} else if n == 2 {} else if n == 3 {} else if n == 4 {}
+    else if n == 5 {} else if n == 6 {} else if n == 7 {} else {}
+}
+
+/// `bytes` spell a number below [`room`] of their length.
+pub(crate) proof fn lemma_be_room(bytes: Seq<u8>)
+    ensures
+        be(bytes) < room(bytes.len()),
+    decreases bytes.len(),
+{
+    if bytes.len() > 0 {
+        lemma_be_room(bytes.drop_last());
+        let r = room(bytes.drop_last().len());
+        let n = be(bytes.drop_last());
+        assert(n * 256 + bytes.last() < 256 * r) by (nonlinear_arith)
+            requires n < r, bytes.last() < 256;
+    }
+}
+
 } // verus!
+
+/// `bytes`, at most 8, as a big-endian number: of two as wide, the one that sorts first byte by
+/// byte is the smaller.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        bytes@.len() <= 8,
+    ensures
+        r == be(bytes@),
+))]
+#[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+pub(crate) fn number(bytes: &[u8]) -> u64 {
+    let mut n: u64 = 0;
+    let mut i: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        i <= bytes@.len() <= 8,
+        n == be(bytes@.take(i as int)),
+        n < room(i as nat),
+    decreases bytes@.len() - i,
+    ))]
+    while i < bytes.len() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_room(i as nat);
+            assert(n * 256 + bytes@[i as int] < 256 * room(i as nat)) by (nonlinear_arith)
+                requires n < room(i as nat), bytes@[i as int] < 256;
+            assert(bytes@.take(i + 1).drop_last() =~= bytes@.take(i as int));
+        }
+        n = n * 256 + u64::from(bytes[i]);
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(bytes@.take(i as int) =~= bytes@);
+    }
+    n
+}
 
 held_aside!(
     Columns,
