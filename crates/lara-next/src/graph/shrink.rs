@@ -3,17 +3,21 @@
 
 use super::Graph;
 #[cfg(verus_keep_ghost)]
+use super::model::unmade::lemma_unmade;
+#[cfg(verus_keep_ghost)]
 use super::model::*;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Spot;
 use crate::bucket::{Bucket, Removed};
-#[cfg(verus_keep_ghost)]
 use crate::edge::{Direction, Label};
 use crate::edge::{Key, NodeId, Width};
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
+use crate::record::Record;
+#[cfg(verus_keep_ghost)]
+use crate::record::unmade_as;
 #[cfg(verus_keep_ghost)]
 use crate::store::Store;
 use lara_graph::Memory;
@@ -52,6 +56,105 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_settled(old(self));
+        }
+    }
+
+    /// Drops the buckets of an edge of `ends.1` in `d` from `ends.0` to `ends.2`, at both ends,
+    /// when a removal left them `left` edges, none ([`Self::drop_if_none`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).inv(),
+        ensures
+            final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+    ))]
+    #[inline]
+    pub(super) fn drop_ends(
+        &mut self,
+        ends: (NodeId, Label, NodeId),
+        d: Direction,
+        left: (u32, u32),
+    ) {
+        let (source, label, target) = ends;
+        self.drop_if_none(source, Key::new(label, d), left.0);
+        self.drop_if_none(target, Key::new(label, d.opposite()), left.1);
+    }
+
+    /// Drops `node`'s bucket of `key` when a removal left it `left` edges, none
+    /// ([`Self::drop_empty`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).inv(),
+        ensures
+            final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+    ))]
+    #[inline]
+    pub(super) fn drop_if_none(&mut self, node: NodeId, key: Key, left: u32) {
+        if left == 0 {
+            self.drop_empty(node, key);
+        }
+    }
+
+    /// Drops `node`'s bucket of `key` from its record if removals left it empty and in its head,
+    /// the graph's edges as they were.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).inv(),
+        ensures
+            final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+    ))]
+    fn drop_empty(&mut self, node: NodeId, key: Key) {
+        let Some(record) = Record::read(&self.store, node.index()) else {
+            return;
+        };
+        let Some(bucket) = self.find_key(&record, key) else {
+            return;
+        };
+        if !bucket.in_head() || bucket.count() != 0 {
+            return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost n = node.number() as int;
+            let ghost h0 = self.heads@;
+            let ghost s0 = self.store;
+            let ghost p = key_at(h0, n, key);
+            self.lemma_bucket_of(n, key);
+            bucket.lemma_count(&self.store, n, width_at(&self.labels, h0, n, p));
+            assert(node_ok(&self.store, &self.labels, h0, n));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(h0[n]), Ghost(p));
+        let dropped = record.unmake(&mut self.store, &self.labels, key);
+        if dropped {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let later = choose|later: Seq<Head>| #[trigger] unmade_as(&self.store, &s0, &self.labels, n, h0[n], (p, later));
+                assert(bucket_at(&s0, h0, n, p).edges_in(&s0, width_at(&self.labels, h0, n, p)) =~= Seq::<(u32, Seq<u8>)>::empty());
+                lemma_unmade(&self.store, &s0, &self.labels, h0, n, p, later);
+                self.heads@ = h0.update(n, later);
+                self.lemma_settled(old(self));
+            }
         }
     }
 

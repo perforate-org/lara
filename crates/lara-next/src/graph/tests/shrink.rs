@@ -161,3 +161,31 @@ fn hubs_over_directories_emptied_in_reverse_give_their_pages() {
     });
     assert_eq!(second, last);
 }
+
+/// A node whose edges of one label after another come and go keeps no bucket for the labels
+/// it no longer has: its record never grows a list.
+#[test]
+fn emptied_buckets_leave_the_record() {
+    let (mut g, memory) = watched();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
+    g.add_edge(a, label(5000), b).unwrap();
+    let cycle = |g: &mut Graph<VecMemory>, (a, b): (NodeId, NodeId)| {
+        for l in 2..2000 {
+            g.add_edge(a, label(l), b).unwrap();
+            assert!(g.remove_edge(a, label(l), b));
+        }
+    };
+    // The label table grows with the labels the first round uses.
+    cycle(&mut g, (c, d));
+    let before = memory.size();
+    cycle(&mut g, (a, b));
+    g.add_undirected_edge(a, label(2), b).unwrap();
+    assert!(g.remove_undirected_edge(a, label(2), b));
+    assert_eq!(memory.size(), before);
+    assert!(g.contains_edge(a, label(5000), b));
+    assert!(g.remove_edge(a, label(5000), b));
+    g.add_edge(b, label(3), a).unwrap();
+    assert!(g.contains_edge(b, label(3), a));
+    assert!(!g.contains_edge(a, label(5000), b));
+}

@@ -40,6 +40,9 @@ use vstd::prelude::*;
 mod extent;
 pub(crate) use extent::rank;
 mod make;
+mod unmake;
+#[cfg(verus_keep_ghost)]
+pub(crate) use unmake::{unmade, unmade_as};
 mod tree;
 use tree::TREE;
 #[cfg(verus_keep_ghost)]
