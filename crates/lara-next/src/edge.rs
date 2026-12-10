@@ -49,6 +49,10 @@ numbered!(
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Label {
+    /// Label 0: the one to use when a graph needs no other.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub const DEFAULT: Self = Self(0);
+
     /// The label's place in the label table.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures

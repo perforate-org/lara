@@ -1135,15 +1135,36 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// The nodes at the other end of `node`'s edges of `label` in `direction`, in storage order,
-    /// into `out` (cleared first).
+    /// The nodes at the other end of `node`'s edges of `label` in `direction`, in storage order:
+    /// ascending, except within large buckets, where recent edges follow. Iterate over them, or
+    /// read them by place; [`Self::neighbors_into`] reuses a buffer instead.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r@ == targets(self.adjacent(node, label, direction)),
+    ))]
+    #[must_use]
+    pub fn neighbors(&self, node: NodeId, label: Label, direction: Direction) -> Neighbors {
+        let mut out = Neighbors::new();
+        self.neighbors_into(node, label, direction, &mut out);
+        out
+    }
+
+    /// [`Self::neighbors`] into `out`, cleared first, so that a loop of reads allocates once.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             self.inv(),
         ensures
             final(out)@ == targets(self.adjacent(node, label, direction)),
     ))]
-    pub fn neighbors(&self, node: NodeId, label: Label, direction: Direction, out: &mut Neighbors) {
+    pub fn neighbors_into(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+        out: &mut Neighbors,
+    ) {
         out.clear();
         if let Some(bucket) = self.bucket(node, Key::new(label, direction)) {
             #[cfg(verus_keep_ghost)]

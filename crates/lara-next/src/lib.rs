@@ -95,7 +95,7 @@ pub use graph::Graph;
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]
 pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};
-pub use neighbors::{Neighbors, NeighborsIter};
+pub use neighbors::{IntoNeighbors, Neighbors, NeighborsIter};
 pub use node::label::NodeLabel;
 /// The specifications of a node's labels.
 #[cfg(verus_keep_ghost)]
