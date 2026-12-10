@@ -60,7 +60,7 @@ pub(super) fn relocate<M: Memory>(
     list: (u64, Class),
     len: u8,
 ) -> Option<(u64, Class)> {
-    let (base, class) = list;
+    let class = list.1;
     #[cfg(verus_keep_ghost)]
     proof! {
         class.lemma_valid();
@@ -68,13 +68,71 @@ pub(super) fn relocate<M: Memory>(
     }
     let larger = class.larger()?;
     #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(size_of(larger.id()) == 2 * size_of(class.id()));
+    }
+    let moved = move_list(store, list, len, larger)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(STRIDE * (len + 1) <= size_of(larger.id())) by {
+            assert(size_of(class.id()) >= 16);
+        }
+    }
+    Some((moved, larger))
+}
+
+/// Moves the `len` heads of the list at `list` (its offset and class) to a new extent of class
+/// `to`, giving the old one back; returns the new offset.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1,
+        list.1.valid(),
+        to.valid(),
+        old(store).owns(list.0 as int, size_of(list.1.id()) as int),
+        list.0 + size_of(list.1.id()) <= u64::MAX,
+        list.1.id() == SLAB_CLASSES ==> list.0 % PAGE == 0,
+        list.0 % 16 == 0,
+        STRIDE * len <= size_of(list.1.id()),
+        STRIDE * len <= size_of(to.id()),
+        len <= MOST,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 1 >= old(store).spare(),
+        final(store).nodes() == old(store).nodes(),
+        forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
+        forall|i: int| #[trigger] final(store).record_bytes(i) == old(store).record_bytes(i),
+        r is None ==> *final(store) == *old(store),
+        r matches Some(moved) && {
+            &&& final(store).owns(moved as int, size_of(to.id()) as int)
+            &&& moved + size_of(to.id()) <= u64::MAX
+            &&& to.id() == SLAB_CLASSES ==> moved % PAGE == 0
+            &&& moved % 16 == 0
+            &&& bytes_of(final(store).owned(), moved as nat, (STRIDE * len) as nat)
+                == bytes_of(old(store).owned(), list.0 as nat, (STRIDE * len) as nat)
+            &&& forall|a: nat| moved <= a < moved + size_of(to.id()) ==> !#[trigger] old(store).owned().contains_key(a)
+        },
+        forall|a: nat| #[trigger] old(store).owned().contains_key(a) && !(list.0 <= a < list.0 + size_of(list.1.id()))
+            ==> final(store).owned().contains_key(a) && final(store).owned()[a] == old(store).owned()[a],
+))]
+pub(super) fn move_list<M: Memory>(
+    store: &mut Store<M>,
+    list: (u64, Class),
+    len: u8,
+    to: Class,
+) -> Option<u64> {
+    let (base, class) = list;
+    #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost before = store.owned();
         let ghost size = size_of(class.id());
         let ghost n = STRIDE * len;
-        assert(size_of(larger.id()) == 2 * size);
     }
-    let moved = store.take(larger);
+    let mut bytes = [0; 4096];
+    let used = bytes.get_mut(..usize::from(len) * 24)?;
+    let moved = store.take(to);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost taken = store.owned();
@@ -83,8 +141,6 @@ pub(super) fn relocate<M: Memory>(
             assert(before.dom().contains(a));
         }
     }
-    let mut bytes = [0; 4096];
-    let used = bytes.get_mut(..usize::from(len) * 24)?;
     store.read(base, used);
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -112,22 +168,19 @@ pub(super) fn relocate<M: Memory>(
             }
             lemma_kept(store.owned(), copied, moved as nat, n as nat);
         }
-        assert(STRIDE * (len + 1) <= size_of(larger.id())) by {
-            assert(size >= 16);
-        }
         assert forall|a: nat| #[trigger] before.contains_key(a) && !(base <= a < base + size)
             implies store.owned().contains_key(a) && store.owned()[a] == before[a] by {
             assert(before.dom().contains(a));
             assert(taken.dom().contains(a));
             assert(taken[a] == before[a]);
-            assert(!(moved <= a < moved + size_of(larger.id())));
+            assert(!(moved <= a < moved + size_of(to.id())));
         }
-        assert forall|a: nat| moved <= a < moved + size_of(larger.id()) implies #[trigger] store.owned().dom().contains(a) by {
+        assert forall|a: nat| moved <= a < moved + size_of(to.id()) implies #[trigger] store.owned().dom().contains(a) by {
             assert(!before.contains_key(a));
         }
-        store.lemma_bounded(moved as int, size_of(larger.id()) as int);
+        store.lemma_bounded(moved as int, size_of(to.id()) as int);
     }
-    Some((moved, larger))
+    Some(moved)
 }
 
 /// The first bytes of a record naming a list of `count` heads at `base` of an extent of `class`.
