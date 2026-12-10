@@ -32,14 +32,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
-            final(self).spills == old(self).spills,
-            final(self).postings == old(self).postings,
-            final(self).inv(),
-            final(self).edges() == old(self).edges(),
-            final(self).undirected() == old(self).undirected(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-            final(self).nodes() == old(self).nodes(),
+            final(self).tidied(old(self)),
     ))]
     pub(super) fn settle(&mut self, node: NodeId, key: Key, hint: u32) {
         let Some(bucket) = self.bucket(node, key) else {
@@ -65,14 +58,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
-            final(self).spills == old(self).spills,
-            final(self).postings == old(self).postings,
-            final(self).inv(),
-            final(self).edges() == old(self).edges(),
-            final(self).undirected() == old(self).undirected(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-            final(self).nodes() == old(self).nodes(),
+            final(self).tidied(old(self)),
     ))]
     #[inline]
     pub(super) fn drop_ends(
@@ -92,14 +78,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
-            final(self).spills == old(self).spills,
-            final(self).postings == old(self).postings,
-            final(self).inv(),
-            final(self).edges() == old(self).edges(),
-            final(self).undirected() == old(self).undirected(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-            final(self).nodes() == old(self).nodes(),
+            final(self).tidied(old(self)),
     ))]
     #[inline]
     pub(super) fn drop_if_none(&mut self, node: NodeId, key: Key, left: u32) {
@@ -114,14 +93,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
-            final(self).spills == old(self).spills,
-            final(self).postings == old(self).postings,
-            final(self).inv(),
-            final(self).edges() == old(self).edges(),
-            final(self).undirected() == old(self).undirected(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-            final(self).nodes() == old(self).nodes(),
+            final(self).tidied(old(self)),
     ))]
     fn drop_empty(&mut self, node: NodeId, key: Key) {
         let Some(record) = Record::read(&self.store, node.index()) else {
@@ -233,6 +205,19 @@ pub(super) proof fn lemma_kept_all<M>(store: &Store<M>, labels: &Labels, heads: 
 }
 
 impl<M: Memory> Graph<M> {
+    /// The graph is right, with the edges, nodes, label widths and postings it had `before`:
+    /// only how its store holds them changed.
+    pub(super) open spec fn tidied(&self, before: &Self) -> bool {
+        &&& self.spills == before.spills
+        &&& self.postings == before.postings
+        &&& self.inv()
+        &&& self.edges() == before.edges()
+        &&& self.undirected() == before.undirected()
+        &&& forall|l: Label| #[trigger] self.width_of(l) == before.width_of(l)
+        &&& self.keeps_nodes(before)
+        &&& self.nodes() == before.nodes()
+    }
+
     /// The graph is right again once its store changed but for the edges.
     pub(super) proof fn lemma_settled(&self, before: &Self)
         requires
