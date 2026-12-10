@@ -1,0 +1,204 @@
+//! petgraph's algorithms on views of a graph agree with them on petgraph's own graphs.
+#![cfg(feature = "petgraph")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test stops at the first thing it did not expect"
+)]
+
+extern crate alloc;
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use lara_next::petgraph::View;
+use lara_next::{Graph, Label, NodeId, Relation};
+use petgraph::algo::{connected_components, dijkstra, kosaraju_scc, toposort};
+use petgraph::graph::{DiGraph, NodeIndex, UnGraph};
+use petgraph::visit::{Bfs, EdgeRef, IntoEdgeReferences, IntoEdgesDirected, NodeIndexable};
+use petgraph::{Incoming, Outgoing};
+
+/// The label the views see.
+const SEEN: Label = Label::new(3);
+/// A label the views do not see.
+const OTHER: Label = Label::new(4);
+/// How many nodes each graph has.
+const NODES: u32 = 40;
+
+/// A small deterministic generator (xorshift).
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        u32::try_from(self.0 % u64::from(n)).unwrap()
+    }
+}
+
+/// Random edges as (from, to, weight): parallel edges and self-loops among them.
+fn random_edges(seed: u64, count: usize) -> Vec<(u32, u32, u32)> {
+    let mut rng = Rng(seed);
+    (0..count)
+        .map(|_| (rng.below(NODES), rng.below(NODES), rng.below(100)))
+        .collect()
+}
+
+/// A graph of `NODES` nodes.
+fn nodes() -> Graph {
+    let mut graph = Graph::new();
+    for _ in 0..NODES {
+        graph.add_node().unwrap();
+    }
+    graph
+}
+
+fn id(n: u32) -> NodeId {
+    NodeId::new(n)
+}
+
+fn index(n: NodeId) -> NodeIndex {
+    NodeIndex::new(usize::try_from(n.index()).unwrap())
+}
+
+/// The same directed edges in lara-next (also some of another label) and in petgraph.
+fn directed(seed: u64) -> (Graph, Relation<u32>, DiGraph<(), u32>) {
+    let mut graph = nodes();
+    let relation = graph.relation::<u32>(SEEN).unwrap();
+    let mut expected = DiGraph::new();
+    for _ in 0..NODES {
+        expected.add_node(());
+    }
+    for (a, b, w) in random_edges(seed, 90) {
+        graph.add_edge_valued(id(a), relation, id(b), &w).unwrap();
+        expected.add_edge(index(id(a)), index(id(b)), w);
+    }
+    for (a, b, _) in random_edges(seed ^ 0xFF, 60) {
+        graph.add_edge(id(a), OTHER, id(b)).unwrap();
+    }
+    (graph, relation, expected)
+}
+
+/// The same undirected edges in lara-next (also some directed ones) and in petgraph.
+fn undirected(seed: u64) -> (Graph, Relation<u32>, UnGraph<(), u32>) {
+    let mut graph = nodes();
+    let relation = graph.relation::<u32>(SEEN).unwrap();
+    let mut expected = UnGraph::new_undirected();
+    for _ in 0..NODES {
+        expected.add_node(());
+    }
+    for (a, b, w) in random_edges(seed, 35) {
+        graph
+            .add_undirected_edge_valued(id(a), relation, id(b), &w)
+            .unwrap();
+        expected.add_edge(index(id(a)), index(id(b)), w);
+    }
+    for (a, b, w) in random_edges(seed ^ 0xFF, 30) {
+        graph.add_edge_valued(id(a), relation, id(b), &w).unwrap();
+    }
+    (graph, relation, expected)
+}
+
+/// Distances by node number.
+fn distances<K: Copy>(
+    found: impl IntoIterator<Item = (K, u32)>,
+    number: impl Fn(K) -> u32,
+) -> BTreeMap<u32, u32> {
+    found.into_iter().map(|(k, d)| (number(k), d)).collect()
+}
+
+/// The nodes a breadth-first search from `start` reaches.
+fn reached<G>(graph: G, start: G::NodeId, number: impl Fn(G::NodeId) -> u32) -> BTreeSet<u32>
+where
+    G: petgraph::visit::IntoNeighbors + petgraph::visit::Visitable,
+    G::NodeId: Copy + Eq,
+{
+    let mut bfs = Bfs::new(graph, start);
+    let mut seen = BTreeSet::new();
+    while let Some(n) = bfs.next(graph) {
+        seen.insert(number(n));
+    }
+    seen
+}
+
+fn of_index(n: NodeIndex) -> u32 {
+    u32::try_from(n.index()).unwrap()
+}
+
+#[test]
+fn directed_views_agree() {
+    for seed in 1..20 {
+        let (graph, relation, expected) = directed(seed);
+        let view = View::valued(&graph, relation);
+        for start in [0, 7, 21] {
+            let ours = dijkstra(view, id(start), None, |e| *e.weight());
+            let theirs = dijkstra(&expected, index(id(start)), None, |e| *e.weight());
+            assert_eq!(distances(ours, NodeId::index), distances(theirs, of_index));
+            assert_eq!(
+                reached(View::directed(&graph, SEEN), id(start), NodeId::index),
+                reached(&expected, index(id(start)), of_index)
+            );
+        }
+        assert_eq!(kosaraju_scc(view).len(), kosaraju_scc(&expected).len());
+        assert_eq!(view.node_bound(), expected.node_count());
+        assert_eq!(view.edge_references().count(), expected.edge_count());
+        let ours: BTreeSet<_> = view
+            .edges_directed(id(5), Incoming)
+            .map(|e| (e.source().index(), e.target().index(), *e.weight()))
+            .collect();
+        let theirs: BTreeSet<_> = expected
+            .edges_directed(index(id(5)), Incoming)
+            .map(|e| (of_index(e.source()), of_index(e.target()), *e.weight()))
+            .collect();
+        assert_eq!(ours, theirs);
+    }
+}
+
+#[test]
+fn undirected_views_agree() {
+    for seed in 1..20 {
+        let (graph, relation, expected) = undirected(seed);
+        let view = View::undirected_valued(&graph, relation);
+        assert_eq!(connected_components(view), connected_components(&expected));
+        assert_eq!(
+            connected_components(View::undirected(&graph, SEEN)),
+            connected_components(&expected)
+        );
+        for start in [0, 13] {
+            let ours = dijkstra(view, id(start), None, |e| *e.weight());
+            let theirs = dijkstra(&expected, index(id(start)), None, |e| *e.weight());
+            assert_eq!(distances(ours, NodeId::index), distances(theirs, of_index));
+        }
+        assert_eq!(view.edge_references().count(), expected.edge_count());
+        let ours: BTreeSet<_> = view
+            .edges_directed(id(9), Incoming)
+            .map(|e| (e.source().index(), e.target().index()))
+            .collect();
+        let theirs: BTreeSet<_> = expected
+            .edges_directed(index(id(9)), Outgoing)
+            .map(|e| (of_index(e.source()), of_index(e.target())))
+            .collect();
+        assert_eq!(ours, theirs);
+    }
+}
+
+#[test]
+fn a_chain_sorts_and_a_removed_node_stands_alone() {
+    let mut graph = nodes();
+    for n in 1..NODES {
+        graph.add_edge(id(n), SEEN, id(n - 1)).unwrap();
+    }
+    let order: Vec<u32> = toposort(View::directed(&graph, SEEN), None)
+        .unwrap()
+        .into_iter()
+        .map(NodeId::index)
+        .collect();
+    assert_eq!(order, (0..NODES).rev().collect::<Vec<_>>());
+    graph.add_edge(id(0), SEEN, id(NODES - 1)).unwrap();
+    assert!(toposort(View::directed(&graph, SEEN), None).is_err());
+    let mut graph = nodes();
+    for n in 1..NODES {
+        graph.add_undirected_edge(id(n), SEEN, id(n - 1)).unwrap();
+    }
+    assert_eq!(connected_components(View::undirected(&graph, SEEN)), 1);
+    graph.remove_node(id(20)).unwrap();
+    assert_eq!(connected_components(View::undirected(&graph, SEEN)), 3);
+}

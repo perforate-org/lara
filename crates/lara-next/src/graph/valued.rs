@@ -115,6 +115,15 @@ impl<V> fmt::Debug for Relation<V> {
 }
 
 impl<V> Relation<V> {
+    /// `label`, taken to carry values of type `V`.
+    #[cfg(feature = "petgraph")]
+    pub(super) const fn of(label: Label) -> Self {
+        Self {
+            label,
+            value: PhantomData,
+        }
+    }
+
     /// The label.
     #[must_use]
     pub const fn label(self) -> Label {
