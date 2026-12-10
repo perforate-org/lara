@@ -1,4 +1,4 @@
-//! Removing every edge between two nodes at once, against the model.
+//! Reading and removing every edge between two nodes at once, against the model.
 
 use super::*;
 
@@ -7,6 +7,16 @@ fn remove_all(g: &mut Graph, model: &mut Model, rng: &mut Rng) {
     let k = usize::try_from(rng.below(u64::try_from(model.len()).unwrap())).unwrap();
     let e = *model.keys().nth(k).unwrap();
     let count = model.remove(&e).unwrap();
+    let mut values = Vec::new();
+    let read = g.edges_between(
+        node(e.0),
+        label(e.1),
+        Direction::Out,
+        node(e.2),
+        &mut values,
+    );
+    assert_eq!(read, usize::try_from(count).unwrap());
+    assert_eq!(values, value_of(e.1, e.0, e.2).repeat(read));
     assert_eq!(
         g.remove_edges_between(node(e.0), label(e.1), node(e.2)),
         count
@@ -73,4 +83,231 @@ fn parallel_runs_across_leaves_removed_at_once() {
         let [out, into] = both_halves(&g, s, &ts);
         assert_eq!(out, into, "{t}");
     }
+}
+
+/// The values of the edges `read` gives, `width` bytes each, sorted.
+fn sorted_values(width: usize, read: impl FnOnce(&mut Vec<u8>) -> usize) -> Vec<Vec<u8>> {
+    let mut out = vec![0xEE];
+    let count = read(&mut out);
+    assert_eq!(out.remove(0), 0xEE);
+    assert_eq!(out.len(), count * width);
+    let mut values: Vec<Vec<u8>> = out.chunks(width.max(1)).map(<[u8]>::to_vec).collect();
+    if width == 0 {
+        values = vec![Vec::new(); count];
+    }
+    values.sort();
+    values
+}
+
+/// Parallel edges of differing values from a hub, read between each pair: from the hub's
+/// side, from the target's when it has fewer, and none the other way.
+#[test]
+fn parallel_edges_read_between_two_nodes() {
+    let mut g = Graph::new();
+    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
+    let s = g.add_node().unwrap();
+    let ts: Vec<NodeId> = (0..40).map(|_| g.add_node().unwrap()).collect();
+    let mut rng = Rng(5);
+    let mut model: BTreeMap<u32, Vec<Vec<u8>>> = BTreeMap::new();
+    for round in 0..30_000_u64 {
+        let t = ts[usize::try_from(rng.below(40)).unwrap()];
+        let value = (round % 7).to_le_bytes();
+        g.add_edge_with(s, label(1), t, &value).unwrap();
+        model.entry(t.index()).or_default().push(value.to_vec());
+    }
+    let few = ts[0];
+    g.add_edge_with(few, label(1), s, &[9; 8]).unwrap();
+    for (&t, want) in &mut model {
+        want.sort();
+        let got = sorted_values(8, |out| {
+            g.edges_between(s, label(1), Direction::Out, node(t), out)
+        });
+        assert_eq!(&got, want, "{t}");
+        let back = sorted_values(8, |out| {
+            g.edges_between(node(t), label(1), Direction::Out, s, out)
+        });
+        let into = sorted_values(8, |out| {
+            g.edges_between(node(t), label(1), Direction::In, s, out)
+        });
+        assert_eq!(&into, want, "{t}");
+        let expected = if node(t) == few {
+            vec![vec![9; 8]]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(back, expected, "{t}");
+    }
+    assert_eq!(
+        sorted_values(8, |out| g.edges_between(
+            s,
+            label(2),
+            Direction::Out,
+            ts[1],
+            out
+        )),
+        Vec::<Vec<u8>>::new()
+    );
+}
+
+/// Edges without values are counted, and leave nothing behind.
+#[test]
+fn edges_without_values_are_counted_between_two_nodes() {
+    let mut g = Graph::new();
+    let [a, b, c] = [(); 3].map(|()| g.add_node().unwrap());
+    for _ in 0..5 {
+        g.add_edge(a, label(0), b).unwrap();
+    }
+    g.add_edge(a, label(0), c).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(g.edges_between(a, label(0), Direction::Out, b, &mut out), 5);
+    assert_eq!(g.edges_between(a, label(0), Direction::Out, c, &mut out), 1);
+    assert_eq!(g.edges_between(b, label(0), Direction::Out, a, &mut out), 0);
+    assert_eq!(out, Vec::<u8>::new());
+}
+
+/// Undirected edges are read from either end, a self-loop once.
+#[test]
+fn undirected_edges_read_between_two_nodes() {
+    let mut g = Graph::new();
+    g.declare_width(label(2), Width::new(3).unwrap()).unwrap();
+    let [a, b] = [(); 2].map(|()| g.add_node().unwrap());
+    for k in 0..4_u8 {
+        g.add_undirected_edge_with(a, label(2), b, &[k, k, k])
+            .unwrap();
+    }
+    g.add_undirected_edge_with(a, label(2), a, &[7, 7, 7])
+        .unwrap();
+    let want: Vec<Vec<u8>> = (0..4_u8).map(|k| vec![k; 3]).collect();
+    assert_eq!(
+        sorted_values(3, |out| g.edges_between(
+            a,
+            label(2),
+            Direction::Undirected,
+            b,
+            out
+        )),
+        want
+    );
+    assert_eq!(
+        sorted_values(3, |out| g.edges_between(
+            b,
+            label(2),
+            Direction::Undirected,
+            a,
+            out
+        )),
+        want
+    );
+    assert_eq!(
+        sorted_values(3, |out| g.edges_between(
+            a,
+            label(2),
+            Direction::Undirected,
+            a,
+            out
+        )),
+        vec![vec![7; 3]]
+    );
+    assert_eq!(
+        sorted_values(3, |out| g.edges_between(
+            a,
+            label(2),
+            Direction::Out,
+            b,
+            out
+        )),
+        Vec::<Vec<u8>>::new()
+    );
+}
+
+/// One edge of several between two nodes is removed or changed by its value, at both ends.
+#[test]
+fn an_edge_between_two_nodes_is_named_by_its_value() {
+    let mut g = Graph::new();
+    g.declare_width(label(2), Width::new(3).unwrap()).unwrap();
+    let [a, b] = [(); 2].map(|()| g.add_node().unwrap());
+    for v in [[1; 3], [2; 3], [2; 3], [3; 3]] {
+        g.add_edge_with(a, label(2), b, &v).unwrap();
+    }
+    let between = |g: &Graph| {
+        sorted_values(3, |out| {
+            g.edges_between(a, label(2), Direction::Out, b, out)
+        })
+    };
+    assert_eq!(g.remove_edge_carrying(a, label(2), b, &[2; 3]), Ok(true));
+    assert_eq!(between(&g), vec![vec![1; 3], vec![2; 3], vec![3; 3]]);
+    assert_eq!(g.remove_edge_carrying(a, label(2), b, &[9; 3]), Ok(false));
+    assert_eq!(
+        g.remove_edge_carrying(a, label(2), b, &[1; 2]),
+        Err(Error::WrongWidth)
+    );
+    assert_eq!(
+        g.replace_edge_value(a, label(2), b, (&[3; 3], &[1; 3])),
+        Ok(true)
+    );
+    assert_eq!(between(&g), vec![vec![1; 3], vec![1; 3], vec![2; 3]]);
+    assert_eq!(
+        g.replace_edge_value(a, label(2), b, (&[3; 3], &[1; 3])),
+        Ok(false)
+    );
+    assert_eq!(
+        g.replace_edge_value(a, label(2), b, (&[1; 3], &[1; 4])),
+        Err(Error::WrongWidth)
+    );
+    assert_eq!(g.degree(b, label(2), Direction::In), 3);
+    let mut into = Vec::new();
+    g.visit_values(b, label(2), Direction::In, |_, v| into.push(v.to_vec()));
+    into.sort();
+    assert_eq!(into, between(&g));
+}
+
+/// An undirected edge, and a self-loop, is removed or changed by its value at both of its ends.
+#[test]
+fn an_undirected_edge_is_named_by_its_value() {
+    let mut g = Graph::new();
+    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
+    let [a, b] = [(); 2].map(|()| g.add_node().unwrap());
+    g.add_undirected_edge_with(a, label(1), b, &[1; 8]).unwrap();
+    g.add_undirected_edge_with(a, label(1), b, &[2; 8]).unwrap();
+    g.add_undirected_edge_with(a, label(1), a, &[3; 8]).unwrap();
+    assert_eq!(
+        g.replace_undirected_edge_value(b, label(1), a, (&[1; 8], &[4; 8])),
+        Ok(true)
+    );
+    let want = vec![vec![2; 8], vec![4; 8]];
+    assert_eq!(
+        sorted_values(8, |out| g.edges_between(
+            a,
+            label(1),
+            Direction::Undirected,
+            b,
+            out
+        )),
+        want
+    );
+    assert_eq!(
+        sorted_values(8, |out| g.edges_between(
+            b,
+            label(1),
+            Direction::Undirected,
+            a,
+            out
+        )),
+        want
+    );
+    assert_eq!(
+        g.remove_undirected_edge_carrying(a, label(1), b, &[2; 8]),
+        Ok(true)
+    );
+    assert_eq!(
+        g.remove_undirected_edge_carrying(a, label(1), a, &[3; 8]),
+        Ok(true)
+    );
+    assert_eq!(
+        g.remove_undirected_edge_carrying(a, label(1), a, &[3; 8]),
+        Ok(false)
+    );
+    assert_eq!(g.degree(a, label(1), Direction::Undirected), 1);
+    assert_eq!(g.degree(b, label(1), Direction::Undirected), 1);
+    assert_eq!(g.edge_count(), 1);
 }
