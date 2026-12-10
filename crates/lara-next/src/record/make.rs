@@ -955,7 +955,7 @@ impl Record {
         head.written(slot, final(bytes)@.subrange(at as int, at + slot.size())),
         forall|i: int| 0 <= i < RECORD && !(at <= i < at + slot.size()) ==> #[trigger] final(bytes)@[i] == old(bytes)@[i],
 ))]
-fn put_head(bytes: &mut [u8; RECORD], at: usize, slot: Slot, head: &Head) {
+pub(super) fn put_head(bytes: &mut [u8; RECORD], at: usize, slot: Slot, head: &Head) {
     let mut out = [0; FULL];
     let len = head.encode(slot, &mut out);
     let data = le::slice(&out, 0, len);

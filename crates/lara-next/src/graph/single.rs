@@ -617,13 +617,14 @@ impl<M: Memory> Graph<M> {
         let out = self.apply(out, spot, change);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
-        self.settle_removed(out, (change, spot));
+        let out_left = self.settle_removed(out, (change, spot));
         if matches!(d, Direction::Undirected) && source.index() == target.index() {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
                 self.lemma_edited(old(self), x, change.after(x), d);
             }
+            self.drop_if_none(source, Key::new(label, d), out_left);
             return true;
         }
         #[cfg(verus_keep_ghost)]
@@ -645,8 +646,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(width));
-        let found = into.find(&self.store, source.index(), Want::Edge(was));
-        let Some(spot) = found else {
+        let Some(spot) = into.find(&self.store, source.index(), Want::Edge(was)) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let es = into.edges_in(&self.store, width);
@@ -667,7 +667,7 @@ impl<M: Memory> Graph<M> {
         let into = self.apply(into, spot, change);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
-        self.settle_removed(into, (change, spot));
+        let into_left = self.settle_removed(into, (change, spot));
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
@@ -675,12 +675,13 @@ impl<M: Memory> Graph<M> {
             }
             self.lemma_edited(old(self), x, change.after(x), d);
         }
+        self.drop_ends(ends, d, (out_left, into_left));
         true
     }
 
     /// Moves `bucket`, node `node`'s of `key`, to a smaller place if `edit.0` removed the edge at
-    /// `edit.1` and left it far from full ([`Self::settle_at`]).
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>, Ghost(keep): Ghost<(int, Key, Spot)>
+    /// `edit.1` and left it far from full ([`Self::settle_at`]), returning how many edges it has.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>, Ghost(keep): Ghost<(int, Key, Spot)>
         requires
             sound(&old(self).store, &old(self).labels, old(self).heads@),
             old(self).scratch.ready(),
@@ -705,7 +706,8 @@ impl<M: Memory> Graph<M> {
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
     #[inline]
-    fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) {
+    fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) -> u32 {
+        let left = bucket.count();
         if let Change::Remove(width) = edit.0 {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(key), Ghost(keep));
@@ -716,6 +718,7 @@ impl<M: Memory> Graph<M> {
                 lemma_kept_all(&self.store, &self.labels, self.heads@, (node, key), keep);
             }
         }
+        left
     }
 
     /// The bucket of `label` in `d` at `source` and the spot of an edge to `target` in it, if

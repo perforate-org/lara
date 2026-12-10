@@ -24,6 +24,8 @@ use vstd::multiset::Multiset;
 use vstd::prelude::*;
 use vstd::resource::Loc;
 
+pub(super) mod unmade;
+
 verus! {
 
 /// An edge: its source, label, target and value.
@@ -2542,11 +2544,15 @@ proof fn lemma_list_apart<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 }
 
 /// A bucket of a node other than the one that made a bucket is carried as it was.
-proof fn lemma_made_other<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, at: (int, int))
+proof fn lemma_made_other<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, at: (int, int))
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
-        made(after, before, labels, n, heads[n], b),
+        after.wf(),
+        after.nodes() == before.nodes(),
+        after.spec_record_at(at.0) == before.spec_record_at(at.0),
+        after.record_bytes(at.0) == before.record_bytes(at.0),
+        kept_apart(after.owned(), before.owned(), before.record_bytes(n)),
         is_at(heads, at.0, at.1),
         at.0 != n,
     ensures
@@ -2591,7 +2597,6 @@ proof fn lemma_made_moved<M>(after: &Store<M>, before: &Store<M>, labels: &Label
         kept_apart(after.owned(), before.owned(), before.record_bytes(n)),
         fresh_list(after.owned(), after.record_bytes(n), before.owned(), before.record_bytes(n)),
         tidy(after, labels, n, later),
-        later.len() == heads[n].len() + 1,
         contents(after, labels, n, later)[at.1] == contents(before, labels, n, heads[n])[at.0],
     ensures
         carried(after, before, labels, heads.update(n, later), heads, n, at.0, at.1),
@@ -2733,7 +2738,7 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
             lemma_made_moved(after, before, labels, heads, n, later, (j, i));
         } else {
             assert(hs[m] == heads[m]);
-            lemma_made_other(after, before, labels, heads, n, b, (m, j));
+            lemma_made_other(after, before, labels, heads, n, (m, j));
         }
     }
     lemma_made_new(after, before, labels, heads, n, b, (later, p));
@@ -2764,7 +2769,7 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
                 assert(is_at(heads, m, j));
                 assert(moved_to(hs, heads, (m, j), (n, p)) == j);
             }
-            lemma_made_node(after, before, labels, heads, n, b, later, m);
+            lemma_made_node(after, before, labels, heads, n, later, m);
         }
     }
     // And apart.
@@ -2877,13 +2882,17 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
 }
 
 /// A node other than the one that made a bucket is right as it was.
-proof fn lemma_made_node<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, later: Seq<Head>, m: int)
+proof fn lemma_made_node<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, m: int)
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
         0 <= m < heads.len(),
         m != n,
-        made(after, before, labels, n, heads[n], b),
+        after.wf(),
+        after.nodes() == before.nodes(),
+        after.spec_record_at(m) == before.spec_record_at(m),
+        after.record_bytes(m) == before.record_bytes(m),
+        kept_apart(after.owned(), before.owned(), before.record_bytes(n)),
         forall|j: int| 0 <= j < heads[m].len() ==> #[trigger] carried(after, before, labels, heads.update(n, later), heads, m, j, j),
     ensures
         node_ok(after, labels, heads.update(n, later), m),
@@ -2942,7 +2951,7 @@ proof fn lemma_made_halves<M>(after: &Store<M>, before: &Store<M>, labels: &Labe
 }
 
 /// Rows the same but for one more term at `at.1` of row `at.0` sum that more.
-proof fn lemma_rows_grow(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, lens: (spec_fn(int) -> int, spec_fn(int) -> int), k: int, at: (int, int))
+pub(super) proof fn lemma_rows_grow(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, lens: (spec_fn(int) -> int, spec_fn(int) -> int), k: int, at: (int, int))
     requires
         forall|m: int, j: int| 0 <= m < k && m != at.0 && 0 <= j < lens.0(m) ==> #[trigger] f(m, j) == g(m, j),
         forall|m: int| 0 <= m < k ==> #[trigger] lens.1(m) == lens.0(m) + if m == at.0 { 1int } else { 0 },
