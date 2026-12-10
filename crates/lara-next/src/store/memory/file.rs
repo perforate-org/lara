@@ -37,13 +37,7 @@ impl FileMemory {
     /// The errors of opening or creating the file, and [`io::ErrorKind::InvalidData`] when its
     /// length is not whole pages.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
-        Self::from_file(file)
+        Self::from_file(opened(path)?)
     }
 
     /// The memory `file` holds; it must be open to read and to write.
@@ -53,16 +47,9 @@ impl FileMemory {
     /// The errors of reading the file's length, and [`io::ErrorKind::InvalidData`] when it is
     /// not whole pages.
     pub fn from_file(file: File) -> io::Result<Self> {
-        let len = file.metadata()?.len();
-        if len % PAGE_SIZE != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "a memory is whole pages of 65536 bytes",
-            ));
-        }
         Ok(Self {
+            pages: pages_of(&file)?,
             file,
-            pages: len / PAGE_SIZE,
             failure: OnceCell::new(),
         })
     }
@@ -124,6 +111,34 @@ impl Memory for FileMemory {
     }
 }
 
+/// The file at `path`, open to read and write, created empty when there is none.
+pub(super) fn opened(path: impl AsRef<Path>) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+}
+
+/// How many pages `file` holds.
+///
+/// # Errors
+///
+/// The errors of reading its length, and [`io::ErrorKind::InvalidData`] when it is not whole
+/// pages.
+pub(super) fn pages_of(file: &File) -> io::Result<u64> {
+    let len = file.metadata()?.len();
+    if len % PAGE_SIZE == 0 {
+        Ok(len / PAGE_SIZE)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a memory is whole pages of 65536 bytes",
+        ))
+    }
+}
+
 /// An error like `error`, of its kind and message.
 pub(super) fn copied(error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), alloc::string::ToString::to_string(error))
@@ -143,33 +158,39 @@ fn write_at(file: &File, offset: u64, buf: &[u8]) -> io::Result<()> {
 
 /// Fills `buf` from `file` at `offset`.
 #[cfg(windows)]
-fn read_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result<()> {
+fn read_at(file: &File, offset: u64, buf: &mut [u8]) -> io::Result<()> {
     use std::os::windows::fs::FileExt;
-    while !buf.is_empty() {
-        match file.seek_read(buf, offset) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(n) => {
-                buf = buf.get_mut(n..).unwrap_or_default();
-                offset = offset.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
+    let len = buf.len();
+    in_parts(len, offset, io::ErrorKind::UnexpectedEof, |done, at| {
+        file.seek_read(buf.get_mut(done..).unwrap_or_default(), at)
+    })
 }
 
 /// Writes all of `buf` to `file` at `offset`.
 #[cfg(windows)]
-fn write_at(file: &File, mut offset: u64, mut buf: &[u8]) -> io::Result<()> {
+fn write_at(file: &File, offset: u64, buf: &[u8]) -> io::Result<()> {
     use std::os::windows::fs::FileExt;
-    while !buf.is_empty() {
-        match file.seek_write(buf, offset) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => {
-                buf = buf.get(n..).unwrap_or_default();
-                offset = offset.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
-            }
+    in_parts(buf.len(), offset, io::ErrorKind::WriteZero, |done, at| {
+        file.seek_write(buf.get(done..).unwrap_or_default(), at)
+    })
+}
+
+/// Moves `len` bytes from `offset` on by calling `part(done, at)` until it has moved them all:
+/// `part` moves some of the bytes after the first `done`, at `at` in the file, and says how many.
+/// A part of none is `short`.
+#[cfg(windows)]
+fn in_parts(
+    len: usize,
+    offset: u64,
+    short: io::ErrorKind,
+    mut part: impl FnMut(usize, u64) -> io::Result<usize>,
+) -> io::Result<()> {
+    let mut done = 0;
+    while done < len {
+        let at = offset.saturating_add(u64::try_from(done).unwrap_or(u64::MAX));
+        match part(done, at) {
+            Ok(0) => return Err(short.into()),
+            Ok(n) => done = done.saturating_add(n),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }

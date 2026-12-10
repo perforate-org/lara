@@ -1,12 +1,12 @@
 //! A memory that maps a file: reads and writes are copies to and from the mapping, and the
 //! system writes the pages back to the file.
 
-use super::file::copied;
+use super::file::{copied, opened, pages_of};
 use super::{Durable, Memory, PAGE_SIZE};
 use crate::error::GrowFailed;
 use core::cell::OnceCell;
 use memmap2::MmapMut;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
 use std::path::Path;
 
@@ -47,23 +47,12 @@ impl MmapMemory {
         reason = "mapping a file is sound only if no one else changes it"
     )]
     pub unsafe fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
-        let len = file.metadata()?.len();
-        if len % PAGE_SIZE != 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "a memory is whole pages of 65536 bytes",
-            ));
-        }
-        let map = map(&file, len)?;
+        let file = opened(path)?;
+        let pages = pages_of(&file)?;
+        let map = map(&file, pages.saturating_mul(PAGE_SIZE))?;
         Ok(Self {
             file,
-            pages: len / PAGE_SIZE,
+            pages,
             map,
             failure: OnceCell::new(),
         })
