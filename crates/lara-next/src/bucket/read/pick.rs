@@ -35,19 +35,6 @@ pub(crate) open spec fn picked(es: Seq<(u32, Seq<u8>)>, t: u32) -> Seq<Seq<u8>>
     }
 }
 
-/// What a pick lays down for a value: the value, or a zero byte for an empty one, so that
-/// every edge leaves a mark.
-pub(crate) open spec fn shown(v: Seq<u8>) -> Seq<u8> {
-    if v.len() == 0 { seq![0u8] } else { v }
-}
-
-/// What a pick lays down for `vs`, one after another.
-pub(crate) open spec fn laid(vs: Seq<Seq<u8>>) -> Seq<u8>
-    decreases vs.len(),
-{
-    if vs.len() == 0 { Seq::empty() } else { laid(vs.drop_last()) + shown(vs.last()) }
-}
-
 /// The edges to `t` carry each value as often as the values picked hold it.
 pub(crate) proof fn lemma_picked_count(es: Seq<(u32, Seq<u8>)>, t: u32)
     ensures
@@ -95,53 +82,30 @@ pub(crate) proof fn lemma_picked_wide(es: Seq<(u32, Seq<u8>)>, t: u32, w: int)
     }
 }
 
-/// What a pick lays down for values of `w` bytes: `w` bytes each, or one for none, and the
-/// values one after another when they have bytes.
-pub(crate) proof fn lemma_laid(vs: Seq<Seq<u8>>, w: int)
-    requires
-        w >= 0,
-        forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == w,
+/// No more values are picked than there are edges.
+proof fn lemma_picked_len(es: Seq<(u32, Seq<u8>)>, t: u32)
     ensures
-        laid(vs).len() == vs.len() * if w == 0 { 1 } else { w },
-        w > 0 ==> laid(vs) == vs.flatten(),
-        w == 0 ==> vs.flatten() == Seq::<u8>::empty(),
-    decreases vs.len(),
+        picked(es, t).len() <= es.len(),
+    decreases es.len(),
 {
-    broadcast use Seq::lemma_flatten_push;
-    if vs.len() > 0 {
-        let rest = vs.drop_last();
-        assert forall|k: int| 0 <= k < rest.len() implies (#[trigger] rest[k]).len() == w by {
-            assert(rest[k] == vs[k]);
-        }
-        lemma_laid(rest, w);
-        assert(vs =~= rest.push(vs.last()));
-        assert(vs.last() == vs[vs.len() - 1]);
-        let s = if w == 0 { 1int } else { w };
-        assert(rest.len() * s + s == vs.len() * s) by (nonlinear_arith)
-            requires vs.len() == rest.len() + 1;
-        if w == 0 {
-            assert(vs.last() =~= Seq::<u8>::empty());
-            assert(rest.flatten() + vs.last() =~= Seq::<u8>::empty());
-        }
-    } else {
-        let s = if w == 0 { 1int } else { w };
-        assert(vs.len() * s == 0) by (nonlinear_arith)
-            requires vs.len() == 0;
+    if es.len() > 0 {
+        lemma_picked_len(es.drop_last(), t);
     }
 }
 
 } // verus!
 
 /// Appends the value, of `sought.1` bytes, of each of the bucket's edges to `sought.0` to `out`,
-/// in storage order: a zero byte for each when values have no bytes.
+/// in storage order, and returns how many edges there are.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
     requires
         store.wf(),
         bucket.ok(store, node, model),
         sought.1 == model.size(),
     ensures
-        final(out)@ == old(out)@ + laid(picked(bucket.edges_in(store, model), sought.0)),
+        r == picked(bucket.edges_in(store, model), sought.0).len(),
+        final(out)@ == old(out)@ + picked(bucket.edges_in(store, model), sought.0).flatten(),
         forall|k: int| 0 <= k < picked(bucket.edges_in(store, model), sought.0).len()
             ==> (#[trigger] picked(bucket.edges_in(store, model), sought.0)[k]).len() == sought.1,
 ))]
@@ -151,11 +115,12 @@ pub(crate) fn values_to<M: Memory>(
     buffer: &mut Vec<u8>,
     sought: (u32, usize),
     out: &mut Vec<u8>,
-) {
+) -> usize {
     let (target, width) = sought;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost out0 = out@;
+        bucket.lemma_count(store, node, model);
         bucket.lemma_model(store, node, model);
         lemma_values_wide(store, node, *bucket, model);
         lemma_picked_wide(bucket_edges(store, *bucket, model), target, width as int);
@@ -163,14 +128,18 @@ pub(crate) fn values_to<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(model));
     let mut cursor = Cursor::new(*bucket, store, buffer);
+    let mut count: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, model, buffer@),
         cursor.bucket == *bucket,
         width == model.size(),
-        out@ == out0 + laid(picked(cursor.done(store, model), target)),
+        bucket_edges(store, *bucket, model).len() <= u32::MAX,
+        count == picked(cursor.done(store, model), target).len(),
+        out@ == out0 + picked(cursor.done(store, model), target).flatten(),
     ensures
-        out@ == out0 + laid(picked(bucket_edges(store, *bucket, model), target)),
+        count == picked(bucket_edges(store, *bucket, model), target).len(),
+        out@ == out0 + picked(bucket_edges(store, *bucket, model), target).flatten(),
     decreases cursor.left(store),
     ))]
     loop {
@@ -189,10 +158,13 @@ pub(crate) fn values_to<M: Memory>(
             let ghost after = cursor.done(store, model);
             let ghost part = after.skip(done.len() as int);
             assert(after =~= done + part);
+            cursor.lemma_done_bounded(store, node, model, buffer@);
+            lemma_picked_len(after, target);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(out0), Ghost(done), Ghost(part));
-        pick_chunk(buffer.as_slice(), (chunk.len, width), target, out);
+        let found = pick_chunk(buffer.as_slice(), (chunk.len, width), target, out);
+        count += found;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -200,12 +172,13 @@ pub(crate) fn values_to<M: Memory>(
         lemma_values_wide(store, node, *bucket, model);
         lemma_picked_wide(bucket_edges(store, *bucket, model), target, width as int);
     }
+    count
 }
 
 /// Appends the value of each of the chunk's `sizes.0` edges in the read buffer to `target`,
-/// of `sizes.1` bytes, to `out`, after those `done` picked.
+/// of `sizes.1` bytes, to `out`, after those `done` picked, and returns how many there are.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(o): Ghost<Seq<u8>>, Ghost(done): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(o): Ghost<Seq<u8>>, Ghost(done): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>
     requires
         bytes@.len() == BUFFER,
         sizes.0 <= 1024,
@@ -213,11 +186,12 @@ pub(crate) fn values_to<M: Memory>(
         sizes.1 <= 16,
         part.len() == sizes.0,
         holds_part(bytes@, part, Values::Read(sizes.1)),
-        old(out)@ == o + laid(picked(done, target)),
+        old(out)@ == o + picked(done, target).flatten(),
     ensures
-        final(out)@ == o + laid(picked(done + part, target)),
+        final(out)@ == o + picked(done + part, target).flatten(),
+        r + picked(done, target).len() == picked(done + part, target).len(),
 ))]
-fn pick_chunk(bytes: &[u8], sizes: (usize, usize), target: u32, out: &mut Vec<u8>) {
+fn pick_chunk(bytes: &[u8], sizes: (usize, usize), target: u32, out: &mut Vec<u8>) -> usize {
     let (n, width) = sizes;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -227,6 +201,7 @@ fn pick_chunk(bytes: &[u8], sizes: (usize, usize), target: u32, out: &mut Vec<u8
     }
     let mut targets = le::slice(bytes, TARGETS, n * 4);
     let mut values = le::slice(bytes, VALUES, width * n);
+    let mut found: usize = 0;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost mut i: int = 0;
@@ -238,10 +213,12 @@ fn pick_chunk(bytes: &[u8], sizes: (usize, usize), target: u32, out: &mut Vec<u8
         holds_part(bytes@, part, Values::Read(width)),
         targets@ == bytes@.subrange(TARGETS + 4 * i, TARGETS + 4 * n),
         values@ == bytes@.subrange(VALUES + width * i, VALUES + width * n),
-        out@ == o + laid(picked(done + part.take(i), target)),
+        out@ == o + picked(done + part.take(i), target).flatten(),
+        found + picked(done, target).len() == picked(done + part.take(i), target).len() && found <= i,
     ensures
         i == n,
-        out@ == o + laid(picked(done + part.take(i), target)),
+        out@ == o + picked(done + part.take(i), target).flatten(),
+        found + picked(done, target).len() == picked(done + part.take(i), target).len(),
     decreases n - i,
     ))]
     loop {
@@ -279,21 +256,19 @@ fn pick_chunk(bytes: &[u8], sizes: (usize, usize), target: u32, out: &mut Vec<u8
             assert(now.last() == part[i]);
         }
         if t == target {
-            if width == 0 {
-                out.push(0);
-            } else {
+            if width != 0 {
                 out.extend_from_slice(value);
             }
+            found += 1;
             #[cfg(verus_keep_ghost)]
             proof! {
+                broadcast use Seq::lemma_flatten_push;
                 assert(picked(now, target) == picked(seen, target).push(value@));
-                assert(picked(seen, target).push(value@).drop_last() =~= picked(seen, target));
                 if width == 0 {
                     assert(value@ =~= Seq::<u8>::empty());
-                    assert(shown(value@) =~= seq![0u8]);
                 }
-                assert(laid(picked(now, target)) == laid(picked(seen, target)) + shown(value@));
-                assert(out@ =~= o + laid(picked(now, target)));
+                assert(picked(now, target).flatten() == picked(seen, target).flatten() + value@);
+                assert(out@ =~= o + picked(now, target).flatten());
             }
         } else {
             #[cfg(verus_keep_ghost)]
@@ -314,4 +289,5 @@ fn pick_chunk(bytes: &[u8], sizes: (usize, usize), target: u32, out: &mut Vec<u8
     proof! {
         assert(part.take(n as int) =~= part);
     }
+    found
 }
