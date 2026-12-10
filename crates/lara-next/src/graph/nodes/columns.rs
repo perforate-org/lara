@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::graph::model::indexed::{has_label, lemma_index_same};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::mark_of;
-use crate::node::columns::{Column, MAX_COLUMN_WIDTH};
+use crate::node::columns::{Column, MAX_COLUMN_WIDTH, number};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::{aside_kept, visited};
 use crate::store::memory::Memory;
@@ -393,11 +393,12 @@ impl<M: Memory> Graph<M> {
         proof_with!(Tracked(log), Tracked(values));
         let r = self
             .columns
-            .visit(&self.store, column.id(), from, REACH, &mut f);
+            .visit(&self.store, column.id(), from, REACH, (0, u64::MAX), &mut f);
         #[cfg(verus_keep_ghost)]
         proof! {
             let c = column.number() as int;
-            let a = |n: int| self.columns.holds(c, n);
+            self.columns.lemma_whole(&self.store, c);
+            let a = |n: int| self.columns.holds_in(c, n, 0, u64::MAX as int);
             let b = |n: int| n < 0x800_0000 && self.value_of(NodeId::numbered(n as u32), column) is Some;
             assert forall|n: int| from <= n < 0x800_0000 implies #[trigger] a(n) == b(n) by {
                 NodeId::lemma_number(n as u32);
@@ -438,14 +439,14 @@ impl<M: Memory> Graph<M> {
         if low.len() != usize::from(width) || high.len() != usize::from(width) {
             return Err(Error::WrongWidth);
         }
-        let (low, high) = (big_endian(low), big_endian(high));
-        self.visit_node_values(column, after, |n, value| {
-            if (low..=high).contains(&big_endian(value)) {
-                f(n, value)
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
+        let from = match after {
+            Some(v) => u64::from(v.index()).saturating_add(1).min(REACH),
+            None => 0,
+        };
+        let bounds = (number(low), number(high));
+        Ok(self
+            .columns
+            .visit(&self.store, column.id(), from, REACH, bounds, &mut f))
     }
 
     /// `v`'s number, when it is a node of the graph.
@@ -464,13 +465,4 @@ impl<M: Memory> Graph<M> {
             Err(Error::UnknownNode)
         }
     }
-}
-
-/// `bytes`, at most 8, as a big-endian number: of two as wide, the one that sorts first byte by
-/// byte is the smaller, and a comparison of numbers costs less than one of slices.
-#[cfg_attr(verus_keep_ghost, verifier::external)]
-fn big_endian(bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .fold(0, |number, &byte| (number << 8) | u64::from(byte))
 }
