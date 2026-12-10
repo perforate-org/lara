@@ -480,3 +480,31 @@ fn remove_node_deletes_a_node_and_its_edges_in_one_call() {
     assert_eq!(g.remove_node(a), Err(Error::Deleted));
     assert_eq!(g.remove_node(NodeId::new(9)), Err(Error::UnknownNode));
 }
+
+/// With `std`, threads share a graph and read it at once, each with its own room.
+#[cfg(feature = "std")]
+#[test]
+fn threads_read_one_graph() {
+    let mut g = graph();
+    for _ in 0..64 {
+        g.add_node().unwrap();
+    }
+    for t in 1..64 {
+        for _ in 0..t {
+            g.add_edge(node(0), label(0), node(t)).unwrap();
+        }
+    }
+    let g = &g;
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(move || {
+                for t in 1..64_u32 {
+                    let mut out = Vec::new();
+                    g.sorted_neighbors(node(0), label(0), Direction::Out, &mut out);
+                    assert_eq!(out.len(), 63 * 64 / 2);
+                    assert_eq!(g.degree(node(t), label(0), Direction::In), t);
+                }
+            });
+        }
+    });
+}
