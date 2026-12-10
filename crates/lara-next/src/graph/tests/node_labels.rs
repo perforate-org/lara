@@ -179,3 +179,18 @@ fn sets_move_between_the_record_and_aside() {
     while g.delete_step(w, 64).unwrap() == Progress::Remaining {}
     assert_eq!(g.set_node_labels(w, &small), Err(Error::Deleted));
 }
+
+#[test]
+fn a_graph_kept_in_place_opens_with_its_postings() {
+    let mut g = Graph::new();
+    let v = g.add_node().unwrap();
+    g.set_node_labels(v, &[NodeLabel::new(3)]).unwrap();
+    // A canister's stable memory is never given back: it is reopened as it stands.
+    let reopened: Graph = Graph::open(g.memory().clone()).unwrap();
+    let mut seen = Vec::new();
+    reopened.visit_nodes_with_label(NodeLabel::new(3), None, |n| {
+        seen.push(n);
+        core::ops::ControlFlow::<()>::Continue(())
+    });
+    assert_eq!(seen, vec![v]);
+}
