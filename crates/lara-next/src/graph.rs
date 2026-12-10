@@ -76,27 +76,55 @@ pub struct Graph<M: Memory = HeapMemory> {
 
 /// Pages a read moves leaves through, taken while a read runs.
 ///
-/// Opaque to the proofs, which nothing they check reads: a read only borrows it as room.
+/// Opaque to the proofs, which nothing they check reads: a read only borrows it as room. With
+/// `std` each thread keeps its own room, so that threads share a graph to read it; without, the
+/// graph keeps it.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
-struct Buffer(Cell<Vec<u8>>);
+struct Buffer(#[cfg(not(feature = "std"))] Cell<Vec<u8>>);
+
+#[cfg(feature = "std")]
+std::thread_local! {
+    /// The thread's room for reads.
+    static ROOM: Cell<Vec<u8>> = Cell::new(vec![0; BUFFER]);
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Buffer {
     /// A buffer with room for a read, made up front so that no read allocates it.
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn new() -> Self {
+        #[cfg(feature = "std")]
+        {
+            ROOM.with(|_| ());
+            Self()
+        }
+        #[cfg(not(feature = "std"))]
         Self(Cell::new(vec![0; BUFFER]))
     }
 
     /// The buffer's room, leaving it empty until [`Self::put`] returns it.
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[cfg_attr(
+        feature = "std",
+        expect(clippy::unused_self, reason = "the room is the thread's")
+    )]
     fn take(&self) -> Vec<u8> {
+        #[cfg(feature = "std")]
+        return ROOM.with(Cell::take);
+        #[cfg(not(feature = "std"))]
         self.0.take()
     }
 
     /// Returns the room [`Self::take`] took.
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[cfg_attr(
+        feature = "std",
+        expect(clippy::unused_self, reason = "the room is the thread's")
+    )]
     fn put(&self, buffer: Vec<u8>) {
+        #[cfg(feature = "std")]
+        ROOM.with(|room| room.set(buffer));
+        #[cfg(not(feature = "std"))]
         self.0.set(buffer);
     }
 }
