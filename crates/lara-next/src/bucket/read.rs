@@ -56,6 +56,7 @@ use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+pub(crate) mod ascend;
 mod cursor;
 pub(crate) mod first;
 pub(crate) mod pick;

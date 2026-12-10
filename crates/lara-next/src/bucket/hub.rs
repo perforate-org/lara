@@ -102,9 +102,9 @@ use crate::store::{bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 #[cfg(verus_keep_ghost)]
 use branch::*;
 #[cfg(verus_keep_ghost)]
-pub(super) use edits::lemma_tail_named;
-#[cfg(verus_keep_ghost)]
 use edits::*;
+#[cfg(verus_keep_ghost)]
+pub(super) use edits::{lemma_order_below, lemma_tail_named};
 #[cfg(verus_keep_ghost)]
 pub(super) use fill::{hub_fits, leaves_for};
 #[cfg(verus_keep_ghost)]

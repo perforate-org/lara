@@ -7,6 +7,9 @@ use super::model::*;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Bucket;
 use crate::bucket::read;
+use crate::bucket::read::ascend;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::ascend::rising_from;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{numbers, ordered, targets};
 use crate::edge::{Direction, Key, Label, NodeId};
@@ -16,6 +19,7 @@ use crate::record::Record;
 use crate::record::{held, places};
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
+use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -196,6 +200,58 @@ impl<M: Memory> Graph<M> {
             proof! {
                 assert(old(log)@ + Seq::<(u32, Seq<u8>)>::empty() =~= old(log)@);
             }
+        }
+    }
+
+    /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction`,
+    /// from `from` on, and the edge's value, in ascending order of node (the edges to one node in
+    /// storage order), until it breaks; returns the break value. The proofs note each in `log`:
+    /// every such edge, or, once `f` broke, every one to a node below the last one's and no
+    /// other edge.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+        requires
+            self.inv(),
+            old(log)@.len() == 0,
+            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+        ensures
+            rising_from(final(log)@, self.adjacent(node, label, direction), from.number() as int, r is Some),
+    ))]
+    pub fn visit_ascending<B>(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+        from: NodeId,
+        mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Option<B> {
+        let width = self.labels.width(label).len();
+        if let Some(bucket) = self.bucket(node, Key::new(label, direction)) {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost n = node.number() as int;
+                let ghost key = Key::of(label, direction);
+                let ghost model = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
+                self.lemma_bucket_of(n, key);
+            }
+            let mut buffer = self.buffer.take();
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(model), Tracked(log));
+            let r = ascend::visit_ascending(
+                &bucket,
+                &self.store,
+                &mut buffer,
+                (width, from.index()),
+                &mut f,
+            );
+            self.buffer.put(buffer);
+            r
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                assert(targets(log@) =~= Seq::<u32>::empty());
+            }
+            None
         }
     }
 
