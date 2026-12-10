@@ -58,6 +58,7 @@ use vstd::prelude::*;
 
 mod cursor;
 pub(crate) mod first;
+pub(crate) mod pick;
 #[cfg(verus_keep_ghost)]
 mod walk;
 
