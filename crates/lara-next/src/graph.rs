@@ -987,6 +987,7 @@ impl<M: Memory> Graph<M> {
                 == bucket.edges_in(&old(self).store, old(self).labels.width_of(key.label_of())).len(),
             change is Remove ==> (spot.earlier_of() matches Some(s)
                 ==> r.spot_in(&final(self).store, s, old(self).labels.width_of(key.label_of()))),
+            change is Remove ==> r.lists(&final(self).store, spot),
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
     #[inline]

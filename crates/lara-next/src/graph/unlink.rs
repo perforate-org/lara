@@ -6,7 +6,7 @@ use super::model::*;
 use super::{Change, Graph};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
-use crate::bucket::{Bucket, Spot, Want};
+use crate::bucket::{Bucket, Removed, Spot, Want};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Label;
 #[cfg(verus_keep_ghost)]
@@ -397,21 +397,22 @@ impl<M: Memory> Graph<M> {
         if far_next.is_none() && !far.in_head() {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost((v, near_next)));
-            self.settle_far((u, key), far);
+            self.settle_far((u, key), (far, far_spot));
         }
         (true, (near_next, far_next))
     }
 
-    /// Moves `bucket`, node `far.0`'s of the key the other way from `far.1`, to a smaller place
-    /// if removals left it far from full, keeping the spot `near.1` in node `near.0`'s bucket of
-    /// `far.1`.
+    /// Moves `bucket.0`, node `far.0`'s of the key the other way from `far.1`, to a smaller
+    /// place if removals left it far from full, a hub checking the leaf of the spot `bucket.1`
+    /// where an edge was removed, keeping the spot `near.1` in node `near.0`'s bucket of `far.1`.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(near): Ghost<(NodeId, Near)>
         requires
             old(self).inv(),
             far.0.number() != near.0.number() || flipped(far.1) != far.1,
             has_key(old(self).heads@, far.0.number() as int, flipped(far.1)),
-            bucket == bucket_at(&old(self).store, old(self).heads@, far.0.number() as int,
+            bucket.0 == bucket_at(&old(self).store, old(self).heads@, far.0.number() as int,
                 key_at(old(self).heads@, far.0.number() as int, flipped(far.1))),
+            bucket.0.lists(&old(self).store, bucket.1),
             near_in(&old(self).store, &old(self).labels, old(self).heads@, near.0.number() as int, far.1, near.1),
         ensures
             final(self).spills == old(self).spills,
@@ -424,7 +425,7 @@ impl<M: Memory> Graph<M> {
             final(self).nodes() == old(self).nodes(),
             near_in(&final(self).store, &final(self).labels, final(self).heads@, near.0.number() as int, far.1, near.1),
     ))]
-    pub(super) fn settle_far(&mut self, far: (NodeId, Key), bucket: Bucket) {
+    pub(super) fn settle_far(&mut self, far: (NodeId, Key), bucket: (Bucket, Spot)) {
         let key = far.1;
         let width = self.labels.width(key.label());
         #[cfg(verus_keep_ghost)]
@@ -442,7 +443,7 @@ impl<M: Memory> Graph<M> {
             Ghost(flipped(key)),
             Ghost(keep)
         );
-        self.settle_at(bucket, width);
+        self.settle_at(bucket.0, (width, Removed::At(bucket.1)));
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_settled(&before);

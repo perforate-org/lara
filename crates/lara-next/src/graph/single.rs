@@ -6,7 +6,7 @@ use super::model::*;
 #[cfg(verus_keep_ghost)]
 use super::shrink::lemma_kept_all;
 use super::{Change, Graph};
-use crate::bucket::{Bucket, Spot, Want};
+use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::error::Error;
 use lara_graph::Memory;
@@ -617,7 +617,7 @@ impl<M: Memory> Graph<M> {
         let out = self.apply(out, spot, change);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
-        self.settle_removed(out, change);
+        self.settle_removed(out, (change, spot));
         if matches!(d, Direction::Undirected) && source.index() == target.index() {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -667,7 +667,7 @@ impl<M: Memory> Graph<M> {
         let into = self.apply(into, spot, change);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
-        self.settle_removed(into, change);
+        self.settle_removed(into, (change, spot));
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
@@ -678,8 +678,8 @@ impl<M: Memory> Graph<M> {
         true
     }
 
-    /// Moves `bucket`, node `node`'s of `key`, to a smaller place if `change` removed an edge
-    /// and left it far from full ([`Self::settle_at`]).
+    /// Moves `bucket`, node `node`'s of `key`, to a smaller place if `edit.0` removed the edge at
+    /// `edit.1` and left it far from full ([`Self::settle_at`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>, Ghost(keep): Ghost<(int, Key, Spot)>
         requires
             sound(&old(self).store, &old(self).labels, old(self).heads@),
@@ -687,7 +687,8 @@ impl<M: Memory> Graph<M> {
             labeled(&old(self).labels, old(self).heads@),
             has_key(old(self).heads@, node, key),
             bucket == bucket_at(&old(self).store, old(self).heads@, node, key_at(old(self).heads@, node, key)),
-            change.fits(old(self).labels.width_of(key.label_of())),
+            edit.0.fits(old(self).labels.width_of(key.label_of())),
+            edit.0 is Remove ==> bucket.lists(&old(self).store, edit.1),
         ensures
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
@@ -704,11 +705,11 @@ impl<M: Memory> Graph<M> {
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
     #[inline]
-    fn settle_removed(&mut self, bucket: Bucket, change: Change<'_>) {
-        if let Change::Remove(width) = change {
+    fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) {
+        if let Change::Remove(width) = edit.0 {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(key), Ghost(keep));
-            self.settle_at(bucket, width);
+            self.settle_at(bucket, (width, Removed::At(edit.1)));
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {

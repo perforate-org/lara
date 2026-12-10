@@ -197,8 +197,14 @@ fn insert_in_full<M: Memory>(
         let ghost top0 = top as int;
     }
     #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(top0), Ghost(count));
-    merge_tail(store, scratch, path, &mut entry, width);
+    proof_with!(Ghost(top0), Ghost(count), Ghost(path));
+    merge_tail(
+        store,
+        scratch,
+        (path.directory, path.leaf),
+        &mut entry,
+        width,
+    );
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost merged = *store;
@@ -390,8 +396,14 @@ fn put_in_tail<M: Memory>(
     }
     if entry.tail == TAIL {
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(top), Ghost(count));
-        merge_tail(store, scratch, path, entry, edge.1.len());
+        proof_with!(Ghost(top), Ghost(count), Ghost(path));
+        merge_tail(
+            store,
+            scratch,
+            (path.directory, path.leaf),
+            entry,
+            edge.1.len(),
+        );
     }
     #[cfg(verus_keep_ghost)]
     proof_decl! {

@@ -599,6 +599,7 @@ pub(super) proof fn lemma_merge_done<M>(after: &Store<M>, before: &Store<M>, hub
             &&& path_ok(after, top, path)
             &&& path_pos(after, top, path) == path_pos(before, top, path)
             &&& entry_in(after, d, l) == merged_entry(entry_in(before, d, l))
+            &&& hub_leaves(after, top) == hub_leaves(before, top).update(path_pos(before, top, path), merged_entry(entry_in(before, d, l)))
         }),
 {
     broadcast use vstd::multiset::group_multiset_axioms;
