@@ -9,6 +9,11 @@ use vstd::prelude::*;
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 mod snapshot;
 
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+mod file;
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+pub use file::FileMemory;
+
 /// Bytes per page; [`Memory::grow`] counts in pages.
 pub const PAGE_SIZE: u64 = 65_536;
 

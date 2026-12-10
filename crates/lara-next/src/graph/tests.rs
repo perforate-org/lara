@@ -418,6 +418,8 @@ mod between;
 mod bulk;
 mod count;
 mod delete;
+#[cfg(all(feature = "std", any(unix, windows)))]
+mod file;
 mod labels;
 mod node_labels;
 mod order;

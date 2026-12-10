@@ -21,6 +21,8 @@ use crate::record::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::store::le::lemma_u64_zero;
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+use crate::store::memory::FileMemory;
 use crate::store::memory::{HeapMemory, Memory};
 use crate::store::{NODE_RECORD, Store, one_page};
 #[cfg(verus_keep_ghost)]
@@ -567,6 +569,32 @@ impl Graph {
     /// As [`Self::load`].
     pub fn read_from(input: impl std::io::Read) -> Result<Self, LoadError> {
         Self::open(HeapMemory::read_from(input).map_err(LoadError::Io)?).map_err(LoadError::Open)
+    }
+}
+
+/// A graph in a file, read and written in place ([`FileMemory`]): not crash-safe.
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+impl Graph<FileMemory> {
+    /// The graph the file at `path` holds, or an empty one in a new or empty file
+    /// ([`Self::init`]).
+    ///
+    /// # Errors
+    ///
+    /// [`LoadError::Io`] when the file cannot be opened or is not whole pages, and
+    /// [`LoadError::Open`] when it holds something else or cannot be formatted.
+    pub fn open_file(path: impl AsRef<std::path::Path>) -> Result<Self, LoadError> {
+        Self::init(FileMemory::open(path).map_err(LoadError::Io)?).map_err(LoadError::Open)
+    }
+
+    /// Writes the edge counts back ([`Self::sync`]) and syncs the file to its device.
+    ///
+    /// # Errors
+    ///
+    /// The first read or write of the file that failed since it was opened, after which the
+    /// graph is not to be trusted, and the errors of syncing.
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        self.sync();
+        self.memory().sync()
     }
 }
 
