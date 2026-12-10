@@ -438,8 +438,9 @@ impl<M: Memory> Graph<M> {
         if low.len() != usize::from(width) || high.len() != usize::from(width) {
             return Err(Error::WrongWidth);
         }
+        let (low, high) = (big_endian(low), big_endian(high));
         self.visit_node_values(column, after, |n, value| {
-            if low <= value && value <= high {
+            if (low..=high).contains(&big_endian(value)) {
                 f(n, value)
             } else {
                 ControlFlow::Continue(())
@@ -463,4 +464,13 @@ impl<M: Memory> Graph<M> {
             Err(Error::UnknownNode)
         }
     }
+}
+
+/// `bytes`, at most 8, as a big-endian number: of two as wide, the one that sorts first byte by
+/// byte is the smaller, and a comparison of numbers costs less than one of slices.
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+fn big_endian(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0, |number, &byte| (number << 8) | u64::from(byte))
 }
