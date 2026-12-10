@@ -1,15 +1,14 @@
 //! Taking a head out of a tree: out of its leaf when the leaf holds more, closing the gap.
 
-use super::super::extent::{self, close, rank_at};
+use super::super::extent::{close, rank_at};
 #[cfg(verus_keep_ghost)]
 use super::taken::{lemma_drop_leaf, lemma_take_in, shrank_tree, taken_at};
-use super::{ENTRY, Entry, Tree, leaf, put_leaf};
+use super::{ENTRY, Entry, Tree, put_leaf};
 #[cfg(verus_keep_ghost)]
 use super::{
     LEAVES, dir_bytes, holds, in_leaves, in_tree, is_entry, leaf_base, leaf_count, leaf_heads,
     leaf_rank, leaf_word, lemma_dir_kept, lemma_grew_in_place, lemma_in_page, lemma_leaf_base,
-    lemma_ordered_leaf, lemma_page_number, lemma_pages_apart, lemma_start, lemma_where, same_leaf,
-    start, wrote_within,
+    lemma_page_number, lemma_pages_apart, lemma_start, same_leaf, start, wrote_within,
 };
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{FULL, Head, Slot};
@@ -57,43 +56,19 @@ pub(in crate::record) fn take<M: Memory>(
 ) -> Option<u16> {
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(heads));
-    let k = super::leaf_for(store, dir, leaves, rank);
-    let found = leaf(store, dir, k);
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost d = dir_bytes(store.owned(), dir as int);
-        let ghost f = start(d, k as int);
-        let ghost hs = leaf_heads(d, heads, k as int);
-        lemma_where(store, dir as int, leaves as int, heads, k as int, rank as int);
-        lemma_start(d, k as int, leaves as int);
-        lemma_leaf_base(d, k as int);
-        assert(entries(store, leaf_base(d, k as int), hs));
-        lemma_ordered_leaf(heads, f, found.count as int);
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(hs));
-    let i = extent::seek(store, found.base, found.count, rank);
+    let (at, i) = super::locate(store, dir, leaves, rank);
+    let found = at.leaf;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(f <= p < f + found.count) by {
-            if p < f {
-                assert(rank_of(heads[p].spec_key()) < rank);
-            } else if p >= f + found.count {
-                assert(rank_of(heads[p].spec_key()) > rank);
-            }
-        }
-        assert(heads[p] == hs[p - f]);
-        if (i as int) < p - f {
-            assert(rank_of(hs[i as int].spec_key()) >= rank);
-            assert(rank_of(hs[i as int].spec_key()) < rank_of(hs[p - f].spec_key()));
-        }
-        if (i as int) > p - f {
-            assert(rank_of(hs[p - f].spec_key()) < rank);
+        let f = start(dir_bytes(store.owned(), dir as int), at.k as int);
+        lemma_start(dir_bytes(store.owned(), dir as int), at.k as int, leaves as int);
+        assert(crate::record::ordered(heads));
+        if f + i < p < f + found.count {
+            assert(rank_of(heads[f + i].spec_key()) < rank_of(heads[p].spec_key()));
         }
         assert(p == f + i);
     }
     let tree = Tree { dir, leaves };
-    let at = Entry { k, leaf: found };
     if found.count >= 2 {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));

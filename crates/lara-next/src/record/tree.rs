@@ -348,6 +348,53 @@ fn leaf_for<M: Memory>(store: &Store<M>, dir: u64, leaves: u16, rank: u32) -> u1
 pub(super) fn find<M: Memory>(store: &Store<M>, dir: u64, leaves: u16, rank: u32) -> Option<u64> {
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(heads));
+    let (at, i) = locate(store, dir, leaves, rank);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost d = dir_bytes(store.owned(), dir as int);
+        let ghost f = start(d, at.k as int);
+        lemma_start(d, at.k as int, leaves as int);
+        assert(ordered(heads));
+        assert forall|h: int| 0 <= h < heads.len() && h != f + i && rank_of(heads[h].spec_key()) == rank
+            implies false by {
+            if f + i < h < f + at.leaf.count {
+                assert(rank_of(heads[f + i].spec_key()) < rank_of(heads[h].spec_key()));
+            }
+        }
+    }
+    if i < at.leaf.count {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_tree_entry(d, leaves as int, at.k as int, i as int);
+        }
+        return Some(at.leaf.base + u64::from(i) * STRIDE);
+    }
+    None
+}
+
+/// The leaf a key of `rank` belongs in, read, and how many of its heads rank lower.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+    requires
+        store.wf(),
+        holds(store, dir as int, leaves as int, heads),
+    ensures
+        r.0.k < leaves,
+        is_entry(r.0.leaf, dir_bytes(store.owned(), dir as int), r.0.k as int),
+        r.1 <= r.0.leaf.count,
+        start(dir_bytes(store.owned(), dir as int), r.0.k + 1)
+            == start(dir_bytes(store.owned(), dir as int), r.0.k as int) + r.0.leaf.count,
+        start(dir_bytes(store.owned(), dir as int), r.0.k + 1) <= heads.len(),
+        forall|g: int| 0 <= g < start(dir_bytes(store.owned(), dir as int), r.0.k as int) + r.1
+            ==> #[trigger] rank_of(heads[g].spec_key()) < rank,
+        forall|g: int| start(dir_bytes(store.owned(), dir as int), r.0.k as int) + r.1 <= g < heads.len()
+            ==> #[trigger] rank_of(heads[g].spec_key()) >= rank,
+        forall|g: int| start(dir_bytes(store.owned(), dir as int), r.0.k + 1) <= g < heads.len()
+            ==> #[trigger] rank_of(heads[g].spec_key()) > rank,
+))]
+fn locate<M: Memory>(store: &Store<M>, dir: u64, leaves: u16, rank: u32) -> (Entry, u8) {
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(heads));
     let k = leaf_for(store, dir, leaves, rank);
     let found = leaf(store, dir, k);
     #[cfg(verus_keep_ghost)]
@@ -366,33 +413,14 @@ pub(super) fn find<M: Memory>(store: &Store<M>, dir: u64, leaves: u16, rank: u32
     let i = super::extent::seek(store, found.base, found.count, rank);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall|h: int| 0 <= h < heads.len() && h != f + i && rank_of(heads[h].spec_key()) == rank
-            implies false by {
-            if f <= h < f + found.count {
-                assert(heads[h] == hs[h - f]);
-                if h > f + i {
-                    assert(hs[i as int] == heads[f + i]);
-                    assert(rank_of(heads[f + i].spec_key()) < rank_of(heads[h].spec_key()));
-                }
-            }
+        assert forall|g: int| f <= g < f + i implies #[trigger] rank_of(heads[g].spec_key()) < rank by {
+            assert(heads[g] == hs[g - f]);
+        }
+        assert forall|g: int| f + i <= g < f + found.count implies #[trigger] rank_of(heads[g].spec_key()) >= rank by {
+            assert(heads[g] == hs[g - f]);
         }
     }
-    if i < found.count {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_tree_entry(d, leaves as int, k as int, i as int);
-        }
-        return Some(found.base + u64::from(i) * STRIDE);
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|h: int| 0 <= h < heads.len() implies #[trigger] rank_of(heads[h].spec_key()) != rank by {
-            if f <= h < f + found.count {
-                assert(heads[h] == hs[h - f]);
-            }
-        }
-    }
-    None
+    (Entry { k, leaf: found }, i)
 }
 
 /// Where the tree's head `i` is, counting across its leaves.
@@ -1024,31 +1052,16 @@ pub(super) fn put<M: Memory>(
     let tree = Tree { dir, leaves };
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(heads));
-    let k = leaf_for(store, dir, leaves, rank);
-    let left = leaf(store, dir, k);
+    let (found, i) = locate(store, dir, leaves, rank);
+    let k = found.k;
+    let left = found.leaf;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost s0 = *store;
         let ghost d0 = dir_bytes(s0.owned(), dir as int);
         let ghost f = start(d0, k as int);
-        let ghost hs = leaf_heads(d0, heads, k as int);
-        lemma_where(store, dir as int, leaves as int, heads, k as int, rank as int);
         lemma_start(d0, k as int, leaves as int);
         lemma_leaf_base(d0, k as int);
-        assert(entries(store, leaf_base(d0, k as int), hs));
-        lemma_ordered_leaf(heads, f, left.count as int);
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(hs));
-    let i = super::extent::seek(store, left.base, left.count, rank);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert forall|g: int| f <= g < f + i implies #[trigger] rank_of(heads[g].spec_key()) < rank by {
-            assert(heads[g] == hs[g - f]);
-        }
-        assert forall|g: int| f + i <= g < f + left.count implies #[trigger] rank_of(heads[g].spec_key()) >= rank by {
-            assert(heads[g] == hs[g - f]);
-        }
         lemma_splits(heads, fresh.spec_key(), f + i);
     }
     if left.count < MOST {
