@@ -313,6 +313,46 @@ pub(super) fn shift<M: Memory>(store: &mut Store<M>, at: u64, count: u8) {
     }
 }
 
+/// Moves the `count` entries after the one at `at` one entry back, over it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(store).wf(),
+        count <= MOST,
+        old(store).owns(at as int, STRIDE * count + STRIDE),
+        at + STRIDE * count + STRIDE <= u64::MAX,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        final(store).nodes() == old(store).nodes(),
+        forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
+        forall|i: int| #[trigger] final(store).record_bytes(i) == old(store).record_bytes(i),
+        final(store).owned().dom() == old(store).owned().dom(),
+        bytes_of(final(store).owned(), at as nat, (STRIDE * count) as nat)
+            == bytes_of(old(store).owned(), (at + STRIDE) as nat, (STRIDE * count) as nat),
+        forall|a: nat| old(store).owned().contains_key(a) && !(at <= a < at + STRIDE * count)
+            ==> #[trigger] final(store).owned()[a] == old(store).owned()[a],
+))]
+pub(super) fn close<M: Memory>(store: &mut Store<M>, at: u64, count: u8) {
+    let mut bytes = [0; 4096];
+    let Some(used) = bytes.get_mut(..usize::from(count) * 24) else {
+        return;
+    };
+    store.read(at + STRIDE, used);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = store.owned();
+        let ghost n = STRIDE * count;
+    }
+    store.write(at, used);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_inside(before, at as int, used@, 0, n as int);
+        assert(used@.subrange(0, n as int) =~= used@);
+    }
+}
+
 /// Writes `moved`'s heads to a new list at `base`, with `fresh` put at entry `p` among them.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(

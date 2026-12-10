@@ -189,3 +189,65 @@ fn emptied_buckets_leave_the_record() {
     assert!(g.contains_edge(b, label(3), a));
     assert!(!g.contains_edge(a, label(5000), b));
 }
+
+/// A node whose list of heads holds a valued bucket keeps no head for the labels whose edges
+/// came and went: its list never grows.
+#[test]
+fn emptied_buckets_leave_the_list() {
+    let (mut g, memory) = watched();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
+    for (s, t) in [(a, b), (c, d)] {
+        g.add_edge_with(s, label(1), t, &[1; 8]).unwrap();
+        g.add_edge(s, label(5000), t).unwrap();
+    }
+    let cycle = |g: &mut Graph<VecMemory>, (a, b): (NodeId, NodeId)| {
+        for l in 2..2000 {
+            g.add_edge(a, label(l), b).unwrap();
+            assert!(g.remove_edge(a, label(l), b));
+        }
+    };
+    // The label table grows with the labels the first round uses.
+    cycle(&mut g, (c, d));
+    let before = memory.size();
+    cycle(&mut g, (a, b));
+    assert_eq!(memory.size(), before);
+    assert!(g.contains_edge(a, label(1), b));
+    assert!(g.contains_edge(a, label(5000), b));
+    assert_eq!(g.degree(a, label(1999), Direction::Out), 0);
+}
+
+/// Nodes with one valued bucket, whose second makes a list, go back to their records and give
+/// their lists back once the second empties: the extents are taken again.
+#[test]
+fn lists_of_one_go_back_to_the_record() {
+    const PAIRS: u32 = 2000;
+    let (mut g, memory) = watched();
+    for _ in 0..2 * PAIRS {
+        g.add_node().unwrap();
+    }
+    for i in 0..PAIRS {
+        g.add_edge_with(
+            node(2 * i),
+            label(1),
+            node(2 * i + 1),
+            &i.to_le_bytes().repeat(2),
+        )
+        .unwrap();
+    }
+    let before = memory.size();
+    for i in 0..PAIRS {
+        let (a, b) = (node(2 * i), node(2 * i + 1));
+        g.add_edge(a, label(2), b).unwrap();
+        assert!(g.remove_edge(a, label(2), b));
+    }
+    assert_eq!(memory.size(), before);
+    for i in 0..PAIRS {
+        let mut value = [0; 8];
+        assert!(
+            g.edge_value(node(2 * i), label(1), node(2 * i + 1), &mut value)
+                .unwrap()
+        );
+        assert_eq!(value.get(..4), Some(&i.to_le_bytes()[..]));
+    }
+}
