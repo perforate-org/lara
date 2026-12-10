@@ -18,6 +18,7 @@
 mod visit;
 mod write;
 
+use crate::node::aside;
 #[cfg(verus_keep_ghost)]
 use crate::node::aside::{bit_in, u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
@@ -434,81 +435,13 @@ impl Columns {
 
 } // verus!
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Columns {
-    /// Columns of none declared.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r.root_of() == 0,
-    ))]
-    pub(crate) fn new() -> Self {
-        #[cfg(verus_keep_ghost_body)]
-        proof_with! {pages: Tracked(Map::tracked_empty()), bodies: Tracked(Map::tracked_empty())}
-        Self {
-            root: 0,
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            pages: erased!(Tracked),
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            bodies: erased!(Tracked),
-        }
-    }
-
-    /// The root page's offset, or 0 while no column is declared, for the store to name.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == self.root_of(),
-    ))]
-    pub(crate) const fn root(&self) -> u64 {
-        self.root
-    }
-
-    /// Gives up the columns for the graph to save, with their tokens.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with -> parts: Tracked<(Map<int, Span>, Map<int, Span>)>
-        ensures
-            parts@ == self.parts(),
-    ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(
-            clippy::unused_self,
-            clippy::unused_unit,
-            clippy::semicolon_if_nothing_returned,
-            reason = "the tokens it gives up, beside the unit, exist only in proofs"
-        )
-    )]
-    pub(crate) fn release(self) {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let tracked Columns { pages: Tracked(pages), bodies: Tracked(bodies), .. } = self;
-            let tracked parts = (pages, bodies);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(|= Tracked(parts));
-        ()
-    }
-
-    /// The columns of root `root`, given back their tokens.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(parts): Tracked<(Map<int, Span>, Map<int, Span>)>
-        ensures
-            r.root_of() == root,
-            r.parts() == parts,
-    ))]
-    pub(crate) fn load(root: u64) -> Self {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let tracked (pages, bodies) = parts;
-        }
-        #[cfg(verus_keep_ghost_body)]
-        proof_with! {pages: Tracked(pages), bodies: Tracked(bodies)}
-        Self {
-            root,
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            pages: erased!(Tracked),
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            bodies: erased!(Tracked),
-        }
-    }
-}
+held_aside!(
+    Columns,
+    bodies,
+    "Columns of none declared.",
+    "The root page's offset, or 0 while no column is declared, for the store to name.",
+    "columns"
+);
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Columns {
@@ -556,27 +489,11 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost d = column / 256;
-        }
-        let mut four = [0; 4];
-        #[cfg(verus_keep_ghost)]
-        proof! {
             assert(self.dir_ok(store.id(), d as int));
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.pages.borrow().tracked_borrow(d as int)));
-        store.read_aside(
-            u64::from(dir) * 4096 + 4 * (4 * (u64::from(column) % CELLS) + k),
-            &mut four,
-        );
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let c = column as int;
-            let bytes = self.pages@[d as int].bytes();
-            let i = 4 * (c % 256) + k;
-            assert(four@ =~= bytes.subrange(4 * i, 4 * i + 4));
-            assert(window(four@, 0, 4) =~= four@);
-        }
-        le::u32_at(&four, 0)
+        aside::page_word(store, dir, 4 * (u64::from(column) % CELLS) + k)
     }
 
     /// `column`'s width, or 0 while it is undeclared.

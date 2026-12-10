@@ -4,7 +4,9 @@
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::aside_written;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{lemma_u32, lemma_u64, lemma_zeros, u32_bytes, u32_of, u64_bytes, u64_of};
+use crate::store::le::{
+    lemma_u32, lemma_u64, lemma_zeros, u32_bytes, u32_of, u64_bytes, u64_of, window,
+};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, Span, lemma_written_inside, lemma_written_outside, written};
@@ -120,6 +122,31 @@ pub(crate) proof fn lemma_zeroed(bytes: Seq<u8>)
 }
 
 } // verus!
+
+/// Word `i` of page `page`, held aside with the token `span`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>
+    requires
+        store.wf(),
+        span.id() == store.id(),
+        span.start() == page * PAGE,
+        span.bytes().len() == PAGE,
+        i < 1024,
+    ensures
+        r == u32_in(span.bytes(), i as int),
+))]
+pub(crate) fn page_word<M: Memory>(store: &Store<M>, page: u32, i: u64) -> u32 {
+    let mut four = [0; 4];
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(span));
+    store.read_aside(u64::from(page) * 4096 + 4 * i, &mut four);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(four@ =~= span.bytes().subrange(4 * i as int, 4 * i + 4));
+        assert(window(four@, 0, 4) =~= four@);
+    }
+    le::u32_at(&four, 0)
+}
 
 /// What to make of a bit.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

@@ -108,6 +108,16 @@ spec fn reach(a: int, upto: int) -> int {
 
 } // verus!
 
+/// `a`, or `upto` if it is less.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == reach(a as int, upto as int),
+))]
+const fn reach_of(a: u64, upto: u64) -> u64 {
+    if a <= upto { a } else { upto }
+}
+
 /// A block to visit: its number, its entry, and the stretch of its nodes, by offset.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 struct Block {
@@ -205,11 +215,7 @@ impl Columns {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(column), Ghost((b / 512) as int));
             let entry = self.read_entry(store, table, b % ENTRIES);
-            let hi = if upto - b * 256 < 256 {
-                upto - b * 256
-            } else {
-                256
-            };
+            let hi = reach_of(256, upto - b * 256);
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(512 * (b / 512) + b % 512 == b);
@@ -220,31 +226,33 @@ impl Columns {
                     self.lemma_no_entry(c, b as int, b * 256 + lo, b * 256 + hi);
                     lemma_skip(log@, marked, from as int, b * 256 + lo, b * 256 + hi);
                 }
-            } else {
-                let block = Block {
-                    number: b,
-                    entry,
-                    lo,
-                    hi,
-                };
+                b += 1;
+                lo = 0;
+                continue;
+            }
+            let block = Block {
+                number: b,
+                entry,
+                lo,
+                hi,
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert((|n: int| self.holds(slot.column as int, n)) =~= marked);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(
+                Tracked(&mut *log),
+                Tracked(&mut *values),
+                Ghost(from as int)
+            );
+            let r = self.visit_block(store, &slot, &block, out, f);
+            if r.is_some() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert((|n: int| self.holds(slot.column as int, n)) =~= marked);
+                    lemma_broke_within(log@, marked, from as int, b * 256 + hi, upto as int);
                 }
-                #[cfg(verus_keep_ghost)]
-                proof_with!(
-                    Tracked(&mut *log),
-                    Tracked(&mut *values),
-                    Ghost(from as int)
-                );
-                let r = self.visit_block(store, &slot, &block, out, f);
-                if r.is_some() {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        lemma_broke_within(log@, marked, from as int, b * 256 + hi, upto as int);
-                    }
-                    return r;
-                }
+                return r;
             }
             b += 1;
             lo = 0;
@@ -342,7 +350,7 @@ impl Columns {
             }
             if byte == 0 {
                 let end = (x / 8 + 1) * 8;
-                let next = if end < block.hi { end } else { block.hi };
+                let next = reach_of(end, block.hi);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_zero_byte(c, b, x as int, next as int);
