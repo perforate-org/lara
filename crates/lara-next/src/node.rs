@@ -1,6 +1,108 @@
 //! Where a node is in its life, as the mark byte of its record ([`crate::record::MARK`]) says,
 //! and its labels ([`label`]).
 
+/// The handles of an index kept on pages held aside, a root page's offset and two maps of
+/// tokens, `pages` and `$rest`, the root's `$dirs` directories among the pages: making one
+/// empty, naming its root, giving its tokens up and back, and lending a directory's.
+macro_rules! held_aside {
+    ($name:ident, $rest:ident, $dirs:literal, $empty:literal, $root:literal, $what:literal) => {
+        #[cfg(verus_keep_ghost)]
+        verus! {
+            impl $name {
+                /// The token of the page of directory `d`, which the root names.
+                proof fn dir_page(tracked &self, id: Loc, d: int) -> (tracked r: &Span)
+                    requires
+                        self.pages_ok(id),
+                        0 <= d < $dirs,
+                        self.dir_id(d) != 0,
+                    ensures
+                        page_at(*r, id, self.dir_id(d)),
+                        *r == self.pages@[d],
+                {
+                    assert(self.dir_ok(id, d));
+                    self.pages.borrow().tracked_borrow(d)
+                }
+            }
+        }
+
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        impl $name {
+            #[doc = $empty]
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                ensures
+                    r.root_of() == 0,
+            ))]
+            pub(crate) fn new() -> Self {
+                #[cfg(verus_keep_ghost_body)]
+                proof_with! {pages: Tracked(Map::tracked_empty()), $rest: Tracked(Map::tracked_empty())}
+                Self {
+                    root: 0,
+                    #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+                    pages: erased!(Tracked),
+                    #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+                    $rest: erased!(Tracked),
+                }
+            }
+
+            #[doc = $root]
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                ensures
+                    r == self.root_of(),
+            ))]
+            pub(crate) const fn root(&self) -> u64 {
+                self.root
+            }
+
+            #[doc = concat!("Gives up the ", $what, " for the graph to save, with their tokens.")]
+            #[cfg_attr(verus_keep_ghost, verus_spec(with -> parts: Tracked<(Map<int, Span>, Map<int, Span>)>
+                ensures
+                    parts@ == self.parts(),
+            ))]
+            #[cfg_attr(
+                not(verus_keep_ghost),
+                expect(
+                    clippy::unused_unit,
+                    reason = "the tokens it gives up, beside the unit, exist only in proofs"
+                )
+            )]
+            pub(crate) fn release(self) {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let tracked $name { pages: Tracked(pages), $rest: Tracked(rest), .. } = self;
+                    let tracked parts = (pages, rest);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(|= Tracked(parts));
+                ()
+            }
+
+            #[doc = concat!("The ", $what, " of root `root`, given back their tokens.")]
+            #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(parts): Tracked<(Map<int, Span>, Map<int, Span>)>
+                ensures
+                    r.root_of() == root,
+                    r.parts() == parts,
+            ))]
+            pub(crate) fn load(root: u64) -> Self {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let tracked (pages, rest) = parts;
+                }
+                #[cfg(verus_keep_ghost_body)]
+                proof_with! {pages: Tracked(pages), $rest: Tracked(rest)}
+                Self {
+                    root,
+                    #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+                    pages: erased!(Tracked),
+                    #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+                    $rest: erased!(Tracked),
+                }
+            }
+        }
+    };
+}
+
+pub(crate) mod aside;
+pub(crate) mod columns;
 pub(crate) mod label;
 pub(crate) mod listed;
 pub(crate) mod postings;

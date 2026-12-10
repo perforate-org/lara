@@ -1,12 +1,12 @@
-//! Pages of the postings held aside: a fresh one, zeroed, and one `u32` or `u64` slot of one
-//! written, the others kept.
+//! Pages held aside from the graph's records, for the label postings and the columns: a fresh
+//! one, zeroed, and one `u32` or `u64` slot of one written, the others kept.
 
-#[cfg(verus_keep_ghost)]
-use super::{u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::aside_written;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{lemma_u32, lemma_u64, lemma_zeros, u32_bytes, u64_bytes};
+use crate::store::le::{
+    lemma_u32, lemma_u64, lemma_zeros, u32_bytes, u32_of, u64_bytes, u64_of, window,
+};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, Span, lemma_written_inside, lemma_written_outside, written};
@@ -17,6 +17,76 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// The `u32` at slot `i` of `bytes`.
+pub(crate) open spec fn u32_in(bytes: Seq<u8>, i: int) -> u32 {
+    u32_of(bytes.subrange(4 * i, 4 * i + 4))
+}
+
+/// The `u64` at slot `i` of `bytes`.
+pub(crate) open spec fn u64_in(bytes: Seq<u8>, i: int) -> u64 {
+    u64_of(bytes.subrange(8 * i, 8 * i + 8))
+}
+
+/// Whether bit `x` of `bytes` is set: bit `x % 8` of byte `x / 8`.
+pub(crate) open spec fn bit_in(bytes: Seq<u8>, x: int) -> bool {
+    (bytes[x / 8] >> ((x % 8) as u8)) & 1 == 1
+}
+
+/// Byte `b` with bit `s` made as `bit` says.
+pub(crate) open spec fn spec_marked(b: u8, s: u8, bit: Bit) -> u8 {
+    match bit {
+        Bit::Set => b | (1u8 << s),
+        Bit::Clear => b & !(1u8 << s),
+    }
+}
+
+/// Making bit `s` of a byte changes bit `s` alone.
+proof fn lemma_byte(b: u8, s: u8, t: u8, bit: Bit)
+    requires
+        s < 8,
+        t < 8,
+    ensures
+        (spec_marked(b, s, bit) >> t) & 1 == 1 <==> if t == s { bit is Set } else { (b >> t) & 1 == 1 },
+{
+    match bit {
+        Bit::Set => {
+            if t == s {
+                assert(((b | (1u8 << s)) >> s) & 1 == 1) by (bit_vector)
+                    requires s < 8u8;
+            } else {
+                assert(((b | (1u8 << s)) >> t) & 1 == (b >> t) & 1) by (bit_vector)
+                    requires s < 8u8, t < 8u8, t != s;
+            }
+        }
+        Bit::Clear => {
+            if t == s {
+                assert(((b & !(1u8 << s)) >> s) & 1 == 0) by (bit_vector)
+                    requires s < 8u8;
+            } else {
+                assert(((b & !(1u8 << s)) >> t) & 1 == (b >> t) & 1) by (bit_vector)
+                    requires s < 8u8, t < 8u8, t != s;
+            }
+        }
+    }
+}
+
+/// Making bit `x` of a bitmap's byte changes bit `x` alone.
+pub(crate) proof fn lemma_marked(bytes: Seq<u8>, x: int, bit: Bit)
+    requires
+        0 <= x < 8 * bytes.len(),
+    ensures
+        forall|y: int| 0 <= y < 8 * bytes.len() ==> #[trigger] bit_in(bytes.update(x / 8, spec_marked(bytes[x / 8], (x % 8) as u8, bit)), y)
+            == if y == x { bit is Set } else { bit_in(bytes, y) },
+{
+    let after = bytes.update(x / 8, spec_marked(bytes[x / 8], (x % 8) as u8, bit));
+    assert forall|y: int| 0 <= y < 8 * bytes.len() implies #[trigger] bit_in(after, y)
+        == if y == x { bit is Set } else { bit_in(bytes, y) } by {
+        if y / 8 == x / 8 {
+            lemma_byte(bytes[x / 8], (x % 8) as u8, (y % 8) as u8, bit);
+        }
+    }
+}
 
 /// `after` is `before` but for bytes held aside and the room left: the same owned bytes and
 /// records.
@@ -52,6 +122,99 @@ pub(crate) proof fn lemma_zeroed(bytes: Seq<u8>)
 }
 
 } // verus!
+
+/// Word `i` of page `page`, held aside with the token `span`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>
+    requires
+        store.wf(),
+        span.id() == store.id(),
+        span.start() == page * PAGE,
+        span.bytes().len() == PAGE,
+        i < 1024,
+    ensures
+        r == u32_in(span.bytes(), i as int),
+))]
+pub(crate) fn page_word<M: Memory>(store: &Store<M>, page: u32, i: u64) -> u32 {
+    let mut four = [0; 4];
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(span));
+    store.read_aside(u64::from(page) * 4096 + 4 * i, &mut four);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(four@ =~= span.bytes().subrange(4 * i as int, 4 * i + 4));
+        assert(window(four@, 0, 4) =~= four@);
+    }
+    le::u32_at(&four, 0)
+}
+
+/// What to make of a bit.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+pub(crate) enum Bit {
+    /// Set it.
+    Set,
+    /// Clear it.
+    Clear,
+}
+
+/// Byte `b` with bit `x % 8` made as `bit` says.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == spec_marked(b, (x % 8) as u8, bit),
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "below 8; Verus has no `u8::try_from`"
+)]
+pub(crate) fn marked(b: u8, x: u64, bit: Bit) -> u8 {
+    let s = (x % 8) as u8;
+    match bit {
+        Bit::Set => b | (1 << s),
+        Bit::Clear => b & !(1 << s),
+    }
+}
+
+/// Makes bit `x` of the bitmap at `at` as `bit` says.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
+    requires
+        old(store).wf(),
+        old(span).id() == old(store).id(),
+        old(span).start() == at,
+        at < 0x10_0000_0000_0000,
+        x / 8 < old(span).bytes().len(),
+    ensures
+        aside_written(final(store), old(store)),
+        final(span).id() == old(span).id(),
+        final(span).start() == at,
+        final(span).bytes().len() == old(span).bytes().len(),
+        forall|y: int| 0 <= y < 8 * old(span).bytes().len() ==> #[trigger] bit_in(final(span).bytes(), y)
+            == if y == x { bit is Set } else { bit_in(old(span).bytes(), y) },
+        final(span).bytes() == old(span).bytes().update((x / 8) as int, final(span).bytes()[(x / 8) as int]),
+))]
+pub(crate) fn put_bit<M: Memory>(store: &mut Store<M>, at: u64, x: u64, bit: Bit) {
+    let mut one = [0; 1];
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&*span));
+    store.read_aside(at + x / 8, &mut one);
+    let [b] = one;
+    let made = [marked(b, x, bit)];
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = span.bytes();
+        assert(b == was[(x / 8) as int]);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&mut *span));
+    store.write_aside(at + x / 8, &made);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(written(was, (x / 8) as int, made@) =~= was.update((x / 8) as int, made@[0]));
+        lemma_marked(was, x as int, bit);
+    }
+}
 
 /// A page taken aside and zeroed.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

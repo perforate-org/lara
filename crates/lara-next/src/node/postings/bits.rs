@@ -1,8 +1,9 @@
 //! A chunk's bitmap: one bit per node of the chunk, bit `x % 8` of byte `x / 8`, held aside in a
 //! page or built in memory from a list.
 
+use crate::node::aside::{Bit, marked};
 #[cfg(verus_keep_ghost)]
-use super::bit_in;
+use crate::node::aside::{bit_in, lemma_marked, spec_marked};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::{aside_written, listed};
 #[cfg(verus_keep_ghost)]
@@ -16,74 +17,8 @@ use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// What to make of a bit.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy)]
-pub(super) enum Bit {
-    /// Set it.
-    Set,
-    /// Clear it.
-    Clear,
-}
-
 #[cfg(verus_keep_ghost)]
 verus! {
-
-/// Byte `b` with bit `s` made as `bit` says.
-pub(super) open spec fn spec_marked(b: u8, s: u8, bit: Bit) -> u8 {
-    match bit {
-        Bit::Set => b | (1u8 << s),
-        Bit::Clear => b & !(1u8 << s),
-    }
-}
-
-/// Making bit `s` of a byte changes bit `s` alone.
-proof fn lemma_byte(b: u8, s: u8, t: u8, bit: Bit)
-    requires
-        s < 8,
-        t < 8,
-    ensures
-        (spec_marked(b, s, bit) >> t) & 1 == 1 <==> if t == s { bit is Set } else { (b >> t) & 1 == 1 },
-{
-    match bit {
-        Bit::Set => {
-            if t == s {
-                assert(((b | (1u8 << s)) >> s) & 1 == 1) by (bit_vector)
-                    requires s < 8u8;
-            } else {
-                assert(((b | (1u8 << s)) >> t) & 1 == (b >> t) & 1) by (bit_vector)
-                    requires s < 8u8, t < 8u8, t != s;
-            }
-        }
-        Bit::Clear => {
-            if t == s {
-                assert(((b & !(1u8 << s)) >> s) & 1 == 0) by (bit_vector)
-                    requires s < 8u8;
-            } else {
-                assert(((b & !(1u8 << s)) >> t) & 1 == (b >> t) & 1) by (bit_vector)
-                    requires s < 8u8, t < 8u8, t != s;
-            }
-        }
-    }
-}
-
-/// Making bit `x` of a bitmap's byte changes bit `x` alone.
-pub(super) proof fn lemma_marked(bytes: Seq<u8>, x: int, bit: Bit)
-    requires
-        bytes.len() == PAGE,
-        0 <= x < 32768,
-    ensures
-        forall|y: int| 0 <= y < 32768 ==> #[trigger] bit_in(bytes.update(x / 8, spec_marked(bytes[x / 8], (x % 8) as u8, bit)), y)
-            == if y == x { bit is Set } else { bit_in(bytes, y) },
-{
-    let after = bytes.update(x / 8, spec_marked(bytes[x / 8], (x % 8) as u8, bit));
-    assert forall|y: int| 0 <= y < 32768 implies #[trigger] bit_in(after, y)
-        == if y == x { bit is Set } else { bit_in(bytes, y) } by {
-        if y / 8 == x / 8 {
-            lemma_byte(bytes[x / 8], (x % 8) as u8, (y % 8) as u8, bit);
-        }
-    }
-}
 
 /// Whether `ls[..i]` holds `v`, given whether `ls[..i - 1]` does.
 proof fn lemma_prefix(ls: Seq<u16>, i: int, v: u16)
@@ -108,64 +43,6 @@ proof fn lemma_prefix(ls: Seq<u16>, i: int, v: u16)
 }
 
 } // verus!
-
-/// Byte `b` with bit `x % 8` made as `bit` says.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        r == spec_marked(b, (x % 8) as u8, bit),
-))]
-#[expect(
-    clippy::as_conversions,
-    reason = "below 8; Verus has no `u8::try_from`"
-)]
-fn marked(b: u8, x: u64, bit: Bit) -> u8 {
-    let s = (x % 8) as u8;
-    match bit {
-        Bit::Set => b | (1 << s),
-        Bit::Clear => b & !(1 << s),
-    }
-}
-
-/// Makes bit `x` of the bitmap at `at` as `bit` says.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
-    requires
-        old(store).wf(),
-        old(span).id() == old(store).id(),
-        old(span).start() == at,
-        old(span).bytes().len() == PAGE,
-        at < 0x10_0000_0000_0000,
-        x < 32768,
-    ensures
-        aside_written(final(store), old(store)),
-        final(span).id() == old(span).id(),
-        final(span).start() == at,
-        final(span).bytes().len() == PAGE,
-        forall|y: int| 0 <= y < 32768 ==> #[trigger] bit_in(final(span).bytes(), y)
-            == if y == x { bit is Set } else { bit_in(old(span).bytes(), y) },
-))]
-pub(super) fn put_bit<M: Memory>(store: &mut Store<M>, at: u64, x: u64, bit: Bit) {
-    let mut one = [0; 1];
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Tracked(&*span));
-    store.read_aside(at + x / 8, &mut one);
-    let [b] = one;
-    let made = [marked(b, x, bit)];
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost was = span.bytes();
-        assert(b == was[(x / 8) as int]);
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Tracked(&mut *span));
-    store.write_aside(at + x / 8, &made);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(written(was, (x / 8) as int, made@) =~= was.update((x / 8) as int, made@[0]));
-        lemma_marked(was, x as int, bit);
-    }
-}
 
 /// Makes bit `x` of `bits` as `bit` says.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

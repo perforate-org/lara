@@ -247,6 +247,7 @@ impl<M: Memory> Graph<M> {
             self.inv(),
             self.spills == old(self).spills,
             self.postings == old(self).postings,
+            self.columns == old(self).columns,
             self.nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
             self.keeps_nodes(old(self)),
@@ -309,6 +310,7 @@ impl<M: Memory> Graph<M> {
         ensures
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
+            final(self).columns == old(self).columns,
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -351,6 +353,7 @@ impl<M: Memory> Graph<M> {
             left0 > 0,
             self.spills == old(self).spills,
             self.postings == old(self).postings,
+            self.columns == old(self).columns,
         invariant_except_break
             left > 0,
         ensures
@@ -408,6 +411,7 @@ impl<M: Memory> Graph<M> {
         ensures
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
+            final(self).columns == old(self).columns,
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).edges() == old(self).edges(),

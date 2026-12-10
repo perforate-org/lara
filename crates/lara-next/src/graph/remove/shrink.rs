@@ -146,6 +146,7 @@ impl<M: Memory> Graph<M> {
             final(self).tally == old(self).tally,
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
+            final(self).columns == old(self).columns,
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
@@ -211,6 +212,7 @@ impl<M: Memory> Graph<M> {
     pub(in crate::graph) open spec fn tidied(&self, before: &Self) -> bool {
         &&& self.spills == before.spills
         &&& self.postings == before.postings
+        &&& self.columns == before.columns
         &&& self.inv()
         &&& self.edges() == before.edges()
         &&& self.undirected() == before.undirected()
@@ -226,6 +228,7 @@ impl<M: Memory> Graph<M> {
             self.labels == before.labels,
             self.spills == before.spills,
             self.postings == before.postings,
+            self.columns == before.columns,
             self.store.id() == before.store.id(),
             sound(&self.store, &self.labels, self.heads@),
             self.scratch.ready(),

@@ -21,15 +21,19 @@ mod add;
 mod bits;
 mod grow;
 mod remove;
-mod slots;
 #[cfg(verus_keep_ghost)]
-pub(crate) use slots::aside_kept;
+pub(crate) use crate::node::aside::aside_kept;
+#[cfg(verus_keep_ghost)]
+pub(crate) use crate::node::aside::{bit_in, u32_in, u64_in};
 mod visit;
 pub(crate) use visit::Among;
 #[cfg(verus_keep_ghost)]
 pub use visit::visited;
+#[cfg(verus_keep_ghost)]
+pub(crate) use visit::{lemma_broke, lemma_broke_within, lemma_none, lemma_push, lemma_skip};
 mod write;
 
+use crate::node::aside;
 use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
@@ -92,16 +96,6 @@ pub(crate) struct Postings {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// The `u32` at slot `i` of `bytes`.
-pub(crate) open spec fn u32_in(bytes: Seq<u8>, i: int) -> u32 {
-    u32_of(bytes.subrange(4 * i, 4 * i + 4))
-}
-
-/// The `u64` at slot `i` of `bytes`.
-pub(crate) open spec fn u64_in(bytes: Seq<u8>, i: int) -> u64 {
-    u64_of(bytes.subrange(8 * i, 8 * i + 8))
-}
-
 /// How many values an entry's list holds.
 pub(crate) open spec fn count_of(e: u64) -> nat {
     (e % 65536) as nat
@@ -125,11 +119,6 @@ pub(crate) open spec fn table_key(l: int, t: int) -> int {
 /// The key of label `l`'s list of chunk `c`.
 pub(crate) open spec fn list_key(l: int, c: int) -> int {
     4096 * l + c
-}
-
-/// Whether bit `x` of `bytes` is set: bit `x % 8` of byte `x / 8`.
-pub(crate) open spec fn bit_in(bytes: Seq<u8>, x: int) -> bool {
-    (bytes[x / 8] >> ((x % 8) as u8)) & 1 == 1
 }
 
 /// Whether the list or bitmap of entry `e`, of `bytes`, holds offset `x`.
@@ -471,29 +460,8 @@ impl Postings {
     )]
     fn read_slot<M: Memory>(&self, store: &Store<M>, dir: u32, label: u16, k: u64) -> u32 {
         #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost d = label / 64;
-        }
-        let mut four = [0; 4];
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(self.dir_ok(store.id(), d as int));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.pages.borrow().tracked_borrow(d as int)));
-        store.read_aside(
-            u64::from(dir) * 4096 + 4 * (16 * (u64::from(label) % CELLS) + k),
-            &mut four,
-        );
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let l = label as int;
-            let bytes = self.pages@[d as int].bytes();
-            let i = 16 * (l % 64) + k;
-            assert(four@ =~= bytes.subrange(4 * i, 4 * i + 4));
-            assert(window(four@, 0, 4) =~= four@);
-        }
-        le::u32_at(&four, 0)
+        proof_with!(Tracked(self.dir_page(store.id(), label as int / 64)));
+        aside::page_word(store, dir, 16 * (u64::from(label) % CELLS) + k)
     }
 
     /// The page of directory `d`, or 0 where none is.
@@ -586,78 +554,11 @@ impl Postings {
     }
 }
 
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Postings {
-    /// Postings of no label, until a node is given one.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r.root_of() == 0,
-    ))]
-    pub(crate) fn new() -> Self {
-        #[cfg(verus_keep_ghost_body)]
-        proof_with! {pages: Tracked(Map::tracked_empty()), lists: Tracked(Map::tracked_empty())}
-        Self {
-            root: 0,
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            pages: erased!(Tracked),
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            lists: erased!(Tracked),
-        }
-    }
-
-    /// The root page's offset, or 0 while no label has a node, for the store to name.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures
-            r == self.root_of(),
-    ))]
-    pub(crate) const fn root(&self) -> u64 {
-        self.root
-    }
-
-    /// Gives up the postings for the graph to save, with their tokens.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with -> parts: Tracked<(Map<int, Span>, Map<int, Span>)>
-        ensures
-            parts@ == self.parts(),
-    ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(
-            clippy::unused_self,
-            clippy::unused_unit,
-            clippy::semicolon_if_nothing_returned,
-            reason = "the tokens it gives up, beside the unit, exist only in proofs"
-        )
-    )]
-    pub(crate) fn release(self) {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let tracked Postings { pages: Tracked(pages), lists: Tracked(lists), .. } = self;
-            let tracked parts = (pages, lists);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(|= Tracked(parts));
-        ()
-    }
-
-    /// The postings of root `root`, given back their tokens.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(parts): Tracked<(Map<int, Span>, Map<int, Span>)>
-        ensures
-            r.root_of() == root,
-            r.parts() == parts,
-    ))]
-    pub(crate) fn load(root: u64) -> Self {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let tracked (pages, lists) = parts;
-        }
-        #[cfg(verus_keep_ghost_body)]
-        proof_with! {pages: Tracked(pages), lists: Tracked(lists)}
-        Self {
-            root,
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            pages: erased!(Tracked),
-            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            lists: erased!(Tracked),
-        }
-    }
-}
+held_aside!(
+    Postings,
+    lists,
+    1024,
+    "Postings of no label, until a node is given one.",
+    "The root page's offset, or 0 while no label has a node, for the store to name.",
+    "postings"
+);

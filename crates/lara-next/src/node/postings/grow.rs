@@ -1,12 +1,12 @@
 //! Growing the postings' pages: a root, a directory, a label's table page, taken aside and
 //! zeroed where none is yet. None changes what the postings say.
 
-use super::slots::{self, Word};
-#[cfg(verus_keep_ghost)]
-use super::slots::{aside_kept, lemma_zeroed};
 use super::{CELLS, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{list_key, page_at, table_key, u32_in, u64_in};
+use crate::node::aside::{self, Word};
+#[cfg(verus_keep_ghost)]
+use crate::node::aside::{aside_kept, lemma_zeroed};
 #[cfg(verus_keep_ghost)]
 use crate::store::PAGE;
 use crate::store::Store;
@@ -38,7 +38,7 @@ impl Postings {
             let ghost before = *self;
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(token)))]
-        let page = slots::fresh_page(store);
+        let page = aside::fresh_page(store);
         self.root = page.offset();
         // Named at once, so that a graph kept in place (and synced) opens with its postings.
         store.write_aside_root(self.root);
@@ -97,7 +97,7 @@ impl Postings {
             let ghost s0 = *store;
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(token)))]
-        let page = slots::fresh_page(store);
+        let page = aside::fresh_page(store);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked mut root = self.pages.borrow_mut().tracked_remove(-1);
@@ -106,7 +106,7 @@ impl Postings {
         let number = page.get();
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut root));
-        slots::put(store, self.root, d, Word::Narrow(number));
+        aside::put(store, self.root, d, Word::Narrow(number));
         #[cfg(verus_keep_ghost)]
         proof! {
             self.pages.borrow_mut().tracked_insert(-1, root);
@@ -185,7 +185,7 @@ impl Postings {
             assert(self.dir_ok(store.id(), d as int));
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(token)))]
-        let page = slots::fresh_page(store);
+        let page = aside::fresh_page(store);
         let number = page.get();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -195,7 +195,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut dir_page));
-        slots::put(
+        aside::put(
             store,
             u64::from(dir) * 4096,
             16 * (u64::from(label) % CELLS) + 1 + t,

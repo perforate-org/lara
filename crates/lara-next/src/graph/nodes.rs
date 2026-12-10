@@ -1,7 +1,10 @@
-//! A node's labels: a set of them, rising, kept in the seven bytes of its record past its mark
-//! while they fit ([`inline`]), else in an extent held aside ([`aside`]).
+//! What a node holds besides its edges: its labels and its values in columns ([`columns`]).
+//!
+//! A node's labels are a set of them, rising, kept in the seven bytes of its record past its
+//! mark while they fit ([`inline`]), else in an extent held aside ([`aside`]).
 
 mod aside;
+mod columns;
 mod index;
 mod inline;
 mod spill;

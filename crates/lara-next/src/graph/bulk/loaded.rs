@@ -83,6 +83,7 @@ impl<M: Memory> Graph<M> {
             self.heads@ == before.heads@,
             self.spills == before.spills,
             self.postings == before.postings,
+            self.columns == before.columns,
             self.store.id() == before.store.id(),
             self.store.nodes() == before.store.nodes(),
             forall|i: int| #[trigger] self.store.record_bytes(i) == before.store.record_bytes(i),

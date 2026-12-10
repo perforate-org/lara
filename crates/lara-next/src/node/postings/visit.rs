@@ -58,7 +58,7 @@ pub(crate) proof fn lemma_skip(s: Seq<u32>, marked: spec_fn(int) -> bool, lo: in
 }
 
 /// Visiting a marked `x` past a stretch where nothing is marked.
-proof fn lemma_push(s: Seq<u32>, marked: spec_fn(int) -> bool, lo: int, a: int, x: u32)
+pub(crate) proof fn lemma_push(s: Seq<u32>, marked: spec_fn(int) -> bool, lo: int, a: int, x: u32)
     requires
         visited(s, marked, lo, a, false),
         lo <= a <= x,
@@ -91,7 +91,7 @@ proof fn lemma_push(s: Seq<u32>, marked: spec_fn(int) -> bool, lo: int, a: int, 
 }
 
 /// Stopping just after the last visited.
-proof fn lemma_broke(s: Seq<u32>, marked: spec_fn(int) -> bool, lo: int, a: int, hi: int)
+pub(crate) proof fn lemma_broke(s: Seq<u32>, marked: spec_fn(int) -> bool, lo: int, a: int, hi: int)
     requires
         visited(s, marked, lo, a, false),
         s.len() > 0,
@@ -104,7 +104,7 @@ proof fn lemma_broke(s: Seq<u32>, marked: spec_fn(int) -> bool, lo: int, a: int,
 }
 
 /// Stopping within a stretch stops within any wider one.
-proof fn lemma_broke_within(s: Seq<u32>, marked: spec_fn(int) -> bool, lo: int, a: int, hi: int)
+pub(crate) proof fn lemma_broke_within(s: Seq<u32>, marked: spec_fn(int) -> bool, lo: int, a: int, hi: int)
     requires
         visited(s, marked, lo, a, true),
         a <= hi,

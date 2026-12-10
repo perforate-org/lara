@@ -121,6 +121,7 @@ pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool 
     &&& after.owned() == before.owned()
     &&& after.area() == before.area()
     &&& after.aside_root() == before.aside_root()
+    &&& after.column_root() == before.column_root()
     &&& after.tally_fields() == before.tally_fields()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
@@ -140,6 +141,11 @@ impl<M> Store<M> {
     /// The page the graph holds aside to find its others from, or 0.
     pub(crate) closed spec fn aside_root(&self) -> u64 {
         self.header.value(field::ASIDE_ROOT as int)
+    }
+
+    /// The root page of the graph's columns, or 0.
+    pub(crate) closed spec fn column_root(&self) -> u64 {
+        self.header.value(field::COLUMN_ROOT as int)
     }
 
     /// The graph's counts of its edges as the header holds them: directed edges, undirected
@@ -875,6 +881,38 @@ impl<M: Memory> Store<M> {
     ))]
     pub(crate) fn write_aside_root(&mut self, page: u64) {
         self.write_field(field::ASIDE_ROOT, page);
+    }
+
+    /// The root page of the graph's columns, or 0 while none is declared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            r == self.column_root(),
+    ))]
+    pub(crate) fn read_column_root(&self) -> u64 {
+        self.header.get(&self.bytes, field::COLUMN_ROOT)
+    }
+
+    /// Names `page` as the root page of the graph's columns.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).spare() == old(self).spare(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            final(self).column_root() == page,
+            final(self).aside_root() == old(self).aside_root(),
+            final(self).tally_fields() == old(self).tally_fields(),
+    ))]
+    pub(crate) fn write_column_root(&mut self, page: u64) {
+        self.write_field(field::COLUMN_ROOT, page);
     }
 
     /// The graph's counts of its edges as the header holds them ([`Self::write_tally`]).
