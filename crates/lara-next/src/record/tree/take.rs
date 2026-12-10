@@ -321,42 +321,61 @@ fn close_entry<M: Memory>(store: &mut Store<M>, dir: u64, leaves: u16, at: u16) 
         shrank_tree(final(store), old(store), tree.dir as int, tree.leaves as int, r as int),
 ))]
 fn pair_up<M: Memory>(store: &mut Store<M>, tree: Tree, k: u16) -> u16 {
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(heads));
+    let paired = partner(store, tree, k);
+    let Some((left, right)) = paired else {
+        return tree.leaves;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(heads));
+    let merged = merge(store, tree, left, right);
+    if merged { tree.leaves - 1 } else { tree.leaves }
+}
+
+/// The two neighbouring leaves of `tree` to merge for leaf `k`, if any: `k` and the next one or
+/// else the one before and `k`, once `k` holds a quarter of a leaf or less and the two fit in
+/// half a leaf.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+    requires
+        store.wf(),
+        holds(store, tree.dir as int, tree.leaves as int, heads),
+        k < tree.leaves,
+    ensures
+        r matches Some((left, right)) ==> left.k + 1 < tree.leaves
+            && is_entry(left.leaf, dir_bytes(store.owned(), tree.dir as int), left.k as int)
+            && is_entry(right, dir_bytes(store.owned(), tree.dir as int), left.k + 1)
+            && left.leaf.count + right.count <= MOST,
+))]
+fn partner<M: Memory>(store: &Store<M>, tree: Tree, k: u16) -> Option<(Entry, Leaf)> {
     let (dir, leaves) = (tree.dir, tree.leaves);
-    if leaves < 2 {
-        return leaves;
-    }
     let here = leaf(store, dir, k);
-    if here.count > MOST / 4 {
-        return leaves;
+    if leaves < 2 || here.count > MOST / 4 {
+        return None;
     }
     let half = u16::from(MOST / 2);
     if k + 1 < leaves {
         let right = leaf(store, dir, k + 1);
         if u16::from(here.count) + u16::from(right.count) <= half {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(heads));
-            let merged = merge(store, tree, Entry { k, leaf: here }, right);
-            return if merged { leaves - 1 } else { leaves };
+            return Some((Entry { k, leaf: here }, right));
         }
     }
-    if k > 0 {
-        let left = leaf(store, dir, k - 1);
-        if u16::from(left.count) + u16::from(here.count) <= half {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(heads));
-            let merged = merge(
-                store,
-                tree,
-                Entry {
-                    k: k - 1,
-                    leaf: left,
-                },
-                here,
-            );
-            return if merged { leaves - 1 } else { leaves };
-        }
+    if k == 0 {
+        return None;
     }
-    leaves
+    let left = leaf(store, dir, k - 1);
+    if u16::from(left.count) + u16::from(here.count) <= half {
+        Some((
+            Entry {
+                k: k - 1,
+                leaf: left,
+            },
+            here,
+        ))
+    } else {
+        None
+    }
 }
 
 /// Copies the heads of leaf `right`, the one after `left` in `tree`, onto the end of `left`, and

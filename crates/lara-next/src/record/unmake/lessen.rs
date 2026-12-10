@@ -122,18 +122,9 @@ impl Record {
             assert(list_ok(store, rb));
             assert(heads.len() == len_of(rb));
         }
-        if list.1 <= LEAST {
-            return;
-        }
-        let Some(class) = Class::of(list.1) else {
+        let Some((class, smaller)) = classes(list.0, list.1) else {
             return;
         };
-        let Some(smaller) = Class::of(list.1 - 1) else {
-            return;
-        };
-        if 2 * STRIDE * u64::from(list.0) > smaller.bytes() {
-            return;
-        }
         if store.ensure(1).is_err() {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -214,4 +205,27 @@ impl Record {
             }
         }
     }
+}
+
+/// The class of a list of `len` heads in class `class`, and the one below it, when the heads fit
+/// in half of that and it is not the least a list takes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r matches Some((c, s)) ==> c.id() == class as int && c.valid()
+            && s.id() == class - 1 && s.valid()
+            && 2 * STRIDE * len <= size_of(s.id())
+            && STRIDE * len <= size_of(s.id()),
+))]
+fn classes(len: u8, class: u8) -> Option<(Class, Class)> {
+    if class <= LEAST {
+        return None;
+    }
+    let (Some(at), Some(smaller)) = (Class::of(class), Class::of(class - 1)) else {
+        return None;
+    };
+    if 2 * STRIDE * u64::from(len) > smaller.bytes() {
+        return None;
+    }
+    Some((at, smaller))
 }
