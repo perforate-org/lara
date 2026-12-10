@@ -95,7 +95,7 @@ mod store;
 
 /// The specifications of the graph's reads.
 #[cfg(verus_keep_ghost)]
-pub use bucket::{numbers, ordered, targets};
+pub use bucket::{kept, numbers, ordered, rising_from, targets};
 pub use edge::{Direction, Edge, LABELS, Label, MAX_WIDTH, NodeId, Width};
 #[cfg(feature = "std")]
 pub use error::LoadError;
