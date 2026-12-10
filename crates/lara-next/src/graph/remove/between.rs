@@ -2,15 +2,15 @@
 //! other end, without looking the bucket up again for each edge.
 
 #[cfg(verus_keep_ghost)]
-use super::model::*;
-use super::{Change, Graph};
-#[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
 use crate::bucket::Want;
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::graph::count::Counts;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_remove, loops};
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::*;
+use crate::graph::{Change, Graph};
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
@@ -26,13 +26,13 @@ verus! {
 
 /// Half `after` is half `before` less `r` edges between `ends`: as many fewer, and as many fewer
 /// self-loops should the ends be one node.
-pub(super) open spec fn fewer(after: Multiset<Edge>, before: Multiset<Edge>, r: nat, ends: (NodeId, Label, NodeId)) -> bool {
+pub(in crate::graph) open spec fn fewer(after: Multiset<Edge>, before: Multiset<Edge>, r: nat, ends: (NodeId, Label, NodeId)) -> bool {
     &&& after.len() + r == before.len()
     &&& loops(after) + (if ends.0.number() == ends.2.number() { r } else { 0nat }) == loops(before)
 }
 
 /// Removing edge `x` between `ends` from `before`, which holds it, leaves one fewer.
-pub(super) proof fn lemma_one_fewer(after: Multiset<Edge>, before: Multiset<Edge>, first: Multiset<Edge>, r: nat, x: Edge, ends: (NodeId, Label, NodeId))
+pub(in crate::graph) proof fn lemma_one_fewer(after: Multiset<Edge>, before: Multiset<Edge>, first: Multiset<Edge>, r: nat, x: Edge, ends: (NodeId, Label, NodeId))
     requires
         fewer(before, first, r, ends),
         before.count(x) > 0,

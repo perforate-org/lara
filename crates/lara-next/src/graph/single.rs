@@ -4,7 +4,7 @@
 #[cfg(verus_keep_ghost)]
 use super::model::*;
 #[cfg(verus_keep_ghost)]
-use super::shrink::lemma_kept_all;
+use super::remove::lemma_kept_all;
 use super::{Change, Graph};
 use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};

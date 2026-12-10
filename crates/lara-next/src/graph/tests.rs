@@ -6,6 +6,7 @@
 )]
 
 use super::*;
+use crate::neighbors::Neighbors;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -77,6 +78,21 @@ fn check(g: &Graph, model: &Model, n: u32) {
                 let mut want = m.get(&(u, l)).cloned().unwrap_or_default();
                 want.sort_unstable();
                 check_bucket(g, (u, l, direction), &want);
+            }
+        }
+        for (direction, m) in [(Direction::Out, &outs), (Direction::In, &ins)] {
+            let mut got = g.edge_labels(node(u), direction);
+            got.sort_unstable();
+            let want: Vec<Label> = (0..3_u16)
+                .filter(|&l| m.get(&(u, l)).is_some_and(|ends| !ends.is_empty()))
+                .map(label)
+                .collect();
+            assert_eq!(got, want, "edge labels {u} {direction:?}");
+            for l in 0..3_u16 {
+                assert_eq!(
+                    g.has_edges(node(u), label(l), direction),
+                    want.contains(&label(l))
+                );
             }
         }
     }

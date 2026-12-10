@@ -2,9 +2,6 @@
 //! the spot before the one removed, the next edge's likely place, so neither is looked up again.
 
 #[cfg(verus_keep_ghost)]
-use super::model::*;
-use super::{Change, Graph};
-#[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
 use crate::bucket::{Bucket, Removed, Spot, Want};
 #[cfg(verus_keep_ghost)]
@@ -15,6 +12,9 @@ use crate::edge::{Direction, Key, NodeId};
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_remove, lemma_pair_removed, looped};
 #[cfg(verus_keep_ghost)]
+use crate::graph::model::*;
+use crate::graph::{Change, Graph};
+#[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
 use crate::store::Store;
@@ -23,16 +23,16 @@ use crate::store::memory::Memory;
 use vstd::prelude::*;
 
 /// Node `v`'s bucket of the key being removed and a spot to try first in it.
-pub(super) type Near = Option<(Bucket, Spot)>;
+pub(in crate::graph) type Near = Option<(Bucket, Spot)>;
 
 /// The bucket at the other end of the last edge removed, of that node, and a spot to try first.
-pub(super) type Far = Option<(NodeId, Bucket, Spot)>;
+pub(in crate::graph) type Far = Option<(NodeId, Bucket, Spot)>;
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
 /// `at`, if any, is node `n`'s bucket of `key` and a spot in it.
-pub(super) open spec fn near_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, at: Near) -> bool {
+pub(in crate::graph) open spec fn near_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, at: Near) -> bool {
     at matches Some(p) ==> {
         &&& has_key(heads, n, key)
         &&& p.0 == bucket_at(store, heads, n, key_at(heads, n, key))
@@ -41,12 +41,12 @@ pub(super) open spec fn near_in<M>(store: &Store<M>, labels: &Labels, heads: Seq
 }
 
 /// `at`, if any, is its node's bucket of `key` and a spot in it.
-pub(super) open spec fn far_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, key: Key, at: Far) -> bool {
+pub(in crate::graph) open spec fn far_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, key: Key, at: Far) -> bool {
     at matches Some(p) ==> near_in(store, labels, heads, p.0.number() as int, key, Some((p.1, p.2)))
 }
 
 /// The key of the same label as `key`, the other way.
-pub(super) open spec fn flipped(key: Key) -> Key {
+pub(in crate::graph) open spec fn flipped(key: Key) -> Key {
     Key::of(key.label_of(), flip(key.direction_of()))
 }
 
@@ -304,7 +304,7 @@ impl<M: Memory> Graph<M> {
             far_in(&final(self).store, &final(self).labels, final(self).heads@, flipped(ends.1), r.1.1),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-    pub(super) fn unlink(
+    pub(in crate::graph) fn unlink(
         &mut self,
         ends: (NodeId, Key, NodeId),
         spots: (Near, Far),
@@ -433,7 +433,7 @@ impl<M: Memory> Graph<M> {
             final(self).nodes() == old(self).nodes(),
             near_in(&final(self).store, &final(self).labels, final(self).heads@, near.0.number() as int, far.1, near.1),
     ))]
-    pub(super) fn settle_far(&mut self, far: (NodeId, Key), bucket: (Bucket, Spot)) {
+    pub(in crate::graph) fn settle_far(&mut self, far: (NodeId, Key), bucket: (Bucket, Spot)) {
         let key = far.1;
         let width = self.labels.width(key.label());
         #[cfg(verus_keep_ghost)]

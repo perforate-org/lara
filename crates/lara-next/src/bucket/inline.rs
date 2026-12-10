@@ -620,6 +620,7 @@ fn inserted(
             &&& forall|i: int| v + n * w <= i < DATA ==> r@[i] == d[i]
         }),
 ))]
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(20))]
 fn removed(data: &[u8; DATA], n: usize, at: usize, values: usize, width: usize) -> [u8; DATA] {
     let w = width;
     #[cfg(verus_keep_ghost)]
