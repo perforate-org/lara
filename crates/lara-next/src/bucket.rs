@@ -204,6 +204,16 @@ pub(crate) enum Want<'a> {
     Edge(&'a [u8]),
 }
 
+/// Where an edge was removed from a bucket, for the bucket to check whether it shrinks there.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Removed {
+    /// At this spot, whose leaf a hub still lists.
+    At(Spot),
+    /// An edge to this target.
+    To(u32),
+}
+
 /// Where one edge of a bucket is.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug)]
@@ -1214,6 +1224,7 @@ impl Bucket {
                 == old(self).edges_in(old(store), width).to_multiset().remove(old(self).edge_in(old(store), spot, width)),
             final(self).edges_in(final(store), width).len() + 1 == old(self).edges_in(old(store), width).len(),
             spot.earlier_of() matches Some(s) ==> final(self).spot_in(final(store), s, width),
+            final(self).lists(final(store), spot),
     ))]
     pub(crate) fn remove<M: Memory>(
         &mut self,
@@ -1283,6 +1294,7 @@ impl Bucket {
             self.lemma_edited(store, old(store), node, was, width);
             lemma_spot_listed(old(store), node, was, spot, width);
             lemma_remove_len(edges.to_multiset(), spot_of(old(store), was, spot, width));
+            self.lemma_lists(store, spot);
         }
     }
 

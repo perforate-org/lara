@@ -7,9 +7,7 @@ use super::model::*;
 use super::unlink::{Far, Near};
 #[cfg(verus_keep_ghost)]
 use super::unlink::{far_in, flipped, near_in};
-#[cfg(verus_keep_ghost)]
-use crate::bucket::Spot;
-use crate::bucket::{Bucket, read};
+use crate::bucket::{Bucket, Spot, read};
 use crate::edge::Key;
 use crate::edge::{Direction, Label, NodeId};
 use crate::error::Error;
@@ -231,7 +229,7 @@ impl<M: Memory> Graph<M> {
             }
             left = self.remove_listed(v, (key.label(), key.direction()), &others, left);
             if !bucket.in_head() {
-                self.settle(v, key);
+                self.settle(v, key, 0);
             }
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -308,10 +306,14 @@ impl<M: Memory> Graph<M> {
             proof_decl! {
                 let ghost before = *self;
             }
-            if let Some((far, bucket)) = apart(spots.1, (other, v)) {
+            if let Some((far, bucket, spot)) = apart(spots.1, (other, v)) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    bucket.lemma_spot_lists(&self.store, spot, self.labels.width_of(flipped(key).label_of()));
+                }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost((v, spots.0)));
-                self.settle_far((far, key), bucket);
+                self.settle_far((far, key), (bucket, spot));
                 spots.1 = None;
             }
             let unlinked = self.unlink((v, key, other), spots);
@@ -326,10 +328,14 @@ impl<M: Memory> Graph<M> {
                 break;
             }
         }
-        if let Some((far, bucket)) = apart(spots.1, (v, v)) {
+        if let Some((far, bucket, spot)) = apart(spots.1, (v, v)) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                bucket.lemma_spot_lists(&self.store, spot, self.labels.width_of(flipped(key).label_of()));
+            }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost((v, spots.0)));
-            self.settle_far((far, key), bucket);
+            self.settle_far((far, key), (bucket, spot));
         }
         left
     }
@@ -510,26 +516,26 @@ impl<M: Memory> Graph<M> {
 
 } // verus!
 
-/// The node and bucket of `far`, if it is neither of `nodes`.
+/// The node, bucket and spot of `far`, if it is neither of `nodes`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r matches Some((n, b)) ==> {
-            &&& far matches Some(p) && p.0 == n && p.1 == b
+        r matches Some((n, b, s)) ==> {
+            &&& far matches Some(p) && p.0 == n && p.1 == b && p.2 == s
             &&& n.number() != nodes.0.number()
             &&& n.number() != nodes.1.number()
         },
 ))]
 #[inline]
-fn apart(far: Far, nodes: (NodeId, NodeId)) -> Option<(NodeId, Bucket)> {
+fn apart(far: Far, nodes: (NodeId, NodeId)) -> Option<(NodeId, Bucket, Spot)> {
     match far {
-        Some((n, b, _)) if n.index() != nodes.0.index() && n.index() != nodes.1.index() => {
+        Some((n, b, s)) if n.index() != nodes.0.index() && n.index() != nodes.1.index() => {
             #[cfg(verus_keep_ghost)]
             proof! {
                 NodeId::lemma_numbered(n, nodes.0);
                 NodeId::lemma_numbered(n, nodes.1);
             }
-            Some((n, b))
+            Some((n, b, s))
         }
         Some(_) | None => None,
     }

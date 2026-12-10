@@ -187,8 +187,8 @@ impl<M: Memory> Graph<M> {
             }
         }
         if removed > 0 {
-            self.settle(source, Key::new(label, Direction::Out));
-            self.settle(target, Key::new(label, Direction::In));
+            self.settle(source, Key::new(label, Direction::Out), target.index());
+            self.settle(target, Key::new(label, Direction::In), source.index());
         }
         removed
     }
@@ -255,8 +255,8 @@ impl<M: Memory> Graph<M> {
             }
         }
         if removed > 0 {
-            self.settle(a, key);
-            self.settle(b, key);
+            self.settle(a, key, b.index());
+            self.settle(b, key, a.index());
         }
         removed
     }

@@ -36,6 +36,9 @@ mod fill;
 mod grow;
 #[cfg(verus_keep_ghost)]
 mod held;
+mod join;
+#[cfg(verus_keep_ghost)]
+mod joined;
 #[cfg(verus_keep_ghost)]
 mod lift;
 #[cfg(verus_keep_ghost)]
@@ -106,7 +109,7 @@ use held::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use held::{
     hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_owned,
-    lemma_hub_wide, lemma_spot_in, lemma_spot_kept, spot_edge,
+    lemma_hub_wide, lemma_leads_kept, lemma_spot_in, lemma_spot_kept, spot_edge,
 };
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
@@ -116,7 +119,7 @@ use model::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use model::{
     count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_fences,
-    hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_cap_of, leaf_edges, leaf_ok,
+    hub_leaves, hub_ok, hub_targets, leads_to, leaf_arrays, leaf_cap_of, leaf_edges, leaf_ok,
     lemma_directory, lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays,
     lemma_leaf_word, lemma_root, lemma_tables, lemma_upper, level_of, root_base, roots, tables,
 };
@@ -1131,6 +1134,8 @@ impl Bucket {
                 == hub_edges_of(old(store), old(self).head_of(), width.size() as int).to_multiset()
                     .remove(spot_edge(old(store), spot, width.size() as int)),
             spot.earlier_of() matches Some(s) ==> hub_spot(final(store), final(self).head_of(), s),
+            final(self).head_of().tier matches Tier::Hub { directory: top, .. }
+                && (spot matches Spot::Leaf { directory, entry, .. } ==> leads_to(final(store), top as int, directory, entry)),
     ))]
     pub(super) fn remove_hub<M: Memory>(
         &mut self,
@@ -1226,6 +1231,14 @@ impl Bucket {
                 }
                 lemma_spot_kept(store, &mid, self.head, s, w);
             }
+            lemma_leads_to(&mid, top as int, path);
+            assert forall|x: nat| #[trigger] hub_set(&mid, self.head).contains(x)
+                implies store.owned().contains_key(x) && store.owned()[x] == mid.owned()[x] by {
+                assert(region.contains(x));
+                lemma_hub_owned(&mid, self.head, w);
+                assert(mid.owned().dom().contains(x));
+            }
+            lemma_leads_kept(store, &mid, self.head, (directory, i), w);
         }
     }
 }
@@ -1514,14 +1527,16 @@ fn remove_in_leaf<M: Memory>(
     }
 }
 
-/// Sorts the tail of the leaf of `path` (whose entry is `entry`) into its sorted part.
+/// Sorts the tail of the leaf of `path`, entry `at.1` of the directory at `at.0` (whose entry is
+/// `entry`), into its sorted part.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(path): Ghost<Path>
     requires
         old(store).wf(),
         old(scratch).ready(),
         hub_ok(old(store), top, count, width as int),
         path_ok(old(store), top, path),
+        at == (path.directory, path.leaf),
         *old(entry) == entry_in(old(store), path.directory as int, path.leaf as int),
     ensures
         final(store).wf(),
@@ -1538,12 +1553,13 @@ fn remove_in_leaf<M: Memory>(
         path_pos(final(store), top, path) == path_pos(old(store), top, path),
         *final(entry) == entry_in(final(store), path.directory as int, path.leaf as int),
         *final(entry) == merged_entry(*old(entry)),
+        hub_leaves(final(store), top) == hub_leaves(old(store), top).update(path_pos(old(store), top, path), *final(entry)),
 ))]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
 fn merge_tail<M: Memory>(
     store: &mut Store<M>,
     scratch: &mut Scratch,
-    path: Path,
+    at: (u64, u32),
     entry: &mut Entry,
     width: usize,
 ) {
@@ -1551,6 +1567,8 @@ fn merge_tail<M: Memory>(
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(*entry =~= merged_entry(*entry));
+            lemma_path(store, top, count, width as int, path);
+            assert(hub_leaves(store, top).update(path_pos(store, top, path), *entry) =~= hub_leaves(store, top));
         }
         return;
     }
@@ -1634,7 +1652,7 @@ fn merge_tail<M: Memory>(
         lemma_merge_targets(mid.owned(), before.owned(), at, run, m);
         lemma_merge_values(mid.owned(), before.owned(), at, run, m);
     }
-    entry.write(store, path.directory, path.leaf);
+    entry.write(store, at.0, at.1);
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(*entry == merged_entry(e0));

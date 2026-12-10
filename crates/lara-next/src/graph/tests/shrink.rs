@@ -70,3 +70,41 @@ fn deleting_a_node_gives_arrays_back_at_both_ends() {
     }
     assert_eq!(first, memory.size());
 }
+
+/// Fills a hub at one node and empties it with `remove`, then does the same at another,
+/// returning the memory's size, in pages, after each fill.
+fn hub_turns(remove: impl Fn(&mut Graph<VecMemory>, NodeId, NodeId)) -> (u64, u64) {
+    const FAN: u32 = 4000;
+    let (mut g, memory) = watched();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    let targets: Vec<NodeId> = (0..FAN).map(|_| g.add_node().unwrap()).collect();
+    let mut sizes = [0; 2];
+    for (turn, source) in [a, b].into_iter().enumerate() {
+        for &t in &targets {
+            g.add_edge(source, label(1), t).unwrap();
+        }
+        if let Some(size) = sizes.get_mut(turn) {
+            *size = memory.size();
+        }
+        for &t in &targets {
+            remove(&mut g, source, t);
+        }
+        assert_eq!(g.degree(source, label(1), Direction::Out), 0);
+    }
+    (sizes[0], sizes[1])
+}
+
+#[test]
+fn emptied_hub_leaves_are_taken_again() {
+    let (first, second) = hub_turns(|g, u, v| assert!(g.remove_edge(u, label(1), v)));
+    // The second hub takes the leaves the first gave back: memory does not grow.
+    assert!(second <= first, "{first} then {second}");
+}
+
+#[test]
+fn emptied_hub_leaves_are_taken_again_in_reverse() {
+    let (first, second) = hub_turns(|g, u, v| {
+        assert_eq!(g.remove_edges_between(u, label(1), v), 1);
+    });
+    assert!(second <= first, "{first} then {second}");
+}

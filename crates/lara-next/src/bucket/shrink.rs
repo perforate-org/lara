@@ -24,7 +24,7 @@ use super::model::{
 };
 #[cfg(verus_keep_ghost)]
 use super::run::lemma_pairs_read;
-use super::{Bucket, Head, Scratch, Tier, array};
+use super::{Bucket, Head, Removed, Scratch, Tier, array};
 #[cfg(verus_keep_ghost)]
 use super::{Place, in_place, pairs, records_kept, saved};
 #[cfg(verus_keep_ghost)]
@@ -55,14 +55,16 @@ impl Bucket {
         matches!(self.head.tier, Tier::Inline { .. })
     }
 
-    /// Whether removals left the bucket so far from full that it moves to a smaller place.
+    /// Whether removals may have left the bucket so far from full that it shrinks: an array
+    /// that moves to a smaller place, or any hub, whose leaves are checked where the removal was.
     #[inline]
     pub(crate) fn loose(&self, width: Width) -> bool {
         match self.head.tier {
             Tier::Array { count, class, .. } => self
                 .fit(u32::from(count), class, usize::from(width.bytes()))
                 .is_some(),
-            Tier::Inline { .. } | Tier::Hub { .. } => false,
+            Tier::Hub { .. } => true,
+            Tier::Inline { .. } => false,
         }
     }
 
@@ -113,25 +115,28 @@ impl Bucket {
 
     /// Moves the bucket to a smaller place if removals left it holding at most half of what that
     /// place holds: an array to a smaller extent, or into the head. It stays when it would move
-    /// to an extent and the store cannot take a page.
+    /// to an extent and the store cannot take a page. A hub joins the leaf where the edge
+    /// `hint.1` was removed with a neighbour instead ([`Self::shrink_hub`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
         requires
             old(store).wf(),
             old(scratch).ready(),
-            old(self).ok(old(store), node, width),
+            old(self).ok(old(store), node, hint.0),
             old(self).stored_in(old(store), node),
+            hint.1 matches Removed::At(s) ==> old(self).lists(old(store), s),
         ensures
             final(store).spare() + 1 >= old(store).spare(),
             final(store).id() == old(store).id(),
             final(scratch).ready(),
-            final(self).took_all(final(store), old(store), node, *old(self), width, Seq::empty()),
+            final(self).took_all(final(store), old(store), node, *old(self), hint.0, Seq::empty()),
     ))]
     pub(crate) fn shrink<M: Memory>(
         &mut self,
         store: &mut Store<M>,
         scratch: &mut Scratch,
-        width: Width,
+        hint: (Width, Removed),
     ) {
+        let width = hint.0;
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_model(store, node, width);
@@ -139,7 +144,17 @@ impl Bucket {
         }
         let (count, class) = match self.head.tier {
             Tier::Array { count, class, .. } => (count, class),
-            Tier::Inline { .. } | Tier::Hub { .. } => {
+            Tier::Hub { .. } => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node));
+                self.shrink_hub(store, scratch, hint);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_took_all(store, old(store), node, *self, width, Seq::empty());
+                }
+                return;
+            }
+            Tier::Inline { .. } => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_kept(store, node, width);

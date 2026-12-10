@@ -520,4 +520,46 @@ pub(in crate::bucket) proof fn lemma_spot_kept<M>(after: &Store<M>, before: &Sto
     }
 }
 
+/// A leaf a right hub lists, whose bytes are all kept, it lists still.
+pub(in crate::bucket) proof fn lemma_leads_kept<M>(after: &Store<M>, before: &Store<M>, head: Head, at: (u64, u32), width: int)
+    requires
+        hub_held(before, head, width),
+        head.tier matches Tier::Hub { directory: top, .. } && leads_to(before, top as int, at.0, at.1),
+        forall|x: nat| #[trigger] hub_set(before, head).contains(x)
+            ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
+    ensures
+        head.tier matches Tier::Hub { directory: top, .. } && leads_to(after, top as int, at.0, at.1),
+{
+    lemma_hub_frame(after, before, head, width);
+    if let Tier::Hub { count, directory: t } = head.tier {
+        let top = t as int;
+        let pages = hub_pages(before, top);
+        lemma_pages_placed(before, top);
+        lemma_pages(before, top, count as int, width);
+        assert forall|i: int| 0 <= i < pages.len() implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
+            assert forall|a: nat| pages[i] <= a < pages[i] + PAGE implies #[trigger] pages_set(pages).contains(a) by {
+                assert(in_pages(pages, a as int));
+            }
+            assert forall|x: nat| #[trigger] pages_set(pages).contains(x)
+                implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
+                assert(hub_set(before, head).contains(x));
+            }
+            lemma_set_kept(after, before, pages_set(pages), pages[i]);
+        }
+        spine::lemma_hub_kept(after, before, (top, count as int, width));
+        let p = lemma_path_of(before, top, at.0, at.1);
+        lemma_path(before, top, count as int, width, p);
+        let r = path_r(before, top, p);
+        lemma_tables(before, top, count as int, width);
+        lemma_directory(before, top, count as int, width, r);
+        assert(pages[dir_at(before, top, r)] == directory_of(before, top, r));
+        lemma_directory_kept(after, before, directory_of(before, top, r));
+        if p.root is Some {
+            assert(word_of(after, roots(before, top)[path_u(p)]) == word_of(before, roots(before, top)[path_u(p)]));
+        }
+        assert(path_ok(after, top, p));
+        lemma_leads_to(after, top, p);
+    }
+}
+
 } // verus!

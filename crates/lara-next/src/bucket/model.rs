@@ -5,8 +5,8 @@
 use super::array::{array_edges, array_ok, extent_set, lemma_array_frame};
 use super::head::FULL;
 use super::hub::{
-    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_owned,
-    lemma_hub_wide, lemma_spot_in, lemma_spot_kept, spot_edge,
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, leads_to, lemma_hub_frame,
+    lemma_hub_owned, lemma_hub_wide, lemma_spot_in, lemma_spot_kept, spot_edge,
 };
 use super::{
     Bucket, Held, Place, Slot, Spot, Tier, changed, in_place, kept_but, lemma_changed,
@@ -710,6 +710,30 @@ impl Bucket {
         ensures
             self.took(after, before, node, was, width, edge) == took_edge(after, before, node, (self, was), width, edge),
     {
+    }
+
+    /// For a hub, the leaf of `spot` is one its directories still list.
+    pub(crate) closed spec fn lists<M>(self, store: &Store<M>, spot: Spot) -> bool {
+        self.head_of().tier matches Tier::Hub { directory: top, .. } ==> (spot matches Spot::Leaf { directory, entry, .. }
+            && leads_to(store, top as int, directory, entry))
+    }
+
+    /// What [`Self::lists`] is.
+    pub(in crate::bucket) proof fn lemma_lists<M>(self, store: &Store<M>, spot: Spot)
+        ensures
+            self.lists(store, spot) == (self.head_of().tier matches Tier::Hub { directory: top, .. }
+                ==> (spot matches Spot::Leaf { directory, entry, .. } && leads_to(store, top as int, directory, entry))),
+    {
+    }
+
+    /// A bucket lists the leaf of a spot in it.
+    pub(crate) proof fn lemma_spot_lists<M>(self, store: &Store<M>, spot: Spot, width: Width)
+        requires
+            self.spot_in(store, spot, width),
+        ensures
+            self.lists(store, spot),
+    {
+        self.lemma_model(store, 0, width);
     }
 
     /// What [`Self::took_all`] is.
