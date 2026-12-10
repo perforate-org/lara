@@ -414,4 +414,5 @@ mod labels;
 mod node_labels;
 mod order;
 mod postings;
+mod shrink;
 mod undirected;

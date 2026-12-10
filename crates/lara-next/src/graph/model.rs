@@ -2040,6 +2040,27 @@ proof fn lemma_add_add(a: Multiset<Edge>, b: Multiset<Edge>, c: Multiset<Edge>, 
     assert(a =~= b.add(d));
 }
 
+/// Changing node `n`'s head `i` to one of the same key keeps the heads labeled and their keys.
+pub(super) proof fn lemma_edit_keys(labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, h: Head)
+    requires
+        labeled(labels, heads),
+        is_at(heads, n, i),
+        h.spec_key() == heads[n][i].spec_key(),
+    ensures
+        labeled(labels, edit(heads, n, i, h)),
+        forall|m: int, k: Key| #[trigger] has_key(edit(heads, n, i, h), m, k) ==> has_key(heads, m, k),
+{
+    let hs = edit(heads, n, i, h);
+    assert forall|m: int, j: int| is_at(hs, m, j) implies #[trigger] labels.used(hs[m][j].spec_key().label_of()) by {
+        assert(is_at(heads, m, j));
+        assert(hs[m][j].spec_key() == heads[m][j].spec_key());
+    }
+    assert forall|m: int, k: Key| #[trigger] has_key(hs, m, k) implies has_key(heads, m, k) by {
+        let j = choose|j: int| is_at(hs, m, j) && #[trigger] hs[m][j].spec_key() == k;
+        assert(is_at(heads, m, j) && heads[m][j].spec_key() == k);
+    }
+}
+
 /// What regrowing node `n`'s bucket `i` into `b` keeps: the graph sound, `b` there with its key,
 /// the other buckets as they were, the records and the other nodes' places and marks.
 pub(super) open spec fn regrown_at<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket) -> bool {

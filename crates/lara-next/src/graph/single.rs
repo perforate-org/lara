@@ -3,6 +3,8 @@
 
 #[cfg(verus_keep_ghost)]
 use super::model::*;
+#[cfg(verus_keep_ghost)]
+use super::shrink::lemma_kept_all;
 use super::{Change, Graph};
 use crate::bucket::{Bucket, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
@@ -575,8 +577,7 @@ impl<M: Memory> Graph<M> {
         edit: (&mut [u8], Change<'_>),
         d: Direction,
     ) -> bool {
-        let (source, label, target) = ends;
-        let (was, change) = edit;
+        let ((source, label, target), (was, change)) = (ends, edit);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = source.number() as int;
@@ -588,7 +589,6 @@ impl<M: Memory> Graph<M> {
             NodeId::lemma_numbered(source, target);
             let ghost h0 = self.heads@;
             let ghost s0 = self.store;
-            let ghost u = Direction::Undirected;
         }
         let Some((out, spot)) = self.find_near(source, label, target, d) else {
             return false;
@@ -614,7 +614,10 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
-        self.apply(out, spot, change);
+        let out = self.apply(out, spot, change);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
+        self.settle_removed(out, change);
         if matches!(d, Direction::Undirected) && source.index() == target.index() {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -624,13 +627,9 @@ impl<M: Memory> Graph<M> {
             return true;
         }
         #[cfg(verus_keep_ghost)]
-        proof! {
+        proof_decl! {
             assert(half(&self.store, &self.labels, self.heads@, kin.direction_of()).count(y) > 0);
             lemma_half_has(&self.store, &self.labels, self.heads@, t, kin, (source.number(), was@));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost h1 = self.heads@;
             let ghost s1 = self.store;
         }
         let Some(into) = self.bucket(target, Key::new(label, d.opposite())) else {
@@ -660,12 +659,15 @@ impl<M: Memory> Graph<M> {
         proof! {
             let e2 = into.edge_in(&self.store, spot, width);
             assert(edge_of(t, kin, e2) == y);
-            assert(edge_opt(t, kin, change.after_of(e2)) == if d == u { mirror_opt(change.after(x)) } else { change.after(x) });
+            assert(edge_opt(t, kin, change.after_of(e2)) == if d == Direction::Undirected { mirror_opt(change.after(x)) } else { change.after(x) });
             assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
-        self.apply(into, spot, change);
+        let into = self.apply(into, spot, change);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
+        self.settle_removed(into, change);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
@@ -674,6 +676,45 @@ impl<M: Memory> Graph<M> {
             self.lemma_edited(old(self), x, change.after(x), d);
         }
         true
+    }
+
+    /// Moves `bucket`, node `node`'s of `key`, to a smaller place if `change` removed an edge
+    /// and left it far from full ([`Self::settle_at`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(key): Ghost<Key>, Ghost(keep): Ghost<(int, Key, Spot)>
+        requires
+            sound(&old(self).store, &old(self).labels, old(self).heads@),
+            old(self).scratch.ready(),
+            labeled(&old(self).labels, old(self).heads@),
+            has_key(old(self).heads@, node, key),
+            bucket == bucket_at(&old(self).store, old(self).heads@, node, key_at(old(self).heads@, node, key)),
+            change.fits(old(self).labels.width_of(key.label_of())),
+        ensures
+            final(self).spills == old(self).spills,
+            final(self).postings == old(self).postings,
+            sound(&final(self).store, &final(self).labels, final(self).heads@),
+            final(self).scratch.ready(),
+            final(self).labels == old(self).labels,
+            final(self).store.id() == old(self).store.id(),
+            labeled(&final(self).labels, final(self).heads@),
+            forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
+                == half(&old(self).store, &old(self).labels, old(self).heads@, d),
+            marks_kept(&final(self).store, &old(self).store),
+            final(self).store.nodes() == old(self).store.nodes(),
+            has_key(final(self).heads@, node, key),
+            kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
+    ))]
+    #[inline]
+    fn settle_removed(&mut self, bucket: Bucket, change: Change<'_>) {
+        if let Change::Remove(width) = change {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(key), Ghost(keep));
+            self.settle_at(bucket, width);
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_kept_all(&self.store, &self.labels, self.heads@, (node, key), keep);
+            }
+        }
     }
 
     /// The bucket of `label` in `d` at `source` and the spot of an edge to `target` in it, if
