@@ -1777,6 +1777,8 @@ mod adjacency;
 #[cfg(verus_keep_ghost)]
 mod model;
 mod node_labels;
+#[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
+pub mod petgraph;
 mod remove;
 mod single;
 #[cfg(test)]

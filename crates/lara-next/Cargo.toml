@@ -19,6 +19,8 @@ default = ["std"]
 std = []
 # A memory that maps a file (`MmapMemory`), through memmap2.
 mmap = ["std", "dep:memmap2"]
+# Views of a label's edges as petgraph graphs, for petgraph's algorithms.
+petgraph = ["dep:petgraph"]
 # Every ic-stable-structures memory is a lara-next memory.
 ic-stable-structures = ["dep:ic-stable-structures"]
 # Verification builds only (`just verus-next`): the real Verus macros and vstd.
@@ -29,7 +31,11 @@ verus = ["dep:vstd", "lara-graph/verus"]
 lara-graph = { path = "../lara-graph" }
 ic-stable-structures = { version = "0.7", optional = true }
 memmap2 = { version = "0.9", optional = true }
+petgraph = { version = "0.8", optional = true, default-features = false }
 vstd = { version = "=0.0.0-2026-10-18-0147", optional = true, default-features = false, features = ["alloc"] }
 
 [package.metadata.verus]
 verify = true
+
+[dev-dependencies]
+petgraph = "0.8"
