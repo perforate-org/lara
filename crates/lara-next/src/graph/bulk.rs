@@ -3,8 +3,6 @@
 
 use super::Graph;
 #[cfg(verus_keep_ghost)]
-use super::batch::lemma_grown;
-#[cfg(verus_keep_ghost)]
 use super::model::Edge as Link;
 #[cfg(verus_keep_ghost)]
 use super::model::*;
@@ -21,6 +19,8 @@ use crate::record::{Record, rank};
 #[cfg(verus_keep_ghost)]
 use crate::record::{lemma_rank_unique, made_as, places, rank_of, room_of};
 use crate::store::MAX_PAGES;
+#[cfg(verus_keep_ghost)]
+use batch::lemma_grown;
 
 use crate::graph::count::Tally;
 #[cfg(verus_keep_ghost)]
@@ -34,6 +34,7 @@ use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod batch;
 #[cfg(verus_keep_ghost)]
 mod loaded;
 #[cfg(verus_keep_ghost)]

@@ -95,6 +95,8 @@ pub use graph::Graph;
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]
 pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};
+#[cfg(not(verus_keep_ghost))]
+pub use graph::{Relation, Value};
 /// The specification of counting edges.
 #[cfg(verus_keep_ghost)]
 pub use graph::{looped, loops, pairs};
