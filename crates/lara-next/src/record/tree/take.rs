@@ -2,8 +2,10 @@
 
 use super::super::extent::{close, rank_at};
 #[cfg(verus_keep_ghost)]
-use super::taken::{lemma_drop_leaf, lemma_take_in, shrank_tree, taken_at};
-use super::{ENTRY, Entry, Tree, put_leaf};
+use super::merged::{lemma_merged, merged_dir};
+#[cfg(verus_keep_ghost)]
+use super::taken::{lemma_drop_leaf, lemma_shrank_trans, lemma_take_in, shrank_tree, taken_at};
+use super::{ENTRY, Entry, Leaf, Tree, leaf, put_leaf};
 #[cfg(verus_keep_ghost)]
 use super::{
     LEAVES, dir_bytes, holds, in_leaves, in_tree, is_entry, leaf_base, leaf_count, leaf_heads,
@@ -12,14 +14,14 @@ use super::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{FULL, Head, Slot};
-use crate::record::STRIDE;
+use crate::record::{MOST, STRIDE};
 #[cfg(verus_keep_ghost)]
-use crate::record::{MOST, entries, lemma_entries_moved, lemma_rank_at, rank_of};
+use crate::record::{entries, lemma_entries_moved, lemma_rank_at, rank_of};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{PAGE, bytes_of};
+use crate::store::{PAGE, bytes_of, lemma_inside};
 use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -73,7 +75,18 @@ pub(in crate::record) fn take<M: Memory>(
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
         take_in(store, tree, at, i);
-        return Some(leaves);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = *store;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads.remove(p)));
+        let n = pair_up(store, tree, at.k);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_shrank_trans(store, &s1, old(store), dir as int, (leaves as int, leaves as int, n as int));
+        }
+        return Some(n);
     }
     if leaves < 2 {
         return None;
@@ -285,4 +298,194 @@ fn close_entry<M: Memory>(store: &mut Store<M>, dir: u64, leaves: u16, at: u16) 
             assert(window(d1, 8 * m + 4, 4) =~= window(d0, 8 * (m + 1) + 4, 4));
         }
     }
+}
+
+/// Merges leaf `k` of `tree`, once it holds a quarter of a leaf or less, with the next leaf or
+/// else the one before, when the two fit in half a leaf; returns how many leaves the tree has
+/// then.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+    requires
+        old(store).wf(),
+        holds(old(store), tree.dir as int, tree.leaves as int, heads),
+        k < tree.leaves,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() >= old(store).spare(),
+        final(store).nodes() == old(store).nodes(),
+        forall|j: int| #[trigger] final(store).spec_record_at(j) == old(store).spec_record_at(j),
+        forall|j: int| #[trigger] final(store).record_bytes(j) == old(store).record_bytes(j),
+        r == tree.leaves || r + 1 == tree.leaves,
+        holds(final(store), tree.dir as int, r as int, heads),
+        shrank_tree(final(store), old(store), tree.dir as int, tree.leaves as int, r as int),
+))]
+fn pair_up<M: Memory>(store: &mut Store<M>, tree: Tree, k: u16) -> u16 {
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(heads));
+    let paired = partner(store, tree, k);
+    let Some((left, right)) = paired else {
+        return tree.leaves;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(heads));
+    let merged = merge(store, tree, left, right);
+    if merged { tree.leaves - 1 } else { tree.leaves }
+}
+
+/// The two neighbouring leaves of `tree` to merge for leaf `k`, if any: `k` and the next one or
+/// else the one before and `k`, once `k` holds a quarter of a leaf or less and the two fit in
+/// half a leaf.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+    requires
+        store.wf(),
+        holds(store, tree.dir as int, tree.leaves as int, heads),
+        k < tree.leaves,
+    ensures
+        r matches Some((left, right)) ==> left.k + 1 < tree.leaves
+            && is_entry(left.leaf, dir_bytes(store.owned(), tree.dir as int), left.k as int)
+            && is_entry(right, dir_bytes(store.owned(), tree.dir as int), left.k + 1)
+            && left.leaf.count + right.count <= MOST,
+))]
+fn partner<M: Memory>(store: &Store<M>, tree: Tree, k: u16) -> Option<(Entry, Leaf)> {
+    let (dir, leaves) = (tree.dir, tree.leaves);
+    let here = leaf(store, dir, k);
+    if leaves < 2 || here.count > MOST / 4 {
+        return None;
+    }
+    let half = u16::from(MOST / 2);
+    if k + 1 < leaves {
+        let right = leaf(store, dir, k + 1);
+        if u16::from(here.count) + u16::from(right.count) <= half {
+            return Some((Entry { k, leaf: here }, right));
+        }
+    }
+    if k == 0 {
+        return None;
+    }
+    let left = leaf(store, dir, k - 1);
+    if u16::from(left.count) + u16::from(here.count) <= half {
+        Some((
+            Entry {
+                k: k - 1,
+                leaf: left,
+            },
+            here,
+        ))
+    } else {
+        None
+    }
+}
+
+/// Copies the heads of leaf `right`, the one after `left` in `tree`, onto the end of `left`, and
+/// drops `right`; returns whether it did.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+    requires
+        old(store).wf(),
+        holds(old(store), tree.dir as int, tree.leaves as int, heads),
+        left.k + 1 < tree.leaves,
+        is_entry(left.leaf, dir_bytes(old(store).owned(), tree.dir as int), left.k as int),
+        is_entry(right, dir_bytes(old(store).owned(), tree.dir as int), left.k + 1),
+        left.leaf.count + right.count <= MOST,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() >= old(store).spare(),
+        final(store).nodes() == old(store).nodes(),
+        forall|j: int| #[trigger] final(store).spec_record_at(j) == old(store).spec_record_at(j),
+        forall|j: int| #[trigger] final(store).record_bytes(j) == old(store).record_bytes(j),
+        r ==> holds(final(store), tree.dir as int, tree.leaves - 1, heads)
+            && shrank_tree(final(store), old(store), tree.dir as int, tree.leaves as int, tree.leaves - 1),
+        !r ==> *final(store) == *old(store),
+))]
+fn merge<M: Memory>(store: &mut Store<M>, tree: Tree, left: Entry, right: Leaf) -> bool {
+    let (dir, leaves, k) = (tree.dir, tree.leaves, left.k);
+    let mut bytes = [0; 4096];
+    let Some(used) = bytes.get_mut(..usize::from(right.count) * 24) else {
+        return false;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s0 = *store;
+        let ghost d0 = dir_bytes(s0.owned(), dir as int);
+        let ghost (cl, cr) = (left.leaf.count as int, right.count as int);
+        lemma_leaf_base(d0, k as int);
+        lemma_leaf_base(d0, k + 1);
+        lemma_in_page(MOST as int);
+        lemma_in_page(cl + cr);
+        assert(1 <= cl && 1 <= cr);
+        assert(crate::store::owned(s0.owned(), right.base as int, PAGE as int));
+        assert(crate::store::owned(s0.owned(), left.leaf.base as int, PAGE as int));
+        assert(right.base != left.leaf.base);
+        lemma_pages_apart(right.base as int, left.leaf.base as int);
+        lemma_pages_apart(left.leaf.base as int, dir as int);
+        assert(STRIDE * cl + STRIDE * cr == STRIDE * (cl + cr)) by (nonlinear_arith);
+        assert forall|a: nat| right.base <= a < right.base + PAGE implies #[trigger] s0.owned().dom().contains(a) by {}
+        assert forall|a: nat| left.leaf.base <= a < left.leaf.base + PAGE implies #[trigger] s0.owned().dom().contains(a) by {}
+    }
+    store.read(right.base, used);
+    let to = left.leaf.base + u64::from(left.leaf.count) * STRIDE;
+    store.write(to, used);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s1 = *store;
+        let ghost n = STRIDE * cr;
+        lemma_inside(s0.owned(), to as int, used@, 0, n);
+        assert(used@.subrange(0, n) =~= used@);
+        lemma_entries_moved(s1.owned(), s0.owned(), to as int, right.base as int, cr);
+        assert forall|j: int| 0 <= j < cr implies #[trigger] bytes_of(s1.owned(), (left.leaf.base + STRIDE * (cl + j)) as nat, FULL as nat)
+            == bytes_of(s0.owned(), (right.base + STRIDE * j) as nat, FULL as nat) by {
+            assert(left.leaf.base + STRIDE * (cl + j) == to + STRIDE * j) by (nonlinear_arith)
+                requires to == left.leaf.base + STRIDE * cl;
+        }
+        assert forall|a: nat| dir <= a < dir + PAGE implies #[trigger] s1.owned().contains_key(a) && s1.owned()[a] == s0.owned()[a] by {
+            assert(crate::store::owned(s0.owned(), dir as int, PAGE as int));
+            assert(s0.owned().dom().contains(a));
+        }
+        lemma_dir_kept(s1.owned(), s0.owned(), dir as int);
+        lemma_page_number(left.leaf.base as int);
+        let ghost w = leaf_word(d0, k as int);
+        assert(w & 0xFF_FFFF < 0x100_0000) by (bit_vector);
+    }
+    put_leaf(
+        store,
+        dir,
+        k,
+        Leaf {
+            rank: left.leaf.rank,
+            count: left.leaf.count + right.count,
+            base: left.leaf.base,
+        },
+    );
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s2 = *store;
+        let ghost d2 = dir_bytes(s2.owned(), dir as int);
+    }
+    close_entry(store, dir, leaves, k + 1);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost s3 = *store;
+        let ghost d3 = dir_bytes(s3.owned(), dir as int);
+        assert(merged_dir(d3, d0, k as int, leaves as int, (cl, cr))) by {
+            assert forall|m: int| 0 <= m < k implies #[trigger] same_leaf(d3, m, d0, m) by {
+                assert(same_leaf(d3, m, d2, m));
+                assert(same_leaf(d2, m, d0, m));
+            }
+            assert(same_leaf(d3, k as int, d2, k as int));
+            assert forall|m: int| k < m < leaves - 1 implies #[trigger] same_leaf(d3, m, d0, m + 1) by {
+                assert(same_leaf(d3, m, d2, m + 1));
+                assert(same_leaf(d2, m + 1, d0, m + 1));
+            }
+        }
+        assert forall|a: nat| s1.owned().contains_key(a) && !(dir <= a < dir + PAGE) implies #[trigger] s3.owned()[a] == s1.owned()[a] by {}
+    }
+    store.give(Class::page(), right.base);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_merged(&s0, &s1, &s3, store, (dir as int, leaves as int, k as int), heads);
+    }
+    true
 }

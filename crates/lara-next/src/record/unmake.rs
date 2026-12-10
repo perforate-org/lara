@@ -1,6 +1,7 @@
 //! Unmaking a bucket: the head of an emptied bucket leaves the record, which shrinks to the
 //! shape that holds the heads left.
 
+mod lessen;
 mod tree;
 
 use super::make::put_head;
@@ -43,7 +44,7 @@ pub(crate) open spec fn unmade<M>(after: &Store<M>, before: &Store<M>, labels: &
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.nodes() == before.nodes()
-    &&& after.spare() >= before.spare()
+    &&& after.spare() + 1 >= before.spare()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
     &&& forall|i: int| 0 <= i < before.nodes() && i != node ==> #[trigger] after.record_bytes(i) == before.record_bytes(i)
     &&& after.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
@@ -157,6 +158,57 @@ pub(crate) proof fn lemma_unlisted<M>(after: &Store<M>, mid: &Store<M>, before: 
         }
     }
     assert(fresh_list(after.owned(), after.record_bytes(node), before.owned(), rb));
+}
+
+/// A node that dropped head `at.0` (`before` to `mid`), its list then moved whole (`mid` to
+/// `after`), dropped it.
+proof fn lemma_unmade_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, at: (int, Seq<Head>))
+    requires
+        unmade(mid, before, labels, node, heads, at.0),
+        unmade_as(mid, before, labels, node, heads, at),
+        mid.spare() >= before.spare(),
+        mid.owned().dom() == before.owned().dom(),
+        0 <= node < before.nodes(),
+        shape_of(before.record_bytes(node)) == LIST,
+        !is_tree(before.record_bytes(node)),
+        shape_of(mid.record_bytes(node)) == LIST,
+        !is_tree(mid.record_bytes(node)),
+        base_of(mid.record_bytes(node)) == base_of(before.record_bytes(node)),
+        mid.record_bytes(node)[2] == before.record_bytes(node)[2],
+        after.wf(),
+        after.id() == mid.id(),
+        after.nodes() == mid.nodes(),
+        after.spare() + 1 >= mid.spare(),
+        forall|i: int| #[trigger] after.spec_record_at(i) == mid.spec_record_at(i),
+        forall|i: int| 0 <= i < mid.nodes() && i != node ==> #[trigger] after.record_bytes(i) == mid.record_bytes(i),
+        after.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
+            == mid.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int),
+        tidy(after, labels, node, at.1),
+        contents(after, labels, node, at.1) == contents(mid, labels, node, at.1),
+        kept_apart(after.owned(), mid.owned(), mid.record_bytes(node)),
+        fresh_list(after.owned(), after.record_bytes(node), mid.owned(), mid.record_bytes(node)),
+    ensures
+        unmade(after, before, labels, node, heads, at.0),
+{
+    let rb = before.record_bytes(node);
+    let r1 = mid.record_bytes(node);
+    let r2 = after.record_bytes(node);
+    assert(kept_apart(after.owned(), before.owned(), rb)) by {
+        assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_list(before.owned(), rb, a as int)
+            implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+            assert(mid.owned().contains_key(a) && mid.owned()[a] == before.owned()[a]);
+            assert(!in_list(mid.owned(), r1, a as int));
+        }
+    }
+    assert(fresh_list(after.owned(), r2, before.owned(), rb)) by {
+        assert forall|a: int| #[trigger] in_list(after.owned(), r2, a)
+            implies in_list(before.owned(), rb, a) || !before.owned().contains_key(a as nat) by {
+            if in_list(mid.owned(), r1, a) {
+                assert(in_list(before.owned(), rb, a));
+            }
+        }
+    }
+    assert(unmade_as(after, before, labels, node, heads, at));
 }
 
 } // verus!
@@ -359,6 +411,7 @@ impl Record {
             shape_of(self.bytes@) == LIST,
             !is_tree(self.bytes@),
             list.0 as int == len_of(self.bytes@),
+            list.1 == self.bytes@[2],
             list.2 as int == base_of(self.bytes@),
             0 <= p < heads.len(),
             heads.len() > 2,
@@ -367,10 +420,6 @@ impl Record {
         ensures
             unmade(final(store), old(store), labels, self.node_of(), heads, p),
     ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(unused_variables, reason = "the labels are for the proofs")
-    )]
     fn close_list<M: Memory>(
         &self,
         store: &mut Store<M>,
@@ -452,6 +501,28 @@ impl Record {
             }
             assert(fresh_list(store.owned(), after, before.owned(), rb));
             assert(unmade_as(store, &before, labels, node, heads, (p, heads.remove(p))));
+        }
+        let closed = Record {
+            at: self.at,
+            bytes,
+            #[cfg(verus_keep_ghost)]
+            node: self.node,
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = *store;
+            let ghost later = heads.remove(p);
+            let ghost r1 = s1.record_bytes(node);
+            assert(closed.read_from(store));
+            assert(closed.bytes@[2] == r1[2] && closed.bytes@[1] == r1[1]);
+            assert(window(closed.bytes@, 8, 8) =~= window(r1, 8, 8));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(later));
+        closed.lessen(store, labels, (list.0 - 1, list.1, list.2));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_unmade_then(store, &s1, &before, labels, node, heads, (p, later));
         }
     }
 

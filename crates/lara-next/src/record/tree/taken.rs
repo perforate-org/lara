@@ -230,6 +230,26 @@ pub(crate) open spec fn shrank_tree<M>(after: &Store<M>, before: &Store<M>, dir:
     &&& forall|a: int| #[trigger] in_tree(after.owned(), dir, n, a) ==> in_tree(before.owned(), dir, leaves, a)
 }
 
+/// A tree that shrank twice shrank once.
+pub(crate) proof fn lemma_shrank_trans<M>(s2: &Store<M>, s1: &Store<M>, s0: &Store<M>, dir: int, n: (int, int, int))
+    requires
+        shrank_tree(s1, s0, dir, n.0, n.1),
+        shrank_tree(s2, s1, dir, n.1, n.2),
+    ensures
+        shrank_tree(s2, s0, dir, n.0, n.2),
+{
+    assert forall|a: nat| #[trigger] s0.owned().contains_key(a) && !in_tree(s0.owned(), dir, n.0, a as int)
+        implies s2.owned().contains_key(a) && s2.owned()[a] == s0.owned()[a] by {
+        assert(s1.owned().contains_key(a));
+        if in_tree(s1.owned(), dir, n.1, a as int) {
+            assert(in_tree(s0.owned(), dir, n.0, a as int));
+        }
+    }
+    assert forall|a: int| #[trigger] in_tree(s2.owned(), dir, n.2, a) implies in_tree(s0.owned(), dir, n.0, a) by {
+        assert(in_tree(s1.owned(), dir, n.1, a));
+    }
+}
+
 /// The leaf of the directory before leaf `k` went that leaf `m` is after.
 pub(crate) open spec fn up(k: int, m: int) -> int {
     if m < k { m } else { m + 1 }

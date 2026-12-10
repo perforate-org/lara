@@ -7,6 +7,8 @@
 #[cfg(verus_keep_ghost)]
 mod grow;
 #[cfg(verus_keep_ghost)]
+mod merged;
+#[cfg(verus_keep_ghost)]
 mod model;
 #[cfg(verus_keep_ghost)]
 mod node;

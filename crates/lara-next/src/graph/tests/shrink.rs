@@ -361,3 +361,91 @@ fn small_trees_go_back_to_lists() {
         }
     }
 }
+
+/// Nodes whose lists empty down to a quarter move them to smaller extents: what they give is taken
+/// again by other nodes' lists as they grow.
+#[test]
+fn shrinking_lists_move_to_smaller_extents() {
+    const PAIRS: u32 = 200;
+    let (mut g, memory) = watched();
+    for _ in 0..4 * PAIRS {
+        g.add_node().unwrap();
+    }
+    let pair = |i: u32| (node(2 * i), node(2 * i + 1));
+    for i in 0..PAIRS {
+        let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
+        for l in 2..170 {
+            g.add_edge(a, label(l), b).unwrap();
+        }
+        for l in 2..12 {
+            g.add_edge(c, label(l), d).unwrap();
+        }
+    }
+    for i in 0..PAIRS {
+        let (a, b) = pair(i);
+        for l in 12..170 {
+            assert!(g.remove_edge(a, label(l), b));
+        }
+    }
+    let before = memory.size();
+    for i in 0..PAIRS {
+        let (c, d) = pair(PAIRS + i);
+        for l in 12..40 {
+            g.add_edge(c, label(l), d).unwrap();
+        }
+    }
+    assert_eq!(memory.size(), before);
+    for i in 0..PAIRS {
+        let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
+        for l in 2..170 {
+            assert_eq!(g.contains_edge(a, label(l), b), l < 12);
+            assert_eq!(g.contains_edge(c, label(l), d), l < 40);
+        }
+    }
+}
+
+/// Nodes whose trees' leaves empty to a quarter merge them with their neighbours and give the
+/// pages back, until a tree folds into a list: other nodes' trees grow on the pages.
+#[test]
+fn sparse_leaves_merge() {
+    const PAIRS: u32 = 100;
+    let (mut g, memory) = watched();
+    for _ in 0..4 * PAIRS {
+        g.add_node().unwrap();
+    }
+    let pair = |i: u32| (node(2 * i), node(2 * i + 1));
+    // Four full leaves each, and full lists.
+    for i in 0..PAIRS {
+        let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
+        for l in 2..682 {
+            g.add_edge(a, label(l), b).unwrap();
+        }
+        for l in 2..172 {
+            g.add_edge(c, label(l), d).unwrap();
+        }
+    }
+    // Every leaf keeps a sixth.
+    for i in 0..PAIRS {
+        let (a, b) = pair(i);
+        for l in 2..682 {
+            if l % 6 != 0 {
+                assert!(g.remove_edge(a, label(l), b));
+            }
+        }
+    }
+    let before = memory.size();
+    for i in 0..PAIRS {
+        let (c, d) = pair(PAIRS + i);
+        for l in 172..300 {
+            g.add_edge(c, label(l), d).unwrap();
+        }
+    }
+    assert_eq!(memory.size(), before);
+    for i in 0..PAIRS {
+        let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
+        for l in 2..682 {
+            assert_eq!(g.contains_edge(a, label(l), b), l % 6 == 0);
+            assert_eq!(g.contains_edge(c, label(l), d), l < 300);
+        }
+    }
+}
