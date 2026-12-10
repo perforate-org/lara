@@ -1034,6 +1034,7 @@ impl<M: Memory> Graph<M> {
         &&& self.scratch.ready()
         &&& self.spills == before.spills
         &&& self.postings == before.postings
+        &&& self.columns == before.columns
         &&& self.store.id() == before.store.id()
         &&& self.store.nodes() == before.store.nodes()
         &&& forall|l: Label| #[trigger] self.labels.width_of(l) == before.labels.width_of(l)

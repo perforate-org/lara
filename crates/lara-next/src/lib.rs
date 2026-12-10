@@ -115,6 +115,7 @@ pub use graph::{Relation, Value};
 #[cfg(verus_keep_ghost)]
 pub use graph::{looped, loops, pairs};
 pub use neighbors::{IntoNeighbors, Neighbors, NeighborsIter};
+pub use node::columns::{Column, MAX_COLUMN_WIDTH};
 pub use node::label::NodeLabel;
 /// The specifications of a node's labels.
 #[cfg(verus_keep_ghost)]

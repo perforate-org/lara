@@ -1,0 +1,802 @@
+//! Node columns: for each column, one value of a fixed width for some of the nodes.
+//!
+//! Node ids are cut into blocks of 256 (`n / 256`); a column keeps, for each block that has any
+//! of its values, a body: a bitmap of the block's nodes that have one, then a value's room for
+//! each of the block's nodes. Every page and extent is held aside, outside the bytes the graph's
+//! records own; the graph names the root in the store's header when it saves itself.
+//!
+//! ```text
+//! root page        256 directory page ids (u32), one per 256 columns; 0 where none is
+//! directory page   256 cells of 16 bytes: width (u32, 0 while undeclared), index page id (u32)
+//! index page       1024 table page ids (u32), one per 512 blocks
+//! table page       512 entries (u64), one per block: its body's offset plus its class, 0 where
+//!                  none is
+//! body             32 bytes of bitmap, bit `x % 8` of byte `x / 8` set where node offset `x`
+//!                  has a value, then 256 values of the column's width
+//! ```
+
+mod visit;
+mod write;
+
+#[cfg(verus_keep_ghost)]
+use crate::node::aside::{bit_in, u32_in, u64_in};
+#[cfg(verus_keep_ghost)]
+use crate::node::postings::page_at;
+#[cfg(verus_keep_ghost)]
+use crate::store::le::window;
+use crate::store::memory::Memory;
+#[cfg(verus_keep_ghost)]
+use crate::store::{PAGE, SLAB_CLASSES, Span, size_of};
+use crate::store::{Store, le};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
+
+numbered!(
+    /// A column of node values: one value of a fixed width for some of the nodes.
+    Column,
+    "column"
+);
+
+/// The widest value a column holds, in bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub const MAX_COLUMN_WIDTH: u8 = 8;
+
+/// Columns per directory page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const CELLS: u64 = 256;
+
+/// Nodes per block.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const BLOCK: u64 = 256;
+
+/// Blocks per table page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const ENTRIES: u64 = 512;
+
+/// Bytes of a body's bitmap.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const BITMAP: u64 = 32;
+
+/// Where a node's value would sit: its column, the column's directory page, width and index
+/// page, and the node's block and offset there.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+struct Slot {
+    /// The column.
+    column: u16,
+    /// The column's directory page.
+    dir: u32,
+    /// The width of the column's values.
+    width: u64,
+    /// The column's index page, or 0 while none is.
+    index: u32,
+    /// The node's block.
+    block: u64,
+    /// The node's offset within its block.
+    offset: u64,
+}
+
+/// The columns of a graph.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Columns {
+    /// The root page's offset, or 0 while no column is declared.
+    root: u64,
+    /// The pages' tokens: the root (key -1), directories (`d`), index pages (`256 + c`) and
+    /// table pages (`0x2_0000 + 1024 c + t`).
+    #[cfg(verus_keep_ghost)]
+    pages: Tracked<Map<int, Span>>,
+    /// The bodies' tokens, by `0x8_0000 c + b`.
+    #[cfg(verus_keep_ghost)]
+    bodies: Tracked<Map<int, Span>>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Column {
+    /// Each column has its own number.
+    pub proof fn lemma_numbered(a: Self, b: Self)
+        ensures
+            a.number() == b.number() ==> a == b,
+    {
+    }
+}
+
+/// The key of column `c`'s index page.
+pub(crate) open spec fn index_key(c: int) -> int {
+    256 + c
+}
+
+/// The key of column `c`'s table page `t`.
+pub(crate) open spec fn table_key(c: int, t: int) -> int {
+    0x2_0000 + 1024 * c + t
+}
+
+/// The key of column `c`'s body of block `b`.
+pub(crate) open spec fn body_key(c: int, b: int) -> int {
+    0x8_0000 * c + b
+}
+
+/// The class of an entry's body.
+pub(crate) open spec fn class_of(e: u64) -> int {
+    (e % 16) as int
+}
+
+/// The offset of an entry's body.
+pub(crate) open spec fn at_of(e: u64) -> int {
+    e - e % 16
+}
+
+/// Where the value of node offset `x` of width `w` sits in a body.
+pub(crate) open spec fn value_at(w: int, x: int) -> int {
+    32 + x * w
+}
+
+/// Whether `bytes`, a body of values `w` wide, is as entry `e` says: an extent of `e`'s class,
+/// with room for 256 values.
+pub(crate) open spec fn body_as(e: u64, w: int, bytes: Seq<u8>) -> bool {
+    &&& 0 <= class_of(e) <= SLAB_CLASSES
+    &&& bytes.len() == size_of(class_of(e))
+    &&& 1 <= w <= 8
+    &&& 32 + 256 * w <= bytes.len()
+    &&& at_of(e) >= PAGE
+    &&& at_of(e) < 0x10_0000_0000_0000
+    &&& at_of(e) % 16 == 0
+    &&& class_of(e) == SLAB_CLASSES ==> at_of(e) % (PAGE as int) == 0
+}
+
+impl Columns {
+    /// The root page's bytes.
+    pub(crate) closed spec fn root_bytes(&self) -> Seq<u8> {
+        self.pages@[-1].bytes()
+    }
+
+    /// The page of directory `d`, or 0.
+    pub(crate) closed spec fn dir_id(&self, d: int) -> u32 {
+        if self.root == 0 { 0 } else { u32_in(self.root_bytes(), d) }
+    }
+
+    /// Column `c`'s cell's slot `k`: its width (0) or its index page (1).
+    pub(crate) closed spec fn cell(&self, c: int, k: int) -> u32 {
+        if self.dir_id(c / 256) == 0 { 0 } else { u32_in(self.pages@[c / 256].bytes(), 4 * (c % 256) + k) }
+    }
+
+    /// Column `c`'s width, or 0 while it is undeclared.
+    pub(crate) open spec fn width_of(&self, c: int) -> u32 {
+        self.cell(c, 0)
+    }
+
+    /// Column `c`'s index page, or 0.
+    pub(crate) open spec fn index_of(&self, c: int) -> u32 {
+        self.cell(c, 1)
+    }
+
+    /// Column `c`'s table page `t`, or 0.
+    pub(crate) closed spec fn table_of(&self, c: int, t: int) -> u32 {
+        if self.index_of(c) == 0 { 0 } else { u32_in(self.pages@[index_key(c)].bytes(), t) }
+    }
+
+    /// Column `c`'s entry for block `b`.
+    pub(crate) closed spec fn entry(&self, c: int, b: int) -> u64 {
+        let t = b / 512;
+        if self.table_of(c, t) == 0 { 0 } else { u64_in(self.pages@[table_key(c, t)].bytes(), b % 512) }
+    }
+
+    /// Column `c`'s body of block `b`, as its token holds it.
+    pub(crate) closed spec fn body(&self, c: int, b: int) -> Seq<u8> {
+        self.bodies@[body_key(c, b)].bytes()
+    }
+
+    /// Node `n`'s value in column `c`, if it has one.
+    pub(crate) closed spec fn value(&self, c: int, n: int) -> Option<Seq<u8>> {
+        let w = self.width_of(c) as int;
+        let (b, x) = (n / 256, n % 256);
+        if w == 0 || self.entry(c, b) == 0 || !bit_in(self.body(c, b), x) {
+            None
+        } else {
+            Some(self.body(c, b).subrange(value_at(w, x), value_at(w, x) + w))
+        }
+    }
+
+    /// The root page's offset, or 0.
+    pub(crate) closed spec fn root_of(&self) -> u64 {
+        self.root
+    }
+
+    /// The tokens of the pages and of the bodies.
+    pub(crate) closed spec fn parts(&self) -> (Map<int, Span>, Map<int, Span>) {
+        (self.pages@, self.bodies@)
+    }
+
+    /// Whether the root's token is held where the root is, of authority `id`.
+    closed spec fn root_ok(&self, id: Loc) -> bool {
+        self.root != 0 ==> {
+            &&& self.pages@.contains_key(-1)
+            &&& self.pages@[-1].id() == id
+            &&& self.pages@[-1].start() == self.root
+            &&& self.pages@[-1].bytes().len() == PAGE
+            &&& self.root % PAGE == 0
+            &&& self.root < 0x10_0000_0000_0000
+        }
+    }
+
+    /// Whether directory `d`'s token is held, if the root names it.
+    closed spec fn dir_ok(&self, id: Loc, d: int) -> bool {
+        self.dir_id(d) != 0 ==> self.pages@.contains_key(d) && page_at(self.pages@[d], id, self.dir_id(d))
+    }
+
+    /// Whether column `c`'s width is one a column has, and its index page's token is held, if
+    /// its cell names one: only a declared column has one.
+    closed spec fn index_ok(&self, id: Loc, c: int) -> bool {
+        &&& self.width_of(c) <= 8
+        &&& self.index_of(c) != 0 ==> {
+            &&& self.width_of(c) != 0
+            &&& self.pages@.contains_key(index_key(c))
+            &&& page_at(self.pages@[index_key(c)], id, self.index_of(c))
+        }
+    }
+
+    /// Whether column `c`'s table page `t`'s token is held, if its index page names it.
+    closed spec fn table_ok(&self, id: Loc, c: int, t: int) -> bool {
+        self.table_of(c, t) != 0 ==> self.pages@.contains_key(table_key(c, t))
+            && page_at(self.pages@[table_key(c, t)], id, self.table_of(c, t))
+    }
+
+    /// Whether every page the columns name is held, of authority `id`.
+    pub(crate) closed spec fn pages_ok(&self, id: Loc) -> bool {
+        &&& self.root_ok(id)
+        &&& forall|d: int| 0 <= d < 256 ==> #[trigger] self.dir_ok(id, d)
+        &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_ok(id, c)
+        &&& forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 ==> #[trigger] self.table_ok(id, c, t)
+    }
+
+    /// Whether column `c`'s body of block `b` is held where its entry says.
+    pub(crate) closed spec fn body_ok(&self, id: Loc, c: int, b: int) -> bool {
+        let e = self.entry(c, b);
+        e != 0 ==> {
+            &&& self.width_of(c) != 0
+            &&& self.bodies@.contains_key(body_key(c, b))
+            &&& self.bodies@[body_key(c, b)].id() == id
+            &&& self.bodies@[body_key(c, b)].start() == at_of(e)
+            &&& body_as(e, self.width_of(c) as int, self.body(c, b))
+        }
+    }
+
+    /// Every page and body the columns name is held, of authority `id`.
+    pub(crate) closed spec fn held(&self, id: Loc) -> bool {
+        &&& self.pages_ok(id)
+        &&& forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 ==> #[trigger] self.body_ok(id, c, b)
+    }
+
+    /// Every page and body the columns name is held, of the store's authority.
+    pub(crate) open spec fn wf<M>(&self, store: &Store<M>) -> bool {
+        self.held(store.id())
+    }
+
+    /// The columns say what `other`'s do: the same widths, and the same values of nodes a
+    /// column reaches.
+    pub(crate) open spec fn same_view(&self, other: &Self) -> bool {
+        &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == other.width_of(c)
+        &&& forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x800_0000 ==> #[trigger] self.value(c, n) == other.value(c, n)
+    }
+
+    /// `self` holds what `before` does past the cells, which are as they were but for widths
+    /// given to columns that had none and no index page: the same pages past the directories
+    /// and the same bodies.
+    proof fn lemma_above(&self, before: &Self, id: Loc)
+        requires
+            before.held(id),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, 1) == before.cell(c, 1),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, 0) == before.cell(c, 0)
+                || (before.cell(c, 0) == 0 && before.cell(c, 1) == 0 && self.cell(c, 0) <= 8),
+            forall|k: int| k >= 256 ==> #[trigger] self.pages@.contains_key(k) == before.pages@.contains_key(k)
+                && self.pages@[k] == before.pages@[k],
+            self.bodies@ == before.bodies@,
+        ensures
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_ok(id, c),
+            forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 ==> #[trigger] self.table_ok(id, c, t),
+            forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 ==> #[trigger] self.table_of(c, t) == before.table_of(c, t),
+            forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 ==> #[trigger] self.body_ok(id, c, b),
+            forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 ==> #[trigger] self.entry(c, b) == before.entry(c, b),
+            forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x800_0000 ==> #[trigger] self.value(c, n) == before.value(c, n),
+    {
+        assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.index_ok(id, c) by {
+            assert(before.index_ok(id, c));
+            assert(self.cell(c, 0) == before.cell(c, 0) || self.cell(c, 1) == 0);
+            assert(self.pages@.contains_key(index_key(c)) == before.pages@.contains_key(index_key(c)));
+            assert(self.pages@[index_key(c)] == before.pages@[index_key(c)]);
+        }
+        assert forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 implies #[trigger] self.table_of(c, t) == before.table_of(c, t) by {
+            assert(self.cell(c, 1) == before.cell(c, 1));
+            assert(self.pages@.contains_key(index_key(c)) == before.pages@.contains_key(index_key(c)));
+            assert(self.pages@[index_key(c)] == before.pages@[index_key(c)]);
+        }
+        assert forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 implies #[trigger] self.table_ok(id, c, t) by {
+            assert(self.table_of(c, t) == before.table_of(c, t));
+            assert(before.table_ok(id, c, t));
+            assert(self.pages@.contains_key(table_key(c, t)) == before.pages@.contains_key(table_key(c, t)));
+            assert(self.pages@[table_key(c, t)] == before.pages@[table_key(c, t)]);
+        }
+        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 implies #[trigger] self.entry(c, b) == before.entry(c, b) by {
+            assert(self.table_of(c, b / 512) == before.table_of(c, b / 512));
+            assert(self.pages@.contains_key(table_key(c, b / 512)) == before.pages@.contains_key(table_key(c, b / 512)));
+            assert(self.pages@[table_key(c, b / 512)] == before.pages@[table_key(c, b / 512)]);
+        }
+        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 implies #[trigger] self.body_ok(id, c, b) by {
+            assert(self.entry(c, b) == before.entry(c, b));
+            assert(before.body_ok(id, c, b));
+            if before.entry(c, b) != 0 {
+                assert(before.table_of(c, b / 512) != 0);
+                assert(before.index_ok(id, c));
+                assert(self.cell(c, 0) == before.cell(c, 0));
+            }
+        }
+        assert forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x800_0000 implies #[trigger] self.value(c, n) == before.value(c, n) by {
+            let b = n / 256;
+            assert(self.entry(c, b) == before.entry(c, b));
+            assert(self.body(c, b) == before.body(c, b));
+            if self.cell(c, 0) != before.cell(c, 0) {
+                assert(before.table_of(c, b / 512) == 0);
+            }
+        }
+    }
+
+    /// Columns with no root hold nothing.
+    pub(crate) proof fn lemma_none<M>(&self, store: &Store<M>)
+        requires
+            self.root_of() == 0,
+        ensures
+            self.wf(store),
+            forall|c: int| #[trigger] self.width_of(c) == 0,
+            forall|c: int, n: int| #[trigger] self.value(c, n) is None,
+    {
+        assert forall|c: int, k: int| #[trigger] self.cell(c, k) == 0 by {}
+        assert forall|c: int, t: int| #[trigger] self.table_of(c, t) == 0 by {
+            assert(self.cell(c, 1) == 0);
+        }
+        assert forall|c: int, b: int| #[trigger] self.entry(c, b) == 0 by {
+            assert(self.table_of(c, b / 512) == 0);
+        }
+        assert forall|c: int| #[trigger] self.width_of(c) == 0 by {
+            assert(self.cell(c, 0) == 0);
+        }
+        assert forall|c: int, n: int| #[trigger] self.value(c, n) is None by {
+            assert(self.width_of(c) == 0);
+        }
+        let id = store.id();
+        assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.index_ok(id, c) by {
+            assert(self.cell(c, 0) == 0);
+            assert(self.cell(c, 1) == 0);
+        }
+    }
+
+    /// Columns of the same root and tokens are the same columns.
+    pub(crate) proof fn lemma_same_parts<M>(&self, other: &Self, store: &Store<M>)
+        requires
+            self.root_of() == other.root_of(),
+            self.parts() == other.parts(),
+        ensures
+            self.wf(store) == other.wf(store),
+            forall|c: int| #[trigger] self.width_of(c) == other.width_of(c),
+            forall|c: int, n: int| #[trigger] self.value(c, n) == other.value(c, n),
+    {
+        assert(self.pages@ == other.pages@);
+        assert(self.bodies@ == other.bodies@);
+        assert forall|d: int| #[trigger] self.dir_id(d) == other.dir_id(d) by {}
+        assert forall|c: int, k: int| #[trigger] self.cell(c, k) == other.cell(c, k) by {
+            assert(self.dir_id(c / 256) == other.dir_id(c / 256));
+        }
+        assert forall|c: int, t: int| #[trigger] self.table_of(c, t) == other.table_of(c, t) by {
+            assert(self.cell(c, 1) == other.cell(c, 1));
+        }
+        assert forall|c: int, b: int| #[trigger] self.entry(c, b) == other.entry(c, b) by {
+            assert(self.table_of(c, b / 512) == other.table_of(c, b / 512));
+        }
+        assert forall|c: int| #[trigger] self.width_of(c) == other.width_of(c) by {
+            assert(self.cell(c, 0) == other.cell(c, 0));
+        }
+        assert forall|c: int, n: int| #[trigger] self.value(c, n) == other.value(c, n) by {
+            assert(self.width_of(c) == other.width_of(c));
+            assert(self.entry(c, n / 256) == other.entry(c, n / 256));
+        }
+        let id = store.id();
+        assert forall|d: int| #[trigger] self.dir_ok(id, d) == other.dir_ok(id, d) by {
+            assert(self.dir_id(d) == other.dir_id(d));
+        }
+        assert forall|c: int| #[trigger] self.index_ok(id, c) == other.index_ok(id, c) by {
+            assert(self.cell(c, 0) == other.cell(c, 0));
+            assert(self.cell(c, 1) == other.cell(c, 1));
+        }
+        assert forall|c: int, t: int| #[trigger] self.table_ok(id, c, t) == other.table_ok(id, c, t) by {
+            assert(self.table_of(c, t) == other.table_of(c, t));
+        }
+        assert forall|c: int, b: int| #[trigger] self.body_ok(id, c, b) == other.body_ok(id, c, b) by {
+            assert(self.entry(c, b) == other.entry(c, b));
+            assert(self.cell(c, 0) == other.cell(c, 0));
+        }
+    }
+
+    /// `slot` is where node `n`'s value in `column` would sit, and the column is declared.
+    closed spec fn at(&self, slot: &Slot, column: u16, n: u64) -> bool {
+        &&& slot.column == column
+        &&& slot.dir != 0
+        &&& slot.dir == self.dir_id(column as int / 256)
+        &&& slot.width == self.width_of(column as int)
+        &&& 1 <= slot.width <= 8
+        &&& slot.index == self.index_of(column as int)
+        &&& slot.block == n / 256
+        &&& slot.offset == n % 256
+        &&& n < 0x800_0000
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Columns {
+    /// Columns of none declared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.root_of() == 0,
+    ))]
+    pub(crate) fn new() -> Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {pages: Tracked(Map::tracked_empty()), bodies: Tracked(Map::tracked_empty())}
+        Self {
+            root: 0,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            pages: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            bodies: erased!(Tracked),
+        }
+    }
+
+    /// The root page's offset, or 0 while no column is declared, for the store to name.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.root_of(),
+    ))]
+    pub(crate) const fn root(&self) -> u64 {
+        self.root
+    }
+
+    /// Gives up the columns for the graph to save, with their tokens.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with -> parts: Tracked<(Map<int, Span>, Map<int, Span>)>
+        ensures
+            parts@ == self.parts(),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            clippy::unused_unit,
+            clippy::semicolon_if_nothing_returned,
+            reason = "the tokens it gives up, beside the unit, exist only in proofs"
+        )
+    )]
+    pub(crate) fn release(self) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked Columns { pages: Tracked(pages), bodies: Tracked(bodies), .. } = self;
+            let tracked parts = (pages, bodies);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(parts));
+        ()
+    }
+
+    /// The columns of root `root`, given back their tokens.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(parts): Tracked<(Map<int, Span>, Map<int, Span>)>
+        ensures
+            r.root_of() == root,
+            r.parts() == parts,
+    ))]
+    pub(crate) fn load(root: u64) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked (pages, bodies) = parts;
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {pages: Tracked(pages), bodies: Tracked(bodies)}
+        Self {
+            root,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            pages: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            bodies: erased!(Tracked),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Columns {
+    /// The directory page of `column`, or 0.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+        ensures
+            r == self.dir_id(column as int / 256),
+    ))]
+    fn dir<M: Memory>(&self, store: &Store<M>, column: u16) -> u32 {
+        if self.root == 0 {
+            return 0;
+        }
+        let d = u64::from(column) / CELLS;
+        let mut four = [0; 4];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.pages.borrow().tracked_borrow(-1)));
+        store.read_aside(self.root + 4 * d, &mut four);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(four@ =~= self.root_bytes().subrange(4 * d as int, 4 * d + 4));
+            assert(window(four@, 0, 4) =~= four@);
+        }
+        le::u32_at(&four, 0)
+    }
+
+    /// Slot `k` of `column`'s cell in its directory page `dir`: its width (0) or index page (1).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            k < 2,
+            dir != 0,
+            dir == self.dir_id(column as int / 256),
+        ensures
+            r == self.cell(column as int, k as int),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn read_cell<M: Memory>(&self, store: &Store<M>, dir: u32, column: u16, k: u64) -> u32 {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost d = column / 256;
+        }
+        let mut four = [0; 4];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.dir_ok(store.id(), d as int));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.pages.borrow().tracked_borrow(d as int)));
+        store.read_aside(
+            u64::from(dir) * 4096 + 4 * (4 * (u64::from(column) % CELLS) + k),
+            &mut four,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let c = column as int;
+            let bytes = self.pages@[d as int].bytes();
+            let i = 4 * (c % 256) + k;
+            assert(four@ =~= bytes.subrange(4 * i, 4 * i + 4));
+            assert(window(four@, 0, 4) =~= four@);
+        }
+        le::u32_at(&four, 0)
+    }
+
+    /// `column`'s width, or 0 while it is undeclared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.wf(store),
+        ensures
+            r as u32 == self.width_of(column as int),
+            r <= 8,
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "a width of at most 8; Verus has no `u8::try_from`"
+    )]
+    pub(crate) fn width<M: Memory>(&self, store: &Store<M>, column: u16) -> u8 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.index_ok(store.id(), column as int));
+        }
+        let dir = self.dir(store, column);
+        if dir == 0 {
+            return 0;
+        }
+        self.read_cell(store, dir, column, 0) as u8
+    }
+
+    /// Where node `n`'s value in `column` would sit, if the column is declared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            n < 0x800_0000,
+        ensures
+            r is None <==> self.width_of(column as int) == 0,
+            r matches Some(s) ==> self.at(&s, column, n),
+    ))]
+    fn slot<M: Memory>(&self, store: &Store<M>, column: u16, n: u64) -> Option<Slot> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.index_ok(store.id(), column as int));
+        }
+        let dir = self.dir(store, column);
+        if dir == 0 {
+            return None;
+        }
+        let width = self.read_cell(store, dir, column, 0);
+        if width == 0 {
+            return None;
+        }
+        Some(Slot {
+            column,
+            dir,
+            width: u64::from(width),
+            index: self.read_cell(store, dir, column, 1),
+            block: n / BLOCK,
+            offset: n % BLOCK,
+        })
+    }
+
+    /// Table page `t` of a column whose index page is `index`, or 0.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(column): Ghost<u16>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            index == self.index_of(column as int),
+            t < 1024,
+        ensures
+            r == self.table_of(column as int, t as int),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn table<M: Memory>(&self, store: &Store<M>, index: u32, t: u64) -> u32 {
+        if index == 0 {
+            return 0;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.index_ok(store.id(), column as int));
+        }
+        let mut four = [0; 4];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(
+            self.pages.borrow().tracked_borrow(index_key(column as int))
+        ));
+        store.read_aside(u64::from(index) * 4096 + 4 * t, &mut four);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let bytes = self.pages@[index_key(column as int)].bytes();
+            assert(four@ =~= bytes.subrange(4 * t as int, 4 * t + 4));
+            assert(window(four@, 0, 4) =~= four@);
+        }
+        le::u32_at(&four, 0)
+    }
+
+    /// Entry `e` of a column's table page `table`, its page `t`: block `512 t + e`'s.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(column): Ghost<u16>, Ghost(t): Ghost<int>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            0 <= t < 1024,
+            table != 0,
+            table == self.table_of(column as int, t),
+            e < 512,
+        ensures
+            r == self.entry(column as int, 512 * t + e),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn read_entry<M: Memory>(&self, store: &Store<M>, table: u32, e: u64) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.table_ok(store.id(), column as int, t));
+        }
+        let mut eight = [0; 8];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(
+            self.pages
+                .borrow()
+                .tracked_borrow(table_key(column as int, t))
+        ));
+        store.read_aside(u64::from(table) * 4096 + 8 * e, &mut eight);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let bytes = self.pages@[table_key(column as int, t)].bytes();
+            assert(eight@ =~= bytes.subrange(8 * e as int, 8 * e + 8));
+            assert(window(eight@, 0, 8) =~= eight@);
+            assert((512 * t + e) / 512 == t);
+            assert((512 * t + e) % 512 == e);
+        }
+        le::u64_at(&eight, 0)
+    }
+
+    /// The entry of `slot`'s block.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            self.at(slot, slot.column, n),
+        ensures
+            r == self.entry(slot.column as int, slot.block as int),
+    ))]
+    fn entry_of<M: Memory>(&self, store: &Store<M>, slot: &Slot) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(slot.column));
+        let table = self.table(store, slot.index, slot.block / ENTRIES);
+        if table == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self.table_of(slot.column as int, slot.block as int / 512) == 0);
+            }
+            return 0;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(slot.column), Ghost((slot.block / 512) as int));
+        self.read_entry(store, table, slot.block % ENTRIES)
+    }
+
+    /// Fills `out`, as wide as the column, with node `n`'s value in `column`; whether it has
+    /// one. `out` is unchanged when it has none.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.wf(store),
+            n < 0x800_0000,
+            self.width_of(column as int) != 0,
+            old(out)@.len() == self.width_of(column as int),
+        ensures
+            r == self.value(column as int, n as int) is Some,
+            r ==> Some(final(out)@) == self.value(column as int, n as int),
+            !r ==> final(out)@ == old(out)@,
+    ))]
+    pub(crate) fn read<M: Memory>(
+        &self,
+        store: &Store<M>,
+        column: u16,
+        n: u64,
+        out: &mut [u8],
+    ) -> bool {
+        let Some(slot) = self.slot(store, column, n) else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        let e = self.entry_of(store, &slot);
+        if e == 0 {
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost key = body_key(column as int, slot.block as int);
+            assert(self.body_ok(store.id(), column as int, slot.block as int));
+        }
+        let at = e - e % 16;
+        let mut one = [0; 1];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.bodies.borrow().tracked_borrow(key)));
+        store.read_aside(at + slot.offset / 8, &mut one);
+        let [byte] = one;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(byte == self.body(column as int, slot.block as int)[slot.offset as int / 8]);
+        }
+        if (byte >> (slot.offset % 8)) & 1 != 1 {
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(slot.offset * slot.width + slot.width <= 256 * slot.width) by (nonlinear_arith)
+                requires slot.offset < 256, slot.width <= 8;
+            assert(at == at_of(e));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.bodies.borrow().tracked_borrow(key)));
+        store.read_aside(at + BITMAP + slot.offset * slot.width, out);
+        true
+    }
+}

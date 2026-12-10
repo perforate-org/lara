@@ -58,7 +58,7 @@ pub(crate) const fn named(word: u64) -> Result<(), OpenError> {
 
 /// How many fields the header holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const FIELDS: u64 = 26;
+pub(crate) const FIELDS: u64 = 27;
 
 /// Bytes per page of the store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -110,6 +110,9 @@ pub(crate) mod field {
     /// 0 when the three counts before hold, 1 once the graph changed since they were written.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) const STALE: u64 = 25;
+    /// The root page of the graph's columns, or 0 while none is declared.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const COLUMN_ROOT: u64 = 26;
 }
 
 /// Where field `field` lies.

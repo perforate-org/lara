@@ -111,7 +111,7 @@ impl<M: Memory> Graph<M> {
 verus! {
 
 /// What is visited of a stretch is visited of it under marks that agree there.
-proof fn lemma_visited_agree(s: Seq<u32>, a: spec_fn(int) -> bool, b: spec_fn(int) -> bool, lo: int, hi: int, broke: bool)
+pub(super) proof fn lemma_visited_agree(s: Seq<u32>, a: spec_fn(int) -> bool, b: spec_fn(int) -> bool, lo: int, hi: int, broke: bool)
     requires
         visited(s, a, lo, hi, broke),
         forall|n: int| lo <= n < hi ==> #[trigger] a(n) == b(n),

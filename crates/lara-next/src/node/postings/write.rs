@@ -1,11 +1,11 @@
 //! Writing one entry or one count of the postings in place, and what such writes keep.
 
-use super::slots::{self, Word};
 use super::{At, CELLS, ENTRIES, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{at_of, class_of, count_of};
 #[cfg(verus_keep_ghost)]
 use super::{list_key, table_key, u32_in, u64_in};
+use crate::node::aside::{self, Word};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::aside_written;
 use crate::store::Store;
@@ -177,7 +177,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut page));
-        slots::put(store, u64::from(table) * 4096, c % ENTRIES, Word::Wide(e));
+        aside::put(store, u64::from(table) * 4096, c % ENTRIES, Word::Wide(e));
         #[cfg(verus_keep_ghost)]
         proof! {
             self.pages.borrow_mut().tracked_insert(key, page);
@@ -245,7 +245,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut page));
-        slots::put(
+        aside::put(
             store,
             u64::from(dir) * 4096,
             16 * (u64::from(label) % CELLS),

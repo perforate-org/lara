@@ -47,6 +47,7 @@ impl<M: Memory> Graph<M> {
     pub(super) open spec fn inv_but(&self, n: int) -> bool {
         &&& whole(&self.store, &self.labels, self.heads@)
         &&& self.labels.at(self.store.id())
+        &&& self.columns.held(self.store.id())
         &&& self.scratch.ready()
         &&& forall|m: int| 0 <= m < self.store.nodes() && m != n ==> #[trigger] labels_at(&self.store, self.spills@, m)
     }
@@ -70,6 +71,7 @@ impl<M: Memory> Graph<M> {
         &&& self.labels == before.labels
         &&& self.heads@ == before.heads@
         &&& self.postings == before.postings
+        &&& self.columns == before.columns
         &&& forall|m: int| 0 <= m < before.nodes() ==> #[trigger] mark_of(&self.store, m) == mark_of(&before.store, m)
         &&& forall|i: int| #[trigger] self.store.spec_record_at(i) == before.store.spec_record_at(i)
         &&& forall|m: int| 0 <= m < before.nodes() && m != n ==> #[trigger] node_labels(&self.store, self.spills@, m)

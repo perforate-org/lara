@@ -1,0 +1,179 @@
+//! Node columns against a model: a map from (column, node) to value.
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test stops at the first thing it did not expect"
+)]
+
+extern crate alloc;
+
+use alloc::collections::BTreeMap;
+use core::ops::ControlFlow;
+use lara_next::{Column, Error, Graph, NodeId};
+
+/// A small deterministic generator (xorshift).
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// The widths of the columns the test declares, by column number.
+const WIDTHS: [u8; 4] = [1, 3, 8, 8];
+
+type Model = BTreeMap<(u16, u32), Vec<u8>>;
+
+/// Every value of `column` the graph visits, after `after`.
+fn visited(graph: &Graph, column: u16, after: Option<NodeId>) -> Vec<(u32, Vec<u8>)> {
+    let mut seen = Vec::new();
+    graph
+        .visit_node_values(Column::new(column), after, |n, value| {
+            seen.push((n.index(), value.to_vec()));
+            ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
+    seen
+}
+
+/// The graph holds what the model holds.
+fn check(graph: &Graph, model: &Model, nodes: u32) {
+    for (c, width) in (0..).zip(WIDTHS) {
+        let expected: Vec<_> = model
+            .iter()
+            .filter(|((m, _), _)| *m == c)
+            .map(|((_, n), v)| (*n, v.clone()))
+            .collect();
+        assert_eq!(visited(graph, c, None), expected);
+        if let Some((n, _)) = expected.get(expected.len() / 2) {
+            let after: Vec<_> = expected.iter().filter(|(m, _)| m > n).cloned().collect();
+            assert_eq!(visited(graph, c, Some(NodeId::new(*n))), after);
+        }
+        for n in (0..nodes).step_by(37) {
+            let mut out = vec![0xAA; usize::from(width)];
+            let had = graph
+                .node_value(NodeId::new(n), Column::new(c), &mut out)
+                .unwrap();
+            match model.get(&(c, n)) {
+                Some(v) => assert!(had && out == *v),
+                None => assert!(!had && out.iter().all(|b| *b == 0xAA)),
+            }
+        }
+    }
+}
+
+#[test]
+fn columns_agree_with_a_model() {
+    for seed in 1..6 {
+        let mut rng = Rng(seed);
+        let mut graph = Graph::new();
+        let nodes = 3000;
+        for _ in 0..nodes {
+            graph.add_node().unwrap();
+        }
+        for (c, width) in (0..).zip(WIDTHS) {
+            graph.declare_column(Column::new(c), width).unwrap();
+        }
+        let mut model = Model::new();
+        for step in 0..4000 {
+            let c = u16::try_from(rng.below(4)).unwrap();
+            let width = WIDTHS[usize::from(c)];
+            // Runs of nearby nodes, so that blocks fill and empty.
+            let n = u32::try_from(rng.below(u64::from(nodes))).unwrap() / 7 * 7;
+            if rng.below(3) == 0 {
+                let had = graph
+                    .clear_node_value(NodeId::new(n), Column::new(c))
+                    .unwrap();
+                assert_eq!(had, model.remove(&(c, n)).is_some());
+            } else {
+                let value: Vec<u8> = (0..width)
+                    .map(|_| u8::try_from(rng.below(256)).unwrap())
+                    .collect();
+                graph
+                    .set_node_value(NodeId::new(n), Column::new(c), &value)
+                    .unwrap();
+                model.insert((c, n), value);
+            }
+            if step % 500 == 0 {
+                check(&graph, &model, nodes);
+            }
+        }
+        check(&graph, &model, nodes);
+        let graph: Graph = Graph::open(graph.into_memory()).unwrap();
+        check(&graph, &model, nodes);
+    }
+}
+
+#[test]
+fn columns_refuse_what_they_do_not_hold() {
+    let mut graph = Graph::new();
+    let v = graph.add_node().unwrap();
+    let c = Column::new(9);
+    assert_eq!(
+        graph.set_node_value(v, c, &[1]),
+        Err(Error::UndeclaredColumn)
+    );
+    assert_eq!(graph.declare_column(c, 0), Err(Error::WrongWidth));
+    assert_eq!(graph.declare_column(c, 9), Err(Error::WrongWidth));
+    graph.declare_column(c, 2).unwrap();
+    graph.declare_column(c, 2).unwrap();
+    assert_eq!(graph.declare_column(c, 4), Err(Error::ColumnWidthConflict));
+    assert_eq!(graph.column_width(c), Some(2));
+    assert_eq!(graph.column_width(Column::new(10)), None);
+    assert_eq!(graph.set_node_value(v, c, &[1]), Err(Error::WrongWidth));
+    assert_eq!(
+        graph.set_node_value(NodeId::new(5), c, &[1, 2]),
+        Err(Error::UnknownNode)
+    );
+    graph.set_node_value(v, c, &[1, 2]).unwrap();
+    graph.set_node_value(v, c, &[3, 4]).unwrap();
+    let mut out = [0; 2];
+    assert!(graph.node_value(v, c, &mut out).unwrap());
+    assert_eq!(out, [3, 4]);
+    let mut seen = Vec::new();
+    graph
+        .visit_node_values_in(c, None, (&[3, 0], &[3, 9]), |n, value| {
+            seen.push((n, value.to_vec()));
+            ControlFlow::<()>::Continue(())
+        })
+        .unwrap();
+    assert_eq!(seen, vec![(v, vec![3, 4])]);
+    assert!(graph.clear_node_value(v, c).unwrap());
+    assert!(!graph.clear_node_value(v, c).unwrap());
+}
+
+#[test]
+fn a_graph_kept_in_place_opens_with_its_columns() {
+    let mut graph = Graph::new();
+    let v = graph.add_node().unwrap();
+    let column = Column::new(7);
+    graph.declare_column(column, 2).unwrap();
+    graph.set_node_value(v, column, &[4, 2]).unwrap();
+    graph.sync();
+    // As a canister reopens the memory it kept, without giving it back first.
+    let reopened: Graph = Graph::open(graph.memory().clone()).unwrap();
+    assert_eq!(reopened.column_width(column), Some(2));
+    assert_eq!(visited(&reopened, 7, None), vec![(v.index(), vec![4, 2])]);
+}
+
+#[test]
+fn a_cleared_block_gives_its_body_back_and_takes_one_again() {
+    let mut graph = Graph::new();
+    let nodes: Vec<NodeId> = (0..300).map(|_| graph.add_node().unwrap()).collect();
+    let column = Column::new(0);
+    graph.declare_column(column, 8).unwrap();
+    for (i, n) in nodes.iter().enumerate() {
+        graph
+            .set_node_value(*n, column, &u64::try_from(i).unwrap().to_be_bytes())
+            .unwrap();
+    }
+    for n in &nodes {
+        assert!(graph.clear_node_value(*n, column).unwrap());
+    }
+    assert_eq!(visited(&graph, 0, None), Vec::new());
+    graph.set_node_value(nodes[299], column, &[9; 8]).unwrap();
+    assert_eq!(visited(&graph, 0, None), vec![(299, vec![9; 8])]);
+}

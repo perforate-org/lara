@@ -1,8 +1,8 @@
 //! The graph's model: every node's heads, each bucket right and apart from the others, and the
 //! edges the out-buckets hold the same as those the in-buckets hold.
 
-use super::node_labels::{class_of, listed, spilled_at, spilled_count};
-use super::node_labels::{count_of, is_inline, unpacked};
+use super::nodes::{class_of, listed, spilled_at, spilled_count};
+use super::nodes::{count_of, is_inline, unpacked};
 use crate::bucket::{
     Bucket, FULL, Head, Held, Place, Spot, changed, in_place, sits, sorted, stored,
 };

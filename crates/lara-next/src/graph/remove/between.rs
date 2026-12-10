@@ -333,6 +333,7 @@ impl<M: Memory> Graph<M> {
         ensures
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
+            final(self).columns == old(self).columns,
             sound(&final(self).store, &final(self).labels, final(self).heads@),
             final(self).scratch.ready(),
             final(self).labels == old(self).labels,
@@ -381,6 +382,7 @@ impl<M: Memory> Graph<M> {
         invariant
             self.spills == old(self).spills,
             self.postings == old(self).postings,
+            self.columns == old(self).columns,
             sound(&self.store, &self.labels, self.heads@),
             self.scratch.ready(),
             self.labels == labels,

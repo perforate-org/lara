@@ -253,6 +253,7 @@ impl<M: Memory> Graph<M> {
             at.1.len() == before.width_of(h.label).size(),
             mid.spills == before.spills,
             mid.postings == before.postings,
+            mid.columns == before.columns,
             mid.labels == before.labels,
             mid.heads@ == before.heads@,
             mid.scratch.ready(),

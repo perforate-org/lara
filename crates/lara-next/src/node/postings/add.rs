@@ -1,14 +1,15 @@
 //! Recording that a node has a label: its offset put in its chunk's list, which moves to a larger
 //! extent when full, or into a bitmap past 2048 offsets.
 
-use super::bits::{self, Bit};
-#[cfg(verus_keep_ghost)]
-use super::slots::aside_kept;
+use super::bits;
 use super::write::entry_of;
 use super::{At, BITMAP, CELLS, CHUNK, ENTRIES, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{at_of, bit_in, class_of, count_of, held, held_set, kept_as, list_key};
 use crate::error::Error;
+#[cfg(verus_keep_ghost)]
+use crate::node::aside::aside_kept;
+use crate::node::aside::{self, Bit};
 #[cfg(verus_keep_ghost)]
 use crate::node::label::lemma_insert_set;
 #[cfg(verus_keep_ghost)]
@@ -441,7 +442,7 @@ impl Postings {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut token));
-        bits::put_bit(store, f.at, u64::from(x), bit);
+        aside::put_bit(store, f.at, u64::from(x), bit);
         let next = match bit {
             Bit::Set => e + 1,
             Bit::Clear => e - 1,

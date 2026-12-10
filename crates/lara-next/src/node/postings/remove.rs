@@ -4,12 +4,12 @@
 use super::add::{Fields, class_index};
 #[cfg(verus_keep_ghost)]
 use super::add::{lemma_held_set, lemma_one_down, lemma_one_less};
-use super::bits::Bit;
-#[cfg(verus_keep_ghost)]
-use super::slots::aside_kept;
 use super::{At, BITMAP, CELLS, CHUNK, ENTRIES, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{at_of, class_of, count_of, held, held_set, kept_as, list_key};
+use crate::node::aside::Bit;
+#[cfg(verus_keep_ghost)]
+use crate::node::aside::aside_kept;
 use crate::node::listed::{self, Seek};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::{aside_written, listed};

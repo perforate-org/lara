@@ -21,13 +21,16 @@ mod add;
 mod bits;
 mod grow;
 mod remove;
-mod slots;
 #[cfg(verus_keep_ghost)]
-pub(crate) use slots::aside_kept;
+pub(crate) use crate::node::aside::aside_kept;
+#[cfg(verus_keep_ghost)]
+pub(crate) use crate::node::aside::{bit_in, u32_in, u64_in};
 mod visit;
 pub(crate) use visit::Among;
 #[cfg(verus_keep_ghost)]
 pub use visit::visited;
+#[cfg(verus_keep_ghost)]
+pub(crate) use visit::{lemma_broke, lemma_broke_within, lemma_none, lemma_push, lemma_skip};
 mod write;
 
 use crate::store::Store;
@@ -92,16 +95,6 @@ pub(crate) struct Postings {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// The `u32` at slot `i` of `bytes`.
-pub(crate) open spec fn u32_in(bytes: Seq<u8>, i: int) -> u32 {
-    u32_of(bytes.subrange(4 * i, 4 * i + 4))
-}
-
-/// The `u64` at slot `i` of `bytes`.
-pub(crate) open spec fn u64_in(bytes: Seq<u8>, i: int) -> u64 {
-    u64_of(bytes.subrange(8 * i, 8 * i + 8))
-}
-
 /// How many values an entry's list holds.
 pub(crate) open spec fn count_of(e: u64) -> nat {
     (e % 65536) as nat
@@ -125,11 +118,6 @@ pub(crate) open spec fn table_key(l: int, t: int) -> int {
 /// The key of label `l`'s list of chunk `c`.
 pub(crate) open spec fn list_key(l: int, c: int) -> int {
     4096 * l + c
-}
-
-/// Whether bit `x` of `bytes` is set: bit `x % 8` of byte `x / 8`.
-pub(crate) open spec fn bit_in(bytes: Seq<u8>, x: int) -> bool {
-    (bytes[x / 8] >> ((x % 8) as u8)) & 1 == 1
 }
 
 /// Whether the list or bitmap of entry `e`, of `bytes`, holds offset `x`.

@@ -127,6 +127,26 @@ impl<M: Memory> Graph<M> {
             self.spills@ == before.spills@,
             self.scratch == before.scratch,
             self.tally == before.tally,
+            self.columns == before.columns,
+        ensures
+            self.shaped(),
+            self.aside_only(before),
+    {
+        self.lemma_aside_held(before);
+    }
+
+    /// A graph whose store changed only aside, and whose columns are held there, is right but
+    /// maybe for its postings, and is the same graph.
+    pub(super) proof fn lemma_aside_held(&self, before: &Self)
+        requires
+            before.shaped(),
+            aside_kept(&self.store, &before.store),
+            self.labels == before.labels,
+            self.heads@ == before.heads@,
+            self.spills@ == before.spills@,
+            self.scratch == before.scratch,
+            self.tally == before.tally,
+            self.columns.held(before.store.id()),
         ensures
             self.shaped(),
             self.aside_only(before),
@@ -144,6 +164,7 @@ impl<M: Memory> Graph<M> {
             before.indexed_as(v, s),
             self.aside_only(before),
             self.postings == before.postings,
+            self.columns == before.columns,
             forall|l: u16| #[trigger] t(l) == s(l),
         ensures
             self.indexed_as(v, t),
