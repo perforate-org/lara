@@ -29,10 +29,10 @@ use crate::edge::Width;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, placed, u32_bytes, u32_of};
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{NODE_RECORD, size_of};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

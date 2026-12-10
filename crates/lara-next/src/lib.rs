@@ -1,8 +1,11 @@
 //! The next LARA: a labeled multigraph store on paged memory whose buckets stay sorted by target.
 //!
 //! Built beside `lara-graph` to replace it once it measures as well or better on every canbench
-//! scene (the design: <https://claude.ai/artifact/3NY1A3NfXuE1WbwrquZJ2C>). This first stage is
-//! the store: one memory, its pages and slab extents, and the node table.
+//! scene (the design: <https://claude.ai/artifact/3NY1A3NfXuE1WbwrquZJ2C>).
+//!
+//! A graph lives in a [`Memory`]. [`Graph::new`] puts it on the heap, in a [`HeapMemory`];
+//! [`Graph::create_in`] and [`Graph::open`] take any other memory, such as the IC's stable memory
+//! with the `ic-stable-structures` feature.
 
 #![no_std]
 // Verus reads loop invariants from attributes on loops (`just verus-next`).
@@ -87,12 +90,11 @@ mod store;
 #[cfg(verus_keep_ghost)]
 pub use bucket::{numbers, ordered, targets};
 pub use edge::{Direction, Edge, LABELS, Label, MAX_WIDTH, NodeId, Width};
-pub use error::{BatchError, Error, OpenError};
+pub use error::{BatchError, Error, GrowFailed, OpenError};
 pub use graph::Graph;
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]
 pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};
-pub use lara_graph::{Memory, VecMemory};
 pub use neighbors::{Neighbors, NeighborsIter};
 pub use node::label::NodeLabel;
 /// The specifications of a node's labels.
@@ -102,3 +104,4 @@ pub use node::label::{label_numbers, rising};
 #[cfg(verus_keep_ghost)]
 pub use node::postings::visited;
 pub use node::{NodeState, Progress};
+pub use store::memory::{HeapMemory, Memory, PAGE_SIZE};

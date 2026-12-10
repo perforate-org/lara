@@ -34,9 +34,9 @@ use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{u32_of, u64_of, window};
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, size_of};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]

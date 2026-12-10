@@ -14,9 +14,9 @@ use crate::node::label::{NodeLabel, lacks};
 use crate::node::label::{label_numbers, rising};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::aside_kept;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{Span, Store};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

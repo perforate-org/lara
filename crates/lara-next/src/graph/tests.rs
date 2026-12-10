@@ -9,7 +9,6 @@ use super::*;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
-use lara_graph::VecMemory;
 
 struct Rng(u64);
 
@@ -48,8 +47,8 @@ fn value_of(l: u16, u: u32, v: u32) -> Vec<u8> {
 
 type Model = BTreeMap<(u32, u16, u32), u32>;
 
-fn graph() -> Graph<VecMemory> {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
+fn graph() -> Graph {
+    let mut g = Graph::new();
     g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
     g.declare_width(label(2), Width::new(3).unwrap()).unwrap();
     g
@@ -70,7 +69,7 @@ fn ends(model: &Model) -> (Ends, Ends) {
     (outs, ins)
 }
 
-fn check(g: &Graph<VecMemory>, model: &Model, n: u32) {
+fn check(g: &Graph, model: &Model, n: u32) {
     let (outs, ins) = ends(model);
     for u in 0..n {
         for l in 0..3_u16 {
@@ -84,7 +83,7 @@ fn check(g: &Graph<VecMemory>, model: &Model, n: u32) {
 }
 
 /// Every read of the bucket of `l` and `direction` at `u` lists `want` (ascending).
-fn check_bucket(g: &Graph<VecMemory>, (u, l, direction): (u32, u16, Direction), want: &[u32]) {
+fn check_bucket(g: &Graph, (u, l, direction): (u32, u16, Direction), want: &[u32]) {
     let want_ids: Vec<NodeId> = want.iter().map(|&t| node(t)).collect();
     let mut got = Vec::new();
     g.sorted_neighbors(node(u), label(l), direction, &mut got);
@@ -138,7 +137,7 @@ fn pick(rng: &mut Rng, step: u32, n: u32) -> (u32, u16, u32) {
 }
 
 /// Removes a random edge of the model from both.
-fn remove_one(g: &mut Graph<VecMemory>, model: &mut Model, rng: &mut Rng) {
+fn remove_one(g: &mut Graph, model: &mut Model, rng: &mut Rng) {
     let k = usize::try_from(rng.below(u64::try_from(model.len()).unwrap())).unwrap();
     let e = *model.keys().nth(k).unwrap();
     assert!(
@@ -154,7 +153,7 @@ fn remove_one(g: &mut Graph<VecMemory>, model: &mut Model, rng: &mut Rng) {
 }
 
 /// A random edge is in the graph exactly when it is in the model, with the model's value.
-fn probe(g: &Graph<VecMemory>, model: &Model, rng: &mut Rng, n: u32) {
+fn probe(g: &Graph, model: &Model, rng: &mut Rng, n: u32) {
     let e = (
         u32::try_from(rng.below(u64::from(n))).unwrap(),
         u16::try_from(rng.below(3)).unwrap(),
@@ -260,7 +259,7 @@ enum Order {
 /// A hub of 65,536 edges with values of `width` bytes, added in order or scattered, reads back
 /// sorted, and every 97th edge is found, read and removed.
 fn fill_hub(width: u8, order: Order) {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
+    let mut g = Graph::new();
     g.declare_width(label(2), Width::new(width).unwrap())
         .unwrap();
     let hub = g.add_node().unwrap();
@@ -330,7 +329,7 @@ fn a_wrong_width_or_unknown_node_changes_nothing() {
 
 #[test]
 fn parallel_edges_span_leaves_and_directories() {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
+    let mut g = Graph::new();
     g.declare_width(label(3), Width::new(16).unwrap()).unwrap();
     let hub = g.add_node().unwrap();
     let targets: Vec<NodeId> = (0..300).map(|_| g.add_node().unwrap()).collect();
@@ -362,7 +361,7 @@ fn parallel_edges_span_leaves_and_directories() {
 }
 
 /// The edges out of `s` and into each of `ts`, with values, each sorted.
-fn both_halves(g: &Graph<VecMemory>, s: NodeId, ts: &[NodeId]) -> [Vec<(u32, Vec<u8>)>; 2] {
+fn both_halves(g: &Graph, s: NodeId, ts: &[NodeId]) -> [Vec<(u32, Vec<u8>)>; 2] {
     let mut out = Vec::new();
     g.visit_values(s, label(1), Direction::Out, |t, v| {
         out.push((t.index(), v.to_vec()));
@@ -382,7 +381,7 @@ fn both_halves(g: &Graph<VecMemory>, s: NodeId, ts: &[NodeId]) -> [Vec<(u32, Vec
 /// ends, so that the edges out of a node and into its neighbours stay one multiset.
 #[test]
 fn parallel_edges_of_differing_values_stay_paired() {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
+    let mut g = Graph::new();
     g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
     let s = g.add_node().unwrap();
     let ts: Vec<NodeId> = (0..40).map(|_| g.add_node().unwrap()).collect();
@@ -416,3 +415,45 @@ mod order;
 mod postings;
 mod shrink;
 mod undirected;
+
+#[test]
+fn a_new_graph_lives_on_the_heap_and_moves_between_threads() {
+    fn send<T: Send>(_: &T) {}
+    let mut g = Graph::new();
+    send(&g);
+    assert_eq!(g.memory().size(), 1);
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    g.add_edge(a, label(1), b).unwrap();
+    let copy = Graph::open(g.memory().clone()).unwrap();
+    assert_eq!(copy.degree(a, label(1), Direction::Out), 1);
+    assert_eq!(Graph::default().node_count(), 0);
+}
+
+#[test]
+fn init_formats_an_empty_memory_and_opens_a_graph() {
+    let mut g = Graph::init(HeapMemory::new()).unwrap();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    g.add_edge(a, label(1), b).unwrap();
+    let g = Graph::init(g.into_memory()).unwrap();
+    assert_eq!(g.degree(a, label(1), Direction::Out), 1);
+    let mut other = HeapMemory::new();
+    other.grow(1).unwrap();
+    other.write(0, b"BTR\x01");
+    assert!(matches!(Graph::init(other), Err(OpenError::NotAGraph)));
+}
+
+#[cfg(feature = "ic-stable-structures")]
+#[test]
+fn init_serves_a_canister_on_install_and_upgrade() {
+    use ic_stable_structures::VectorMemory;
+    use ic_stable_structures::memory_manager::{MemoryId, MemoryManager};
+    let stable = VectorMemory::default();
+    let manager = MemoryManager::init(stable.clone());
+    let mut g = Graph::init(manager.get(MemoryId::new(0))).unwrap();
+    let a = g.add_node().unwrap();
+    g.add_edge(a, label(1), a).unwrap();
+    drop(g);
+    let manager = MemoryManager::init(stable);
+    let g = Graph::init(manager.get(MemoryId::new(0))).unwrap();
+    assert_eq!(g.degree(a, label(1), Direction::Out), 1);
+}

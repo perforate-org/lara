@@ -26,6 +26,7 @@ use crate::bucket::{FULL, Place, Slot};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_bytes, window};
+use crate::store::memory::Memory;
 use crate::store::{Class, PAGE, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, lemma_inside, lemma_window};
@@ -35,7 +36,6 @@ pub(crate) use grow::lemma_in_page;
 use grow::{
     grew_page, lemma_copy_kept, lemma_grew_page, lemma_own_leaf, lemma_put_in, lemma_split_leaf,
 };
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 pub(crate) use model::lemma_dir_kept as lemma_dir_same;
 #[cfg(verus_keep_ghost)]

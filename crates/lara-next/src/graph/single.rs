@@ -9,7 +9,7 @@ use super::{Change, Graph};
 use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::error::Error;
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]

@@ -3,7 +3,7 @@
 use super::*;
 
 /// Removes every edge between the ends of a random edge of the model.
-fn remove_all(g: &mut Graph<VecMemory>, model: &mut Model, rng: &mut Rng) {
+fn remove_all(g: &mut Graph, model: &mut Model, rng: &mut Rng) {
     let k = usize::try_from(rng.below(u64::try_from(model.len()).unwrap())).unwrap();
     let e = *model.keys().nth(k).unwrap();
     let count = model.remove(&e).unwrap();
@@ -52,7 +52,7 @@ fn edges_removed_between_two_nodes() {
 /// once: both ends lose them all, and nothing else.
 #[test]
 fn parallel_runs_across_leaves_removed_at_once() {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
+    let mut g = Graph::new();
     g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
     let s = g.add_node().unwrap();
     let ts: Vec<NodeId> = (0..40).map(|_| g.add_node().unwrap()).collect();

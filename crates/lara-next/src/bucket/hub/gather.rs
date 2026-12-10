@@ -13,8 +13,8 @@ use super::{Entry, Path, entry_at, header, index, remove_entry, set_header, shif
 #[cfg(verus_keep_ghost)]
 use crate::bucket::records_kept;
 use crate::bucket::{DIRECTORY_MAX, Scratch};
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
-use lara_graph::Memory;
 
 /// Gathers directories `at.1` and `at.1 + 1` of the `at.2` the root at the hub's top `at.0`
 /// lists, which list at most a directory of leaves between them.

@@ -16,8 +16,8 @@ use crate::bucket::{lemma_one_pair, lemma_pairs_last, pairs, sorted};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
-use lara_graph::Memory;
 
 /// Lists `entry` as entry `k` of the directory at `directory`, which lists `n` (`place` is the
 /// three): the entries from `k` on move one up, and the header counts one more, at `level`.

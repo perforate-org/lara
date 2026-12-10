@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn labels_past_the_header_take_pages_and_survive_reopening() {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
+    let mut g = Graph::new();
     let a = g.add_node().unwrap();
     let b = g.add_node().unwrap();
     let ids = [0_u16, 1983, 1984, 6079, 6080, 40_000, 65_535];

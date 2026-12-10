@@ -1,0 +1,145 @@
+//! The memory a graph lives in: the [`Memory`] trait every backend implements, and the default
+//! backend, [`HeapMemory`].
+
+use crate::error::GrowFailed;
+use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+/// Bytes per page; [`Memory::grow`] counts in pages.
+pub const PAGE_SIZE: u64 = 65_536;
+
+/// A growable, byte-addressed backend, the one place a graph's bytes live.
+///
+/// A graph owns its memory, so writes and growth take `&mut self`. The proofs trust exactly this
+/// contract: [`Self::size`] counts whole pages, [`Self::grow`] adds pages of zeros or changes
+/// nothing, [`Self::read`] gives back the bytes last written at an offset and [`Self::write`]
+/// changes only the bytes it is given. With the `ic-stable-structures` feature, every memory of
+/// that crate is one.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub trait Memory {
+    /// Current size in pages of [`PAGE_SIZE`] bytes.
+    fn size(&self) -> u64;
+
+    /// Grows by `pages` pages, which read as zeros, and returns the previous size in pages.
+    ///
+    /// # Errors
+    ///
+    /// [`GrowFailed`] when the backend cannot provide the pages; the size is then unchanged.
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed>;
+
+    /// Copies `buf.len()` bytes starting at `offset` into `buf`. The range lies within the current
+    /// size.
+    fn read(&self, offset: u64, buf: &mut [u8]);
+
+    /// Copies `buf` to `offset`. The range lies within the current size.
+    fn write(&mut self, offset: u64, buf: &[u8]);
+}
+
+/// The default memory: bytes on the heap. A clone copies them.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[derive(Debug, PartialEq, Eq)]
+pub struct HeapMemory {
+    bytes: Vec<u8>,
+}
+
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+impl Clone for HeapMemory {
+    fn clone(&self) -> Self {
+        Self {
+            bytes: self.bytes.clone(),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+impl Default for HeapMemory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl HeapMemory {
+    /// An empty memory of zero pages.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { bytes: Vec::new() }
+    }
+
+    /// The bytes, whole pages.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The `len` bytes at `offset`, or `None` past the memory's end.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn window(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        let start = usize::try_from(offset).ok()?;
+        self.bytes.get(start..start.checked_add(len)?)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Memory for HeapMemory {
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn size(&self) -> u64 {
+        u64::try_from(self.bytes.len()).unwrap_or(u64::MAX) / PAGE_SIZE
+    }
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
+        let previous = self.size();
+        let len = previous
+            .checked_add(pages)
+            .and_then(|total| total.checked_mul(PAGE_SIZE))
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or(GrowFailed::new(previous, pages))?;
+        self.bytes.resize(len, 0);
+        Ok(previous)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        if let Some(source) = self.window(offset, buf.len()) {
+            buf.copy_from_slice(source);
+        }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        let target = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.bytes.get_mut(start..start.checked_add(buf.len())?));
+        if let Some(target) = target {
+            target.copy_from_slice(buf);
+        }
+    }
+}
+
+/// Every ic-stable-structures memory is a lara-next memory: `DefaultMemoryImpl`, a `VirtualMemory`
+/// from a `MemoryManager`, a `RestrictedMemory`, a `VectorMemory`. Its `grow` reports failure as
+/// −1, which becomes [`GrowFailed`].
+#[cfg(feature = "ic-stable-structures")]
+impl<M: ic_stable_structures::Memory> Memory for M {
+    fn size(&self) -> u64 {
+        ic_stable_structures::Memory::size(self)
+    }
+
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
+        let previous = ic_stable_structures::Memory::grow(self, pages);
+        u64::try_from(previous)
+            .map_err(|_| GrowFailed::new(ic_stable_structures::Memory::size(self), pages))
+    }
+
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        ic_stable_structures::Memory::read(self, offset, buf);
+    }
+
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        ic_stable_structures::Memory::write(self, offset, buf);
+    }
+}

@@ -1,7 +1,6 @@
 //! Errors.
 
 use core::fmt;
-use lara_graph::GrowFailed;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -108,6 +107,10 @@ pub enum OpenError {
     NotAGraph,
     /// The header's fields contradict each other or the memory's size.
     Corrupt,
+    /// The memory holds a graph of another layout version, the one given.
+    UnsupportedVersion(u8),
+    /// [`crate::Graph::init`] found the memory empty and could not format it.
+    Format(Error),
 }
 
 impl fmt::Display for OpenError {
@@ -115,6 +118,13 @@ impl fmt::Display for OpenError {
         match self {
             Self::NotAGraph => f.write_str("the memory does not hold a graph"),
             Self::Corrupt => f.write_str("the graph's header is corrupt"),
+            Self::UnsupportedVersion(version) => {
+                write!(
+                    f,
+                    "the graph is of layout version {version}, which this library does not read"
+                )
+            }
+            Self::Format(error) => write!(f, "the empty memory could not be formatted: {error}"),
         }
     }
 }
@@ -143,3 +153,46 @@ impl fmt::Display for Error {
 }
 
 impl core::error::Error for Error {}
+
+/// A backend could not grow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub struct GrowFailed {
+    current_pages: u64,
+    requested_pages: u64,
+}
+
+impl GrowFailed {
+    /// Reports a failed request for `requested_pages` more pages on a backend of `current_pages`.
+    #[must_use]
+    pub const fn new(current_pages: u64, requested_pages: u64) -> Self {
+        Self {
+            current_pages,
+            requested_pages,
+        }
+    }
+
+    /// Size of the backend, in pages, when growth failed.
+    #[must_use]
+    pub const fn current_pages(&self) -> u64 {
+        self.current_pages
+    }
+
+    /// Pages the failed request asked for.
+    #[must_use]
+    pub const fn requested_pages(&self) -> u64 {
+        self.requested_pages
+    }
+}
+
+impl fmt::Display for GrowFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "memory could not grow by {} pages from {} pages",
+            self.requested_pages, self.current_pages
+        )
+    }
+}
+
+impl core::error::Error for GrowFailed {}

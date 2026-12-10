@@ -7,7 +7,7 @@ use alloc::collections::BTreeSet;
 
 type Sets = Vec<BTreeSet<u16>>;
 
-fn check(g: &Graph<VecMemory>, sets: &Sets) {
+fn check(g: &Graph, sets: &Sets) {
     let mut out = Vec::new();
     for (v, set) in sets.iter().enumerate() {
         let v = node(u32::try_from(v).unwrap());
@@ -142,7 +142,7 @@ fn a_node_keeps_at_most_2047_labels() {
 }
 
 /// Gives `v` a set kept aside and `w` one past the record, then small ones, `rounds` times.
-fn swap_sets(g: &mut Graph<VecMemory>, rounds: usize) {
+fn swap_sets(g: &mut Graph, rounds: usize) {
     let (v, w) = (node(0), node(1));
     let big: Vec<NodeLabel> = (0..300).map(|l| NodeLabel::new(l * 7)).collect();
     let small = [NodeLabel::new(9), NodeLabel::new(2), NodeLabel::new(9)];

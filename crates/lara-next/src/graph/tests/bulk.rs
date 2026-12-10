@@ -4,7 +4,7 @@ use super::*;
 use crate::edge::Edge;
 
 /// What every bucket of the first `n` nodes holds, as sorted (other end, value) pairs.
-fn contents(g: &Graph<VecMemory>, n: u32) -> Vec<Vec<(u32, Vec<u8>)>> {
+fn contents(g: &Graph, n: u32) -> Vec<Vec<(u32, Vec<u8>)>> {
     let mut all = Vec::new();
     for u in 0..n {
         for l in 0..3_u16 {
@@ -51,7 +51,7 @@ fn edges_of<'a>(batch: &[(u32, u16, u32, bool)], values: &'a [Vec<u8>]) -> Vec<E
         .collect()
 }
 
-fn nodes(n: u32) -> (Graph<VecMemory>, Graph<VecMemory>) {
+fn nodes(n: u32) -> (Graph, Graph) {
     let mut a = graph();
     let mut b = graph();
     for _ in 0..n {

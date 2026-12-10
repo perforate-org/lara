@@ -20,10 +20,10 @@ use crate::edge::Key;
 use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{bytes_of, size_of};
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

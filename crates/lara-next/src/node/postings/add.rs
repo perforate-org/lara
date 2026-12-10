@@ -16,11 +16,11 @@ use crate::node::label::rising;
 use crate::node::listed::{self, Seek};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::{aside_written, lemma_listed_prefix, listed, searchable};
+use crate::store::memory::Memory;
 use crate::store::{Class, Store, le};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, size_of};
 use alloc::vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]

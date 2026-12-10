@@ -9,7 +9,7 @@ use super::{list_key, table_key, u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::aside_written;
 use crate::store::Store;
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]

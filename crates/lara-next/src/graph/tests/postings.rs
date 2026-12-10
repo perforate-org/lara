@@ -7,7 +7,7 @@ use alloc::collections::BTreeSet;
 use core::ops::ControlFlow;
 
 /// The nodes `g` visits with `l`, after `after`.
-fn visited(g: &Graph<VecMemory>, l: u16, after: Option<u32>) -> Vec<u32> {
+fn visited(g: &Graph, l: u16, after: Option<u32>) -> Vec<u32> {
     let mut got = Vec::new();
     let done: Option<()> = g.visit_nodes_with_label(NodeLabel::new(l), after.map(node), |v| {
         got.push(v.index());
@@ -17,7 +17,7 @@ fn visited(g: &Graph<VecMemory>, l: u16, after: Option<u32>) -> Vec<u32> {
     got
 }
 
-fn check(g: &Graph<VecMemory>, model: &[BTreeSet<u32>]) {
+fn check(g: &Graph, model: &[BTreeSet<u32>]) {
     for (l, want) in model.iter().enumerate() {
         let l = u16::try_from(l).unwrap();
         let want: Vec<u32> = want.iter().copied().collect();
@@ -29,7 +29,7 @@ fn check(g: &Graph<VecMemory>, model: &[BTreeSet<u32>]) {
     }
 }
 
-fn nodes(g: &mut Graph<VecMemory>, n: u32) {
+fn nodes(g: &mut Graph, n: u32) {
     for _ in 0..n {
         g.add_node().unwrap();
     }

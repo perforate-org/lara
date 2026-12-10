@@ -15,8 +15,8 @@ use crate::bucket::{Bucket, Scratch, Tier};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, pairs, records_kept, sorted};
 use crate::edge::Width;
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
-use lara_graph::Memory;
 
 #[cfg(verus_keep_ghost)]
 verus! {

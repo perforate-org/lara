@@ -13,8 +13,8 @@ use crate::bucket::{Bucket, Tier};
 use crate::bucket::{Place, changed, in_place, kept_but, lemma_changed, lemma_saved_apart, sits};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
+use crate::store::memory::Memory;
 use crate::store::{Class, Store};
-use lara_graph::Memory;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {

@@ -30,12 +30,12 @@ use crate::record::MARK;
 use crate::record::{RECORD, same_front};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u64, lemma_u64_short, u64_bytes};
+use crate::store::memory::Memory;
 use crate::store::{Class, le};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, Store, size_of};
 use alloc::vec;
 use alloc::vec::Vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

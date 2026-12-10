@@ -24,8 +24,8 @@ use crate::store::MAX_PAGES;
 
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_of};
+use crate::store::memory::Memory;
 use alloc::vec::Vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]

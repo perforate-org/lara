@@ -7,7 +7,7 @@ use super::super::model::*;
 use super::{Seen, gain, lemma_total_has, lemma_total_perm, runs_before, starts, total};
 use crate::edge::{Direction, Edge as Line, Label, NodeId};
 use crate::record::room_of;
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
 

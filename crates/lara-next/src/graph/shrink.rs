@@ -20,7 +20,7 @@ use crate::record::Record;
 use crate::record::unmade_as;
 #[cfg(verus_keep_ghost)]
 use crate::store::Store;
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

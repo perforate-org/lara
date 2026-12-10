@@ -12,7 +12,7 @@ use super::nodes::{FANOUT, MAX_NODES, PER_PAGE};
 use super::pages::MAX_PAGES;
 use super::slabs::SLAB_CLASSES;
 use crate::error::OpenError;
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

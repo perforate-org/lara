@@ -14,12 +14,12 @@ use crate::error::Error;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, placed, u32_bytes, u32_of, window};
+use crate::store::memory::Memory;
 use crate::store::{PAGE, PageId, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{Span, written};
 use alloc::vec;
 use alloc::vec::Vec;
-use lara_graph::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]

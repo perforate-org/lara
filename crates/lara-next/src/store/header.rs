@@ -4,16 +4,19 @@
 //!
 //! | bytes | holds |
 //! |---|---|
-//! | 0..8 | [`MAGIC`] |
+//! | 0..3 | the name, `LRA` |
+//! | 3 | the layout version, 1 |
+//! | 4..8 | zero |
 //! | 8 + 8 i .. 16 + 8 i | field `i` (below [`FIELDS`]), a little-endian `u64` |
 //!
 //! The rest of the page is unused. A store reads every field when it opens and writes one through
 //! whenever its value changes, so the memory always holds the fields the heap holds.
 
 use super::bytes::Bytes;
+use crate::error::OpenError;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u64, u64_bytes, u64_of};
-use lara_graph::Memory;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -22,9 +25,36 @@ use vstd::resource::Loc;
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, lemma_written_inside, lemma_written_outside, written};
 
-/// Bytes 0..8 of a formatted memory: the name and the format version.
+/// The name `LRA`, the first three bytes of a formatted memory.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const MAGIC: u64 = 0x3154_584E_4152_414C;
+pub(crate) const NAME: u64 = 0x0041_524C;
+
+/// Bytes 0..8 of a formatted memory: the name, the layout version (1) after it as an
+/// ic-stable-structures structure puts it, and zeros.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const MAGIC: u64 = NAME | (1 << 24);
+
+/// Whether `word`, bytes 0..8 of a memory, is [`MAGIC`]: a store of this layout.
+///
+/// # Errors
+///
+/// [`OpenError::UnsupportedVersion`] when the memory names a store of another layout version,
+/// [`OpenError::NotAGraph`] when it names none.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r is Ok <==> word == MAGIC,
+))]
+#[expect(clippy::as_conversions, reason = "the version byte of a word")]
+pub(crate) const fn named(word: u64) -> Result<(), OpenError> {
+    if word == MAGIC {
+        Ok(())
+    } else if word & 0x00FF_FFFF == NAME {
+        Err(OpenError::UnsupportedVersion(((word >> 24) & 0xFF) as u8))
+    } else {
+        Err(OpenError::NotAGraph)
+    }
+}
 
 /// How many fields the header holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -460,6 +490,14 @@ mod tests {
 
     #[test]
     fn the_magic_spells_the_format() {
-        assert_eq!(MAGIC.to_le_bytes(), *b"LARANXT1");
+        assert_eq!(MAGIC.to_le_bytes(), *b"LRA\x01\0\0\0\0");
+        assert_eq!(NAME.to_le_bytes()[..3], *b"LRA");
+        assert_eq!(MAGIC.to_le_bytes()[3], 1);
+        assert_eq!(named(MAGIC), Ok(()));
+        assert_eq!(
+            named(MAGIC + (1 << 24)),
+            Err(OpenError::UnsupportedVersion(2))
+        );
+        assert_eq!(named(0x3154_584E_4152_414C), Err(OpenError::NotAGraph));
     }
 }

@@ -21,7 +21,7 @@ fn heads_rise_by_key_whatever_order_they_come_in() {
         vec![9, 5, 1],
         vec![1, 5, 9],
     ] {
-        let mut g = Graph::new(VecMemory::new()).unwrap();
+        let mut g = Graph::new();
         let a = g.add_node().unwrap();
         let b = g.add_node().unwrap();
         for (seen, &id) in ids.iter().enumerate() {
@@ -42,7 +42,7 @@ fn heads_rise_by_key_whatever_order_they_come_in() {
 
 #[test]
 fn many_keys_grow_a_tree_of_leaves() {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
+    let mut g = Graph::new();
     let hub = g.add_node().unwrap();
     let other = g.add_node().unwrap();
     let count: u16 = 3000;
@@ -53,7 +53,7 @@ fn many_keys_grow_a_tree_of_leaves() {
             g.add_edge(other, label(id), hub).unwrap();
         }
     }
-    let check = |g: &Graph<VecMemory>| {
+    let check = |g: &Graph| {
         for id in 0..count {
             assert!(g.contains_edge(hub, label(id), other), "{id}");
             assert_eq!(g.contains_edge(other, label(id), hub), id % 3 == 0, "{id}");
@@ -73,7 +73,7 @@ fn many_keys_grow_a_tree_of_leaves() {
 
 #[test]
 fn many_keys_on_one_node() {
-    let mut g = Graph::new(VecMemory::new()).unwrap();
+    let mut g = Graph::new();
     let a = g.add_node().unwrap();
     let b = g.add_node().unwrap();
     let mut keys: u32 = 0;
