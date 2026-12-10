@@ -56,6 +56,15 @@ impl<M: Memory> Graph<M> {
             && #[trigger] self.half_in(d).count((ends.0.number(), ends.1, ends.2.number(), v)) > 0
     }
 
+    /// How often `ends.0` has an edge of `ends.1` in direction `d` to `ends.2` carrying `v`.
+    pub open spec fn times_between(&self, ends: (NodeId, Label, NodeId), d: Direction, v: Seq<u8>) -> nat {
+        match d {
+            Direction::Out => self.edges().count((ends.0.number(), ends.1, ends.2.number(), v)),
+            Direction::In => self.edges().count((ends.2.number(), ends.1, ends.0.number(), v)),
+            Direction::Undirected => self.undirected().count((ends.0.number(), ends.1, ends.2.number(), v)),
+        }
+    }
+
     /// Any edge between the ends is one a search for the target admits.
     proof fn lemma_sought_target(&self, ends: (NodeId, Label, NodeId), d: Direction)
         ensures
@@ -311,9 +320,10 @@ impl<M: Memory> Graph<M> {
         self.contains_in(a, label, b, Direction::Undirected)
     }
 
-    /// Appends the values of the edges from `source` to `target` to `out`, one after another,
-    /// returning how many edges there are: the parallel edges between the two, each with its
-    /// value. The values are in storage order; edges with the same value cannot be told apart.
+    /// Appends the values of `node`'s edges of `label` in `direction` whose other end is `other`
+    /// to `out`, one after another, returning how many there are: the parallel edges between the
+    /// two, each with its value. The values are in storage order; edges with the same value
+    /// cannot be told apart.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
@@ -322,42 +332,24 @@ impl<M: Memory> Graph<M> {
                 &&& r == vs.len()
                 &&& final(out)@ == old(out)@ + vs.flatten()
                 &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == self.width_of(label).size()
-                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
-                    == self.edges().count((source.number(), label, target.number(), v))
+                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v) == self.times_between((node, label, other), direction, v)
             },
     ))]
     pub fn edges_between(
         &self,
-        source: NodeId,
+        node: NodeId,
         label: Label,
-        target: NodeId,
+        direction: Direction,
+        other: NodeId,
         out: &mut Vec<u8>,
     ) -> usize {
-        self.between_in((source, label, target), Direction::Out, out)
-    }
-
-    /// Appends the values of the undirected edges between `a` and `b` to `out`, one after
-    /// another, returning how many edges there are, as [`Self::edges_between`] does.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.inv(),
-        ensures
-            exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
-                &&& r == vs.len()
-                &&& final(out)@ == old(out)@ + vs.flatten()
-                &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == self.width_of(label).size()
-                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
-                    == self.undirected().count((a.number(), label, b.number(), v))
-            },
-    ))]
-    pub fn undirected_edges_between(
-        &self,
-        a: NodeId,
-        label: Label,
-        b: NodeId,
-        out: &mut Vec<u8>,
-    ) -> usize {
-        self.between_in((a, label, b), Direction::Undirected, out)
+        match direction {
+            Direction::In => self.between_in((other, label, node), Direction::Out, out),
+            Direction::Out => self.between_in((node, label, other), Direction::Out, out),
+            Direction::Undirected => {
+                self.between_in((node, label, other), Direction::Undirected, out)
+            }
+        }
     }
 
     /// The edges of direction `d` between `ends.0` and `ends.2`, as [`Self::edges_between`]
@@ -411,8 +403,7 @@ impl<M: Memory> Graph<M> {
                 &bucket,
                 &self.store,
                 &mut buffer,
-                width,
-                other.index(),
+                (other.index(), width),
                 &mut marks,
             );
             #[cfg(verus_keep_ghost)]
@@ -425,7 +416,13 @@ impl<M: Memory> Graph<M> {
             let before = out.len();
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(model));
-            pick::values_to(&bucket, &self.store, &mut buffer, width, other.index(), out);
+            pick::values_to(
+                &bucket,
+                &self.store,
+                &mut buffer,
+                (other.index(), width),
+                out,
+            );
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_laid(vs, width as int);

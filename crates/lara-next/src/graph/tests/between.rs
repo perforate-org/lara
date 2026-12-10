@@ -8,7 +8,13 @@ fn remove_all(g: &mut Graph, model: &mut Model, rng: &mut Rng) {
     let e = *model.keys().nth(k).unwrap();
     let count = model.remove(&e).unwrap();
     let mut values = Vec::new();
-    let read = g.edges_between(node(e.0), label(e.1), node(e.2), &mut values);
+    let read = g.edges_between(
+        node(e.0),
+        label(e.1),
+        Direction::Out,
+        node(e.2),
+        &mut values,
+    );
     assert_eq!(read, usize::try_from(count).unwrap());
     assert_eq!(values, value_of(e.1, e.0, e.2).repeat(read));
     assert_eq!(
@@ -113,9 +119,17 @@ fn parallel_edges_read_between_two_nodes() {
     g.add_edge_with(few, label(1), s, &[9; 8]).unwrap();
     for (&t, want) in &mut model {
         want.sort();
-        let got = sorted_values(8, |out| g.edges_between(s, label(1), node(t), out));
+        let got = sorted_values(8, |out| {
+            g.edges_between(s, label(1), Direction::Out, node(t), out)
+        });
         assert_eq!(&got, want, "{t}");
-        let back = sorted_values(8, |out| g.edges_between(node(t), label(1), s, out));
+        let back = sorted_values(8, |out| {
+            g.edges_between(node(t), label(1), Direction::Out, s, out)
+        });
+        let into = sorted_values(8, |out| {
+            g.edges_between(node(t), label(1), Direction::In, s, out)
+        });
+        assert_eq!(&into, want, "{t}");
         let expected = if node(t) == few {
             vec![vec![9; 8]]
         } else {
@@ -124,7 +138,13 @@ fn parallel_edges_read_between_two_nodes() {
         assert_eq!(back, expected, "{t}");
     }
     assert_eq!(
-        sorted_values(8, |out| g.edges_between(s, label(2), ts[1], out)),
+        sorted_values(8, |out| g.edges_between(
+            s,
+            label(2),
+            Direction::Out,
+            ts[1],
+            out
+        )),
         Vec::<Vec<u8>>::new()
     );
 }
@@ -139,9 +159,9 @@ fn edges_without_values_are_counted_between_two_nodes() {
     }
     g.add_edge(a, label(0), c).unwrap();
     let mut out = Vec::new();
-    assert_eq!(g.edges_between(a, label(0), b, &mut out), 5);
-    assert_eq!(g.edges_between(a, label(0), c, &mut out), 1);
-    assert_eq!(g.edges_between(b, label(0), a, &mut out), 0);
+    assert_eq!(g.edges_between(a, label(0), Direction::Out, b, &mut out), 5);
+    assert_eq!(g.edges_between(a, label(0), Direction::Out, c, &mut out), 1);
+    assert_eq!(g.edges_between(b, label(0), Direction::Out, a, &mut out), 0);
     assert_eq!(out, Vec::<u8>::new());
 }
 
@@ -159,19 +179,43 @@ fn undirected_edges_read_between_two_nodes() {
         .unwrap();
     let want: Vec<Vec<u8>> = (0..4_u8).map(|k| vec![k; 3]).collect();
     assert_eq!(
-        sorted_values(3, |out| g.undirected_edges_between(a, label(2), b, out)),
+        sorted_values(3, |out| g.edges_between(
+            a,
+            label(2),
+            Direction::Undirected,
+            b,
+            out
+        )),
         want
     );
     assert_eq!(
-        sorted_values(3, |out| g.undirected_edges_between(b, label(2), a, out)),
+        sorted_values(3, |out| g.edges_between(
+            b,
+            label(2),
+            Direction::Undirected,
+            a,
+            out
+        )),
         want
     );
     assert_eq!(
-        sorted_values(3, |out| g.undirected_edges_between(a, label(2), a, out)),
+        sorted_values(3, |out| g.edges_between(
+            a,
+            label(2),
+            Direction::Undirected,
+            a,
+            out
+        )),
         vec![vec![7; 3]]
     );
     assert_eq!(
-        sorted_values(3, |out| g.edges_between(a, label(2), b, out)),
+        sorted_values(3, |out| g.edges_between(
+            a,
+            label(2),
+            Direction::Out,
+            b,
+            out
+        )),
         Vec::<Vec<u8>>::new()
     );
 }
@@ -185,7 +229,11 @@ fn an_edge_between_two_nodes_is_named_by_its_value() {
     for v in [[1; 3], [2; 3], [2; 3], [3; 3]] {
         g.add_edge_with(a, label(2), b, &v).unwrap();
     }
-    let between = |g: &Graph| sorted_values(3, |out| g.edges_between(a, label(2), b, out));
+    let between = |g: &Graph| {
+        sorted_values(3, |out| {
+            g.edges_between(a, label(2), Direction::Out, b, out)
+        })
+    };
     assert_eq!(g.remove_edge_carrying(a, label(2), b, &[2; 3]), Ok(true));
     assert_eq!(between(&g), vec![vec![1; 3], vec![2; 3], vec![3; 3]]);
     assert_eq!(g.remove_edge_carrying(a, label(2), b, &[9; 3]), Ok(false));
@@ -228,11 +276,23 @@ fn an_undirected_edge_is_named_by_its_value() {
     );
     let want = vec![vec![2; 8], vec![4; 8]];
     assert_eq!(
-        sorted_values(8, |out| g.undirected_edges_between(a, label(1), b, out)),
+        sorted_values(8, |out| g.edges_between(
+            a,
+            label(1),
+            Direction::Undirected,
+            b,
+            out
+        )),
         want
     );
     assert_eq!(
-        sorted_values(8, |out| g.undirected_edges_between(b, label(1), a, out)),
+        sorted_values(8, |out| g.edges_between(
+            b,
+            label(1),
+            Direction::Undirected,
+            a,
+            out
+        )),
         want
     );
     assert_eq!(

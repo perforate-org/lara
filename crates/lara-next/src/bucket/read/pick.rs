@@ -132,27 +132,27 @@ pub(crate) proof fn lemma_laid(vs: Seq<Seq<u8>>, w: int)
 
 } // verus!
 
-/// Appends the value of each of the bucket's edges to `target` to `out`, in storage order: a
-/// zero byte for each when values have no bytes.
+/// Appends the value, of `sought.1` bytes, of each of the bucket's edges to `sought.0` to `out`,
+/// in storage order: a zero byte for each when values have no bytes.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
     requires
         store.wf(),
         bucket.ok(store, node, model),
-        width == model.size(),
+        sought.1 == model.size(),
     ensures
-        final(out)@ == old(out)@ + laid(picked(bucket.edges_in(store, model), target)),
-        forall|k: int| 0 <= k < picked(bucket.edges_in(store, model), target).len()
-            ==> (#[trigger] picked(bucket.edges_in(store, model), target)[k]).len() == width,
+        final(out)@ == old(out)@ + laid(picked(bucket.edges_in(store, model), sought.0)),
+        forall|k: int| 0 <= k < picked(bucket.edges_in(store, model), sought.0).len()
+            ==> (#[trigger] picked(bucket.edges_in(store, model), sought.0)[k]).len() == sought.1,
 ))]
 pub(crate) fn values_to<M: Memory>(
     bucket: &Bucket,
     store: &Store<M>,
     buffer: &mut Vec<u8>,
-    width: usize,
-    target: u32,
+    sought: (u32, usize),
     out: &mut Vec<u8>,
 ) {
+    let (target, width) = sought;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost out0 = out@;
