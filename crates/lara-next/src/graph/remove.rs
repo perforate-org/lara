@@ -1,0 +1,14 @@
+//! Removing edges and nodes, and the shrinking each removal does: a bucket that holds few
+//! edges moves to a smaller place, and one that holds none leaves its node's record.
+
+mod between;
+mod delete;
+mod shrink;
+mod unlink;
+
+#[cfg(verus_keep_ghost)]
+pub use between::{between, unjoined, without};
+#[cfg(verus_keep_ghost)]
+pub use delete::{none_at, shrunk_at};
+#[cfg(verus_keep_ghost)]
+pub(super) use shrink::lemma_kept_all;

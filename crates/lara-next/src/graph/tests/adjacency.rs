@@ -1,0 +1,76 @@
+//! Reads, checked against the model: of one bucket, of the labels of a node's edges and of the
+//! neighbours two nodes share.
+
+use super::*;
+
+/// The labels of `u`'s edges in `direction` are those the model's ends `m` hold for it.
+pub(super) fn check_labels(g: &Graph, m: &Ends, u: u32, direction: Direction) {
+    let mut got = g.edge_labels(node(u), direction);
+    got.sort_unstable();
+    let want: Vec<Label> = (0..3_u16)
+        .filter(|&l| m.get(&(u, l)).is_some_and(|ends| !ends.is_empty()))
+        .map(label)
+        .collect();
+    assert_eq!(got, want, "edge labels {u} {direction:?}");
+    for l in 0..3_u16 {
+        assert_eq!(
+            g.has_edges(node(u), label(l), direction),
+            want.contains(&label(l))
+        );
+    }
+}
+
+/// The common neighbours of `u` and `v` by each label in `direction` are those the model's ends
+/// `m` share.
+pub(super) fn check_common(g: &Graph, m: &Ends, (u, v): (u32, u32), direction: Direction) {
+    let mut out = Vec::new();
+    for l in 0..3_u16 {
+        let ends = |x: u32| m.get(&(x, l)).cloned().unwrap_or_default();
+        let theirs = ends(v);
+        let mut want: Vec<NodeId> = ends(u)
+            .into_iter()
+            .filter(|t| theirs.contains(t))
+            .map(node)
+            .collect();
+        want.sort_unstable();
+        want.dedup();
+        g.common_neighbors(node(u), node(v), label(l), direction, &mut out);
+        assert_eq!(out, want, "common {u} {v} {l} {direction:?}");
+    }
+}
+
+/// Every read of the bucket of `l` and `direction` at `u` lists `want` (ascending).
+pub(super) fn check_bucket(g: &Graph, (u, l, direction): (u32, u16, Direction), want: &[u32]) {
+    let want_ids: Vec<NodeId> = want.iter().map(|&t| node(t)).collect();
+    let mut got = Vec::new();
+    g.sorted_neighbors(node(u), label(l), direction, &mut got);
+    assert_eq!(got, want_ids, "sorted {u} {l} {direction:?}");
+    let mut found = Neighbors::new();
+    g.neighbors_into(node(u), label(l), direction, &mut found);
+    assert_eq!(found.len(), want.len(), "neighbors {u} {l} {direction:?}");
+    let by_index: Vec<NodeId> = (0..found.len()).filter_map(|i| found.get(i)).collect();
+    got = found.iter().collect();
+    assert_eq!(got, by_index, "neighbors {u} {l} {direction:?}");
+    got.sort_unstable();
+    assert_eq!(got, want_ids, "neighbors {u} {l} {direction:?}");
+    let mut visited = Vec::new();
+    g.visit(node(u), label(l), direction, |t| visited.push(t));
+    visited.sort_unstable();
+    assert_eq!(visited, want_ids, "visit {u} {l} {direction:?}");
+    let mut pairs = Vec::new();
+    g.visit_values(node(u), label(l), direction, |t, val| {
+        pairs.push((t.index(), val.to_vec()));
+    });
+    pairs.sort();
+    let value = |t: u32| match direction {
+        Direction::Out | Direction::Undirected => value_of(l, u, t),
+        Direction::In => value_of(l, t, u),
+    };
+    let mut wanted: Vec<(u32, Vec<u8>)> = want.iter().map(|&t| (t, value(t))).collect();
+    wanted.sort();
+    assert_eq!(pairs, wanted, "values {u} {l} {direction:?}");
+    assert_eq!(
+        usize::try_from(g.degree(node(u), label(l), direction)).unwrap(),
+        want.len()
+    );
+}

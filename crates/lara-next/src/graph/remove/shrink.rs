@@ -1,11 +1,6 @@
 //! Giving memory back after removals: a bucket that removals left far from full moves to a
 //! smaller place ([`Bucket::shrink`](crate::bucket::Bucket)), the graph's edges as they were.
 
-use super::Graph;
-#[cfg(verus_keep_ghost)]
-use super::model::unmade::lemma_unmade;
-#[cfg(verus_keep_ghost)]
-use super::model::*;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
 #[cfg(verus_keep_ghost)]
@@ -13,6 +8,11 @@ use crate::bucket::Spot;
 use crate::bucket::{Bucket, Removed};
 use crate::edge::{Direction, Label};
 use crate::edge::{Key, NodeId, Width};
+use crate::graph::Graph;
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::unmade::lemma_unmade;
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::*;
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
 use crate::record::Record;
@@ -34,7 +34,7 @@ impl<M: Memory> Graph<M> {
         ensures
             final(self).tidied(old(self)),
     ))]
-    pub(super) fn settle(&mut self, node: NodeId, key: Key, hint: u32) {
+    pub(in crate::graph) fn settle(&mut self, node: NodeId, key: Key, hint: u32) {
         let Some(bucket) = self.bucket(node, key) else {
             return;
         };
@@ -61,7 +61,7 @@ impl<M: Memory> Graph<M> {
             final(self).tidied(old(self)),
     ))]
     #[inline]
-    pub(super) fn drop_ends(
+    pub(in crate::graph) fn drop_ends(
         &mut self,
         ends: (NodeId, Label, NodeId),
         d: Direction,
@@ -81,7 +81,7 @@ impl<M: Memory> Graph<M> {
             final(self).tidied(old(self)),
     ))]
     #[inline]
-    pub(super) fn drop_if_none(&mut self, node: NodeId, key: Key, left: u32) {
+    pub(in crate::graph) fn drop_if_none(&mut self, node: NodeId, key: Key, left: u32) {
         if left == 0 {
             self.drop_empty(node, key);
         }
@@ -158,7 +158,7 @@ impl<M: Memory> Graph<M> {
             has_key(final(self).heads@, node, key),
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
-    pub(super) fn settle_at(&mut self, bucket: Bucket, hint: (Width, Removed)) {
+    pub(in crate::graph) fn settle_at(&mut self, bucket: Bucket, hint: (Width, Removed)) {
         if !bucket.loose(hint.0) {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -199,7 +199,7 @@ impl<M: Memory> Graph<M> {
 verus! {
 
 /// A bucket left as it was keeps every spot.
-pub(super) proof fn lemma_kept_all<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, edited: (int, Key), keep: (int, Key, Spot))
+pub(in crate::graph) proof fn lemma_kept_all<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, edited: (int, Key), keep: (int, Key, Spot))
     ensures
         kept_spot(store, store, labels, (heads, heads), edited, keep),
 {
@@ -208,7 +208,7 @@ pub(super) proof fn lemma_kept_all<M>(store: &Store<M>, labels: &Labels, heads: 
 impl<M: Memory> Graph<M> {
     /// The graph is right, with the edges, nodes, label widths and postings it had `before`:
     /// only how its store holds them changed.
-    pub(super) open spec fn tidied(&self, before: &Self) -> bool {
+    pub(in crate::graph) open spec fn tidied(&self, before: &Self) -> bool {
         &&& self.spills == before.spills
         &&& self.postings == before.postings
         &&& self.inv()
@@ -220,7 +220,7 @@ impl<M: Memory> Graph<M> {
     }
 
     /// The graph is right again once its store changed but for the edges.
-    pub(super) proof fn lemma_settled(&self, before: &Self)
+    pub(in crate::graph) proof fn lemma_settled(&self, before: &Self)
         requires
             before.inv(),
             self.labels == before.labels,

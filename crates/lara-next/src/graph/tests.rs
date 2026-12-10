@@ -6,6 +6,7 @@
 )]
 
 use super::*;
+use crate::neighbors::Neighbors;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -76,46 +77,14 @@ fn check(g: &Graph, model: &Model, n: u32) {
             for (direction, m) in [(Direction::Out, &outs), (Direction::In, &ins)] {
                 let mut want = m.get(&(u, l)).cloned().unwrap_or_default();
                 want.sort_unstable();
-                check_bucket(g, (u, l, direction), &want);
+                adjacency::check_bucket(g, (u, l, direction), &want);
             }
         }
+        for (direction, m) in [(Direction::Out, &outs), (Direction::In, &ins)] {
+            adjacency::check_labels(g, m, u, direction);
+            adjacency::check_common(g, m, (u, (u + 1) % n), direction);
+        }
     }
-}
-
-/// Every read of the bucket of `l` and `direction` at `u` lists `want` (ascending).
-fn check_bucket(g: &Graph, (u, l, direction): (u32, u16, Direction), want: &[u32]) {
-    let want_ids: Vec<NodeId> = want.iter().map(|&t| node(t)).collect();
-    let mut got = Vec::new();
-    g.sorted_neighbors(node(u), label(l), direction, &mut got);
-    assert_eq!(got, want_ids, "sorted {u} {l} {direction:?}");
-    let mut found = Neighbors::new();
-    g.neighbors_into(node(u), label(l), direction, &mut found);
-    assert_eq!(found.len(), want.len(), "neighbors {u} {l} {direction:?}");
-    let by_index: Vec<NodeId> = (0..found.len()).filter_map(|i| found.get(i)).collect();
-    got = found.iter().collect();
-    assert_eq!(got, by_index, "neighbors {u} {l} {direction:?}");
-    got.sort_unstable();
-    assert_eq!(got, want_ids, "neighbors {u} {l} {direction:?}");
-    let mut visited = Vec::new();
-    g.visit(node(u), label(l), direction, |t| visited.push(t));
-    visited.sort_unstable();
-    assert_eq!(visited, want_ids, "visit {u} {l} {direction:?}");
-    let mut pairs = Vec::new();
-    g.visit_values(node(u), label(l), direction, |t, val| {
-        pairs.push((t.index(), val.to_vec()));
-    });
-    pairs.sort();
-    let value = |t: u32| match direction {
-        Direction::Out | Direction::Undirected => value_of(l, u, t),
-        Direction::In => value_of(l, t, u),
-    };
-    let mut wanted: Vec<(u32, Vec<u8>)> = want.iter().map(|&t| (t, value(t))).collect();
-    wanted.sort();
-    assert_eq!(pairs, wanted, "values {u} {l} {direction:?}");
-    assert_eq!(
-        usize::try_from(g.degree(node(u), label(l), direction)).unwrap(),
-        want.len()
-    );
 }
 
 /// A random edge: often from one of two hubs, sometimes to one of four popular targets.
@@ -413,6 +382,7 @@ fn parallel_edges_of_differing_values_stay_paired() {
     }
 }
 
+mod adjacency;
 mod batch;
 mod between;
 mod bulk;

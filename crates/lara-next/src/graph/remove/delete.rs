@@ -1,9 +1,6 @@
 //! Deleting a node (DETACH DELETE): its edges removed a bounded step at a time, then the node
 //! marked deleted.
 
-use super::Graph;
-#[cfg(verus_keep_ghost)]
-use super::model::*;
 use super::unlink::{Far, Near};
 #[cfg(verus_keep_ghost)]
 use super::unlink::{far_in, flipped, near_in};
@@ -11,6 +8,9 @@ use crate::bucket::{Bucket, Spot, read};
 use crate::edge::Key;
 use crate::edge::{Direction, Label, NodeId};
 use crate::error::Error;
+use crate::graph::Graph;
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::*;
 use crate::neighbors::Neighbors;
 use crate::node::{NodeState, Progress};
 use crate::record::{MARK, Record};
