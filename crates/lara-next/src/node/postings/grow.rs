@@ -40,6 +40,8 @@ impl Postings {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(token)))]
         let page = slots::fresh_page(store);
         self.root = page.offset();
+        // Named at once, so that a graph kept in place (and synced) opens with its postings.
+        store.write_aside_root(self.root);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.pages.borrow_mut().tracked_insert(-1, token);
