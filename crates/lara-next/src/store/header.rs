@@ -58,7 +58,7 @@ pub(crate) const fn named(word: u64) -> Result<(), OpenError> {
 
 /// How many fields the header holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const FIELDS: u64 = 22;
+pub(crate) const FIELDS: u64 = 26;
 
 /// Bytes per page of the store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -98,6 +98,18 @@ pub(crate) mod field {
     /// A page the graph holds aside and finds its other such pages from, or 0 when none is.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) const ASIDE_ROOT: u64 = 21;
+    /// The graph's directed edges, when [`STALE`] is 0.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const DIRECTED: u64 = 22;
+    /// The graph's undirected edges' ends, a self-loop's once, when [`STALE`] is 0.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const ENDS: u64 = 23;
+    /// The graph's undirected self-loops, when [`STALE`] is 0.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const LOOPS: u64 = 24;
+    /// 0 when the three counts before hold, 1 once the graph changed since they were written.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const STALE: u64 = 25;
 }
 
 /// Where field `field` lies.

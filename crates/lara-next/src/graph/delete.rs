@@ -239,6 +239,7 @@ impl<M: Memory> Graph<M> {
             NodeState::Deleting => {}
             NodeState::Live | NodeState::Deleted => return Err(Error::NotDeleting),
         }
+        self.stain();
         let mut left = budget;
         let mut others = Neighbors::new();
         #[cfg_attr(verus_keep_ghost, verus_spec(

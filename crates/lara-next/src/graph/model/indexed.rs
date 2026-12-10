@@ -1,6 +1,6 @@
 //! What the label postings say of the graph: which nodes have each label, and how many do.
 
-use super::model::node_labels;
+use super::node_labels;
 use crate::node::postings::Postings;
 use crate::store::{Span, Store};
 use vstd::prelude::*;
@@ -9,30 +9,30 @@ use vstd::set_lib::{lemma_int_range, lemma_len_subset, set_int_range};
 verus! {
 
 /// The nodes below `nodes` that `has` says have label `l`.
-pub(super) open spec fn with_label(nodes: nat, marked: spec_fn(int, int) -> bool, l: int) -> Set<int> {
+pub(in crate::graph) open spec fn with_label(nodes: nat, marked: spec_fn(int, int) -> bool, l: int) -> Set<int> {
     set_int_range(0, nodes as int).filter(|n: int| marked(n, l))
 }
 
 /// The postings say which nodes below `nodes` have each label, as `marked(n, l)` does, and how
 /// many do.
-pub(super) open spec fn index_by(postings: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool) -> bool {
+pub(in crate::graph) open spec fn index_by(postings: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool) -> bool {
     &&& forall|l: int, n: int| 0 <= l < 65536 && 0 <= n < 0x800_0000 ==> #[trigger] postings.has(l, n) == (n < nodes && marked(n, l))
     &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] postings.spec_count(l) as int == with_label(nodes, marked, l).len()
 }
 
 /// Whether node `n`'s labels hold `l`.
-pub(super) open spec fn has_label<M>(store: &Store<M>, spills: Map<int, Span>) -> spec_fn(int, int) -> bool {
+pub(in crate::graph) open spec fn has_label<M>(store: &Store<M>, spills: Map<int, Span>) -> spec_fn(int, int) -> bool {
     |n: int, l: int| node_labels(store, spills, n).contains(l as u16)
 }
 
 /// The postings are held, and say which nodes have each label, and how many do.
-pub(super) open spec fn indexed<M>(store: &Store<M>, spills: Map<int, Span>, postings: &Postings) -> bool {
+pub(in crate::graph) open spec fn indexed<M>(store: &Store<M>, spills: Map<int, Span>, postings: &Postings) -> bool {
     &&& postings.wf(store)
     &&& index_by(postings, store.nodes(), has_label(store, spills))
 }
 
 /// The postings say as much of nodes that say the same, and of more nodes that have no labels.
-pub(super) proof fn lemma_index_same(postings: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool, more: nat, now: spec_fn(int, int) -> bool)
+pub(in crate::graph) proof fn lemma_index_same(postings: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool, more: nat, now: spec_fn(int, int) -> bool)
     requires
         index_by(postings, nodes, marked),
         nodes <= more,
@@ -47,7 +47,7 @@ pub(super) proof fn lemma_index_same(postings: &Postings, nodes: nat, marked: sp
 }
 
 /// No more nodes have a label than there are nodes.
-pub(super) proof fn lemma_at_most(nodes: nat, marked: spec_fn(int, int) -> bool, l: int)
+pub(in crate::graph) proof fn lemma_at_most(nodes: nat, marked: spec_fn(int, int) -> bool, l: int)
     ensures
         with_label(nodes, marked, l).len() <= nodes,
 {
@@ -56,7 +56,7 @@ pub(super) proof fn lemma_at_most(nodes: nat, marked: spec_fn(int, int) -> bool,
 }
 
 /// The postings say as much once node `v` has label `l` besides, where they recorded it.
-pub(super) proof fn lemma_index_added(after: &Postings, before: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool,
+pub(in crate::graph) proof fn lemma_index_added(after: &Postings, before: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool,
     now: spec_fn(int, int) -> bool, v: int, l: int)
     requires
         index_by(before, nodes, marked),
@@ -82,7 +82,7 @@ pub(super) proof fn lemma_index_added(after: &Postings, before: &Postings, nodes
 }
 
 /// The postings say as much once node `v` no longer has label `l`, where they recorded it.
-pub(super) proof fn lemma_index_removed(after: &Postings, before: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool,
+pub(in crate::graph) proof fn lemma_index_removed(after: &Postings, before: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool,
     now: spec_fn(int, int) -> bool, v: int, l: int)
     requires
         index_by(before, nodes, marked),
@@ -108,7 +108,7 @@ pub(super) proof fn lemma_index_removed(after: &Postings, before: &Postings, nod
 }
 
 /// A node that has a label is counted with it.
-pub(super) proof fn lemma_counted(postings: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool, v: int, l: int)
+pub(in crate::graph) proof fn lemma_counted(postings: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool, v: int, l: int)
     requires
         index_by(postings, nodes, marked),
         0 <= v < nodes,

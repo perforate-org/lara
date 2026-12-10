@@ -53,6 +53,13 @@ fn joints_at(joints: &Joints, u: u32, l: u16) -> Vec<(u32, Vec<u8>)> {
 
 fn check_all(g: &Graph, models: &Models, n: u32) {
     check(g, &models.directed, n);
+    let total = models
+        .directed
+        .values()
+        .chain(models.joints.values())
+        .map(|&k| u64::from(k))
+        .sum();
+    check_count(g, total);
     for u in 0..n {
         for l in 0..3_u16 {
             let want = joints_at(&models.joints, u, l);

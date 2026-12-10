@@ -1,7 +1,6 @@
 //! The graph's model: every node's heads, each bucket right and apart from the others, and the
 //! edges the out-buckets hold the same as those the in-buckets hold.
 
-use super::indexed::{has_label, indexed, lemma_index_same};
 use super::node_labels::{class_of, listed, spilled_at, spilled_count};
 use super::node_labels::{count_of, is_inline, unpacked};
 use crate::bucket::{
@@ -20,10 +19,13 @@ use crate::record::{
 };
 use crate::store::le::u64_of;
 use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, Span, Store, size_of};
+use indexed::{has_label, indexed, lemma_index_same};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
 use vstd::resource::Loc;
 
+pub(super) mod counted;
+pub(super) mod indexed;
 pub(super) mod unmade;
 
 verus! {

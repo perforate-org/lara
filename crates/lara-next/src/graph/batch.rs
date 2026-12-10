@@ -9,6 +9,9 @@ use crate::bucket::Head;
 use crate::bucket::{Bucket, PAGES_PER_EDGE};
 use crate::edge::{Direction, Edge, Key, Label, NodeId};
 use crate::error::{BatchError, Error};
+use crate::graph::count::{Counts, link_counts};
+#[cfg(verus_keep_ghost)]
+use crate::graph::count::{lemma_loops_insert, lemma_no_loops, lemma_pair_added, loops};
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
 use crate::record::Record;
@@ -171,6 +174,22 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// Graphs whose labels' values are as wide add the same edges from `es`.
+    pub(super) proof fn lemma_added_same<'a>(&self, other: &Self, es: Seq<Edge<'a>>)
+        requires
+            forall|l: Label| #[trigger] self.width_of(l) == other.width_of(l),
+        ensures
+            self.added(es) == other.added(es),
+            self.added_undirected(es) == other.added_undirected(es),
+        decreases es.len(),
+    {
+        if es.len() > 0 {
+            self.lemma_added_same(other, es.drop_last());
+            assert(self.width_of(es.last().label_of()) == other.width_of(es.last().label_of()));
+            assert(self.edge_from(es.last()) == other.edge_from(es.last()));
+        }
+    }
+
     /// What [`Self::edge_from`] is, and what [`Self::added`] and [`Self::added_undirected`] add
     /// for the last of `es`.
     pub(super) proof fn lemma_added_last<'a>(&self, es: Seq<Edge<'a>>)
@@ -257,7 +276,7 @@ impl<M: Memory> Graph<M> {
             ts.1[k] matches Some(x) ==> x.node == at.0 && x.round == h.round
                 && self.holds_bucket(at.0, Key::of(h.label, Direction::In), x.bucket),
         ensures
-            self.inv(),
+            self.fit(),
             self.nodes() == before.nodes(),
             forall|l: Label| #[trigger] self.width_of(l) == before.width_of(l),
             self.keeps_nodes(before),
@@ -348,6 +367,76 @@ impl<M: Memory> Graph<M> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
+    /// The counts of the edges `edges` add, or `None` should one pass a `u64`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(c) ==> c.directed_of() == self.added(edges@).len()
+                && c.ends_of() == self.added_undirected(edges@).len()
+                && c.loops_of() == loops(self.added_undirected(edges@)),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the specification reads the graph's labels"
+    )]
+    pub(super) fn added_counts(&self, edges: &[Edge<'_>]) -> Option<Counts> {
+        let (mut directed, mut ends, mut looped) = (0_u64, 0_u64, 0_u64);
+        let mut i: usize = 0;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(edges@.take(0) =~= Seq::<Edge<'_>>::empty());
+            lemma_no_loops(self.added_undirected(edges@.take(0)));
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= edges@.len(),
+            directed == self.added(edges@.take(i as int)).len(),
+            ends == self.added_undirected(edges@.take(i as int)).len(),
+            looped == loops(self.added_undirected(edges@.take(i as int))),
+        decreases edges@.len() - i,
+        ))]
+        while i < edges.len() {
+            let edge = edges.get(i)?;
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost es = edges@.take(i as int + 1);
+                assert(es.drop_last() =~= edges@.take(i as int));
+                assert(es.last() == *edge);
+                let ghost x = self.edge_from(*edge);
+                NodeId::lemma_numbered(edge.source_of(), edge.target_of());
+            }
+            if matches!(edge.kind(), Direction::Undirected) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_pair_added(self.added_undirected(edges@.take(i as int)), x, self.added_undirected(es));
+                }
+                let (more_ends, more_loops) = if edge.source().index() == edge.target().index() {
+                    (1, 1)
+                } else {
+                    (2, 0)
+                };
+                let (Some(e), Some(l)) =
+                    (ends.checked_add(more_ends), looped.checked_add(more_loops))
+                else {
+                    return None;
+                };
+                ends = e;
+                looped = l;
+            } else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_loops_insert(self.added(edges@.take(i as int)), x);
+                }
+                directed = directed.checked_add(1)?;
+            }
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(edges@.take(edges@.len() as int) =~= edges@);
+        }
+        Some(Counts::new(directed, ends, looped))
+    }
+
     /// Adds `edges` in order, each as [`Self::add_edge_with`] adds one, or with a value of zeros
     /// as [`Self::add_edge`] does when it has none. An edge that fails leaves the edges before it
     /// added and none after it.
@@ -372,6 +461,7 @@ impl<M: Memory> Graph<M> {
             },
     ))]
     pub fn add_edges(&mut self, edges: &[Edge<'_>]) -> Result<(), BatchError> {
+        self.stain();
         let mut held: Option<Held> = None;
         let mut targets: Targets = [None; 16];
         let mut i: usize = 0;
@@ -481,7 +571,9 @@ impl<M: Memory> Graph<M> {
                 bucket: Some(bucket),
             });
         }
+        let tally = self.tally;
         self.add_link(source, label, target, value, edge.kind())?;
+        self.count_on(tally, link_counts(edge.kind(), source, target));
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.state(source) == old(self).state(source));
@@ -597,6 +689,7 @@ impl<M: Memory> Graph<M> {
         let label = h.label;
         let into = Key::new(label, Direction::In);
         let k = (target.index() % TARGETS) as usize;
+        let tally = self.tally;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost out_key = Key::of(label, Direction::Out);
@@ -688,7 +781,9 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_beside(&before, &mid, &one, h, (target, value@, bucket), (old(targets)@, targets@), k as int);
+            lemma_loops_insert(before.edges(), (h.node.number(), h.label, target.number(), value@));
         }
+        self.count_on(tally, Counts::new(1, 0, 0));
         Ok(bucket)
     }
 

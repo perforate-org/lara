@@ -156,7 +156,7 @@ impl<M: Memory> Graph<M> {
             s.to_multiset() == g0.halves_of(es).to_multiset(),
             grown.live_halves(s),
         ensures
-            self.inv(),
+            self.fit(),
             self.nodes() == g0.nodes(),
             forall|l: Label| #[trigger] self.width_of(l) == g0.width_of(l),
             self.keeps_nodes(g0),

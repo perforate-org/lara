@@ -13,6 +13,8 @@ use crate::edge::Label;
 use crate::edge::Width;
 use crate::edge::{Direction, Key, NodeId};
 #[cfg(verus_keep_ghost)]
+use crate::graph::count::{lemma_loops_remove, lemma_pair_removed, looped};
+#[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
 use crate::store::Store;
@@ -90,15 +92,24 @@ impl<M: Memory> Graph<M> {
             mid.nodes() == before.store.nodes(),
             self.store.nodes() == before.store.nodes(),
         ensures
-            self.inv(),
+            self.fit(),
             self.drained(before, v),
             self.keeps_nodes(before),
             self.nodes() == before.nodes(),
+            ({
+                let (c, b) = (self.counts(), before.counts());
+                &&& d != Direction::Undirected ==> c.0 + 1 == b.0 && c.1 == b.1 && c.2 == b.2
+                &&& d == Direction::Undirected && looped(x) ==> c.0 == b.0 && c.1 + 1 == b.1 && c.2 + 1 == b.2
+                &&& d == Direction::Undirected && !looped(x) ==> c.0 == b.0 && c.1 + 2 == b.1 && c.2 == b.2
+            }),
     {
         if d == Direction::Undirected {
             self.lemma_unpaired(before, mid, x, v);
+            assert(before.undirected().count(x) == before.undirected().count(mirror(x)));
+            lemma_pair_removed(before.undirected(), x, self.undirected());
         } else {
             self.lemma_unlinked(before, mid, x, v);
+            lemma_loops_remove(before.edges(), x);
         }
     }
 
@@ -124,7 +135,7 @@ impl<M: Memory> Graph<M> {
             self.store.nodes() == before.store.nodes(),
             x.0 == v.number() || x.2 == v.number(),
         ensures
-            self.inv(),
+            self.fit(),
             self.edges() == before.edges().remove(x),
             self.undirected() == before.undirected(),
             self.drained(before, v),
@@ -222,7 +233,7 @@ impl<M: Memory> Graph<M> {
             self.store.nodes() == before.store.nodes(),
             x.0 == v.number(),
         ensures
-            self.inv(),
+            self.fit(),
             self.edges() == before.edges(),
             self.drained(before, v),
             self.keeps_nodes(before),
@@ -299,8 +310,10 @@ impl<M: Memory> Graph<M> {
         spots: (Near, Far),
     ) -> (bool, (Near, Far)) {
         let (v, key, u) = ends;
+        let tally = self.tally;
         let far_key = flip_key(key);
         let width = self.labels.width(key.label());
+        let remove = Change::Remove(width);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost n = v.number() as int;
@@ -308,6 +321,7 @@ impl<M: Memory> Graph<M> {
             let ghost w = self.labels.width_of(key.label_of());
             Key::lemma_of(key.label_of(), flip(key.direction_of()));
             Key::lemma_of(key.label_of(), key.direction_of());
+            NodeId::lemma_numbered(u, v);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(w));
@@ -327,13 +341,7 @@ impl<M: Memory> Graph<M> {
         near.read(&self.store, spot, was);
         let was: &[u8] = was;
         let kept = kept_for(spots.1, u);
-        // Without values any edge to `v` is the one; a search for the target alone finds the last,
-        // which moves the fewest when removed.
-        let want = if was.is_empty() {
-            Want::Target
-        } else {
-            Want::Edge(was)
-        };
+        let want = Want::carrying(was);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost x = edge_of(n, key, (u.number(), was@));
@@ -348,20 +356,19 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(key), Ghost(keep));
-        let near = self.apply(near, spot, Change::Remove(width));
+        let near = self.apply(near, spot, remove);
         if matches!(key.direction(), Direction::Undirected) && u.index() == v.index() {
             #[cfg(verus_keep_ghost)]
             proof! {
-                NodeId::lemma_numbered(u, v);
                 assert(x.0 == x.2);
                 self.lemma_cut(old(self), &self.store, x, v, Direction::Undirected);
             }
+            self.count_off(tally, remove.gone(Direction::Undirected, (v, u)));
             return (true, (ahead(near, spot), None));
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             if key.direction_of() == Direction::Undirected {
-                NodeId::lemma_numbered(u, v);
                 assert(y == mirror(x));
                 assert(x != y);
                 assert(b0.count(y) == b0.count(x));
@@ -388,11 +395,12 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(far_key), Ghost(keep2));
-        let far = self.apply(far, far_spot, Change::Remove(width));
+        let far = self.apply(far, far_spot, remove);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_cut(old(self), &s1, x, v, key.direction_of());
         }
+        self.count_off(tally, remove.gone(key.direction(), (v, u)));
         let (near_next, far_next) = (ahead(near, spot), far_ahead(u, far, far_spot));
         if far_next.is_none() && !far.in_head() {
             #[cfg(verus_keep_ghost)]

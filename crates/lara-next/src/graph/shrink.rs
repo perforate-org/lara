@@ -143,6 +143,7 @@ impl<M: Memory> Graph<M> {
             hint.0 == old(self).labels.width_of(key.label_of()),
             hint.1 matches Removed::At(s) ==> bucket.lists(&old(self).store, s),
         ensures
+            final(self).tally == old(self).tally,
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
             sound(&final(self).store, &final(self).labels, final(self).heads@),
@@ -233,6 +234,7 @@ impl<M: Memory> Graph<M> {
             self.store.nodes() == before.store.nodes(),
             forall|d: Direction| #[trigger] half(&self.store, &self.labels, self.heads@, d)
                 == half(&before.store, &before.labels, before.heads@, d),
+            self.tally == before.tally,
         ensures
             self.inv(),
             self.keeps_nodes(before),
