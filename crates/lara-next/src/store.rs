@@ -37,7 +37,7 @@ pub(crate) use slabs::Class;
 pub(crate) use slabs::SLAB_CLASSES;
 use slabs::Slabs;
 #[cfg(verus_keep_ghost)]
-pub(crate) use slabs::size_of;
+pub(crate) use slabs::{lemma_sizes_rise, size_of};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]

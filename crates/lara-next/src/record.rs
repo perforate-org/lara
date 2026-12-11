@@ -596,12 +596,14 @@ pub(crate) proof fn lemma_saved<M>(after: &Store<M>, before: &Store<M>, labels: 
             if is_tree(rb) {
                 let dir = base_of(rb);
                 tree::lemma_tree_place(before, labels, node, heads, i);
+                let (now, was) = (after.owned(), before.owned());
                 assert forall|a: nat| dir <= a < dir + PAGE
-                    implies #[trigger] after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+                    implies #[trigger] now.contains_key(a) && now[a] == was[a] by {
                     assert(!in_place(named[i], a as int));
-                    assert(before.owned().dom().contains(a));
+                    assert(was.dom().contains(a));
+                    assert(now.dom().contains(a));
                 }
-                tree::lemma_dir_same(after.owned(), before.owned(), dir);
+                tree::lemma_dir_same(now, was, dir);
                 assert(dir_of(after.owned(), rb) == dir_of(before.owned(), rb));
             }
             assert(places(after, node) =~= named);

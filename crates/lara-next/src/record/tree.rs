@@ -59,7 +59,7 @@ use vstd::prelude::*;
 
 /// The class byte of a record whose heads are in a tree.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const TREE: u8 = 9;
+pub(crate) const TREE: u8 = 15;
 
 /// Bytes of a directory entry.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

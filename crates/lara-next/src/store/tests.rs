@@ -104,7 +104,9 @@ fn run(seed: u64, steps: u32) {
     for step in 0..steps {
         match rng.below(10) {
             0..=4 => {
-                let class = Class::fitting(16 << rng.below(u64::from(SLAB_CLASSES) + 1)).unwrap();
+                let class =
+                    Class::of(u8::try_from(rng.below(u64::from(SLAB_CLASSES) + 1)).unwrap())
+                        .unwrap();
                 store.ensure(1).unwrap();
                 let offset = store.take(class);
                 let h = Held {

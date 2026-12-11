@@ -17,9 +17,9 @@ use crate::store::memory::Memory;
 use vstd::prelude::*;
 
 /// The header's fields, as stored.
-type Fields = [u64; 27];
+type Fields = [u64; 39];
 
-const _: () = assert!(FIELDS == 27);
+const _: () = assert!(FIELDS == 39);
 
 /// Field `field` of `fields`.
 fn get(fields: &Fields, field: u64) -> u64 {
@@ -84,7 +84,7 @@ pub(super) fn check<M: Memory>(bytes: &Bytes<M>) -> Result<(), OpenError> {
     if len < PAGE {
         return Err(OpenError::NotAGraph);
     }
-    let mut fields: Fields = [0; 27];
+    let mut fields: Fields = [0; 39];
     for (at, value) in (8..).step_by(8).zip(fields.iter_mut()) {
         *value = bytes.peek_u64(at);
     }

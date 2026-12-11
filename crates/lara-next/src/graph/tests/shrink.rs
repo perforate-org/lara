@@ -54,9 +54,11 @@ fn removing_all_between_gives_arrays_back() {
 fn deleting_a_node_gives_arrays_back_at_both_ends() {
     const ROUNDS: u32 = 256;
     let mut g = watched();
+    // Every node up front: the records' pages are not what the test watches.
+    let base = g.add_nodes(2 * ROUNDS).unwrap().index();
     let mut first = 0;
     for r in 0..ROUNDS {
-        let (doomed, kept) = (g.add_node().unwrap(), g.add_node().unwrap());
+        let (doomed, kept) = (NodeId::new(base + 2 * r), NodeId::new(base + 2 * r + 1));
         for _ in 0..100 {
             g.add_edge(doomed, label(1), kept).unwrap();
         }

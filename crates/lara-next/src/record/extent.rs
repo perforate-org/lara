@@ -18,8 +18,9 @@ use crate::store::{PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_window, siz
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// Moves the `len` heads of the list at `list` (its offset and class) to a new extent of the next
-/// larger class, giving the old one back; returns the new offset and class.
+/// Moves the `len` heads of the list at `list` (its offset and class) to a new extent of the
+/// smallest class with room for one more, giving the old one back; returns the new offset and
+/// class.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
@@ -42,7 +43,7 @@ use vstd::prelude::*;
         forall|i: int| #[trigger] final(store).record_bytes(i) == old(store).record_bytes(i),
         r matches Some((to, larger)) && {
             &&& larger.valid()
-            &&& larger.id() == list.1.id() + 1
+            &&& larger.id() <= SLAB_CLASSES
             &&& STRIDE * (len + 1) <= size_of(larger.id())
             &&& final(store).owns(to as int, size_of(larger.id()) as int)
             &&& to + size_of(larger.id()) <= u64::MAX
@@ -60,24 +61,12 @@ pub(super) fn relocate<M: Memory>(
     list: (u64, Class),
     len: u8,
 ) -> Option<(u64, Class)> {
-    let class = list.1;
+    let larger = Class::fitting(STRIDE * (u64::from(len) + 1))?;
     #[cfg(verus_keep_ghost)]
     proof! {
-        class.lemma_valid();
-        assert(class.id() < SLAB_CLASSES);
-    }
-    let larger = class.larger()?;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(size_of(larger.id()) == 2 * size_of(class.id()));
+        larger.lemma_valid();
     }
     let moved = move_list(store, list, len, larger)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(STRIDE * (len + 1) <= size_of(larger.id())) by {
-            assert(size_of(class.id()) >= 16);
-        }
-    }
     Some((moved, larger))
 }
 
@@ -148,6 +137,7 @@ pub(super) fn move_list<M: Memory>(
             assert(before.dom().contains(a));
             assert(taken.dom().contains(a));
         }
+        assert(n <= size);
         lemma_kept(taken, before, base as nat, n as nat);
     }
     store.write(moved, used);
