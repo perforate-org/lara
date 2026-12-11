@@ -15,7 +15,7 @@ use crate::bucket::run::{
     kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of, zip,
 };
 use crate::bucket::search::{run_ascending, word_of};
-use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, page_spec};
+use crate::bucket::{BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, page_spec};
 use crate::edge::MAX_WIDTH;
 use crate::store::le;
 use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
@@ -90,19 +90,20 @@ pub(super) proof fn lemma_tail_leaf<M>(after: &Store<M>, mid: &Store<M>, before:
     assert(hub_pages(before, top)[di] == d && hub_pages(before, top)[leaf_at(before, top, pos)] == e0.leaf);
     assert(d != e0.leaf);
     lemma_page_ok(before, top, count, w, di);
-    assert(entry_spec(d, l) + ENTRY <= d + PAGE);
-    assert forall|a: nat| e0.leaf <= a < e0.leaf + PAGE implies !entry_set(d, l).contains(a) by {
+    lemma_hub_page_owns(before, d);
+    lemma_entry_in_body(d, l);
+    assert forall|a: nat| e0.leaf <= a < e0.leaf + BODY implies !entry_set(d, l).contains(a) by {
         if entry_set(d, l).contains(a) {
-            lemma_page_apart(d, e0.leaf as int, a as int);
+            lemma_body_apart(d, e0.leaf as int, a as int);
         }
     }
     assert forall|x: nat| arrays.0 <= x < arrays.0 + 4 * (n + 1) implies #[trigger] after.owned()[x] == mid.owned()[x] by {
-        assert(e0.leaf <= x < e0.leaf + PAGE);
+        assert(e0.leaf <= x < e0.leaf + BODY);
         assert(before.owned().dom().contains(x));
         assert(!entry_set(d, l).contains(x));
     }
     assert forall|x: nat| arrays.1 <= x < arrays.1 + w * (n + 1) implies #[trigger] after.owned()[x] == mid.owned()[x] by {
-        assert(e0.leaf <= x < e0.leaf + PAGE);
+        assert(e0.leaf <= x < e0.leaf + BODY);
         assert(before.owned().dom().contains(x));
         assert(!entry_set(d, l).contains(x));
     }
@@ -956,8 +957,8 @@ pub(super) proof fn lemma_full_leaf<M>(store: &Store<M>, hub: (int, int, int), p
     lemma_path(store, top, count, w, path);
     assert(leaf_ok(store, e, w));
     lemma_leaf(w, n);
-    vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(PAGE as int, 4 + w, 20);
-    assert(PAGE as int / 20 == 204) by (compute);
+    vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(BODY as int, 4 + w, 20);
+    assert(BODY as int / 20 == 201) by (compute);
     assert(store.owns(e.leaf + 4 * (n - 1), 4)) by {
         assert forall|a: nat| e.leaf + 4 * (n - 1) <= a < e.leaf + 4 * (n - 1) + 4 implies #[trigger] store.owned().dom().contains(a) by {
             assert(e.leaf <= a < e.leaf + PAGE);

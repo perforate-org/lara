@@ -85,10 +85,19 @@ const DIRECTORY_HEADER: u64 = 4;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const ENTRY: u64 = 12;
 
-/// The most entries a directory (or root) lists: as many as fill a page.
+/// The bytes of a hub page its leaf, directory or root may use: the last 64 are left for a small
+/// hub's directory.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const BODY: u64 = 4032;
+
+/// The most entries a small hub's directory lists, in the last 64 bytes of its first leaf's page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const NOOK_MAX: u32 = 4;
+
+/// The most entries a directory (or root) lists: as many as fill a page's [`BODY`].
 #[cfg(not(test))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const DIRECTORY_MAX: u32 = 341;
+const DIRECTORY_MAX: u32 = 335;
 
 /// The most entries a directory (or root) lists in tests: few, so that hubs of thousands of edges
 /// reach every level.

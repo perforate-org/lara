@@ -187,6 +187,7 @@ proof fn lemma_gathered_tables<M>(after: &Store<M>, before: &Store<M>, hub: (int
 
 /// After [`gathered`], the root and its directories are right.
 #[verifier::rlimit(60)]
+#[verifier::spinoff_prover]
 proof fn lemma_gathered_root<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int)
     requires
         gathered(after, before, hub, k),

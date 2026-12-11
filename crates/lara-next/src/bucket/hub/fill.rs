@@ -131,7 +131,7 @@ proof fn lemma_hub_placed<M>(s: (&Store<M>, &Store<M>, &Store<M>), tops: (int, i
         0 <= tops.0,
         0 <= tops.1,
         place_held(s.2, place),
-        forall|i: int| 0 <= i < hub_pages(s.1, tops.1).len() ==> fresh_off(s.2, #[trigger] hub_pages(s.1, tops.1)[i]),
+        forall|a: nat| in_pages(hub_pages(s.1, tops.1), a as int) ==> !#[trigger] s.2.owned().contains_key(a),
         forall|a: nat| #[trigger] s.2.owned().contains_key(a)
             ==> s.1.owned().contains_key(a) && s.1.owned()[a] == s.2.owned()[a],
         forall|a: nat| #[trigger] s.1.owned().contains_key(a) && !s.2.owned().contains_key(a)
@@ -151,8 +151,7 @@ proof fn lemma_hub_placed<M>(s: (&Store<M>, &Store<M>, &Store<M>), tops: (int, i
     lemma_pages_placed(s1, tops.1);
     lemma_pages_placed(s2, tops.0);
     assert forall|x: nat| #[trigger] p1.contains(x) implies !in_place(place, x as int) by {
-        let i = choose|i: int| 0 <= i < hub_pages(s1, tops.1).len() && #[trigger] hub_pages(s1, tops.1)[i] <= x < hub_pages(s1, tops.1)[i] + PAGE;
-        assert(fresh_off(s0, hub_pages(s1, tops.1)[i]));
+        assert(!s0.owned().contains_key(x));
         if let Place::Listed { at } = place {
             if at <= x < at + FULL {
                 assert(s0.owned().dom().contains(x));
@@ -180,15 +179,13 @@ proof fn lemma_hub_placed<M>(s: (&Store<M>, &Store<M>, &Store<M>), tops: (int, i
         implies s2.owned().contains_key(a) && s2.owned()[a] == s0.owned()[a] by {
         assert(s1.owned().contains_key(a));
         if p1.contains(a) {
-            let i = choose|i: int| 0 <= i < hub_pages(s1, tops.1).len() && #[trigger] hub_pages(s1, tops.1)[i] <= a < hub_pages(s1, tops.1)[i] + PAGE;
-            assert(fresh_off(s0, hub_pages(s1, tops.1)[i]));
+            assert(!s0.owned().contains_key(a));
         }
     }
     assert(kept_but(s2, s0, p2, place));
     assert forall|x: nat| #[trigger] p2.contains(x) implies !s0.owned().contains_key(x) by {
         if p1.contains(x) {
-            let i = choose|i: int| 0 <= i < hub_pages(s1, tops.1).len() && #[trigger] hub_pages(s1, tops.1)[i] <= x < hub_pages(s1, tops.1)[i] + PAGE;
-            assert(fresh_off(s0, hub_pages(s1, tops.1)[i]));
+            assert(!s0.owned().contains_key(x));
         }
     }
 }
@@ -433,9 +430,12 @@ impl Bucket {
         proof! {
             self.head.lemma_hub(slot);
             was.head.lemma_inline(slot, width);
-            store.lemma_bounded(top as int, PAGE as int);
+            assert(hub_page_ok(&s2, top as int));
+            lemma_hub_page_owns(&s2, top as int);
+            assert(s2.owns(top as int, PAGE - BODY));
+            store.lemma_bounded(top as int, PAGE - BODY);
             assert(top / PAGE <= u32::MAX) by (nonlinear_arith)
-                requires top + 4096 < 0x1000_0000_0000;
+                requires top + 64 < 0x1000_0000_0000;
             lemma_hub_placed((&s2, &s1, &s0), (top as int, top1), self.place);
         }
         #[cfg(verus_keep_ghost)]

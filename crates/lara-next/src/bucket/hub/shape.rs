@@ -11,7 +11,7 @@ use crate::bucket::fence::{
 };
 use crate::bucket::run::{lemma_same_edges, lemma_sorted_run, run_edges, run_of, vals_of, zip};
 use crate::bucket::search::{run_ascending, word_of};
-use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, sorted};
+use crate::bucket::{BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, sorted};
 use crate::edge::MAX_WIDTH;
 use crate::store::le::{lemma_u32, u32_bytes, u32_of};
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
@@ -19,6 +19,8 @@ use vstd::multiset::Multiset;
 use vstd::prelude::*;
 
 verus! {
+
+broadcast use lemma_aligned_end;
 
 /// The flattening of sequences after another's: the first's, then the second's.
 pub(in crate::bucket) proof fn lemma_flat_concat<A>(a: Seq<Seq<A>>, b: Seq<Seq<A>>)
@@ -116,7 +118,7 @@ pub(in crate::bucket) proof fn lemma_flat_insert_multiset<A>(s: Seq<Seq<A>>, p: 
 /// `after` holds the graph's bytes `before` holds, changed only in the page at `p`.
 pub(in crate::bucket) open spec fn only_page<M>(after: &Store<M>, before: &Store<M>, p: int) -> bool {
     &&& after.owned().dom() == before.owned().dom()
-    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(p <= a < p + PAGE)
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(p <= a < body_end(p))
         ==> after.owned()[a] == before.owned()[a]
 }
 
@@ -169,8 +171,8 @@ pub(in crate::bucket) proof fn lemma_entry_place(d: int, i: int)
 /// page changed.
 pub(in crate::bucket) proof fn lemma_entry_inserted<M>(after: &Store<M>, before: &Store<M>, d: int, at: (int, int), e: Entry, maps: (Map<nat, u8>, Map<nat, u8>), word: u32)
     requires
-        page_ok(before, d),
-        0 <= at.0 <= at.1 < DIRECTORY_MAX,
+        hub_page_ok(before, d),
+        0 <= at.0 <= at.1 < dir_max(d),
         count_of(word_of(before, d)) == at.1,
         entry_fits(e),
         maps.0 == placed_map(before.owned(), entry_spec(d, at.0) + ENTRY,
@@ -191,8 +193,10 @@ pub(in crate::bucket) proof fn lemma_entry_inserted<M>(after: &Store<M>, before:
     lemma_u32();
     assert(u32_bytes(word).len() == 4);
     lemma_entry_place(d, n);
+    lemma_hub_page_owns(before, d);
+    lemma_entry_in_body(d, n);
     assert(after.owned().dom() =~= m0.dom());
-    assert forall|x: nat| #[trigger] m0.contains_key(x) && !(d <= x < d + PAGE) implies after.owned()[x] == m0[x] by {
+    assert forall|x: nat| #[trigger] m0.contains_key(x) && !(d <= x < body_end(d)) implies after.owned()[x] == m0[x] by {
         assert(m2[x] == m1[x] && m1[x] == m0[x]);
     }
     assert forall|i: int| 0 <= i < n + 1 implies #[trigger] entry_in(after, d, i) == table(before, d).insert(k, e)[i] by {
@@ -229,9 +233,9 @@ pub(in crate::bucket) proof fn lemma_directory_kept<M>(after: &Store<M>, before:
 {
     lemma_table_kept(after, before, d, Set::empty(), 0);
     assert(table(after, d) =~= table(before, d));
-    assert forall|a: nat| d <= a < d + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(!Set::<nat>::empty().contains(a));
-        assert(after.owned()[a] == before.owned()[a]);
+    lemma_hub_page_owns(before, d);
+    assert forall|a: nat| d <= a < page_end(d) implies #[trigger] after.owned().dom().contains(a) by {
+        assert(before.owned().dom().contains(a));
     }
     assert forall|k: int| 0 <= k < count_of(word_of(before, d)) implies #[trigger] fence_of(after, d, k) == fence_of(before, d, k) by {
         lemma_entry_place(d, k);
@@ -252,10 +256,10 @@ pub(super) open spec fn leaf_inserted<M>(after: &Store<M>, before: &Store<M>, hu
     let pages = hub_pages(before, top);
     &&& hub_ok(before, top, hub.1, w)
     &&& path_ok(before, top, path)
-    &&& path.leaves < DIRECTORY_MAX
+    &&& path.leaves < dir_max(d)
     &&& table(after, d) == table(before, d).update(l, es.0).insert(l + 1, es.1)
     &&& level_of(word_of(after, d)) == 0
-    &&& page_ok(after, d)
+    &&& hub_page_ok(after, d)
     &&& forall|i: int| 0 <= i < pages.len() && pages[i] != d && pages[i] != e0.leaf
         ==> page_kept(after, before, #[trigger] pages[i], Set::empty())
     &&& es.0.leaf == e0.leaf
@@ -328,7 +332,7 @@ proof fn lemma_inserted_spine<M>(after: &Store<M>, before: &Store<M>, hub: (int,
 
 /// The shape of a hub after [`leaf_inserted`]: its directory lists the new leaf after the
 /// rewritten one, among the leaves and pages, its roots are as they were and right.
-#[verifier::rlimit(40)]
+#[verifier::rlimit(80)]
 #[verifier::spinoff_prover]
 pub(super) proof fn lemma_inserted_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
@@ -599,33 +603,36 @@ pub(in crate::bucket) open spec fn hub_grown<M>(after: &Store<M>, before: &Store
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a)
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         ==> in_pages(hub_pages(after, tops.0), a as int)
-    &&& forall|i: int| 0 <= i < hub_pages(before, tops.1).len() ==> hub_pages(after, tops.0).contains(#[trigger] hub_pages(before, tops.1)[i])
+    &&& forall|i: int| 0 <= i < hub_pages(before, tops.1).len() ==> in_pages(hub_pages(after, tops.0), #[trigger] hub_pages(before, tops.1)[i])
     &&& forall|i: int| 0 <= i < hub_pages(after, tops.0).len() ==> hub_pages(before, tops.1).contains(#[trigger] hub_pages(after, tops.0)[i])
         || fresh_off(before, hub_pages(after, tops.0)[i])
 }
 
 /// None of the graph's bytes `before` holds are in the page at `p`.
 pub(in crate::bucket) open spec fn fresh_off<M>(before: &Store<M>, p: int) -> bool {
-    forall|a: nat| p <= a < p + PAGE ==> !#[trigger] before.owned().contains_key(a)
+    &&& p % PAGE as int == 0
+    &&& forall|a: nat| p <= a < p + PAGE ==> !#[trigger] before.owned().contains_key(a)
 }
 
 /// A page `before` held is kept in `mid` by [`fresh_page`].
 pub(in crate::bucket) proof fn lemma_fresh_kept<M>(mid: &Store<M>, before: &Store<M>, fresh: int, p: int)
     requires
         fresh_page(mid, before, fresh),
-        page_ok(before, p),
+        hub_page_ok(before, p),
     ensures
         page_kept(mid, before, p, Set::empty()),
-        page_ok(mid, p),
+        hub_page_ok(mid, p),
+        page_ok(before, p) ==> page_ok(mid, p),
 {
-    assert forall|a: nat| p <= a < p + PAGE implies #[trigger] mid.owned().contains_key(a) by {
+    lemma_hub_page_owns(before, p);
+    assert forall|a: nat| p <= a < page_end(p) implies #[trigger] mid.owned().contains_key(a) by {
         assert(before.owned().dom().contains(a));
         assert(before.owned().contains_key(a));
     }
-    assert forall|a: nat| p <= a < p + PAGE implies #[trigger] mid.owned().dom().contains(a) by {
+    assert forall|a: nat| p <= a < page_end(p) implies #[trigger] mid.owned().dom().contains(a) by {
         assert(mid.owned().contains_key(a));
     }
-    assert forall|a: nat| p <= a < p + PAGE implies #[trigger] mid.owned()[a] == before.owned()[a] by {
+    assert forall|a: nat| p <= a < page_end(p) implies #[trigger] mid.owned()[a] == before.owned()[a] by {
         assert(before.owned().dom().contains(a));
         assert(before.owned().contains_key(a));
     }
@@ -639,33 +646,35 @@ pub(in crate::bucket) proof fn lemma_kept_twice<M>(after: &Store<M>, mid: &Store
     ensures
         page_kept(after, before, p, Set::empty()),
 {
-    assert forall|a: nat| p <= a < p + PAGE implies #[trigger] after.owned().contains_key(a) by {
-        assert(!Set::<nat>::empty().contains(a));
-        assert(after.owned()[a] == mid.owned()[a]);
+    assert forall|a: nat| p <= a < page_end(p) && before.owned().contains_key(a) implies #[trigger] after.owned().contains_key(a) by {
+        assert(mid.owned().contains_key(a));
     }
-    assert forall|a: nat| p <= a < p + PAGE implies #[trigger] after.owned()[a] == before.owned()[a] by {
-        assert(!Set::<nat>::empty().contains(a));
+    assert forall|a: nat| p <= a < body_end(p) && !Set::<nat>::empty().contains(a)
+        implies #[trigger] after.owned()[a] == before.owned()[a] by {
         assert(mid.owned()[a] == before.owned()[a]);
     }
+    assert(page_kept(after, before, p, Set::empty()));
 }
 
 /// A page apart from the one [`only_page`] changed is kept.
 pub(in crate::bucket) proof fn lemma_other_page<M>(after: &Store<M>, mid: &Store<M>, d: int, p: int)
     requires
         only_page(after, mid, d),
-        page_ok(mid, p),
-        page_ok(mid, d),
+        hub_page_ok(mid, p),
+        hub_page_ok(mid, d),
         p != d,
     ensures
         page_kept(after, mid, p, Set::empty()),
 {
-    assert forall|a: nat| p <= a < p + PAGE implies #[trigger] after.owned()[a] == mid.owned()[a] by {
+    lemma_hub_page_owns(mid, p);
+    lemma_hub_page_owns(mid, d);
+    assert forall|a: nat| p <= a < body_end(p) implies #[trigger] after.owned()[a] == mid.owned()[a] by {
         assert(mid.owned().dom().contains(a));
-        if d <= a < d + PAGE {
-            lemma_page_apart(p, d, a as int);
+        if d <= a < body_end(d) {
+            lemma_body_apart(p, d, a as int);
         }
     }
-    assert forall|a: nat| p <= a < p + PAGE implies #[trigger] after.owned().contains_key(a) by {
+    assert forall|a: nat| p <= a < page_end(p) implies #[trigger] after.owned().contains_key(a) by {
         assert(mid.owned().dom().contains(a));
     }
 }
@@ -674,7 +683,7 @@ pub(in crate::bucket) proof fn lemma_other_page<M>(after: &Store<M>, mid: &Store
 /// that `before` did not are in the page at `fresh`.
 pub(in crate::bucket) open spec fn kept_off<M>(after: &Store<M>, before: &Store<M>, d: int, fresh: int) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a)
-    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < d + PAGE)
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < page_end(d))
         ==> after.owned()[a] == before.owned()[a]
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) ==> fresh <= a < fresh + PAGE
 }
@@ -695,8 +704,8 @@ pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Stor
     let (k, j) = at;
     assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(pages, a as int)
         implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
-        if pages[k] <= a < pages[k] + PAGE {
-            assert(pages[k] <= a < pages[k] + PAGE);
+        if pages[k] <= a < page_end(pages[k]) {
+            assert(pages[k] <= a < page_end(pages[k]));
         }
     }
     assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
@@ -707,6 +716,7 @@ pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Stor
         let x = if i < j { i } else { i + 1 };
         assert(pages2[x] == pages[i]);
     }
+    lemma_contained(pages, pages2);
     assert forall|i: int| 0 <= i < pages2.len() implies pages.contains(#[trigger] pages2[i]) || fresh_off(before, pages2[i]) by {
         if i < j {
             assert(pages2[i] == pages[i]);
@@ -714,6 +724,17 @@ pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Stor
             assert(pages2[i] == pages[i - 1]);
         }
     }
+}
+
+/// A page of a hub that grew was the hub's before, or held nothing.
+pub(in crate::bucket) proof fn lemma_grown_page<M>(after: &Store<M>, before: &Store<M>, tops: (int, int), i: int)
+    requires
+        hub_grown(after, before, tops),
+        0 <= i < hub_pages(after, tops.0).len(),
+    ensures
+        hub_pages(before, tops.1).contains(hub_pages(after, tops.0)[i]) || fresh_off(before, hub_pages(after, tops.0)[i]),
+{
+    reveal(hub_grown);
 }
 
 /// A hub that grew twice grew.
@@ -730,11 +751,12 @@ pub(in crate::bucket) proof fn lemma_grown_twice<M>(after: &Store<M>, mid: &Stor
         implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
         assert(mid.owned().contains_key(a));
         if in_pages(p1, a as int) {
-            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < p1[i] + PAGE;
+            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < page_end(p1[i]);
             if p0.contains(p1[i]) {
                 let k = choose|k: int| 0 <= k < p0.len() && p0[k] == p1[i];
-                assert(p0[k] <= a < p0[k] + PAGE);
+                assert(p0[k] <= a < page_end(p0[k]));
             } else {
+                lemma_grown_page(mid, before, (tops.1, tops.2), i);
                 assert(fresh_off(before, p1[i]));
             }
         }
@@ -745,16 +767,14 @@ pub(in crate::bucket) proof fn lemma_grown_twice<M>(after: &Store<M>, mid: &Stor
     assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         implies in_pages(p2, a as int) by {
         if mid.owned().contains_key(a) {
-            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < p1[i] + PAGE;
-            assert(p2.contains(p1[i]));
-            let k = choose|k: int| 0 <= k < p2.len() && p2[k] == p1[i];
-            assert(p2[k] <= a < p2[k] + PAGE);
+            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < page_end(p1[i]);
+            lemma_in_page(p2, p1[i], a as int);
         }
     }
-    assert forall|i: int| 0 <= i < p0.len() implies p2.contains(#[trigger] p0[i]) by {
-        assert(p1.contains(p0[i]));
-        let k = choose|k: int| 0 <= k < p1.len() && p1[k] == p0[i];
-        assert(p2.contains(p1[k]));
+    assert forall|i: int| 0 <= i < p0.len() implies in_pages(p2, #[trigger] p0[i]) by {
+        assert(in_pages(p1, p0[i]));
+        let j = choose|j: int| 0 <= j < p1.len() && #[trigger] p1[j] <= p0[i] < page_end(p1[j]);
+        lemma_in_page(p2, p1[j], p0[i]);
     }
     assert forall|i: int| 0 <= i < p2.len() implies p0.contains(#[trigger] p2[i]) || fresh_off(before, p2[i]) by {
         if p1.contains(p2[i]) {
@@ -783,6 +803,34 @@ pub(in crate::bucket) proof fn lemma_frame_grown<M>(after: &Store<M>, before: &S
         assert(before.owned().dom().contains(a));
     }
     assert forall|i: int| 0 <= i < p.len() implies p.contains(#[trigger] p[i]) by {}
+    lemma_contained(p, p);
+}
+
+/// The pages `pages` has, `pages2` has: each lies in one of them.
+pub(in crate::bucket) proof fn lemma_contained(pages: Seq<int>, pages2: Seq<int>)
+    requires
+        forall|i: int| 0 <= i < pages.len() ==> pages2.contains(#[trigger] pages[i]),
+    ensures
+        forall|i: int| 0 <= i < pages.len() ==> in_pages(pages2, #[trigger] pages[i]),
+{
+    assert forall|i: int| 0 <= i < pages.len() implies in_pages(pages2, #[trigger] pages[i]) by {
+        assert(pages2.contains(pages[i]));
+        let j = choose|j: int| 0 <= j < pages2.len() && pages2[j] == pages[i];
+        assert(pages2[j] <= pages[i] < page_end(pages2[j]));
+    }
+}
+
+/// A byte of the page or nook at `p`, which lies in one of `pages`, lies in that one.
+pub(in crate::bucket) proof fn lemma_in_page(pages: Seq<int>, p: int, a: int)
+    requires
+        in_pages(pages, p),
+        p <= a < page_end(p),
+    ensures
+        in_pages(pages, a),
+{
+    let k = choose|k: int| 0 <= k < pages.len() && #[trigger] pages[k] <= p < page_end(pages[k]);
+    lemma_same_page(pages[k], p);
+    assert(pages[k] <= a < page_end(pages[k]));
 }
 
 /// What [`lemma_leaf_appended`] asks: a fresh page at `leaf` holding just `run`, sorted
@@ -796,7 +844,7 @@ pub(super) open spec fn leaf_appended<M>(after: &Store<M>, mid: &Store<M>, befor
     let e2 = Entry { fence: run[0].0, leaf, sorted: run.len() as u32, tail: 0 };
     &&& hub_ok(before, top, hub.1, w)
     &&& path_ok(before, top, path)
-    &&& path.leaf + 1 == path.leaves < DIRECTORY_MAX
+    &&& path.leaf + 1 == path.leaves < dir_max(d)
     &&& 1 <= run.len() <= leaf_cap_of(w)
     &&& sorted(run)
     &&& leaf % PAGE == 0
@@ -821,7 +869,7 @@ pub(super) proof fn lemma_appended_pages<M>(after: &Store<M>, mid: &Store<M>, be
         forall|i: int| 0 <= i < hub_pages(before, hub.0).len() && hub_pages(before, hub.0)[i] != path.directory
             ==> page_kept(after, before, #[trigger] hub_pages(before, hub.0)[i], Set::empty()),
         leaf as int != path.directory,
-        page_ok(after, path.directory as int),
+        hub_page_ok(after, path.directory as int),
         table(after, path.directory as int) == table(before, path.directory as int)
             .insert(path.leaves as int, Entry { fence: run[0].0, leaf, sorted: run.len() as u32, tail: 0 }),
         leaf_edges(after, Entry { fence: run[0].0, leaf, sorted: run.len() as u32, tail: 0 }, hub.2) == run,
@@ -841,7 +889,7 @@ pub(super) proof fn lemma_appended_pages<M>(after: &Store<M>, mid: &Store<M>, be
     lemma_page_ok(before, top, count, w, di);
     lemma_fresh_kept(mid, before, leaf as int, d);
     lemma_directory_kept(mid, before, d);
-    assert(page_ok(mid, d));
+    assert(hub_page_ok(mid, d));
     assert forall|i: int| 0 <= i < pages.len() && pages[i] != d implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
         lemma_page_ok(before, top, count, w, i);
         lemma_fresh_kept(mid, before, leaf as int, pages[i]);
@@ -854,7 +902,7 @@ pub(super) proof fn lemma_appended_pages<M>(after: &Store<M>, mid: &Store<M>, be
     }
     lemma_other_page(after, mid, d, leaf as int);
     let arrays = leaf_arrays(leaf, w);
-    assert forall|a: nat| leaf <= a < leaf + PAGE implies #[trigger] after.owned()[a] == mid.owned()[a] by {
+    assert forall|a: nat| leaf <= a < leaf + BODY implies #[trigger] after.owned()[a] == mid.owned()[a] by {
         assert(!Set::<nat>::empty().contains(a));
     }
     lemma_same_edges(after, mid, arrays, n, w);
@@ -865,7 +913,7 @@ pub(super) proof fn lemma_appended_pages<M>(after: &Store<M>, mid: &Store<M>, be
 
 /// A leaf of just `run` listed after the last of a directory with room ([`leaf_appended`])
 /// keeps the hub right and adds the run to it.
-#[verifier::rlimit(40)]
+#[verifier::rlimit(80)]
 pub(super) proof fn lemma_leaf_appended<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, run: Seq<(u32, Seq<u8>)>, leaf: u64)
     requires
         leaf_appended(after, mid, before, hub, path, run, leaf),
@@ -1035,23 +1083,28 @@ pub(in crate::bucket) proof fn lemma_same_bytes(after: Map<nat, u8>, before: Map
 /// A write of an entry of the directory at `d` changes only its page.
 pub(in crate::bucket) proof fn lemma_entry_written<M>(after: &Store<M>, before: &Store<M>, d: int, l: int, e: Entry)
     requires
-        page_ok(before, d),
-        0 <= l < DIRECTORY_MAX,
+        hub_page_ok(before, d),
+        0 <= l < dir_max(d),
         entry_fits(e),
         after.owned() == placed_map(before.owned(), entry_spec(d, l), entry_bytes(e)),
     ensures
         only_page(after, before, d),
         page_kept(after, before, d, entry_set(d, l)),
         entry_in(after, d, l) == e,
-        page_ok(after, d),
+        hub_page_ok(after, d),
+        page_ok(before, d) ==> page_ok(after, d),
 {
     lemma_entry(e);
-    lemma_entry_place(d, l);
+    lemma_hub_page_owns(before, d);
+    lemma_entry_in_body(d, l);
     lemma_inside(before.owned(), entry_spec(d, l), entry_bytes(e), 0, ENTRY as int);
     assert(entry_bytes(e).subrange(0, ENTRY as int) =~= entry_bytes(e));
     assert(after.owned().dom() =~= before.owned().dom());
-    assert forall|a: nat| d <= a < d + PAGE && !entry_set(d, l).contains(a)
-        implies after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a] by {
+    assert forall|a: nat| d <= a < body_end(d) && !entry_set(d, l).contains(a)
+        implies #[trigger] after.owned()[a] == before.owned()[a] by {
+        assert(before.owned().dom().contains(a));
+    }
+    assert forall|a: nat| d <= a < page_end(d) implies #[trigger] after.owned().dom().contains(a) by {
         assert(before.owned().dom().contains(a));
     }
 }
@@ -1070,7 +1123,7 @@ pub(super) open spec fn leaf_split<M>(after: &Store<M>, rewritten: &Store<M>, mi
     let (a0, a2) = (leaf_arrays(e0.leaf, w), leaf_arrays(leaf, w));
     &&& hub_ok(before, top, hub.1, w)
     &&& path_ok(before, top, path)
-    &&& path.leaves < DIRECTORY_MAX
+    &&& path.leaves < dir_max(d)
     &&& e0.tail == 0
     &&& 0 < h < e0.sorted
     &&& leaf % PAGE == 0
@@ -1131,12 +1184,19 @@ pub(super) proof fn lemma_copied<M>(mid: &Store<M>, m1: &Store<M>, m0: &Store<M>
             assert(!(leaf <= a < leaf + PAGE));
         }
         lemma_same_bytes(m1.owned(), before.owned(), from.1, w * m);
+        assert(a2.1 == leaf + 4 * leaf_cap_of(w) && a2.1 + w * m <= leaf + PAGE);
+        assert(leaf + 4 * m <= a2.1);
         lemma_outside(m1.owned(), a2.1 as int, v, leaf as int, 4 * m);
         lemma_inside(m1.owned(), a2.1 as int, v, 0, w * m);
         assert(v.subrange(0, w * m) =~= v);
+        assert(v.len() == w * m);
+        assert(bytes_of(mid.owned(), a2.1 as nat, (w * m) as nat) =~= v);
+        assert(v == bytes_of(before.owned(), from.1 as nat, (w * m) as nat));
     } else {
+        assert(w * m == 0);
         assert(bytes_of(mid.owned(), a2.1 as nat, 0) =~= bytes_of(before.owned(), from.1 as nat, 0));
     }
+    assert(bytes_of(mid.owned(), a2.1 as nat, (w * m) as nat) == bytes_of(before.owned(), from.1 as nat, (w * m) as nat));
     assert forall|a: nat| #[trigger] before.owned().contains_key(a) implies mid.owned().contains_key(a) && mid.owned()[a] == before.owned()[a] by {
         assert(before.owned().submap_of(m0.owned()));
         assert(m0.owned().dom().contains(a));
@@ -1175,7 +1235,7 @@ pub(super) proof fn lemma_entry_rewritten<M>(rewritten: &Store<M>, mid: &Store<M
         entry_fits(e.0),
         rewritten.owned() == placed_map(mid.owned(), entry_spec(path.directory as int, path.leaf as int), entry_bytes(e.0)),
     ensures
-        page_ok(rewritten, path.directory as int),
+        hub_page_ok(rewritten, path.directory as int),
         count_of(word_of(rewritten, path.directory as int)) == path.leaves,
         only_page(rewritten, mid, path.directory as int),
         entry_in(rewritten, path.directory as int, path.leaf as int) == e.0,
@@ -1204,7 +1264,7 @@ pub(super) proof fn lemma_split_pages<M>(after: &Store<M>, rewritten: &Store<M>,
         forall|i: int| 0 <= i < hub_pages(before, hub.0).len() && hub_pages(before, hub.0)[i] != path.directory
             ==> page_kept(after, before, #[trigger] hub_pages(before, hub.0)[i], Set::empty()),
         cut.1 as int != path.directory,
-        page_ok(after, path.directory as int),
+        hub_page_ok(after, path.directory as int),
         page_kept(after, mid, cut.1 as int, Set::empty()),
         table(after, path.directory as int) == table(before, path.directory as int)
             .update(path.leaf as int, halves(mid, entry_in(before, path.directory as int, path.leaf as int), cut).0)
@@ -1230,7 +1290,12 @@ pub(super) proof fn lemma_split_pages<M>(after: &Store<M>, rewritten: &Store<M>,
         lemma_fresh_kept(mid, before, leaf as int, pages[i]);
         lemma_other_page(rewritten, mid, d, pages[i]);
         lemma_kept_twice(rewritten, mid, before, pages[i]);
-        assert(page_ok(rewritten, pages[i]));
+        assert(hub_page_ok(rewritten, pages[i])) by {
+            lemma_hub_page_owns(before, pages[i]);
+            assert forall|a: nat| pages[i] <= a < page_end(pages[i]) implies #[trigger] rewritten.owned().dom().contains(a) by {
+                assert(before.owned().dom().contains(a));
+            }
+        }
         lemma_other_page(after, rewritten, d, pages[i]);
         lemma_kept_twice(after, rewritten, before, pages[i]);
     }
@@ -1307,8 +1372,7 @@ pub(super) proof fn lemma_split_edges<M>(after: &Store<M>, rewritten: &Store<M>,
         assert(leaf_edges(after, e2, w)[b] == x0[h + b]);
     }
     assert forall|a: nat| leaf <= a < leaf + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(!Set::<nat>::empty().contains(a));
-        assert(after.owned()[a] == mid.owned()[a]);
+        assert(mid.owned().dom().contains(a));
     }
 }
 
@@ -1325,8 +1389,11 @@ pub(super) proof fn lemma_split_kept_off<M>(after: &Store<M>, rewritten: &Store<
     lemma_entry_place(d, l);
     lemma_entry_in_fits(before, d, l);
     lemma_entry(e1);
+    lemma_directory(before, hub.0, hub.1, hub.2, path_r(before, hub.0, path));
+    lemma_hub_page_owns(before, d);
+    lemma_entry_in_body(d, l);
     assert(rewritten.owned().dom() =~= mid.owned().dom());
-    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < d + PAGE)
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < page_end(d))
         implies after.owned()[a] == before.owned()[a] by {
         assert(rewritten.owned()[a] == mid.owned()[a]);
     }
@@ -1391,13 +1458,12 @@ pub(super) proof fn lemma_leaf_split<M>(after: &Store<M>, rewritten: &Store<M>, 
 }
 
 /// What [`lemma_hub_made`] asks: `n` sorted edges `es` laid at the start of the fresh page at
-/// `leaf` (`copied`), then a fresh page at `dir` taken (`taken`) and made a directory listing
-/// just that leaf (`after`).
-pub(super) open spec fn hub_made<M>(after: &Store<M>, taken: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), pages: (u64, u64)) -> bool {
+/// `leaf` (`copied`), then the nook at the end of that page made a directory listing just that
+/// leaf (`after`).
+pub(super) open spec fn hub_made<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), leaf: u64) -> bool {
     let n = nw.0;
     let w = nw.1;
-    let leaf = pages.0;
-    let dir = pages.1 as int;
+    let dir = leaf + BODY;
     &&& 0 <= w <= MAX_WIDTH
     &&& 0 <= n <= leaf_cap_of(w)
     &&& sorted(es)
@@ -1405,75 +1471,76 @@ pub(super) open spec fn hub_made<M>(after: &Store<M>, taken: &Store<M>, copied: 
     &&& leaf + PAGE < 0x1000_0000_0000
     &&& fresh_page(copied, before, leaf as int)
     &&& run_edges(copied, leaf_arrays(leaf, w), n, w) == es
-    &&& fresh_page(taken, copied, dir)
-    &&& only_page(after, taken, dir)
+    &&& only_page(after, copied, dir)
     &&& table(after, dir) == seq![Entry { fence: word_of(copied, leaf as int), leaf, sorted: n as u32, tail: 0 }]
     &&& level_of(word_of(after, dir)) == 0
 }
 
-/// A hub [`hub_made`] is right, holds the run's edges, and only its two pages are new.
+/// A hub [`hub_made`] is right, holds the run's edges, and only its leaf's page is new.
 #[verifier::rlimit(40)]
 #[verifier::spinoff_prover]
-pub(super) proof fn lemma_hub_made<M>(after: &Store<M>, taken: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), pages: (u64, u64))
+pub(super) proof fn lemma_hub_made<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), leaf: u64)
     requires
-        hub_made(after, taken, copied, before, es, nw, pages),
+        hub_made(after, copied, before, es, nw, leaf),
     ensures
-        hub_ok(after, pages.1 as int, nw.0, nw.1),
-        hub_edges(after, pages.1 as int, nw.1) == es,
-        hub_pages(after, pages.1 as int) == seq![pages.1 as int, pages.0 as int],
-        fresh_off(before, pages.0 as int),
-        fresh_off(before, pages.1 as int),
+        hub_ok(after, leaf + BODY, nw.0, nw.1),
+        hub_edges(after, leaf + BODY, nw.1) == es,
+        hub_pages(after, leaf + BODY) == seq![leaf + BODY, leaf as int],
+        hub_leaves(after, leaf + BODY) == seq![Entry { fence: word_of(copied, leaf as int), leaf, sorted: nw.0 as u32, tail: 0 }],
+        level_of(word_of(after, leaf + BODY)) == 0,
+        forall|a: nat| in_pages(hub_pages(after, leaf + BODY), a as int) ==> !#[trigger] before.owned().contains_key(a),
         forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a],
         forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
-            ==> in_pages(hub_pages(after, pages.1 as int), a as int),
+            ==> in_pages(hub_pages(after, leaf + BODY), a as int),
 {
     reveal(root_ok);
     let n = nw.0;
     let w = nw.1;
-    let leaf = pages.0;
     let l = leaf as int;
-    let dir = pages.1 as int;
+    let dir = l + BODY;
     let e = Entry { fence: word_of(copied, l), leaf, sorted: n as u32, tail: 0 };
     let arrays = leaf_arrays(leaf, w);
     lemma_leaf(w, n);
-    // The leaf page is kept from `copied` on, and holds the run.
-    lemma_fresh_kept(taken, copied, dir, l);
-    assert(copied.owned().dom().contains(l as nat));
-    assert(copied.owned().contains_key(l as nat));
-    assert(l != dir);
-    lemma_other_page(after, taken, dir, l);
-    lemma_kept_twice(after, taken, copied, l);
-    lemma_kept_page(after, copied, l);
+    assert(dir % PAGE as int == BODY && page_end(dir) == l + PAGE && body_end(dir) == l + PAGE) by (nonlinear_arith)
+        requires l % 4096 == 0, dir == l + 4032, page_end(dir) == dir - dir % 4096 + 4096,
+            body_end(dir) == if dir % 4096 == 0 { dir + 4032 } else { page_end(dir) };
+    // The leaf's body, before the nook, is kept from `copied` on, and holds the run.
     assert(0 <= w * n) by (nonlinear_arith) requires 0 <= n, 0 <= w;
     assert forall|x: nat| arrays.0 <= x < arrays.0 + 4 * n implies #[trigger] after.owned()[x] == copied.owned()[x] by {
-        assert(!Set::<nat>::empty().contains(x));
+        assert(copied.owned().dom().contains(x));
     }
     assert forall|x: nat| arrays.1 <= x < arrays.1 + w * n implies #[trigger] after.owned()[x] == copied.owned()[x] by {
-        assert(!Set::<nat>::empty().contains(x));
+        assert(copied.owned().dom().contains(x));
     }
     lemma_same_edges(after, copied, arrays, n, w);
-    let edges = es;
-    assert(leaf_edges(after, e, w) == edges);
+    assert(leaf_edges(after, e, w) == es);
     lemma_sorted_run(after, arrays, n, w);
-    assert(leaf_ok(after, e, w));
-    // The directory lists just the leaf.
-    assert forall|a: nat| dir <= a < dir + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(taken.owned().dom().contains(a));
+    assert forall|a: nat| l <= a < l + PAGE implies #[trigger] after.owned().dom().contains(a) by {
+        assert(copied.owned().dom().contains(a));
     }
+    assert(leaf_ok(after, e, w));
+    // The nook lists just the leaf.
+    assert(nook_ok(after, dir));
+    assert(table(after, dir).len() == 1);
+    assert(dir_max(dir) == NOOK_MAX);
+    assert(directory_ok(after, dir));
     assert(tables(after, dir) == seq![seq![e]]);
     lemma_flat_one(seq![e]);
     assert(hub_leaves(after, dir) == seq![e]);
     assert(hub_pages(after, dir) =~= seq![dir, l]);
     let ls = hub_leaves(after, dir).map_values(|x: Entry| leaf_edges(after, x, w));
-    assert(ls =~= seq![edges]);
-    lemma_flat_one(edges);
-    assert(hub_edges(after, dir, w) == edges);
+    assert(ls =~= seq![es]);
+    lemma_flat_one(es);
+    assert(hub_edges(after, dir, w) == es);
     // Its fence is the least target.
     let fs = hub_fences(after, dir);
     let ts = hub_targets(after, dir, w);
     assert(fs =~= seq![e.fence]);
     lemma_leaf_word(after, e, w);
     assert(word_of(after, l) == word_of(copied, l)) by {
+        assert forall|x: nat| l <= x < l + 4 implies #[trigger] after.owned()[x] == copied.owned()[x] by {
+            assert(copied.owned().dom().contains(x));
+        }
         assert(bytes_of(after.owned(), l as nat, 4) =~= bytes_of(copied.owned(), l as nat, 4));
     }
     assert forall|k: int, x: u32| 0 <= k < ts.len() && #[trigger] ts[k].contains(x) implies {
@@ -1482,35 +1549,26 @@ pub(super) proof fn lemma_hub_made<M>(after: &Store<M>, taken: &Store<M>, copied
     } by {
         let p = choose|p: int| 0 <= p < ts[k].len() && ts[k][p] == x;
         assert(k == 0);
-        assert(ts[0] == edges.map_values(|y: (u32, Seq<u8>)| y.0));
-        assert(edges[0].0 <= edges[p].0);
-        assert(edges[0].0 == word_of(after, l + 4 * 0));
+        assert(ts[0] == es.map_values(|y: (u32, Seq<u8>)| y.0));
+        assert(es[0].0 <= es[p].0);
+        assert(es[0].0 == word_of(after, l + 4 * 0));
     }
     assert(fenced(fs, ts));
-    // Only its two pages are new.
-    assert forall|a: nat| l <= a < l + PAGE implies !#[trigger] before.owned().contains_key(a) by {}
-    assert forall|a: nat| dir <= a < dir + PAGE implies !#[trigger] before.owned().contains_key(a) by {
-        if before.owned().contains_key(a) {
-            assert(copied.owned().contains_key(a));
-        }
+    // Only the leaf's page is new.
+    let hp = hub_pages(after, dir);
+    assert forall|a: nat| in_pages(hp, a as int) implies !#[trigger] before.owned().contains_key(a) by {
+        let i = choose|i: int| 0 <= i < hp.len() && #[trigger] hp[i] <= a < page_end(hp[i]);
+        assert(l <= a < l + PAGE);
     }
     assert forall|a: nat| #[trigger] before.owned().contains_key(a) implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
         assert(copied.owned().contains_key(a));
-        assert(taken.owned().contains_key(a));
-        assert(taken.owned().dom().contains(a));
-        assert(!(dir <= a < dir + PAGE));
+        assert(!(l <= a < l + PAGE));
     }
-    let hp = hub_pages(after, dir);
     assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         implies in_pages(hp, a as int) by {
         assert(after.owned().dom().contains(a));
-        assert(taken.owned().contains_key(a));
-        if dir <= a < dir + PAGE {
-            assert(hp[0] <= a < hp[0] + PAGE);
-        } else {
-            assert(copied.owned().contains_key(a));
-            assert(hp[1] <= a < hp[1] + PAGE);
-        }
+        assert(copied.owned().contains_key(a));
+        assert(hp[1] <= a < page_end(hp[1]));
     }
 }
 
@@ -1519,8 +1577,8 @@ pub(super) proof fn lemma_hub_made<M>(after: &Store<M>, taken: &Store<M>, copied
 /// page changed.
 pub(in crate::bucket) proof fn lemma_entry_removed<M>(after: &Store<M>, before: &Store<M>, d: int, at: (int, int), moved: Map<nat, u8>, word: u32)
     requires
-        page_ok(before, d),
-        0 <= at.0 < at.1 <= DIRECTORY_MAX,
+        hub_page_ok(before, d),
+        0 <= at.0 < at.1 <= dir_max(d),
         count_of(word_of(before, d)) == at.1,
         moved == placed_map(before.owned(), entry_spec(d, at.0),
             bytes_of(before.owned(), entry_spec(d, at.0 + 1) as nat, (ENTRY * (at.1 - at.0 - 1)) as nat)),
@@ -1539,8 +1597,10 @@ pub(in crate::bucket) proof fn lemma_entry_removed<M>(after: &Store<M>, before: 
     assert(u32_bytes(word).len() == 4);
     lemma_entry_place(d, n - 1);
     lemma_entry_place(d, k);
+    lemma_hub_page_owns(before, d);
+    lemma_entry_in_body(d, n - 1);
     assert(after.owned().dom() =~= m0.dom());
-    assert forall|x: nat| #[trigger] m0.contains_key(x) && !(d <= x < d + PAGE) implies after.owned()[x] == m0[x] by {
+    assert forall|x: nat| #[trigger] m0.contains_key(x) && !(d <= x < body_end(d)) implies after.owned()[x] == m0[x] by {
         assert(moved[x] == m0[x]);
     }
     assert forall|i: int| 0 <= i < n - 1 implies #[trigger] entry_in(after, d, i) == table(before, d).remove(k)[i] by {

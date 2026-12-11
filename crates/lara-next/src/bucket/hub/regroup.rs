@@ -7,12 +7,14 @@ use super::shape::*;
 use super::{Entry, Path};
 use crate::bucket::fence::{fence_of, fenced, fences_ascend};
 use crate::bucket::search::word_of;
-use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY};
+use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX};
 use crate::store::le::{lemma_u32, u32_bytes};
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, placed_map};
 use vstd::prelude::*;
 
 verus! {
+
+broadcast use lemma_aligned_end;
 
 /// Two aligned pages that are not the same lie apart.
 pub(in crate::bucket) proof fn lemma_pages_apart(p: int, q: int)
@@ -380,6 +382,7 @@ pub(super) proof fn lemma_regrouped<M>(after: &Store<M>, before: &Store<M>, hub:
             assert(p2[1 + n + 1 + (i - 1 - below)] == p0[i]);
         }
     }
+    lemma_contained(p0, p2);
 }
 
 /// A full directory of `path` cut in half (`cut`), its upper half moved to the fresh page at
@@ -417,9 +420,7 @@ pub(in crate::bucket) proof fn lemma_kept_page<M>(after: &Store<M>, before: &Sto
         page_ok(after, p),
 {
     assert forall|a: nat| p <= a < p + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(!Set::<nat>::empty().contains(a));
-        assert(after.owned()[a] == before.owned()[a]);
-        assert(after.owned().contains_key(a));
+        assert(before.owned().dom().contains(a));
     }
 }
 
@@ -475,6 +476,15 @@ pub(super) proof fn lemma_cut_off<M>(cut: &Store<M>, before: &Store<M>, hub: (in
     }
     let di = dir_at(before, top, path_r(before, hub.0, path));
     assert(pages[di] == d);
+    // A full directory is a page, not a nook: so is the top of a hub of one directory.
+    assert(d % PAGE as int == 0) by {
+        if d % PAGE as int != 0 {
+            assert(dir_max(d) == NOOK_MAX);
+        }
+    }
+    if level_of(word_of(before, top)) == 0 {
+        assert(dirs(before, top)[0] == top);
+    }
     assert forall|i: int| 0 <= i < pages.len() && pages[i] != d implies page_kept(cut, before, #[trigger] pages[i], Set::empty()) by {
         lemma_page_ok(before, top, count, w, i);
         lemma_pages_apart(pages[i], d);
@@ -494,6 +504,7 @@ pub(super) proof fn lemma_cut_off<M>(cut: &Store<M>, before: &Store<M>, hub: (in
     } by {
         lemma_directory(before, top, count, w, k);
         let dk = directory_of(before, top, k);
+        assert(level_of(word_of(before, top)) >= 1);
         assert(pages[dir_at(before, top, k)] == dk);
         assert(dir_at(before, top, k) != di);
         assert(page_kept(cut, before, pages[dir_at(before, top, k)], Set::empty()));
@@ -898,11 +909,12 @@ pub(super) proof fn lemma_path_moved<M>(after: &Store<M>, before: &Store<M>, hub
 /// A header written in a page changes only that page.
 pub(in crate::bucket) proof fn lemma_header_only<M>(after: &Store<M>, before: &Store<M>, d: int, word: u32)
     requires
-        page_ok(before, d),
+        hub_page_ok(before, d),
         after.owned() == placed_map(before.owned(), d, u32_bytes(word)),
     ensures
         only_page(after, before, d),
 {
+    lemma_hub_page_owns(before, d);
     lemma_u32();
     assert(u32_bytes(word).len() == 4);
     assert(after.owned().dom() == before.owned().dom());

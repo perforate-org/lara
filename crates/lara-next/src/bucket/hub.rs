@@ -1,6 +1,6 @@
 //! Hub buckets: 4 KiB leaves under a directory page of fences.
 //!
-//! A leaf is `[targets; L][values; L]` with `L = 4096 / (4 + width)`: a sorted part, then an
+//! A leaf is `[targets; L][values; L]` with `L = 4032 / (4 + width)`: a sorted part, then an
 //! unsorted tail of up to [`TAIL`] edges, merged into the sorted part when it fills. The
 //! directory lists the leaves in order, each with its fence (no target of the leaf is below it,
 //! and none of a later leaf is below the later fence), its page, and its sorted and tail counts.
@@ -56,7 +56,7 @@ mod shape;
 mod spine;
 
 #[cfg(verus_keep_ghost)]
-use super::array::{array_edges, array_ok, arrays_of, cap_of, extent_set, lemma_arrays};
+use super::array::{array_edges, array_ok, arrays_of, cap_of, extent_set, lemma_arrays, room_of};
 use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
 use super::fence::{
@@ -80,8 +80,8 @@ use super::run::{
 use super::search::{run_ascending, word_of};
 use super::search::{search, word};
 use super::{
-    Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, Want,
-    index, merge, page_of, shift,
+    BODY, Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, Scratch, Spot, TAIL, TAIL_ROOM,
+    Tier, Want, index, merge, page_of, shift,
 };
 #[cfg(verus_keep_ghost)]
 use super::{
@@ -153,7 +153,7 @@ use vstd::prelude::*;
     reason = "Verus has no `u64::from(usize)` or `u32::try_from(u64)`; both are below 4097"
 )]
 pub(super) fn leaf_cap(width: usize) -> u32 {
-    (PAGE / (4 + width as u64)) as u32
+    (BODY / (4 + width as u64)) as u32
 }
 
 /// Where the value of edge `i` of the leaf at `leaf` is.
@@ -396,9 +396,9 @@ impl Path {
     requires
         old(store).wf(),
         old(scratch).ready(),
-        page_ok(old(store), place.0 as int),
+        hub_page_ok(old(store), place.0 as int),
         count_of(word_of(old(store), place.0 as int)) == place.2,
-        place.1 < place.2 <= DIRECTORY_MAX,
+        place.1 < place.2 <= dir_max(place.0 as int),
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
@@ -962,8 +962,8 @@ impl Bucket {
             lemma_arrays(store, was, w, count as int);
             let size = size_of(class.id()) as int;
             assert(cap_of(class.id(), w) <= leaf_cap_of(w)) by (nonlinear_arith)
-                requires size <= 4096, size >= 0, w >= 0, cap_of(class.id(), w) == size / (4 + w),
-                    leaf_cap_of(w) == 4096int / (4 + w);
+                requires size <= 4096, size >= 0, w >= 0, cap_of(class.id(), w) == room_of(class.id()) / (4 + w),
+                    room_of(class.id()) <= BODY, leaf_cap_of(w) == BODY as int / (4 + w);
         }
         let n = u32::from(count);
         let directory = new_hub(store, scratch, (at, values), n, width);
@@ -977,15 +977,13 @@ impl Bucket {
             lemma_pages_placed(store, directory as int);
             lemma_page_ok(store, directory as int, n as int, w, 0);
             lemma_pages(store, directory as int, n as int, w);
-            store.lemma_bounded(directory as int, PAGE as int);
+            lemma_hub_page_owns(store, directory as int);
+            assert(store.owns(directory as int, PAGE - BODY));
+            store.lemma_bounded(directory as int, PAGE - BODY);
             assert(directory / PAGE <= u32::MAX) by (nonlinear_arith)
-                requires directory + 4096 < 0x1000_0000_0000;
+                requires directory + 64 < 0x1000_0000_0000;
             assert forall|x: nat| #[trigger] extent_set(was).contains(x) implies !pages_set(pages).contains(x) by {
                 assert(old(store).owned().dom().contains(x));
-                if pages_set(pages).contains(x) {
-                    let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < pages[i] + PAGE;
-                    assert(fresh_off(old(store), pages[i]));
-                }
             }
             assert forall|x: nat| at <= x < at + size_of(class.id()) implies #[trigger] store.owned().dom().contains(x) by {
                 assert(old(store).owned().dom().contains(x));
@@ -1003,12 +1001,11 @@ impl Bucket {
             assert(store.owned() =~= made.owned().remove_keys(extent_set(was)));
             lemma_hub_given(store, &made, (directory as int, n as int, w), extent_set(was));
             assert forall|x: nat| directory <= x < directory + 4 implies #[trigger] pages_set(pages).contains(x) by {
-                assert(pages[0] <= x < pages[0] + PAGE);
+                assert(pages[0] <= x < page_end(pages[0]));
             }
             assert(bytes_of(store.owned(), directory as nat, 4) =~= bytes_of(made.owned(), directory as nat, 4));
             assert forall|a: nat| #[trigger] hub_set(store, self.head).contains(a) implies !old(store).owned().contains_key(a) by {
-                let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= a < pages[i] + PAGE;
-                assert(fresh_off(old(store), pages[i]));
+                assert(pages_set(pages).contains(a));
             }
             assert forall|a: nat| #[trigger] store.owned().contains_key(a) && !old(store).owned().contains_key(a)
                 implies hub_set(store, self.head).contains(a) by {
@@ -1147,9 +1144,12 @@ impl Bucket {
             let slot = self.place.slot_of();
             was.lemma_hub(slot);
             self.head.lemma_hub(slot);
-            store.lemma_bounded(grown as int, PAGE as int);
+            assert(hub_page_ok(&mid, grown as int));
+            lemma_hub_page_owns(&mid, grown as int);
+            assert(mid.owns(grown as int, PAGE - BODY));
+            store.lemma_bounded(grown as int, PAGE - BODY);
             assert(grown / PAGE <= u32::MAX) by (nonlinear_arith)
-                requires grown + 4096 < 0x1000_0000_0000;
+                requires grown + 64 < 0x1000_0000_0000;
             assert(hub_set(old(store), was) == pages_set(hub_pages(old(store), directory as int)));
             lemma_grown_place(&mid, old(store), (grown as int, directory as int), self.place);
             if let Place::Listed { at } = self.place {

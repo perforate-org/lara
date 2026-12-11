@@ -100,6 +100,8 @@ impl Bucket {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+broadcast use lemma_aligned_end;
+
 /// The one entry of a hub's top that is a root or a top over roots is readable.
 proof fn lemma_lower_entry<M>(store: &Store<M>, hub: (int, int, int))
     requires
@@ -153,7 +155,7 @@ pub(super) proof fn lemma_lowered<M>(after: &Store<M>, before: &Store<M>, hub: (
     assert forall|j: int| 1 <= j < pages.len() implies page_kept(after, before, #[trigger] pages[j], Set::empty()) by {
         lemma_page_ok(before, top, count, w, j);
         assert(pages[j] != pages[0]);
-        assert forall|a: nat| pages[j] <= a < pages[j] + PAGE && !Set::<nat>::empty().contains(a)
+        assert forall|a: nat| pages[j] <= a < body_end(pages[j]) && !Set::<nat>::empty().contains(a)
             implies after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a] by {
             if top <= a < top + PAGE {
                 lemma_page_apart(pages[j], top, a as int);
@@ -264,6 +266,7 @@ proof fn lemma_lower_place<M>(mid: &Store<M>, before: &Store<M>, node: int, bs: 
         bs.1.place_of() == bs.0.place_of(),
         bs.1.head_of().tier matches Tier::Hub { count, directory } && directory == at.1 && count == at.0.1,
         hub_ok(before, at.0.0, at.0.1, at.0.2),
+        level_of(word_of(before, at.0.0)) >= 1,
         mid.owned() == before.owned().remove_keys(Set::<nat>::range(at.0.0 as nat, (at.0.0 + PAGE) as nat)),
         mid.wf(),
         records_kept(mid, before),
@@ -280,13 +283,14 @@ proof fn lemma_lower_place<M>(mid: &Store<M>, before: &Store<M>, node: int, bs: 
     let (was, now) = bs;
     let (old_pages, pages) = (hub_pages(before, top), hub_pages(mid, at.1));
     lemma_pages_placed(before, top);
+    assert(top % PAGE as int == 0);
     lemma_pages_set(old_pages);
     assert forall|i: int| 0 <= i < pages.len() implies 0 <= #[trigger] pages[i] by {
         assert(pages[i] == old_pages[i + 1]);
     }
     lemma_pages_set(pages);
     assert forall|x: nat| #[trigger] hub_set(mid, now.head_of()).contains(x) implies hub_set(before, was.head_of()).contains(x) by {
-        let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < pages[i] + PAGE;
+        let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < page_end(pages[i]);
         assert(pages[i] == old_pages[i + 1]);
         assert(in_pages(old_pages, x as int));
     }

@@ -46,7 +46,7 @@ use crate::store::{Class, Store};
             let (a0, a1) = (leaf_arrays(leaves.0, w), leaf_arrays(leaves.1, w));
             let (after, before) = (final(store).owned(), old(store).owned());
             &&& after.dom() == before.dom()
-            &&& forall|a: nat| #[trigger] before.contains_key(a) && !(leaves.0 <= a < leaves.0 + PAGE)
+            &&& forall|a: nat| #[trigger] before.contains_key(a) && !(leaves.0 <= a < leaves.0 + BODY)
                 ==> after[a] == before[a]
             &&& bytes_of(after, a0.0 as nat, (4 * n) as nat) == bytes_of(before, a0.0 as nat, (4 * n) as nat)
             &&& bytes_of(after, a0.1 as nat, (w * n) as nat) == bytes_of(before, a0.1 as nat, (w * n) as nat)
@@ -221,6 +221,10 @@ fn join_leaves<M: Memory>(
     store.give(Class::page(), second.leaf);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
+        lemma_pages(&mid, top, count, w);
+        assert(hub_pages(&mid, top)[leaf_at(&mid, top, pos + 1)] == hub_leaves(&mid, top)[pos + 1].leaf);
+        assert(hub_pages(&mid, top)[leaf_at(&mid, top, 0)] == hub_leaves(&mid, top)[0].leaf);
+        assert(leaf_ok(&mid, hub_leaves(&mid, top)[pos + 1], w));
         lemma_join_done(store, &after, &mid, old(store), (top, count, w), leaf_at(&mid, top, pos + 1));
         let ghost joined = *store;
     }

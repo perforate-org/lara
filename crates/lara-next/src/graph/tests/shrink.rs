@@ -450,3 +450,38 @@ fn sparse_leaves_merge() {
         }
     }
 }
+
+/// A hub grows past the four leaves its nook lists, moves its directory to a page of its own,
+/// and shrinks back to one leaf, reading back right at every step, for each value width.
+#[test]
+fn a_small_hub_moves_its_directory_out_and_back() {
+    for width in [0_u8, 8, 16] {
+        let mut g = Graph::new();
+        g.declare_width(label(2), Width::new(width).unwrap())
+            .unwrap();
+        let hub = g.add_node().unwrap();
+        // A leaf holds at most 4032 / (4 + width) edges: 6000 make six leaves or more.
+        let fan = 6000_u32;
+        let targets: Vec<NodeId> = (0..fan).map(|_| g.add_node().unwrap()).collect();
+        let value = vec![7; usize::from(width)];
+        let mut want = Vec::new();
+        let mut out = Vec::new();
+        for (i, &t) in targets.iter().enumerate() {
+            g.add_edge_with(hub, label(2), t, &value).unwrap();
+            want.push(t);
+            if i % 97 == 0 {
+                g.sorted_neighbors(hub, label(2), Direction::Out, &mut out);
+                assert_eq!(out, want);
+            }
+        }
+        for (i, &t) in targets.iter().enumerate().rev() {
+            assert!(g.remove_edge(hub, label(2), t));
+            want.pop();
+            if i % 89 == 0 {
+                g.sorted_neighbors(hub, label(2), Direction::Out, &mut out);
+                assert_eq!(out, want);
+            }
+        }
+        assert_eq!(g.degree(hub, label(2), Direction::Out), 0);
+    }
+}

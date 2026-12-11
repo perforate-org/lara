@@ -21,9 +21,9 @@ use super::model::{
     bucket_edges, bucket_ok, bucket_set, lemma_changed_in, lemma_changed_sits, lemma_saved_in,
     took_run,
 };
-use super::{Bucket, DIRECTORY_MAX, Scratch, Tier, array, hub};
 #[cfg(verus_keep_ghost)]
-use super::{changed, in_place, lemma_pairs_last, pairs, sorted};
+use super::{BODY, changed, in_place, lemma_pairs_last, pairs, sorted};
+use super::{Bucket, DIRECTORY_MAX, Scratch, Tier, array, hub};
 #[cfg(verus_keep_ghost)]
 use super::{lemma_pairs_window, lemma_saved_apart};
 #[cfg(verus_keep_ghost)]
@@ -146,8 +146,8 @@ impl Bucket {
             vstd::arithmetic::div_mod::lemma_div_multiples_vanish(w, n as int);
             assert(w * n == n * w) by (nonlinear_arith);
             assert(width_len == w);
-            assert(room * (4 + w) <= PAGE) by (nonlinear_arith)
-                requires room <= PAGE as int / (4 + w), w >= 0;
+            assert(room * (4 + w) <= BODY) by (nonlinear_arith)
+                requires room <= BODY as int / (4 + w), w >= 0;
             lemma_pairs_last(run.0@, run.1@, w, n as int);
             assert(w * (n - 1) + w == w * n) by (nonlinear_arith);
             assert(last * width_len == w * (n - 1)) by (nonlinear_arith)

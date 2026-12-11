@@ -7,7 +7,7 @@
 //! act on the edge at that index; every one writes the head back to its place and nothing else.
 
 #[cfg(verus_keep_ghost)]
-use super::array::{array_edges, array_ok, extent_set, lemma_laid_out, lemma_moved_in};
+use super::array::{array_edges, array_ok, extent_set, lemma_laid_out, lemma_moved_in, room_of};
 #[cfg(verus_keep_ghost)]
 use super::head::FULL;
 #[cfg(verus_keep_ghost)]
@@ -852,7 +852,8 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             let w = width.size() as int;
-            let size = size_of(class.id()) as int;
+            let size = room_of(class.id());
+            assert((n + 1) * (4 + w) <= size);
             vstd::arithmetic::div_mod::lemma_fundamental_div_mod(size, 4 + w);
             assert(n + 1 <= size / (4 + w)) by (nonlinear_arith)
                 requires (n + 1) * (4 + w) <= size, 0 <= w, size == (4 + w) * (size / (4 + w)) + size % (4 + w),
