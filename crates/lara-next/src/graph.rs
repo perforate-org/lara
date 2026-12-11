@@ -987,9 +987,7 @@ impl<M: Memory> Graph<M> {
             Err(e) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    lemma_store_kept(&self.store, &s0, &self.labels, self.heads@);
-                    lemma_alive_same((&self.store, &self.labels, self.heads@), (&s0, &self.labels, self.heads@));
-                    lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
+                    lemma_store_unchanged(&self.store, &s0, &self.labels, self.heads@, self.spills@, &self.postings);
                 }
                 return Err(e);
             }
@@ -1054,9 +1052,7 @@ impl<M: Memory> Graph<M> {
             Err(e) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    lemma_store_kept(&self.store, &s0, &self.labels, self.heads@);
-                    lemma_alive_same((&self.store, &self.labels, self.heads@), (&s0, &self.labels, self.heads@));
-                    lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
+                    lemma_store_unchanged(&self.store, &s0, &self.labels, self.heads@, self.spills@, &self.postings);
                 }
                 return Err(e);
             }
