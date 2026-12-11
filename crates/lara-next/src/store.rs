@@ -27,7 +27,6 @@ use header::GRAPH_AREA;
 use header::Header;
 pub(crate) use header::PAGE;
 use header::field;
-#[cfg(verus_keep_ghost)]
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
 use pages::Pages;
@@ -1157,8 +1156,7 @@ impl<M: Memory> Store<M> {
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
             r is Ok ==> final(self).nodes() <= MAX_NODES && MAX_NODES < u32::MAX,
-            r matches Ok(id) ==> id == old(self).nodes() && final(self).nodes() == old(self).nodes() + 1
-                && final(self).record_bytes(id as int) == Seq::new(NODE_RECORD as nat, |_i: int| 0u8),
+            r matches Ok(id) ==> id == old(self).nodes() && final(self).nodes() == old(self).nodes() + 1,
             r is Err ==> final(self).nodes() == old(self).nodes(),
     ))]
     pub(crate) fn add_node(&mut self) -> Result<u64, Error> {

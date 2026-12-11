@@ -25,9 +25,9 @@ use crate::store::memory::Durable;
 #[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
 use crate::store::memory::FileMemory;
 use crate::store::memory::{HeapMemory, Memory};
+use crate::store::{NODE_RECORD, Store, one_page};
 #[cfg(verus_keep_ghost)]
 use crate::store::{Saved, Span, view};
-use crate::store::{Store, one_page};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -1000,8 +1000,17 @@ impl<M: Memory> Graph<M> {
             reason = "the store's ids fit a u32 (proved); Verus has no `u32::try_from`"
         )]
         let node = id as u32;
+        let at = self.store.record_at(id);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = self.store;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(id));
+        self.store.write_record(at, 0, &[0; NODE_RECORD]);
         #[cfg(verus_keep_ghost)]
         proof! {
+            s1.lemma_record_len(id as int);
             self.store.lemma_record_len(id as int);
             assert(self.store.record_bytes(id as int)[0] == 0);
             assert(0u8 & 3u8 == 0) by (bit_vector);
