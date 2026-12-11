@@ -2377,6 +2377,37 @@ pub(super) proof fn lemma_relabeled<M>(after: (&Store<M>, &Labels), before: (&St
     lemma_alive_same((store, labels, heads), (before.0, before.1, heads));
 }
 
+/// A store whose nodes and records are as they were holds the same graph, labels and index.
+pub(super) proof fn lemma_store_unchanged<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, spills: Map<int, Span>, postings: &Postings)
+    requires
+        whole(before, labels, heads),
+        labels_rise(before, spills),
+        after.wf(),
+        after.id() == before.id(),
+        after.owned() == before.owned(),
+        after.nodes() == before.nodes(),
+        forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
+        forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.record_bytes(i) == before.record_bytes(i),
+    ensures
+        sound(after, labels, heads),
+        forall|d: Direction| #[trigger] half(after, labels, heads, d) == half(before, labels, heads, d),
+        alive(after, half(after, labels, heads, Direction::Out)),
+        undirected_ok(after, half(after, labels, heads, Direction::Undirected)),
+        labels_rise(after, spills),
+        indexed(before, spills, postings) ==> indexed(after, spills, postings),
+{
+    assert forall|i: int| 0 <= i < before.nodes() implies same_front(#[trigger] after.record_bytes(i), before.record_bytes(i)) by {
+        assert(after.record_bytes(i) == before.record_bytes(i));
+    }
+    lemma_store_kept(after, before, labels, heads);
+    assert forall|n: int| 0 <= n < before.nodes() implies #[trigger] mark_of(after, n) == mark_of(before, n)
+        && tail_of(after, n) == tail_of(before, n) by {
+        assert(after.record_bytes(n) == before.record_bytes(n));
+    }
+    lemma_alive_same((after, labels, heads), (before, labels, heads));
+    lemma_rise_same(after, before, spills, postings);
+}
+
 /// A store with a node more, whose record names no heads, and the rest kept, holds the graph
 /// with that node, without edges.
 pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
@@ -2394,14 +2425,61 @@ pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, lab
         sound(after, labels, heads.push(Seq::empty())),
         forall|d: Direction| #[trigger] half(after, labels, heads.push(Seq::empty()), d) == half(before, labels, heads, d),
 {
-    let hs = heads.push(Seq::<Head>::empty());
+    lemma_nodes_added(after, before, labels, heads, 1);
+    assert(grown(heads, 1) =~= heads.push(Seq::<Head>::empty()));
+}
+
+/// `heads` with `n` nodes more, which have none.
+pub(super) open spec fn grown(heads: Seq<Seq<Head>>, n: nat) -> Seq<Seq<Head>> {
+    heads + Seq::new(n, |_i: int| Seq::<Head>::empty())
+}
+
+/// Rows past `k` of no terms add nothing.
+proof fn lemma_rows_empty(f: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(int) -> int, k: int, t: int)
+    requires
+        k <= t,
+        forall|m: int| k <= m < t ==> #[trigger] lens(m) == 0,
+    ensures
+        rows(f, lens, t) == rows(f, lens, k),
+    decreases t - k,
+{
+    if k < t {
+        lemma_rows_empty(f, lens, k, t - 1);
+        assert(lens(t - 1) == 0);
+        assert(row(f, t - 1, 0) == Multiset::<Edge>::empty());
+        assert(rows(f, lens, t - 1).add(Multiset::empty()) =~= rows(f, lens, t - 1));
+    }
+}
+
+/// A store with `n` nodes more, whose records name no heads, and the rest kept, holds the graph
+/// with those nodes, without edges.
+pub(super) proof fn lemma_nodes_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: nat)
+    requires
+        sound(before, labels, heads),
+        after.wf(),
+        after.owned() == before.owned(),
+        after.nodes() == before.nodes() + n,
+        after.nodes() <= u32::MAX + 1,
+        forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
+        forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.record_bytes(i) == before.record_bytes(i),
+        forall|i: int| #![trigger after.record_bytes(i)] before.nodes() <= i < after.nodes() ==> after.record_bytes(i).len() == NODE_RECORD
+            && crate::record::shape_of(after.record_bytes(i)) == 0,
+    ensures
+        sound(after, labels, grown(heads, n)),
+        forall|d: Direction| #[trigger] half(after, labels, grown(heads, n), d) == half(before, labels, heads, d),
+{
+    let hs = grown(heads, n);
     let k = heads.len() as int;
+    assert(hs.len() == k + n);
     assert forall|m: int| 0 <= m < k implies #[trigger] hs[m] == heads[m] by {}
+    assert forall|m: int| k <= m < k + n implies #[trigger] hs[m] == Seq::<Head>::empty() by {}
     assert forall|m: int| 0 <= m < k implies places(after, m) == places(before, m) by {
         assert(after.record_bytes(m) == before.record_bytes(m));
         assert(after.spec_record_at(m) == before.spec_record_at(m));
     }
-    assert(places(after, k) =~= Seq::<Place>::empty());
+    assert forall|m: int| k <= m < k + n implies #[trigger] places(after, m) =~= Seq::<Place>::empty() by {
+        assert(crate::record::shape_of(after.record_bytes(m)) == 0);
+    }
     assert forall|m: int, j: int| is_at(heads, m, j) implies {
         &&& #[trigger] bucket_at(after, hs, m, j) == bucket_at(before, heads, m, j)
         &&& bucket_at(before, heads, m, j).ok(after, m, width_at(labels, heads, m, j))
@@ -2436,6 +2514,8 @@ pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, lab
             }
             lemma_tidy(after, labels, m, hs[m]);
         } else {
+            assert(hs[m] == Seq::<Head>::empty());
+            assert(places(after, m) =~= Seq::<Place>::empty());
             lemma_tidy(after, labels, m, hs[m]);
         }
     }
@@ -2443,10 +2523,15 @@ pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, lab
         == (m < k && listed_at(before, m, x)) by {
         if m < k {
             assert(after.record_bytes(m) == before.record_bytes(m));
+        } else {
+            assert(crate::record::shape_of(after.record_bytes(m)) == 0);
         }
     }
     assert forall|m: int, j: int| is_at(hs, m, j) implies #[trigger] set_at(after, hs, m, j) == set_at(before, heads, m, j)
         && is_at(heads, m, j) by {
+        if m >= k {
+            assert(hs[m] == Seq::<Head>::empty());
+        }
         assert(m < k);
         assert(hs[m] == heads[m]);
     }
@@ -2462,12 +2547,11 @@ pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, lab
         }
         lemma_rows_same(f, g, lens, k);
         lemma_rows_lens(g, lens, lens2, k);
-        assert(rows(g, lens2, k + 1) == rows(g, lens2, k).add(row(g, k, 0)));
-        assert(row(g, k, 0) == Multiset::<Edge>::empty());
-        assert(rows(g, lens2, k).add(Multiset::empty()) =~= rows(g, lens2, k));
+        assert forall|m: int| k <= m < k + n implies #[trigger] lens2(m) == 0 by {
+            assert(hs[m] == Seq::<Head>::empty());
+        }
+        lemma_rows_empty(g, lens2, k, k + n);
     }
-    assert(half(after, labels, hs, Direction::Out) == half(before, labels, heads, Direction::Out));
-    assert(half(after, labels, hs, Direction::In) == half(before, labels, heads, Direction::In));
 }
 
 /// What node `m`'s bucket `j` of `heads`, at `before`, is as bucket `i` of `hs`, at `after`: of

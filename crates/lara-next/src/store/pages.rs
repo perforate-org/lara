@@ -92,6 +92,21 @@ impl PageId {
     }
 }
 
+/// [`PAGE`] as a length.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const PAGE_LEN: usize = 4096;
+const _: () = assert!(PAGE == 4096 && PAGE_LEN == 4096);
+
+/// What a memory being formatted holds past the header.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Contents {
+    /// Zeros: the memory was empty and grew.
+    Zeros,
+    /// Whatever it held before.
+    Unknown,
+}
+
 /// The page allocator.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Pages {
@@ -103,6 +118,10 @@ pub(crate) struct Pages {
     free_head: u32,
     /// How many pages are free.
     free_count: u64,
+    /// The first page from which the pages not yet minted are known to hold zeros, as the
+    /// memory's growth gives them: past the memory's end when the store was opened, or formatted
+    /// over bytes it did not write.
+    clean: u64,
     /// The free list, in order.
     #[cfg(verus_keep_ghost)]
     list: Ghost<Seq<u32>>,
@@ -257,6 +276,8 @@ impl Pages {
         &&& backed == self.backed * PAGE
         &&& self.fresh@.start() == self.minted * PAGE
         &&& self.fresh@.end() == self.backed * PAGE
+        &&& forall|k: int| 0 <= k < self.fresh@.bytes().len() && self.clean * PAGE <= self.fresh@.start() + k
+            ==> #[trigger] self.fresh@.bytes()[k] == 0
         &&& self.list@.len() == self.free_count
         &&& self.list@.no_duplicates()
         &&& self.free_head == (if self.list@.len() > 0 { self.list@[0] } else { 0 })
@@ -301,6 +322,11 @@ impl Pages {
     pub(crate) closed spec fn spare(&self) -> nat {
         (self.free_count + (self.backed - self.minted)) as nat
     }
+
+    /// The next page taken is a fresh one known to hold zeros.
+    pub(crate) closed spec fn blank_next(&self) -> bool {
+        self.list@.len() == 0 && self.clean <= self.minted
+    }
 }
 
 } // verus!
@@ -319,6 +345,7 @@ impl Pages {
             fresh.end() == old(bytes).backed(),
             2 * PAGE <= old(bytes).backed() <= MAX_PAGES * PAGE,
             old(bytes).backed() % (PAGE as nat) == 0,
+            contents is Zeros ==> forall|k: int| 0 <= k < fresh.bytes().len() ==> #[trigger] fresh.bytes()[k] == 0,
         ensures
             final(bytes).kept(old(bytes)),
             r.wf(final(header), final(bytes)),
@@ -326,9 +353,17 @@ impl Pages {
             final(header).wf(),
             final(header).same_outside(old(header), 0, 3),
     ))]
-    pub(crate) fn format<M: Memory>(bytes: &mut Bytes<M>, header: &mut Header) -> Self {
+    pub(crate) fn format<M: Memory>(
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+        contents: Contents,
+    ) -> Self {
         header.set(bytes, field::MINTED, 1);
         let backed = bytes.len() / PAGE;
+        let clean = match contents {
+            Contents::Zeros => 1,
+            Contents::Unknown => backed,
+        };
         #[cfg(verus_keep_ghost_body)]
         proof_with! {
             list: Ghost(Seq::empty()),
@@ -340,6 +375,7 @@ impl Pages {
             backed,
             free_head: 0,
             free_count: 0,
+            clean,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             list: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -409,7 +445,16 @@ impl Pages {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let tracked old = take(self.fresh.borrow_mut());
+                    let ghost f0 = old.bytes();
                     *self.fresh.borrow_mut() = old.join(more);
+                    assert forall|k: int| 0 <= k < self.fresh@.bytes().len() && self.clean * PAGE <= self.fresh@.start() + k
+                        implies #[trigger] self.fresh@.bytes()[k] == 0 by {
+                        if k >= f0.len() {
+                            assert(self.fresh@.bytes()[k] == more.bytes()[k - f0.len()]);
+                        } else {
+                            assert(self.fresh@.bytes()[k] == f0[k]);
+                        }
+                    }
                 }
                 self.backed += grow * PER_MEMORY_PAGE;
                 Ok(())
@@ -434,6 +479,7 @@ impl Pages {
             page@.id() == old(header).id(),
             page@.start() == r.id() * PAGE,
             page@.bytes().len() == PAGE,
+            old(self).blank_next() ==> page@.bytes() == Seq::new(PAGE as nat, |_i: int| 0u8),
     ))]
     pub(crate) fn take<M: Memory>(&mut self, bytes: &mut Bytes<M>, header: &mut Header) -> PageId {
         if self.free_head != 0 {
@@ -485,12 +531,74 @@ impl Pages {
             let page = PageId(self.minted);
             #[cfg(verus_keep_ghost)]
             proof_decl! {
+                let ghost f0 = self.fresh@;
                 let tracked rest = take(self.fresh.borrow_mut());
                 let tracked (span, rest) = rest.split(PAGE as nat);
                 *self.fresh.borrow_mut() = rest;
+                assert forall|k: int| 0 <= k < rest.bytes().len() && self.clean * PAGE <= rest.start() + k
+                    implies #[trigger] rest.bytes()[k] == 0 by {
+                    assert(rest.bytes()[k] == f0.bytes()[k + PAGE]);
+                }
+                if old(self).blank_next() {
+                    assert forall|k: int| 0 <= k < PAGE implies #[trigger] span.bytes()[k] == 0u8 by {
+                        assert(span.bytes()[k] == f0.bytes()[k]);
+                    }
+                    assert(span.bytes() =~= Seq::new(PAGE as nat, |_i: int| 0u8));
+                }
             }
             self.minted += 1;
             header.set(bytes, field::MINTED, u64::from(self.minted));
+            #[cfg(verus_keep_ghost)]
+            proof_with!(|= Tracked(span));
+            page
+        }
+    }
+
+    /// Takes a page that holds zeros: a fresh one known to, else one zeroed now.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> page: Tracked<Span>
+        requires
+            old(self).wf(old(header), old(bytes)),
+            old(self).spare() >= 1,
+        ensures
+            final(bytes).kept(old(bytes)),
+            final(self).wf(final(header), final(bytes)),
+            final(header).wf(),
+            final(self).spare() == old(self).spare() - 1,
+            final(header).same_outside(old(header), 0, 3),
+            r.id() != 0,
+            r.id() <= MAX_PAGES,
+            page@.id() == old(header).id(),
+            page@.start() == r.id() * PAGE,
+            page@.bytes() == Seq::new(PAGE as nat, |_i: int| 0u8),
+    ))]
+    pub(crate) fn take_zeroed<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+    ) -> PageId {
+        let blank = self.free_head == 0 && self.clean <= u64::from(self.minted);
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(taken)))]
+        let page = self.take(bytes, header);
+        if blank {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(|= Tracked(taken));
+            page
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost t0 = taken.bytes();
+                let tracked mut span = taken;
+                let ghost before = *bytes;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&mut span));
+            bytes.write(page.offset(), &[0; PAGE_LEN]);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_keeps(header, header, &before, bytes);
+                lemma_written_inside(t0, 0, Seq::new(PAGE as nat, |_i: int| 0u8));
+                assert(span.bytes() =~= Seq::new(PAGE as nat, |_i: int| 0u8));
+            }
             #[cfg(verus_keep_ghost)]
             proof_with!(|= Tracked(span));
             page
@@ -612,7 +720,8 @@ impl Pages {
         requires
             saved.wf(header, bytes),
         ensures
-            r == saved,
+            r.wf(header, bytes),
+            r.spare() == saved.spare(),
     ))]
     #[expect(
         clippy::as_conversions,
@@ -631,6 +740,7 @@ impl Pages {
             backed: bytes.len() / PAGE,
             free_head: header.get(bytes, field::FREE_HEAD) as u32,
             free_count: header.get(bytes, field::FREE_COUNT),
+            clean: bytes.len() / PAGE,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             list: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -693,6 +803,7 @@ impl Pages {
             backed,
             free_head: free_head as u32,
             free_count,
+            clean: backed,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             list: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -701,6 +812,13 @@ impl Pages {
             fresh: erased!(Tracked),
         };
         if pages.check_list(bytes, header, claims) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|k: int| 0 <= k < pages.fresh@.bytes().len() && pages.clean * PAGE <= pages.fresh@.start() + k
+                    implies #[trigger] pages.fresh@.bytes()[k] == 0 by {
+                    assert(pages.fresh@.start() + k < backed * PAGE);
+                }
+            }
             Some(pages)
         } else {
             None
@@ -727,6 +845,7 @@ impl Pages {
             final(self).free_head == old(self).free_head,
             final(self).free_count == old(self).free_count,
             final(self).fresh == old(self).fresh,
+            final(self).clean == old(self).clean,
             r ==> {
                 let l = final(self).list@;
                 &&& l.len() == final(self).free_count

@@ -27,9 +27,10 @@ use header::GRAPH_AREA;
 use header::Header;
 pub(crate) use header::PAGE;
 use header::field;
+#[cfg(verus_keep_ghost)]
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
-use pages::Pages;
+use pages::{Contents, Pages};
 pub(crate) use pages::{MAX_PAGES, PageId};
 pub(crate) use slabs::Class;
 #[cfg(verus_keep_ghost)]
@@ -265,6 +266,7 @@ impl<M: Memory> Store<M> {
     pub(crate) fn format(memory: M) -> Result<Self, Error> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
         let mut bytes = Bytes::new(memory);
+        let mut contents = Contents::Unknown;
         if bytes.len() == 0 {
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(more)))]
             let grown = bytes.grow(1);
@@ -275,21 +277,23 @@ impl<M: Memory> Store<M> {
             proof! {
                 let tracked old = span::take(&mut whole);
                 whole = old.join(more);
+                assert(whole.bytes() =~= more.bytes());
             }
+            contents = Contents::Zeros;
         }
         if bytes.len() > MAX_PAGES * PAGE {
             return Err(Error::AddressSpaceExhausted);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(whole));
-        let store = Self::lay(bytes);
+        let store = Self::lay(bytes, contents);
         Ok(store)
     }
 
     /// Formats the one page of the memory `memory` holds as an empty store.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            view(&memory).len() == MEMORY_PAGE,
+            view(&memory) == Seq::new(MEMORY_PAGE as nat, |_i: int| 0u8),
         ensures
             r.wf() && r.nodes() == 0,
     ))]
@@ -298,7 +302,7 @@ impl<M: Memory> Store<M> {
         let bytes = Bytes::new(memory);
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(whole));
-        Self::lay(bytes)
+        Self::lay(bytes, Contents::Zeros)
     }
 
     /// Lays an empty store over `bytes`, which `whole` covers.
@@ -311,6 +315,7 @@ impl<M: Memory> Store<M> {
             bytes.backed() >= MEMORY_PAGE,
             bytes.backed() % (MEMORY_PAGE as nat) == 0,
             bytes.backed() <= MAX_PAGES * PAGE,
+            contents is Zeros ==> forall|k: int| 0 <= k < whole.bytes().len() ==> #[trigger] whole.bytes()[k] == 0,
         ensures
             r.wf() && r.nodes() == 0,
     ))]
@@ -318,19 +323,22 @@ impl<M: Memory> Store<M> {
         clippy::let_and_return,
         reason = "`proof_with!` gives a struct's tracked fields only to a `let`"
     )]
-    fn lay(mut bytes: Bytes<M>) -> Self {
+    fn lay(mut bytes: Bytes<M>, contents: Contents) -> Self {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             assert(bytes.backed() >= MEMORY_PAGE);
             assert(bytes.backed() % (PAGE as nat) == 0);
             let tracked (first, rest) = whole.split(PAGE as nat);
+            assert forall|k: int| contents is Zeros && 0 <= k < rest.bytes().len() implies #[trigger] rest.bytes()[k] == 0 by {
+                assert(rest.bytes()[k] == whole.bytes()[k + PAGE]);
+            }
             let tracked nothing = first.empty();
             let tracked (_, _, graph) = nothing.into_parts();
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let mut header = Header::format(&mut bytes);
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(rest)))]
-        let mut pages = Pages::format(&mut bytes, &mut header);
+        let mut pages = Pages::format(&mut bytes, &mut header, contents);
         let slabs = Slabs::format(&header);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -1156,7 +1164,8 @@ impl<M: Memory> Store<M> {
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
             r is Ok ==> final(self).nodes() <= MAX_NODES && MAX_NODES < u32::MAX,
-            r matches Ok(id) ==> id == old(self).nodes() && final(self).nodes() == old(self).nodes() + 1,
+            r matches Ok(id) ==> id == old(self).nodes() && final(self).nodes() == old(self).nodes() + 1
+                && final(self).record_bytes(id as int) == Seq::new(NODE_RECORD as nat, |_i: int| 0u8),
             r is Err ==> final(self).nodes() == old(self).nodes(),
     ))]
     pub(crate) fn add_node(&mut self) -> Result<u64, Error> {
@@ -1173,13 +1182,114 @@ impl<M: Memory> Store<M> {
         proof_decl! {
             let ghost before = self.header;
         }
-        let id = self
-            .nodes
-            .add(&mut self.bytes, &mut self.header, &mut self.pages);
+        let id = self.nodes.len();
+        self.nodes
+            .add_run(&mut self.bytes, &mut self.header, &mut self.pages, 1);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.slabs.lemma_keeps(&before, &self.header);
+            assert(self.record_bytes(id as int) == nodes::blank());
         }
         Ok(id)
+    }
+
+    /// Adds `count` nodes, returning the id of the first: theirs follow it. A page of nodes at
+    /// a time, it writes the node count once a page instead of once a node.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_node`]; no node is added then.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).area() == old(self).area(),
+            final(self).owned() == old(self).owned(),
+            forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+            r is Ok ==> final(self).nodes() <= MAX_NODES && MAX_NODES < u32::MAX,
+            r matches Ok(first) ==> first == old(self).nodes() && final(self).nodes() == old(self).nodes() + count
+                && forall|i: int| first <= i < final(self).nodes() ==> #[trigger] final(self).record_bytes(i)
+                    == Seq::new(NODE_RECORD as nat, |_i: int| 0u8),
+            r is Err ==> final(self).nodes() == old(self).nodes(),
+    ))]
+    pub(crate) fn add_nodes(&mut self, count: u64) -> Result<u64, Error> {
+        if count > MAX_NODES || self.nodes.len() > MAX_NODES - count {
+            return Err(Error::NodeIdsExhausted);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.nodes.lemma_bounded(&self.header);
+        }
+        // Each page of nodes takes at most a node page and a table page.
+        #[expect(
+            clippy::manual_div_ceil,
+            reason = "Verus has no specification of `div_ceil`"
+        )]
+        let pages = 2 * ((count + (nodes::PER_PAGE - 1)) / nodes::PER_PAGE);
+        self.pages.ensure(&mut self.bytes, &self.header, pages)?;
+        let first = self.nodes.len();
+        let mut left = count;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.wf(),
+                self.id() == old(self).id(),
+                self.area() == old(self).area(),
+                self.owned() == old(self).owned(),
+                first == old(self).nodes(),
+                left <= count,
+                self.nodes() + left == first + count,
+                first + count <= MAX_NODES,
+                self.pages.spare() >= 2 * ((left + 127) / 128),
+                forall|i: int| 0 <= i < first ==> #[trigger] self.spec_record_at(i) == old(self).spec_record_at(i),
+                forall|i: int| 0 <= i < first ==> #[trigger] self.record_bytes(i) == old(self).record_bytes(i),
+                forall|i: int| first <= i < self.nodes() ==> #[trigger] self.record_bytes(i) == nodes::blank(),
+            decreases left,
+        ))]
+        while left > 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                self.nodes.lemma_bounded(&self.header);
+                let ghost before = self.header;
+                let ghost s0 = *self;
+                let ghost spare = self.pages.spare();
+                let ghost needs = self.nodes.spec_needs();
+                self.nodes.lemma_needs();
+                assert(2 * ((left + 127) / 128) >= 2) by (nonlinear_arith)
+                    requires left >= 1;
+            }
+            let run = self
+                .nodes
+                .add_run(&mut self.bytes, &mut self.header, &mut self.pages, left);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.slabs.lemma_keeps(&before, &self.header);
+                assert(2 * ((0u64 + 127) / 128) == 0);
+                if needs > 0 {
+                    if run != left {
+                        assert(2 * ((left - run + 127) / 128) + 2 == 2 * ((left + 127) / 128)) by (nonlinear_arith)
+                            requires run == 128, left > run;
+                    }
+                } else {
+                    assert(2 * ((left - run + 127) / 128) <= 2 * ((left + 127) / 128)) by (nonlinear_arith)
+                        requires run <= left;
+                }
+                assert forall|i: int| first <= i < self.nodes() implies #[trigger] self.record_bytes(i) == nodes::blank() by {
+                    if i < s0.nodes() {
+                        assert(s0.record_bytes(i) == nodes::blank());
+                    }
+                }
+                assert forall|i: int| 0 <= i < first implies #[trigger] self.record_bytes(i) == old(self).record_bytes(i) by {
+                    assert(s0.record_bytes(i) == old(self).record_bytes(i));
+                }
+                assert forall|i: int| 0 <= i < first implies #[trigger] self.spec_record_at(i) == old(self).spec_record_at(i) by {
+                    assert(s0.spec_record_at(i) == old(self).spec_record_at(i));
+                }
+            }
+            left -= run;
+        }
+        Ok(first)
     }
 }

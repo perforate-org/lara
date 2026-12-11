@@ -10,12 +10,12 @@
 //!
 //! Checked by Verus (`just verus-next`): `Nodes::wf` says the table holds the token of the root,
 //! of each table page and of each node page, the root and table pages list what the heap copy
-//! does, and there are as many node pages as the nodes need. [`Nodes::add`] keeps it.
+//! does, and there are as many node pages as the nodes need. [`Nodes::add_run`] keeps it.
 
 use super::bytes::Bytes;
 use super::claims::Claims;
 use super::header::{Header, PAGE, field};
-use super::pages::{MAX_PAGES, PageId, Pages};
+use super::pages::{MAX_PAGES, PAGE_LEN, PageId, Pages};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_bytes, u32_of};
 use crate::store::memory::Memory;
@@ -72,6 +72,12 @@ pub(crate) struct Nodes {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// A record of zeros: what a new node's record holds, and every record past the last node's in
+/// its page.
+pub(crate) open spec fn blank() -> Seq<u8> {
+    Seq::new(RECORD as nat, |_i: int| 0u8)
+}
+
 /// Entry `k` of a root or table page whose token is `span`.
 pub(crate) open spec fn entry(span: Span, k: int) -> u32 {
     u32_of(span.bytes().subrange(4 * k, 4 * k + 4))
@@ -106,6 +112,7 @@ impl Nodes {
         }
         &&& forall|t: int, k: int| 0 <= t < tables.len() && 0 <= k < FANOUT && t * FANOUT + k < pages.len()
             ==> #[trigger] entry(self.table_spans@[t], k) == pages[t * FANOUT + k].id()
+        &&& forall|i: int| self.count <= i < pages.len() * PER_PAGE ==> #[trigger] self.record_bytes(i) == blank()
     }
 
     /// The table stays well formed under a header whose node fields are the same.
@@ -138,7 +145,7 @@ impl Nodes {
             b.wf(),
             b.same_but(a, field::NODES as int),
             b.value(field::NODES as int) == self.count,
-            self.count == before.count + 1,
+            self.count > before.count,
             self.count <= self.pages@.len() * PER_PAGE,
             self.root == before.root,
             self.tables@ == before.tables@,
@@ -158,6 +165,9 @@ impl Nodes {
         assert forall|j: int| 0 <= j < pages.len() implies #[trigger] self.page_spans@.contains_key(j)
             && self.page_spans@[j].id() == b.id() by {
             assert(before.page_spans@.contains_key(j));
+        }
+        assert forall|i: int| self.count <= i < pages.len() * PER_PAGE implies #[trigger] self.record_bytes(i) == blank() by {
+            assert(before.record_bytes(i) == blank());
         }
     }
 
@@ -183,7 +193,7 @@ impl Nodes {
     {
     }
 
-    /// Pages [`Nodes::add`] takes: a node page when the last is full, and a table page too when
+    /// Pages [`Nodes::add_run`] takes: a node page when the last is full, and a table page too when
     /// the last table page is.
     pub(crate) closed spec fn spec_needs(&self) -> nat {
         if self.count == self.pages@.len() * PER_PAGE {
@@ -191,6 +201,13 @@ impl Nodes {
         } else {
             0
         }
+    }
+
+    /// A node page and a table page at most.
+    pub(crate) proof fn lemma_needs(&self)
+        ensures
+            self.spec_needs() <= 2,
+    {
     }
 
     /// How many nodes there are.
@@ -337,7 +354,7 @@ impl Nodes {
         self.count
     }
 
-    /// Pages [`Nodes::add`] takes.
+    /// Pages [`Nodes::add_run`] takes.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.bounded(),
@@ -361,13 +378,15 @@ impl Nodes {
         }
     }
 
-    /// Adds a node, returning its id: the number of nodes before.
+    /// Adds up to `want` nodes, as many as the page the next goes in holds, returning how many:
+    /// their ids follow the number of nodes before.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).wf(old(header)),
             old(pages).wf(old(header), old(bytes)),
             old(pages).spare() >= old(self).spec_needs(),
-            old(self).spec_len() < MAX_NODES,
+            1 <= want,
+            old(self).spec_len() + want <= MAX_NODES,
             old(self).settled(),
         ensures
             final(self).settled(),
@@ -376,8 +395,10 @@ impl Nodes {
             final(pages).wf(final(header), final(bytes)),
             final(bytes).kept(old(bytes)),
             final(pages).spare() + old(self).spec_needs() == old(pages).spare(),
-            r == old(self).spec_len(),
-            final(self).spec_len() == old(self).spec_len() + 1,
+            1 <= r <= want,
+            old(self).spec_needs() > 0 ==> r == want || r == PER_PAGE,
+            final(self).spec_len() == old(self).spec_len() + r,
+            forall|i: int| old(self).spec_len() <= i < final(self).spec_len() ==> #[trigger] final(self).record_bytes(i) == blank(),
             final(header).same_outside(old(header), 0, field::NODES + 1),
             forall|i: int| 0 <= i < old(self).spec_len() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).spec_len() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
@@ -386,11 +407,12 @@ impl Nodes {
         clippy::as_conversions,
         reason = "Verus has no `u64::from(usize)`: lengths below 2^20, proved"
     )]
-    pub(crate) fn add<M: Memory>(
+    pub(crate) fn add_run<M: Memory>(
         &mut self,
         bytes: &mut Bytes<M>,
         header: &mut Header,
         pages: &mut Pages,
+        want: u64,
     ) -> u64 {
         let id = self.count;
         #[cfg(verus_keep_ghost)]
@@ -410,8 +432,11 @@ impl Nodes {
             let ghost mid_bytes = *bytes;
             let ghost before = *self;
             assert(before.wf(&mid));
+            assert(id < before.pages@.len() * PER_PAGE);
         }
-        self.count = id + 1;
+        let room = self.pages.len() as u64 * PER_PAGE - id;
+        let run = if want < room { want } else { room };
+        self.count = id + run;
         header.set(bytes, field::NODES, self.count);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -422,8 +447,12 @@ impl Nodes {
                 assert(np * PER_PAGE < self.count + PER_PAGE);
             } else {
                 assert(np == op + 1 && id == op * PER_PAGE);
-                assert(np * PER_PAGE < self.count + PER_PAGE) by (nonlinear_arith)
-                    requires np == op + 1, id == op * 128, self.count == id + 1;
+                assert(np * PER_PAGE < self.count + PER_PAGE && room == PER_PAGE) by (nonlinear_arith)
+                    requires np == op + 1, id == op * 128, self.count == id + run, run >= 1, room == np * 128 - id;
+            }
+            assert forall|i: int| id <= i < self.count implies #[trigger] self.record_bytes(i) == blank() by {
+                assert(before.record_bytes(i) == blank());
+                assert(self.record_bytes(i) == before.record_bytes(i));
             }
             if nt != ot {
                 assert(nt == ot + 1 && op == ot * FANOUT);
@@ -438,7 +467,7 @@ impl Nodes {
                 assert(self.page_spans@[i / 128] == old(self).page_spans@[i / 128]);
             }
         }
-        id
+        run
     }
 
     /// Adds a table page, listed in the root.
@@ -488,6 +517,12 @@ impl Nodes {
             self.table_spans.borrow_mut().tracked_insert(t as int, span);
         }
         self.tables.push(page);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i: int| self.count <= i < self.pages@.len() * PER_PAGE implies #[trigger] self.record_bytes(i) == blank() by {
+                assert(old(self).record_bytes(i) == blank());
+            }
+        }
     }
 
     /// Adds a node page, listed in the last table page.
@@ -516,6 +551,7 @@ impl Nodes {
         clippy::indexing_slicing,
         reason = "Verus has no `u64::from(usize)` and proves the index in bounds"
     )]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn add_page<M: Memory>(
         &mut self,
         bytes: &mut Bytes<M>,
@@ -523,7 +559,11 @@ impl Nodes {
         pages: &mut Pages,
     ) {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
-        let page = pages.take(bytes, header);
+        let page = pages.take_zeroed(bytes, header);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost zeroed = span;
+        }
         let j = self.pages.len();
         let t = j / FANOUT as usize;
         let k = j % FANOUT as usize;
@@ -583,6 +623,14 @@ impl Nodes {
             } by {
                 assert(old(self).table_spans@.contains_key(u));
             }
+            assert forall|i: int| self.count <= i < pages_now.len() * PER_PAGE implies #[trigger] self.record_bytes(i) == blank() by {
+                assert(i / 128 == j && 0 <= (i % 128) * 32 && (i % 128) * 32 + 32 <= 4096) by (nonlinear_arith)
+                    requires self.count == j * 128, self.count <= i < (j + 1) * 128;
+                assert(self.page_spans@[j as int] == zeroed);
+                assert(self.record_bytes(i) =~= blank());
+            }
+            assert(header.value(field::NODES as int) == self.count);
+            assert(self.count <= pages_now.len() * PER_PAGE <= self.count + PER_PAGE);
             assert(self.wf(header));
         }
     }
@@ -785,19 +833,22 @@ impl Nodes {
             } by {
                 assert(old(self).page_spans@.contains_key(k));
             }
-            assert(self.wf(&header));
             assert(self.record_bytes(id as int) =~= written(old(self).record_bytes(id as int), from as int, data@));
-            assert forall|i: int| 0 <= i < old(self).spec_len() && i != id implies #[trigger] self.record_bytes(i)
+            assert forall|i: int| 0 <= i < pages.len() * PER_PAGE && i != id implies #[trigger] self.record_bytes(i)
                 == old(self).record_bytes(i) by {
-                old(self).lemma_record(&header, i, 0, RECORD as int);
                 let k = i / PER_PAGE as int;
+                assert(0 <= k < pages.len()) by (nonlinear_arith)
+                    requires 0 <= i < pages.len() * 128, k == i / 128;
                 if k == j {
                     let other = (i % PER_PAGE as int) * RECORD as int;
                     assert(other + 32 <= slot || slot + 32 <= other) by (nonlinear_arith)
                         requires i != id, i / 128 == id / 128, other == (i % 128) * 32, slot == (id % 128) * 32, 0 <= i, 0 <= id;
+                    assert(0 <= other && other + 32 <= 4096) by (nonlinear_arith)
+                        requires other == (i % 128) * 32, 0 <= i;
                     assert(self.record_bytes(i) =~= old(self).record_bytes(i));
                 }
             }
+            assert(self.wf(&header));
         }
     }
 }
@@ -896,6 +947,9 @@ impl Nodes {
                 PageId::lemma_numbered(pages[i], s.pages@[i]);
             }
             assert(pages =~= s.pages@);
+            assert forall|i: int| r.count <= i < pages.len() * PER_PAGE implies #[trigger] r.record_bytes(i) == blank() by {
+                assert(s.record_bytes(i) == blank());
+            }
         }
         r
     }
@@ -1072,6 +1126,12 @@ impl Nodes {
         proof_with!(Tracked(&table_spans), Tracked(&mut page_spans));
         let pages = Self::check_pages(bytes, header, claims, &tables, node_pages)?;
         #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(*header), Tracked(&page_spans));
+        let blank = Self::blank_tail(bytes, count, &pages);
+        if !blank {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
         proof_with!(
             Tracked(root_span),
             Tracked(table_spans),
@@ -1079,6 +1139,81 @@ impl Nodes {
         );
         let nodes = Self::assemble(count, root, tables, pages);
         Some(nodes)
+    }
+
+    /// Whether the records past the `count`th in its page, the last of `pages`, hold zeros, as a
+    /// well-formed table's do.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>, Tracked(spans): Tracked<&Map<int, Span>>
+        requires
+            bytes.serves(header.id()),
+            count <= pages@.len() * PER_PAGE < count + PER_PAGE,
+            forall|j: int| 0 <= j < pages@.len() ==> {
+                &&& #[trigger] spans.contains_key(j)
+                &&& spans[j].id() == header.id()
+                &&& spans[j].start() == pages@[j].id() * PAGE
+                &&& spans[j].bytes().len() == PAGE
+            },
+        ensures
+            r ==> forall|i: int| count <= i < pages@.len() * PER_PAGE ==> #[trigger] spans[i / PER_PAGE as int].bytes()
+                .subrange((i % PER_PAGE as int) * RECORD as int, (i % PER_PAGE as int) * RECORD as int + RECORD as int) == blank(),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "Verus has no `usize::try_from(u64)`: below 4096, proved"
+    )]
+    fn blank_tail<M: Memory>(bytes: &Bytes<M>, count: u64, pages: &[PageId]) -> bool {
+        let used = count % PER_PAGE;
+        let Some(last) = pages.last() else {
+            return true;
+        };
+        if used == 0 {
+            return true;
+        }
+        let from = (used * RECORD) as usize;
+        let mut tail = [0; PAGE_LEN];
+        let Some(part) = tail.get_mut(from..) else {
+            return true;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost j = pages@.len() - 1;
+            assert(spans.contains_key(j));
+            let ghost span = spans[j];
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(spans.tracked_borrow(j)));
+        bytes.read(last.offset() + from as u64, part);
+        let mut k = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                k <= part@.len(),
+                forall|x: int| 0 <= x < k ==> #[trigger] part@[x] == 0,
+            decreases part@.len() - k,
+        ))]
+        while k < part.len() {
+            if part.get(k) != Some(&0) {
+                return false;
+            }
+            k += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i: int| count <= i < pages@.len() * PER_PAGE implies #[trigger] spans[i / PER_PAGE as int].bytes()
+                .subrange((i % PER_PAGE as int) * RECORD as int, (i % PER_PAGE as int) * RECORD as int + RECORD as int) == blank() by {
+                let at = (i % PER_PAGE as int) * RECORD as int;
+                assert(i / 128 == j && from <= at && at + 32 <= 4096) by (nonlinear_arith)
+                    requires count <= i < (j + 1) * 128, count < (j + 1) * 128, j * 128 <= count,
+                        used == count % 128, used != 0, from == used * 32, at == (i % 128) * 32;
+                let got = span.bytes().subrange(at, at + RECORD as int);
+                assert forall|x: int| 0 <= x < 32 implies #[trigger] got[x] == blank()[x] by {
+                    assert(span.bytes()[at + x] == part@[at + x - from]);
+                }
+                assert(got.len() == blank().len());
+                assert(got =~= blank());
+            }
+        }
+        true
     }
 
     /// The table of its parts.
