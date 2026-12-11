@@ -17,7 +17,7 @@ use crate::bucket::run::{
     vals_of, zip,
 };
 use crate::bucket::search::{run_ascending, word_of};
-use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, Want, page_spec};
+use crate::bucket::{BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, Want, page_spec};
 use crate::edge::MAX_WIDTH;
 use crate::store::le;
 use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
@@ -64,7 +64,7 @@ pub(in crate::bucket) open spec fn entry_in<M>(store: &Store<M>, directory: int,
 
 /// How many edges a leaf holds with values of `width` bytes.
 pub(in crate::bucket) open spec fn leaf_cap_of(width: int) -> int {
-    PAGE as int / (4 + width)
+    BODY as int / (4 + width)
 }
 
 /// The arrays of the leaf at `leaf` with values of `width` bytes: its targets, then its values.
@@ -1143,14 +1143,15 @@ pub(in crate::bucket) proof fn lemma_leaf(width: int, i: int)
         0 <= i <= leaf_cap_of(width),
     ensures
         1 <= leaf_cap_of(width) <= 1024,
+        4 * leaf_cap_of(width) + width * i <= BODY,
         4 * leaf_cap_of(width) + width * i <= PAGE,
         4 * i <= 4 * leaf_cap_of(width),
 {
     let cap = leaf_cap_of(width);
-    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(PAGE as int, 4 + width);
-    assert(4 * cap + width * i <= PAGE && 1 <= cap <= 1024) by (nonlinear_arith)
-        requires PAGE == (4 + width) * cap + PAGE as int % (4 + width), 0 <= PAGE as int % (4 + width) < 4 + width,
-            0 <= width <= 16, 0 <= i <= cap, PAGE == 4096;
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(BODY as int, 4 + width);
+    assert(4 * cap + width * i <= BODY && 1 <= cap <= 1024) by (nonlinear_arith)
+        requires BODY == (4 + width) * cap + BODY as int % (4 + width), 0 <= BODY as int % (4 + width) < 4 + width,
+            0 <= width <= 16, 0 <= i <= cap, BODY == 4032;
 }
 
 

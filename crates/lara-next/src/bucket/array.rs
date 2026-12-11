@@ -15,7 +15,7 @@ use super::run;
 #[cfg(verus_keep_ghost)]
 use super::run::{arrays_wf, lemma_same_edges, run_edges};
 use super::search::word;
-use super::{ARRAY_MAX, Bucket, Scratch, Tier, Want};
+use super::{ARRAY_MAX, BODY, Bucket, Scratch, Tier, Want};
 #[cfg(verus_keep_ghost)]
 use super::{
     Head, Place, changed, in_place, kept_but, lemma_changed, lemma_saved_apart,
@@ -34,9 +34,15 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// The bytes of an extent of class `c` an array uses: all of it, but a page's [`BODY`], so that
+/// an array holds no more than a hub's leaf.
+pub(super) open spec fn room_of(c: int) -> int {
+    if c == SLAB_CLASSES { BODY as int } else { size_of(c) as int }
+}
+
 /// How many edges an extent of class `c` holds with values of `width` bytes.
 pub(super) open spec fn cap_of(c: int, width: int) -> int {
-    size_of(c) as int / (4 + width)
+    room_of(c) / (4 + width)
 }
 
 /// The arrays of an array head with values of `width` bytes: its targets, then its values.
@@ -154,10 +160,11 @@ pub(super) proof fn lemma_extent<M>(store: &Store<M>, class: Class, at: u64, wid
 {
     class.lemma_valid();
     let size = size_of(class.id()) as int;
+    let room = room_of(class.id());
     let cap = cap_of(class.id(), width);
-    assert(size <= 4096);
+    assert(size <= 4096 && 0 <= room <= size);
     assert(cap * (4 + width) <= size && 0 <= cap) by (nonlinear_arith)
-        requires cap == size / (4 + width), 0 <= width, 0 <= size;
+        requires cap == room / (4 + width), 0 <= width, 0 <= room <= size;
     assert(width * count <= width * cap && 4 * count + width * count <= cap * (4 + width)) by (nonlinear_arith)
         requires 0 <= count <= cap, 0 <= width;
     assert(4 * cap + width * count <= size) by (nonlinear_arith)
@@ -277,7 +284,7 @@ proof fn lemma_larger_cap(c: int, width: int)
     ensures
         cap_of(c, width) < cap_of(c + 1, width) <= 1024,
 {
-    let (s, t, d) = (size_of(c) as int, size_of(c + 1) as int, 4 + width);
+    let (s, t, d) = (room_of(c), room_of(c + 1), 4 + width);
     assert(16 <= s && s + 16 <= t <= 4096 && (t - s >= 32 || s <= 48)) by {
         lemma_sizes_rise(c);
     }
@@ -315,7 +322,13 @@ proof fn lemma_larger_cap(c: int, width: int)
     reason = "Verus has no specification of `u64::try_from(usize)`; both are below 4096"
 )]
 pub(super) fn cap(class: Class, width: usize) -> u32 {
-    (class.bytes() / (4 + width as u64)) as u32
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        class.lemma_valid();
+    }
+    let bytes = class.bytes();
+    let room = if bytes < BODY { bytes } else { BODY };
+    (room / (4 + width as u64)) as u32
 }
 
 /// Where the values of an array of `class` at `at` start.
@@ -333,8 +346,9 @@ pub(super) fn values_of(class: Class, at: u64, width: usize) -> u64 {
     proof! {
         class.lemma_valid();
         let cap = cap_of(class.id(), width as int);
+        assert(room_of(class.id()) <= size_of(class.id()));
         assert(4 * cap <= size_of(class.id())) by (nonlinear_arith)
-            requires cap == size_of(class.id()) as int / (4 + width), width >= 0;
+            requires cap == room_of(class.id()) / (4 + width), width >= 0, room_of(class.id()) <= size_of(class.id());
     }
     at + u64::from(cap(class, width)) * 4
 }
@@ -359,8 +373,10 @@ pub(super) fn value_at(class: Class, at: u64, i: u32, width: usize) -> u64 {
     proof! {
         class.lemma_valid();
         let cap = cap_of(class.id(), width as int);
+        assert(room_of(class.id()) <= size_of(class.id()));
         assert(4 * cap + width * i <= size_of(class.id())) by (nonlinear_arith)
-            requires cap == size_of(class.id()) as int / (4 + width), width >= 0, 0 <= i < cap;
+            requires cap == room_of(class.id()) / (4 + width), width >= 0, 0 <= i < cap,
+                room_of(class.id()) <= size_of(class.id());
         assert(i * width == width * i) by (nonlinear_arith);
     }
     values_of(class, at, width) + u64::from(i) * width as u64

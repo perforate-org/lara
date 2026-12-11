@@ -1,6 +1,6 @@
 //! Hub buckets: 4 KiB leaves under a directory page of fences.
 //!
-//! A leaf is `[targets; L][values; L]` with `L = 4096 / (4 + width)`: a sorted part, then an
+//! A leaf is `[targets; L][values; L]` with `L = 4032 / (4 + width)`: a sorted part, then an
 //! unsorted tail of up to [`TAIL`] edges, merged into the sorted part when it fills. The
 //! directory lists the leaves in order, each with its fence (no target of the leaf is below it,
 //! and none of a later leaf is below the later fence), its page, and its sorted and tail counts.
@@ -56,7 +56,7 @@ mod shape;
 mod spine;
 
 #[cfg(verus_keep_ghost)]
-use super::array::{array_edges, array_ok, arrays_of, cap_of, extent_set, lemma_arrays};
+use super::array::{array_edges, array_ok, arrays_of, cap_of, extent_set, lemma_arrays, room_of};
 use super::fence::entry_for;
 #[cfg(verus_keep_ghost)]
 use super::fence::{
@@ -80,8 +80,8 @@ use super::run::{
 use super::search::{run_ascending, word_of};
 use super::search::{search, word};
 use super::{
-    Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier, Want,
-    index, merge, page_of, shift,
+    BODY, Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier,
+    Want, index, merge, page_of, shift,
 };
 #[cfg(verus_keep_ghost)]
 use super::{
@@ -153,7 +153,7 @@ use vstd::prelude::*;
     reason = "Verus has no `u64::from(usize)` or `u32::try_from(u64)`; both are below 4097"
 )]
 pub(super) fn leaf_cap(width: usize) -> u32 {
-    (PAGE / (4 + width as u64)) as u32
+    (BODY / (4 + width as u64)) as u32
 }
 
 /// Where the value of edge `i` of the leaf at `leaf` is.
@@ -962,8 +962,8 @@ impl Bucket {
             lemma_arrays(store, was, w, count as int);
             let size = size_of(class.id()) as int;
             assert(cap_of(class.id(), w) <= leaf_cap_of(w)) by (nonlinear_arith)
-                requires size <= 4096, size >= 0, w >= 0, cap_of(class.id(), w) == size / (4 + w),
-                    leaf_cap_of(w) == 4096int / (4 + w);
+                requires size <= 4096, size >= 0, w >= 0, cap_of(class.id(), w) == room_of(class.id()) / (4 + w),
+                    room_of(class.id()) <= BODY, leaf_cap_of(w) == BODY as int / (4 + w);
         }
         let n = u32::from(count);
         let directory = new_hub(store, scratch, (at, values), n, width);

@@ -328,7 +328,7 @@ proof fn lemma_inserted_spine<M>(after: &Store<M>, before: &Store<M>, hub: (int,
 
 /// The shape of a hub after [`leaf_inserted`]: its directory lists the new leaf after the
 /// rewritten one, among the leaves and pages, its roots are as they were and right.
-#[verifier::rlimit(40)]
+#[verifier::rlimit(80)]
 #[verifier::spinoff_prover]
 pub(super) proof fn lemma_inserted_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
@@ -1131,12 +1131,19 @@ pub(super) proof fn lemma_copied<M>(mid: &Store<M>, m1: &Store<M>, m0: &Store<M>
             assert(!(leaf <= a < leaf + PAGE));
         }
         lemma_same_bytes(m1.owned(), before.owned(), from.1, w * m);
+        assert(a2.1 == leaf + 4 * leaf_cap_of(w) && a2.1 + w * m <= leaf + PAGE);
+        assert(leaf + 4 * m <= a2.1);
         lemma_outside(m1.owned(), a2.1 as int, v, leaf as int, 4 * m);
         lemma_inside(m1.owned(), a2.1 as int, v, 0, w * m);
         assert(v.subrange(0, w * m) =~= v);
+        assert(v.len() == w * m);
+        assert(bytes_of(mid.owned(), a2.1 as nat, (w * m) as nat) =~= v);
+        assert(v == bytes_of(before.owned(), from.1 as nat, (w * m) as nat));
     } else {
+        assert(w * m == 0);
         assert(bytes_of(mid.owned(), a2.1 as nat, 0) =~= bytes_of(before.owned(), from.1 as nat, 0));
     }
+    assert(bytes_of(mid.owned(), a2.1 as nat, (w * m) as nat) == bytes_of(before.owned(), from.1 as nat, (w * m) as nat));
     assert forall|a: nat| #[trigger] before.owned().contains_key(a) implies mid.owned().contains_key(a) && mid.owned()[a] == before.owned()[a] by {
         assert(before.owned().submap_of(m0.owned()));
         assert(m0.owned().dom().contains(a));

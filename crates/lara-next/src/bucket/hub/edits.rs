@@ -15,7 +15,7 @@ use crate::bucket::run::{
     kept_outside, lemma_read_key, lemma_same_edges, lemma_zip, run_edges, run_of, vals_of, zip,
 };
 use crate::bucket::search::{run_ascending, word_of};
-use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, page_spec};
+use crate::bucket::{BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, page_spec};
 use crate::edge::MAX_WIDTH;
 use crate::store::le;
 use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
@@ -956,8 +956,8 @@ pub(super) proof fn lemma_full_leaf<M>(store: &Store<M>, hub: (int, int, int), p
     lemma_path(store, top, count, w, path);
     assert(leaf_ok(store, e, w));
     lemma_leaf(w, n);
-    vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(PAGE as int, 4 + w, 20);
-    assert(PAGE as int / 20 == 204) by (compute);
+    vstd::arithmetic::div_mod::lemma_div_is_ordered_by_denominator(BODY as int, 4 + w, 20);
+    assert(BODY as int / 20 == 201) by (compute);
     assert(store.owns(e.leaf + 4 * (n - 1), 4)) by {
         assert forall|a: nat| e.leaf + 4 * (n - 1) <= a < e.leaf + 4 * (n - 1) + 4 implies #[trigger] store.owned().dom().contains(a) by {
             assert(e.leaf <= a < e.leaf + PAGE);
