@@ -202,6 +202,271 @@ pub(super) fn list_front(count: u8, class: u8, base: u64) -> [u8; RECORD] {
     bytes
 }
 
+/// Whether byte `k` of a record is one a list leaves free for hints ([`super::HINTS`]).
+#[cfg(verus_keep_ghost)]
+verus! {
+
+pub(super) open spec fn hint_byte(k: int) -> bool {
+    (3 <= k <= 7) || (16 <= k <= 23)
+}
+
+/// Record bytes `a` keep what `b` says of a list but its length and hints: shape, class, base and
+/// every byte past the edge part.
+pub(super) open spec fn kept_front(a: Seq<u8>, b: Seq<u8>) -> bool {
+    &&& a.len() == b.len()
+    &&& a[0] == b[0]
+    &&& a[2] == b[2]
+    &&& window(a, 8, 8) == window(b, 8, 8)
+    &&& forall|k: int| RECORD <= k < a.len() ==> #[trigger] a[k] == b[k]
+}
+
+} // verus!
+
+/// The record byte that hints at the key of a list's `j`-th head: bytes 3 to 7, then 16 to 23.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        j < super::HINTS,
+    ensures
+        hint_byte(r as int),
+        r < RECORD,
+))]
+pub(super) fn hint_at(j: u8) -> usize {
+    if j < 5 {
+        3 + usize::from(j)
+    } else {
+        11 + usize::from(j)
+    }
+}
+
+/// Hints at `key` for the `j`-th head of a list in its record's `bytes`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        j < super::HINTS,
+        old(bytes)@.len() >= RECORD,
+    ensures
+        final(bytes)@.len() == old(bytes)@.len(),
+        forall|k: int| 0 <= k < final(bytes)@.len() && !hint_byte(k) ==> #[trigger] final(bytes)@[k] == old(bytes)@[k],
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+pub(super) fn hint(bytes: &mut [u8], j: u8, key: Key) {
+    bytes[hint_at(j)] = super::hint_of(key);
+}
+
+/// Moves the hints of the heads of a list of `len` from the `p`-th on one place later, for a head
+/// put in at `p`; past the hinted heads nothing moves.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        p <= len,
+        old(bytes)@.len() >= RECORD,
+    ensures
+        final(bytes)@.len() == old(bytes)@.len(),
+        forall|k: int| 0 <= k < final(bytes)@.len() && !hint_byte(k) ==> #[trigger] final(bytes)@[k] == old(bytes)@[k],
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+pub(super) fn shift_hints(bytes: &mut [u8], p: u8, len: u8) {
+    let last = super::HINTS - 1;
+    let mut j = if len < last { len } else { last };
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            last == super::HINTS - 1,
+            j <= last,
+            old(bytes)@.len() >= RECORD,
+            bytes@.len() == old(bytes)@.len(),
+            forall|k: int| 0 <= k < bytes@.len() && !hint_byte(k) ==> #[trigger] bytes@[k] == old(bytes)@[k],
+        decreases j,
+    ))]
+    while j > p {
+        let from = bytes[hint_at(j - 1)];
+        bytes[hint_at(j)] = from;
+        j -= 1;
+    }
+}
+
+/// Moves the hints of the heads of a list of `len` after the `p`-th one place earlier, for the
+/// head taken out at `p`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(bytes)@.len() >= RECORD,
+    ensures
+        final(bytes)@.len() == old(bytes)@.len(),
+        forall|k: int| 0 <= k < final(bytes)@.len() && !hint_byte(k) ==> #[trigger] final(bytes)@[k] == old(bytes)@[k],
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+pub(super) fn close_hints(bytes: &mut [u8], p: u8, len: u8) {
+    let last = super::HINTS - 1;
+    let end = if len < last { len } else { last };
+    let mut j = p;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            last == super::HINTS - 1,
+            end <= last,
+            old(bytes)@.len() >= RECORD,
+            bytes@.len() == old(bytes)@.len(),
+            forall|k: int| 0 <= k < bytes@.len() && !hint_byte(k) ==> #[trigger] bytes@[k] == old(bytes)@[k],
+        decreases end - j,
+    ))]
+    while j < end {
+        let from = bytes[hint_at(j + 1)];
+        bytes[hint_at(j)] = from;
+        j += 1;
+    }
+}
+
+/// Hints at the keys of a list made of the heads of a pair and `fresh` put in at `p`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        p <= 2,
+        old(bytes)@.len() >= RECORD,
+    ensures
+        final(bytes)@.len() == old(bytes)@.len(),
+        forall|k: int| 0 <= k < final(bytes)@.len() && !hint_byte(k) ==> #[trigger] final(bytes)@[k] == old(bytes)@[k],
+))]
+pub(super) fn hint_three(bytes: &mut [u8], moved: (Head, Option<Head>), fresh: &Head, p: u8) {
+    hint(bytes, p, fresh.key());
+    hint(
+        bytes,
+        match p {
+            0 => 1,
+            _ => 0,
+        },
+        moved.0.key(),
+    );
+    if let Some(second) = moved.1 {
+        hint(bytes, if p <= 1 { 2 } else { 1 }, second.key());
+    }
+}
+
+/// Hints at the key of `fresh`, put in at `at.0` of a list of `at.1`, moving the later hints on.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        at.0 <= at.1,
+        old(bytes)@.len() >= RECORD,
+    ensures
+        final(bytes)@.len() == old(bytes)@.len(),
+        forall|k: int| 0 <= k < final(bytes)@.len() && !hint_byte(k) ==> #[trigger] final(bytes)@[k] == old(bytes)@[k],
+))]
+pub(super) fn hint_put(bytes: &mut [u8], at: (u8, u8), fresh: &Head) {
+    if at.0 < super::HINTS {
+        shift_hints(bytes, at.0, at.1);
+        hint(bytes, at.0, fresh.key());
+    }
+}
+
+/// The front of a list made of the heads of a pair and `fresh` put in at `p`, with its hints.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        pair.2 <= 2,
+    ensures
+        r@.len() == RECORD,
+        r@[0] == LIST,
+        r@[1] == count,
+        r@[2] == class,
+        base_of(r@) == base,
+))]
+pub(super) fn hinted_front(
+    count: u8,
+    class: u8,
+    base: u64,
+    pair: ((Head, Option<Head>), &Head, u8),
+) -> [u8; RECORD] {
+    let mut bytes = list_front(count, class, base);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost front = bytes@;
+    }
+    hint_three(&mut bytes, pair.0, pair.1, pair.2);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(window(bytes@, 8, 8) =~= window(front, 8, 8));
+    }
+    bytes
+}
+
+/// Counts one more head, `fresh` put in at `at.0` of a list of `at.1`, in the record's `bytes`,
+/// and hints at it.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        at.0 <= at.1 < 255,
+        old(bytes)@.len() >= RECORD,
+    ensures
+        final(bytes)@[1] == at.1 + 1,
+        kept_front(final(bytes)@, old(bytes)@),
+))]
+pub(super) fn count_in(bytes: &mut [u8], at: (u8, u8), fresh: &Head) {
+    bytes[1] = at.1 + 1;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost counted = bytes@;
+    }
+    hint_put(bytes, at, fresh);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(!hint_byte(0) && !hint_byte(2));
+        assert(bytes@[0] == counted[0] && bytes@[2] == counted[2]);
+        assert(window(bytes@, 8, 8) =~= window(counted, 8, 8));
+        assert(window(counted, 8, 8) =~= window(old(bytes)@, 8, 8));
+        assert forall|k: int| RECORD <= k < bytes@.len() implies #[trigger] bytes@[k] == old(bytes)@[k] by {
+            assert(!hint_byte(k));
+            assert(bytes@[k] == counted[k]);
+        }
+    }
+}
+
+/// Counts one head fewer, the one taken out at `p`, in the record's `bytes` of a list now `len`
+/// long, and moves the later hints back.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        old(bytes)@.len() >= RECORD,
+    ensures
+        final(bytes)@[1] == len,
+        kept_front(final(bytes)@, old(bytes)@),
+))]
+pub(super) fn count_out(bytes: &mut [u8], p: u8, len: u8) {
+    bytes[1] = len;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost counted = bytes@;
+    }
+    close_hints(bytes, p, len);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(!hint_byte(0) && !hint_byte(2));
+        assert(bytes@[0] == counted[0] && bytes@[2] == counted[2]);
+        assert(window(bytes@, 8, 8) =~= window(counted, 8, 8));
+        assert(window(counted, 8, 8) =~= window(old(bytes)@, 8, 8));
+        assert forall|k: int| RECORD <= k < bytes@.len() implies #[trigger] bytes@[k] == old(bytes)@[k] by {
+            assert(!hint_byte(k));
+            assert(bytes@[k] == counted[k]);
+        }
+    }
+}
+
 /// Where `fresh` goes among the heads of a pair, rising by key: after those that rank no higher.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

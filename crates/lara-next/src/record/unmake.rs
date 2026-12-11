@@ -449,7 +449,7 @@ impl Record {
         }
         extent::close(store, gap.0, gap.1);
         let mut bytes = self.bytes;
-        bytes[1] = list.0 - 1;
+        extent::count_out(&mut bytes, list.0 - 1 - gap.1, list.0 - 1);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost closed = *store;
