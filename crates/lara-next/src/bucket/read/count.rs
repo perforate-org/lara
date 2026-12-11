@@ -8,7 +8,9 @@ use super::pick::{lemma_picked_add, lemma_picked_len, picked};
 use super::*;
 use super::{Cursor, Values, read_run};
 use crate::bucket::hub::Entry;
-use crate::bucket::search::search;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::search::run_ascending;
+use crate::bucket::search::{search, word};
 use crate::bucket::{Bucket, index};
 use crate::store::Store;
 use crate::store::memory::Memory;
@@ -42,6 +44,78 @@ proof fn lemma_picked_range(es: Seq<(u32, Seq<u8>)>, t: u32, lo: int, hi: int, n
 
 } // verus!
 
+/// Where the edges to `target` lie in the ascending run of `run.1` targets at `run.0`: from
+/// the first not below it to the first above it. A run whose first target is not below
+/// `target`, or whose last is not above, is not searched from that end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(run.0 as int, 4 * run.1),
+        run.0 + 4 * run.1 <= u64::MAX,
+        run_ascending(store, run.0 as int, run.1 as int),
+    ensures
+        r.0 <= r.1 <= run.1,
+        forall|k: int| 0 <= k < r.0 ==> #[trigger] word_of(store, run.0 + 4 * k) < target,
+        forall|k: int| r.0 <= k < r.1 ==> #[trigger] word_of(store, run.0 + 4 * k) == target,
+        forall|k: int| r.1 <= k < run.1 ==> #[trigger] word_of(store, run.0 + 4 * k) > target,
+))]
+fn run_bounds<M: Memory>(store: &Store<M>, run: (u64, u32), target: u32) -> (u32, u32) {
+    let (at, count) = run;
+    if count == 0 {
+        return (0, 0);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(store.owns(at as int, 4)) by {
+            assert forall|a: nat| at <= a < at + 4 implies #[trigger] store.owned().dom().contains(a) by {}
+        }
+        assert(store.owns(at + 4 * (count - 1), 4)) by {
+            assert forall|a: nat| at + 4 * (count - 1) <= a < at + 4 * (count - 1) + 4
+                implies #[trigger] store.owned().dom().contains(a) by {}
+        }
+    }
+    let first = word(store, at);
+    let last = word(store, at + u64::from(count - 1) * 4);
+    let high = if last <= target {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|k: int| 0 <= k < count implies #[trigger] word_of(store, at + 4 * k) <= target by {
+                assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * (count - 1)));
+            }
+        }
+        count
+    } else {
+        search(store, at, count, target)
+    };
+    let low = if first >= target {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(word_of(store, at + 4 * 0) == first);
+        }
+        0
+    } else {
+        search(store, at, count, target - 1)
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if low < count {
+            assert(word_of(store, at + 4 * low) >= target);
+        }
+        if high < low {
+            assert(word_of(store, at + 4 * high) > target);
+            assert(word_of(store, at + 4 * high) < target);
+        }
+        assert forall|k: int| low <= k < high implies #[trigger] word_of(store, at + 4 * k) == target by {
+            assert(word_of(store, at + 4 * low) <= word_of(store, at + 4 * k));
+        }
+        assert forall|k: int| high <= k < count implies #[trigger] word_of(store, at + 4 * k) > target by {
+            assert(word_of(store, at + 4 * high) <= word_of(store, at + 4 * k));
+        }
+    }
+    (low, high)
+}
+
 /// How many of the edges, without values, of the leaf of `entry` go to `target`: its sorted
 /// part searched, its tail read into the buffer after the directory's entries.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -71,27 +145,19 @@ fn count_leaf<M: Memory>(
                 implies #[trigger] store.owned().dom().contains(a) by {}
         }
     }
-    let high = search(store, entry.leaf, entry.sorted, target);
-    let low = if target == 0 {
-        0
-    } else {
-        search(store, entry.leaf, entry.sorted, target - 1)
-    };
+    let (low, high) = run_bounds(store, (entry.leaf, entry.sorted), target);
     #[cfg(verus_keep_ghost)]
     proof! {
         let ghost head = es.take(s);
-        if high < low {
-            assert(word_of(store, entry.leaf + 4 * high) <= target - 1);
-        }
         assert forall|k: int| 0 <= k < head.len()
             implies ((#[trigger] head[k]).0 == target <==> low <= k < high) by {
             assert(head[k].0 == word_of(store, entry.leaf + 4 * k));
             if k < low {
-                assert(word_of(store, entry.leaf + 4 * k) <= target - 1);
+                assert(word_of(store, entry.leaf + 4 * k) < target);
             } else if k < high {
-                assert(word_of(store, entry.leaf + 4 * low) <= word_of(store, entry.leaf + 4 * k));
+                assert(word_of(store, entry.leaf + 4 * k) == target);
             } else {
-                assert(word_of(store, entry.leaf + 4 * high) <= word_of(store, entry.leaf + 4 * k));
+                assert(word_of(store, entry.leaf + 4 * k) > target);
             }
         }
         lemma_picked_range(head, target, low as int, high as int, s);
