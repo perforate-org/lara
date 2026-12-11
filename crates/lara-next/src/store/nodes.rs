@@ -15,7 +15,7 @@
 use super::bytes::Bytes;
 use super::claims::Claims;
 use super::header::{Header, PAGE, field};
-use super::pages::{MAX_PAGES, PageId, Pages};
+use super::pages::{MAX_PAGES, PAGE_LEN, PageId, Pages};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_bytes, u32_of};
 use crate::store::memory::Memory;
@@ -39,11 +39,6 @@ const _: () = assert!(PER_PAGE == PAGE / RECORD);
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const RECORD_LEN: usize = 32;
 const _: () = assert!(RECORD < 256 && RECORD_LEN.to_le_bytes()[0] == RECORD.to_le_bytes()[0]);
-
-/// [`PAGE`] as a length.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-const PAGE_LEN: usize = 4096;
-const _: () = assert!(PAGE == 4096 && PAGE_LEN == 4096);
 
 /// Entries per root or table page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -546,21 +541,10 @@ impl Nodes {
         header: &mut Header,
         pages: &mut Pages,
     ) {
-        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(taken)))]
-        let page = pages.take(bytes, header);
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+        let page = pages.take_zeroed(bytes, header);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let tracked mut span = taken;
-            let ghost before_zeros = *bytes;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&mut span));
-        bytes.write(page.offset(), &[0; PAGE_LEN]);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            pages.lemma_keeps(header, header, &before_zeros, bytes);
-            lemma_written_inside(taken.bytes(), 0, Seq::new(PAGE as nat, |_i: int| 0u8));
-            assert(span.bytes() =~= Seq::new(PAGE as nat, |_i: int| 0u8));
             let ghost zeroed = span;
         }
         let j = self.pages.len();

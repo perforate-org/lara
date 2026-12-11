@@ -30,7 +30,7 @@ use header::field;
 #[cfg(verus_keep_ghost)]
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
-use pages::Pages;
+use pages::{Contents, Pages};
 pub(crate) use pages::{MAX_PAGES, PageId};
 pub(crate) use slabs::Class;
 #[cfg(verus_keep_ghost)]
@@ -266,6 +266,7 @@ impl<M: Memory> Store<M> {
     pub(crate) fn format(memory: M) -> Result<Self, Error> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
         let mut bytes = Bytes::new(memory);
+        let mut contents = Contents::Unknown;
         if bytes.len() == 0 {
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(more)))]
             let grown = bytes.grow(1);
@@ -276,21 +277,23 @@ impl<M: Memory> Store<M> {
             proof! {
                 let tracked old = span::take(&mut whole);
                 whole = old.join(more);
+                assert(whole.bytes() =~= more.bytes());
             }
+            contents = Contents::Zeros;
         }
         if bytes.len() > MAX_PAGES * PAGE {
             return Err(Error::AddressSpaceExhausted);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(whole));
-        let store = Self::lay(bytes);
+        let store = Self::lay(bytes, contents);
         Ok(store)
     }
 
     /// Formats the one page of the memory `memory` holds as an empty store.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            view(&memory).len() == MEMORY_PAGE,
+            view(&memory) == Seq::new(MEMORY_PAGE as nat, |_i: int| 0u8),
         ensures
             r.wf() && r.nodes() == 0,
     ))]
@@ -299,7 +302,7 @@ impl<M: Memory> Store<M> {
         let bytes = Bytes::new(memory);
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(whole));
-        Self::lay(bytes)
+        Self::lay(bytes, Contents::Zeros)
     }
 
     /// Lays an empty store over `bytes`, which `whole` covers.
@@ -312,6 +315,7 @@ impl<M: Memory> Store<M> {
             bytes.backed() >= MEMORY_PAGE,
             bytes.backed() % (MEMORY_PAGE as nat) == 0,
             bytes.backed() <= MAX_PAGES * PAGE,
+            contents is Zeros ==> forall|k: int| 0 <= k < whole.bytes().len() ==> #[trigger] whole.bytes()[k] == 0,
         ensures
             r.wf() && r.nodes() == 0,
     ))]
@@ -319,19 +323,22 @@ impl<M: Memory> Store<M> {
         clippy::let_and_return,
         reason = "`proof_with!` gives a struct's tracked fields only to a `let`"
     )]
-    fn lay(mut bytes: Bytes<M>) -> Self {
+    fn lay(mut bytes: Bytes<M>, contents: Contents) -> Self {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             assert(bytes.backed() >= MEMORY_PAGE);
             assert(bytes.backed() % (PAGE as nat) == 0);
             let tracked (first, rest) = whole.split(PAGE as nat);
+            assert forall|k: int| contents is Zeros && 0 <= k < rest.bytes().len() implies #[trigger] rest.bytes()[k] == 0 by {
+                assert(rest.bytes()[k] == whole.bytes()[k + PAGE]);
+            }
             let tracked nothing = first.empty();
             let tracked (_, _, graph) = nothing.into_parts();
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let mut header = Header::format(&mut bytes);
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(rest)))]
-        let mut pages = Pages::format(&mut bytes, &mut header);
+        let mut pages = Pages::format(&mut bytes, &mut header, contents);
         let slabs = Slabs::format(&header);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
