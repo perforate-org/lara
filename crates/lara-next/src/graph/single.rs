@@ -7,15 +7,18 @@ use super::model::counted::{lemma_half_count, lemma_key_count};
 use super::model::*;
 #[cfg(verus_keep_ghost)]
 use super::remove::lemma_kept_all;
-use super::{Change, Graph};
+use super::{Change, Graph, Parallel};
 use crate::bucket::read::pick;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::picked::{lemma_picked_count, picked};
 use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::error::Error;
+use crate::graph::count::link_counts;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_remove, lemma_loops_swap, lemma_pair_removed, looped};
+#[cfg(verus_keep_ghost)]
+use crate::node::NodeState;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -32,11 +35,22 @@ verus! {
 
 impl<M: Memory> Graph<M> {
     /// The edges of direction `d`: the undirected ones for `Undirected`, else the directed ones.
-    spec fn half_in(&self, d: Direction) -> Multiset<(u32, Label, u32, Seq<u8>)> {
+    pub(super) open spec fn half_in(&self, d: Direction) -> Multiset<(u32, Label, u32, Seq<u8>)> {
         if d == Direction::Undirected {
             self.undirected()
         } else {
             self.edges()
+        }
+    }
+
+    /// `side` is a bucket where the edges of direction `d` from `ends.0` to `ends.2` are, with the
+    /// node to look for there, or `None` and an end lacks a bucket of the label for them.
+    pub(super) open spec fn sided(&self, ends: (NodeId, Label, NodeId), d: Direction, side: Option<(Bucket, NodeId)>) -> bool {
+        match side {
+            Some((b, other)) => on_side(&self.store, self.heads@, (ends.0.number() as int, ends.2.number() as int),
+                (Key::of(ends.1, d), Key::of(ends.1, d.opposite_of())), b, other.number() as int),
+            None => !has_key(self.heads@, ends.0.number() as int, Key::of(ends.1, d))
+                || !has_key(self.heads@, ends.2.number() as int, Key::of(ends.1, d.opposite_of())),
         }
     }
 
@@ -352,6 +366,206 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// Adds an edge from `source` to `target` carrying `value`, as [`Self::add_edge_with`] does,
+    /// and appends the values of the edges of `label` from `source` to `target` there were before
+    /// to `out`, returning how many: [`Self::edges_between`] and the add in one step, which finds
+    /// both ends' buckets once. `out` is as it was when it fails.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge_with`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            r is Ok ==> final(self).edges() == old(self).edges().insert((source.number(), label, target.number(), value@)),
+            r is Err ==> final(self).edges() == old(self).edges() && final(out)@ == old(out)@,
+            final(self).undirected() == old(self).undirected(),
+            value@.len() != old(self).width_of(label).size() ==> r == Err::<usize, Error>(Error::WrongWidth),
+            source.number() >= old(self).nodes() || target.number() >= old(self).nodes() ==> r is Err,
+            final(self).keeps_nodes(old(self)),
+            old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
+            r matches Ok(c) ==> exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
+                &&& c == vs.len()
+                &&& final(out)@ == old(out)@ + vs.flatten()
+                &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == old(self).width_of(label).size()
+                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
+                    == old(self).times_between((source, label, target), Direction::Out, v)
+            },
+    ))]
+    pub fn add_edge_among(
+        &mut self,
+        source: NodeId,
+        label: Label,
+        target: NodeId,
+        value: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<usize, Error> {
+        self.link_among((source, label, target), value, Direction::Out, out)
+    }
+
+    /// Adds an undirected edge between `a` and `b` carrying `value`, as
+    /// [`Self::add_undirected_edge_with`] does, and appends the values of the undirected edges of
+    /// `label` between them there were before to `out`, returning how many, as
+    /// [`Self::add_edge_among`] does for a directed edge.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge_with`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).edges() == old(self).edges(),
+            r is Ok ==> final(self).undirected() == if a == b {
+                old(self).undirected().insert((a.number(), label, b.number(), value@))
+            } else {
+                old(self).undirected().insert((a.number(), label, b.number(), value@)).insert((b.number(), label, a.number(), value@))
+            },
+            r is Err ==> final(self).undirected() == old(self).undirected() && final(out)@ == old(out)@,
+            value@.len() != old(self).width_of(label).size() ==> r == Err::<usize, Error>(Error::WrongWidth),
+            a.number() >= old(self).nodes() || b.number() >= old(self).nodes() ==> r is Err,
+            final(self).keeps_nodes(old(self)),
+            old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
+            r matches Ok(c) ==> exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
+                &&& c == vs.len()
+                &&& final(out)@ == old(out)@ + vs.flatten()
+                &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == old(self).width_of(label).size()
+                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
+                    == old(self).times_between((a, label, b), Direction::Undirected, v)
+            },
+    ))]
+    pub fn add_undirected_edge_among(
+        &mut self,
+        a: NodeId,
+        label: Label,
+        b: NodeId,
+        value: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<usize, Error> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            NodeId::lemma_numbered(a, b);
+        }
+        self.link_among((a, label, b), value, Direction::Undirected, out)
+    }
+
+    /// Adds an edge of direction `direction` between `ends.0` and `ends.2` carrying `value`, and
+    /// appends the values of the parallel edges there were before to `out`, returning how many:
+    /// [`Self::add_edge_among`] for `Direction::Out`, [`Self::add_undirected_edge_among`] for
+    /// `Direction::Undirected`. `out` is as it was when it fails.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+            direction != Direction::In,
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            r is Ok ==> final(self).joined(old(self), (ends.0.number(), ends.1, ends.2.number(), value@), direction),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected()
+                && final(out)@ == old(out)@,
+            value@.len() != old(self).width_of(ends.1).size() ==> r == Err::<usize, Error>(Error::WrongWidth),
+            ends.0.number() >= old(self).nodes() || ends.2.number() >= old(self).nodes() ==> r is Err,
+            final(self).keeps_nodes(old(self)),
+            old(self).state(ends.0) != NodeState::Live || old(self).state(ends.2) != NodeState::Live ==> r is Err,
+            r matches Ok(c) ==> exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
+                &&& c == vs.len()
+                &&& final(out)@ == old(out)@ + vs.flatten()
+                &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == old(self).width_of(ends.1).size()
+                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
+                    == old(self).half_in(direction).count((ends.0.number(), ends.1, ends.2.number(), v))
+            },
+    ))]
+    fn link_among(
+        &mut self,
+        ends: (NodeId, Label, NodeId),
+        value: &[u8],
+        direction: Direction,
+        out: &mut Vec<u8>,
+    ) -> Result<usize, Error> {
+        self.stain();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            NodeId::lemma_numbered(ends.0, ends.2);
+        }
+        let tally = self.tally;
+        let start = out.len();
+        let linked = self.add_link(ends, value, direction, out, Parallel::Gather);
+        match linked {
+            Ok(c) => {
+                self.count_on(tally, link_counts(direction, ends.0, ends.2));
+                Ok(c)
+            }
+            Err(e) => {
+                out.truncate(start);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(out@ =~= old(out)@);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// The parallel edges of direction `direction` between `ends.0` and `ends.2` there are, when
+    /// `parallel` gathers them: their values appended to `values` and how many, read at the
+    /// smaller of `found`, the buckets of the ends [`Self::found_both`] gave.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(direction): Ghost<Direction>
+        requires
+            self.inv(),
+            direction != Direction::In,
+            self.found_ok(ends.0.number() as int, Key::of(ends.1, direction), found.0),
+            self.found_ok(ends.2.number() as int, Key::of(ends.1, direction.opposite_of()), found.1),
+        ensures
+            parallel is Skip ==> r == 0 && final(values)@ == old(values)@,
+            final(values)@.len() >= old(values)@.len(),
+            final(values)@.subrange(0, old(values)@.len() as int) == old(values)@,
+            parallel is Gather ==> exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
+                &&& r == vs.len()
+                &&& final(values)@ == old(values)@ + vs.flatten()
+                &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == self.width_of(ends.1).size()
+                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
+                    == self.half_in(direction).count((ends.0.number(), ends.1, ends.2.number(), v))
+            },
+    ))]
+    #[inline]
+    pub(super) fn gather(
+        &self,
+        ends: (NodeId, Label, NodeId),
+        found: (Option<Bucket>, Option<Bucket>),
+        values: &mut Vec<u8>,
+        parallel: Parallel,
+    ) -> usize {
+        match parallel {
+            Parallel::Skip => 0,
+            Parallel::Gather => {
+                let side = match found {
+                    (Some(o), Some(i)) => Some(if o.count() <= i.count() {
+                        (o, ends.2)
+                    } else {
+                        (i, ends.0)
+                    }),
+                    _ => None,
+                };
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(ends), Ghost(direction));
+                let count = self.between_on(ends.1, side, values);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(values@.subrange(0, old(values)@.len() as int) =~= old(values)@);
+                }
+                count
+            }
+        }
+    }
+
     /// The edges of direction `d` between `ends.0` and `ends.2`, as [`Self::edges_between`]
     /// gives them, read at the end with fewer edges of the label.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -368,15 +582,44 @@ impl<M: Memory> Graph<M> {
             },
     ))]
     fn between_in(&self, ends: (NodeId, Label, NodeId), d: Direction, out: &mut Vec<u8>) -> usize {
-        let (source, label, target) = ends;
+        let side = self.smaller_side(ends.0, ends.1, ends.2, d);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(ends), Ghost(d));
+        self.between_on(ends.1, side, out)
+    }
+
+    /// The edges of direction `d` between `ends.0` and `ends.2`, as [`Self::edges_between`]
+    /// gives them, read at `side`: a bucket of one end and the other end to look for there, or
+    /// `None` when an end lacks a bucket of the label.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(ends): Ghost<(NodeId, Label, NodeId)>, Ghost(d): Ghost<Direction>
+        requires
+            self.inv(),
+            d != Direction::In,
+            ends.1 == label,
+            self.sided(ends, d, side),
+        ensures
+            exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
+                &&& r == vs.len()
+                &&& final(out)@ == old(out)@ + vs.flatten()
+                &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == self.width_of(ends.1).size()
+                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
+                    == self.half_in(d).count((ends.0.number(), ends.1, ends.2.number(), v))
+            },
+    ))]
+    pub(super) fn between_on(
+        &self,
+        label: Label,
+        side: Option<(Bucket, NodeId)>,
+        out: &mut Vec<u8>,
+    ) -> usize {
         let width = self.labels.width(label).len();
-        let Some((bucket, other)) = self.smaller_side(source, label, target, d) else {
+        let Some((bucket, other)) = side else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let vs = Seq::<Seq<u8>>::empty();
                 assert(out@ =~= old(out)@ + vs.flatten());
                 assert forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
-                    == self.half_in(d).count((source.number(), label, target.number(), v)) by {
+                    == self.half_in(d).count((ends.0.number(), label, ends.2.number(), v)) by {
                     broadcast use vstd::multiset::group_multiset_axioms;
                     broadcast use vstd::seq_lib::group_to_multiset_ensures;
                     assert(vs.to_multiset().len() == 0);
@@ -411,7 +654,7 @@ impl<M: Memory> Graph<M> {
             assert(out@ =~= out0 + vs.flatten());
             lemma_picked_count(bucket.edges_in(&self.store, model), other.number());
             assert forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
-                == self.half_in(d).count((source.number(), label, target.number(), v)) by {
+                == self.half_in(d).count((ends.0.number(), label, ends.2.number(), v)) by {
                 self.lemma_side_count(ends, d, (bucket, other), v);
             }
         }
@@ -1205,7 +1448,7 @@ impl<M: Memory> Graph<M> {
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
     #[inline]
-    fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) -> u32 {
+    pub(super) fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) -> u32 {
         let left = bucket.count();
         if let Change::Remove(width) = edit.0 {
             #[cfg(verus_keep_ghost)]

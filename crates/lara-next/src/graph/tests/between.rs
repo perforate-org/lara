@@ -402,3 +402,72 @@ fn an_undirected_edge_is_named_by_its_value() {
     assert_eq!(g.degree(b, label(1), Direction::Undirected), 1);
     assert_eq!(g.edge_count(), 1);
 }
+
+/// Adding an edge among parallel ones hands back the values there were before it, as
+/// `edges_between` reads them, from small buckets and from hubs at either end, self-loops too.
+#[test]
+fn an_edge_added_among_parallel_ones_gathers_them() {
+    let mut g = Graph::new();
+    g.declare_width(label(1), Width::new(2).unwrap()).unwrap();
+    let nodes: Vec<NodeId> = (0..6).map(|_| g.add_node().unwrap()).collect();
+    let mut rng = Rng(29);
+    for step in 0..6_000_u32 {
+        let a = nodes[usize::try_from(rng.below(6)).unwrap()];
+        let b = nodes[usize::try_from(rng.below(if step % 3 == 0 { 6 } else { 2 })).unwrap()];
+        let l = u16::try_from(rng.below(2)).unwrap();
+        let width = usize::from(l) * 2;
+        let value = [u8::try_from(rng.below(4)).unwrap(); 2];
+        let value = value.get(..width).unwrap();
+        let undirected = rng.below(3) == 0;
+        let d = if undirected {
+            Direction::Undirected
+        } else {
+            Direction::Out
+        };
+        let mut before = vec![9];
+        let had = g.edges_between(a, label(l), d, b, &mut before);
+        let mut out = vec![9];
+        let count = if undirected {
+            g.add_undirected_edge_among(a, label(l), b, value, &mut out)
+        } else {
+            g.add_edge_among(a, label(l), b, value, &mut out)
+        }
+        .unwrap();
+        assert_eq!(count, had);
+        assert_eq!(out.len(), before.len());
+        if width > 0 {
+            let sorted = |bytes: &[u8]| {
+                let mut chunks: Vec<&[u8]> = bytes.chunks(width).collect();
+                chunks.sort_unstable();
+                chunks.concat()
+            };
+            assert_eq!(
+                sorted(out.get(1..).unwrap()),
+                sorted(before.get(1..).unwrap())
+            );
+        }
+        let after = g.edges_between(a, label(l), d, b, &mut Vec::new());
+        assert_eq!(after, count + 1);
+    }
+}
+
+/// An edge that cannot be added leaves the buffer as it was.
+#[test]
+fn an_edge_not_added_among_parallel_ones_leaves_the_buffer() {
+    let mut g = Graph::new();
+    g.declare_width(label(1), Width::new(2).unwrap()).unwrap();
+    let [a, b] = [(); 2].map(|()| g.add_node().unwrap());
+    g.add_edge_with(a, label(1), b, &[1, 2]).unwrap();
+    let mut out = vec![5];
+    assert_eq!(
+        g.add_edge_among(a, label(1), b, &[1], &mut out),
+        Err(Error::WrongWidth)
+    );
+    assert_eq!(
+        g.add_undirected_edge_among(a, label(1), NodeId::new(99), &[1, 2], &mut out),
+        Err(Error::UnknownNode)
+    );
+    assert_eq!(out, vec![5]);
+    assert_eq!(g.add_edge_among(a, label(1), b, &[3, 4], &mut out), Ok(1));
+    assert_eq!(out, vec![5, 1, 2]);
+}

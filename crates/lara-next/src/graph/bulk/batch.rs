@@ -6,12 +6,12 @@ use crate::bucket::Head;
 use crate::bucket::{Bucket, PAGES_PER_EDGE};
 use crate::edge::{Direction, Edge, Key, Label, NodeId};
 use crate::error::{BatchError, Error};
-use crate::graph::Graph;
 use crate::graph::count::{Counts, link_counts};
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_insert, lemma_no_loops, lemma_pair_added, loops};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
+use crate::graph::{Graph, Parallel};
 #[cfg(verus_keep_ghost)]
 use crate::labels::Labels;
 use crate::record::Record;
@@ -20,6 +20,7 @@ use crate::record::{places, room_of, same_front};
 #[cfg(verus_keep_ghost)]
 use crate::store::Store;
 use crate::store::memory::Memory;
+use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]
@@ -573,7 +574,14 @@ impl<M: Memory> Graph<M> {
             });
         }
         let tally = self.tally;
-        self.add_link(source, label, target, value, edge.kind())?;
+        let mut none = Vec::new();
+        self.add_link(
+            (source, label, target),
+            value,
+            edge.kind(),
+            &mut none,
+            Parallel::Skip,
+        )?;
         self.count_on(tally, link_counts(edge.kind(), source, target));
         #[cfg(verus_keep_ghost)]
         proof! {

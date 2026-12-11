@@ -132,6 +132,16 @@ impl Buffer {
     }
 }
 
+/// Whether adding an edge also gathers the parallel edges already between its ends.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+enum Parallel {
+    /// Leaves them.
+    Skip,
+    /// Appends their values to the caller's buffer and counts them.
+    Gather,
+}
+
 /// How [`Graph::change_edge`] changes an edge.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
@@ -1151,11 +1161,21 @@ impl<M: Memory> Graph<M> {
     ) -> Result<(), Error> {
         self.stain();
         let tally = self.tally;
-        let linked = self.add_link(source, label, target, value, Direction::Out);
-        if linked.is_ok() {
-            self.count_on(tally, link_counts(Direction::Out, source, target));
+        let mut none = Vec::new();
+        let linked = self.add_link(
+            (source, label, target),
+            value,
+            Direction::Out,
+            &mut none,
+            Parallel::Skip,
+        );
+        match linked {
+            Ok(_) => {
+                self.count_on(tally, link_counts(Direction::Out, source, target));
+                Ok(())
+            }
+            Err(e) => Err(e),
         }
-        linked
     }
 
     /// Adds an undirected edge between `a` and `b` with a value of zeros.
@@ -1227,11 +1247,21 @@ impl<M: Memory> Graph<M> {
             NodeId::lemma_numbered(a, b);
         }
         let tally = self.tally;
-        let linked = self.add_link(a, label, b, value, Direction::Undirected);
-        if linked.is_ok() {
-            self.count_on(tally, link_counts(Direction::Undirected, a, b));
+        let mut none = Vec::new();
+        let linked = self.add_link(
+            (a, label, b),
+            value,
+            Direction::Undirected,
+            &mut none,
+            Parallel::Skip,
+        );
+        match linked {
+            Ok(_) => {
+                self.count_on(tally, link_counts(Direction::Undirected, a, b));
+                Ok(())
+            }
+            Err(e) => Err(e),
         }
-        linked
     }
 
     /// A value of zeros as wide as `label`'s, out of `room`.
@@ -1272,26 +1302,37 @@ impl<M: Memory> Graph<M> {
         ensures
             final(self).fit(),
             final(self).tally == old(self).tally,
-            r is Ok ==> final(self).linked_counts(old(self), direction, source.number(), target.number()),
+            r is Ok ==> final(self).linked_counts(old(self), direction, ends.0.number(), ends.2.number()),
             r is Err ==> final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            r is Ok ==> final(self).joined(old(self), (source.number(), label, target.number(), value@), direction),
+            r is Ok ==> final(self).joined(old(self), (ends.0.number(), ends.1, ends.2.number(), value@), direction),
             r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
-            value@.len() != old(self).width_of(label).size() ==> r == Err::<(), Error>(Error::WrongWidth),
-            source.number() >= old(self).nodes() || target.number() >= old(self).nodes() ==> r is Err,
+            value@.len() != old(self).width_of(ends.1).size() ==> r == Err::<usize, Error>(Error::WrongWidth),
+            ends.0.number() >= old(self).nodes() || ends.2.number() >= old(self).nodes() ==> r is Err,
             final(self).keeps_nodes(old(self)),
-            old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
+            old(self).state(ends.0) != NodeState::Live || old(self).state(ends.2) != NodeState::Live ==> r is Err,
+            r is Ok && parallel is Skip ==> final(values)@ == old(values)@,
+            final(values)@.len() >= old(values)@.len(),
+            final(values)@.subrange(0, old(values)@.len() as int) == old(values)@,
+            parallel is Gather ==> (r matches Ok(c) ==> exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
+                &&& c == vs.len()
+                &&& final(values)@ == old(values)@ + vs.flatten()
+                &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == old(self).width_of(ends.1).size()
+                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
+                    == old(self).half_in(direction).count((ends.0.number(), ends.1, ends.2.number(), v))
+            }),
     ))]
     #[inline]
     fn add_link(
         &mut self,
-        source: NodeId,
-        label: Label,
-        target: NodeId,
+        ends: (NodeId, Label, NodeId),
         value: &[u8],
         direction: Direction,
-    ) -> Result<(), Error> {
+        values: &mut Vec<u8>,
+        parallel: Parallel,
+    ) -> Result<usize, Error> {
+        let (source, label, target) = ends;
         if value.len() != self.labels.width(label).len() {
             return Err(Error::WrongWidth);
         }
@@ -1319,6 +1360,9 @@ impl<M: Memory> Graph<M> {
         }
         let (found_out, found_in) =
             self.found_both((&from, &to), (source, target), label, direction)?;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(direction));
+        let gathered = self.gather(ends, (found_out, found_in), values, parallel);
         self.reach(label)?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -1385,7 +1429,7 @@ impl<M: Memory> Graph<M> {
                 lemma_loops_insert(before.edges(), x);
             }
         }
-        Ok(())
+        Ok(gathered)
     }
 
     /// Applies `change` to the edge at `spot` of `bucket`, node `node`'s bucket of `key`,
