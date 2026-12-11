@@ -9,7 +9,7 @@ use super::spine::lemma_hub_kept;
 use super::{Entry, Path};
 use crate::bucket::fence::{fence_of, fenced, fences_ascend};
 use crate::bucket::search::word_of;
-use crate::bucket::{DIRECTORY_MAX, ENTRY};
+use crate::bucket::{BODY, DIRECTORY_MAX, ENTRY};
 use crate::store::{PAGE, Store};
 use vstd::prelude::*;
 
@@ -148,6 +148,7 @@ pub(in crate::bucket) proof fn lemma_listing_insert<M>(store: &Store<M>, t: Seq<
 pub(in crate::bucket) proof fn lemma_kept_off_two<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), pq: (int, int))
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
+        level_of(word_of(before, hub.0)) >= 1,
         pq.0 % PAGE as int == 0,
         pq.1 % PAGE as int == 0,
         forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a),
@@ -216,6 +217,7 @@ pub(in crate::bucket) proof fn lemma_grown_in<M>(after: &Store<M>, before: &Stor
         let x = if i < j { i } else { i + 1 };
         assert(pages2[x] == pages[i]);
     }
+    lemma_contained(pages, pages2);
     assert forall|i: int| 0 <= i < pages2.len() implies pages.contains(#[trigger] pages2[i]) || fresh_off(before, pages2[i]) by {
         if i < j {
             assert(pages2[i] == pages[i]);
@@ -231,6 +233,7 @@ pub(in crate::bucket) proof fn lemma_rebuilt<M>(after: &Store<M>, before: &Store
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         directory_ok(after, top),
+        top % PAGE as int == 0,
         level_of(word_of(after, top)) <= 2,
         root_ok(after, top),
         hub_leaves(after, top) == hub_leaves(before, hub.0),
@@ -323,6 +326,77 @@ pub(super) proof fn lemma_lifted<M>(after: &Store<M>, before: &Store<M>, hub: (i
     lemma_insert_distinct(pages, 0, up);
     lemma_rebuilt(after, before, hub, up);
     lemma_grown_by(after, before, (up, top), (0, 0), up);
+}
+
+/// A small hub's directory, in the nook at `hub.0`, listed again on the fresh page at `page`
+/// (`after`): the hub under that page is right, with the same leaves and edges, and grew.
+#[verifier::rlimit(40)]
+pub(super) proof fn lemma_promoted<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), page: int)
+    requires
+        hub_ok(before, hub.0, hub.1, hub.2),
+        hub.0 % PAGE as int != 0,
+        fresh_page(after, before, page),
+        table(after, page) == table(before, hub.0),
+        level_of(word_of(after, page)) == 0,
+    ensures
+        hub_ok(after, page, hub.1, hub.2),
+        hub_leaves(after, page) == hub_leaves(before, hub.0),
+        hub_edges(after, page, hub.2) == hub_edges(before, hub.0, hub.2),
+        hub_fences(after, page) == hub_fences(before, hub.0),
+        tables(after, page) == tables(before, hub.0),
+        count_of(word_of(after, page)) == count_of(word_of(before, hub.0)),
+        hub_grown(after, before, (page, hub.0)),
+{
+    reveal(root_ok);
+    let (top, count, w) = hub;
+    let pages = hub_pages(before, top);
+    lemma_pages(before, top, count, w);
+    lemma_tables(before, top, count, w);
+    lemma_directory(before, top, count, w, 0);
+    assert forall|i: int| 0 <= i < pages.len() implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
+        lemma_page_ok(before, top, count, w, i);
+        lemma_fresh_kept(after, before, page, pages[i]);
+    }
+    assert(fresh_off(before, page));
+    lemma_fresh_apart(before, hub, page);
+    // The page lists what the nook did, as the hub's lone directory.
+    assert(table(after, page).len() == table(before, top).len());
+    assert(count_of(word_of(after, page)) == count_of(word_of(before, top)));
+    assert(dirs(after, page) =~= seq![page]);
+    assert(dirs(before, top) =~= seq![top]);
+    assert(tables(after, page) =~= tables(before, top));
+    assert(heads(after, page) =~= Seq::<int>::empty());
+    assert(heads(before, top) =~= Seq::<int>::empty());
+    let pages2 = hub_pages(after, page);
+    assert(pages2 =~= pages.update(0, page));
+    assert(directory_ok(after, page));
+    assert(root_ok(after, page));
+    assert forall|a: int, b: int| 0 <= a < b < pages2.len() implies #[trigger] pages2[a] != #[trigger] pages2[b] by {
+        if a > 0 {
+            assert(pages[a] != pages[b]);
+        }
+    }
+    lemma_rebuilt(after, before, hub, page);
+    // It grew by the page, and the nook lies in its first leaf's page.
+    reveal(hub_grown);
+    let leaf0 = top - BODY;
+    assert(pages[1] == leaf0);
+    assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
+        implies in_pages(pages2, a as int) by {
+        assert(pages2[0] <= a < page_end(pages2[0]));
+    }
+    assert forall|i: int| 0 <= i < pages.len() implies in_pages(pages2, #[trigger] pages[i]) by {
+        if i == 0 {
+            assert(pages2[1] <= pages[0] < page_end(pages2[1]));
+        } else {
+            assert(pages2[i] <= pages[i] < page_end(pages2[i]));
+        }
+    }
+    assert forall|i: int| 0 <= i < pages2.len() implies pages.contains(#[trigger] pages2[i]) || fresh_off(before, pages2[i]) by {
+        if i > 0 {
+            assert(pages2[i] == pages[i]);
+        }
+    }
 }
 
 /// A path to a leaf of a hub [`lifted`] that names the top as its upper is right, to the same

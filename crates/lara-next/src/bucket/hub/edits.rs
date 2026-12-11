@@ -90,19 +90,20 @@ pub(super) proof fn lemma_tail_leaf<M>(after: &Store<M>, mid: &Store<M>, before:
     assert(hub_pages(before, top)[di] == d && hub_pages(before, top)[leaf_at(before, top, pos)] == e0.leaf);
     assert(d != e0.leaf);
     lemma_page_ok(before, top, count, w, di);
-    assert(entry_spec(d, l) + ENTRY <= d + PAGE);
-    assert forall|a: nat| e0.leaf <= a < e0.leaf + PAGE implies !entry_set(d, l).contains(a) by {
+    lemma_hub_page_owns(before, d);
+    lemma_entry_in_body(d, l);
+    assert forall|a: nat| e0.leaf <= a < e0.leaf + BODY implies !entry_set(d, l).contains(a) by {
         if entry_set(d, l).contains(a) {
-            lemma_page_apart(d, e0.leaf as int, a as int);
+            lemma_body_apart(d, e0.leaf as int, a as int);
         }
     }
     assert forall|x: nat| arrays.0 <= x < arrays.0 + 4 * (n + 1) implies #[trigger] after.owned()[x] == mid.owned()[x] by {
-        assert(e0.leaf <= x < e0.leaf + PAGE);
+        assert(e0.leaf <= x < e0.leaf + BODY);
         assert(before.owned().dom().contains(x));
         assert(!entry_set(d, l).contains(x));
     }
     assert forall|x: nat| arrays.1 <= x < arrays.1 + w * (n + 1) implies #[trigger] after.owned()[x] == mid.owned()[x] by {
-        assert(e0.leaf <= x < e0.leaf + PAGE);
+        assert(e0.leaf <= x < e0.leaf + BODY);
         assert(before.owned().dom().contains(x));
         assert(!entry_set(d, l).contains(x));
     }

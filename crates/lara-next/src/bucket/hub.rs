@@ -80,8 +80,8 @@ use super::run::{
 use super::search::{run_ascending, word_of};
 use super::search::{search, word};
 use super::{
-    BODY, Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, Scratch, Spot, TAIL, TAIL_ROOM, Tier,
-    Want, index, merge, page_of, shift,
+    BODY, Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, Scratch, Spot, TAIL, TAIL_ROOM,
+    Tier, Want, index, merge, page_of, shift,
 };
 #[cfg(verus_keep_ghost)]
 use super::{
@@ -396,9 +396,9 @@ impl Path {
     requires
         old(store).wf(),
         old(scratch).ready(),
-        page_ok(old(store), place.0 as int),
+        hub_page_ok(old(store), place.0 as int),
         count_of(word_of(old(store), place.0 as int)) == place.2,
-        place.1 < place.2 <= DIRECTORY_MAX,
+        place.1 < place.2 <= dir_max(place.0 as int),
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
@@ -1147,9 +1147,12 @@ impl Bucket {
             let slot = self.place.slot_of();
             was.lemma_hub(slot);
             self.head.lemma_hub(slot);
-            store.lemma_bounded(grown as int, PAGE as int);
+            assert(hub_page_ok(&mid, grown as int));
+            lemma_hub_page_owns(&mid, grown as int);
+            assert(mid.owns(grown as int, PAGE - BODY));
+            store.lemma_bounded(grown as int, PAGE - BODY);
             assert(grown / PAGE <= u32::MAX) by (nonlinear_arith)
-                requires grown + 4096 < 0x1000_0000_0000;
+                requires grown + 64 < 0x1000_0000_0000;
             assert(hub_set(old(store), was) == pages_set(hub_pages(old(store), directory as int)));
             lemma_grown_place(&mid, old(store), (grown as int, directory as int), self.place);
             if let Place::Listed { at } = self.place {

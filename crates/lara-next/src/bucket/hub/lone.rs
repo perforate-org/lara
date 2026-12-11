@@ -16,7 +16,7 @@ use crate::bucket::{Bucket, Scratch, Tier};
 use crate::bucket::{Head, pairs, records_kept, sorted};
 use crate::edge::Width;
 use crate::store::memory::Memory;
-use crate::store::{Class, Store};
+use crate::store::{Class, PAGE, Store};
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -39,7 +39,8 @@ pub(in crate::bucket) open spec fn lone_merged<M>(after: &Store<M>, before: &Sto
         &&& e.sorted == count
         &&& leaf_edges(after, e, width).to_multiset() == hub_edges(before, directory as int, width).to_multiset()
         &&& hub_pages(before, directory as int) == seq![directory as int, e.leaf as int]
-        &&& page_ok(after, directory as int)
+        &&& hub_page_ok(after, directory as int)
+        &&& directory % PAGE != 0 ==> directory == e.leaf + BODY
         &&& directory != e.leaf
         &&& hub_frame(after, before, directory as int)
     }
@@ -201,7 +202,8 @@ pub(in crate::bucket) fn read_lone<M: Memory>(
         head.tier matches Tier::Hub { directory, .. } && directory == top,
         hub_pages(&before, top as int) == seq![top as int, leaf as int],
         hub_frame(old(store), &before, top as int),
-        page_ok(old(store), top as int),
+        hub_page_ok(old(store), top as int),
+        top % PAGE != 0 ==> top == leaf + BODY,
         page_ok(old(store), leaf as int),
         top != leaf,
     ensures
@@ -213,13 +215,33 @@ pub(in crate::bucket) fn read_lone<M: Memory>(
             ==> final(store).owned().contains_key(a) && final(store).owned()[a] == before.owned()[a],
         forall|a: nat| #[trigger] final(store).owned().contains_key(a) ==> before.owned().contains_key(a),
 ))]
+#[expect(
+    clippy::manual_is_multiple_of,
+    reason = "Verus has no specification of `is_multiple_of`"
+)]
 pub(in crate::bucket) fn give_lone<M: Memory>(store: &mut Store<M>, top: u64, leaf: u64) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost s0 = *store;
     }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_hub_page_owns(old(store), top as int);
+        if top % PAGE == 0 {
+            lemma_pages_apart(top as int, leaf as int);
+        }
+    }
     store.give(Class::page(), leaf);
-    store.give(Class::page(), top);
+    // A small hub's directory lies in its leaf's page, given back with it.
+    if top % PAGE == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|a: nat| top <= a < top + PAGE implies #[trigger] store.owned().dom().contains(a) by {
+                assert(old(store).owned().dom().contains(a));
+            }
+        }
+        store.give(Class::page(), top);
+    }
     #[cfg(verus_keep_ghost)]
     proof! {
         let pages = hub_pages(&before, top as int);
@@ -227,11 +249,11 @@ pub(in crate::bucket) fn give_lone<M: Memory>(store: &mut Store<M>, top: u64, le
         assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !hub_set(&before, head).contains(a)
             implies store.owned().contains_key(a) && store.owned()[a] == before.owned()[a] by {
             assert(!in_pages(pages, a as int));
-            if top <= a < top + PAGE {
-                assert(pages[0] <= a < pages[0] + PAGE);
+            if top <= a < page_end(top as int) {
+                assert(pages[0] <= a < page_end(pages[0]));
             }
             if leaf <= a < leaf + PAGE {
-                assert(pages[1] <= a < pages[1] + PAGE);
+                assert(pages[1] <= a < page_end(pages[1]));
             }
             assert(s0.owned().contains_key(a));
         }
@@ -261,7 +283,8 @@ proof fn lemma_lone_merged<M>(after: &Store<M>, before: &Store<M>, hub: (int, in
         e.sorted == hub.1,
         leaf_edges(after, e, hub.2).to_multiset() == hub_edges(before, hub.0, hub.2).to_multiset(),
         hub_pages(before, hub.0) == seq![hub.0, e.leaf as int],
-        page_ok(after, hub.0),
+        hub_page_ok(after, hub.0),
+        hub.0 % PAGE as int != 0 ==> hub.0 == e.leaf + BODY,
         hub.0 != e.leaf,
 {
     let (top, count, w) = hub;
@@ -269,6 +292,7 @@ proof fn lemma_lone_merged<M>(after: &Store<M>, before: &Store<M>, hub: (int, in
     lemma_directory(after, top, count, w, 0);
     lemma_path(after, top, count, w, path);
     lemma_pages(after, top, count, w);
+    lemma_page_ok(after, top, count, w, 0);
     let leaves = hub_leaves(after, top);
     assert(leaves.len() == 1);
     assert(leaves[0] == e);

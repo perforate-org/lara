@@ -90,6 +90,10 @@ const ENTRY: u64 = 12;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const BODY: u64 = 4032;
 
+/// The most entries a small hub's directory lists, in the last 64 bytes of its first leaf's page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const NOOK_MAX: u32 = 4;
+
 /// The most entries a directory (or root) lists: as many as fill a page's [`BODY`].
 #[cfg(not(test))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]

@@ -433,9 +433,12 @@ impl Bucket {
         proof! {
             self.head.lemma_hub(slot);
             was.head.lemma_inline(slot, width);
-            store.lemma_bounded(top as int, PAGE as int);
+            assert(hub_page_ok(&s2, top as int));
+            lemma_hub_page_owns(&s2, top as int);
+            assert(s2.owns(top as int, PAGE - BODY));
+            store.lemma_bounded(top as int, PAGE - BODY);
             assert(top / PAGE <= u32::MAX) by (nonlinear_arith)
-                requires top + 4096 < 0x1000_0000_0000;
+                requires top + 64 < 0x1000_0000_0000;
             lemma_hub_placed((&s2, &s1, &s0), (top as int, top1), self.place);
         }
         #[cfg(verus_keep_ghost)]

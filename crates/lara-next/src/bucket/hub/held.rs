@@ -128,8 +128,9 @@ pub(in crate::bucket) proof fn lemma_hub_owned<M>(store: &Store<M>, head: Head, 
         lemma_pages_placed(store, top);
         assert forall|x: nat| #[trigger] hub_set(store, head).contains(x) implies store.owned().contains_key(x) by {
             assert(in_pages(pages, x as int));
-            let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < pages[i] + PAGE;
+            let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < page_end(pages[i]);
             lemma_page_ok(store, top, count as int, width, i);
+            lemma_hub_page_owns(store, pages[i]);
             assert(store.owned().dom().contains(x));
         }
     }
@@ -254,18 +255,12 @@ pub(in crate::bucket) proof fn lemma_grown_place<M>(after: &Store<M>, before: &S
         implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
         if in_pages(old_pages, x as int) {
             let i = choose|i: int| 0 <= i < old_pages.len() && #[trigger] old_pages[i] <= x < page_end(old_pages[i]);
-            assert(pages.contains(old_pages[i]));
-            assert(pages.contains(old_pages[i]));
-            let j = choose|j: int| 0 <= j < pages.len() && pages[j] == old_pages[i];
-            assert(pages[j] <= x < page_end(pages[j]));
-            assert(in_pages(pages, x as int));
+            lemma_in_page(pages, old_pages[i], x as int);
         }
     }
     assert forall|x: nat| #[trigger] pages_set(old_pages).contains(x) implies pages_set(pages).contains(x) by {
         let i = choose|i: int| 0 <= i < old_pages.len() && #[trigger] old_pages[i] <= x < page_end(old_pages[i]);
-        assert(pages.contains(old_pages[i]));
-        let j = choose|j: int| 0 <= j < pages.len() && pages[j] == old_pages[i];
-        assert(pages[j] <= x < page_end(pages[j]));
+        lemma_in_page(pages, old_pages[i], x as int);
     }
     assert forall|x: nat| #[trigger] pages_set(pages).contains(x) && !pages_set(old_pages).contains(x)
         implies !before.owned().contains_key(x) by {
@@ -315,8 +310,9 @@ pub(in crate::bucket) proof fn lemma_hub_apart<M>(after: &Store<M>, before: &Sto
     lemma_pages_placed(before, hub.0);
     assert forall|i: int| 0 <= i < pages.len() implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
         lemma_page_ok(before, hub.0, hub.1, hub.2, i);
-        assert forall|a: nat| pages[i] <= a < pages[i] + PAGE && !Set::<nat>::empty().contains(a)
-            implies after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a] by {
+        lemma_hub_page_owns(before, pages[i]);
+        assert forall|a: nat| pages[i] <= a < body_end(pages[i]) && !Set::<nat>::empty().contains(a)
+            implies #[trigger] after.owned()[a] == before.owned()[a] by {
             assert(before.owned().dom().contains(a));
             assert(in_pages(pages, a as int));
             assert(pages_set(pages).contains(a));
@@ -343,8 +339,15 @@ pub(in crate::bucket) proof fn lemma_hub_given<M>(after: &Store<M>, before: &Sto
     lemma_pages_placed(before, hub.0);
     assert forall|i: int| 0 <= i < pages.len() implies page_kept(after, before, #[trigger] pages[i], Set::empty()) by {
         lemma_page_ok(before, hub.0, hub.1, hub.2, i);
-        assert forall|a: nat| pages[i] <= a < pages[i] + PAGE && !Set::<nat>::empty().contains(a)
-            implies after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a] by {
+        lemma_hub_page_owns(before, pages[i]);
+        assert forall|a: nat| pages[i] <= a < page_end(pages[i]) && before.owned().contains_key(a)
+            implies #[trigger] after.owned().contains_key(a) by {
+            assert(in_pages(pages, a as int));
+            assert(pages_set(pages).contains(a));
+            assert(!given.contains(a));
+        }
+        assert forall|a: nat| pages[i] <= a < body_end(pages[i]) && !Set::<nat>::empty().contains(a)
+            implies #[trigger] after.owned()[a] == before.owned()[a] by {
             assert(before.owned().dom().contains(a));
             assert(in_pages(pages, a as int));
             assert(pages_set(pages).contains(a));
@@ -448,6 +451,8 @@ pub(in crate::bucket) proof fn lemma_hub_frame<M>(after: &Store<M>, before: &Sto
         let top = directory as int;
         lemma_pages_placed(before, top);
         assert(hub_pages(before, top)[0] == top);
+        lemma_page_ok(before, top, count as int, width, 0);
+        lemma_hub_page_owns(before, top);
         assert forall|a: nat| top <= a < top + 4 implies #[trigger] before.owned().contains_key(a)
             && after.owned()[a] == before.owned()[a] by {
             assert(in_pages(hub_pages(before, top), a as int));
