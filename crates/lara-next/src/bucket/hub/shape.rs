@@ -11,7 +11,7 @@ use crate::bucket::fence::{
 };
 use crate::bucket::run::{lemma_same_edges, lemma_sorted_run, run_edges, run_of, vals_of, zip};
 use crate::bucket::search::{run_ascending, word_of};
-use crate::bucket::{BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, sorted};
+use crate::bucket::{BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, sorted};
 use crate::edge::MAX_WIDTH;
 use crate::store::le::{lemma_u32, u32_bytes, u32_of};
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
@@ -1458,13 +1458,12 @@ pub(super) proof fn lemma_leaf_split<M>(after: &Store<M>, rewritten: &Store<M>, 
 }
 
 /// What [`lemma_hub_made`] asks: `n` sorted edges `es` laid at the start of the fresh page at
-/// `leaf` (`copied`), then a fresh page at `dir` taken (`taken`) and made a directory listing
-/// just that leaf (`after`).
-pub(super) open spec fn hub_made<M>(after: &Store<M>, taken: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), pages: (u64, u64)) -> bool {
+/// `leaf` (`copied`), then the nook at the end of that page made a directory listing just that
+/// leaf (`after`).
+pub(super) open spec fn hub_made<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), leaf: u64) -> bool {
     let n = nw.0;
     let w = nw.1;
-    let leaf = pages.0;
-    let dir = pages.1 as int;
+    let dir = leaf + BODY;
     &&& 0 <= w <= MAX_WIDTH
     &&& 0 <= n <= leaf_cap_of(w)
     &&& sorted(es)
@@ -1472,75 +1471,76 @@ pub(super) open spec fn hub_made<M>(after: &Store<M>, taken: &Store<M>, copied: 
     &&& leaf + PAGE < 0x1000_0000_0000
     &&& fresh_page(copied, before, leaf as int)
     &&& run_edges(copied, leaf_arrays(leaf, w), n, w) == es
-    &&& fresh_page(taken, copied, dir)
-    &&& only_page(after, taken, dir)
+    &&& only_page(after, copied, dir)
     &&& table(after, dir) == seq![Entry { fence: word_of(copied, leaf as int), leaf, sorted: n as u32, tail: 0 }]
     &&& level_of(word_of(after, dir)) == 0
 }
 
-/// A hub [`hub_made`] is right, holds the run's edges, and only its two pages are new.
+/// A hub [`hub_made`] is right, holds the run's edges, and only its leaf's page is new.
 #[verifier::rlimit(40)]
 #[verifier::spinoff_prover]
-pub(super) proof fn lemma_hub_made<M>(after: &Store<M>, taken: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), pages: (u64, u64))
+pub(super) proof fn lemma_hub_made<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), leaf: u64)
     requires
-        hub_made(after, taken, copied, before, es, nw, pages),
+        hub_made(after, copied, before, es, nw, leaf),
     ensures
-        hub_ok(after, pages.1 as int, nw.0, nw.1),
-        hub_edges(after, pages.1 as int, nw.1) == es,
-        hub_pages(after, pages.1 as int) == seq![pages.1 as int, pages.0 as int],
-        fresh_off(before, pages.0 as int),
-        fresh_off(before, pages.1 as int),
+        hub_ok(after, leaf + BODY, nw.0, nw.1),
+        hub_edges(after, leaf + BODY, nw.1) == es,
+        hub_pages(after, leaf + BODY) == seq![leaf + BODY, leaf as int],
+        hub_leaves(after, leaf + BODY) == seq![Entry { fence: word_of(copied, leaf as int), leaf, sorted: nw.0 as u32, tail: 0 }],
+        level_of(word_of(after, leaf + BODY)) == 0,
+        forall|a: nat| in_pages(hub_pages(after, leaf + BODY), a as int) ==> !#[trigger] before.owned().contains_key(a),
         forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a],
         forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
-            ==> in_pages(hub_pages(after, pages.1 as int), a as int),
+            ==> in_pages(hub_pages(after, leaf + BODY), a as int),
 {
     reveal(root_ok);
     let n = nw.0;
     let w = nw.1;
-    let leaf = pages.0;
     let l = leaf as int;
-    let dir = pages.1 as int;
+    let dir = l + BODY;
     let e = Entry { fence: word_of(copied, l), leaf, sorted: n as u32, tail: 0 };
     let arrays = leaf_arrays(leaf, w);
     lemma_leaf(w, n);
-    // The leaf page is kept from `copied` on, and holds the run.
-    lemma_fresh_kept(taken, copied, dir, l);
-    assert(copied.owned().dom().contains(l as nat));
-    assert(copied.owned().contains_key(l as nat));
-    assert(l != dir);
-    lemma_other_page(after, taken, dir, l);
-    lemma_kept_twice(after, taken, copied, l);
-    lemma_kept_page(after, copied, l);
+    assert(dir % PAGE as int == BODY && page_end(dir) == l + PAGE && body_end(dir) == l + PAGE) by (nonlinear_arith)
+        requires l % 4096 == 0, dir == l + 4032, page_end(dir) == dir - dir % 4096 + 4096,
+            body_end(dir) == if dir % 4096 == 0 { dir + 4032 } else { page_end(dir) };
+    // The leaf's body, before the nook, is kept from `copied` on, and holds the run.
     assert(0 <= w * n) by (nonlinear_arith) requires 0 <= n, 0 <= w;
     assert forall|x: nat| arrays.0 <= x < arrays.0 + 4 * n implies #[trigger] after.owned()[x] == copied.owned()[x] by {
-        assert(!Set::<nat>::empty().contains(x));
+        assert(copied.owned().dom().contains(x));
     }
     assert forall|x: nat| arrays.1 <= x < arrays.1 + w * n implies #[trigger] after.owned()[x] == copied.owned()[x] by {
-        assert(!Set::<nat>::empty().contains(x));
+        assert(copied.owned().dom().contains(x));
     }
     lemma_same_edges(after, copied, arrays, n, w);
-    let edges = es;
-    assert(leaf_edges(after, e, w) == edges);
+    assert(leaf_edges(after, e, w) == es);
     lemma_sorted_run(after, arrays, n, w);
-    assert(leaf_ok(after, e, w));
-    // The directory lists just the leaf.
-    assert forall|a: nat| dir <= a < dir + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(taken.owned().dom().contains(a));
+    assert forall|a: nat| l <= a < l + PAGE implies #[trigger] after.owned().dom().contains(a) by {
+        assert(copied.owned().dom().contains(a));
     }
+    assert(leaf_ok(after, e, w));
+    // The nook lists just the leaf.
+    assert(nook_ok(after, dir));
+    assert(table(after, dir).len() == 1);
+    assert(dir_max(dir) == NOOK_MAX);
+    assert(directory_ok(after, dir));
     assert(tables(after, dir) == seq![seq![e]]);
     lemma_flat_one(seq![e]);
     assert(hub_leaves(after, dir) == seq![e]);
     assert(hub_pages(after, dir) =~= seq![dir, l]);
     let ls = hub_leaves(after, dir).map_values(|x: Entry| leaf_edges(after, x, w));
-    assert(ls =~= seq![edges]);
-    lemma_flat_one(edges);
-    assert(hub_edges(after, dir, w) == edges);
+    assert(ls =~= seq![es]);
+    lemma_flat_one(es);
+    assert(hub_edges(after, dir, w) == es);
     // Its fence is the least target.
     let fs = hub_fences(after, dir);
     let ts = hub_targets(after, dir, w);
     assert(fs =~= seq![e.fence]);
     lemma_leaf_word(after, e, w);
     assert(word_of(after, l) == word_of(copied, l)) by {
+        assert forall|x: nat| l <= x < l + 4 implies #[trigger] after.owned()[x] == copied.owned()[x] by {
+            assert(copied.owned().dom().contains(x));
+        }
         assert(bytes_of(after.owned(), l as nat, 4) =~= bytes_of(copied.owned(), l as nat, 4));
     }
     assert forall|k: int, x: u32| 0 <= k < ts.len() && #[trigger] ts[k].contains(x) implies {
@@ -1549,35 +1549,26 @@ pub(super) proof fn lemma_hub_made<M>(after: &Store<M>, taken: &Store<M>, copied
     } by {
         let p = choose|p: int| 0 <= p < ts[k].len() && ts[k][p] == x;
         assert(k == 0);
-        assert(ts[0] == edges.map_values(|y: (u32, Seq<u8>)| y.0));
-        assert(edges[0].0 <= edges[p].0);
-        assert(edges[0].0 == word_of(after, l + 4 * 0));
+        assert(ts[0] == es.map_values(|y: (u32, Seq<u8>)| y.0));
+        assert(es[0].0 <= es[p].0);
+        assert(es[0].0 == word_of(after, l + 4 * 0));
     }
     assert(fenced(fs, ts));
-    // Only its two pages are new.
-    assert forall|a: nat| l <= a < l + PAGE implies !#[trigger] before.owned().contains_key(a) by {}
-    assert forall|a: nat| dir <= a < dir + PAGE implies !#[trigger] before.owned().contains_key(a) by {
-        if before.owned().contains_key(a) {
-            assert(copied.owned().contains_key(a));
-        }
+    // Only the leaf's page is new.
+    let hp = hub_pages(after, dir);
+    assert forall|a: nat| in_pages(hp, a as int) implies !#[trigger] before.owned().contains_key(a) by {
+        let i = choose|i: int| 0 <= i < hp.len() && #[trigger] hp[i] <= a < page_end(hp[i]);
+        assert(l <= a < l + PAGE);
     }
     assert forall|a: nat| #[trigger] before.owned().contains_key(a) implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
         assert(copied.owned().contains_key(a));
-        assert(taken.owned().contains_key(a));
-        assert(taken.owned().dom().contains(a));
-        assert(!(dir <= a < dir + PAGE));
+        assert(!(l <= a < l + PAGE));
     }
-    let hp = hub_pages(after, dir);
     assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         implies in_pages(hp, a as int) by {
         assert(after.owned().dom().contains(a));
-        assert(taken.owned().contains_key(a));
-        if dir <= a < dir + PAGE {
-            assert(hp[0] <= a < hp[0] + PAGE);
-        } else {
-            assert(copied.owned().contains_key(a));
-            assert(hp[1] <= a < hp[1] + PAGE);
-        }
+        assert(copied.owned().contains_key(a));
+        assert(hp[1] <= a < page_end(hp[1]));
     }
 }
 

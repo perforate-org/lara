@@ -909,11 +909,12 @@ pub(super) proof fn lemma_path_moved<M>(after: &Store<M>, before: &Store<M>, hub
 /// A header written in a page changes only that page.
 pub(in crate::bucket) proof fn lemma_header_only<M>(after: &Store<M>, before: &Store<M>, d: int, word: u32)
     requires
-        page_ok(before, d),
+        hub_page_ok(before, d),
         after.owned() == placed_map(before.owned(), d, u32_bytes(word)),
     ensures
         only_page(after, before, d),
 {
+    lemma_hub_page_owns(before, d);
     lemma_u32();
     assert(u32_bytes(word).len() == 4);
     assert(after.owned().dom() == before.owned().dom());

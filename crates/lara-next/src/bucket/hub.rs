@@ -977,15 +977,13 @@ impl Bucket {
             lemma_pages_placed(store, directory as int);
             lemma_page_ok(store, directory as int, n as int, w, 0);
             lemma_pages(store, directory as int, n as int, w);
-            store.lemma_bounded(directory as int, PAGE as int);
+            lemma_hub_page_owns(store, directory as int);
+            assert(store.owns(directory as int, PAGE - BODY));
+            store.lemma_bounded(directory as int, PAGE - BODY);
             assert(directory / PAGE <= u32::MAX) by (nonlinear_arith)
-                requires directory + 4096 < 0x1000_0000_0000;
+                requires directory + 64 < 0x1000_0000_0000;
             assert forall|x: nat| #[trigger] extent_set(was).contains(x) implies !pages_set(pages).contains(x) by {
                 assert(old(store).owned().dom().contains(x));
-                if pages_set(pages).contains(x) {
-                    let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < pages[i] + PAGE;
-                    assert(fresh_off(old(store), pages[i]));
-                }
             }
             assert forall|x: nat| at <= x < at + size_of(class.id()) implies #[trigger] store.owned().dom().contains(x) by {
                 assert(old(store).owned().dom().contains(x));
@@ -1003,12 +1001,11 @@ impl Bucket {
             assert(store.owned() =~= made.owned().remove_keys(extent_set(was)));
             lemma_hub_given(store, &made, (directory as int, n as int, w), extent_set(was));
             assert forall|x: nat| directory <= x < directory + 4 implies #[trigger] pages_set(pages).contains(x) by {
-                assert(pages[0] <= x < pages[0] + PAGE);
+                assert(pages[0] <= x < page_end(pages[0]));
             }
             assert(bytes_of(store.owned(), directory as nat, 4) =~= bytes_of(made.owned(), directory as nat, 4));
             assert forall|a: nat| #[trigger] hub_set(store, self.head).contains(a) implies !old(store).owned().contains_key(a) by {
-                let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= a < pages[i] + PAGE;
-                assert(fresh_off(old(store), pages[i]));
+                assert(pages_set(pages).contains(a));
             }
             assert forall|a: nat| #[trigger] store.owned().contains_key(a) && !old(store).owned().contains_key(a)
                 implies hub_set(store, self.head).contains(a) by {
