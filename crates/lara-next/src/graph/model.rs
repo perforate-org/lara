@@ -2470,6 +2470,131 @@ pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, lab
     assert(half(after, labels, hs, Direction::In) == half(before, labels, heads, Direction::In));
 }
 
+/// `heads` with `n` nodes more, which have none.
+pub(super) open spec fn grown(heads: Seq<Seq<Head>>, n: nat) -> Seq<Seq<Head>> {
+    heads + Seq::new(n, |_i: int| Seq::<Head>::empty())
+}
+
+/// Rows past `k` of no terms add nothing.
+proof fn lemma_rows_empty(f: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(int) -> int, k: int, t: int)
+    requires
+        k <= t,
+        forall|m: int| k <= m < t ==> #[trigger] lens(m) == 0,
+    ensures
+        rows(f, lens, t) == rows(f, lens, k),
+    decreases t - k,
+{
+    if k < t {
+        lemma_rows_empty(f, lens, k, t - 1);
+        assert(lens(t - 1) == 0);
+        assert(row(f, t - 1, 0) == Multiset::<Edge>::empty());
+        assert(rows(f, lens, t - 1).add(Multiset::empty()) =~= rows(f, lens, t - 1));
+    }
+}
+
+/// A store with `n` nodes more, whose records name no heads, and the rest kept, holds the graph
+/// with those nodes, without edges.
+pub(super) proof fn lemma_nodes_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: nat)
+    requires
+        sound(before, labels, heads),
+        after.wf(),
+        after.owned() == before.owned(),
+        after.nodes() == before.nodes() + n,
+        after.nodes() <= u32::MAX + 1,
+        forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
+        forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.record_bytes(i) == before.record_bytes(i),
+        forall|i: int| #![trigger after.record_bytes(i)] before.nodes() <= i < after.nodes() ==> after.record_bytes(i).len() == NODE_RECORD
+            && crate::record::shape_of(after.record_bytes(i)) == 0,
+    ensures
+        sound(after, labels, grown(heads, n)),
+        forall|d: Direction| #[trigger] half(after, labels, grown(heads, n), d) == half(before, labels, heads, d),
+{
+    let hs = grown(heads, n);
+    let k = heads.len() as int;
+    assert(hs.len() == k + n);
+    assert forall|m: int| 0 <= m < k implies #[trigger] hs[m] == heads[m] by {}
+    assert forall|m: int| k <= m < k + n implies #[trigger] hs[m] == Seq::<Head>::empty() by {}
+    assert forall|m: int| 0 <= m < k implies places(after, m) == places(before, m) by {
+        assert(after.record_bytes(m) == before.record_bytes(m));
+        assert(after.spec_record_at(m) == before.spec_record_at(m));
+    }
+    assert forall|m: int| k <= m < k + n implies #[trigger] places(after, m) =~= Seq::<Place>::empty() by {
+        assert(crate::record::shape_of(after.record_bytes(m)) == 0);
+    }
+    assert forall|m: int, j: int| is_at(heads, m, j) implies {
+        &&& #[trigger] bucket_at(after, hs, m, j) == bucket_at(before, heads, m, j)
+        &&& bucket_at(before, heads, m, j).ok(after, m, width_at(labels, heads, m, j))
+        &&& bucket_at(before, heads, m, j).set_in(after) == bucket_at(before, heads, m, j).set_in(before)
+        &&& bucket_at(before, heads, m, j).edges_in(after, width_at(labels, heads, m, j))
+            == bucket_at(before, heads, m, j).edges_in(before, width_at(labels, heads, m, j))
+    } by {
+        let b = bucket_at(before, heads, m, j);
+        assert(hs[m] == heads[m]);
+        assert(places(after, m) == places(before, m));
+        assert(node_ok(before, labels, heads, m));
+        assert(entry_ok(before, labels, m, heads[m], j));
+        lemma_place(before, labels, m, heads[m], j);
+        Bucket::lemma_of(places(before, m)[j], heads[m][j]);
+        b.lemma_stored(before, m);
+        b.lemma_ok(before, m, width_at(labels, heads, m, j));
+        b.lemma_frame(after, before, m, width_at(labels, heads, m, j));
+    }
+    assert forall|m: int| 0 <= m < hs.len() implies #[trigger] node_ok(after, labels, hs, m) by {
+        if m < k {
+            assert(hs[m] == heads[m]);
+            assert(node_ok(before, labels, heads, m));
+            assert(after.record_bytes(m) == before.record_bytes(m));
+            assert(places(after, m) == places(before, m));
+            assert forall|j: int| 0 <= j < hs[m].len() implies #[trigger] entry_ok(after, labels, m, hs[m], j) by {
+                assert(entry_ok(before, labels, m, heads[m], j));
+                assert(is_at(heads, m, j));
+            }
+            assert forall|j: int| 0 <= j < hs[m].len()
+                implies #[trigger] bucket_at(after, hs, m, j).ok(after, m, width_at(labels, hs, m, j)) by {
+                assert(is_at(heads, m, j));
+            }
+            lemma_tidy(after, labels, m, hs[m]);
+        } else {
+            assert(hs[m] == Seq::<Head>::empty());
+            assert(places(after, m) =~= Seq::<Place>::empty());
+            lemma_tidy(after, labels, m, hs[m]);
+        }
+    }
+    assert forall|m: int, x: int| 0 <= m < hs.len() implies #[trigger] listed_at(after, m, x)
+        == (m < k && listed_at(before, m, x)) by {
+        if m < k {
+            assert(after.record_bytes(m) == before.record_bytes(m));
+        } else {
+            assert(crate::record::shape_of(after.record_bytes(m)) == 0);
+        }
+    }
+    assert forall|m: int, j: int| is_at(hs, m, j) implies #[trigger] set_at(after, hs, m, j) == set_at(before, heads, m, j)
+        && is_at(heads, m, j) by {
+        if m >= k {
+            assert(hs[m] == Seq::<Head>::empty());
+        }
+        assert(m < k);
+        assert(hs[m] == heads[m]);
+    }
+    assert(apart(after, hs));
+    assert forall|d: Direction| #[trigger] half(after, labels, hs, d) == half(before, labels, heads, d) by {
+        let f = |m: int, j: int| half_at(before, labels, heads, d, m, j);
+        let g = |m: int, j: int| half_at(after, labels, hs, d, m, j);
+        let lens = |m: int| heads[m].len() as int;
+        let lens2 = |m: int| hs[m].len() as int;
+        assert forall|m: int, j: int| 0 <= m < k && 0 <= j < lens(m) implies #[trigger] f(m, j) == g(m, j) by {
+            assert(is_at(heads, m, j));
+            assert(hs[m] == heads[m]);
+        }
+        lemma_rows_same(f, g, lens, k);
+        lemma_rows_lens(g, lens, lens2, k);
+        assert forall|m: int| k <= m < k + n implies #[trigger] lens2(m) == 0 by {
+            assert(hs[m] == Seq::<Head>::empty());
+        }
+        lemma_rows_empty(g, lens2, k, k + n);
+    }
+}
+
 /// What node `m`'s bucket `j` of `heads`, at `before`, is as bucket `i` of `hs`, at `after`: of
 /// the same key and width, right, taking the same bytes, holding the same edges, with room as it
 /// had.

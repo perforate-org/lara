@@ -145,7 +145,7 @@ impl Nodes {
             b.wf(),
             b.same_but(a, field::NODES as int),
             b.value(field::NODES as int) == self.count,
-            self.count == before.count + 1,
+            self.count > before.count,
             self.count <= self.pages@.len() * PER_PAGE,
             self.root == before.root,
             self.tables@ == before.tables@,
@@ -201,6 +201,13 @@ impl Nodes {
         } else {
             0
         }
+    }
+
+    /// A node page and a table page at most.
+    pub(crate) proof fn lemma_needs(&self)
+        ensures
+            self.spec_needs() <= 2,
+    {
     }
 
     /// How many nodes there are.
@@ -371,13 +378,15 @@ impl Nodes {
         }
     }
 
-    /// Adds a node, returning its id: the number of nodes before.
+    /// Adds up to `want` nodes, as many as the page the next goes in holds, returning how many:
+    /// their ids follow the number of nodes before.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).wf(old(header)),
             old(pages).wf(old(header), old(bytes)),
             old(pages).spare() >= old(self).spec_needs(),
-            old(self).spec_len() < MAX_NODES,
+            1 <= want,
+            old(self).spec_len() + want <= MAX_NODES,
             old(self).settled(),
         ensures
             final(self).settled(),
@@ -386,9 +395,10 @@ impl Nodes {
             final(pages).wf(final(header), final(bytes)),
             final(bytes).kept(old(bytes)),
             final(pages).spare() + old(self).spec_needs() == old(pages).spare(),
-            r == old(self).spec_len(),
-            final(self).spec_len() == old(self).spec_len() + 1,
-            final(self).record_bytes(r as int) == blank(),
+            1 <= r <= want,
+            old(self).spec_needs() > 0 ==> r == want || r == PER_PAGE,
+            final(self).spec_len() == old(self).spec_len() + r,
+            forall|i: int| old(self).spec_len() <= i < final(self).spec_len() ==> #[trigger] final(self).record_bytes(i) == blank(),
             final(header).same_outside(old(header), 0, field::NODES + 1),
             forall|i: int| 0 <= i < old(self).spec_len() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).spec_len() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
@@ -397,11 +407,12 @@ impl Nodes {
         clippy::as_conversions,
         reason = "Verus has no `u64::from(usize)`: lengths below 2^20, proved"
     )]
-    pub(crate) fn add<M: Memory>(
+    pub(crate) fn add_run<M: Memory>(
         &mut self,
         bytes: &mut Bytes<M>,
         header: &mut Header,
         pages: &mut Pages,
+        want: u64,
     ) -> u64 {
         let id = self.count;
         #[cfg(verus_keep_ghost)]
@@ -422,9 +433,10 @@ impl Nodes {
             let ghost before = *self;
             assert(before.wf(&mid));
             assert(id < before.pages@.len() * PER_PAGE);
-            assert(before.record_bytes(id as int) == blank());
         }
-        self.count = id + 1;
+        let room = self.pages.len() as u64 * PER_PAGE - id;
+        let run = if want < room { want } else { room };
+        self.count = id + run;
         header.set(bytes, field::NODES, self.count);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -435,8 +447,12 @@ impl Nodes {
                 assert(np * PER_PAGE < self.count + PER_PAGE);
             } else {
                 assert(np == op + 1 && id == op * PER_PAGE);
-                assert(np * PER_PAGE < self.count + PER_PAGE) by (nonlinear_arith)
-                    requires np == op + 1, id == op * 128, self.count == id + 1;
+                assert(np * PER_PAGE < self.count + PER_PAGE && room == PER_PAGE) by (nonlinear_arith)
+                    requires np == op + 1, id == op * 128, self.count == id + run, run >= 1, room == np * 128 - id;
+            }
+            assert forall|i: int| id <= i < self.count implies #[trigger] self.record_bytes(i) == blank() by {
+                assert(before.record_bytes(i) == blank());
+                assert(self.record_bytes(i) == before.record_bytes(i));
             }
             if nt != ot {
                 assert(nt == ot + 1 && op == ot * FANOUT);
@@ -451,7 +467,7 @@ impl Nodes {
                 assert(self.page_spans@[i / 128] == old(self).page_spans@[i / 128]);
             }
         }
-        id
+        run
     }
 
     /// Adds a table page, listed in the root.
@@ -535,6 +551,7 @@ impl Nodes {
         clippy::indexing_slicing,
         reason = "Verus has no `u64::from(usize)` and proves the index in bounds"
     )]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn add_page<M: Memory>(
         &mut self,
         bytes: &mut Bytes<M>,
@@ -612,6 +629,8 @@ impl Nodes {
                 assert(self.page_spans@[j as int] == zeroed);
                 assert(self.record_bytes(i) =~= blank());
             }
+            assert(header.value(field::NODES as int) == self.count);
+            assert(self.count <= pages_now.len() * PER_PAGE <= self.count + PER_PAGE);
             assert(self.wf(header));
         }
     }

@@ -1025,6 +1025,79 @@ impl<M: Memory> Graph<M> {
         Ok(NodeId::new(node))
     }
 
+    /// Adds `count` nodes, returning the id of the first: theirs follow it. Cheaper than as many
+    /// [`Self::add_node`], it writes the node count once for each page of nodes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_node`]; no node is added then.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            r matches Ok(first) ==> first.number() == old(self).nodes() && final(self).nodes() == old(self).nodes() + count
+                && forall|v: NodeId| old(self).nodes() <= v.number() < final(self).nodes() ==> #[trigger] final(self).state(v) == NodeState::Live,
+            r is Err ==> final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+    ))]
+    pub fn add_nodes(&mut self, count: u32) -> Result<NodeId, Error> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = self.store;
+        }
+        let added = self.store.add_nodes(u64::from(count));
+        let first = match added {
+            Ok(first) => first,
+            Err(e) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_store_kept(&self.store, &s0, &self.labels, self.heads@);
+                    lemma_alive_same((&self.store, &self.labels, self.heads@), (&s0, &self.labels, self.heads@));
+                    lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
+                }
+                return Err(e);
+            }
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n = count as nat;
+            assert forall|i: int| #![trigger self.store.record_bytes(i)] #![trigger word_of(&self.store, i)] #![trigger mark_of(&self.store, i)]
+                s0.nodes() <= i < self.store.nodes() implies self.store.record_bytes(i).len() == crate::store::NODE_RECORD
+                && crate::record::shape_of(self.store.record_bytes(i)) == 0 && word_of(&self.store, i) == 0
+                && mark_of(&self.store, i) == 0 by {
+                self.store.lemma_record_len(i);
+                assert(self.store.record_bytes(i)[0] == 0);
+                assert(0u8 & 3u8 == 0) by (bit_vector);
+                assert(tail_of(&self.store, i).subrange(1, 8).push(0) =~= Seq::new(8, |_j: int| 0u8));
+                lemma_u64_zero();
+            }
+            lemma_nodes_added(&self.store, &s0, &self.labels, self.heads@, n);
+            let h0 = self.heads@;
+            self.heads@ = grown(h0, n);
+            lemma_alive_same((&self.store, &self.labels, self.heads@), (&s0, &self.labels, h0));
+            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] word_of(&self.store, m) == word_of(&s0, m) by {
+                assert(tail_of(&self.store, m) == tail_of(&s0, m));
+            }
+            lemma_rise_kept(&self.store, &s0, self.spills@, &self.postings);
+            assert forall|m: int, i: int| is_at(self.heads@, m, i)
+                implies #[trigger] self.labels.used(self.heads@[m][i].spec_key().label_of()) by {
+                assert(m < h0.len());
+                assert(self.heads@[m] == h0[m]);
+                assert(is_at(h0, m, i));
+            }
+        }
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "the store's ids fit a u32 (proved); Verus has no `u32::try_from`"
+        )]
+        let first = first as u32;
+        Ok(NodeId::new(first))
+    }
+
     /// Adds an edge from `source` to `target`, with a value of zeros if `label` carries values.
     ///
     /// # Errors
@@ -1715,6 +1788,7 @@ impl<M: Memory> Graph<M> {
                 >= room_of(old(self).store.record_bytes(record.node_of())),
             found is Some ==> final(self).heads@[record.node_of()].len() == old(self).heads@[record.node_of()].len(),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn insert_half(
         &mut self,
         record: Record,
