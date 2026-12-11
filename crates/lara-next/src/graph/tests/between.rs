@@ -149,6 +149,97 @@ fn parallel_edges_read_between_two_nodes() {
     );
 }
 
+/// Edges between two hubs, read from the smaller one, which goes to thousands of other nodes:
+/// only the leaves around the other end matter, wherever it falls among the targets.
+#[test]
+fn edges_read_between_two_hubs() {
+    let mut g = Graph::new();
+    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
+    let s = g.add_node().unwrap();
+    let all: Vec<NodeId> = (0..3000).map(|_| g.add_node().unwrap()).collect();
+    let sinks: Vec<NodeId> = [0, 7, 400, 1499, 1500, 2600, 2999].map(|i| all[i]).to_vec();
+    let mut rng = Rng(9);
+    let mut model: BTreeMap<u32, Vec<Vec<u8>>> = BTreeMap::new();
+    for (round, &o) in (0_u64..).zip(&all) {
+        g.add_edge_with(s, label(1), o, &round.to_le_bytes())
+            .unwrap();
+        model
+            .entry(o.index())
+            .or_default()
+            .push(round.to_le_bytes().to_vec());
+        for &k in &sinks {
+            if o != k {
+                g.add_edge_with(o, label(1), k, &[0; 8]).unwrap();
+                g.add_edge_with(o, label(1), k, &[1; 8]).unwrap();
+            }
+        }
+    }
+    for round in 0..200_u64 {
+        let k = sinks[usize::try_from(rng.below(6)).unwrap()];
+        let value = (round + 10_000).to_le_bytes();
+        g.add_edge_with(s, label(1), k, &value).unwrap();
+        model.entry(k.index()).or_default().push(value.to_vec());
+    }
+    for &k in &sinks {
+        assert!(g.degree(k, label(1), Direction::In) > g.degree(s, label(1), Direction::Out));
+        let mut want = model.remove(&k.index()).unwrap_or_default();
+        want.sort();
+        let got = sorted_values(8, |out| {
+            g.edges_between(s, label(1), Direction::Out, k, out)
+        });
+        assert_eq!(got, want, "{}", k.index());
+        let into = sorted_values(8, |out| g.edges_between(k, label(1), Direction::In, s, out));
+        assert_eq!(into, want, "{}", k.index());
+    }
+}
+
+/// Edges without values between two hubs, thousands of them parallel across whole leaves
+/// among edges to other nodes, are counted from either end.
+#[test]
+fn parallel_edges_without_values_counted_between_two_hubs() {
+    let mut g = Graph::new();
+    let mut others: Vec<NodeId> = (0..299).map(|_| g.add_node().unwrap()).collect();
+    let [s, below, t] = [(); 3].map(|()| g.add_node().unwrap());
+    others.push(below);
+    others.extend((0..300).map(|_| g.add_node().unwrap()));
+    let mut third: usize = 0;
+    for _ in 0..40 {
+        g.add_edge(s, label(0), below).unwrap();
+        g.add_edge(s, label(0), others[3]).unwrap();
+        third += 1;
+    }
+    let mut rng = Rng(13);
+    let mut between: usize = 0;
+    let mut back: usize = 0;
+    for _ in 0..12_000 {
+        let roll = rng.below(4);
+        let o = others[usize::try_from(rng.below(600)).unwrap()];
+        if roll == 0 {
+            g.add_edge(s, label(0), o).unwrap();
+            third += usize::from(o == others[3]);
+        } else if roll == 1 {
+            g.add_edge(o, label(0), t).unwrap();
+        } else if roll == 2 {
+            g.add_edge(t, label(0), s).unwrap();
+            back += 1;
+        } else {
+            g.add_edge(s, label(0), t).unwrap();
+            between += 1;
+        }
+    }
+    let mut out = Vec::new();
+    for d in [Direction::Out, Direction::In] {
+        let (a, b) = if d == Direction::Out { (s, t) } else { (t, s) };
+        assert_eq!(g.edges_between(a, label(0), d, b, &mut out), between);
+        assert_eq!(g.edges_between(b, label(0), d, a, &mut out), back);
+    }
+    assert_eq!(
+        g.edges_between(s, label(0), Direction::Out, others[3], &mut out),
+        third
+    );
+    assert_eq!(out, Vec::<u8>::new());
+}
+
 /// Edges without values are counted, and leave nothing behind.
 #[test]
 fn edges_without_values_are_counted_between_two_nodes() {
