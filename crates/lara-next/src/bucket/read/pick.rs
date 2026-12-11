@@ -245,7 +245,8 @@ pub(crate) fn values_to<M: Memory>(
         lemma_values_wide(store, node, *bucket, model);
         lemma_picked_wide(bucket_edges(store, *bucket, model), target, width as int);
     }
-    if width == 0 && matches!(bucket.head.tier, Tier::Hub { .. }) {
+    let hub = matches!(bucket.head.tier, Tier::Hub { .. });
+    if width == 0 && hub {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(model));
         let count = count::count_to(bucket, store, buffer, target);
@@ -279,18 +280,20 @@ pub(crate) fn values_to<M: Memory>(
         proof_decl! {
             let ghost before = cursor.done(store, model);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node), Ghost(model));
-        let sought = seek(&mut cursor, store, buffer.as_slice(), (target, width));
-        let Some(alone) = sought else {
-            break;
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_picked_len(cursor.done(store, model), target);
-            cursor.lemma_done_bounded(store, node, model, buffer@);
+        if hub {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(model));
+            let sought = seek(&mut cursor, store, buffer.as_slice(), (target, width));
+            let Some(alone) = sought else {
+                break;
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_picked_len(cursor.done(store, model), target);
+                cursor.lemma_done_bounded(store, node, model, buffer@);
+            }
+            count += alone;
         }
-        count += alone;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost done = cursor.done(store, model);
