@@ -1,0 +1,229 @@
+//! Counting a hub's edges to one node when they carry no values: each leaf's sorted part is
+//! searched for the node's run instead of read, and only its tail is read.
+
+use super::pick;
+#[cfg(verus_keep_ghost)]
+use super::pick::{lemma_picked_add, lemma_picked_len, picked};
+#[cfg(verus_keep_ghost)]
+use super::*;
+use super::{Cursor, Values, read_run};
+use crate::bucket::hub::Entry;
+use crate::bucket::search::search;
+use crate::bucket::{Bucket, index};
+use crate::store::Store;
+use crate::store::memory::Memory;
+use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Of the first `n` of `es`, as many go to `t` as lie in `lo..hi`, where exactly those of
+/// `es` that go to `t` lie.
+proof fn lemma_picked_range(es: Seq<(u32, Seq<u8>)>, t: u32, lo: int, hi: int, n: int)
+    requires
+        0 <= lo <= hi <= es.len(),
+        0 <= n <= es.len(),
+        forall|k: int| 0 <= k < es.len() ==> ((#[trigger] es[k]).0 == t <==> lo <= k < hi),
+    ensures
+        picked(es.take(n), t).len() == if n <= lo { 0 } else if n <= hi { n - lo } else { hi - lo },
+    decreases n,
+{
+    if n == 0 {
+        assert(es.take(0) =~= Seq::<(u32, Seq<u8>)>::empty());
+    } else {
+        lemma_picked_range(es, t, lo, hi, n - 1);
+        let s = es.take(n);
+        assert(s.drop_last() =~= es.take(n - 1));
+        assert(s.last() == es[n - 1]);
+    }
+}
+
+} // verus!
+
+/// How many of the edges, without values, of the leaf of `entry` go to `target`: its sorted
+/// part searched, its tail read into the buffer after the directory's entries.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        old(buffer)@.len() == BUFFER,
+        leaf_ok(store, entry, 0),
+    ensures
+        final(buffer)@.len() == BUFFER,
+        final(buffer)@.subrange(0, TARGETS as int) == old(buffer)@.subrange(0, TARGETS as int),
+        r == picked(leaf_edges(store, entry, 0), target).len(),
+))]
+fn count_leaf<M: Memory>(
+    store: &Store<M>,
+    buffer: &mut Vec<u8>,
+    entry: Entry,
+    target: u32,
+) -> usize {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost es = leaf_edges(store, entry, 0);
+        let ghost s = entry.sorted as int;
+        lemma_leaf(0, entry.sorted + entry.tail);
+        assert(store.owns(entry.leaf as int, 4 * s)) by {
+            assert forall|a: nat| entry.leaf <= a < entry.leaf + 4 * s
+                implies #[trigger] store.owned().dom().contains(a) by {}
+        }
+    }
+    let high = search(store, entry.leaf, entry.sorted, target);
+    let low = if target == 0 {
+        0
+    } else {
+        search(store, entry.leaf, entry.sorted, target - 1)
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let ghost head = es.take(s);
+        if high < low {
+            assert(word_of(store, entry.leaf + 4 * high) <= target - 1);
+        }
+        assert forall|k: int| 0 <= k < head.len()
+            implies ((#[trigger] head[k]).0 == target <==> low <= k < high) by {
+            assert(head[k].0 == word_of(store, entry.leaf + 4 * k));
+            if k < low {
+                assert(word_of(store, entry.leaf + 4 * k) <= target - 1);
+            } else if k < high {
+                assert(word_of(store, entry.leaf + 4 * low) <= word_of(store, entry.leaf + 4 * k));
+            } else {
+                assert(word_of(store, entry.leaf + 4 * high) <= word_of(store, entry.leaf + 4 * k));
+            }
+        }
+        lemma_picked_range(head, target, low as int, high as int, s);
+        assert(head.take(s) =~= head);
+    }
+    let tail = index(entry.tail);
+    let at = entry.leaf + u64::from(entry.sorted) * 4;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(store.owns(at as int, 4 * tail)) by {
+            assert forall|a: nat| at <= a < at + 4 * tail
+                implies #[trigger] store.owned().dom().contains(a) by {}
+        }
+    }
+    read_run(store, (at, 0), tail, Values::Read(0), buffer);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost head = es.take(s);
+        let ghost part = es.skip(s);
+        assert(es =~= head + part);
+        assert forall|k: int| 0 <= k < part.len() implies {
+            &&& #[trigger] target_at(buffer@, k) == part[k].0
+            &&& value_read(buffer@, k, Values::Read(0), part[k].1)
+        } by {
+            assert(part[k] == es[s + k]);
+            assert(at + 4 * k == entry.leaf + 4 * (s + k));
+            assert(value_at(buffer@, k, 0) =~= part[k].1);
+        }
+    }
+    let mut none = Vec::new();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost nothing = Seq::<(u32, Seq<u8>)>::empty();
+        assert(none@ =~= Seq::<u8>::empty() + picked(nothing, target).flatten());
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(Seq::<u8>::empty()), Ghost(nothing), Ghost(part));
+    let found = pick::pick_chunk(buffer.as_slice(), (tail, 0), target, &mut none);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(nothing + part =~= part);
+        lemma_picked_len(part, target);
+        lemma_picked_add(head, part, target);
+    }
+    index(high - low) + found
+}
+
+/// How many of the edges, without values, of a hub go to `target`: the leaves whose edges
+/// all go below are passed, those that hold edges to `target` alone counted from the
+/// directory, and the rest searched, until a leaf's fence is above `target`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
+    requires
+        store.wf(),
+        bucket.ok(store, node, model),
+        model.size() == 0,
+        bucket.head_of().tier is Hub,
+    ensures
+        r == picked(bucket.edges_in(store, model), target).len(),
+))]
+pub(super) fn count_to<M: Memory>(
+    bucket: &Bucket,
+    store: &Store<M>,
+    buffer: &mut Vec<u8>,
+    target: u32,
+) -> usize {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        bucket.lemma_count(store, node, model);
+        bucket.lemma_model(store, node, model);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(node), Ghost(model));
+    let mut cursor = Cursor::new(*bucket, store, buffer);
+    let mut count: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        cursor.wf(store, node, model, buffer@),
+        cursor.bucket == *bucket,
+        model.size() == 0,
+        bucket.head_of().tier is Hub,
+        bucket_edges(store, *bucket, model).len() <= u32::MAX,
+    invariant_except_break
+        count == picked(cursor.done(store, model), target).len(),
+    ensures
+        count == picked(bucket_edges(store, *bucket, model), target).len(),
+    decreases cursor.left(store),
+    ))]
+    loop {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(model));
+        let sought = pick::seek(&mut cursor, store, buffer.as_slice(), (target, 0));
+        let Some(alone) = sought else {
+            break;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_picked_len(cursor.done(store, model), target);
+            cursor.lemma_done_bounded(store, node, model, buffer@);
+        }
+        count += alone;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost done = cursor.done(store, model);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(model));
+        let next = cursor.next_entry(store, buffer);
+        let Some(entry) = next else {
+            break;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost table = buffer@.subrange(0, ENTRY * cursor.leaves);
+            cursor.lemma_hub(store, node, model, buffer@);
+        }
+        let found = count_leaf(store, buffer, entry, target);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(buffer@.subrange(0, ENTRY * cursor.leaves) =~= table) by {
+                assert(buffer@.subrange(0, ENTRY * cursor.leaves)
+                    =~= buffer@.subrange(0, TARGETS as int).subrange(0, ENTRY * cursor.leaves));
+            }
+            lemma_picked_add(done, leaf_edges(store, entry, 0), target);
+            lemma_picked_len(cursor.done(store, model), target);
+            cursor.lemma_done_bounded(store, node, model, buffer@);
+        }
+        count += found;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        bucket.lemma_model(store, node, model);
+    }
+    count
+}

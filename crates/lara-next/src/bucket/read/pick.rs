@@ -2,12 +2,13 @@
 
 #[cfg(verus_keep_ghost)]
 use super::ascend::kept;
+use super::count;
 #[cfg(verus_keep_ghost)]
 use super::{BUFFER, holds_part, target_at, value_at, value_read};
 use super::{Cursor, TARGETS, VALUES, Values};
-use crate::bucket::Bucket;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::model::{bucket_edges, lemma_values_wide};
+use crate::bucket::{Bucket, Tier};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
 use crate::store::Store;
@@ -85,7 +86,7 @@ pub(crate) proof fn lemma_picked_wide(es: Seq<(u32, Seq<u8>)>, t: u32, w: int)
 }
 
 /// The values picked from `a + b` are `a`'s, then `b`'s.
-proof fn lemma_picked_add(a: Seq<(u32, Seq<u8>)>, b: Seq<(u32, Seq<u8>)>, t: u32)
+pub(super) proof fn lemma_picked_add(a: Seq<(u32, Seq<u8>)>, b: Seq<(u32, Seq<u8>)>, t: u32)
     ensures
         picked(a + b, t) == picked(a, t) + picked(b, t),
     decreases b.len(),
@@ -179,8 +180,26 @@ proof fn lemma_picked_same(a: Seq<(u32, Seq<u8>)>, b: Seq<(u32, Seq<u8>)>, t: u3
     assert(picked(a, t) + Seq::<Seq<u8>>::empty() =~= picked(a, t));
 }
 
+/// A run of empty values flattens to none.
+proof fn lemma_flat_empty(s: Seq<Seq<u8>>)
+    requires
+        forall|k: int| 0 <= k < s.len() ==> (#[trigger] s[k]).len() == 0,
+    ensures
+        s.flatten() == Seq::<u8>::empty(),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        let rest = s.drop_first();
+        assert forall|k: int| 0 <= k < rest.len() implies (#[trigger] rest[k]).len() == 0 by {
+            assert(rest[k] == s[k + 1]);
+        }
+        lemma_flat_empty(rest);
+        assert(s[0] + rest.flatten() =~= Seq::<u8>::empty());
+    }
+}
+
 /// No more values are picked than there are edges.
-proof fn lemma_picked_len(es: Seq<(u32, Seq<u8>)>, t: u32)
+pub(super) proof fn lemma_picked_len(es: Seq<(u32, Seq<u8>)>, t: u32)
     ensures
         picked(es, t).len() <= es.len(),
     decreases es.len(),
@@ -225,6 +244,17 @@ pub(crate) fn values_to<M: Memory>(
         bucket.lemma_model(store, node, model);
         lemma_values_wide(store, node, *bucket, model);
         lemma_picked_wide(bucket_edges(store, *bucket, model), target, width as int);
+    }
+    if width == 0 && matches!(bucket.head.tier, Tier::Hub { .. }) {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(model));
+        let count = count::count_to(bucket, store, buffer, target);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_flat_empty(picked(bucket_edges(store, *bucket, model), target));
+            assert(out@ =~= out0 + picked(bucket_edges(store, *bucket, model), target).flatten());
+        }
+        return count;
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(model));
@@ -314,7 +344,7 @@ pub(crate) fn values_to<M: Memory>(
         r is Some ==> picked(final(cursor).done(store, model), sought.0).flatten()
             == picked(old(cursor).done(store, model), sought.0).flatten(),
 ))]
-fn seek<M: Memory>(
+pub(super) fn seek<M: Memory>(
     cursor: &mut Cursor,
     store: &Store<M>,
     buffer: &[u8],
@@ -400,7 +430,12 @@ fn seek<M: Memory>(
         final(out)@ == o + picked(done + part, target).flatten(),
         r + picked(done, target).len() == picked(done + part, target).len(),
 ))]
-fn pick_chunk(bytes: &[u8], sizes: (usize, usize), target: u32, out: &mut Vec<u8>) -> usize {
+pub(super) fn pick_chunk(
+    bytes: &[u8],
+    sizes: (usize, usize),
+    target: u32,
+    out: &mut Vec<u8>,
+) -> usize {
     let (n, width) = sizes;
     #[cfg(verus_keep_ghost)]
     proof_decl! {

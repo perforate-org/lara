@@ -198,13 +198,19 @@ fn edges_read_between_two_hubs() {
 #[test]
 fn parallel_edges_without_values_counted_between_two_hubs() {
     let mut g = Graph::new();
-    let mut others: Vec<NodeId> = (0..300).map(|_| g.add_node().unwrap()).collect();
-    let [s, t] = [(); 2].map(|()| g.add_node().unwrap());
+    let mut others: Vec<NodeId> = (0..299).map(|_| g.add_node().unwrap()).collect();
+    let [s, below, t] = [(); 3].map(|()| g.add_node().unwrap());
+    others.push(below);
     others.extend((0..300).map(|_| g.add_node().unwrap()));
+    let mut third: usize = 0;
+    for _ in 0..40 {
+        g.add_edge(s, label(0), below).unwrap();
+        g.add_edge(s, label(0), others[3]).unwrap();
+        third += 1;
+    }
     let mut rng = Rng(13);
     let mut between: usize = 0;
     let mut back: usize = 0;
-    let mut third: usize = 0;
     for _ in 0..12_000 {
         let roll = rng.below(4);
         let o = others[usize::try_from(rng.below(600)).unwrap()];

@@ -269,38 +269,70 @@ impl Cursor {
         }
     }
 
-    /// Puts the next leaf's edges into the buffer, moving to the next directory first when the
-    /// cursor has read this one's.
+    /// Moves a hub's cursor past its next leaf and returns the leaf's entry, without reading
+    /// its edges; none once it has passed every leaf.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(self).wf(store, node, width, old(buffer)@),
+            old(self).bucket.head_of().tier is Hub,
+        ensures
+            final(self).wf(store, node, width, final(buffer)@),
+            final(self).bucket == old(self).bucket,
+            r is None ==> old(self).done(store, width) == bucket_edges(store, old(self).bucket, width)
+                && *final(self) == *old(self),
+            r matches Some(e) ==> {
+                &&& 0 <= final(self).left(store) < old(self).left(store)
+                &&& leaf_ok(store, e, width.size() as int)
+                &&& ENTRY * final(self).leaves <= TARGETS
+                &&& final(self).done(store, width)
+                    == old(self).done(store, width) + leaf_edges(store, e, width.size() as int)
+            },
+    ))]
+    pub(super) fn next_entry<M: Memory>(
+        &mut self,
+        store: &Store<M>,
+        buffer: &mut Vec<u8>,
+    ) -> Option<Entry> {
+        let Tier::Hub { directory: top, .. } = self.bucket.head.tier else {
+            return None;
+        };
+        if self.past_hub() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_hub_done(store, node, width, buffer@);
+            }
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let entry = self.step(store, buffer, top);
+        Some(entry)
+    }
+
+    /// Moves a hub's cursor past its next leaf, moving to the next directory first when it has
+    /// passed this one's, and returns the leaf's entry.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             old(self).wf(store, node, width, old(buffer)@),
             old(self).bucket.head_of().tier matches Tier::Hub { directory, .. } && directory == top,
             old(self).leaf < old(self).leaves || old(self).root + 1 < old(self).roots || old(self).upper + 1 < old(self).uppers,
-            values.wide(width.size() as int),
         ensures
             final(self).wf(store, node, width, final(buffer)@),
             final(self).bucket == old(self).bucket,
+            0 <= old(self).pos(store) < hub_leaves(store, top as int).len(),
+            r == hub_leaves(store, top as int)[old(self).pos(store)],
+            leaf_ok(store, r, width.size() as int),
+            final(self).pos(store) == old(self).pos(store) + 1,
+            final(self).leaf >= 1,
+            ENTRY * final(self).leaves <= TARGETS,
+            final(self).done(store, width)
+                == old(self).done(store, width) + leaf_edges(store, r, width.size() as int),
             0 <= final(self).left(store) < old(self).left(store),
-            r.len <= 1024,
-            values matches Values::Read(w) ==> VALUES + w * r.len <= BUFFER,
-            extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), r.len as int, values),
-            r.sorted <= r.len,
-            r.len - r.sorted <= TAIL_ROOM,
-            ascends(final(buffer)@, r.sorted as int),
-            old(self).floor(store) <= final(self).floor(store),
-            between(final(buffer)@, r.len as int, old(self).floor(store), final(self).floor(store)),
     ))]
-    fn next_leaf<M: Memory>(
-        &mut self,
-        store: &Store<M>,
-        buffer: &mut Vec<u8>,
-        values: Values,
-        top: u64,
-    ) -> Chunk {
+    fn step<M: Memory>(&mut self, store: &Store<M>, buffer: &mut Vec<u8>, top: u64) -> Entry {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost w = width.size() as int;
-            let ghost done = self.done(store, width);
             let ghost pos = self.pos(store);
             let ghost prev = *self;
             self.lemma_hub(store, node, width, buffer@);
@@ -339,6 +371,56 @@ impl Cursor {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(entry == hub_leaves(store, top as int)[pos]);
+            lemma_leaf_arrays(store, entry, w);
+            lemma_leaf(w, entry.sorted + entry.tail);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_runs_push(store, top as int, w, pos);
+            assert(self.pos(store) == pos + 1);
+        }
+        entry
+    }
+
+    /// Puts the next leaf's edges into the buffer, moving to the next directory first when the
+    /// cursor has read this one's.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(self).wf(store, node, width, old(buffer)@),
+            old(self).bucket.head_of().tier matches Tier::Hub { directory, .. } && directory == top,
+            old(self).leaf < old(self).leaves || old(self).root + 1 < old(self).roots || old(self).upper + 1 < old(self).uppers,
+            values.wide(width.size() as int),
+        ensures
+            final(self).wf(store, node, width, final(buffer)@),
+            final(self).bucket == old(self).bucket,
+            0 <= final(self).left(store) < old(self).left(store),
+            r.len <= 1024,
+            values matches Values::Read(w) ==> VALUES + w * r.len <= BUFFER,
+            extended(final(buffer)@, old(self).done(store, width), final(self).done(store, width), r.len as int, values),
+            r.sorted <= r.len,
+            r.len - r.sorted <= TAIL_ROOM,
+            ascends(final(buffer)@, r.sorted as int),
+            old(self).floor(store) <= final(self).floor(store),
+            between(final(buffer)@, r.len as int, old(self).floor(store), final(self).floor(store)),
+    ))]
+    fn next_leaf<M: Memory>(
+        &mut self,
+        store: &Store<M>,
+        buffer: &mut Vec<u8>,
+        values: Values,
+        top: u64,
+    ) -> Chunk {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost w = width.size() as int;
+            let ghost done = self.done(store, width);
+            let ghost pos = self.pos(store);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let entry = self.step(store, buffer, top);
+        #[cfg(verus_keep_ghost)]
+        proof! {
             lemma_leaf_arrays(store, entry, w);
             lemma_leaf(w, entry.sorted + entry.tail);
         }
