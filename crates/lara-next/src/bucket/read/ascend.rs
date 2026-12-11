@@ -98,7 +98,7 @@ proof fn lemma_runs_above<A>(runs: Seq<Seq<(u32, A)>>, pos: int, q: int, low: in
 impl Cursor {
     /// The edges a cursor has handed out begin its bucket's, and every edge of the bucket to a
     /// target below the cursor's floor is among them, as often.
-    proof fn lemma_rest<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+    pub(super) proof fn lemma_rest<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
         requires
             self.wf(store, node, width, buf),
         ensures
@@ -148,12 +148,19 @@ impl Cursor {
             old(self).floor(store) <= final(self).floor(store),
             forall|e: (u32, Seq<u8>)| #[trigger] kept(final(self).done(store, width), from as int, e)
                 == kept(old(self).done(store, width), from as int, e),
+            old(self).done(store, width).len() <= final(self).done(store, width).len(),
+            final(self).done(store, width).take(old(self).done(store, width).len() as int)
+                == old(self).done(store, width),
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),
         expect(unused_variables, reason = "only the proofs read the store")
     )]
-    fn pass_below<M: Memory>(&mut self, store: &Store<M>, buffer: &[u8], from: u32) {
+    pub(super) fn pass_below<M: Memory>(&mut self, store: &Store<M>, buffer: &[u8], from: u32) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.done(store, width).take(self.done(store, width).len() as int) =~= self.done(store, width));
+        }
         if !matches!(self.bucket.head.tier, Tier::Hub { .. }) {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -174,6 +181,9 @@ impl Cursor {
             old(self).floor(store) <= self.floor(store),
             forall|e: (u32, Seq<u8>)| #[trigger] kept(self.done(store, width), from as int, e)
                 == kept(old(self).done(store, width), from as int, e),
+            old(self).done(store, width).len() <= self.done(store, width).len(),
+            self.done(store, width).take(old(self).done(store, width).len() as int)
+                == old(self).done(store, width),
         decreases self.leaves - self.leaf,
         ))]
         while self.leaf < self.leaves.saturating_sub(1) {
@@ -192,8 +202,128 @@ impl Cursor {
             #[cfg(verus_keep_ghost)]
             proof! {
                 prev.lemma_passed(store, node, width, buffer@, from);
+                let ghost had = old(self).done(store, width).len() as int;
+                assert(self.done(store, width).take(had) =~= prev.done(store, width).take(had));
             }
         }
+    }
+
+    /// Moves a cursor through a hub past the leaves of its directory that hold edges to
+    /// `target` alone, those whose fence and the next leaf's are both `target`, and returns
+    /// how many edges they hold.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(self).wf(store, node, width, buffer@),
+            bucket_edges(store, old(self).bucket, width).len() <= u32::MAX,
+        ensures
+            final(self).wf(store, node, width, buffer@),
+            final(self).bucket == old(self).bucket,
+            0 <= final(self).left(store) <= old(self).left(store),
+            old(self).done(store, width).len() + r == final(self).done(store, width).len(),
+            final(self).done(store, width).take(old(self).done(store, width).len() as int)
+                == old(self).done(store, width),
+            forall|i: int| old(self).done(store, width).len() <= i < final(self).done(store, width).len()
+                ==> #[trigger] final(self).done(store, width)[i].0 == target,
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "only the proofs read the store")
+    )]
+    pub(super) fn pass_alone<M: Memory>(
+        &mut self,
+        store: &Store<M>,
+        buffer: &[u8],
+        target: u32,
+    ) -> usize {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.done(store, width).take(self.done(store, width).len() as int) =~= self.done(store, width));
+        }
+        let mut alone: usize = 0;
+        if !matches!(self.bucket.head.tier, Tier::Hub { .. }) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self.left(store) >= 0);
+            }
+            return alone;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_hub(store, node, width, buffer@);
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.wf(store, node, width, buffer@),
+            self.bucket == old(self).bucket,
+            self.bucket.head_of().tier is Hub,
+            bucket_edges(store, self.bucket, width).len() <= u32::MAX,
+            0 <= self.left(store) <= old(self).left(store),
+            old(self).done(store, width).len() + alone == self.done(store, width).len(),
+            self.done(store, width).take(old(self).done(store, width).len() as int)
+                == old(self).done(store, width),
+            forall|i: int| old(self).done(store, width).len() <= i < self.done(store, width).len()
+                ==> #[trigger] self.done(store, width)[i].0 == target,
+        decreases self.leaves - self.leaf,
+        ))]
+        while self.leaf < self.leaves.saturating_sub(1) {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost prev = *self;
+                let ghost ahead = Cursor { leaf: (self.leaf + 1) as u32, ..*self };
+                self.lemma_hub(store, node, width, buffer@);
+                self.lemma_entry(store, node, width, buffer@);
+                ahead.lemma_entry(store, node, width, buffer@);
+            }
+            let here = Entry::decode(le::slice(buffer, index(self.leaf) * 12, 12));
+            let next = Entry::decode(le::slice(buffer, index(self.leaf + 1) * 12, 12));
+            if here.fence != target || next.fence != target {
+                break;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                prev.lemma_alone(store, node, width, buffer@, target);
+                ahead.lemma_done_bounded(store, node, width, buffer@);
+            }
+            alone += index(here.sorted) + index(here.tail);
+            self.leaf += 1;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let ghost had = old(self).done(store, width).len() as int;
+                assert(self.done(store, width).take(had) =~= prev.done(store, width).take(had));
+                assert forall|i: int| had <= i < self.done(store, width).len()
+                    implies #[trigger] self.done(store, width)[i].0 == target by {
+                    if i < prev.done(store, width).len() {
+                        assert(self.done(store, width)[i] == prev.done(store, width)[i]);
+                    }
+                }
+            }
+        }
+        alone
+    }
+
+    /// Whether the cursor, through a hub, stands before a leaf whose fence is above `target`:
+    /// then every edge it has yet to hand out goes above `target`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            self.wf(store, node, width, buffer@),
+        ensures
+            r ==> target < self.floor(store),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "only the proofs read the store")
+    )]
+    pub(super) fn beyond<M: Memory>(&self, store: &Store<M>, buffer: &[u8], target: u32) -> bool {
+        if !matches!(self.bucket.head.tier, Tier::Hub { .. }) || self.leaf >= self.leaves {
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_entry(store, node, width, buffer@);
+            assert(hub_fences(store, self.top())[self.pos(store)] == hub_leaves(store, self.top())[self.pos(store)].fence);
+        }
+        let entry = Entry::decode(le::slice(buffer, index(self.leaf) * 12, 12));
+        entry.fence > target
     }
 }
 
@@ -201,6 +331,42 @@ impl Cursor {
 verus! {
 
 impl Cursor {
+    /// A cursor through a hub moved past a leaf of its directory whose fence and the next
+    /// leaf's are both `t`: still right, no further on, and what it has handed out grown by the
+    /// leaf's edges, all to `t`.
+    proof fn lemma_alone<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, t: u32)
+        requires
+            self.wf(store, node, width, buf),
+            self.bucket.head_of().tier is Hub,
+            self.leaf + 1 < self.leaves,
+            hub_fences(store, self.top())[self.pos(store)] == t,
+            hub_fences(store, self.top())[self.pos(store) + 1] == t,
+        ensures
+            ({
+                let next = Cursor { leaf: (self.leaf + 1) as u32, ..self };
+                let run = leaf_edges(store, hub_leaves(store, self.top())[self.pos(store)], width.size() as int);
+                &&& next.wf(store, node, width, buf)
+                &&& 0 <= next.left(store) < self.left(store)
+                &&& next.done(store, width) == self.done(store, width) + run
+                &&& forall|j: int| 0 <= j < run.len() ==> #[trigger] run[j].0 == t
+            }),
+    {
+        let next = Cursor { leaf: (self.leaf + 1) as u32, ..self };
+        self.lemma_hub(store, node, width, buf);
+        let (top, w) = (self.top(), width.size() as int);
+        let pos = self.pos(store);
+        let leaves = hub_targets(store, top, w);
+        assert(next.pos(store) == pos + 1);
+        lemma_runs_push(store, top, w, pos);
+        let run = leaf_edges(store, hub_leaves(store, top)[pos], w);
+        assert(leaf_runs(store, top, w)[pos] == run);
+        assert forall|j: int| 0 <= j < run.len() implies #[trigger] run[j].0 == t by {
+            assert(leaves[pos] == run.map_values(|x: (u32, Seq<u8>)| x.0));
+            assert(leaves[pos][j] == run[j].0);
+            assert(leaves[pos].contains(run[j].0));
+        }
+    }
+
     /// A cursor through a hub moved past a leaf of its directory that the next leaf's fence,
     /// below `from`, follows: still right, no further on, its floor that fence, and the edges it
     /// has handed out to `from` or above the same.
@@ -218,6 +384,8 @@ impl Cursor {
                 &&& self.floor(store) <= next.floor(store)
                 &&& forall|e: (u32, Seq<u8>)| #[trigger] kept(next.done(store, width), from as int, e)
                     == kept(self.done(store, width), from as int, e)
+                &&& next.done(store, width) == self.done(store, width)
+                    + leaf_edges(store, hub_leaves(store, self.top())[self.pos(store)], width.size() as int)
             }),
     {
         broadcast use vstd::seq_lib::group_to_multiset_ensures;

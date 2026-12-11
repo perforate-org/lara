@@ -72,6 +72,8 @@ impl Cursor {
             self.wf(store, node, width, buf),
         ensures
             self.done(store, width).len() <= bucket_edges(store, self.bucket, width).len(),
+            bucket_edges(store, self.bucket, width).take(self.done(store, width).len() as int)
+                == self.done(store, width),
     {
         if self.bucket.head_of().tier is Hub {
             self.lemma_hub(store, node, width, buf);
@@ -79,6 +81,11 @@ impl Cursor {
             let runs = leaf_runs(store, self.top(), w);
             assert(runs =~= hub_leaves(store, self.top()).map_values(|e: Entry| leaf_edges(store, e, w)));
             lemma_flat_prefix(runs, self.pos(store));
+            assert(bucket_edges(store, self.bucket, width).take(self.done(store, width).len() as int)
+                =~= self.done(store, width));
+        } else {
+            assert(bucket_edges(store, self.bucket, width).take(self.done(store, width).len() as int)
+                =~= self.done(store, width));
         }
     }
 
