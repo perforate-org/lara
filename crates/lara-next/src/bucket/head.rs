@@ -744,7 +744,12 @@ impl Head {
     pub(crate) fn encode(&self, slot: Slot, out: &mut [u8; FULL]) -> usize {
         let (tier, inline) = match self.tier {
             Tier::Inline { count, data } => {
-                le::put(out, NAME, le::slice(&data, 0, slot.data()));
+                // Of a known length, as in `decode`.
+                if let Slot::Full = slot {
+                    le::put(out, NAME, &data);
+                } else {
+                    le::put(out, NAME, le::slice(&data, 0, 8));
+                }
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(out@.subrange(3, slot.size()) =~= data@.take(slot.room()));
@@ -852,8 +857,43 @@ impl Head {
                 if count > slot.cap(0) {
                     return None;
                 }
-                let mut data = [0; 20];
-                le::put(&mut data, 0, le::slice(bytes, NAME, slot.data()));
+                // A copy of a known length is a few loads and stores; one of a computed length is
+                // a bulk copy, which the IC charges far more for.
+                let from = le::slice(bytes, NAME, slot.data());
+                let data = match (slot, from) {
+                    (
+                        Slot::Full,
+                        &[
+                            a0,
+                            a1,
+                            a2,
+                            a3,
+                            a4,
+                            a5,
+                            a6,
+                            a7,
+                            a8,
+                            a9,
+                            a10,
+                            a11,
+                            a12,
+                            a13,
+                            a14,
+                            a15,
+                            a16,
+                            a17,
+                            a18,
+                            a19,
+                        ],
+                    ) => [
+                        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16,
+                        a17, a18, a19,
+                    ],
+                    (Slot::Compact, &[a0, a1, a2, a3, a4, a5, a6, a7]) => [
+                        a0, a1, a2, a3, a4, a5, a6, a7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    ],
+                    _ => [0; 20],
+                };
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(data@.take(slot.room()) =~= bytes@.subrange(3, slot.size()));
@@ -863,20 +903,21 @@ impl Head {
             ARRAY if flags >> 4 == 0 => {
                 let count = le::u16_at(bytes, NAME);
                 let class = Class::of(*bytes.get(NAME + 2)?)?;
-                let mut unit = [0; 8];
-                le::put(&mut unit, 0, le::slice(bytes, NAME + 3, 5));
+                let unit = le::u40_at(bytes, NAME + 3);
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    let s = bytes@.subrange(6, 11) + seq![0u8, 0, 0];
                     assert(bytes@.subrange(3, 5).len() == 2);
                     assert(u16_bytes(u16_of(bytes@.subrange(3, 5))) == bytes@.subrange(3, 5));
-                    assert(unit@ =~= bytes@.subrange(6, 11) + seq![0u8, 0, 0]);
-                    assert(u64_bytes(u64_of(unit@)) == unit@);
-                    assert(u64_bytes(u64_of(unit@)).take(5) =~= bytes@.subrange(6, 11));
+                    assert(window(bytes@, 6, 5) =~= bytes@.subrange(6, 11));
+                    assert(s.len() == 8 && s[5] == 0 && s[6] == 0 && s[7] == 0);
+                    assert(u64_bytes(u64_of(s)) == s);
+                    assert(u64_bytes(unit).take(5) =~= bytes@.subrange(6, 11));
                 }
                 Tier::Array {
                     count,
                     class,
-                    at: le::u64_from(unit) * 16,
+                    at: unit * 16,
                 }
             }
             HUB if flags >> 4 == 0 => {
