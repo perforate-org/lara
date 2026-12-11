@@ -404,30 +404,7 @@ impl<M: Memory> Graph<M> {
         value: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<usize, Error> {
-        self.stain();
-        let tally = self.tally;
-        let start = out.len();
-        let linked = self.add_link(
-            (source, label, target),
-            value,
-            Direction::Out,
-            out,
-            Parallel::Gather,
-        );
-        match linked {
-            Ok(c) => {
-                self.count_on(tally, link_counts(Direction::Out, source, target));
-                Ok(c)
-            }
-            Err(e) => {
-                out.truncate(start);
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(out@ =~= old(out)@);
-                }
-                Err(e)
-            }
-        }
+        self.link_among((source, label, target), value, Direction::Out, out)
     }
 
     /// Adds an undirected edge between `a` and `b` carrying `value`, as
@@ -472,23 +449,58 @@ impl<M: Memory> Graph<M> {
         value: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<usize, Error> {
-        self.stain();
         #[cfg(verus_keep_ghost)]
         proof! {
             NodeId::lemma_numbered(a, b);
         }
+        self.link_among((a, label, b), value, Direction::Undirected, out)
+    }
+
+    /// Adds an edge of direction `direction` between `ends.0` and `ends.2` carrying `value`, and
+    /// appends the values of the parallel edges there were before to `out`, returning how many:
+    /// [`Self::add_edge_among`] for `Direction::Out`, [`Self::add_undirected_edge_among`] for
+    /// `Direction::Undirected`. `out` is as it was when it fails.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+            direction != Direction::In,
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            r is Ok ==> final(self).joined(old(self), (ends.0.number(), ends.1, ends.2.number(), value@), direction),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected()
+                && final(out)@ == old(out)@,
+            value@.len() != old(self).width_of(ends.1).size() ==> r == Err::<usize, Error>(Error::WrongWidth),
+            ends.0.number() >= old(self).nodes() || ends.2.number() >= old(self).nodes() ==> r is Err,
+            final(self).keeps_nodes(old(self)),
+            old(self).state(ends.0) != NodeState::Live || old(self).state(ends.2) != NodeState::Live ==> r is Err,
+            r matches Ok(c) ==> exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
+                &&& c == vs.len()
+                &&& final(out)@ == old(out)@ + vs.flatten()
+                &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == old(self).width_of(ends.1).size()
+                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
+                    == old(self).half_in(direction).count((ends.0.number(), ends.1, ends.2.number(), v))
+            },
+    ))]
+    fn link_among(
+        &mut self,
+        ends: (NodeId, Label, NodeId),
+        value: &[u8],
+        direction: Direction,
+        out: &mut Vec<u8>,
+    ) -> Result<usize, Error> {
+        self.stain();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            NodeId::lemma_numbered(ends.0, ends.2);
+        }
         let tally = self.tally;
         let start = out.len();
-        let linked = self.add_link(
-            (a, label, b),
-            value,
-            Direction::Undirected,
-            out,
-            Parallel::Gather,
-        );
+        let linked = self.add_link(ends, value, direction, out, Parallel::Gather);
         match linked {
             Ok(c) => {
-                self.count_on(tally, link_counts(Direction::Undirected, a, b));
+                self.count_on(tally, link_counts(direction, ends.0, ends.2));
                 Ok(c)
             }
             Err(e) => {
@@ -1436,7 +1448,7 @@ impl<M: Memory> Graph<M> {
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
     #[inline]
-    fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) -> u32 {
+    pub(super) fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) -> u32 {
         let left = bucket.count();
         if let Change::Remove(width) = edit.0 {
             #[cfg(verus_keep_ghost)]
