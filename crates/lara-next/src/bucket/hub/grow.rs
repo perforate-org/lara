@@ -1,6 +1,9 @@
 //! Growing a hub: inserting an edge, and the room it may take first, a leaf's tail merged,
 //! then its directory split, then a leaf appended or split.
 
+use super::join::even::even_out;
+#[cfg(verus_keep_ghost)]
+use super::join::even::*;
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{
@@ -209,14 +212,14 @@ fn insert_in_full<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost merged = *store;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
         lemma_frame_grown(&merged, &before, top0);
+        lemma_directory(store, top0, count, w, path_r(store, top0, path));
     }
     #[cfg(verus_keep_ghost)]
-    proof! {
-        lemma_directory(store, top0, count, w, path_r(store, top0, path));
+    proof_with!(Ghost(top0), Ghost(count), Ghost(before));
+    let put = put_evened(store, scratch, path, entry, edge);
+    if put {
+        return top;
     }
     if path.leaves == room(path.directory) {
         #[cfg(verus_keep_ghost)]
@@ -285,6 +288,73 @@ fn insert_in_full<M: Memory>(
         lemma_grown_twice(store, &split, &before, (t, t, top0));
     }
     top
+}
+
+/// Puts `edge` into the hub under `top` by evening out the merged, full leaf of `path` (whose
+/// entry is `entry`), where it goes, with a neighbour, unless the leaf is the last and the edge
+/// past it; returns whether it did, changing nothing if not. The hub grew from `origin` before.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(origin): Ghost<Store<M>>
+    requires
+        hub_grown(old(store), &origin, (top, top)),
+        old(store).wf(),
+        old(scratch).ready(),
+        hub_ok(old(store), top, count, edge.1@.len() as int),
+        path_ok(old(store), top, path),
+        entry == entry_in(old(store), path.directory as int, path.leaf as int),
+        entry.tail == 0,
+        entry.sorted >= leaf_cap_of(edge.1@.len() as int),
+        leaf_for(hub_fences(old(store), top), edge.0, path_pos(old(store), top, path)),
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() == old(store).spare(),
+        records_kept(final(store), old(store)),
+        final(scratch).ready(),
+        !r ==> *final(store) == *old(store),
+        r ==> hub_ok(final(store), top, count + 1, edge.1@.len() as int),
+        r ==> hub_edges(final(store), top, edge.1@.len() as int).to_multiset()
+            == hub_edges(old(store), top, edge.1@.len() as int).to_multiset().insert((edge.0, edge.1@)),
+        r ==> hub_grown(final(store), &origin, (top, top)),
+))]
+fn put_evened<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    path: Path,
+    entry: Entry,
+    edge: (u32, &[u8]),
+) -> bool {
+    let (target, value) = edge;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost before = *store;
+        lemma_full_leaf(&before, (top, count, value@.len() as int), path, entry);
+    }
+    if path.leaf + 1 == path.leaves
+        && target > word(store, entry.leaf + u64::from(entry.sorted - 1) * 4)
+    {
+        return false;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(top), Ghost(count));
+    let evened = even_out(store, scratch, (path, entry), target, value.len());
+    let Some((p, mut e)) = evened else {
+        return false;
+    };
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost even = *store;
+        lemma_frame_grown(&even, &before, top);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(top), Ghost(count));
+    put_in_tail(store, scratch, p, &mut e, edge);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_grown_twice(store, &even, &before, (top, top, top));
+        lemma_grown_twice(store, &before, &origin, (top, top, top));
+    }
+    true
 }
 
 /// How many entries the directory at `directory` has room for: a page's worth, or a nook's.
