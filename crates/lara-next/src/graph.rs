@@ -1499,10 +1499,6 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(direction));
         let gathered = self.gather(ends, (found_out, found_in), values, parallel);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(values@.subrange(0, old(values)@.len() as int) =~= old(values)@);
-        }
         self.reach(label)?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -1583,6 +1579,8 @@ impl<M: Memory> Graph<M> {
             self.found_ok(ends.2.number() as int, Key::of(ends.1, direction.opposite_of()), found.1),
         ensures
             parallel is Skip ==> r == 0 && final(values)@ == old(values)@,
+            final(values)@.len() >= old(values)@.len(),
+            final(values)@.subrange(0, old(values)@.len() as int) == old(values)@,
             parallel is Gather ==> exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
                 &&& r == vs.len()
                 &&& final(values)@ == old(values)@ + vs.flatten()
@@ -1612,7 +1610,12 @@ impl<M: Memory> Graph<M> {
                 };
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(ends), Ghost(direction));
-                self.between_on(ends.1, side, values)
+                let count = self.between_on(ends.1, side, values);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(values@.subrange(0, old(values)@.len() as int) =~= old(values)@);
+                }
+                count
             }
         }
     }
