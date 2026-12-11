@@ -10,7 +10,7 @@ use super::remove::lemma_kept_all;
 use super::{Change, Graph};
 use crate::bucket::read::pick;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::read::pick::{laid, lemma_laid, lemma_picked_count, picked};
+use crate::bucket::read::pick::{lemma_picked_count, picked};
 use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::error::Error;
@@ -395,43 +395,15 @@ impl<M: Memory> Graph<M> {
             let ghost out0 = out@;
         }
         let mut buffer = self.buffer.take();
-        let count = if width == 0 {
-            let mut marks = Vec::new();
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model));
-            pick::values_to(
-                &bucket,
-                &self.store,
-                &mut buffer,
-                (other.index(), width),
-                &mut marks,
-            );
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_laid(vs, 0);
-                assert(marks@ =~= laid(vs));
-            }
-            marks.len()
-        } else {
-            let before = out.len();
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model));
-            pick::values_to(
-                &bucket,
-                &self.store,
-                &mut buffer,
-                (other.index(), width),
-                out,
-            );
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_laid(vs, width as int);
-                assert(out@.len() - before == vs.len() * width);
-                assert((vs.len() * width) / (width as int) == vs.len()) by (nonlinear_arith)
-                    requires width > 0;
-            }
-            (out.len() - before) / width
-        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n), Ghost(model));
+        let count = pick::values_to(
+            &bucket,
+            &self.store,
+            &mut buffer,
+            (other.index(), width),
+            out,
+        );
         self.buffer.put(buffer);
         #[cfg(verus_keep_ghost)]
         proof! {
