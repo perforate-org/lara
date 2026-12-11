@@ -32,11 +32,22 @@ verus! {
 
 impl<M: Memory> Graph<M> {
     /// The edges of direction `d`: the undirected ones for `Undirected`, else the directed ones.
-    spec fn half_in(&self, d: Direction) -> Multiset<(u32, Label, u32, Seq<u8>)> {
+    pub(super) open spec fn half_in(&self, d: Direction) -> Multiset<(u32, Label, u32, Seq<u8>)> {
         if d == Direction::Undirected {
             self.undirected()
         } else {
             self.edges()
+        }
+    }
+
+    /// `side` is a bucket where the edges of direction `d` from `ends.0` to `ends.2` are, with the
+    /// node to look for there, or `None` and an end lacks a bucket of the label for them.
+    pub(super) open spec fn sided(&self, ends: (NodeId, Label, NodeId), d: Direction, side: Option<(Bucket, NodeId)>) -> bool {
+        match side {
+            Some((b, other)) => on_side(&self.store, self.heads@, (ends.0.number() as int, ends.2.number() as int),
+                (Key::of(ends.1, d), Key::of(ends.1, d.opposite_of())), b, other.number() as int),
+            None => !has_key(self.heads@, ends.0.number() as int, Key::of(ends.1, d))
+                || !has_key(self.heads@, ends.2.number() as int, Key::of(ends.1, d.opposite_of())),
         }
     }
 
@@ -368,15 +379,44 @@ impl<M: Memory> Graph<M> {
             },
     ))]
     fn between_in(&self, ends: (NodeId, Label, NodeId), d: Direction, out: &mut Vec<u8>) -> usize {
-        let (source, label, target) = ends;
+        let side = self.smaller_side(ends.0, ends.1, ends.2, d);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(ends), Ghost(d));
+        self.between_on(ends.1, side, out)
+    }
+
+    /// The edges of direction `d` between `ends.0` and `ends.2`, as [`Self::edges_between`]
+    /// gives them, read at `side`: a bucket of one end and the other end to look for there, or
+    /// `None` when an end lacks a bucket of the label.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(ends): Ghost<(NodeId, Label, NodeId)>, Ghost(d): Ghost<Direction>
+        requires
+            self.inv(),
+            d != Direction::In,
+            ends.1 == label,
+            self.sided(ends, d, side),
+        ensures
+            exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
+                &&& r == vs.len()
+                &&& final(out)@ == old(out)@ + vs.flatten()
+                &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == self.width_of(ends.1).size()
+                &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
+                    == self.half_in(d).count((ends.0.number(), ends.1, ends.2.number(), v))
+            },
+    ))]
+    pub(super) fn between_on(
+        &self,
+        label: Label,
+        side: Option<(Bucket, NodeId)>,
+        out: &mut Vec<u8>,
+    ) -> usize {
         let width = self.labels.width(label).len();
-        let Some((bucket, other)) = self.smaller_side(source, label, target, d) else {
+        let Some((bucket, other)) = side else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let vs = Seq::<Seq<u8>>::empty();
                 assert(out@ =~= old(out)@ + vs.flatten());
                 assert forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
-                    == self.half_in(d).count((source.number(), label, target.number(), v)) by {
+                    == self.half_in(d).count((ends.0.number(), label, ends.2.number(), v)) by {
                     broadcast use vstd::multiset::group_multiset_axioms;
                     broadcast use vstd::seq_lib::group_to_multiset_ensures;
                     assert(vs.to_multiset().len() == 0);
@@ -411,7 +451,7 @@ impl<M: Memory> Graph<M> {
             assert(out@ =~= out0 + vs.flatten());
             lemma_picked_count(bucket.edges_in(&self.store, model), other.number());
             assert forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
-                == self.half_in(d).count((source.number(), label, target.number(), v)) by {
+                == self.half_in(d).count((ends.0.number(), label, ends.2.number(), v)) by {
                 self.lemma_side_count(ends, d, (bucket, other), v);
             }
         }
