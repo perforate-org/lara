@@ -13,17 +13,22 @@ use core::cell::Cell;
 
 /// A memory that refuses to grow past `cap` pages.
 #[derive(Clone)]
-struct Capped {
+pub(crate) struct Capped {
     inner: HeapMemory,
     cap: alloc::rc::Rc<Cell<u64>>,
 }
 
 impl Capped {
-    fn new(cap: u64) -> Self {
+    pub(crate) fn new(cap: u64) -> Self {
         Self {
             inner: HeapMemory::new(),
             cap: alloc::rc::Rc::new(Cell::new(cap)),
         }
+    }
+
+    /// Lets the memory grow to `cap` pages from now on.
+    pub(crate) fn raise(&self, cap: u64) {
+        self.cap.set(cap);
     }
 }
 

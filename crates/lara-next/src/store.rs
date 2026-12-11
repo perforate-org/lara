@@ -62,7 +62,7 @@ mod pages;
 mod slabs;
 mod span;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

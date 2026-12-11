@@ -18,7 +18,6 @@ use crate::labels::Labels;
 use crate::record::{Record, rank};
 #[cfg(verus_keep_ghost)]
 use crate::record::{lemma_rank_unique, made_as, places, rank_of, room_of};
-use crate::store::MAX_PAGES;
 #[cfg(verus_keep_ghost)]
 use batch::lemma_grown;
 
@@ -41,6 +40,7 @@ mod loaded;
 mod order;
 mod run;
 mod sort;
+mod undo;
 use sort::sorted_halves;
 #[cfg(verus_keep_ghost)]
 mod total;
@@ -496,47 +496,36 @@ impl<M: Memory> Graph<M> {
                 assert(self.half_ok(sorted@[k].seen()));
             }
         }
-        let pages = self.plan(&sorted)?;
-        if pages > MAX_PAGES {
-            return Err(BatchError::new(edges.len(), Error::AddressSpaceExhausted));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost before = *self;
-        }
-        let ensured = self.store.ensure(pages);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_grown(&self.store, &before.store, &self.labels, self.heads@);
-            lemma_rise_same(&self.store, &before.store, self.spills@, &self.postings);
-            let ghost wo = half(&before.store, &before.labels, before.heads@, Direction::Out);
-            lemma_ends_same(wo);
-            lemma_alive(&self.store, &before.store, &self.labels, self.heads@, wo);
-            lemma_undirected_kept(&self.store, &before.store, half(&before.store, &before.labels, before.heads@, Direction::Undirected));
-            assert forall|n: NodeId| n.number() < g0.nodes() implies #[trigger] self.state(n) == g0.state(n)
-                && self.labels_of(n) == g0.labels_of(n) by {
-                assert(self.store.record_bytes(n.number() as int) == before.store.record_bytes(n.number() as int));
-                assert(before.state(n) == g0.state(n) && before.labels_of(n) == g0.labels_of(n));
-            }
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|l: Label| #[trigger] self.width_of(l) == g0.width_of(l) by {
-                assert(g1.width_of(l) == g0.width_of(l));
-            }
-        }
-        if let Err(error) = ensured {
-            return Err(BatchError::new(edges.len(), error));
-        }
+        self.plan(&sorted)?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost grown = *self;
-            self.lemma_planned_kept(&before, s);
+            assert forall|l: Label| #[trigger] self.width_of(l) == g0.width_of(l) by {
+                assert(g1.width_of(l) == g0.width_of(l));
+            }
+            self.lemma_planned_kept(&grown, s);
             assert forall|k: int| 0 <= k < sorted@.len() implies #[trigger] self.half_ok(sorted@[k].seen()) by {
                 assert(s[k] == sorted@[k].seen());
             }
         }
-        self.load_runs(&sorted);
+        let loaded = self.load_runs(&sorted);
+        if let Err(error) = loaded {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                broadcast use vstd::multiset::group_multiset_axioms;
+                let none = Seq::<Seen>::empty();
+                let no = edges@.take(0);
+                assert forall|d: Direction| #[trigger] half(&self.store, &self.labels, self.heads@, d)
+                    == half(&grown.store, &grown.labels, grown.heads@, d).add(total(none, |v: Seen| gain(v, d))) by {
+                    assert(total(none, |v: Seen| gain(v, d)) == Multiset::<Link>::empty());
+                }
+                assert(g0.halves_of(no) =~= none);
+                self.lemma_loaded(&grown, &g0, none, no);
+                g0.lemma_added_same(old(self), no);
+            }
+            self.retally(tally);
+            return Err(BatchError::new(edges.len(), error));
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_loaded(&grown, &g0, s, edges@);
@@ -1091,20 +1080,23 @@ impl<M: Memory> Graph<M> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
-    /// Loads `sorted`, which [`Self::plan`] planned, run by run.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
+    /// Loads `sorted`, which [`Self::plan`] planned, run by run, growing the memory before each
+    /// run by what it may take. When the memory cannot grow, the runs loaded so far are taken
+    /// out again and the halves are as they were.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).kept_from(old(self)),
             in_order(seen_all(sorted@)),
             forall|k: int| 0 <= k < sorted@.len() ==> #[trigger] old(self).half_ok(sorted@[k].seen()),
             old(self).planned(seen_all(sorted@), old(self).need(seen_all(sorted@), 0)),
-            old(self).store.spare() >= old(self).need(seen_all(sorted@), 0),
         ensures
             final(self).kept_from(old(self)),
-            forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
+            r is Ok ==> forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
                 == half(&old(self).store, &old(self).labels, old(self).heads@, d).add(total(seen_all(sorted@), |v: Seen| gain(v, d))),
+            r is Err ==> forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
+                == half(&old(self).store, &old(self).labels, old(self).heads@, d),
     ))]
-    fn load_runs(&mut self, sorted: &[Half<'_>]) {
+    fn load_runs(&mut self, sorted: &[Half<'_>]) -> Result<(), Error> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = seen_all(sorted@);
@@ -1120,6 +1112,7 @@ impl<M: Memory> Graph<M> {
                 len == sorted@.len(),
                 in_order(s),
                 g0.kept_from(&g0),
+                g0 == *old(self),
                 forall|k: int| 0 <= k < len ==> #[trigger] g0.half_ok(sorted@[k].seen()),
                 g0.planned(s, g0.need(s, 0)),
                 self.kept_from(&g0),
@@ -1130,16 +1123,30 @@ impl<M: Memory> Graph<M> {
                 forall|p: int| at <= p < len ==> !has_key(self.heads@, (#[trigger] s[p]).0 as int, s[p].1),
                 forall|m: u32| m < self.store.nodes() && #[trigger] runs_before(s, len, m) - runs_before(s, at as int, m) > 0
                     ==> runs_before(s, len, m) - runs_before(s, at as int, m) <= room_of(self.store.record_bytes(m as int)),
-                self.store.spare() >= g0.need(s, at as int),
             decreases len - at,
         ))]
         while at < sorted.len() {
             let end = run_end(sorted, at);
             #[cfg(verus_keep_ghost)]
             proof_decl! {
+                let ghost pre = *self;
+                lemma_run(s, at as int, end as int);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(g0));
+            let grown = self.grow_or_undo(sorted, (at, end));
+            grown?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|m: u32| m < self.store.nodes() && #[trigger] runs_before(s, len, m) - runs_before(s, at as int, m) > 0
+                    implies runs_before(s, len, m) - runs_before(s, at as int, m) <= room_of(self.store.record_bytes(m as int)) by {
+                    assert(self.store.record_bytes(m as int) == pre.store.record_bytes(m as int));
+                }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
                 let ghost before = *self;
                 let ghost n0 = s[at as int].0;
-                lemma_run(s, at as int, end as int);
                 g0.lemma_need_run(s, at as int, end as int);
                 g0.lemma_need_nonneg(s, end as int);
                 lemma_runs_rise(s, end as int, len, n0);
@@ -1185,5 +1192,6 @@ impl<M: Memory> Graph<M> {
         proof! {
             assert(s.take(len) =~= s);
         }
+        Ok(())
     }
 }
