@@ -18,6 +18,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use lemma_aligned_end;
+
 /// Removing entry `l` of sequence `r` removes it from the flattening at `r`'s start plus `l`.
 pub(in crate::bucket) proof fn lemma_flat_remove<A>(ts: Seq<Seq<A>>, r: int, l: int)
     requires
@@ -446,10 +448,10 @@ pub(super) proof fn lemma_leaves_joined<M>(after: &Store<M>, copied: &Store<M>, 
     assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(pages, a as int)
         implies after.owned()[a] == before.owned()[a] by {
         assert(pages[leaf_at(before, top, pos)] == e0.leaf);
-        if e0.leaf <= a < e0.leaf + PAGE {
+        if e0.leaf <= a < page_end(e0.leaf as int) {
             assert(in_pages(pages, a as int));
         }
-        if d <= a < d + PAGE {
+        if d <= a < page_end(d) {
             assert(pages[dir_at(before, top, path_r(before, top, path))] == d);
             assert(in_pages(pages, a as int));
         }

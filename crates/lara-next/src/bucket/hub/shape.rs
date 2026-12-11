@@ -20,6 +20,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use lemma_aligned_end;
+
 /// The flattening of sequences after another's: the first's, then the second's.
 pub(in crate::bucket) proof fn lemma_flat_concat<A>(a: Seq<Seq<A>>, b: Seq<Seq<A>>)
     ensures
@@ -116,7 +118,7 @@ pub(in crate::bucket) proof fn lemma_flat_insert_multiset<A>(s: Seq<Seq<A>>, p: 
 /// `after` holds the graph's bytes `before` holds, changed only in the page at `p`.
 pub(in crate::bucket) open spec fn only_page<M>(after: &Store<M>, before: &Store<M>, p: int) -> bool {
     &&& after.owned().dom() == before.owned().dom()
-    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(p <= a < p + BODY)
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(p <= a < body_end(p))
         ==> after.owned()[a] == before.owned()[a]
 }
 
@@ -605,7 +607,8 @@ pub(in crate::bucket) open spec fn hub_grown<M>(after: &Store<M>, before: &Store
 
 /// None of the graph's bytes `before` holds are in the page at `p`.
 pub(in crate::bucket) open spec fn fresh_off<M>(before: &Store<M>, p: int) -> bool {
-    forall|a: nat| p <= a < p + PAGE ==> !#[trigger] before.owned().contains_key(a)
+    &&& p % PAGE as int == 0
+    &&& forall|a: nat| p <= a < p + PAGE ==> !#[trigger] before.owned().contains_key(a)
 }
 
 /// A page `before` held is kept in `mid` by [`fresh_page`].
@@ -638,10 +641,10 @@ pub(in crate::bucket) proof fn lemma_kept_twice<M>(after: &Store<M>, mid: &Store
     ensures
         page_kept(after, before, p, Set::empty()),
 {
-    assert forall|a: nat| p <= a < p + PAGE && before.owned().contains_key(a) implies #[trigger] after.owned().contains_key(a) by {
+    assert forall|a: nat| p <= a < page_end(p) && before.owned().contains_key(a) implies #[trigger] after.owned().contains_key(a) by {
         assert(mid.owned().contains_key(a));
     }
-    assert forall|a: nat| p <= a < p + BODY && !Set::<nat>::empty().contains(a)
+    assert forall|a: nat| p <= a < body_end(p) && !Set::<nat>::empty().contains(a)
         implies #[trigger] after.owned()[a] == before.owned()[a] by {
         assert(mid.owned()[a] == before.owned()[a]);
     }
@@ -673,7 +676,7 @@ pub(in crate::bucket) proof fn lemma_other_page<M>(after: &Store<M>, mid: &Store
 /// that `before` did not are in the page at `fresh`.
 pub(in crate::bucket) open spec fn kept_off<M>(after: &Store<M>, before: &Store<M>, d: int, fresh: int) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a)
-    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < d + PAGE)
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < page_end(d))
         ==> after.owned()[a] == before.owned()[a]
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) ==> fresh <= a < fresh + PAGE
 }
@@ -694,8 +697,8 @@ pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Stor
     let (k, j) = at;
     assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(pages, a as int)
         implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
-        if pages[k] <= a < pages[k] + PAGE {
-            assert(pages[k] <= a < pages[k] + PAGE);
+        if pages[k] <= a < page_end(pages[k]) {
+            assert(pages[k] <= a < page_end(pages[k]));
         }
     }
     assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
@@ -715,6 +718,17 @@ pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Stor
     }
 }
 
+/// A page of a hub that grew was the hub's before, or held nothing.
+pub(in crate::bucket) proof fn lemma_grown_page<M>(after: &Store<M>, before: &Store<M>, tops: (int, int), i: int)
+    requires
+        hub_grown(after, before, tops),
+        0 <= i < hub_pages(after, tops.0).len(),
+    ensures
+        hub_pages(before, tops.1).contains(hub_pages(after, tops.0)[i]) || fresh_off(before, hub_pages(after, tops.0)[i]),
+{
+    reveal(hub_grown);
+}
+
 /// A hub that grew twice grew.
 #[verifier::spinoff_prover]
 pub(in crate::bucket) proof fn lemma_grown_twice<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int))
@@ -729,11 +743,12 @@ pub(in crate::bucket) proof fn lemma_grown_twice<M>(after: &Store<M>, mid: &Stor
         implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
         assert(mid.owned().contains_key(a));
         if in_pages(p1, a as int) {
-            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < p1[i] + PAGE;
+            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < page_end(p1[i]);
             if p0.contains(p1[i]) {
                 let k = choose|k: int| 0 <= k < p0.len() && p0[k] == p1[i];
-                assert(p0[k] <= a < p0[k] + PAGE);
+                assert(p0[k] <= a < page_end(p0[k]));
             } else {
+                lemma_grown_page(mid, before, (tops.1, tops.2), i);
                 assert(fresh_off(before, p1[i]));
             }
         }
@@ -744,7 +759,7 @@ pub(in crate::bucket) proof fn lemma_grown_twice<M>(after: &Store<M>, mid: &Stor
     assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         implies in_pages(p2, a as int) by {
         if mid.owned().contains_key(a) {
-            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < p1[i] + PAGE;
+            let i = choose|i: int| 0 <= i < p1.len() && #[trigger] p1[i] <= a < page_end(p1[i]);
             assert(p2.contains(p1[i]));
             let k = choose|k: int| 0 <= k < p2.len() && p2[k] == p1[i];
             assert(p2[k] <= a < p2[k] + PAGE);
@@ -1330,8 +1345,10 @@ pub(super) proof fn lemma_split_kept_off<M>(after: &Store<M>, rewritten: &Store<
     lemma_entry_place(d, l);
     lemma_entry_in_fits(before, d, l);
     lemma_entry(e1);
+    lemma_directory(before, hub.0, hub.1, hub.2, path_r(before, hub.0, path));
+    assert(page_end(d) == d + PAGE);
     assert(rewritten.owned().dom() =~= mid.owned().dom());
-    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < d + PAGE)
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < page_end(d))
         implies after.owned()[a] == before.owned()[a] by {
         assert(rewritten.owned()[a] == mid.owned()[a]);
     }

@@ -601,23 +601,27 @@ pub(in crate::bucket) proof fn lemma_entry(e: Entry)
 /// `after` holds the bytes `before` holds in the body of the page at `p`, but those in `skip`,
 /// and still has the rest of the page's.
 pub(in crate::bucket) open spec fn page_kept<M>(after: &Store<M>, before: &Store<M>, p: int, skip: Set<nat>) -> bool {
-    &&& forall|a: nat| p <= a < p + PAGE && before.owned().contains_key(a) ==> #[trigger] after.owned().contains_key(a)
-    &&& forall|a: nat| p <= a < p + BODY && !skip.contains(a) ==> #[trigger] after.owned()[a] == before.owned()[a]
+    &&& forall|a: nat| p <= a < page_end(p) && before.owned().contains_key(a) ==> #[trigger] after.owned().contains_key(a)
+    &&& forall|a: nat| p <= a < body_end(p) && !skip.contains(a) ==> #[trigger] after.owned()[a] == before.owned()[a]
 }
 
 /// A page all of whose bytes lie in a set whose bytes are kept is kept.
 pub(in crate::bucket) proof fn lemma_set_kept<M>(after: &Store<M>, before: &Store<M>, set: Set<nat>, p: int)
     requires
         forall|x: nat| #[trigger] set.contains(x) ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
-        forall|a: nat| p <= a < p + PAGE ==> #[trigger] set.contains(a),
+        forall|a: nat| p <= a < page_end(p) ==> #[trigger] set.contains(a),
     ensures
         page_kept(after, before, p, Set::empty()),
 {
+    assert forall|a: nat| p <= a < page_end(p) && before.owned().contains_key(a) implies #[trigger] after.owned().contains_key(a) by {
+        assert(set.contains(a));
+    }
     assert forall|a: nat|
         #![trigger after.owned().dom().contains(a)]
         #![trigger after.owned()[a]]
-        p <= a < p + PAGE && !Set::<nat>::empty().contains(a)
+        p <= a < body_end(p) && !Set::<nat>::empty().contains(a)
         implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+        lemma_body_within(p);
         assert(set.contains(a));
         assert(after.owned().contains_key(a));
     }
@@ -963,9 +967,38 @@ pub(super) proof fn lemma_leaf_rewrite<M>(after: &Store<M>, before: &Store<M>, h
     assert(tables(before, top)[r][0] == entry_in(before, path.directory as int, 0));
 }
 
-/// Whether `a` is in one of the pages at `pages`.
+/// Where the page holding `p` ends: a hub page's own end, or for a small hub's directory at the
+/// end of a leaf's page, that page's.
+pub(in crate::bucket) open spec fn page_end(p: int) -> int {
+    p - p % (PAGE as int) + PAGE
+}
+
+/// Where the bytes a write to the hub page at `p` may change end: past its body when it is
+/// aligned, else at the end of its page.
+pub(in crate::bucket) open spec fn body_end(p: int) -> int {
+    if p % PAGE as int == 0 { p + BODY } else { page_end(p) }
+}
+
+/// An aligned page ends a page past its start, and its body [`BODY`] past it.
+pub(in crate::bucket) broadcast proof fn lemma_aligned_end(p: int)
+    requires
+        p % PAGE as int == 0,
+    ensures
+        #[trigger] page_end(p) == p + PAGE,
+        #[trigger] body_end(p) == p + BODY,
+{
+}
+
+/// A hub page's body ends no later than its page.
+pub(in crate::bucket) broadcast proof fn lemma_body_within(p: int)
+    ensures
+        #[trigger] body_end(p) <= page_end(p),
+{
+}
+
+/// Whether `a` is in one of the pages at `pages`, from each to the end of its page.
 pub(in crate::bucket) open spec fn in_pages(pages: Seq<int>, a: int) -> bool {
-    exists|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= a < pages[i] + PAGE
+    exists|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= a < page_end(pages[i])
 }
 
 /// `after` holds the graph's bytes `before` holds, as they were outside the hub's pages.

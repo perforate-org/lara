@@ -15,6 +15,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use lemma_aligned_end;
+
 /// The fences of `t` ascend.
 pub(in crate::bucket) open spec fn entries_ascend(t: Seq<Entry>) -> bool {
     forall|a: int, b: int| 0 <= a <= b < t.len() ==> #[trigger] t[a].fence <= #[trigger] t[b].fence
