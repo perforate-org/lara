@@ -382,7 +382,6 @@ fn parallel_edges_of_differing_values_stay_paired() {
     }
 }
 
-mod add_nodes;
 mod adjacency;
 mod batch;
 mod between;

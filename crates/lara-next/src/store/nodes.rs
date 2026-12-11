@@ -10,7 +10,7 @@
 //!
 //! Checked by Verus (`just verus-next`): `Nodes::wf` says the table holds the token of the root,
 //! of each table page and of each node page, the root and table pages list what the heap copy
-//! does, and there are as many node pages as the nodes need. [`Nodes::add`] keeps it.
+//! does, and there are as many node pages as the nodes need. [`Nodes::add_run`] keeps it.
 
 use super::bytes::Bytes;
 use super::claims::Claims;
@@ -193,7 +193,7 @@ impl Nodes {
     {
     }
 
-    /// Pages [`Nodes::add`] takes: a node page when the last is full, and a table page too when
+    /// Pages [`Nodes::add_run`] takes: a node page when the last is full, and a table page too when
     /// the last table page is.
     pub(crate) closed spec fn spec_needs(&self) -> nat {
         if self.count == self.pages@.len() * PER_PAGE {
@@ -354,7 +354,7 @@ impl Nodes {
         self.count
     }
 
-    /// Pages [`Nodes::add`] takes.
+    /// Pages [`Nodes::add_run`] takes.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.bounded(),
