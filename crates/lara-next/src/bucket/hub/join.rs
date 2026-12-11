@@ -2,6 +2,9 @@
 //! go after the first's, whose tail is merged first, the directory stops listing the second,
 //! and its page goes back to the store.
 
+pub(super) mod even;
+#[cfg(verus_keep_ghost)]
+mod evened;
 use super::gather;
 #[cfg(verus_keep_ghost)]
 use super::joined::*;
@@ -259,6 +262,7 @@ impl Bucket {
     /// Joins the leaf of a hub bucket where the edge `hint.1` was removed, once removals left it
     /// at most a quarter full, with the leaf before or after it in its directory, when the two
     /// hold at most half a leaf, or it is empty.
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
         requires
             old(store).wf(),

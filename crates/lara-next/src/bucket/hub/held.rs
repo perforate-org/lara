@@ -459,6 +459,11 @@ pub(in crate::bucket) proof fn lemma_hub_frame<M>(after: &Store<M>, before: &Sto
             assert(hub_set(before, head).contains(a));
             lemma_hub_owned(before, head, width);
         }
+        assert(top >= 0 && top as nat == top);
+        assert forall|a: nat| top as nat <= a < top as nat + 4 implies #[trigger] before.owned().contains_key(a)
+            && after.owned()[a] == before.owned()[a] by {
+            assert(top <= a < top + 4);
+        }
         crate::record::lemma_kept(after.owned(), before.owned(), top as nat, 4);
         assert(word_of(after, top) == word_of(before, top));
     }
