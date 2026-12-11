@@ -279,10 +279,10 @@ pub(crate) fn visit_ascending<M: Memory, B>(
         assert(targets(log@) =~= Seq::<u32>::empty());
     }
     let mut merged: Vec<u8> = Vec::new();
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(node), Ghost(model), Tracked(log));
-    let quick = visit_array(bucket, store, buffer, sizes, f);
-    if let Quick::Read(r) = quick {
+    if let Tier::Array { .. } = bucket.head.tier {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(model), Tracked(log));
+        let r = visit_array(bucket, store, buffer, sizes, f);
         return r;
     }
     #[cfg(verus_keep_ghost)]
@@ -440,19 +440,18 @@ pub(crate) fn visit_inline<M: Memory, B>(
     Quick::Read(r)
 }
 
-/// [`visit_ascending`] for an array, read whole into the read buffer with no cursor; leaves
-/// any other bucket, and `log`, alone.
+/// [`visit_ascending`] for an array, read whole into the read buffer with no cursor.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
     requires
         store.wf(),
         bucket.ok(store, node, model),
+        bucket.head_of().tier is Array,
         sizes.0 == model.size(),
         old(log)@.len() == 0,
         forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
     ensures
-        r matches Quick::Read(x) ==> rising_from(final(log)@, bucket.edges_in(store, model), sizes.1 as int, x is Some),
-        r is Elsewhere ==> final(log)@ == old(log)@,
+        rising_from(final(log)@, bucket.edges_in(store, model), sizes.1 as int, r is Some),
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
 ))]
 fn visit_array<M: Memory, B>(
@@ -461,9 +460,9 @@ fn visit_array<M: Memory, B>(
     buffer: &mut Vec<u8>,
     sizes: (usize, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> Quick<B> {
+) -> Option<B> {
     let Tier::Array { count, class, at } = bucket.head.tier else {
-        return Quick::Elsewhere;
+        return None;
     };
     let width = sizes.0;
     #[cfg(verus_keep_ghost)]
@@ -484,16 +483,11 @@ fn visit_array<M: Memory, B>(
     if buffer.len() != BUFFER {
         buffer.resize(BUFFER, 0);
     }
-    read_run(
-        store,
-        (at, array::values_of(class, at, width)),
-        n,
-        Values::Read(width),
-        buffer,
-    );
+    let values_at = array::values_of(class, at, width);
+    read_run(store, (at, values_at), n, Values::Read(width), buffer);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_run_read(store, buffer@, arrays_of(bucket.head_of(), w), arrays_of(bucket.head_of(), w).1 as u64, n as int, w, Values::Read(width));
+        lemma_run_read(store, buffer@, arrays_of(bucket.head_of(), w), values_at, n as int, w, Values::Read(width));
         assert(VALUES + width * n <= BUFFER);
         lemma_whole_chunk(buffer@, edges, Values::Read(width));
     }
@@ -510,7 +504,7 @@ fn visit_array<M: Memory, B>(
     proof! {
         bucket.lemma_model(store, node, model);
     }
-    Quick::Read(r)
+    r
 }
 
 /// Calls `f` with each of the chunk's edges in the read buffer to `from` or above, in ascending
