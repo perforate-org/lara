@@ -233,6 +233,12 @@ impl<M: Memory> Graph<M> {
                 let ghost model = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
                 self.lemma_bucket_of(n, key);
             }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(model), Tracked(log));
+            let quick = ascend::visit_inline(&bucket, &self.store, (width, from.index()), &mut f);
+            if let ascend::Quick::Read(r) = quick {
+                return r;
+            }
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(model), Tracked(log));

@@ -8,7 +8,7 @@
 
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::{Chunk, Cursor, TARGETS, VALUES, Values};
+use super::{BUFFER, Chunk, Cursor, TARGETS, VALUES, Values, read_run};
 use crate::bucket::hub::Entry;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::hub::lemma_order_below;
@@ -19,7 +19,7 @@ use crate::bucket::merge::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::bucket::model::lemma_values_wide;
-use crate::bucket::{Bucket, TAIL_ROOM, Tier, index};
+use crate::bucket::{Bucket, TAIL_ROOM, Tier, array, index};
 use crate::edge::NodeId;
 use crate::store::Store;
 use crate::store::le;
@@ -280,6 +280,12 @@ pub(crate) fn visit_ascending<M: Memory, B>(
     }
     let mut merged: Vec<u8> = Vec::new();
     #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(node), Ghost(model), Tracked(log));
+    let quick = visit_array(bucket, store, buffer, sizes, f);
+    if let Quick::Read(r) = quick {
+        return r;
+    }
+    #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(model));
     let mut cursor = Cursor::new(*bucket, store, buffer);
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -348,6 +354,163 @@ pub(crate) fn visit_ascending<M: Memory, B>(
         cursor.lemma_rest(store, node, model, buffer@);
     }
     None
+}
+
+/// What [`visit_inline`] did: read an inline bucket, the head holding its edges, or left a
+/// bucket whose edges lie in the graph's bytes to [`visit_ascending`].
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Quick<B> {
+    /// The bucket was inline; the break value, if `f` broke.
+    Read(Option<B>),
+    /// The bucket's edges lie elsewhere: an array's or a hub's.
+    Elsewhere,
+}
+
+/// [`visit_ascending`] for an inline bucket, straight from its head with no read buffer;
+/// leaves any other bucket, and `log`, alone.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+    requires
+        store.wf(),
+        bucket.ok(store, node, model),
+        sizes.0 == model.size(),
+        old(log)@.len() == 0,
+        forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
+    ensures
+        r matches Quick::Read(x) ==> rising_from(final(log)@, bucket.edges_in(store, model), sizes.1 as int, x is Some),
+        r is Elsewhere ==> final(log)@ == old(log)@,
+        forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(unused_variables, reason = "only the proofs read the store")
+)]
+pub(crate) fn visit_inline<M: Memory, B>(
+    bucket: &Bucket,
+    store: &Store<M>,
+    sizes: (usize, u32),
+    f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+) -> Quick<B> {
+    let Tier::Inline { count, data } = bucket.head.tier else {
+        return Quick::Elsewhere;
+    };
+    let width = sizes.0;
+    let n = usize::from(count);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        bucket.lemma_model(store, node, model);
+        lemma_values_wide(store, node, *bucket, model);
+    }
+    let at = bucket.slot().cap_bytes(width);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost slot = bucket.place_of().slot_of();
+        let ghost w = width as int;
+        bucket.head_of().lemma_inline(slot, model);
+        slot.lemma_room(n as int, w);
+        let ghost edges = bucket.edges_of(model);
+        assert(n * w <= 20) by (nonlinear_arith)
+            requires n * (4 + w) <= 20, 0 <= w;
+    }
+    let words = le::slice(&data, 0, n * 4);
+    let values = le::slice(&data, at, n * width);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        assert(edges.len() == n);
+        assert forall|k: int| 0 <= k < n implies #[trigger] edges[k]
+            == (key_of(words@, k), values@.subrange(w * k, w * k + w)) by {
+            lemma_key_of(words@, k);
+            assert(words@.subrange(4 * k, 4 * k + 4) =~= data@.subrange(0, 4 * n).subrange(4 * k, 4 * k + 4));
+            assert(w * k + w <= n * w && 0 <= w * k) by (nonlinear_arith)
+                requires 0 <= k < n, 0 <= w;
+            assert(values@.subrange(w * k, w * k + w)
+                =~= data@.subrange(at as int, at + n * w).subrange(w * k, w * k + w));
+        }
+        assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] targets(edges)[a] <= #[trigger] targets(edges)[b] by {
+            assert(edges[a].0 <= edges[b].0);
+        }
+        assert forall|k: int| 0 <= k < n implies 0 <= #[trigger] edges[k].0 <= u32::MAX by {}
+        assert(targets(log@) =~= Seq::<u32>::empty());
+        assert(edges.take(n as int) =~= edges);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(edges), Ghost((0, u32::MAX as int)), Tracked(log));
+    let r = emit(words, values, sizes, f);
+    Quick::Read(r)
+}
+
+/// [`visit_ascending`] for an array, read whole into the read buffer with no cursor; leaves
+/// any other bucket, and `log`, alone.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+    requires
+        store.wf(),
+        bucket.ok(store, node, model),
+        sizes.0 == model.size(),
+        old(log)@.len() == 0,
+        forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
+    ensures
+        r matches Quick::Read(x) ==> rising_from(final(log)@, bucket.edges_in(store, model), sizes.1 as int, x is Some),
+        r is Elsewhere ==> final(log)@ == old(log)@,
+        forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+))]
+fn visit_array<M: Memory, B>(
+    bucket: &Bucket,
+    store: &Store<M>,
+    buffer: &mut Vec<u8>,
+    sizes: (usize, u32),
+    f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+) -> Quick<B> {
+    let Tier::Array { count, class, at } = bucket.head.tier else {
+        return Quick::Elsewhere;
+    };
+    let width = sizes.0;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        bucket.lemma_model(store, node, model);
+        lemma_values_wide(store, node, *bucket, model);
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        assert(targets(log@) =~= Seq::<u32>::empty());
+    }
+    let mut merged: Vec<u8> = Vec::new();
+    let n = usize::from(count);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost w = width as int;
+        lemma_arrays(store, bucket.head_of(), w, n as int);
+        let ghost edges = bucket_edges(store, *bucket, model);
+    }
+    if buffer.len() != BUFFER {
+        buffer.resize(BUFFER, 0);
+    }
+    read_run(
+        store,
+        (at, array::values_of(class, at, width)),
+        n,
+        Values::Read(width),
+        buffer,
+    );
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_run_read(store, buffer@, arrays_of(bucket.head_of(), w), arrays_of(bucket.head_of(), w).1 as u64, n as int, w, Values::Read(width));
+        assert(VALUES + width * n <= BUFFER);
+        lemma_whole_chunk(buffer@, edges, Values::Read(width));
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(edges), Ghost((0, u32::MAX as int)), Tracked(log));
+    let r = emit_chunk(
+        buffer.as_slice(),
+        Chunk { len: n, sorted: n },
+        sizes,
+        &mut merged,
+        f,
+    );
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        bucket.lemma_model(store, node, model);
+    }
+    Quick::Read(r)
 }
 
 /// Calls `f` with each of the chunk's edges in the read buffer to `from` or above, in ascending
