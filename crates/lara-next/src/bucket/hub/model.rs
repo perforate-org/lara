@@ -598,10 +598,11 @@ pub(in crate::bucket) proof fn lemma_entry(e: Entry)
     assert(page_spec(e.leaf) * PAGE == e.leaf);
 }
 
-/// `after` holds the bytes `before` holds in the page at `p`, but those in `skip`.
+/// `after` holds the bytes `before` holds in the body of the page at `p`, but those in `skip`,
+/// and still has the rest of the page's.
 pub(in crate::bucket) open spec fn page_kept<M>(after: &Store<M>, before: &Store<M>, p: int, skip: Set<nat>) -> bool {
-    forall|a: nat| p <= a < p + PAGE && !skip.contains(a)
-        ==> after.owned().contains_key(a) && #[trigger] after.owned()[a] == before.owned()[a]
+    &&& forall|a: nat| p <= a < p + PAGE && before.owned().contains_key(a) ==> #[trigger] after.owned().contains_key(a)
+    &&& forall|a: nat| p <= a < p + BODY && !skip.contains(a) ==> #[trigger] after.owned()[a] == before.owned()[a]
 }
 
 /// A page all of whose bytes lie in a set whose bytes are kept is kept.
@@ -677,8 +678,7 @@ pub(in crate::bucket) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Sto
     }
     lemma_same_edges(after, before, arrays, n as int, width);
     assert forall|a: nat| e.leaf <= a < e.leaf + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(!Set::<nat>::empty().contains(a));
-        assert(after.owned()[a] == before.owned()[a]);
+        assert(before.owned().dom().contains(a));
     }
     assert forall|k: int| 0 <= k < e.sorted implies #[trigger] word_of(after, e.leaf + 4 * k) == word_of(before, e.leaf + 4 * k) by {
         assert(bytes_of(after.owned(), (e.leaf + 4 * k) as nat, 4) =~= bytes_of(before.owned(), (e.leaf + 4 * k) as nat, 4)) by {
@@ -1014,11 +1014,11 @@ pub(in crate::bucket) proof fn lemma_page_ok<M>(store: &Store<M>, top: int, coun
 }
 
 /// What a write to one leaf and its entry leaves of `before`: its bytes changed only in the
-/// page at `leaf` and in entry `l` of the directory at `d`, which now spells `e`.
+/// body of the page at `leaf` and in entry `l` of the directory at `d`, which now spells `e`.
 pub(in crate::bucket) open spec fn touched_leaf<M>(after: &Store<M>, before: &Store<M>, at: (int, int, int), e: Entry) -> bool {
     let (leaf, d, l) = at;
     &&& after.owned().dom() == before.owned().dom()
-    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(leaf <= a < leaf + PAGE)
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(leaf <= a < leaf + BODY)
         && !entry_set(d, l).contains(a) ==> after.owned()[a] == before.owned()[a]
     &&& bytes_of(after.owned(), entry_spec(d, l) as nat, ENTRY as nat) == entry_bytes(e)
 }

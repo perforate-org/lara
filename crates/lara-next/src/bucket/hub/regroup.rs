@@ -417,9 +417,7 @@ pub(in crate::bucket) proof fn lemma_kept_page<M>(after: &Store<M>, before: &Sto
         page_ok(after, p),
 {
     assert forall|a: nat| p <= a < p + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(!Set::<nat>::empty().contains(a));
-        assert(after.owned()[a] == before.owned()[a]);
-        assert(after.owned().contains_key(a));
+        assert(before.owned().dom().contains(a));
     }
 }
 

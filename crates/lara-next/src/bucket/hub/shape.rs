@@ -11,7 +11,7 @@ use crate::bucket::fence::{
 };
 use crate::bucket::run::{lemma_same_edges, lemma_sorted_run, run_edges, run_of, vals_of, zip};
 use crate::bucket::search::{run_ascending, word_of};
-use crate::bucket::{DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, sorted};
+use crate::bucket::{BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, sorted};
 use crate::edge::MAX_WIDTH;
 use crate::store::le::{lemma_u32, u32_bytes, u32_of};
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
@@ -116,7 +116,7 @@ pub(in crate::bucket) proof fn lemma_flat_insert_multiset<A>(s: Seq<Seq<A>>, p: 
 /// `after` holds the graph's bytes `before` holds, changed only in the page at `p`.
 pub(in crate::bucket) open spec fn only_page<M>(after: &Store<M>, before: &Store<M>, p: int) -> bool {
     &&& after.owned().dom() == before.owned().dom()
-    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(p <= a < p + PAGE)
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(p <= a < p + BODY)
         ==> after.owned()[a] == before.owned()[a]
 }
 
@@ -230,8 +230,7 @@ pub(in crate::bucket) proof fn lemma_directory_kept<M>(after: &Store<M>, before:
     lemma_table_kept(after, before, d, Set::empty(), 0);
     assert(table(after, d) =~= table(before, d));
     assert forall|a: nat| d <= a < d + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(!Set::<nat>::empty().contains(a));
-        assert(after.owned()[a] == before.owned()[a]);
+        assert(before.owned().dom().contains(a));
     }
     assert forall|k: int| 0 <= k < count_of(word_of(before, d)) implies #[trigger] fence_of(after, d, k) == fence_of(before, d, k) by {
         lemma_entry_place(d, k);
@@ -639,14 +638,14 @@ pub(in crate::bucket) proof fn lemma_kept_twice<M>(after: &Store<M>, mid: &Store
     ensures
         page_kept(after, before, p, Set::empty()),
 {
-    assert forall|a: nat| p <= a < p + PAGE implies #[trigger] after.owned().contains_key(a) by {
-        assert(!Set::<nat>::empty().contains(a));
-        assert(after.owned()[a] == mid.owned()[a]);
+    assert forall|a: nat| p <= a < p + PAGE && before.owned().contains_key(a) implies #[trigger] after.owned().contains_key(a) by {
+        assert(mid.owned().contains_key(a));
     }
-    assert forall|a: nat| p <= a < p + PAGE implies #[trigger] after.owned()[a] == before.owned()[a] by {
-        assert(!Set::<nat>::empty().contains(a));
+    assert forall|a: nat| p <= a < p + BODY && !Set::<nat>::empty().contains(a)
+        implies #[trigger] after.owned()[a] == before.owned()[a] by {
         assert(mid.owned()[a] == before.owned()[a]);
     }
+    assert(page_kept(after, before, p, Set::empty()));
 }
 
 /// A page apart from the one [`only_page`] changed is kept.
@@ -854,7 +853,7 @@ pub(super) proof fn lemma_appended_pages<M>(after: &Store<M>, mid: &Store<M>, be
     }
     lemma_other_page(after, mid, d, leaf as int);
     let arrays = leaf_arrays(leaf, w);
-    assert forall|a: nat| leaf <= a < leaf + PAGE implies #[trigger] after.owned()[a] == mid.owned()[a] by {
+    assert forall|a: nat| leaf <= a < leaf + BODY implies #[trigger] after.owned()[a] == mid.owned()[a] by {
         assert(!Set::<nat>::empty().contains(a));
     }
     lemma_same_edges(after, mid, arrays, n, w);
@@ -865,7 +864,7 @@ pub(super) proof fn lemma_appended_pages<M>(after: &Store<M>, mid: &Store<M>, be
 
 /// A leaf of just `run` listed after the last of a directory with room ([`leaf_appended`])
 /// keeps the hub right and adds the run to it.
-#[verifier::rlimit(40)]
+#[verifier::rlimit(80)]
 pub(super) proof fn lemma_leaf_appended<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, run: Seq<(u32, Seq<u8>)>, leaf: u64)
     requires
         leaf_appended(after, mid, before, hub, path, run, leaf),
@@ -1314,8 +1313,7 @@ pub(super) proof fn lemma_split_edges<M>(after: &Store<M>, rewritten: &Store<M>,
         assert(leaf_edges(after, e2, w)[b] == x0[h + b]);
     }
     assert forall|a: nat| leaf <= a < leaf + PAGE implies #[trigger] after.owned().dom().contains(a) by {
-        assert(!Set::<nat>::empty().contains(a));
-        assert(after.owned()[a] == mid.owned()[a]);
+        assert(mid.owned().dom().contains(a));
     }
 }
 
