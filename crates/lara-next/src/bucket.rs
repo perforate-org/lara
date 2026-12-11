@@ -63,7 +63,7 @@ use model::*;
 
 /// The most edges an array holds; one more makes the bucket a hub.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const ARRAY_MAX: u32 = 256;
+const ARRAY_MAX: u32 = 512;
 
 /// The most edges a leaf's unsorted tail holds before it is merged into the sorted part.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

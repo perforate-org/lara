@@ -122,7 +122,7 @@ impl Bucket {
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "Verus has no `u64::from(usize)` or `u16::try_from(u32)`; an array holds at most 256 edges"
+        reason = "Verus has no `u64::from(usize)` or `u16::try_from(u32)`; an array holds at most 512 edges"
     )]
     pub(super) fn fill_array<M: Memory>(
         &mut self,

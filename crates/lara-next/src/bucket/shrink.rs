@@ -113,8 +113,8 @@ impl Bucket {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(room * (4 + width) <= 256 * 20) by (nonlinear_arith)
-                requires room <= 256, width <= 16;
+            assert(room * (4 + width) <= ARRAY_MAX * 20) by (nonlinear_arith)
+                requires room <= ARRAY_MAX, width <= 16;
         }
         match Class::fitting(u64::from(room) * (4 + width as u64)) {
             Some(smaller) if smaller.index() < class.index() => Some(Fit::Extent),
@@ -258,7 +258,7 @@ impl Bucket {
     ))]
     #[expect(
         clippy::as_conversions,
-        reason = "Verus has no `usize::from(u32)`; an array holds at most 256 edges"
+        reason = "Verus has no `usize::from(u32)`; an array holds at most 512 edges"
     )]
     fn relocate<M: Memory>(
         &mut self,
