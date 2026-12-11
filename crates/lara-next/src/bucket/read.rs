@@ -490,6 +490,7 @@ proof fn lemma_run_read<M>(store: &Store<M>, buf: Seq<u8>, arrays: (u64, u64), f
         r.1@ == old(buffer)@.subrange(VALUES as int, BUFFER as int),
         final(buffer)@ == old(buffer)@.subrange(0, TARGETS as int) + final(r.0)@ + final(r.1)@,
 ))]
+#[inline]
 fn chunk_areas(buffer: &mut Vec<u8>) -> (&mut [u8], &mut [u8]) {
     let (_, rest) = buffer.as_mut_slice().split_at_mut(TARGETS);
     rest.split_at_mut(VALUES - TARGETS)

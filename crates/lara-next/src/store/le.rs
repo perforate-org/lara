@@ -413,6 +413,29 @@ pub(crate) fn u64_at(bytes: &[u8], at: usize) -> u64 {
     }
 }
 
+/// The 40-bit number in the five bytes at `at`, or 0 past the end: read without a copy.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == (if fits(bytes@, at as int, 5) { u64_of(window(bytes@, at as int, 5) + seq![0u8, 0, 0]) } else { 0 }),
+))]
+pub(crate) fn u40_at(bytes: &[u8], at: usize) -> u64 {
+    match bytes.get(at..) {
+        Some(rest) => match rest.get(..5) {
+            Some(&[b0, b1, b2, b3, b4]) => {
+                let r = u64_from([b0, b1, b2, b3, b4, 0, 0, 0]);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert([b0, b1, b2, b3, b4, 0u8, 0u8, 0u8]@ =~= window(bytes@, at as int, 5) + seq![0u8, 0, 0]);
+                }
+                r
+            }
+            _ => 0,
+        },
+        None => 0,
+    }
+}
+
 /// Writes `value` at `at`; nothing when it would run past the end.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
