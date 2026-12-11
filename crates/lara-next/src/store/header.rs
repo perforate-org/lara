@@ -58,7 +58,7 @@ pub(crate) const fn named(word: u64) -> Result<(), OpenError> {
 
 /// How many fields the header holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const FIELDS: u64 = 27;
+pub(crate) const FIELDS: u64 = 39;
 
 /// Bytes per page of the store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -94,25 +94,25 @@ pub(crate) mod field {
     pub(crate) const SLAB_HEADS: u64 = 5;
     /// Where slab class `c` carves its next extent: field `SLAB_BUMPS + c`.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const SLAB_BUMPS: u64 = 13;
+    pub(crate) const SLAB_BUMPS: u64 = 19;
     /// A page the graph holds aside and finds its other such pages from, or 0 when none is.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const ASIDE_ROOT: u64 = 21;
+    pub(crate) const ASIDE_ROOT: u64 = 33;
     /// The graph's directed edges, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const DIRECTED: u64 = 22;
+    pub(crate) const DIRECTED: u64 = 34;
     /// The graph's undirected edges' ends, a self-loop's once, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const ENDS: u64 = 23;
+    pub(crate) const ENDS: u64 = 35;
     /// The graph's undirected self-loops, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const LOOPS: u64 = 24;
+    pub(crate) const LOOPS: u64 = 36;
     /// 0 when the three counts before hold, 1 once the graph changed since they were written.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const STALE: u64 = 25;
+    pub(crate) const STALE: u64 = 37;
     /// The root page of the graph's columns, or 0 while none is declared.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const COLUMN_ROOT: u64 = 26;
+    pub(crate) const COLUMN_ROOT: u64 = 38;
 }
 
 /// Where field `field` lies.

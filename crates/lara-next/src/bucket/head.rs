@@ -16,6 +16,8 @@ use super::{Held, page_spec};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Direction, Key, Label, Width};
+#[cfg(verus_keep_ghost)]
+use crate::store::SLAB_CLASSES;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
@@ -567,7 +569,7 @@ proof fn lemma_held(slot: Slot, bytes: Seq<u8>)
             &&& (bytes[2] >> 2) & 3 != 0
             &&& (bytes[2] >> 2) & 3 == INLINE ==> bytes[2] >> 4 <= slot.room() / 4
             &&& (bytes[2] >> 2) & 3 != INLINE ==> bytes[2] >> 4 == 0
-            &&& (bytes[2] >> 2) & 3 == ARRAY ==> bytes[5] <= 8
+            &&& (bytes[2] >> 2) & 3 == ARRAY ==> bytes[5] <= SLAB_CLASSES
         },
 {
     if exists|h: Head| h.fits(slot) && h.written(slot, bytes) {

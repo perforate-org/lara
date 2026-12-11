@@ -1,8 +1,11 @@
 //! Slab extents: the store's units below a page, 16 B to 2 KiB, and whole pages as the last
 //! class.
 //!
-//! Class `c` holds extents of `16 << c` bytes. A class below a page carves its extents from a page
-//! of its own, in order (the header holds where it carves next, 0 when it has no page), and
+//! The classes rise by half and by a third in turn (16, 32, 48, 64, 96, 128, 192, ... 2048 bytes),
+//! all multiples of 16, so that an extent wastes at most a third of what it holds rather than half.
+//! A class below a page carves its extents from a page of its own, in order, after skipping the
+//! page's first `PAGE % size` bytes so that the last extent ends the page (the header holds where
+//! it carves next, 0 when it has no page), and
 //! keeps the extents freed in a list linked through them: the first eight bytes of a free extent
 //! hold the next one's offset, 0 ending the list, and the header holds the first. An extent is
 //! taken from the list before any is carved. A page given to a class stays with it.
@@ -31,9 +34,9 @@ use super::span::{Span, lemma_written_inside, take};
 
 /// Classes below a page: they carve pages into extents.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const SLAB_CLASSES: u8 = 8;
+pub(crate) const SLAB_CLASSES: u8 = 14;
 
-/// The size of an extent: `16 << c` bytes for class `c`, up to a page for class 8.
+/// The size of an extent of class `c`: see [`Class::bytes`], up to a page for class 14.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Class(u8);
@@ -45,12 +48,18 @@ verus! {
 pub(crate) open spec fn size_of(c: int) -> nat {
     if c == 0 { 16 }
     else if c == 1 { 32 }
-    else if c == 2 { 64 }
-    else if c == 3 { 128 }
-    else if c == 4 { 256 }
-    else if c == 5 { 512 }
-    else if c == 6 { 1024 }
-    else if c == 7 { 2048 }
+    else if c == 2 { 48 }
+    else if c == 3 { 64 }
+    else if c == 4 { 96 }
+    else if c == 5 { 128 }
+    else if c == 6 { 192 }
+    else if c == 7 { 256 }
+    else if c == 8 { 384 }
+    else if c == 9 { 512 }
+    else if c == 10 { 768 }
+    else if c == 11 { 1024 }
+    else if c == 12 { 1536 }
+    else if c == 13 { 2048 }
     else { 4096 }
 }
 
@@ -60,12 +69,12 @@ impl Class {
         self.0 as int
     }
 
-    /// Whether the class is one there is: 0 to 8.
+    /// Whether the class is one there is: 0 to 14.
     pub(crate) closed spec fn valid(self) -> bool {
         self.0 <= SLAB_CLASSES
     }
 
-    /// A class is valid when its number is at most 8.
+    /// A class is valid when its number is at most 14.
     pub(crate) proof fn lemma_valid(self)
         ensures
             self.valid() <==> 0 <= self.id() <= SLAB_CLASSES,
@@ -85,33 +94,82 @@ impl Class {
     }
 }
 
-/// A page is a whole number of extents of any class.
+/// Past the first `PAGE % size` bytes, a page is a whole number of extents of any class, at
+/// least one, and extents carved there from the page's start stay 16-byte aligned.
 proof fn lemma_page_divides(c: int)
     requires
         0 <= c <= SLAB_CLASSES,
     ensures
-        (PAGE as nat) % size_of(c) == 0,
+        ((PAGE as int) - (PAGE as int) % (size_of(c) as int)) % (size_of(c) as int) == 0,
+        (PAGE as int) - (PAGE as int) % (size_of(c) as int) >= size_of(c),
+        ((PAGE as nat) % size_of(c)) % 16 == 0,
+        size_of(c) % 16 == 0,
         0 < size_of(c) <= PAGE,
+        c == SLAB_CLASSES ==> (PAGE as nat) % size_of(c) == 0,
 {
-    if c == 0 {
-        assert(4096nat % 16 == 0);
-    } else if c == 1 {
-        assert(4096nat % 32 == 0);
-    } else if c == 2 {
-        assert(4096nat % 64 == 0);
-    } else if c == 3 {
-        assert(4096nat % 128 == 0);
-    } else if c == 4 {
-        assert(4096nat % 256 == 0);
-    } else if c == 5 {
-        assert(4096nat % 512 == 0);
-    } else if c == 6 {
-        assert(4096nat % 1024 == 0);
-    } else if c == 7 {
-        assert(4096nat % 2048 == 0);
-    } else {
-        assert(4096nat % 4096 == 0);
+    let size = size_of(c);
+    assert(0 < size <= 4096 && size % 16 == 0 && 4096nat % size % 16 == 0 && 4096nat - 4096nat % size >= size) by {
+        if c == 0 {
+            assert(size == 16);
+            assert(4096nat % 16 == 0);
+        } else if c == 1 {
+            assert(size == 32);
+            assert(4096nat % 32 == 0);
+        } else if c == 2 {
+            assert(size == 48);
+            assert(4096nat % 48 == 16);
+        } else if c == 3 {
+            assert(size == 64);
+            assert(4096nat % 64 == 0);
+        } else if c == 4 {
+            assert(size == 96);
+            assert(4096nat % 96 == 64);
+        } else if c == 5 {
+            assert(size == 128);
+            assert(4096nat % 128 == 0);
+        } else if c == 6 {
+            assert(size == 192);
+            assert(4096nat % 192 == 64);
+        } else if c == 7 {
+            assert(size == 256);
+            assert(4096nat % 256 == 0);
+        } else if c == 8 {
+            assert(size == 384);
+            assert(4096nat % 384 == 256);
+        } else if c == 9 {
+            assert(size == 512);
+            assert(4096nat % 512 == 0);
+        } else if c == 10 {
+            assert(size == 768);
+            assert(4096nat % 768 == 256);
+        } else if c == 11 {
+            assert(size == 1024);
+            assert(4096nat % 1024 == 0);
+        } else if c == 12 {
+            assert(size == 1536);
+            assert(4096nat % 1536 == 1024);
+        } else if c == 13 {
+            assert(size == 2048);
+            assert(4096nat % 2048 == 0);
+        } else if true {
+            assert(size == 4096);
+            assert(4096nat % 4096 == 0);
+        }
     }
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(PAGE as int, size as int);
+    vstd::arithmetic::div_mod::lemma_mod_multiples_basic((PAGE as int) / (size as int), size as int);
+}
+
+/// Each class is at least 16 bytes larger than the one before, 32 from 64 bytes up.
+pub(crate) proof fn lemma_sizes_rise(c: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+    ensures
+        16 <= size_of(c),
+        size_of(c) + 16 <= size_of(c + 1) <= PAGE,
+        size_of(c + 1) - size_of(c) >= 32 || size_of(c) <= 48,
+        size_of(c) <= 48 ==> c <= 2 && size_of(c + 1) == size_of(c) + 16,
+{
 }
 
 /// Carving `size` bytes from the `len` bytes at `at`, which end on a page boundary, leaves a
@@ -269,12 +327,18 @@ impl Class {
         match self.0 {
             0 => 16,
             1 => 32,
-            2 => 64,
-            3 => 128,
-            4 => 256,
-            5 => 512,
-            6 => 1024,
-            7 => 2048,
+            2 => 48,
+            3 => 64,
+            4 => 96,
+            5 => 128,
+            6 => 192,
+            7 => 256,
+            8 => 384,
+            9 => 512,
+            10 => 768,
+            11 => 1024,
+            12 => 1536,
+            13 => 2048,
             _ => PAGE,
         }
     }
@@ -283,7 +347,7 @@ impl Class {
 /// Classes as the graph records them: one byte each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Class {
-    /// The class's number, 0 to 8.
+    /// The class's number, 0 to 14.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r as int == self.id(),
@@ -334,9 +398,9 @@ impl Class {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Slabs {
     /// The first free extent of each class, or 0.
-    heads: [u64; 8],
+    heads: [u64; 14],
     /// Where each class carves its next extent, or 0 when it has no page to carve.
-    bumps: [u64; 8],
+    bumps: [u64; 14],
     /// Each class's free list, in order.
     #[cfg(verus_keep_ghost)]
     lists: Ghost<Seq<Seq<u64>>>,
@@ -742,8 +806,8 @@ impl Slabs {
             carved: Tracked(Map::tracked_empty())
         }
         Self {
-            heads: [0; 8],
-            bumps: [0; 8],
+            heads: [0; 14],
+            bumps: [0; 14],
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             lists: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -932,10 +996,17 @@ impl Slabs {
             vstd::arithmetic::div_mod::lemma_mod_multiples_basic(page.id() as int + 1, PAGE as int);
             assert(span.end() == (page.id() + 1) * PAGE);
             lemma_page_divides(c as int);
-            self.carved.borrow_mut().tracked_insert(c as int, span);
         }
-        self.bumps[c] = page.offset();
-        header.set(bytes, field::SLAB_BUMPS + u64::from(class.0), page.offset());
+        let skip = PAGE % class.bytes();
+        let start = page.offset() + skip;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let tracked (_skipped, rest) = span.split(skip as nat);
+            vstd::arithmetic::div_mod::lemma_mod_multiples_basic(page.id() as int, 16);
+            self.carved.borrow_mut().tracked_insert(c as int, rest);
+        }
+        self.bumps[c] = start;
+        header.set(bytes, field::SLAB_BUMPS + u64::from(class.0), start);
         #[cfg(verus_keep_ghost)]
         proof! {
             pages.lemma_keeps(&mid, header, &mid_bytes, bytes);
@@ -1476,8 +1547,8 @@ impl Slabs {
         reason = "Verus proves every index in bounds"
     )]
     pub(crate) fn reopen<M: Memory>(bytes: &Bytes<M>, header: &Header) -> Self {
-        let mut heads = [0; 8];
-        let mut bumps = [0; 8];
+        let mut heads = [0; 14];
+        let mut bumps = [0; 14];
         let mut c: u8 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant

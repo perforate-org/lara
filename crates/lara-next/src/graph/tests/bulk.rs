@@ -6,7 +6,7 @@ use crate::edge::Edge;
 use crate::node::label::NodeLabel;
 
 /// What every bucket of the first `n` nodes holds, as sorted (other end, value) pairs.
-fn contents(g: &Graph, n: u32) -> Vec<Vec<(u32, Vec<u8>)>> {
+fn contents<M: Memory>(g: &Graph<M>, n: u32) -> Vec<Vec<(u32, Vec<u8>)>> {
     let mut all = Vec::new();
     for u in 0..n {
         for l in 0..3_u16 {
@@ -241,4 +241,57 @@ fn reused_and_reopened_pages_are_blank() {
         let v = g.add_node().unwrap();
         check_blank(&mut g, v, 1);
     }
+}
+
+/// A load the memory cannot grow for leaves the edges as they were, at whichever run it stops,
+/// and the same load goes through once the memory can grow; it grows the memory by about what
+/// the edges take, not by the most each bucket could.
+#[test]
+fn a_load_the_memory_refuses_changes_nothing() {
+    let mut rng = Rng(41);
+    let mut edges = Vec::new();
+    for _ in 0..4_000 {
+        let u = u32::try_from(rng.below(300)).unwrap();
+        let v = if rng.below(4) == 0 {
+            0
+        } else {
+            u32::try_from(rng.below(300)).unwrap()
+        };
+        edges.push(Edge::new(
+            node(u),
+            label(u16::try_from(rng.below(3)).unwrap()),
+            node(v),
+        ));
+    }
+    let mut reference = Graph::new();
+    reference.add_nodes(300).unwrap();
+    reference.add_edges(&edges).unwrap();
+    let want = contents(&reference, 300);
+    let mut failed = 0;
+    for cap in 2..40 {
+        let memory = crate::store::tests::Capped::new(cap);
+        let Ok(mut g) = Graph::create_in(memory.clone()) else {
+            continue;
+        };
+        if g.add_nodes(300).is_err() {
+            continue;
+        }
+        let before = contents(&g, 300);
+        match g.bulk_load(&edges) {
+            Ok(()) => {
+                assert_eq!(contents(&g, 300), want);
+                assert!(cap < 40);
+                break;
+            }
+            Err(error) => {
+                assert!(matches!(error.error(), Error::OutOfMemory(_)));
+                assert_eq!(contents(&g, 300), before);
+                failed += 1;
+                memory.raise(1_000);
+                g.bulk_load(&edges).unwrap();
+                assert_eq!(contents(&g, 300), want);
+            }
+        }
+    }
+    assert!(failed > 0);
 }

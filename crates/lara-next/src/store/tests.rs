@@ -13,17 +13,22 @@ use core::cell::Cell;
 
 /// A memory that refuses to grow past `cap` pages.
 #[derive(Clone)]
-struct Capped {
+pub(crate) struct Capped {
     inner: HeapMemory,
     cap: alloc::rc::Rc<Cell<u64>>,
 }
 
 impl Capped {
-    fn new(cap: u64) -> Self {
+    pub(crate) fn new(cap: u64) -> Self {
         Self {
             inner: HeapMemory::new(),
             cap: alloc::rc::Rc::new(Cell::new(cap)),
         }
+    }
+
+    /// Lets the memory grow to `cap` pages from now on.
+    pub(crate) fn raise(&self, cap: u64) {
+        self.cap.set(cap);
     }
 }
 
@@ -99,7 +104,9 @@ fn run(seed: u64, steps: u32) {
     for step in 0..steps {
         match rng.below(10) {
             0..=4 => {
-                let class = Class::fitting(16 << rng.below(u64::from(SLAB_CLASSES) + 1)).unwrap();
+                let class =
+                    Class::of(u8::try_from(rng.below(u64::from(SLAB_CLASSES) + 1)).unwrap())
+                        .unwrap();
                 store.ensure(1).unwrap();
                 let offset = store.take(class);
                 let h = Held {

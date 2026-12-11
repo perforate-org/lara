@@ -93,3 +93,30 @@ fn many_keys_on_one_node() {
         assert!(g.contains_edge(b, label(l), a));
     }
 }
+
+#[test]
+fn heads_whose_hints_collide_are_still_found() {
+    // Labels 64 apart rank 256 apart: their hints, the rank's low byte, are the same.
+    let ids: [u16; 6] = [0, 64, 1, 128, 65, 192];
+    let mut g = Graph::new();
+    let a = g.add_node().unwrap();
+    let b = g.add_node().unwrap();
+    for &id in &ids {
+        g.add_edge(a, label(id), b).unwrap();
+    }
+    for &id in &ids {
+        assert!(g.contains_edge(a, label(id), b), "{id}");
+    }
+    assert!(!g.contains_edge(a, label(2), b));
+    assert!(!g.contains_edge(a, label(256), b));
+    for (k, &gone) in ids.iter().enumerate() {
+        assert!(g.remove_edge(a, label(gone), b));
+        for (j, &id) in ids.iter().enumerate() {
+            assert_eq!(
+                g.contains_edge(a, label(id), b),
+                j > k,
+                "{id} after removing {gone}"
+            );
+        }
+    }
+}

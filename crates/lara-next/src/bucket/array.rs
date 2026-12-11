@@ -27,7 +27,7 @@ use crate::edge::Width;
 use crate::store::memory::Memory;
 use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, size_of};
+use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, lemma_sizes_rise, size_of};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -277,16 +277,25 @@ proof fn lemma_larger_cap(c: int, width: int)
     ensures
         cap_of(c, width) < cap_of(c + 1, width) <= 1024,
 {
-    let (s, d) = (size_of(c) as int, 4 + width);
-    assert(size_of(c + 1) == 2 * s && 16 <= s <= 2048);
+    let (s, t, d) = (size_of(c) as int, size_of(c + 1) as int, 4 + width);
+    assert(16 <= s && s + 16 <= t <= 4096 && (t - s >= 32 || s <= 48)) by {
+        lemma_sizes_rise(c);
+    }
     let (q, r) = (s / d, s % d);
     vstd::arithmetic::div_mod::lemma_fundamental_div_mod(s, d);
-    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(2 * s, d);
-    assert(q < (2 * s) / d) by (nonlinear_arith)
-        requires s == d * q + r, 0 <= r < d, 2 * s == d * ((2 * s) / d) + (2 * s) % d,
-            0 <= (2 * s) % d < d, 16 <= s, 4 <= d <= 20;
-    assert((2 * s) / d <= 1024) by (nonlinear_arith)
-        requires 2 * s == d * ((2 * s) / d) + (2 * s) % d, 0 <= (2 * s) % d, 2 * s <= 4096, 4 <= d;
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(t, d);
+    if t - s >= d {
+        assert(q < t / d) by (nonlinear_arith)
+            requires s == d * q + r, 0 <= r < d, t == d * (t / d) + t % d, 0 <= t % d < d, t - s >= d;
+    } else {
+        // Classes 16, 32 and 48 grow by 16 bytes, less than an entry of more than 12 value bytes.
+        assert(d > 16 && s <= 48 && t == s + 16);
+        assert(q < t / d) by (nonlinear_arith)
+            requires s == d * q + r, 0 <= r < d, t == d * (t / d) + t % d, 0 <= t % d < d,
+                17 <= d <= 20, t == s + 16, s == 16 || s == 32 || s == 48;
+    }
+    assert(t / d <= 1024) by (nonlinear_arith)
+        requires t == d * (t / d) + t % d, 0 <= t % d, t <= 4096, 4 <= d;
 }
 
 } // verus!

@@ -7,7 +7,10 @@
 //! - one: a full head in bytes 1 to 23;
 //! - two: compact heads in bytes 1 to 11 and 12 to 22;
 //! - list: the number of heads (byte 1), the class of the extent listing them (byte 2) and its
-//!   offset (bytes 8 to 15); each listed head is full, 24 bytes apart.
+//!   offset (bytes 8 to 15); each listed head is full, 24 bytes apart. The free bytes 3 to 7 and
+//!   16 to 23 hint at the keys of the first thirteen heads, one byte each ([`HINTS`], [`extent::hint_at`]), so that a
+//!   read finds its head without searching the list; a lookup checks the head a hint names, and
+//!   searches when the hints are behind.
 //!
 //! A node with out- and in-edges of one label has two heads, so two keys fit the record and one
 //! read finds either bucket.
@@ -68,6 +71,20 @@ pub(crate) const STRIDE: u64 = 24;
 /// The most heads a list holds: a page of them.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const MOST: u8 = 170;
+
+/// How many of a list's first heads its record hints at, in the bytes a list leaves free.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const HINTS: u8 = 13;
+
+/// The hint byte of `key`: the low byte of its rank.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[expect(
+    clippy::as_conversions,
+    reason = "a hint keeps only the rank's low byte; Verus has no `u8::try_from`"
+)]
+pub(crate) fn hint_of(key: Key) -> u8 {
+    (rank(key) & 0xff) as u8
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const EMPTY: u8 = 0;
@@ -596,12 +613,14 @@ pub(crate) proof fn lemma_saved<M>(after: &Store<M>, before: &Store<M>, labels: 
             if is_tree(rb) {
                 let dir = base_of(rb);
                 tree::lemma_tree_place(before, labels, node, heads, i);
+                let (now, was) = (after.owned(), before.owned());
                 assert forall|a: nat| dir <= a < dir + PAGE
-                    implies #[trigger] after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+                    implies #[trigger] now.contains_key(a) && now[a] == was[a] by {
                     assert(!in_place(named[i], a as int));
-                    assert(before.owned().dom().contains(a));
+                    assert(was.dom().contains(a));
+                    assert(now.dom().contains(a));
                 }
-                tree::lemma_dir_same(after.owned(), before.owned(), dir);
+                tree::lemma_dir_same(now, was, dir);
                 assert(dir_of(after.owned(), rb) == dir_of(before.owned(), rb));
             }
             assert(places(after, node) =~= named);
@@ -1695,35 +1714,114 @@ impl Record {
         proof! {
             self.lemma_entries(store, heads);
         }
+        if let Some(j) = self.hinted(len, key) {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(heads));
+            let hit = self.entry(store, (base, len), j, key);
+            if hit.is_some() {
+                return hit;
+            }
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
         let i = extent::seek(store, base, len, rank(key));
         if i < len {
-            let at = base + u64::from(i) * STRIDE;
-            let mut bytes = [0; FULL];
-            store.read(at, &mut bytes);
             #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(STRIDE * i <= STRIDE * len) by (nonlinear_arith)
-                    requires i < len;
-                assert(heads[i as int].fits(Slot::Full));
-                assert(heads[i as int].written(Slot::Full, bytes@));
-                heads[i as int].lemma_names(Slot::Full, bytes@, key);
-            }
-            if Head::names(&bytes, key) {
-                let found = Head::decode(Slot::Full, &bytes)?;
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(Place::Listed { at } == entry_at(base as int, i as int));
-                    assert(self.names(store, Place::Listed { at }));
-                    Head::lemma_unique(found, heads[i as int], Slot::Full, bytes@);
-                }
-                return Some(Bucket::new(Place::Listed { at }, found));
+            proof_with!(Ghost(heads));
+            let hit = self.entry(store, (base, len), i, key);
+            if hit.is_some() {
+                return hit;
             }
         }
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_absent(store, heads, key, i as int);
+        }
+        None
+    }
+
+    /// Which of the list's first [`HINTS`] heads the record's hint bytes say is of `key`, if one
+    /// is: a guess the caller checks, since a removal may leave the hints behind.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves the indices in bounds"
+    )]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(j) ==> j < len,
+    ))]
+    fn hinted(&self, len: u8, key: Key) -> Option<u8> {
+        if len > HINTS {
+            return None;
+        }
+        let want = hint_of(key);
+        let mut j: u8 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                j <= len,
+                len <= HINTS,
+            decreases len - j,
+        ))]
+        while j < len {
+            if self.bytes[extent::hint_at(j)] == want {
+                return Some(j);
+            }
+            j += 1;
+        }
+        None
+    }
+
+    /// The bucket of the `i`-th head of the list at `list` (its base and length), if that head is
+    /// of `key`.
+    #[expect(clippy::unused_self, reason = "the record is named only by the proof")]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            store.wf(),
+            self.read_from(store),
+            self.lists_owned(store),
+            shape_of(self.bytes@) == LIST,
+            !is_tree(self.bytes@),
+            ranked(store, self.node_of(), heads),
+            list.0 == base_of(self.bytes@),
+            list.1 == len_of(self.bytes@),
+            i < list.1,
+        ensures
+            r matches Some(b) ==> b.head_of().spec_key() == key && self.names(store, b.place_of()) && held(store, self.node_of(), b),
+            r is None ==> heads[i as int].spec_key() != key,
+    ))]
+    fn entry<M: Memory>(
+        &self,
+        store: &Store<M>,
+        list: (u64, u8),
+        i: u8,
+        key: Key,
+    ) -> Option<Bucket> {
+        let base = list.0;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_entries(store, heads);
+        }
+        let at = base + u64::from(i) * STRIDE;
+        let mut bytes = [0; FULL];
+        store.read(at, &mut bytes);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let len = list.1;
+            assert(STRIDE * i <= STRIDE * len) by (nonlinear_arith)
+                requires i < len;
+            assert(heads[i as int].fits(Slot::Full));
+            assert(heads[i as int].written(Slot::Full, bytes@));
+            heads[i as int].lemma_names(Slot::Full, bytes@, key);
+        }
+        if Head::names(&bytes, key) {
+            let found = Head::decode(Slot::Full, &bytes)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(Place::Listed { at } == entry_at(base as int, i as int));
+                assert(self.names(store, Place::Listed { at }));
+                Head::lemma_unique(found, heads[i as int], Slot::Full, bytes@);
+            }
+            return Some(Bucket::new(Place::Listed { at }, found));
         }
         None
     }

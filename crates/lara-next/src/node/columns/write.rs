@@ -1002,7 +1002,7 @@ impl Columns {
             self.bodies.borrow_mut().tracked_insert(body_key(column, b), extent);
             class.lemma_valid();
             assert(e % 16 == class.id() && e - e % 16 == at) by (nonlinear_arith)
-                requires at % 16 == 0, 0 <= class.id() <= 8, e == at + class.id();
+                requires at % 16 == 0, 0 <= class.id() <= 14, e == at + class.id();
             lemma_written_inside(was_body, 0, seq![0u8; 32]);
             assert(self.pages@ =~= before.pages@.insert(table_key(column, t), page));
             assert forall|y: int| 0 <= y < 256 implies !#[trigger] bit_in(extent.bytes(), y) by {

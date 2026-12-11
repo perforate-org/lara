@@ -222,7 +222,7 @@ impl Record {
         }
         extent::lay(store, base, moved, fresh, p);
         let at = base + u64::from(p) * STRIDE;
-        let bytes = extent::list_front(len + 1, class.index(), base);
+        let bytes = extent::hinted_front(len + 1, class.index(), base, (moved, &fresh, p));
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost laid = *store;
@@ -629,7 +629,7 @@ impl Record {
             assert(base_of(placed) == base);
         }
         let at = extent::put_entry(store, (base, len), p, &fresh);
-        self.bytes[1] = len + 1;
+        extent::count_in(&mut self.bytes, (p, len), &fresh);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node as u64));
         store.write_record(self.at, 0, &self.bytes);
