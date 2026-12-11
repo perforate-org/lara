@@ -1,9 +1,9 @@
 //! Counting a hub's edges to one node when they carry no values: each leaf's sorted part is
 //! searched for the node's run instead of read, and only its tail is read.
 
-use super::pick;
+use super::picked as pick;
 #[cfg(verus_keep_ghost)]
-use super::pick::{lemma_picked_add, lemma_picked_len, picked};
+use super::picked::{lemma_picked_add, lemma_picked_len, picked};
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{Cursor, Values, read_run};

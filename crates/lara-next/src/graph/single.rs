@@ -10,7 +10,7 @@ use super::remove::lemma_kept_all;
 use super::{Change, Graph};
 use crate::bucket::read::pick;
 #[cfg(verus_keep_ghost)]
-use crate::bucket::read::pick::{lemma_picked_count, picked};
+use crate::bucket::read::picked::{lemma_picked_count, picked};
 use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::error::Error;

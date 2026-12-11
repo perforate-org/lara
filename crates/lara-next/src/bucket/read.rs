@@ -61,6 +61,7 @@ mod count;
 mod cursor;
 pub(crate) mod first;
 pub(crate) mod pick;
+pub(crate) mod picked;
 #[cfg(verus_keep_ghost)]
 mod walk;
 
