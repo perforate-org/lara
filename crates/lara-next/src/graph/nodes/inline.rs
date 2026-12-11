@@ -26,7 +26,9 @@ use vstd::arithmetic::power2::{
     pow2,
 };
 #[cfg(verus_keep_ghost)]
-use vstd::bits::lemma_u64_shl_is_mul;
+use vstd::bits::{
+    lemma_u64_low_bits_mask_is_mod, lemma_u64_shl_is_mul, lemma_u64_shr_is_div, low_bits_mask,
+};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -369,14 +371,15 @@ pub(super) fn unpack(word: u64, out: &mut Vec<NodeLabel>) {
         proof_decl! {
             let ghost was = out@;
         }
+        let (low, high) = split(x, w, pw);
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
             reason = "a remainder of 0x10000 fits a u16; Verus has no `u16::try_from`"
         )]
-        let label = NodeLabel::new((x % pw % 0x10000) as u16);
+        let label = NodeLabel::new((low % 0x10000) as u16);
         out.push(label);
-        x /= pw;
+        x = high;
         i += 1;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -493,6 +496,28 @@ pub(super) fn pack(ls: &[NodeLabel]) -> Option<u64> {
     Some(2 * count + 16 * acc)
 }
 
+/// `x`'s lowest slot of `w` bits and the slots above it, by mask and shift rather than by
+/// division: a division costs the Internet Computer ten instructions.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        w < 64,
+        pw == pow2(w as nat),
+    ensures
+        r.0 == x % pw,
+        r.1 == x / pw,
+))]
+fn split(x: u64, w: u64, pw: u64) -> (u64, u64) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_pow2_pos(w as nat);
+        lemma_u64_low_bits_mask_is_mod(x, w as nat);
+        lemma_u64_shr_is_div(x, w);
+        assert(low_bits_mask(w as nat) == pw - 1);
+    }
+    (x & (pw - 1), x >> w)
+}
+
 /// Whether an inline `word` keeps `label`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -556,14 +581,15 @@ pub(super) fn has(word: u64, label: NodeLabel) -> bool {
             assert(unpacked(word)[i as int] == (rest % pw % 0x10000) as u16);
             assert(shifted(all, bits as nat, (i + 1) as nat) == shifted(all, bits as nat, i as nat) / pow2(bits as nat));
         }
-        if rest % pw % 0x10000 == sought {
+        let (low, high) = split(rest, bits, pw);
+        if low % 0x10000 == sought {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(unpacked(word)[i as int] == label.number());
             }
             return true;
         }
-        rest /= pw;
+        rest = high;
         i += 1;
     }
     false
