@@ -220,6 +220,26 @@ pub(super) open spec fn kept_front(a: Seq<u8>, b: Seq<u8>) -> bool {
     &&& forall|k: int| RECORD <= k < a.len() ==> #[trigger] a[k] == b[k]
 }
 
+/// Record bytes whose count alone changed from `b` to `counted`, then whose hints alone changed to
+/// `a`, keep what `b` says of the list but its length and hints.
+pub(super) proof fn lemma_counted(a: Seq<u8>, counted: Seq<u8>, b: Seq<u8>)
+    requires
+        b.len() >= RECORD,
+        counted == b.update(1, counted[1]),
+        a.len() == counted.len(),
+        forall|k: int| 0 <= k < a.len() && !hint_byte(k) ==> #[trigger] a[k] == counted[k],
+    ensures
+        kept_front(a, b),
+{
+    assert(!hint_byte(0) && !hint_byte(2));
+    assert(window(a, 8, 8) =~= window(counted, 8, 8));
+    assert(window(counted, 8, 8) =~= window(b, 8, 8));
+    assert forall|k: int| RECORD <= k < a.len() implies #[trigger] a[k] == b[k] by {
+        assert(!hint_byte(k));
+        assert(a[k] == counted[k]);
+    }
+}
+
 } // verus!
 
 /// The record byte that hints at the key of a list's `j`-th head: bytes 3 to 7, then 16 to 23.
@@ -422,14 +442,7 @@ pub(super) fn count_in(bytes: &mut [u8], at: (u8, u8), fresh: &Head) {
     hint_put(bytes, at, fresh);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(!hint_byte(0) && !hint_byte(2));
-        assert(bytes@[0] == counted[0] && bytes@[2] == counted[2]);
-        assert(window(bytes@, 8, 8) =~= window(counted, 8, 8));
-        assert(window(counted, 8, 8) =~= window(old(bytes)@, 8, 8));
-        assert forall|k: int| RECORD <= k < bytes@.len() implies #[trigger] bytes@[k] == old(bytes)@[k] by {
-            assert(!hint_byte(k));
-            assert(bytes@[k] == counted[k]);
-        }
+        lemma_counted(bytes@, counted, old(bytes)@);
     }
 }
 
@@ -456,14 +469,7 @@ pub(super) fn count_out(bytes: &mut [u8], p: u8, len: u8) {
     close_hints(bytes, p, len);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(!hint_byte(0) && !hint_byte(2));
-        assert(bytes@[0] == counted[0] && bytes@[2] == counted[2]);
-        assert(window(bytes@, 8, 8) =~= window(counted, 8, 8));
-        assert(window(counted, 8, 8) =~= window(old(bytes)@, 8, 8));
-        assert forall|k: int| RECORD <= k < bytes@.len() implies #[trigger] bytes@[k] == old(bytes)@[k] by {
-            assert(!hint_byte(k));
-            assert(bytes@[k] == counted[k]);
-        }
+        lemma_counted(bytes@, counted, old(bytes)@);
     }
 }
 
