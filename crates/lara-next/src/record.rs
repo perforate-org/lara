@@ -1325,6 +1325,7 @@ impl Record {
 
     /// The record read from `store` names a packed list right there that holds `heads`, each
     /// laid out for its slot: the node's heads are `heads`, tidy, at the list's places.
+    #[verifier::spinoff_prover]
     proof fn lemma_named_fresh<M>(&self, store: &Store<M>, labels: &Labels, list: packed::List, heads: Seq<Head>)
         requires
             self.read_from(store),
@@ -1351,6 +1352,11 @@ impl Record {
             lemma_offsets(list.ext(store), n, i, n);
             assert(list.base + offset_in(list.ext(store), n, i) <= u64::MAX);
             assert(bytes_at(store, node, ps[i]) == list.head_at(store, i));
+            assert(heads[i].fits(Slot::Fit(list.ext(store)[i])));
+            assert(list.held_at(store, i, heads[i]));
+            assert(heads[i].fits(ps[i].slot_of()));
+            assert(heads[i].written(ps[i].slot_of(), bytes_at(store, node, ps[i])));
+            assert(heads[i].laid(ps[i].slot_of(), width_for(labels, heads[i])));
         }
         assert(ranks_named(store, node, heads)) by {
             assert forall|j: int| 0 <= j < len_of(rb)
@@ -1873,6 +1879,7 @@ impl Record {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.read_from(store),
+            slot.wf(),
             from + slot.size() <= RECORD,
         ensures
             r matches Some(b) ==> b.place_of() == self.place_spec(from, slot) && held(store, self.node_of(), b),
@@ -1903,6 +1910,7 @@ impl Record {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.read_from(store),
+            slot.wf(),
             from + slot.size() <= RECORD,
         ensures
             r matches Some(b) ==> b.head_of().spec_key() == key && b.place_of() == self.place_spec(from, slot)

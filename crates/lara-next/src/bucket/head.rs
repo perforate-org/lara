@@ -1004,15 +1004,12 @@ impl Head {
     /// written there, when it fits.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
+            slot.wf(),
             bytes.len() >= slot.size(),
         ensures
             r matches Some(h) ==> h.fits(slot) && h.written(slot, bytes@),
             (exists|h: Head| h.fits(slot) && h.written(slot, bytes@)) ==> r is Some,
     ))]
-    #[expect(
-        clippy::manual_range_contains,
-        reason = "Verus has no specification of `RangeInclusive::contains`"
-    )]
     pub(crate) fn decode(slot: Slot, bytes: &[u8]) -> Option<Self> {
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1022,10 +1019,6 @@ impl Head {
             lemma_u64();
             le::lemma_u40();
             lemma_held(slot, bytes@);
-        }
-        let size = slot.len();
-        if size < NAME || size > FULL {
-            return None;
         }
         let label = Label::new(le::u16_at(bytes, 0));
         let flags = *bytes.get(2)?;
@@ -1047,7 +1040,7 @@ impl Head {
                 }
                 Tier::Inline { count, data }
             }
-            ARRAY if flags >> 4 == 0 && size >= COMPACT => {
+            ARRAY if flags >> 4 == 0 && slot.len() >= COMPACT => {
                 let count = le::u16_at(bytes, NAME);
                 let class = Class::of(*bytes.get(NAME + 2)?)?;
                 let unit = le::u40_at(bytes, NAME + 3);
@@ -1067,7 +1060,7 @@ impl Head {
                     at: unit * 16,
                 }
             }
-            HUB if flags >> 4 <= 1 && size >= COMPACT => {
+            HUB if flags >> 4 <= 1 && slot.len() >= COMPACT => {
                 let count = le::u32_at(bytes, NAME);
                 let page = le::u32_at(bytes, NAME + 4);
                 // A small hub's directory is the nook at the end of its first leaf's page.
