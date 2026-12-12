@@ -209,7 +209,7 @@ impl<M: Memory> Graph<M> {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(key), Ghost((n, key, spot)));
             let left = self.settle_removed(bucket, (Change::Remove(width), spot));
-            if left == 0 {
+            if left.is_empty() {
                 self.drop_bare(NodeId::new(h.node), h.key);
             }
             #[cfg(verus_keep_ghost)]

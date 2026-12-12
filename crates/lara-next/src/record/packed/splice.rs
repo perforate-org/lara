@@ -541,30 +541,17 @@ pub(super) fn extent_for<M: Memory>(
     let bytes = after as u64;
     let grows = bytes > list.class.bytes();
     let index = list.class.index();
-    // A list well below its extent moves to a smaller one, when a page is spare for it.
-    let shrinks = index >= 2
-        && match Class::of(index - 2) {
-            Some(c) => bytes <= c.bytes(),
+    // A list that fits the class below with room to spare moves to the smallest class that fits
+    // it, when a page is spare for it: as small as a list laid anew, but not moved back and
+    // forth by an edge removed and added again.
+    let shrinks = index >= 1
+        && match Class::of(index - 1) {
+            Some(c) => c.bytes() >= SHRINK_ROOM && bytes <= c.bytes() - SHRINK_ROOM,
             None => false,
         }
         && store.has_spare();
     if grows || shrinks {
-        let fitting = Class::fitting(bytes)?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            fitting.lemma_valid();
-            if !grows && fitting.id() < SLAB_CLASSES {
-                lemma_size_rises(fitting.id());
-            }
-        }
-        let class = if grows {
-            fitting
-        } else {
-            match Class::of(fitting.index() + 1) {
-                Some(c) => c,
-                None => fitting,
-            }
-        };
+        let class = Class::fitting(bytes)?;
         let base = store.take(class);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -582,6 +569,11 @@ pub(super) fn extent_for<M: Memory>(
         Some((list.class, list.base))
     }
 }
+
+/// The bytes a list leaves free in the smaller class it moves to when it shrinks: two edges
+/// without values, so that removing an edge and adding it back does not move it each time.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const SHRINK_ROOM: u64 = 8;
 
 /// [`splice`] of a small list: reads it whole, lays out the new list in a buffer and writes it
 /// whole.
