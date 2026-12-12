@@ -31,6 +31,8 @@ pub(in crate::graph) type Far = Option<(NodeId, Bucket, Spot)>;
 #[cfg(verus_keep_ghost)]
 verus! {
 
+broadcast use crate::bucket::lemma_fitted;
+
 /// `at`, if any, is node `n`'s bucket of `key` and a spot in it.
 pub(in crate::graph) open spec fn near_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, at: Near) -> bool {
     at matches Some(p) ==> {

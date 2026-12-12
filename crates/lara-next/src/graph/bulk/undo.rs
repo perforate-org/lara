@@ -60,7 +60,7 @@ impl<M: Memory> Graph<M> {
         let Some(fill) = fill_for(run.1 - run.0, width) else {
             return Err(Error::BucketFull);
         };
-        let Some(cost) = fill.checked_add(2) else {
+        let Some(cost) = fill.checked_add(3) else {
             return Err(Error::AddressSpaceExhausted);
         };
         if cost > MAX_PAGES {

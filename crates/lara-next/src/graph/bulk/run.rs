@@ -66,7 +66,7 @@ impl<M: Memory> Graph<M> {
         &&& fill_fits(end - at, w.size() as int)
         &&& end - at <= u32::MAX
         &&& (end - at) * (4 + w.size()) <= usize::MAX
-        &&& self.store.spare() >= 2 + fill_cost(end - at, w.size() as int)
+        &&& self.store.spare() >= 3 + fill_cost(end - at, w.size() as int)
     }
 
     /// The graph is `before` with node `n`'s bucket of `key` made, holding `run`, taking
@@ -265,7 +265,7 @@ impl<M: Memory> Graph<M> {
             bucket.head_of().spec_key() == sorted@[run.0 as int].key,
         ensures
             final(self).took_run(&*old(self), sorted@[run.0 as int].node as int, sorted@[run.0 as int].key,
-                run_of(sorted@, run.0 as int, run.1 as int), 2),
+                run_of(sorted@, run.0 as int, run.1 as int), 3),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     fn start_run(
@@ -363,7 +363,7 @@ impl<M: Memory> Graph<M> {
         ensures
             final(self).took_run(&*old(self), sorted@[run.0 as int].node as int, sorted@[run.0 as int].key,
                 run_of(sorted@, run.0 as int, run.1 as int),
-                2 + fill_cost(run.1 - run.0, old(self).labels.width_of(sorted@[run.0 as int].key.label_of()).size() as int)),
+                3 + fill_cost(run.1 - run.0, old(self).labels.width_of(sorted@[run.0 as int].key.label_of()).size() as int)),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     fn make_run(
@@ -388,9 +388,10 @@ impl<M: Memory> Graph<M> {
             assert(node_ok(&sa, &self.labels, h0, n));
             lemma_fill_cost(end - at, self.labels.width_of(key.label_of()).size() as int);
         }
+        let more = u8::try_from(end - at).unwrap_or(u8::MAX);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(h0[n]));
-        let made = record.make(&mut self.store, &self.labels, key);
+        let made = record.make(&mut self.store, &self.labels, key, more);
         let Some(mut bucket) = made else {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -422,6 +423,13 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(pairs(targets@, values@, width as int) == es);
+            let w = self.labels.width_of(label);
+            bucket.lemma_ok_slot(&self.store, n, w);
+            if bucket.place_of().slot_of().size() < 11 {
+                let size = bucket.place_of().slot_of().size();
+                bucket.head_of().lemma_takes_fewer(w, more as int, more as int, size);
+                assert(more as int == edges as int);
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(self.labels.width_of(label)));

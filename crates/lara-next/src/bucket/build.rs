@@ -43,6 +43,8 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 verus! {
 
+broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
+
 /// A bucket can hold `n` edges with values of `width` bytes filled at once: a hub has room for
 /// the leaves they take.
 pub(crate) closed spec fn fill_fits(n: int, width: int) -> bool {
@@ -109,6 +111,7 @@ impl Bucket {
             old(store).spare() >= 1,
             bucket_ok(old(store), node, *old(self), width),
             old(self).head_of().tier matches Tier::Inline { count, .. } && count == 0,
+            11 <= old(self).place_of().slot_of().size(),
             1 <= sizes.0 <= sizes.1,
             sizes.1 <= ARRAY_MAX,
             sizes.1 <= leaf_cap_of(width.size() as int),
@@ -230,6 +233,7 @@ impl Bucket {
             old(scratch).ready(),
             old(self).ok(old(store), node, width),
             old(self).head_of().blank(),
+            old(self).spacious(width, n as int),
             1 <= n,
             run.0@.len() == 4 * n,
             run.1@.len() == width.size() * n,
@@ -282,9 +286,17 @@ impl Bucket {
             self.fill_inline(store, run, n);
         } else if n <= array::most(width_len) {
             #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_spilling(width, n as int);
+            }
+            #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(width));
             self.fill_array(store, run, (n, n));
         } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_spilling(width, n as int);
+            }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(width));
             self.fill_hub(store, scratch, run, n);

@@ -18,6 +18,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
+
 /// The edges a bucket holds, with values of `width`: in order for an inline bucket or an array,
 /// leaf by leaf for a hub.
 pub(in crate::bucket) open spec fn bucket_edges<M>(store: &Store<M>, b: Bucket, width: Width) -> Seq<(u32, Seq<u8>)> {
@@ -199,6 +201,7 @@ pub(crate) open spec fn stored<M>(store: &Store<M>, node: int, b: Bucket) -> boo
             &&& b.head_of().written(slot, store.record_bytes(node).subrange(from as int, from + slot.size()))
         },
         Place::Listed { at } => b.head_of().written(Slot::Full, bytes_of(store.owned(), at as nat, FULL as nat)),
+        Place::Packed { at, size, .. } => b.head_of().written(Slot::Fit(size), bytes_of(store.owned(), at as nat, size as nat)),
     }
 }
 
@@ -228,14 +231,15 @@ pub(in crate::bucket) proof fn lemma_kept_changed<M>(after: &Store<M>, before: &
         changed(after, before, node, b, r),
         stored(after, node, b),
 {
-    if let Place::Listed { at } = b.place_of() {
-        assert(bytes_of(after.owned(), at as nat, FULL as nat) =~= bytes_of(before.owned(), at as nat, FULL as nat)) by {
-            assert forall|k: int| 0 <= k < FULL implies #[trigger] after.owned()[(at + k) as nat] == before.owned()[(at + k) as nat] by {
+    if !(b.place_of() is Record) {
+        let (at, len) = crate::bucket::span_of(b.place_of());
+        assert(bytes_of(after.owned(), at as nat, len as nat) =~= bytes_of(before.owned(), at as nat, len as nat)) by {
+            assert forall|k: int| 0 <= k < len implies #[trigger] after.owned()[(at + k) as nat] == before.owned()[(at + k) as nat] by {
                 assert(before.owned().dom().contains((at + k) as nat));
                 assert(in_place(b.place_of(), at + k));
             }
         }
-        assert forall|k: nat| at <= k < at + FULL implies #[trigger] after.owned().dom().contains(k) by {
+        assert forall|k: nat| at <= k < at + len implies #[trigger] after.owned().dom().contains(k) by {
             assert(before.owned().dom().contains(k));
         }
     }
@@ -295,13 +299,14 @@ pub(in crate::bucket) proof fn lemma_bucket_frame<M>(after: &Store<M>, before: &
             assert(after.record_bytes(node).subrange(from as int, from + slot.size())
                 =~= before.record_bytes(node).subrange(from as int, from + slot.size()));
         }
-        Place::Listed { at } => {
-            assert forall|x: nat| at <= x < at + FULL implies #[trigger] after.owned().dom().contains(x) by {
+        _ => {
+            let (at, len) = crate::bucket::span_of(b.place_of());
+            assert forall|x: nat| at <= x < at + len implies #[trigger] after.owned().dom().contains(x) by {
                 assert(in_place(b.place_of(), x as int));
             }
-            assert(bytes_of(after.owned(), at as nat, FULL as nat) =~= bytes_of(before.owned(), at as nat, FULL as nat)) by {
-                assert forall|k: int| 0 <= k < FULL implies #[trigger] bytes_of(after.owned(), at as nat, FULL as nat)[k]
-                    == bytes_of(before.owned(), at as nat, FULL as nat)[k] by {
+            assert(bytes_of(after.owned(), at as nat, len as nat) =~= bytes_of(before.owned(), at as nat, len as nat)) by {
+                assert forall|k: int| 0 <= k < len implies #[trigger] bytes_of(after.owned(), at as nat, len as nat)[k]
+                    == bytes_of(before.owned(), at as nat, len as nat)[k] by {
                     assert(in_place(b.place_of(), at + k));
                 }
             }
@@ -381,6 +386,15 @@ impl Bucket {
     /// The bucket is right, at node `node` with values of `width` ([`bucket_ok`]).
     pub(crate) closed spec fn ok<M>(self, store: &Store<M>, node: int, width: Width) -> bool {
         bucket_ok(store, node, self, width)
+    }
+
+    /// A right bucket's place is a slot a head can have.
+    pub(crate) proof fn lemma_ok_slot<M>(self, store: &Store<M>, node: int, width: Width)
+        requires
+            self.ok(store, node, width),
+        ensures
+            self.place_of().slot_of().wf(),
+    {
     }
 
     /// The edges the bucket holds, with values of `width` ([`bucket_edges`]).
@@ -648,6 +662,15 @@ impl Bucket {
         ensures
             self.regrew(after, before, node, was, width),
             self.edges_in(after, width).to_multiset() == was.edges_in(before, width).to_multiset().add(run.to_multiset()),
+    {
+    }
+
+    /// An inline bucket's edges are those its head holds.
+    pub(crate) proof fn lemma_inline_edges<M>(self, store: &Store<M>, width: Width)
+        requires
+            self.head_of().is_inline(),
+        ensures
+            self.edges_in(store, width) == self.edges_of(width),
     {
     }
 

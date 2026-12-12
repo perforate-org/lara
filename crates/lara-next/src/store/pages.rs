@@ -333,6 +333,17 @@ impl Pages {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Pages {
+    /// Whether a page can be taken without growing the memory.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>, Ghost(backed): Ghost<nat>
+        requires
+            self.inner_wf(&header, backed),
+        ensures
+            r == (self.spare() >= 1),
+    ))]
+    pub(crate) fn has_spare(&self) -> bool {
+        self.free_count > 0 || self.backed > u64::from(self.minted)
+    }
+
     /// The allocator of a store being formatted: the header minted, the rest of the memory's
     /// pages fresh.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(fresh): Tracked<Span>

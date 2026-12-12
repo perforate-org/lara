@@ -160,6 +160,11 @@ impl<M: Memory> Graph<M> {
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
     pub(in crate::graph) fn settle_at(&mut self, bucket: Bucket, hint: (Width, Removed)) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_bucket_of(node, key);
+            bucket.lemma_ok_slot(&self.store, node, hint.0);
+        }
         if !bucket.loose(hint.0) {
             #[cfg(verus_keep_ghost)]
             proof! {

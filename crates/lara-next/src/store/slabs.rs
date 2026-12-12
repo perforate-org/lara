@@ -69,6 +69,15 @@ impl Class {
         self.0 as int
     }
 
+    /// Classes of one number are one class.
+    pub(crate) proof fn lemma_same(self, other: Self)
+        requires
+            self.id() == other.id(),
+        ensures
+            self == other,
+    {
+    }
+
     /// Whether the class is one there is: 0 to 14.
     pub(crate) closed spec fn valid(self) -> bool {
         self.0 <= SLAB_CLASSES

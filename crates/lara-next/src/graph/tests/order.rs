@@ -87,7 +87,7 @@ fn many_keys_on_one_node() {
         None
     });
     assert_eq!(refused.map(|(_, e)| e), Some(Error::TooManyKeys));
-    assert!(keys >= 512 * 168, "{keys}");
+    assert!(keys >= 512 * (u32::from(crate::record::MOST) - 2), "{keys}");
     for l in (0..refused.unwrap().0).step_by(97) {
         assert!(g.contains_edge(a, label(l), b));
         assert!(g.contains_edge(b, label(l), a));
@@ -118,5 +118,25 @@ fn heads_whose_hints_collide_are_still_found() {
                 "{id} after removing {gone}"
             );
         }
+    }
+}
+
+/// A list of the most heads, each as wide as a head grows, still fits its extent: no edge is lost
+/// on the way, and the list becomes a tree past the most.
+#[test]
+fn a_list_of_full_heads_keeps_every_edge() {
+    let mut g = Graph::new();
+    let a = g.add_node().unwrap();
+    let targets: Vec<NodeId> = (0..8).map(|_| g.add_node().unwrap()).collect();
+    for l in 2..180 {
+        for &t in &targets {
+            g.add_edge(a, label(l), t).unwrap();
+        }
+    }
+    for l in 2..180 {
+        for &t in &targets {
+            assert!(g.contains_edge(a, label(l), t), "label {l}");
+        }
+        assert_eq!(g.degree(a, label(l), Direction::Out), 8);
     }
 }

@@ -11,7 +11,10 @@
 //! follow one another in order.
 
 #[cfg(verus_keep_ghost)]
+use super::DIRECTORY_HEADER;
+#[cfg(verus_keep_ghost)]
 use super::ENTRY;
+use super::Tier;
 #[cfg(verus_keep_ghost)]
 use super::array::{arrays_of, lemma_arrays};
 #[cfg(verus_keep_ghost)]
@@ -37,8 +40,6 @@ use super::search::word_of;
 #[cfg(verus_keep_ghost)]
 use super::sorted;
 use super::{Bucket, TAIL_ROOM, index};
-#[cfg(verus_keep_ghost)]
-use super::{DIRECTORY_HEADER, Tier};
 use crate::edge::NodeId;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
@@ -48,7 +49,7 @@ use crate::neighbors::Neighbors;
 use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{u32_of, window};
+use crate::store::le::{fits, u32_of, window};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, bytes_of};
@@ -477,6 +478,73 @@ proof fn lemma_run_read<M>(store: &Store<M>, buf: Seq<u8>, arrays: (u64, u64), f
         &&& value_read(buf, k, values, edges[k].1)
     } by {
         assert(target_at(buf, k) == word_of(store, arrays.0 + 4 * k));
+    }
+}
+
+
+/// An inline bucket whose head `bytes` hold, in a slot of `size`: its edges are the words after
+/// the head's name and the values after the room for them, rising by target.
+pub(crate) proof fn lemma_head_bytes<M>(store: &Store<M>, node: int, b: Bucket, width: Width, bytes: Seq<u8>, size: u8)
+    requires
+        b.ok(store, node, width),
+        b.place_of().slot_of() == super::Slot::Fit(size),
+        b.head_of().written(super::Slot::Fit(size), bytes),
+        b.head_of().is_inline(),
+    ensures
+        ({
+            let (e, n, w) = (b.edges_in(store, width), b.head_of().count_spec() as int, width.size() as int);
+            let at = super::NAME + super::Slot::Fit(size).values_at(w);
+            &&& e.len() == n
+            &&& super::NAME <= size <= super::FULL
+            &&& 0 <= w <= 16
+            &&& n * (4 + w) <= 20
+            &&& super::NAME + 4 * n <= size
+            &&& super::NAME + 4 * n <= at
+            &&& at + n * w <= size
+            &&& forall|k: int| 0 <= k < n ==> #[trigger] e[k]
+                == (u32_of(window(bytes, super::NAME + 4 * k, 4)), bytes.subrange(at + w * k, at + w * k + w))
+                && fits(bytes, super::NAME + 4 * k, 4)
+            &&& forall|i: int, j: int| 0 <= i <= j < n ==> #[trigger] e[i].0 <= #[trigger] e[j].0
+        }),
+{
+    let slot = super::Slot::Fit(size);
+    let head = b.head_of();
+    b.lemma_model(store, node, width);
+    b.lemma_ok(store, node, width);
+    super::model::lemma_values_wide(store, node, b, width);
+    super::lemma_fitted(head, slot);
+    head.lemma_inline(slot, width);
+    head.lemma_count_tier();
+    head.lemma_inline_written(slot, bytes);
+    if let Tier::Inline { count, data } = head.tier {
+        let (n, w) = (count as int, width.size() as int);
+        let values = slot.values_at(w);
+        slot.lemma_room(n, w);
+        assert(n * w <= 20) by (nonlinear_arith)
+            requires n * (4 + w) <= 20, 0 <= w;
+        let e = b.edges_in(store, width);
+        assert(n * (4 + w) <= slot.room());
+        assert forall|k: int| 0 <= k < n implies #[trigger] e[k]
+            == (u32_of(window(bytes, super::NAME + 4 * k, 4)), bytes.subrange(super::NAME + values + w * k, super::NAME + values + w * k + w))
+            && fits(bytes, super::NAME + 4 * k, 4) by {
+            assert(w * k + w <= n * w && 0 <= w * k) by (nonlinear_arith)
+                requires 0 <= k < n, 0 <= w;
+            assert(4 * k + 4 <= 4 * n);
+            assert forall|j: int| 0 <= j < 4 implies #[trigger] window(bytes, super::NAME + 4 * k, 4)[j]
+                == data@.subrange(0, 4 * n).subrange(4 * k, 4 * k + 4)[j] by {
+                assert(bytes[3 + (4 * k + j)] == data@[4 * k + j]);
+            }
+            assert(window(bytes, super::NAME + 4 * k, 4) =~= data@.subrange(0, 4 * n).subrange(4 * k, 4 * k + 4));
+            assert forall|j: int| 0 <= j < w implies #[trigger] bytes.subrange(super::NAME + values + w * k, super::NAME + values + w * k + w)[j]
+                == data@.subrange(values, values + n * w).subrange(w * k, w * k + w)[j] by {
+                assert(bytes[3 + (values + w * k + j)] == data@[values + w * k + j]);
+            }
+            assert(bytes.subrange(super::NAME + values + w * k, super::NAME + values + w * k + w)
+                =~= data@.subrange(values, values + n * w).subrange(w * k, w * k + w));
+        }
+        assert forall|i: int, j: int| 0 <= i <= j < n implies #[trigger] e[i].0 <= #[trigger] e[j].0 by {
+            assert(sorted(b.edges_of(width)));
+        }
     }
 }
 
@@ -1539,5 +1607,67 @@ fn nodes_of(room: &mut [NodeId], words: &[u8]) {
         }
         dst = rest;
         src = tail;
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
+    /// Calls `f` with each node at the other end of the bucket's edges, if it holds them in its
+    /// head, returning whether it did: those need no buffer. The proofs note each in `log`.
+    #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+        requires
+            self.head_of().fits(self.place_of().slot_of()),
+            forall|t: NodeId| call_requires(*old(f), (t,)),
+        ensures
+            r == self.head_of().is_inline(),
+            r ==> final(log)@ == old(log)@ + targets(self.edges_of(width)),
+            !r ==> final(log)@ == old(log)@,
+            forall|t: NodeId| call_requires(*final(f), (t,)),
+    ))]
+    pub(crate) fn visit_inline(&self, f: &mut impl FnMut(NodeId)) -> bool {
+        let Tier::Inline { count, data } = self.head.tier else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost slot = self.place_of().slot_of();
+            let ghost edges = self.edges_of(width);
+            let ghost log0 = log@;
+            super::lemma_fitted(self.head, slot);
+            self.head.lemma_inline(slot, width);
+            assert(edges.len() == count);
+            assert(4 * count <= 20);
+            assert forall|i: int| 0 <= i < count implies #[trigger] edges[i].0 == u32_of(window(data@, 4 * i, 4)) by {
+                assert(window(data@, 4 * i, 4) =~= data@.subrange(0, 4 * count).subrange(4 * i, 4 * i + 4));
+            }
+        }
+        let mut k = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= count,
+            4 * count <= 20,
+            edges == self.edges_of(width),
+            edges.len() == count,
+            forall|i: int| 0 <= i < count ==> #[trigger] edges[i].0 == u32_of(window(data@, 4 * i, 4)),
+            log@ == log0 + targets(edges.take(k as int)),
+            forall|t: NodeId| call_requires(*f, (t,)),
+        decreases count - k,
+        ))]
+        while k < usize::from(count) {
+            let t = le::u32_at(&data, 4 * k);
+            f(NodeId::new(t));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                *log = Ghost(log@.push(t));
+                assert(targets(edges.take(k + 1)) =~= targets(edges.take(k as int)).push(t));
+            }
+            k += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(edges.take(count as int) =~= edges);
+        }
+        true
     }
 }

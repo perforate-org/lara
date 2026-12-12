@@ -132,7 +132,7 @@ fn run_deleting(seed: u64, n: u32, steps: u32) {
     let mut rng = Rng(seed);
     let mut deletions = Deletions::default();
     for step in 0..steps {
-        let edge = pick(&mut rng, step, n);
+        let edge = pick(&mut rng, step, (n, 3));
         let roll = rng.below(1024);
         if roll == 0 && deletions.room(n) {
             deletions.begin(&mut g, &mut rng, n);
@@ -144,7 +144,7 @@ fn run_deleting(seed: u64, n: u32, steps: u32) {
             deletions.add(&mut g, &mut model, edge);
         }
         if step % 7 == 0 {
-            probe(&g, &model, &mut rng, n);
+            probe(&g, &model, &mut rng, (n, 3));
         }
         if step % 20_000 == 19_999 {
             check(&g, &model, n);

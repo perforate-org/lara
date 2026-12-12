@@ -12,10 +12,11 @@ use crate::node::NodeState;
 use crate::node::label::rising;
 use crate::node::postings::Postings;
 use crate::record::{
-    MARK, RECORD, Record, base_of, bytes_at, contents, dir_of, entry_ok, fresh_list, in_list,
-    is_tree, kept_apart, lemma_dir_held, lemma_list_held, lemma_list_owned, lemma_place,
-    lemma_places_apart, lemma_places_kept, lemma_same_front, lemma_tidy, list_ok, made, made_as,
-    places, room_of, same_front, tidy, width_for,
+    MARK, RECORD, Record, base_of, bytes_at, contents, dir_of, entry_ok, fresh_list, front_kept,
+    hint_in, in_list, is_packed, is_tree, kept_apart, lemma_dir_held, lemma_list_held,
+    lemma_list_owned, lemma_offsets, lemma_place, lemma_places_apart, lemma_places_kept,
+    lemma_same_front, lemma_tidy, len_of, list_base, list_ext, list_ok, made, made_as, packed_ok,
+    places, prefix_of, room_of, same_front, tidy, width_for,
 };
 use crate::store::le::u64_of;
 use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, Span, Store, size_of};
@@ -26,9 +27,12 @@ use vstd::resource::Loc;
 
 pub(super) mod counted;
 pub(super) mod indexed;
+pub(super) mod relisted;
 pub(super) mod unmade;
 
 verus! {
+
+broadcast use crate::bucket::lemma_fitted;
 
 /// An edge: its source, label, target and value.
 pub(crate) type Edge = (u32, Label, u32, Seq<u8>);
@@ -988,6 +992,13 @@ proof fn lemma_edit_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
     } by {
         lemma_node_listed(after, before, labels, heads, (n, i), b, r, m);
     }
+    assert(after.nodes() == before.nodes());
+    assert(forall|m: int| #[trigger] after.spec_record_at(m) == before.spec_record_at(m));
+    assert(forall|m: int| 0 <= m < heads.len() ==> #[trigger] places(after, m) == places(before, m));
+    assert(forall|m: int| 0 <= m < heads.len() ==> #[trigger] after.record_bytes(m).len() == before.record_bytes(m).len());
+    assert forall|m: int, x: int| 0 <= m < heads.len() implies #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
+        lemma_node_listed(after, before, labels, heads, (n, i), b, r, m);
+    }
 }
 
 /// An edit of node `at.0`'s bucket `at.1` where it was keeps node `m`'s places and list.
@@ -1034,6 +1045,10 @@ proof fn lemma_list_frame<M>(after: &Store<M>, before: &Store<M>, labels: &Label
         after.record_bytes(m) == before.record_bytes(m),
         forall|x: int| #[trigger] listed_at(after, m, x) == listed_at(before, m, x),
         is_tree(before.record_bytes(m)) ==> dir_of(after.owned(), before.record_bytes(m)) == dir_of(before.owned(), before.record_bytes(m)),
+        is_packed(before.record_bytes(m)) ==> front_kept(after.owned(), before.owned(), before.record_bytes(m)),
+        is_packed(before.record_bytes(m)) ==> forall|j: int| 0 <= j < len_of(before.record_bytes(m))
+            ==> #[trigger] hint_in(before.record_bytes(m), list_ext(after.owned(), before.record_bytes(m)), len_of(before.record_bytes(m)), j)
+                == hint_in(before.record_bytes(m), list_ext(before.owned(), before.record_bytes(m)), len_of(before.record_bytes(m)), j),
 {
     let n = at.0;
     let rb = before.record_bytes(m);
@@ -1053,6 +1068,24 @@ proof fn lemma_list_frame<M>(after: &Store<M>, before: &Store<M>, labels: &Label
                 assert(listed_at(before, n, a as int));
             }
         }
+    }
+    if is_packed(rb) {
+        lemma_offsets(list_ext(before.owned(), rb), len_of(rb), 0, len_of(rb));
+        assert forall|a: nat| list_base(rb) <= a < list_base(rb) + prefix_of(len_of(rb))
+            implies #[trigger] after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+            assert(listed_at(before, m, a as int)) by {
+                assert(in_list(before.owned(), rb, a as int));
+            }
+            assert(before.owned().dom().contains(a));
+            assert(listed_at(before, m, a as int));
+            if r.contains(a) {
+                assert(set_at(before, heads, n, at.1).contains(a));
+            }
+            if in_place(b.place_of(), a as int) {
+                assert(listed_at(before, n, a as int));
+            }
+        }
+        crate::record::lemma_front_is_kept(after.owned(), before.owned(), rb);
     }
     lemma_dir_held(after, before, m);
 }
@@ -1123,6 +1156,7 @@ proof fn lemma_other_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 }
 
 /// An edit of node `at.0`'s bucket `at.1` keeps any other bucket's spot ([`kept_spot`]).
+#[verifier::spinoff_prover]
 pub(super) proof fn lemma_kept_spot<M>(
     after: &Store<M>,
     before: &Store<M>,
@@ -1437,8 +1471,9 @@ proof fn lemma_node_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
                 }
             }
             if in_place(b.place_of(), x as int) {
-                if let Place::Listed { at } = b.place_of() {
-                    assert(after.owns(at as int, FULL as int));
+                if !(b.place_of() is Record) {
+                    let (at, len) = crate::bucket::span_of(b.place_of());
+                    assert(after.owns(at, len));
                 }
             }
         }
@@ -1469,6 +1504,13 @@ proof fn lemma_node_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
         assert(heads[m][a].spec_key() != heads[m][c].spec_key());
         assert(hs[m][a].spec_key() == heads[m][a].spec_key());
         assert(hs[m][c].spec_key() == heads[m][c].spec_key());
+    }
+    if is_packed(rb) && !(m == n && b.place_of() is Record) {
+        assert forall|j: int| 0 <= j < len_of(rb)
+            implies #[trigger] hint_in(rb, list_ext(after.owned(), rb), len_of(rb), j) == crate::record::hint_of(hs[m][j].spec_key()) by {
+            assert(hint_in(rb, list_ext(before.owned(), rb), len_of(rb), j) == crate::record::hint_of(heads[m][j].spec_key()));
+            assert(hs[m][j].spec_key() == heads[m][j].spec_key());
+        }
     }
     lemma_tidy(after, labels, m, hs[m]);
 }
@@ -2121,6 +2163,25 @@ pub(super) proof fn lemma_took<M>(after: &Store<M>, before: &Store<M>, labels: &
     lemma_grown_by(after, before, labels, heads, at, b, seq![e]);
 }
 
+/// A bucket regrown where it was keeps every head's label used and the half of the other
+/// direction.
+pub(super) proof fn lemma_regrown_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket)
+    requires
+        regrown_at(after, before, labels, heads, at, b),
+        is_at(heads, at.0, at.1),
+        labeled(labels, heads),
+    ensures
+        labeled(labels, edit(heads, at.0, at.1, b.head_of())),
+        forall|o: Direction| o != heads[at.0][at.1].spec_key().direction_of()
+            ==> #[trigger] half(after, labels, edit(heads, at.0, at.1, b.head_of()), o) == half(before, labels, heads, o),
+{
+    let hs = edit(heads, at.0, at.1, b.head_of());
+    assert forall|m: int, j: int| is_at(hs, m, j) implies #[trigger] labels.used(hs[m][j].spec_key().label_of()) by {
+        assert(is_at(heads, m, j));
+        assert(hs[m][j].spec_key() == heads[m][j].spec_key());
+    }
+}
+
 /// Filling node `n`'s bucket `i` with `run` keeps the graph sound and puts their edges into the
 /// half of the bucket's direction, the other half kept.
 pub(super) proof fn lemma_took_all<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, run: Seq<(u32, Seq<u8>)>)
@@ -2254,6 +2315,21 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
         assert forall|j: int| 0 <= j < heads[m].len()
             implies #[trigger] bucket_at(after, heads, m, j).ok(after, m, width_at(labels, heads, m, j)) by {
             assert(is_at(heads, m, j));
+        }
+        let (ra, rb) = (after.record_bytes(m), before.record_bytes(m));
+        assert(list_ok(before, rb));
+        assert(is_tree(ra) == is_tree(rb));
+        assert(crate::record::shape_of(ra) == crate::record::shape_of(rb));
+        assert(list_ext(after.owned(), ra) == list_ext(before.owned(), rb));
+        assert(crate::record::used_of(ra) == crate::record::used_of(rb));
+        assert(forall|j: int| 0 <= j < 8 ==> #[trigger] crate::record::record_size(ra, j) == crate::record::record_size(rb, j));
+        assert(list_ok(after, ra));
+        if is_packed(rb) {
+            assert(list_ext(after.owned(), ra) == list_ext(before.owned(), rb));
+            assert forall|j: int| 0 <= j < len_of(ra)
+                implies #[trigger] hint_in(ra, list_ext(after.owned(), ra), len_of(ra), j) == crate::record::hint_of(heads[m][j].spec_key()) by {
+                assert(hint_in(rb, list_ext(before.owned(), rb), len_of(rb), j) == crate::record::hint_of(heads[m][j].spec_key()));
+            }
         }
         lemma_tidy(after, labels, m, heads[m]);
     }
@@ -2587,8 +2663,9 @@ proof fn lemma_sits<M>(store: &Store<M>, labels: &Labels, hn: Seq<Head>, n: int,
     let b = Bucket::of(places(store, n)[j], hn[j]);
     Bucket::lemma_of(places(store, n)[j], hn[j]);
     b.lemma_stored(store, n);
-    if let Place::Listed { at } = places(store, n)[j] {
-        assert forall|a: nat| at <= a < at + FULL implies #[trigger] store.owned().dom().contains(a) by {
+    if !(places(store, n)[j] is Record) {
+        let (at, len) = crate::bucket::span_of(places(store, n)[j]);
+        assert forall|a: nat| at <= a < at + len implies #[trigger] store.owned().dom().contains(a) by {
             assert(in_place(places(store, n)[j], a as int));
         }
     }
@@ -2610,6 +2687,9 @@ proof fn lemma_list_apart<M>(after: &Store<M>, before: &Store<M>, labels: &Label
         forall|x: int| #[trigger] listed_at(after, m, x) == listed_at(before, m, x),
         list_ok(after, before.record_bytes(m)),
         is_tree(before.record_bytes(m)) ==> dir_of(after.owned(), before.record_bytes(m)) == dir_of(before.owned(), before.record_bytes(m)),
+        is_packed(before.record_bytes(m)) ==> forall|j: int| 0 <= j < len_of(before.record_bytes(m))
+            ==> #[trigger] hint_in(before.record_bytes(m), list_ext(after.owned(), before.record_bytes(m)), len_of(before.record_bytes(m)), j)
+                == hint_in(before.record_bytes(m), list_ext(before.owned(), before.record_bytes(m)), len_of(before.record_bytes(m)), j),
 {
     let rb = before.record_bytes(m);
     assert(node_ok(before, labels, heads, m));
@@ -2624,6 +2704,9 @@ proof fn lemma_list_apart<M>(after: &Store<M>, before: &Store<M>, labels: &Label
             implies #[trigger] after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
             assert(in_list(before.owned(), rb, a as int));
         }
+    }
+    if is_packed(rb) {
+        crate::record::lemma_front_held(after.owned(), before, rb);
     }
     lemma_dir_held(after, before, m);
     lemma_list_held(after, before, rb);
@@ -2785,6 +2868,7 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
         forall|i: int| 0 <= i < put.0.len() && i != put.1
             ==> is_at(heads, n, #[trigger] back_from(i, put.1)) && put.0[i].spec_key() == heads[n][back_from(i, put.1)].spec_key(),
         marks_kept(after, before),
+        labeled(labels, heads) && labels.used(b.head_of().spec_key().label_of()) ==> labeled(labels, heads.update(n, put.0)),
 {
     let (later, p) = (put.0, put.1);
     assert forall|m: int| 0 <= m < before.nodes() implies #[trigger] mark_of(after, m) == mark_of(before, m) && tail_of(after, m) == tail_of(before, m) by {
@@ -2798,14 +2882,16 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
     let ca = contents(after, labels, n, later);
     let cb = contents(before, labels, n, heads[n]);
     let w = width_for(labels, b.head_of());
-    if b.head_of().blank() {
-        b.head_of().lemma_blank(b.place_of().slot_of(), w);
-        assert(b.edges_of(w) =~= Seq::<(u32, Seq<u8>)>::empty());
-    }
     cb.insert_ensures(p, b.head_of().held(b.place_of().slot_of(), w));
     assert(ca.len() == later.len());
     assert(later.len() == k + 1);
     assert(hs[n] == later);
+    if b.head_of().blank() {
+        assert(entry_ok(after, labels, n, later, p));
+        crate::bucket::lemma_fitted(b.head_of(), b.place_of().slot_of());
+        b.head_of().lemma_blank(b.place_of().slot_of(), w);
+        assert(b.edges_of(w) =~= Seq::<(u32, Seq<u8>)>::empty());
+    }
     assert forall|m: int| 0 <= m < heads.len() && m != n implies #[trigger] places(after, m) == places(before, m)
         && after.record_bytes(m) == before.record_bytes(m)
         && forall|x: int| #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
@@ -2965,6 +3051,15 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
         assert(is_at(hs, n, i));
         assert(back_from(i, p) == back_from_at((n, i), (n, p)));
     }
+    if labeled(labels, heads) && labels.used(b.head_of().spec_key().label_of()) {
+        assert forall|m: int, i: int| is_at(hs, m, i) implies #[trigger] labels.used(hs[m][i].spec_key().label_of()) by {
+            if m != n {
+                assert(is_at(heads, m, i));
+            } else if i != p {
+                assert(is_at(heads, m, back_from(i, p)));
+            }
+        }
+    }
 }
 
 /// A node other than the one that made a bucket is right as it was.
@@ -3000,6 +3095,12 @@ proof fn lemma_made_node<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
         assert(carried(after, before, labels, hs, heads, m, j, j));
     }
     assert(crate::record::ranks_named(before, m, heads[m]));
+    if is_packed(rb) {
+        assert forall|j: int| 0 <= j < len_of(rb)
+            implies #[trigger] hint_in(rb, list_ext(after.owned(), rb), len_of(rb), j) == crate::record::hint_of(hs[m][j].spec_key()) by {
+            assert(hint_in(rb, list_ext(before.owned(), rb), len_of(rb), j) == crate::record::hint_of(heads[m][j].spec_key()));
+        }
+    }
     lemma_tidy(after, labels, m, hs[m]);
 }
 

@@ -34,7 +34,7 @@ fn run_between(seed: u64, n: u32, steps: u32) {
     let mut model = Model::new();
     let mut rng = Rng(seed);
     for step in 0..steps {
-        let (u, l, v) = pick(&mut rng, step, n);
+        let (u, l, v) = pick(&mut rng, step, (n, 3));
         let roll = rng.below(64);
         if roll == 0 && !model.is_empty() {
             remove_all(&mut g, &mut model, &mut rng);
@@ -46,7 +46,7 @@ fn run_between(seed: u64, n: u32, steps: u32) {
             *model.entry((u, l, v)).or_default() += 1;
         }
         if step % 7 == 0 {
-            probe(&g, &model, &mut rng, n);
+            probe(&g, &model, &mut rng, (n, 3));
         }
     }
     check(&g, &model, n);

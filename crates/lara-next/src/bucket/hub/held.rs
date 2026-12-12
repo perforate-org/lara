@@ -6,15 +6,15 @@ use super::regroup;
 use super::shape::*;
 use super::spine;
 use super::{Entry, Path};
-use crate::bucket::head::FULL;
 use crate::bucket::search::word_of;
-use crate::bucket::{DIRECTORY_MAX, Head, Place, Spot, Tier, Want, in_place, kept_but};
+use crate::bucket::{DIRECTORY_MAX, Head, Place, Spot, Tier, Want, in_place, kept_but, span_of};
 use crate::store::{PAGE, Store, bytes_of};
 use vstd::prelude::*;
 
 verus! {
 
-broadcast use lemma_aligned_end;
+
+broadcast use {lemma_aligned_end, crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
 /// The bytes of `pages`.
 pub(in crate::bucket) open spec fn pages_set(pages: Seq<int>) -> Set<nat>
@@ -227,7 +227,7 @@ pub(in crate::bucket) proof fn lemma_none_held<M>(store: &Store<M>, top: int, wi
 
 /// A head at `place` takes only bytes `before` holds.
 pub(in crate::bucket) open spec fn place_held<M>(before: &Store<M>, place: Place) -> bool {
-    place matches Place::Listed { at } ==> before.owns(at as int, FULL as int)
+    !(place is Record) ==> before.owns(span_of(place).0, span_of(place).1)
 }
 
 /// A hub grown from the one under `tops.1` to the one under `tops.0` changed only the bytes of
@@ -282,8 +282,9 @@ pub(in crate::bucket) proof fn lemma_grown_place<M>(after: &Store<M>, before: &S
         } else {
             assert(fresh_off(before, pages[i]));
             assert(!before.owned().contains_key(x));
-            if let Place::Listed { at } = place {
-                if at <= x < at + FULL {
+            if !(place is Record) {
+                let (at, len) = span_of(place);
+                if at <= x < at + len {
                     assert(before.owned().dom().contains(x));
                 }
             }

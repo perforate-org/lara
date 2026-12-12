@@ -17,6 +17,8 @@ use vstd::prelude::*;
 
 verus! {
 
+broadcast use crate::bucket::lemma_fitted;
+
 /// The `len` entries of the list at `base`, in `after`, are those of `before` with `fresh` put at
 /// entry `p`, and the bytes past the list as they were.
 pub(crate) open spec fn put_at(after: Map<nat, u8>, before: Map<nat, u8>, base: int, len: int, p: int, fresh: Head) -> bool {

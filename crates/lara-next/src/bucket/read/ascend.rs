@@ -36,6 +36,8 @@ const MERGED: usize = 8192;
 #[cfg(verus_keep_ghost)]
 verus! {
 
+broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
+
 /// How many of `es` are edge `e`, if its target is `from` or above; none otherwise.
 pub open spec fn kept(es: Seq<(u32, Seq<u8>)>, from: int, e: (u32, Seq<u8>)) -> nat {
     if e.0 >= from { es.to_multiset().count(e) } else { 0 }
@@ -608,6 +610,71 @@ pub(crate) fn visit_inline<M: Memory, B>(
     Quick::Read(r)
 }
 
+/// [`visit_inline`] for an inline bucket whose head `bytes` hold, in a slot of `shape.0`,
+/// holding `shape.1` edges: straight from the head's bytes, with no decoding.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Ghost(bucket): Ghost<Bucket>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+    requires
+        bucket.ok(store, node, model),
+        bucket.place_of().slot_of() == crate::bucket::Slot::Fit(shape.0),
+        bucket.head_of().written(crate::bucket::Slot::Fit(shape.0), bytes@),
+        bucket.head_of().is_inline(),
+        shape.1 == bucket.head_of().count_spec(),
+        sizes.0 == model.size(),
+        old(log)@.len() == 0,
+        forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
+    ensures
+        rising_from(final(log)@, bucket.edges_in(store, model), sizes.1 as int, r is Some),
+        forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(unused_variables, reason = "only the proofs read the store")
+)]
+pub(crate) fn visit_head<M: Memory, B>(
+    store: &Store<M>,
+    bytes: &[u8; crate::bucket::FULL],
+    shape: (u8, usize),
+    sizes: (usize, u32),
+    f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+) -> Option<B> {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_head_bytes(store, node, bucket, model, bytes@, shape.0);
+    }
+    let (width, count) = (sizes.0, shape.1);
+    let at = 3 + crate::bucket::Slot::Fit(shape.0).cap_bytes(width);
+    let words = le::slice(bytes, 3, count * 4);
+    let values = le::slice(bytes, at, count * width);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost (n, w) = (count as int, width as int);
+        let ghost edges = bucket.edges_in(store, model);
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        assert(n * w <= 20) by (nonlinear_arith)
+            requires n * (4 + w) <= 20, 0 <= w;
+        assert(words@.len() == 4 * n);
+        assert(values@.len() == n * w);
+        assert forall|k: int| 0 <= k < n implies #[trigger] edges[k]
+            == (key_of(words@, k), values@.subrange(w * k, w * k + w)) by {
+            lemma_key_of(words@, k);
+            assert(words@.subrange(4 * k, 4 * k + 4) =~= window(bytes@, 3 + 4 * k, 4));
+            assert(w * k + w <= n * w && 0 <= w * k) by (nonlinear_arith)
+                requires 0 <= k < n, 0 <= w;
+            assert(values@.subrange(w * k, w * k + w) =~= bytes@.subrange(at + w * k, at + w * k + w));
+        }
+        assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] targets(edges)[a] <= #[trigger] targets(edges)[b] by {
+            assert(edges[a].0 <= edges[b].0);
+        }
+        assert forall|k: int| 0 <= k < n implies 0 <= #[trigger] edges[k].0 <= u32::MAX by {}
+        assert(targets(log@) =~= Seq::<u32>::empty());
+        assert(edges.take(n as int) =~= edges);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(edges), Ghost((0, u32::MAX as int)), Tracked(log));
+    emit(words, values, sizes, f)
+}
+
 /// [`visit_ascending`] for an array, read whole into the read buffer with no cursor.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
@@ -937,7 +1004,7 @@ proof fn lemma_merged(out: (Seq<u8>, Seq<u8>), src: (Seq<u8>, Seq<u8>), read: (S
                 == old(log)@.to_multiset().count(e) + kept(part, sizes.1 as int, e)),
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
 ))]
-fn emit<B>(
+pub(crate) fn emit<B>(
     words: &[u8],
     values: &[u8],
     sizes: (usize, u32),

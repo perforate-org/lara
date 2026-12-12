@@ -1,17 +1,19 @@
 //! Making a bucket for a key a node lacks: its head goes into the record, a list or a tree, which
 //! grow to make room.
 
+#[cfg(verus_keep_ghost)]
+use super::STRIDE;
 use super::tree::{LEAVES, TREE};
 #[cfg(verus_keep_ghost)]
 use super::tree::{dir_bytes, in_leaves, in_tree};
-use super::{EMPTY, LIST, MOST, ONE, RECORD, Record, STRIDE, TWO, extent, tree};
+use super::{EMPTY, LIST, MOST, ONE, RECORD, Record, TWO, extent, packed, tree};
 #[cfg(verus_keep_ghost)]
 use super::{
     FRONT, MARK, base_of, blank, bytes_at, contents, dir_of, entry_at, entry_ok, fresh_list,
-    in_list, is_tree, kept_apart, lacks, leaves_of, lemma_entries_moved, lemma_inserted,
-    lemma_listed, lemma_rank_unique, lemma_ranked, lemma_splits, lemma_tidy, len_of, list_ok,
-    listed, made, made_as, moves, ordered, places, rank_of, room_of, shape_of, splits, tidy,
-    total_of, width_for,
+    in_list, is_tree, kept_apart, lacks, leaves_of, lemma_entries_moved, lemma_offsets,
+    lemma_rank_unique, lemma_ranked, lemma_splits, lemma_tidy, len_of, list_base, list_ok, listed,
+    made, made_as, moves, ordered, places, rank_of, room_of, shape_of, splits, tidy, total_of,
+    width_for,
 };
 use crate::bucket::{Bucket, FULL, Head, Place, Slot};
 #[cfg(verus_keep_ghost)]
@@ -24,11 +26,11 @@ use crate::edge::MAX_WIDTH;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
 use crate::labels::Labels;
+use crate::store::Store;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
 use crate::store::memory::Memory;
-use crate::store::{Class, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
     NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_outside, lemma_window,
@@ -59,20 +61,22 @@ impl Record {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
         requires
             old(store).wf(),
-            old(store).spare() >= 2,
+            old(store).spare() >= 3,
             self.read_from(old(store)),
             tidy(old(store), labels, self.node_of(), heads),
             self.room() >= 1,
             lacks(heads, key),
         ensures
             r matches Some(b) && b.head_of().spec_key() == key && b.head_of().blank()
-                && made(final(store), old(store), labels, self.node_of(), heads, b),
+                && made(final(store), old(store), labels, self.node_of(), heads, b)
+                && b.spacious(width_for(labels, b.head_of()), more as int),
     ))]
     pub(crate) fn make<M: Memory>(
         mut self,
         store: &mut Store<M>,
         labels: &Labels,
         key: Key,
+        more: u8,
     ) -> Option<Bucket> {
         let fresh = Head::empty(key);
         #[cfg(verus_keep_ghost)]
@@ -114,7 +118,7 @@ impl Record {
                     }
                     #[cfg(verus_keep_ghost)]
                     proof_with!(Ghost(heads));
-                    self.to_list(store, labels, moved, fresh)
+                    self.lay_list(store, labels, moved, fresh, more)
                 }
             }
             TWO => {
@@ -139,7 +143,7 @@ impl Record {
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(heads));
-                self.to_list(store, labels, moved, fresh)
+                self.lay_list(store, labels, moved, fresh, more)
             }
             _ => {
                 #[cfg(verus_keep_ghost)]
@@ -149,7 +153,7 @@ impl Record {
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(heads));
-                self.push(store, labels, fresh)
+                self.push(store, labels, fresh, more)
             }
         }
     }
@@ -159,124 +163,129 @@ impl Record {
         requires
             old(store).wf(),
             old(store).spare() >= 1,
-            self.read_from(old(store)),
-            tidy(old(store), labels, self.node_of(), heads),
-            shape_of(self.bytes@) == ONE || shape_of(self.bytes@) == TWO,
-            moves(old(store), labels, self.node_of(), heads, listed(moved), Slot::Full),
+            old(self).read_from(old(store)),
+            tidy(old(store), labels, old(self).node_of(), heads),
+            shape_of(old(self).bytes@) == ONE || shape_of(old(self).bytes@) == TWO,
+            moves(old(store), labels, old(self).node_of(), heads, listed(moved), Slot::Full),
             blank(fresh),
             lacks(heads, fresh.spec_key()),
         ensures
-            r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, self.node_of(), heads, b),
+            r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b)
+                && b.spacious(width_for(labels, fresh), more as int),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(200))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "an offset within a page widens to the store's"
+    )]
     #[cfg_attr(
         not(verus_keep_ghost),
-        expect(unused_variables, reason = "the labels are for the proofs")
+        expect(unused_variables, reason = "the heads as laid are for the proofs")
     )]
-    fn to_list<M: Memory>(
-        &self,
+    fn lay_list<M: Memory>(
+        &mut self,
         store: &mut Store<M>,
         labels: &Labels,
         moved: (Head, Option<Head>),
         fresh: Head,
+        more: u8,
     ) -> Option<Bucket> {
-        let class = Class::fitting(STRIDE * 4)?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost before = *store;
-            let ghost node = self.node@;
-            let ghost size = size_of(class.id());
-            class.lemma_valid();
+            let ghost s0 = *store;
+            let ghost was = *self;
+            let ghost node = self.node_of();
+            let ghost mv = listed(moved);
+            self.lemma_read(store);
+            lemma_ranked(store, labels, node, heads);
+            assert(mv.len() == heads.len());
+            if mv.len() == 2 {
+                assert(rank_of(heads[0].spec_key()) < rank_of(heads[1].spec_key()));
+                assert(mv[1] == moved.1.unwrap());
+            }
+            assert(mv[0] == moved.0);
+            assert forall|k: int| 0 <= k < mv.len() implies {
+                &&& #[trigger] rank_of(mv[k].spec_key()) != rank_of(fresh.spec_key())
+                &&& mv[k].fits(Slot::Full)
+                &&& mv[k].laid(Slot::Full, width_for(labels, mv[k]))
+            } by {
+                lemma_rank_unique(mv[k].spec_key(), fresh.spec_key());
+                assert(mv[k].spec_key() == heads[k].spec_key());
+            }
+            let ghost mut laid: Seq<Head> = Seq::empty();
         }
-        let base = store.take(class);
+        let width = labels.width(fresh.key().label());
+        let size = fresh.fit(width, more);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            fresh.lemma_blank(Slot::Fit(size), width);
+        }
+        let laying_out = lay_moved(labels, moved, &fresh, size);
+        let (laying, at, ahead) = laying_out?;
+        let count: usize = if moved.1.is_some() { 3 } else { 2 };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            laid = choose|laid: Seq<Head>| #[trigger] laid_with(laying, labels, mv, (fresh, size), (ahead as int, at as int), laid);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(laid));
+        let list = laying.finish(store)?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            store.lemma_bounded(base as int, size as int);
-            let ghost taken = *store;
+            let ghost s1 = *store;
+            self.lemma_read_kept(store, &s0);
         }
-        let len: u8 = match moved.1 {
-            Some(_) => 2,
-            None => 1,
-        };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(listed(moved).len() == len);
-            assert(heads.len() == len);
-            assert forall|i: int| 0 <= i < len implies #[trigger] listed(moved)[i].spec_key() == heads[i].spec_key() by {}
-            assert(ordered(listed(moved))) by {
-                if len == 2 {
-                    assert(rank_of(heads[0].spec_key()) < rank_of(heads[1].spec_key()));
+            list.class.lemma_valid();
+            packed::lemma_class_page(list.class.id());
+            lemma_offsets(list.ext(store), count as int, ahead as int, count as int);
+            assert(list.offset(store, ahead as int) == laying.offset_of(ahead as int));
+            assert(at == list.offset(store, ahead as int));
+            assert(at <= list.used <= size_of(list.class.id()));
+        }
+        self.name_list(store, list);
+        let made = Bucket::new(
+            Place::Packed {
+                at: list.base + at as u64,
+                size,
+                index: ahead,
+            },
+            fresh,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let p = ahead as int;
+            let ext = list.ext(store);
+            assert(list.offset(&s1, p) == at);
+            assert(list.ext(&s1)[p] == size);
+            assert(list.holds(&s1, laid));
+            list.lemma_owned_same(store, &s1, laid);
+            assert forall|i: int| 0 <= i < laid.len()
+                implies #[trigger] laid[i].laid(Slot::Fit(ext[i]), width_for(labels, laid[i])) by {}
+            self.lemma_named_fresh(store, labels, list, laid);
+            let cb = contents(&s0, labels, node, heads);
+            let ca = contents(store, labels, node, laid);
+            let ce = cb.insert(p, made.head_of().held(made.place_of().slot_of(), width_for(labels, fresh)));
+            assert(laid[p] == fresh);
+            assert(ca =~= ce) by {
+                assert forall|i: int| 0 <= i < laid.len() implies #[trigger] ca[i] == ce[i] by {
+                    if i != p {
+                        let k = if i < p { i } else { i - 1 };
+                        assert(ce[i] == cb[k]);
+                    }
                 }
             }
-        }
-        let p = extent::rank_among(moved, &fresh);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|i: int| p <= i < len implies #[trigger] rank_of(heads[i].spec_key()) >= rank_of(fresh.spec_key()) by {
-                assert(listed(moved)[i].spec_key() == heads[i].spec_key());
-            }
-            assert forall|i: int| 0 <= i < p implies #[trigger] rank_of(heads[i].spec_key()) < rank_of(fresh.spec_key()) by {
-                assert(listed(moved)[i].spec_key() == heads[i].spec_key());
-                lemma_rank_unique(heads[i].spec_key(), fresh.spec_key());
-            }
-            lemma_splits(heads, fresh.spec_key(), p as int);
-        }
-        extent::lay(store, base, moved, fresh, p);
-        let at = base + u64::from(p) * STRIDE;
-        let bytes = extent::hinted_front(len + 1, class.index(), base, (moved, &fresh, p));
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost laid = *store;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node as u64));
-        store.write_record(self.at, 0, &bytes);
-        let place = Place::Listed { at };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let now = *store;
-            let later = listed(moved).insert(p as int, fresh);
-            let rb = before.record_bytes(node);
-            let after = now.record_bytes(node);
-            assert(after.subrange(0, RECORD as int) =~= bytes@);
-            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
-            assert(shape_of(after) == LIST) by {
-                assert(after[0] == bytes@[0]);
-                assert(LIST & 3 == LIST) by (bit_vector);
-            }
-            assert(len_of(after) == len + 1) by {
-                assert(after[1] == bytes@[1]);
-            }
-            assert(after[2] as int == class.id()) by {
-                assert(after[2] == bytes@[2]);
-            }
-            assert(window(after, 8, 8) =~= window(bytes@, 8, 8));
-            assert(now.owned() == laid.owned());
-            assert(now.owns(base as int, size as int)) by {
-                assert forall|a: nat| base <= a < base + size implies #[trigger] now.owned().dom().contains(a) by {
-                    assert(taken.owned().dom().contains(a));
+            assert(places(store, node)[p] == made.place_of());
+            assert(made_as(store, &s0, labels, node, heads, made, (laid, p)));
+            assert(kept_apart(store.owned(), s0.owned(), s0.record_bytes(node)));
+            assert(fresh_list(store.owned(), store.record_bytes(node), s0.owned(), s0.record_bytes(node))) by {
+                assert forall|a: int| #[trigger] in_list(store.owned(), store.record_bytes(node), a)
+                    implies in_list(s0.owned(), s0.record_bytes(node), a) || !s0.owned().contains_key(a as nat) by {
+                    self.lemma_read(store);
+                    assert(in_list(store.owned(), self.bytes@, a));
                 }
             }
-            assert forall|i: int| 0 <= i <= heads.len() implies #[trigger] later[i].written(Slot::Full,
-                bytes_of(now.owned(), (base + STRIDE * i) as nat, FULL as nat)) by {
-                assert(0 <= i <= listed(moved).len());
-                assert(later[i].written(Slot::Full, bytes_of(laid.owned(), (base + STRIDE * i) as nat, FULL as nat)));
-            }
-            lemma_listed(&before, &now, labels, node, heads, moved, fresh, (base, class.id()), p as int);
-            assert(kept_apart(now.owned(), before.owned(), rb)) by {
-                assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_list(before.owned(), rb, a as int)
-                    implies now.owned().contains_key(a) && now.owned()[a] == before.owned()[a] by {
-                    assert(taken.owned().contains_key(a));
-                }
-            }
-            assert(fresh_list(now.owned(), after, before.owned(), rb));
-        }
-        let made = Bucket::new(place, fresh);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let later = listed(moved).insert(p as int, fresh);
-            listed(moved).insert_ensures(p as int, fresh);
-            assert(places(store, node)[p as int] == entry_at(base as int, p as int));
-            assert(made_as(store, &before, labels, node, heads, made, (later, p as int)));
         }
         Some(made)
     }
@@ -285,7 +294,7 @@ impl Record {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
         requires
             old(store).wf(),
-            old(store).spare() >= 2,
+            old(store).spare() >= 3,
             old(self).read_from(old(store)),
             tidy(old(store), labels, old(self).node_of(), heads),
             shape_of(old(self).bytes@) == LIST,
@@ -294,32 +303,23 @@ impl Record {
             blank(fresh),
             lacks(heads, fresh.spec_key()),
         ensures
-            r.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, r),
+            r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b)
+                && b.place_of() is Listed,
     ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(unused_variables, reason = "the labels are for the proofs")
-    )]
     fn grow_tree<M: Memory>(
         &mut self,
         store: &mut Store<M>,
         labels: &Labels,
         fresh: Head,
-    ) -> Bucket {
+    ) -> Option<Bucket> {
         let list = self.list();
         let len = list.0;
         let class = list.1;
-        let base = list.2;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s0 = *store;
             let ghost node = self.node@;
             let ghost rb = s0.record_bytes(node);
-            if !is_tree(rb) {
-                assert(list_ok(&s0, rb));
-                assert(STRIDE * MOST > size_of((SLAB_CLASSES - 1) as int));
-                assert(rb[2] as int == SLAB_CLASSES as int);
-            }
             self.lemma_read(store);
             le::lemma_u16();
             le::lemma_u32();
@@ -329,39 +329,45 @@ impl Record {
             fresh.lemma_blank(Slot::Full, width_for(labels, fresh));
             assert(self.bytes@[0] == rb[0]);
             assert(self.bytes@[MARK as int] == rb[MARK as int]);
+            let ghost mut full = heads;
         }
         let (dir, leaves, total) = if class == TREE {
             #[cfg(verus_keep_ghost)]
             proof! {
                 tree::lemma_holds_of(store, node, heads);
                 tree::lemma_start_most(dir_of(store.owned(), rb), leaves_of(rb));
+                tree::lemma_moves_self(store, labels, node, heads);
             }
             (self.dir(), self.leaves(), self.total())
         } else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                self.lemma_entries(store, heads);
-                assert(STRIDE * MOST > size_of((SLAB_CLASSES - 1) as int));
-                assert(class as int == SLAB_CLASSES as int);
-            }
+            let packed = self.packed()?;
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(heads));
-            let planted = tree::plant(store, base);
-            (planted, 1, u32::from(len))
+            let dir = self.plant_list(store, labels, packed);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                full = choose|f: Seq<Head>| #[trigger] planted(store, &s0, labels, node, heads, f, dir);
+            }
+            (dir, 1, u32::from(len))
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s1 = *store;
             assert(total as int == heads.len());
             assert(heads.len() <= LEAVES * MOST);
+            assert(lacks(full, fresh.spec_key())) by {
+                assert forall|i: int| 0 <= i < full.len() implies #[trigger] full[i].spec_key() != fresh.spec_key() by {
+                    assert(full[i].spec_key() == heads[i].spec_key());
+                }
+            }
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(heads));
+        proof_with!(Ghost(full));
         let (at, grown) = tree::put(store, dir, leaves, &fresh);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s2 = *store;
-            let ghost p = tree::split_at(heads, fresh.spec_key());
+            let ghost p = tree::split_at(full, fresh.spec_key());
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -372,21 +378,15 @@ impl Record {
         #[cfg(verus_keep_ghost)]
         proof! {
             let after = store.record_bytes(node);
-            tree::lemma_holds_same(store, &s2, dir as int, grown as int, heads.insert(p, fresh));
-            tree::lemma_tree_made(&s0, store, labels, node, heads, fresh, p);
-            if !is_tree(rb) {
-                tree::lemma_submap(s1.owned(), s0.owned());
-                tree::lemma_leaf_base(dir_bytes(s1.owned(), dir as int), 0);
-            }
+            tree::lemma_holds_same(store, &s2, dir as int, grown as int, full.insert(p, fresh));
+            tree::lemma_tree_made(&s0, store, labels, node, (heads, full), fresh, p);
             assert(kept_apart(store.owned(), s0.owned(), rb)) by {
                 assert forall|a: nat| #[trigger] s0.owned().contains_key(a) && !in_list(s0.owned(), rb, a as int)
                     implies store.owned().contains_key(a) && store.owned()[a] == s0.owned()[a] by {
                     if is_tree(rb) {
                         assert(s1 == s0);
                     } else {
-                        assert(!(dir <= a < dir + PAGE));
                         assert(s1.owned().contains_key(a) && s1.owned()[a] == s0.owned()[a]);
-                        assert(!in_leaves(dir_bytes(s1.owned(), dir as int), 1, a as int));
                     }
                     assert(!in_tree(s1.owned(), dir as int, leaves as int, a as int));
                 }
@@ -397,15 +397,106 @@ impl Record {
                     assert(in_tree(store.owned(), dir as int, grown as int, a));
                     if is_tree(rb) {
                         assert(s1 == s0);
-                    } else if in_tree(s1.owned(), dir as int, 1, a) && !(dir <= a < dir + PAGE) {
-                        tree::lemma_leaf_base(dir_bytes(s1.owned(), dir as int), 0);
-                        assert(base <= a < base + PAGE);
+                    } else if !in_tree(s1.owned(), dir as int, 1, a) && s0.owned().contains_key(a as nat) && !in_list(s0.owned(), rb, a) {
+                        assert(s1.owned().contains_key(a as nat));
                     }
                 }
             }
-            assert(made_as(store, &s0, labels, node, heads, made, (heads.insert(p, fresh), p)));
+            assert(made_as(store, &s0, labels, node, heads, made, (full.insert(p, fresh), p)));
         }
-        made
+        Some(made)
+    }
+
+    /// Moves the heads of the node's full packed list to full slots in the one leaf of a new tree;
+    /// returns the tree's directory.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 2,
+            self.read_from(old(store)),
+            tidy(old(store), labels, self.node_of(), heads),
+            super::is_packed(self.bytes@),
+            list.named(self.bytes@),
+            len_of(self.bytes@) == MOST,
+        ensures
+            exists|full: Seq<Head>| #[trigger] planted(final(store), old(store), labels, self.node_of(), heads, full, r),
+    ))]
+    #[expect(clippy::unused_self, reason = "the record is read only by the proof")]
+    fn plant_list<M: Memory>(
+        &self,
+        store: &mut Store<M>,
+        labels: &Labels,
+        list: packed::List,
+    ) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = *store;
+            let ghost node = self.node_of();
+            let ghost rb = s0.record_bytes(node);
+            self.lemma_read(store);
+            self.lemma_tidy_owned(store, labels, heads);
+            lemma_ranked(store, labels, node, heads);
+            assert(list_ok(store, rb));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_packed(store, heads, list);
+            Self::lemma_named_wf(store, list, self.bytes@);
+            assert forall|i: int| 0 <= i < heads.len()
+                implies #[trigger] heads[i].laid(Slot::Fit(list.ext(store)[i]), width_for(labels, heads[i])) by {
+                assert(entry_ok(store, labels, node, heads, i));
+                assert(places(store, node)[i] == list.place_at(store, i));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads));
+        let unpacked = packed::unpack(store, labels, &list);
+        let Some(page) = unpacked else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(false);
+            }
+            return 0;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = *store;
+            let ghost full = choose|f: Seq<Head>| #[trigger] packed::spread(&s1, labels, heads, f, page, list.ext(&s0));
+            assert(full.len() == MOST);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(full));
+        let dir = tree::plant(store, page);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(moves(&s0, labels, node, heads, full, Slot::Full)) by {
+                assert forall|i: int| 0 <= i < full.len() implies #[trigger] full[i].spec_key() == heads[i].spec_key()
+                    && full[i].fits(Slot::Full)
+                    && full[i].laid(Slot::Full, width_for(labels, full[i]))
+                    && full[i].held(Slot::Full, width_for(labels, full[i]))
+                        == heads[i].held(places(&s0, node)[i].slot_of(), width_for(labels, heads[i])) by {
+                    assert(places(&s0, node)[i] == list.place_at(&s0, i));
+                }
+            }
+            super::lemma_front_bytes(self.bytes@);
+            assert(list.base as int == list_base(rb) && list.class.id() == rb[2] as int);
+            assert forall|a: nat| #[trigger] s0.owned().contains_key(a) && !in_list(s0.owned(), rb, a as int)
+                implies store.owned().contains_key(a) && store.owned()[a] == s0.owned()[a] by {
+                assert(s1.owned().contains_key(a) && s1.owned()[a] == s0.owned()[a]);
+            }
+            assert forall|a: int| #[trigger] in_tree(store.owned(), dir as int, 1, a)
+                implies in_list(s0.owned(), rb, a) || !s0.owned().contains_key(a as nat) by {
+                if !(dir <= a < dir + PAGE) {
+                    let j = choose|j: int| 0 <= j < 1 && #[trigger] tree::leaf_base(dir_bytes(store.owned(), dir as int), j) <= a
+                        < tree::leaf_base(dir_bytes(store.owned(), dir as int), j) + PAGE;
+                    assert(page <= a < page + PAGE);
+                } else if s0.owned().contains_key(a as nat) && !in_list(s0.owned(), rb, a) {
+                    assert(s1.owned().contains_key(a as nat));
+                }
+            }
+            assert(planted(store, &s0, labels, node, heads, full, dir));
+        }
+        dir
     }
 
     /// Writes the record's front as naming the tree at `dir` of `leaves` leaves and `total` heads.
@@ -489,46 +580,11 @@ impl Record {
         }
     }
 
-    /// Where a head of `key`, which none of the list's heads has, goes among them.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
-        requires
-            store.wf(),
-            self.read_from(store),
-            tidy(store, labels, self.node_of(), heads),
-            shape_of(self.bytes@) == LIST,
-            !is_tree(self.bytes@),
-            lacks(heads, key),
-        ensures
-            splits(heads, key, r as int),
-            base_of(self.bytes@) + STRIDE * len_of(self.bytes@) <= u64::MAX,
-    ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(unused_variables, reason = "the labels are for the proofs")
-    )]
-    fn split<M: Memory>(&self, store: &Store<M>, labels: &Labels, key: Key) -> u8 {
-        let list = self.list();
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            self.lemma_heads(store, labels, heads);
-            lemma_ranked(store, labels, self.node_of(), heads);
-            self.lemma_entries(store, heads);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(heads));
-        let p = extent::seek(store, list.2, list.0, extent::rank(key));
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_splits(heads, key, p as int);
-        }
-        p
-    }
-
     /// Puts `fresh` into the list where its key ranks, moving it to a larger extent when it is full.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
         requires
             old(store).wf(),
-            old(store).spare() >= 2,
+            old(store).spare() >= 3,
             old(self).read_from(old(store)),
             tidy(old(store), labels, old(self).node_of(), heads),
             shape_of(old(self).bytes@) == LIST,
@@ -536,148 +592,33 @@ impl Record {
             blank(fresh),
             lacks(heads, fresh.spec_key()),
         ensures
-            r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b),
+            r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b)
+                && b.spacious(width_for(labels, fresh), more as int),
     ))]
     fn push<M: Memory>(
         &mut self,
         store: &mut Store<M>,
         labels: &Labels,
         fresh: Head,
+        more: u8,
     ) -> Option<Bucket> {
         let list = self.list();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_read(store);
+            super::lemma_front_bytes(self.bytes@);
+            assert(list_ok(store, store.record_bytes(self.node_of())));
+        }
         if list.1 == TREE || list.0 == MOST {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(heads));
-            let grown = self.grow_tree(store, labels, fresh);
+            let grown = self.grow_tree(store, labels, fresh)?;
             return Some(grown);
         }
+        let packed = self.packed()?;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads));
-        self.push_list(store, labels, fresh)
-    }
-
-    /// Puts `fresh` into the list, which is not full, where its key ranks, moving it to a larger
-    /// extent when the extent is.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
-        requires
-            old(store).wf(),
-            old(store).spare() >= 2,
-            old(self).read_from(old(store)),
-            tidy(old(store), labels, old(self).node_of(), heads),
-            shape_of(old(self).bytes@) == LIST,
-            !is_tree(old(self).bytes@),
-            len_of(old(self).bytes@) < MOST,
-            blank(fresh),
-            lacks(heads, fresh.spec_key()),
-        ensures
-            r matches Some(b) && b.head_of() == fresh && made(final(store), old(store), labels, old(self).node_of(), heads, b),
-    ))]
-    fn push_list<M: Memory>(
-        &mut self,
-        store: &mut Store<M>,
-        labels: &Labels,
-        fresh: Head,
-    ) -> Option<Bucket> {
-        let list = self.list();
-        let len = list.0;
-        let class = list.1;
-        let base = list.2;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(self.bytes@[2] == store.record_bytes(self.node@)[2]);
-            self.lemma_heads(store, labels, heads);
-            lemma_ranked(store, labels, self.node@, heads);
-            self.lemma_entries(store, heads);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(heads));
-        let p = self.split(store, labels, fresh.key());
-        let class = Class::of(class)?;
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost before = *store;
-            let ghost node = self.node@;
-            let ghost rb = before.record_bytes(node);
-            let ghost old_base = base;
-            assert(self.bytes@[0] == rb[0] && self.bytes@[1] == rb[1]);
-            assert(self.bytes@[MARK as int] == rb[MARK as int]);
-            assert(window(self.bytes@, 8, 8) == window(rb, 8, 8));
-            store.lemma_bounded(base as int, size_of(class.id()) as int);
-            let ghost moved = false;
-        }
-        let (mut base, mut class) = (base, class);
-        if u64::from(len) * STRIDE + STRIDE > class.bytes() {
-            let (to, larger) = extent::relocate(store, (base, class), len)?;
-            base = to;
-            class = larger;
-            le::put_u64(&mut self.bytes, 8, base);
-            self.bytes[2] = class.index();
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                moved = true;
-                assert(forall|a: nat| to <= a < to + size_of(larger.id()) ==> !#[trigger] before.owned().contains_key(a));
-                le::lemma_u64();
-                assert(window(self.bytes@, 8, 8) =~= u64_bytes(base));
-            }
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost relocated = *store;
-            let ghost n = STRIDE * len;
-            let ghost placed = self.bytes@;
-            assert(bytes_of(relocated.owned(), base as nat, n as nat) == bytes_of(before.owned(), old_base as nat, n as nat));
-            assert(base_of(placed) == base);
-        }
-        let at = extent::put_entry(store, (base, len), p, &fresh);
-        extent::count_in(&mut self.bytes, (p, len), &fresh);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(node as u64));
-        store.write_record(self.at, 0, &self.bytes);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let after = store.record_bytes(node);
-            assert(after.subrange(0, FRONT as int) =~= self.bytes@);
-            assert(self.bytes@[MARK as int] == rb[MARK as int]);
-            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
-            assert(after[0] == self.bytes@[0] && after[1] == self.bytes@[1] && after[2] == self.bytes@[2]);
-            assert(window(after, 8, 8) == window(self.bytes@, 8, 8));
-            assert(window(self.bytes@, 8, 8) =~= window(placed, 8, 8));
-            lemma_entries_moved(relocated.owned(), before.owned(), base as int, old_base as int, len as int);
-            assert forall|i: int| 0 <= i < len implies bytes_at(&before, node, places(&before, node)[i])
-                == #[trigger] bytes_of(relocated.owned(), (base + STRIDE * i) as nat, FULL as nat) by {
-                assert(STRIDE * i <= STRIDE * len) by (nonlinear_arith)
-                    requires 0 <= i < len;
-                assert(old_base + STRIDE * len <= u64::MAX);
-                assert(((old_base + STRIDE * i) as u64) as int == old_base + STRIDE * i);
-                assert(places(&before, node)[i] == entry_at(old_base as int, i));
-                assert(bytes_of(relocated.owned(), (base + STRIDE * i) as nat, FULL as nat)
-                    == bytes_of(before.owned(), (old_base + STRIDE * i) as nat, FULL as nat));
-            }
-            assert forall|i: int| 0 <= i < p implies bytes_at(&before, node, places(&before, node)[i])
-                == #[trigger] bytes_of(store.owned(), (base + STRIDE * i) as nat, FULL as nat) by {
-                assert(bytes_of(relocated.owned(), (base + STRIDE * i) as nat, FULL as nat)
-                    == bytes_of(store.owned(), (base + STRIDE * i) as nat, FULL as nat));
-            }
-            assert forall|i: int| p < i <= len implies bytes_at(&before, node, places(&before, node)[i - 1])
-                == #[trigger] bytes_of(store.owned(), (base + STRIDE * i) as nat, FULL as nat) by {
-                assert(bytes_at(&before, node, places(&before, node)[i - 1])
-                    == bytes_of(relocated.owned(), (base + STRIDE * (i - 1)) as nat, FULL as nat));
-            }
-            lemma_inserted(&before, store, labels, node, heads, fresh, (base, class.id()), p as int);
-            if moved {
-                assert(forall|a: nat| base <= a < base + size_of(class.id()) ==> !#[trigger] before.owned().contains_key(a));
-            } else {
-                assert(after[2] == rb[2] && base == old_base);
-            }
-            assert(!is_tree(after) && !is_tree(rb) && shape_of(after) == LIST);
-            lemma_moved_fresh(store.owned(), after, before.owned(), rb);
-        }
-        let made = Bucket::new(Place::Listed { at }, fresh);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(made_as(store, &before, labels, node, heads, made, (heads.insert(p as int, fresh), p as int)));
-        }
-        Some(made)
+        self.packed_push(store, labels, packed, fresh, more)
     }
 }
 
@@ -694,6 +635,7 @@ impl Record {
         ensures
             r.head_of() == fresh,
             made(final(store), old(store), labels, self.node_of(), heads, r),
+            r.place_of().slot_of().size() >= 11,
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),
@@ -864,6 +806,7 @@ impl Record {
         ensures
             r.head_of() == fresh,
             made(final(store), old(store), labels, self.node_of(), heads, r),
+            r.place_of().slot_of().size() >= 11,
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),
@@ -958,12 +901,18 @@ impl Record {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
+        slot.wf(),
+        Slot::Compact.size() <= slot.size(),
         at + slot.size() <= RECORD,
     ensures
         head.written(slot, final(bytes)@.subrange(at as int, at + slot.size())),
         forall|i: int| 0 <= i < RECORD && !(at <= i < at + slot.size()) ==> #[trigger] final(bytes)@[i] == old(bytes)@[i],
 ))]
 pub(super) fn put_head(bytes: &mut [u8; RECORD], at: usize, slot: Slot, head: &Head) {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        crate::bucket::lemma_least_small(*head);
+    }
     let mut out = [0; FULL];
     let len = head.encode(slot, &mut out);
     let data = le::slice(&out, 0, len);
@@ -977,27 +926,199 @@ pub(super) fn put_head(bytes: &mut [u8; RECORD], at: usize, slot: Slot, head: &H
     }
 }
 
+/// How many of the heads `moved`, rising by rank, rank below `want`, which none of them has.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        listed(moved).len() == 2 ==> rank_of(moved.0.spec_key()) < rank_of(moved.1.unwrap().spec_key()),
+        forall|k: int| 0 <= k < listed(moved).len() ==> #[trigger] rank_of(listed(moved)[k].spec_key()) != want,
+    ensures
+        r <= listed(moved).len(),
+        forall|j: int| 0 <= j < r ==> #[trigger] rank_of(listed(moved)[j].spec_key()) < want,
+        forall|j: int| r <= j < listed(moved).len() ==> #[trigger] rank_of(listed(moved)[j].spec_key()) > want,
+))]
+fn ahead_of(moved: (Head, Option<Head>), want: u32) -> u8 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(listed(moved)[0] == moved.0);
+    }
+    if want < extent::rank(moved.0.key()) {
+        return 0;
+    }
+    match moved.1 {
+        Some(second) if want > extent::rank(second.key()) => 2,
+        _ => 1,
+    }
+}
+
+/// The `m`-th of the heads `moved`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        m < listed(moved).len() ==> r == Some(listed(moved)[m as int]),
+))]
+fn moved_at(moved: (Head, Option<Head>), m: u8) -> Option<Head> {
+    if m == 0 { Some(moved.0) } else { moved.1 }
+}
+
+/// Lays the heads `moved` to full slots and `fresh`, of `size`, as a new list rising by rank:
+/// the list being laid, where `fresh` is in it and how many heads go before it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        listed(moved).len() == 2 ==> rank_of(moved.0.spec_key()) < rank_of(moved.1.unwrap().spec_key()),
+        forall|k: int| 0 <= k < listed(moved).len() ==> {
+            &&& #[trigger] rank_of(listed(moved)[k].spec_key()) != rank_of(fresh.spec_key())
+            &&& listed(moved)[k].fits(Slot::Full)
+            &&& listed(moved)[k].laid(Slot::Full, width_for(labels, listed(moved)[k]))
+        },
+        fresh.fits(Slot::Fit(size)),
+        fresh.least() <= size,
+    ensures
+        r is Some,
+        r matches Some((laying, at, ahead)) ==> exists|laid: Seq<Head>|
+            #[trigger] laid_with(laying, labels, listed(moved), (*fresh, size), (ahead as int, at as int), laid),
+))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(unused_variables, reason = "the heads as laid are for the proofs")
+)]
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+fn lay_moved(
+    labels: &Labels,
+    moved: (Head, Option<Head>),
+    fresh: &Head,
+    size: u8,
+) -> Option<(packed::Laying<{ packed::FEW }>, usize, u8)> {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mv = listed(moved);
+        let ghost mut laid: Seq<Head> = Seq::empty();
+    }
+    let want = extent::rank(fresh.key());
+    let count: usize = if moved.1.is_some() { 3 } else { 2 };
+    let ahead = ahead_of(moved, want);
+    let mut laying = packed::Laying::<{ packed::FEW }>::new(count);
+    let mut at = 0;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|j: int| 0 <= j < mv.len() implies #[trigger] mv[j].fits(Slot::Full)
+            && mv[j].laid(Slot::Full, width_for(labels, mv[j])) by {
+            assert(rank_of(listed(moved)[j].spec_key()) != rank_of(fresh.spec_key()));
+        }
+    }
+    // The heads in rank order: `fresh` at `ahead`, the moved ones around it.
+    let mut k: u8 = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            mv == listed(moved),
+            mv.len() == 2 ==> rank_of(moved.0.spec_key()) < rank_of(moved.1.unwrap().spec_key()),
+            forall|j: int| 0 <= j < mv.len() ==> {
+                &&& #[trigger] mv[j].fits(Slot::Full)
+                &&& mv[j].laid(Slot::Full, width_for(labels, mv[j]))
+            },
+            fresh.fits(Slot::Fit(size)),
+            fresh.least() <= size,
+            count == mv.len() + 1,
+            ahead < count,
+            k <= count,
+            want == rank_of(fresh.spec_key()),
+            forall|j: int| 0 <= j < ahead ==> #[trigger] rank_of(mv[j].spec_key()) < want,
+            forall|j: int| ahead <= j < mv.len() ==> #[trigger] rank_of(mv[j].spec_key()) > want,
+            laying.count_of() == count,
+            laid_with_part(laying, labels, mv, (*fresh, size), (ahead as int, at as int), laid, k as int),
+        decreases count - k,
+    ))]
+    while usize::from(k) < count {
+        if k == ahead {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(laid));
+            let put = laying.put(fresh, size);
+            at = put?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                laid = laid.push(*fresh);
+            }
+        } else {
+            let m = if k < ahead { k } else { k - 1 };
+            let head = moved_at(moved, m)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(head == mv[m as int]);
+                assert(mv[m as int].fits(Slot::Full));
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(laid));
+            let put = laying.put_full(labels, &head)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                laid = laid.push(put);
+            }
+        }
+        k += 1;
+    }
+    let out = Some((laying, at, ahead));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(k as usize == count);
+        assert(laid_with(laying, labels, mv, (*fresh, size), (ahead as int, at as int), laid));
+        assert(out matches Some((l, a, h)) && l == laying && a == at && h == ahead);
+    }
+    out
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
 
-broadcast use crate::bucket::lemma_blank_held;
 
-/// A list that is where it was, or an extent the graph did not own, is a fresh list.
-proof fn lemma_moved_fresh(after: Map<nat, u8>, now: Seq<u8>, before: Map<nat, u8>, was: Seq<u8>)
-    requires
-        !is_tree(now),
-        !is_tree(was),
-        shape_of(now) == LIST,
-        shape_of(was) == LIST,
-        (base_of(now) == base_of(was) && now[2] == was[2])
-            || forall|a: nat| base_of(now) <= a < base_of(now) + size_of(now[2] as int) ==> !#[trigger] before.contains_key(a),
-    ensures
-        fresh_list(after, now, before, was),
-{
-    assert forall|a: int| #[trigger] in_list(after, now, a) implies in_list(before, was, a) || !before.contains_key(a as nat) by {
-        if !(base_of(now) == base_of(was) && now[2] == was[2]) {
-            assert(base_of(now) <= (a as nat) < base_of(now) + size_of(now[2] as int));
-        }
+broadcast use {crate::bucket::lemma_blank_held, crate::bucket::lemma_fitted};
+
+/// Where the `j`-th head of a list laid with a fresh head `ahead`-th comes from among the moved
+/// ones, for `j` other than `ahead`.
+pub(super) open spec fn moved_from(j: int, ahead: int) -> int {
+    if j < ahead { j } else { j - 1 }
+}
+
+/// The first `k` heads of a list being laid from the heads `moved` to full slots and a fresh one
+/// of a size, `fresh`, at `at` (its index and offset), are laid as `laid`: the fresh one as it
+/// is, each moved one holding what it held.
+pub(super) open spec fn laid_with_part(laying: packed::Laying<{ packed::FEW }>, labels: &Labels, moved: Seq<Head>, fresh: (Head, u8), at: (int, int), laid: Seq<Head>, k: int) -> bool {
+    &&& laying.laid(laid)
+    &&& laid.len() == k
+    &&& k > at.0 ==> laid[at.0] == fresh.0 && laying.offset_of(at.0) == at.1 && laying.size_of_head(at.0) == fresh.1
+    &&& forall|j: int| 0 <= j < k && j != at.0 ==> {
+        let (m, slot) = (moved_from(j, at.0), Slot::Fit(laying.size_of_head(j)));
+        &&& #[trigger] laid[j].spec_key() == moved[m].spec_key()
+        &&& laid[j].laid(slot, width_for(labels, laid[j]))
+        &&& laid[j].held(slot, width_for(labels, laid[j])) == moved[m].held(Slot::Full, width_for(labels, moved[m]))
     }
 }
+
+/// A list laid from the heads `moved` to full slots and a fresh one, all of them laid as `laid`
+/// ([`laid_with_part`]).
+pub(super) open spec fn laid_with(laying: packed::Laying<{ packed::FEW }>, labels: &Labels, moved: Seq<Head>, fresh: (Head, u8), at: (int, int), laid: Seq<Head>) -> bool {
+    &&& 0 <= at.0 <= moved.len()
+    &&& laying.count_of() == moved.len() + 1
+    &&& laid_with_part(laying, labels, moved, fresh, at, laid, (moved.len() + 1) as int)
+}
+
+/// The store `after` is `before` with node `node`'s packed list, holding `heads`, moved to full
+/// slots as `full` in the one leaf of a new tree at `dir`: the rest of the graph's bytes as they
+/// were, and the tree's bytes the list's or new.
+pub(super) open spec fn planted<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, full: Seq<Head>, dir: u64) -> bool {
+    let rb = before.record_bytes(node);
+    &&& after.wf()
+    &&& after.id() == before.id()
+    &&& after.nodes() == before.nodes()
+    &&& after.spare() + 2 >= before.spare()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
+    &&& moves(before, labels, node, heads, full, Slot::Full)
+    &&& tree::holds(after, dir as int, 1, full)
+    &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_list(before.owned(), rb, a as int)
+        ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
+    &&& forall|a: int| #[trigger] in_tree(after.owned(), dir as int, 1, a)
+        ==> in_list(before.owned(), rb, a) || !before.owned().contains_key(a as nat)
+}
+
 }

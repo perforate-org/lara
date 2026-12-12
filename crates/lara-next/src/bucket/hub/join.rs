@@ -386,6 +386,8 @@ impl Bucket {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
+
 impl Bucket {
     /// A hub bucket left as it was took no edges, and its hub is right.
     pub(super) proof fn lemma_hub_kept<M>(self, store: &Store<M>, node: int, width: Width)
@@ -433,18 +435,19 @@ impl Bucket {
             }
             assert forall|x: nat| #[trigger] in_place(self.place_of(), x as int)
                 implies after.owned().contains_key(x) && after.owned()[x] == before.owned()[x] by {
-                if let Place::Listed { .. } = self.place_of() {
+                if !(self.place_of() is Record) {
                     assert(before.owned().dom().contains(x));
                 }
                 assert(!sb.contains(x));
                 assert(!in_pages(hub_pages(before, top), x as int));
             }
-            if let Place::Listed { at } = self.place_of() {
-                assert forall|k: nat| at <= k < at + FULL implies #[trigger] after.owned().dom().contains(k) by {
+            if !(self.place_of() is Record) {
+                let (at, len) = crate::bucket::span_of(self.place_of());
+                assert forall|k: nat| at <= k < at + len implies #[trigger] after.owned().dom().contains(k) by {
                     assert(in_place(self.place_of(), k as int));
                 }
-                assert(bytes_of(after.owned(), at as nat, FULL as nat) =~= bytes_of(before.owned(), at as nat, FULL as nat)) by {
-                    assert forall|k: int| 0 <= k < FULL implies #[trigger] after.owned()[(at + k) as nat] == before.owned()[(at + k) as nat] by {
+                assert(bytes_of(after.owned(), at as nat, len as nat) =~= bytes_of(before.owned(), at as nat, len as nat)) by {
+                    assert forall|k: int| 0 <= k < len implies #[trigger] after.owned()[(at + k) as nat] == before.owned()[(at + k) as nat] by {
                         assert(in_place(self.place_of(), at + k));
                     }
                 }

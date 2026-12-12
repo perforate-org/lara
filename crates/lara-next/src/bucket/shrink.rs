@@ -60,6 +60,10 @@ impl Bucket {
 
     /// Whether removals may have left the bucket so far from full that it shrinks: an array
     /// that moves to a smaller place, or any hub, whose leaves are checked where the removal was.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.place_of().slot_of().wf(),
+    ))]
     #[inline]
     pub(crate) fn loose(&self, width: Width) -> bool {
         match self.head.tier {
@@ -77,6 +81,7 @@ impl Bucket {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             width <= MAX_WIDTH,
+            self.place_of().slot_of().wf(),
         ensures
             r matches Some(Fit::Head) ==> 2 * n * (4 + width) <= self.place_of().slot_of().room(),
             r matches Some(Fit::Extent) ==> {
@@ -404,6 +409,7 @@ impl Bucket {
             sizes.1 matches Fit::Head
                 ==> 2 * sizes.0 * (4 + width.size()) <= was.place_of().slot_of().room(),
             sizes.1 matches Fit::Extent ==> {
+                &&& 11 <= was.place_of().slot_of().size()
                 &&& 2 * sizes.0 <= ARRAY_MAX
                 &&& 2 * sizes.0 <= leaf_cap_of(width.size() as int)
                 &&& old(store).spare() >= 1
@@ -462,6 +468,8 @@ impl Bucket {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
 impl Bucket {
     /// A bucket left as it was took no edges.
@@ -547,8 +555,9 @@ impl Bucket {
         self.head_of().lemma_blank(self.place_of().slot_of(), width);
         self.head_of().lemma_blank_inline();
         assert(self.edges_of(width) =~= Seq::<(u32, Seq<u8>)>::empty());
-        if let Place::Listed { at: p } = self.place_of() {
-            assert forall|x: nat| p <= x < p + super::FULL implies #[trigger] after.owned().dom().contains(x) by {
+        if !(self.place_of() is Record) {
+            let (p, len) = crate::bucket::span_of(self.place_of());
+            assert forall|x: nat| p <= x < p + len implies #[trigger] after.owned().dom().contains(x) by {
                 assert(before.owned().dom().contains(x));
                 assert(in_place(was.place_of(), x as int));
                 assert(!bucket_set(before, was).contains(x));

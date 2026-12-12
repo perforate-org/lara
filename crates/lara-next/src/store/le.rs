@@ -302,6 +302,25 @@ pub(crate) proof fn lemma_u16()
     }
 }
 
+/// Byte `k` of eight is the `k`-th lowest byte of the number they spell.
+pub(crate) proof fn lemma_u64_byte(s: Seq<u8>)
+    requires
+        s.len() == 8,
+    ensures
+        forall|k: int| 0 <= k < 8 ==> #[trigger] s[k] == ((u64_of(s) >> (8 * k) as u64) & 0xff) as u8,
+{
+    lemma_u64();
+    let x = u64_of(s);
+    assert(u64_bytes(x) == s);
+    assert forall|k: int| 0 <= k < 8 implies #[trigger] s[k] == ((x >> (8 * k) as u64) & 0xff) as u8 by {
+        assert(s[k] == u64_bytes(x)[k]);
+        if k == 0 {
+            assert((x >> 0u64) & 0xff == x & 0xff) by (bit_vector);
+        }
+        assert((8 * k) as u64 == 8 * k);
+    }
+}
+
 /// Eight bytes whose last three are 0 spell a number below 2^40, and such a number's last three
 /// bytes are 0.
 pub(crate) proof fn lemma_u40()
