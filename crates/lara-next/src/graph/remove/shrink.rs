@@ -10,6 +10,8 @@ use crate::edge::{Direction, Label};
 use crate::edge::{Key, NodeId, Width};
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
+use crate::graph::model::relisted::lemma_widened;
+#[cfg(verus_keep_ghost)]
 use crate::graph::model::unmade::lemma_unmade;
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
@@ -17,12 +19,60 @@ use crate::graph::model::*;
 use crate::labels::Labels;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::record::unmade_as;
+use crate::record::{places, unmade_as};
 #[cfg(verus_keep_ghost)]
 use crate::store::Store;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+
+/// What a removal left of a bucket, for tidying its node's record after.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+pub(in crate::graph) enum Left {
+    /// No edges: the bucket leaves the record ([`Graph::drop_empty`]).
+    Empty,
+    /// Edges, and an inline head with room for two more or more: the head takes the room a list
+    /// laid anew gives it ([`Graph::refit`]).
+    Roomy,
+    /// Edges, in place as they are.
+    Held,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Left {
+    /// What a removal of an edge of `width` left of `bucket`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            width.size() <= crate::edge::MAX_WIDTH,
+    ))]
+    #[inline]
+    pub(in crate::graph) fn of(bucket: &Bucket, width: Width) -> Self {
+        if bucket.count() == 0 {
+            Self::Empty
+        } else if bucket.refitting(width).is_some() {
+            Self::Roomy
+        } else {
+            Self::Held
+        }
+    }
+
+    /// What a change that removed nothing left of `bucket`.
+    #[inline]
+    pub(in crate::graph) fn kept(bucket: &Bucket) -> Self {
+        if bucket.count() == 0 {
+            Self::Empty
+        } else {
+            Self::Held
+        }
+    }
+
+    /// Whether the removal left no edges.
+    #[inline]
+    pub(in crate::graph) const fn is_empty(self) -> bool {
+        matches!(self, Self::Empty)
+    }
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
@@ -52,8 +102,8 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Drops the buckets of an edge of `ends.1` in `d` from `ends.0` to `ends.2`, at both ends,
-    /// when a removal left them `left` edges, none ([`Self::drop_if_none`]).
+    /// Tidies the buckets of an edge of `ends.1` in `d` from `ends.0` to `ends.2`, at both ends,
+    /// as a removal left them ([`Self::tidy_end`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).inv(),
@@ -65,15 +115,15 @@ impl<M: Memory> Graph<M> {
         &mut self,
         ends: (NodeId, Label, NodeId),
         d: Direction,
-        left: (u32, u32),
+        left: (Left, Left),
     ) {
         let (source, label, target) = ends;
-        self.drop_if_none(source, Key::new(label, d), left.0);
-        self.drop_if_none(target, Key::new(label, d.opposite()), left.1);
+        self.tidy_end(source, Key::new(label, d), left.0);
+        self.tidy_end(target, Key::new(label, d.opposite()), left.1);
     }
 
-    /// Drops `node`'s bucket of `key` when a removal left it `left` edges, none
-    /// ([`Self::drop_empty`]).
+    /// Tidies `node`'s bucket of `key` as a removal left it: drops it when it holds no edges
+    /// ([`Self::drop_empty`]), takes room from its head when it has too much ([`Self::refit`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).inv(),
@@ -81,9 +131,77 @@ impl<M: Memory> Graph<M> {
             final(self).tidied(old(self)),
     ))]
     #[inline]
-    pub(in crate::graph) fn drop_if_none(&mut self, node: NodeId, key: Key, left: u32) {
-        if left == 0 {
-            self.drop_empty(node, key);
+    pub(in crate::graph) fn tidy_end(&mut self, node: NodeId, key: Key, left: Left) {
+        match left {
+            Left::Empty => self.drop_empty(node, key),
+            Left::Roomy => self.refit(node, key),
+            Left::Held => {}
+        }
+    }
+
+    /// Gives `node`'s bucket of `key`, an inline one in a packed list that removals left with
+    /// room for two edges more or more, room for one more, as a list laid anew gives it: the list
+    /// is laid anew, and moves to a smaller extent if it fits one with room to spare.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).inv(),
+        ensures
+            final(self).tidied(old(self)),
+    ))]
+    fn refit(&mut self, node: NodeId, key: Key) {
+        let ensured = self.store.ensure(2);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_room(&self.store, &old(self).store, &self.labels, self.heads@, self.spills@);
+            lemma_store_kept(&self.store, &old(self).store, &self.labels, self.heads@);
+            self.lemma_settled(old(self));
+        }
+        if ensured.is_err() {
+            return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost g1 = *self;
+        }
+        let Some(record) = Record::read(&self.store, node.index()) else {
+            return;
+        };
+        let Some(bucket) = self.find_key(&record, key) else {
+            return;
+        };
+        let width = self.labels.width(key.label());
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.labels.lemma_narrow(key.label_of());
+        }
+        let Some(size) = bucket.refitting(width) else {
+            return;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost n = node.number() as int;
+            let ghost h0 = self.heads@;
+            let ghost s0 = self.store;
+            let ghost j = key_at(h0, n, key);
+            self.lemma_bucket_of(n, key);
+            record.lemma_node(&s0);
+            assert(node_ok(&s0, &self.labels, h0, n));
+            assert(crate::record::entry_ok(&s0, &self.labels, n, h0[n], j));
+            Bucket::lemma_of(places(&s0, n)[j], h0[n][j]);
+            crate::bucket::lemma_fitted(bucket.head_of(), bucket.place_of().slot_of());
+            bucket.head_of().lemma_laid_full(bucket.place_of().slot_of(), width);
+        }
+        let mut record = record;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(h0[n]), Ghost(j));
+        let _refit = record.widen(&mut self.store, &self.labels, &bucket, size);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(is_at(h0, n, j));
+            let later = lemma_widened(&self.store, &s0, &self.labels, h0, (n, j), key, _refit);
+            self.heads@ = h0.update(n, later);
+            self.lemma_settled(&g1);
+            self.lemma_settled(old(self));
         }
     }
 

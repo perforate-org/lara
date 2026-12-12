@@ -5,6 +5,7 @@
 use super::model::counted::{lemma_half_count, lemma_key_count};
 #[cfg(verus_keep_ghost)]
 use super::model::*;
+use super::remove::Left;
 #[cfg(verus_keep_ghost)]
 use super::remove::lemma_kept_all;
 use super::{Change, Graph, Parallel};
@@ -1364,7 +1365,7 @@ impl<M: Memory> Graph<M> {
                 self.lemma_edited(old(self), x, change, d);
             }
             self.count_off(tally, change.gone(d, (source, target)));
-            self.drop_if_none(source, Key::new(label, d), out_left);
+            self.tidy_end(source, Key::new(label, d), out_left);
             return true;
         }
         #[cfg(verus_keep_ghost)]
@@ -1448,19 +1449,24 @@ impl<M: Memory> Graph<M> {
             kept_spot(&final(self).store, &old(self).store, &old(self).labels, (final(self).heads@, old(self).heads@), (node, key), keep),
     ))]
     #[inline]
-    pub(super) fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) -> u32 {
-        let left = bucket.count();
+    pub(super) fn settle_removed(&mut self, bucket: Bucket, edit: (Change<'_>, Spot)) -> Left {
         if let Change::Remove(width) = edit.0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                old(self).labels.lemma_narrow(key.label_of());
+            }
+            let left = Left::of(&bucket, width);
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(key), Ghost(keep));
             self.settle_at(bucket, (width, Removed::At(edit.1)));
+            left
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_kept_all(&self.store, &self.labels, self.heads@, (node, key), keep);
             }
+            Left::kept(&bucket)
         }
-        left
     }
 
     /// The bucket of `label` in `d` at `ends.0` and the spot of an edge to `ends.2` that `want`

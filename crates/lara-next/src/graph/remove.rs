@@ -10,5 +10,6 @@ mod unlink;
 pub use between::{between, unjoined, without};
 #[cfg(verus_keep_ghost)]
 pub use delete::{none_at, shrunk_at};
+pub(super) use shrink::Left;
 #[cfg(verus_keep_ghost)]
 pub(super) use shrink::lemma_kept_all;

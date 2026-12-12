@@ -915,6 +915,31 @@ impl Bucket {
         }
     }
 
+    /// The bytes to give the entry of an inline bucket in a packed list that removals left with
+    /// room for two edges more or more: room for one more, as a list laid anew gives it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+        ensures
+            r matches Some(s) ==> {
+                &&& self.place_of() is Packed
+                &&& self.head_of().is_inline()
+                &&& 3 <= s <= 23
+                &&& s < 11 ==> self.head_of().takes_more(width, 1, s as int)
+                &&& self.head_of().laid(Slot::Full, width) ==> self.head_of().laid(Slot::Fit(s), width)
+            },
+    ))]
+    pub(crate) fn refitting(&self, width: Width) -> Option<u8> {
+        let Tier::Inline { .. } = self.head.tier else {
+            return None;
+        };
+        let Place::Packed { size, .. } = self.place else {
+            return None;
+        };
+        let fit = self.head.fit(width, 1);
+        if fit < size { Some(fit) } else { None }
+    }
+
     /// Inserts `target` and `value` in order into the head of an inline bucket holding `k`
     /// edges with room for one more, leaving it unsaved.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(width): Ghost<Width>, Ghost(k): Ghost<int>
