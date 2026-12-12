@@ -52,10 +52,16 @@ mod search;
 mod shrink;
 
 #[cfg(verus_keep_ghost)]
-pub(crate) use head::lemma_blank_held;
+pub(crate) use head::NAME;
 #[cfg(verus_keep_ghost)]
 pub(crate) use head::names_of;
-pub(crate) use head::{FULL, Slot};
+#[cfg(verus_keep_ghost)]
+pub(crate) use head::{
+    _VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_inline, _VERUS_VERIFIED_peek_key,
+};
+pub(crate) use head::{FULL, Slot, peek_count, peek_inline, peek_key};
+#[cfg(verus_keep_ghost)]
+pub(crate) use head::{lemma_blank_held, lemma_fitted, lemma_least_small};
 #[cfg(verus_keep_ghost)]
 pub(crate) use model::stored;
 #[cfg(verus_keep_ghost)]
@@ -104,10 +110,10 @@ const DIRECTORY_MAX: u32 = 335;
 #[cfg(test)]
 const DIRECTORY_MAX: u32 = 16;
 
-/// The pages one edge's two halves can take at most: per half, two for its list of heads and
+/// The pages one edge's two halves can take at most: per half, three for its list of heads and
 /// six for the insert ([`Bucket::insert`]).
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const PAGES_PER_EDGE: u64 = 16;
+pub(crate) const PAGES_PER_EDGE: u64 = 18;
 
 /// A bucket's head: its key and where its edges are.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -138,6 +144,7 @@ pub(crate) struct Scratch {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
 
 impl Scratch {
     /// Each buffer holds [`SCRATCH`] bytes.
@@ -176,6 +183,9 @@ pub(crate) enum Place {
     /// In a list of heads, at offset `at` of an extent the graph took, with [`Slot::Full`]'s
     /// room.
     Listed { at: u64 },
+    /// In a packed list of heads, at offset `at` of an extent the graph took, with `size` bytes
+    /// of room, the list's `index`-th head.
+    Packed { at: u64, size: u8, index: u8 },
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -189,6 +199,7 @@ impl Place {
         match self {
             Self::Record { slot, .. } => slot,
             Self::Listed { .. } => Slot::Full,
+            Self::Packed { size, .. } => Slot::Fit(size),
         }
     }
 }
@@ -461,6 +472,16 @@ impl Head {
         self.tier is Inline
     }
 
+    /// An inline head fits a slot of the fewest bytes a slot has.
+    pub(crate) proof fn lemma_inline_least(self)
+        requires
+            self.is_inline(),
+        ensures
+            self.least() == 3,
+    {
+        head::lemma_least(self);
+    }
+
     /// The head holds `k` edges itself.
     pub(crate) closed spec fn holds_inline(self, k: int) -> bool {
         self.tier matches Tier::Inline { count, .. } && count == k
@@ -478,6 +499,7 @@ impl Place {
         match self {
             Place::Record { slot, .. } => slot,
             Place::Listed { .. } => Slot::Full,
+            Place::Packed { size, .. } => Slot::Fit(size),
         }
     }
 }
@@ -504,6 +526,32 @@ impl Bucket {
     /// The head.
     pub(crate) closed spec fn head_of(self) -> Head {
         self.head
+    }
+
+    /// A bucket whose place lacks the room for `more` edges inline, though it takes them, takes
+    /// any head.
+    pub(in crate::bucket) proof fn lemma_spilling(self, width: Width, more: int)
+        requires
+            self.spacious(width, more),
+            self.place_of().slot_of().wf(),
+            more > self.place_of().slot_of().room() / (4 + width.size()) - self.head_of().count_spec(),
+            self.head_of().tier is Inline,
+        ensures
+            11 <= self.place_of().slot_of().size(),
+    {
+        let (room, w) = (self.place_of().slot_of().room(), width.size() as int);
+        let c = self.head_of().count_spec() as int;
+        self.head.lemma_count_tier();
+        self.head.lemma_takes_more(width, more, self.place_of().slot_of().size());
+        assert((c + more) * (4 + w) > room) by (nonlinear_arith)
+            requires c + more > room / (4 + w), w >= 0, room >= 0;
+    }
+
+    /// The bucket's place takes its head with `more` edges of `width` past those it holds: it is
+    /// as large as any head's, or the head holds them inline.
+    pub(crate) open spec fn spacious(self, width: Width, more: int) -> bool {
+        ||| 11 <= self.place_of().slot_of().size()
+        ||| self.head_of().takes_more(width, more, self.place_of().slot_of().size())
     }
 
     /// The edges an inline bucket holds, with values of `width`, in order.
@@ -560,6 +608,7 @@ pub(crate) open spec fn sits<M>(store: &Store<M>, node: int, place: Place) -> bo
             &&& from + slot.size() <= NODE_RECORD
         },
         Place::Listed { at } => store.owns(at as int, FULL as int),
+        Place::Packed { at, size, .. } => store.owns(at as int, size as int),
     }
 }
 
@@ -578,7 +627,7 @@ pub(crate) open spec fn rewrote<M>(after: &Store<M>, before: &Store<M>, node: in
             &&& forall|i: int| 0 <= i < before.nodes() && i != node ==> #[trigger] after.record_bytes(i)
                 == before.record_bytes(i)
         },
-        Place::Listed { at } => {
+        Place::Listed { at } | Place::Packed { at, .. } => {
             &&& after.owned() == placed_map(before.owned(), at as int, bytes)
             &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
         },
@@ -592,9 +641,22 @@ pub(crate) open spec fn records_kept<M>(after: &Store<M>, before: &Store<M>) -> 
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
 
-/// Whether the graph's byte at `a` is one a head at `place` takes: a listed head's.
+/// Where a place outside a record starts, and its bytes.
+pub(crate) open spec fn span_of(place: Place) -> (int, int) {
+    match place {
+        Place::Record { .. } => (0, 0),
+        Place::Listed { at } => (at as int, FULL as int),
+        Place::Packed { at, size, .. } => (at as int, size as int),
+    }
+}
+
+/// Whether the graph's byte at `a` is one a head at `place` takes: a listed or packed head's.
 pub(crate) open spec fn in_place(place: Place, a: int) -> bool {
-    place matches Place::Listed { at } && at <= a < at + FULL
+    match place {
+        Place::Record { .. } => false,
+        Place::Listed { at } => at <= a < at + FULL,
+        Place::Packed { at, size, .. } => at <= a < at + size,
+    }
 }
 
 /// `after` has the graph's bytes `before` had, as they were, but at addresses `region` holds and
@@ -626,6 +688,11 @@ pub(crate) open spec fn changed<M>(after: &Store<M>, before: &Store<M>, node: in
             &&& after.record_bytes(node) == before.record_bytes(node)
             &&& after.owns(at as int, FULL as int)
             &&& b.head_of().written(Slot::Full, bytes_of(after.owned(), at as nat, FULL as nat))
+        },
+        Place::Packed { at, size, .. } => {
+            &&& after.record_bytes(node) == before.record_bytes(node)
+            &&& after.owns(at as int, size as int)
+            &&& b.head_of().written(Slot::Fit(size), bytes_of(after.owned(), at as nat, size as nat))
         },
     }
 }
@@ -685,6 +752,10 @@ pub(crate) proof fn lemma_changed<M>(after: &Store<M>, mid: &Store<M>, before: &
             lemma_inside(mid.owned(), at as int, bytes, 0, FULL as int);
             assert(bytes.subrange(0, FULL as int) =~= bytes);
         },
+        Place::Packed { at, size, .. } => {
+            lemma_inside(mid.owned(), at as int, bytes, 0, size as int);
+            assert(bytes.subrange(0, size as int) =~= bytes);
+        },
     }
 }
 
@@ -736,8 +807,13 @@ impl Bucket {
             width.size() <= MAX_WIDTH,
         ensures
             r == self.head_of().laid(Slot::Compact, width),
+            self.head_of().least() <= Slot::Compact.size(),
     ))]
     pub(crate) fn compacts(&self, width: Width) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            head::lemma_least(self.head);
+        }
         self.head.compacts(width)
     }
 
@@ -748,6 +824,8 @@ impl Bucket {
             self.head_of().fits(self.place_of().slot_of()),
             self.head_of().laid(self.place_of().slot_of(), width),
             self.head_of().laid(slot, width),
+            slot.wf(),
+            self.head_of().least() <= slot.size(),
         ensures
             r.spec_key() == self.head_of().spec_key(),
             r.fits(slot),
@@ -756,6 +834,85 @@ impl Bucket {
     ))]
     pub(crate) fn moved_to(&self, slot: Slot, width: Width) -> Head {
         self.head.moved(self.slot(), slot, width)
+    }
+
+    /// Where the head is, its size and its index, when it is in a packed list.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some((at, size, index)) ==> self.place_of() == (Place::Packed { at, size, index }),
+            self.place_of() is Packed ==> r is Some,
+    ))]
+    pub(crate) const fn place_of_packed(&self) -> Option<(u64, u8, u8)> {
+        match self.place {
+            Place::Packed { at, size, index } => Some((at, size, index)),
+            Place::Record { .. } | Place::Listed { .. } => None,
+        }
+    }
+
+    /// The bytes a packed entry needs for the bucket to take `more` edges, when its place has
+    /// too few: an inline head in a packed list grows before it spills.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+        ensures
+            r is None && self.place_of() is Packed ==> self.spacious(width, more as int),
+            r matches Some(s) ==> {
+                &&& self.place_of() is Packed
+                &&& s as int > self.place_of().slot_of().size()
+                &&& 3 <= s <= 23
+                &&& s >= self.head_of().least()
+                &&& s < 11 ==> self.head_of().takes_more(width, more as int, s as int)
+                &&& self.head_of().laid(Slot::Full, width) ==> self.head_of().laid(Slot::Fit(s), width)
+                &&& self.head_of().fits(self.place_of().slot_of()) ==> self.head_of().is_inline()
+            },
+    ))]
+    pub(crate) fn wants(&self, width: Width, more: u8) -> Option<u8> {
+        let Place::Packed { size, .. } = self.place else {
+            return None;
+        };
+        let fit = self.head.fit(width, more);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if fit < 11 && fit <= size {
+                self.head.lemma_takes_more_in(width, more as int, fit as int, size as int);
+            }
+            lemma_fitted(self.head, self.place.slot_of());
+            head::lemma_least(self.head);
+        }
+        if fit > size { Some(fit) } else { None }
+    }
+
+    /// The bytes to give the entry of an inline bucket in a packed list that lacks the room for
+    /// an edge more: room for one more past that while the head holds them inline, so that half
+    /// as many entries move.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+        ensures
+            r is None && self.place_of() is Packed ==> self.spacious(width, 1),
+            r matches Some(s) ==> {
+                &&& self.place_of() is Packed
+                &&& 3 <= s <= 23
+                &&& s < 11 ==> self.head_of().takes_more(width, 1, s as int)
+                &&& self.head_of().laid(Slot::Full, width) ==> self.head_of().laid(Slot::Fit(s), width)
+                &&& self.head_of().fits(self.place_of().slot_of()) ==> self.head_of().is_inline()
+            },
+    ))]
+    pub(crate) fn widening(&self, width: Width) -> Option<u8> {
+        let size = self.wants(width, 1)?;
+        let most = u64::from(Slot::Full.cap(width.len()));
+        if u64::from(self.count()) + 2 <= most {
+            let roomier = self.head.fit(width, 2);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if roomier < 11 {
+                    self.head.lemma_takes_fewer(width, 2, 1, roomier as int);
+                }
+            }
+            Some(roomier)
+        } else {
+            Some(size)
+        }
     }
 
     /// Inserts `target` and `value` in order into the head of an inline bucket holding `k`
@@ -786,11 +943,17 @@ impl Bucket {
 
     /// Writes the head into `out` for its place's slot, returning its length.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.head_of().fits(self.place_of().slot_of()),
         ensures
             r as int == self.place_of().slot_of().size(),
             self.head_of().written(self.place_of().slot_of(), final(out)@),
     ))]
     pub(crate) fn encode(&self, out: &mut [u8; FULL]) -> usize {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_fitted(self.head, self.place.slot_of());
+        }
         self.head.encode(self.slot(), out)
     }
 
@@ -803,8 +966,17 @@ impl Bucket {
         ensures
             saved(final(store), old(store), node, *self),
     ))]
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "inlined, the head's bytes go from registers to the store without a round trip through memory (measured on adds)"
+    )]
     fn save<M: Memory>(&self, store: &mut Store<M>) {
         let mut buf = [0; FULL];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_fitted(self.head, self.place.slot_of());
+        }
         let len = self.head.encode(self.slot(), &mut buf);
         let bytes = le::slice(&buf, 0, len);
         #[cfg(verus_keep_ghost)]
@@ -819,7 +991,7 @@ impl Bucket {
                 proof_with!(Ghost(node as u64));
                 store.write_record(at, usize::from(from), bytes);
             }
-            Place::Listed { at } => store.write(at, bytes),
+            Place::Listed { at } | Place::Packed { at, .. } => store.write(at, bytes),
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -854,6 +1026,7 @@ impl Bucket {
             value@.len() == width.size(),
             old(self).ok(old(store), node, width),
             old(self).roomy_in(old(store)),
+            old(self).spacious(width, 1),
         ensures
             final(store).spare() + 6 >= old(store).spare(),
             final(store).id() == old(store).id(),
@@ -897,6 +1070,8 @@ impl Bucket {
                 self.insert_hub(store, scratch, target, value);
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    lemma_fitted(self.head, self.place.slot_of());
+                    head::lemma_least(self.head);
                     self.head.lemma_hub(self.place.slot_of());
                     let r = bucket_set(old(store), was) + bucket_set(store, *self);
                     lemma_changed_in(store, old(store), node, *self, bucket_set(store, *self), r);
@@ -1050,6 +1225,7 @@ impl Bucket {
             (Tier::Inline { .. }, Spot::Index(i)) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    lemma_fitted(self.head, self.place.slot_of());
                     self.head.lemma_inline(self.place.slot_of(), width);
                 }
                 #[cfg(verus_keep_ghost)]
@@ -1275,6 +1451,7 @@ impl Bucket {
             (Tier::Inline { .. }, Spot::Index(i)) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    lemma_fitted(self.head, self.place.slot_of());
                     self.head.lemma_inline(self.place.slot_of(), width);
                 }
                 #[cfg(verus_keep_ghost)]
@@ -1282,6 +1459,7 @@ impl Bucket {
                 self.remove_inline(store, i, width);
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    lemma_fitted(self.head, self.place.slot_of());
                     self.head.lemma_inline(self.place.slot_of(), width);
                     lemma_sorted_remove(edges, i as int);
                     lemma_saved_apart(store, old(store), node, *self, Set::empty());
@@ -1294,6 +1472,8 @@ impl Bucket {
                 self.remove_array(store, scratch, i, width);
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    lemma_fitted(self.head, self.place.slot_of());
+                    head::lemma_least(self.head);
                     self.head.lemma_array(self.place.slot_of(), width);
                     lemma_changed_sits(store, old(store), node, *self, region);
                 }
@@ -1304,6 +1484,8 @@ impl Bucket {
                 self.remove_hub(store, scratch, spot, width);
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    lemma_fitted(self.head, self.place.slot_of());
+                    head::lemma_least(self.head);
                     self.head.lemma_hub(self.place.slot_of());
                     lemma_changed_sits(store, old(store), node, *self, region);
                 }
@@ -1375,6 +1557,7 @@ impl Bucket {
             (Tier::Inline { .. }, Spot::Index(i)) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    lemma_fitted(self.head, self.place.slot_of());
                     self.head.lemma_inline(self.place.slot_of(), width);
                 }
                 #[cfg(verus_keep_ghost)]
@@ -1382,6 +1565,7 @@ impl Bucket {
                 self.set_inline(store, i, value);
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    lemma_fitted(self.head, self.place.slot_of());
                     self.head.lemma_inline(self.place.slot_of(), width);
                     let after = edges.update(i as int, (e.0, value@));
                     assert forall|a: int, b: int| 0 <= a <= b < after.len() implies #[trigger] after[a].0 <= #[trigger] after[b].0 by {

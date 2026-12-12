@@ -957,6 +957,8 @@ impl Bucket {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            crate::bucket::lemma_fitted(was, self.place.slot_of());
+            crate::bucket::head::lemma_least(was);
             was.lemma_array(self.place.slot_of(), Width::of_size(0));
             class.lemma_valid();
             lemma_arrays(store, was, w, count as int);
@@ -997,6 +999,8 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             let slot = self.place.slot_of();
+            crate::bucket::lemma_fitted(was, slot);
+            crate::bucket::head::lemma_least(was);
             self.head.lemma_hub(slot);
             assert(store.owned() =~= made.owned().remove_keys(extent_set(was)));
             lemma_hub_given(store, &made, (directory as int, n as int, w), extent_set(was));
@@ -1142,6 +1146,8 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             let slot = self.place.slot_of();
+            crate::bucket::lemma_fitted(was, slot);
+            crate::bucket::head::lemma_least(was);
             was.lemma_hub(slot);
             self.head.lemma_hub(slot);
             assert(hub_page_ok(&mid, grown as int));
@@ -1152,9 +1158,10 @@ impl Bucket {
                 requires grown + 64 < 0x1000_0000_0000;
             assert(hub_set(old(store), was) == pages_set(hub_pages(old(store), directory as int)));
             lemma_grown_place(&mid, old(store), (grown as int, directory as int), self.place);
-            if let Place::Listed { at } = self.place {
+            if !(self.place is Record) {
+                let (at, len) = crate::bucket::span_of(self.place);
                 reveal(hub_grown);
-                assert forall|i: nat| at <= i < at + FULL implies #[trigger] mid.owned().dom().contains(i) by {
+                assert forall|i: nat| at <= i < at + len implies #[trigger] mid.owned().dom().contains(i) by {
                     assert(old(store).owned().dom().contains(i));
                 }
             }
@@ -1256,6 +1263,8 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             let slot = self.place.slot_of();
+            crate::bucket::lemma_fitted(was, slot);
+            crate::bucket::head::lemma_least(was);
             was.lemma_hub(slot);
             self.head.lemma_hub(slot);
             let region = hub_set(old(store), was);
@@ -1268,8 +1277,9 @@ impl Bucket {
                 implies region.contains(x) by {
                 assert(mid.owned().dom().contains(x));
             }
-            if let Place::Listed { at } = self.place {
-                assert forall|k: nat| at <= k < at + FULL implies #[trigger] mid.owned().dom().contains(k) by {
+            if !(self.place is Record) {
+                let (at, len) = crate::bucket::span_of(self.place);
+                assert forall|k: nat| at <= k < at + len implies #[trigger] mid.owned().dom().contains(k) by {
                     assert(old(store).owned().dom().contains(k));
                 }
             }

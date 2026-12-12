@@ -21,7 +21,10 @@ use crate::edge::{Direction, Key, Label, Width};
 use crate::store::SLAB_CLASSES;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{fits, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of, window};
+use crate::store::le::{
+    fits, lemma_u64, lemma_u64_byte, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of,
+    window,
+};
 use crate::store::{Class, PAGE};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -34,9 +37,17 @@ pub(crate) const FULL: usize = 23;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const COMPACT: usize = 11;
 
+/// [`COMPACT`] as a byte.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const COMPACT_U8: u8 = 11;
+
+/// [`FULL`] as a byte.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const FULL_U8: u8 = 23;
+
 /// Bytes before a head's tier: label, direction, tier and inline count.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const NAME: usize = 3;
+pub(crate) const NAME: usize = 3;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const INLINE: u8 = 1;
@@ -53,6 +64,9 @@ pub(crate) enum Slot {
     Full,
     /// [`COMPACT`] bytes.
     Compact,
+    /// As many bytes as it says, from [`NAME`] to [`FULL`]: an entry of a packed list, as large as
+    /// its head needs.
+    Fit(u8),
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -62,25 +76,29 @@ impl Slot {
         ensures
             r as int == self.size(),
     ))]
-    pub(crate) const fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         match self {
             Self::Full => FULL,
             Self::Compact => COMPACT,
+            Self::Fit(size) => usize::from(size),
         }
     }
 
     /// Bytes for an inline bucket's targets and values.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
         ensures
             r as int == self.room(),
     ))]
-    pub(crate) const fn data(self) -> usize {
+    pub(crate) fn data(self) -> usize {
         self.len() - NAME
     }
 
     /// How many edges an inline bucket holds here with values of `width`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
+            self.wf(),
             width <= 16,
         ensures
             r as int == self.room() / (4 + width),
@@ -99,11 +117,12 @@ impl Slot {
     /// Where an inline bucket's values start: after the room for its targets.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
+            self.wf(),
             width <= 16,
         ensures
             r as int == self.values_at(width as int),
     ))]
-    pub(crate) const fn cap_bytes(self, width: usize) -> usize {
+    pub(crate) fn cap_bytes(self, width: usize) -> usize {
         self.data() / (4 + width) * 4
     }
 }
@@ -117,7 +136,13 @@ impl Slot {
         match self {
             Slot::Full => 23,
             Slot::Compact => 11,
+            Slot::Fit(size) => size as int,
         }
+    }
+
+    /// The slot holds a head's name and at most a full slot's bytes.
+    pub(crate) open spec fn wf(self) -> bool {
+        3 <= self.size() <= 23
     }
 
     /// Bytes for an inline bucket's targets and values.
@@ -259,17 +284,20 @@ impl Head {
     /// Whether the head is one `slot` holds: an inline count and data that fit, an array's class and 16-byte aligned offset below 2^44, a hub's page-aligned
     /// directory below 2^32 pages.
     pub(crate) closed spec fn fits(self, slot: Slot) -> bool {
-                &&& match self.tier {
+        &&& NAME <= slot.size() <= FULL
+        &&& match self.tier {
             Tier::Inline { count, data } => {
                 &&& count as int <= slot.room() / 4
                 &&& forall|i: int| slot.room() <= i < 20 ==> data[i] == 0
             },
             Tier::Array { class, at, .. } => {
+                &&& COMPACT <= slot.size()
                 &&& class.valid()
                 &&& at % 16 == 0
                 &&& at / 16 < 0x100_0000_0000
             },
             Tier::Hub { directory, .. } => {
+                &&& COMPACT <= slot.size()
                 &&& directory % PAGE == 0 || directory % PAGE == BODY
                 &&& directory / PAGE <= u32::MAX as u64
             },
@@ -301,6 +329,8 @@ impl Head {
     /// Whether a head is written in some bytes depends only on the slot's first bytes of them.
     pub(crate) proof fn lemma_prefix(self, slot: Slot, bytes: Seq<u8>, other: Seq<u8>)
         requires
+            slot.wf(),
+            self.least() <= slot.size(),
             bytes.len() >= slot.size(),
             other.len() >= slot.size(),
             bytes.subrange(0, slot.size()) == other.subrange(0, slot.size()),
@@ -314,8 +344,10 @@ impl Head {
         }
         assert(bytes[2] == bytes.subrange(0, n)[2]);
         assert(other[2] == other.subrange(0, n)[2]);
-        assert(bytes[5] == bytes.subrange(0, n)[5]);
-        assert(other[5] == other.subrange(0, n)[5]);
+        if n > 5 {
+            assert(bytes[5] == bytes.subrange(0, n)[5]);
+            assert(other[5] == other.subrange(0, n)[5]);
+        }
     }
 
     /// Two heads that fit `slot` and are written in the same bytes are the same head.
@@ -331,7 +363,7 @@ impl Head {
         lemma_flag_bits();
         le::lemma_u16();
         le::lemma_u32();
-        le::lemma_u64();
+        lemma_u64();
         le::lemma_u40();
         let (na, nb) = (a.key.label_of().number(), b.key.label_of().number());
         assert(u16_bytes(na).len() == 2 && u16_bytes(nb).len() == 2);
@@ -371,6 +403,11 @@ impl Head {
 
 impl Head {
     /// Whether an inline bucket's edges, with values of `width`, fit `slot`'s room.
+    /// The fewest bytes a slot of the head has: an array's or a hub's need a compact slot's.
+    pub(crate) closed spec fn least(self) -> int {
+        if self.tier is Inline { 3 } else { 11 }
+    }
+
     pub(crate) closed spec fn laid(self, slot: Slot, width: Width) -> bool {
         match self.tier {
             Tier::Inline { count, .. } => count * (4 + width.size()) <= slot.room(),
@@ -402,6 +439,16 @@ impl Head {
     {
     }
 
+    /// A head laid out for a slot is laid out for a full one.
+    pub(crate) proof fn lemma_widens_from(self, slot: Slot, width: Width)
+        requires
+            slot.wf(),
+            self.laid(slot, width),
+        ensures
+            self.laid(Slot::Full, width),
+    {
+    }
+
     /// The head is an empty bucket's.
     pub(crate) closed spec fn blank(self) -> bool {
                 &&& self.tier matches Tier::Inline { count, data } && count == 0
@@ -411,6 +458,7 @@ impl Head {
     /// An empty bucket's head fits and is laid out in any slot, and holds nothing.
     pub(crate) proof fn lemma_blank(self, slot: Slot, width: Width)
         requires
+            slot.wf(),
             self.blank(),
         ensures
             self.fits(slot),
@@ -434,6 +482,7 @@ impl Head {
     /// The empty head of `key` fits and is laid out in any slot, and holds nothing.
     pub(in crate::bucket) proof fn lemma_empty(self, slot: Slot, width: Width)
         requires
+            slot.wf(),
             self.tier matches Tier::Inline { count, data } && count == 0
                 && forall|i: int| 0 <= i < 20 ==> data@[i] == 0,
         ensures
@@ -455,6 +504,7 @@ impl Head {
     pub(in crate::bucket) proof fn lemma_moved(self, was: Self, from: Slot, to: Slot, width: Width)
         requires
             width.size() <= MAX_WIDTH,
+            to.wf(),
             was.fits(from),
             was.laid(from, width),
             was.laid(to, width),
@@ -509,6 +559,7 @@ impl Head {
     /// count and data are; holding its data's targets and values.
     pub(in crate::bucket) proof fn lemma_inline(self, slot: Slot, width: Width)
         requires
+            slot.wf(),
             self.tier is Inline,
         ensures
             self.spec_key() == self.key,
@@ -534,6 +585,8 @@ impl Head {
     /// 16-byte aligned below 2^44; laid out in any slot, and holding itself.
     pub(in crate::bucket) proof fn lemma_array(self, slot: Slot, width: Width)
         requires
+            slot.wf(),
+            11 <= slot.size(),
             self.tier is Array,
         ensures
             self.spec_key() == self.key,
@@ -551,6 +604,8 @@ impl Head {
     /// 2^32 pages; laid out in any slot, and holding itself.
     pub(in crate::bucket) proof fn lemma_hub(self, slot: Slot)
         requires
+            slot.wf(),
+            11 <= slot.size(),
             self.tier is Hub,
         ensures
             self.spec_key() == self.key,
@@ -614,17 +669,41 @@ proof fn lemma_u40_take(x: u64)
     ensures
         u64_of(u64_bytes(x).take(5) + seq![0u8, 0, 0]) == x,
 {
-    le::lemma_u64();
+    lemma_u64();
     le::lemma_u40();
     assert(u64_bytes(x).take(5) + seq![0u8, 0, 0] =~= u64_bytes(x)) by {
         assert(u64_bytes(x) =~= u64_bytes(x).take(5) + u64_bytes(x).skip(5));
     }
 }
 
+/// A head fits only a slot that holds its name and no more than a full slot, and a compact one's
+/// bytes unless it is inline.
+pub(crate) broadcast proof fn lemma_fitted(h: Head, slot: Slot)
+    ensures
+        #[trigger] h.fits(slot) ==> slot.wf() && h.least() <= slot.size(),
+{
+}
+
+/// A head takes at least a name's bytes and at most a compact slot's.
+pub(crate) proof fn lemma_least_small(h: Head)
+    ensures
+        NAME <= h.least() <= Slot::Compact.size(),
+{
+    lemma_least(h);
+}
+
+/// The fewest bytes a slot of a head has.
+pub(in crate::bucket) broadcast proof fn lemma_least(h: Head)
+    ensures
+        #[trigger] h.least() == if h.tier is Inline { 3int } else { 11 },
+{
+}
+
 /// A blank head holds nothing, in any slot and of any width.
 pub(crate) broadcast proof fn lemma_blank_held(h: Head, slot: Slot, width: Width)
     requires
         h.blank(),
+        slot.wf(),
     ensures
         #[trigger] h.held(slot, width) == Held::empty(h.spec_key()),
 {
@@ -667,6 +746,66 @@ impl Head {
         head
     }
 
+    /// The bytes of a packed entry for the head with room for `more` inline edges past those it
+    /// holds: inline edges while a full slot would take them, else an array's or a hub's head.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+        ensures
+            3 <= r <= 23,
+            r >= self.least(),
+            r < 11 ==> self.takes_more(width, more as int, r as int),
+            !self.is_inline() ==> r == 11,
+            self.laid(Slot::Full, width) ==> self.laid(Slot::Fit(r), width),
+    ))]
+    pub(crate) fn fit(&self, width: Width, more: u8) -> u8 {
+        let stride = width.stride();
+        let most = usize::from(Slot::Full.cap(width.len()));
+        let held = match self.tier {
+            Tier::Inline { count, .. } => usize::from(count),
+            Tier::Array { .. } | Tier::Hub { .. } => return COMPACT_U8,
+        };
+        let want = held + usize::from(more);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(most * stride <= 20) by (nonlinear_arith)
+                requires most == 20usize / stride, stride >= 4;
+            assert(held <= most ==> held * stride <= most * stride) by (nonlinear_arith)
+                requires stride >= 4;
+            assert(held * stride <= 20 ==> held <= most) by (nonlinear_arith)
+                requires most == 20usize / stride, stride >= 4;
+            assert(Slot::Full.room() == 20);
+        }
+        let size = if held > most {
+            FULL
+        } else if want <= most {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(want * stride <= most * stride) by (nonlinear_arith)
+                    requires want <= most, stride >= 4;
+                assert(held * stride <= want * stride) by (nonlinear_arith)
+                    requires held <= want, stride >= 4;
+            }
+            NAME + want * stride
+        } else if NAME + held * stride > COMPACT {
+            NAME + held * stride
+        } else {
+            COMPACT
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if self.laid(Slot::Full, width) {
+                assert(held * stride <= 20);
+                assert(held * stride + 3 <= size);
+                assert(size <= 23);
+            }
+        }
+        match u8::try_from(size) {
+            Ok(size) => size,
+            Err(_) => FULL_U8,
+        }
+    }
+
     /// Whether the head fits a compact slot with values of `width`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
@@ -694,6 +833,8 @@ impl Head {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             width.size() <= MAX_WIDTH,
+            to.wf(),
+            self.least() <= to.size(),
             self.fits(from),
             self.laid(from, width),
             self.laid(to, width),
@@ -703,7 +844,7 @@ impl Head {
             r.laid(to, width),
             r.held(to, width) == self.held(from, width),
     ))]
-    pub(in crate::bucket) fn moved(self, from: Slot, to: Slot, width: Width) -> Self {
+    pub(crate) fn moved(self, from: Slot, to: Slot, width: Width) -> Self {
         match self.tier {
             Tier::Inline { count, data } => {
                 let data = relaid(&data, count, from, to, width.len());
@@ -727,7 +868,7 @@ impl Head {
         requires
             self.blank(),
         ensures
-            forall|slot: Slot, bytes: Seq<u8>| bytes.len() >= slot.size() && bytes.subrange(0, 3) == r@
+            forall|slot: Slot, bytes: Seq<u8>| slot.wf() && bytes.len() >= slot.size() && bytes.subrange(0, 3) == r@
                 && (forall|i: int| 3 <= i < slot.size() ==> bytes[i] == 0) ==> #[trigger] self.written(slot, bytes),
     ))]
     #[expect(
@@ -748,7 +889,7 @@ impl Head {
             assert(d | INLINE << 2 == flag_bits(d, INLINE, 0)) by {
                 assert(d | 1u8 << 2 == d | 1u8 << 2 | 0u8 << 4) by (bit_vector);
             }
-            assert forall|slot: Slot, bytes: Seq<u8>| bytes.len() >= slot.size() && bytes.subrange(0, 3) == name@
+            assert forall|slot: Slot, bytes: Seq<u8>| slot.wf() && bytes.len() >= slot.size() && bytes.subrange(0, 3) == name@
                 && (forall|i: int| 3 <= i < slot.size() ==> bytes[i] == 0) implies #[trigger] self.written(slot, bytes) by {
                 assert(bytes[0] == name@[0] && bytes[1] == name@[1] && bytes[2] == name@[2]);
                 assert(bytes.subrange(0, 2) =~= u16_bytes(self.key.label_of().number()));
@@ -760,20 +901,25 @@ impl Head {
         name
     }
 
-    /// Writes the head into `out` (at least [`FULL`] bytes) for `slot`, returning its length.
+    /// Writes the head into `out` ([`FULL`] bytes) for `slot`, returning its length.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            slot.wf(),
+            self.least() <= slot.size(),
+            old(out)@.len() == FULL,
         ensures
             r as int == slot.size(),
+            final(out)@.len() == FULL,
             self.written(slot, final(out)@),
     ))]
-    pub(crate) fn encode(&self, slot: Slot, out: &mut [u8; FULL]) -> usize {
+    pub(crate) fn encode(&self, slot: Slot, out: &mut [u8]) -> usize {
         let (tier, inline) = match self.tier {
             Tier::Inline { count, data } => {
-                // Of a known length, as in `decode`.
-                if let Slot::Full = slot {
-                    le::put(out, NAME, &data);
-                } else {
-                    le::put(out, NAME, le::slice(&data, 0, 8));
+                // Of a known length, as in `decode`: a packed entry takes all the data too, and
+                // its writer keeps only the entry's bytes.
+                match slot {
+                    Slot::Full | Slot::Fit(_) => le::put(out, NAME, &data),
+                    Slot::Compact => le::put(out, NAME, le::slice(&data, 0, 8)),
                 }
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -863,15 +1009,23 @@ impl Head {
             r matches Some(h) ==> h.fits(slot) && h.written(slot, bytes@),
             (exists|h: Head| h.fits(slot) && h.written(slot, bytes@)) ==> r is Some,
     ))]
+    #[expect(
+        clippy::manual_range_contains,
+        reason = "Verus has no specification of `RangeInclusive::contains`"
+    )]
     pub(crate) fn decode(slot: Slot, bytes: &[u8]) -> Option<Self> {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_flag_bits();
             le::lemma_u16();
             le::lemma_u32();
-            le::lemma_u64();
+            lemma_u64();
             le::lemma_u40();
             lemma_held(slot, bytes@);
+        }
+        let size = slot.len();
+        if size < NAME || size > FULL {
+            return None;
         }
         let label = Label::new(le::u16_at(bytes, 0));
         let flags = *bytes.get(2)?;
@@ -886,50 +1040,14 @@ impl Head {
                 if count > slot.cap(0) {
                     return None;
                 }
-                // A copy of a known length is a few loads and stores; one of a computed length is
-                // a bulk copy, which the IC charges far more for.
-                let from = le::slice(bytes, NAME, slot.data());
-                let data = match (slot, from) {
-                    (
-                        Slot::Full,
-                        &[
-                            a0,
-                            a1,
-                            a2,
-                            a3,
-                            a4,
-                            a5,
-                            a6,
-                            a7,
-                            a8,
-                            a9,
-                            a10,
-                            a11,
-                            a12,
-                            a13,
-                            a14,
-                            a15,
-                            a16,
-                            a17,
-                            a18,
-                            a19,
-                        ],
-                    ) => [
-                        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16,
-                        a17, a18, a19,
-                    ],
-                    (Slot::Compact, &[a0, a1, a2, a3, a4, a5, a6, a7]) => [
-                        a0, a1, a2, a3, a4, a5, a6, a7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-                    ],
-                    _ => [0; 20],
-                };
+                let data = inline_data(slot, bytes);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(data@.take(slot.room()) =~= bytes@.subrange(3, slot.size()));
                 }
                 Tier::Inline { count, data }
             }
-            ARRAY if flags >> 4 == 0 => {
+            ARRAY if flags >> 4 == 0 && size >= COMPACT => {
                 let count = le::u16_at(bytes, NAME);
                 let class = Class::of(*bytes.get(NAME + 2)?)?;
                 let unit = le::u40_at(bytes, NAME + 3);
@@ -949,7 +1067,7 @@ impl Head {
                     at: unit * 16,
                 }
             }
-            HUB if flags >> 4 <= 1 => {
+            HUB if flags >> 4 <= 1 && size >= COMPACT => {
                 let count = le::u32_at(bytes, NAME);
                 let page = le::u32_at(bytes, NAME + 4);
                 // A small hub's directory is the nook at the end of its first leaf's page.
@@ -969,11 +1087,194 @@ impl Head {
     }
 }
 
+/// The inline data a head in `slot` holds in `bytes`: the slot's room of them, the rest cleared.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        NAME <= slot.size() <= FULL,
+        bytes.len() >= slot.size(),
+    ensures
+        forall|i: int| 0 <= i < 20 ==> #[trigger] r@[i] == if i < slot.room() { bytes@[3 + i] } else { 0u8 },
+))]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "part of a decode; out of line, its call and the copy of its result cost more than it does (IC reads)"
+)]
+fn inline_data(slot: Slot, bytes: &[u8]) -> [u8; 20] {
+    // A copy of a known length is a few loads and stores; one of a computed length is
+    // a bulk copy, which the IC charges far more for.
+    let from = le::slice(bytes, NAME, slot.data());
+    match (slot, from) {
+        (
+            Slot::Full,
+            &[
+                a0,
+                a1,
+                a2,
+                a3,
+                a4,
+                a5,
+                a6,
+                a7,
+                a8,
+                a9,
+                a10,
+                a11,
+                a12,
+                a13,
+                a14,
+                a15,
+                a16,
+                a17,
+                a18,
+                a19,
+            ],
+        ) => [
+            a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18,
+            a19,
+        ],
+        (Slot::Compact, &[a0, a1, a2, a3, a4, a5, a6, a7]) => [
+            a0, a1, a2, a3, a4, a5, a6, a7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ],
+        // A packed entry's reader hands a full slot's bytes: read them, a known length, and
+        // clear those past the entry.
+        (Slot::Fit(_), _) => {
+            if let Some(
+                &[
+                    a0,
+                    a1,
+                    a2,
+                    a3,
+                    a4,
+                    a5,
+                    a6,
+                    a7,
+                    a8,
+                    a9,
+                    a10,
+                    a11,
+                    a12,
+                    a13,
+                    a14,
+                    a15,
+                    a16,
+                    a17,
+                    a18,
+                    a19,
+                ],
+            ) = bytes.get(NAME..FULL)
+            {
+                kept(
+                    [
+                        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16,
+                        a17, a18, a19,
+                    ],
+                    slot.data(),
+                )
+            } else {
+                let mut data = [0; 20];
+                le::put(&mut data, 0, from);
+                data
+            }
+        }
+        _ => [0; 20],
+    }
+}
+
+/// `x`'s first `n` bytes, least significant first, the rest cleared.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        forall|k: int| 0 <= k < 8 ==> #[trigger] ((r >> (8 * k) as u64) & 0xff)
+            == if k < n { (x >> (8 * k) as u64) & 0xff } else { 0 },
+))]
+#[inline(always)]
+#[expect(
+    clippy::inline_always,
+    reason = "a mask and an and; out of line, the call costs more than they do"
+)]
+#[expect(clippy::as_conversions, reason = "a count of bytes below 8 widens")]
+const fn low_bytes(x: u64, n: usize) -> u64 {
+    let mask = if n >= 8 {
+        u64::MAX
+    } else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let t = n as u64;
+            assert(t < 8 ==> 1u64 << (8 * t) >= 1) by (bit_vector);
+        }
+        (1u64 << (8 * n as u64)) - 1
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_low_bytes(x, mask, if n >= 8 { 8 } else { n as u64 });
+    }
+    x & mask
+}
+
+/// `raw`'s first `room` bytes, the rest cleared: masked a word at a time.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        forall|i: int| 0 <= i < 20 ==> #[trigger] r@[i] == if i < room { raw@[i] } else { 0u8 },
+))]
+#[expect(
+    clippy::implicit_saturating_sub,
+    reason = "Verus has no specification of `usize::saturating_sub`"
+)]
+fn kept(raw: [u8; 20], room: usize) -> [u8; 20] {
+    let [
+        a0,
+        a1,
+        a2,
+        a3,
+        a4,
+        a5,
+        a6,
+        a7,
+        a8,
+        a9,
+        a10,
+        a11,
+        a12,
+        a13,
+        a14,
+        a15,
+        a16,
+        a17,
+        a18,
+        a19,
+    ] = raw;
+    let (s0, s1, s2) = (
+        [a0, a1, a2, a3, a4, a5, a6, a7],
+        [a8, a9, a10, a11, a12, a13, a14, a15],
+        [a16, a17, a18, a19, 0, 0, 0, 0],
+    );
+    let n1 = if room > 8 { room - 8 } else { 0 };
+    let n2 = if room > 16 { room - 16 } else { 0 };
+    let (w0, w1, w2) = (le::u64_from(s0), le::u64_from(s1), le::u64_from(s2));
+    let (x0, x1, x2) = (low_bytes(w0, room), low_bytes(w1, n1), low_bytes(w2, n2));
+    let [b0, b1, b2, b3, b4, b5, b6, b7] = le::u64_to(x0);
+    let [b8, b9, b10, b11, b12, b13, b14, b15] = le::u64_to(x1);
+    let [b16, b17, b18, b19, _, _, _, _] = le::u64_to(x2);
+    let r = [
+        b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15, b16, b17, b18, b19,
+    ];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_words_kept(raw@, r@, (s0@, s1@, s2@), (x0, x1, x2), room as int);
+    }
+    r
+}
+
 /// Inline `data` holding `count` edges laid out for slot `from`, laid out for slot `to`: the
 /// targets stay, the values move to the end of the targets' new room.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
+        from.wf(),
+        to.wf(),
         width <= 16,
         count * (4 + width) <= from.room(),
         count * (4 + width) <= to.room(),
@@ -1015,6 +1316,119 @@ fn relaid(data: &[u8; 20], count: u8, from: Slot, to: Slot, width: usize) -> [u8
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// Byte `k` of `x` masked by `mask`, its first `n` bytes, is byte `k` of `x` below `n`, else 0.
+proof fn lemma_low_bytes(x: u64, mask: u64, n: u64)
+    requires
+        n <= 8,
+        mask == if n >= 8 { 0xffff_ffff_ffff_ffffu64 } else { ((1u64 << (8 * n)) - 1) as u64 },
+    ensures
+        forall|k: int| 0 <= k < 8 ==> #[trigger] (((x & mask) >> (8 * k) as u64) & 0xff)
+            == if k < n { (x >> (8 * k) as u64) & 0xff } else { 0 },
+{
+    if n == 0 {
+        assert(1u64 << 0u64 == 0x1u64) by (bit_vector);
+        assert((8 * n) as u64 == 0u64);
+        assert(mask == 0x0u64);
+        assert(((x & 0x0u64) >> 0u64) & 0xff == 0 && ((x & 0x0u64) >> 8u64) & 0xff == 0 && ((x & 0x0u64) >> 16u64) & 0xff == 0 && ((x & 0x0u64) >> 24u64) & 0xff == 0 && ((x & 0x0u64) >> 32u64) & 0xff == 0 && ((x & 0x0u64) >> 40u64) & 0xff == 0 && ((x & 0x0u64) >> 48u64) & 0xff == 0 && ((x & 0x0u64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 1 {
+        assert(1u64 << 8u64 == 0x100u64) by (bit_vector);
+        assert((8 * n) as u64 == 8u64);
+        assert(mask == 0xffu64);
+        assert(((x & 0xffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffu64) >> 8u64) & 0xff == 0 && ((x & 0xffu64) >> 16u64) & 0xff == 0 && ((x & 0xffu64) >> 24u64) & 0xff == 0 && ((x & 0xffu64) >> 32u64) & 0xff == 0 && ((x & 0xffu64) >> 40u64) & 0xff == 0 && ((x & 0xffu64) >> 48u64) & 0xff == 0 && ((x & 0xffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 2 {
+        assert(1u64 << 16u64 == 0x10000u64) by (bit_vector);
+        assert((8 * n) as u64 == 16u64);
+        assert(mask == 0xffffu64);
+        assert(((x & 0xffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffu64) >> 16u64) & 0xff == 0 && ((x & 0xffffu64) >> 24u64) & 0xff == 0 && ((x & 0xffffu64) >> 32u64) & 0xff == 0 && ((x & 0xffffu64) >> 40u64) & 0xff == 0 && ((x & 0xffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 3 {
+        assert(1u64 << 24u64 == 0x1000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 24u64);
+        assert(mask == 0xffffffu64);
+        assert(((x & 0xffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffu64) >> 24u64) & 0xff == 0 && ((x & 0xffffffu64) >> 32u64) & 0xff == 0 && ((x & 0xffffffu64) >> 40u64) & 0xff == 0 && ((x & 0xffffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 4 {
+        assert(1u64 << 32u64 == 0x100000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 32u64);
+        assert(mask == 0xffffffffu64);
+        assert(((x & 0xffffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffffffffu64) >> 32u64) & 0xff == 0 && ((x & 0xffffffffu64) >> 40u64) & 0xff == 0 && ((x & 0xffffffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 5 {
+        assert(1u64 << 40u64 == 0x10000000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 40u64);
+        assert(mask == 0xffffffffffu64);
+        assert(((x & 0xffffffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffffffffffu64) >> 32u64) & 0xff == (x >> 32u64) & 0xff && ((x & 0xffffffffffu64) >> 40u64) & 0xff == 0 && ((x & 0xffffffffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 6 {
+        assert(1u64 << 48u64 == 0x1000000000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 48u64);
+        assert(mask == 0xffffffffffffu64);
+        assert(((x & 0xffffffffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffffffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffffffffffffu64) >> 32u64) & 0xff == (x >> 32u64) & 0xff && ((x & 0xffffffffffffu64) >> 40u64) & 0xff == (x >> 40u64) & 0xff && ((x & 0xffffffffffffu64) >> 48u64) & 0xff == 0 && ((x & 0xffffffffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 7 {
+        assert(1u64 << 56u64 == 0x100000000000000u64) by (bit_vector);
+        assert((8 * n) as u64 == 56u64);
+        assert(mask == 0xffffffffffffffu64);
+        assert(((x & 0xffffffffffffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffffffffffffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffffffffffffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffffffffffffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffffffffffffffu64) >> 32u64) & 0xff == (x >> 32u64) & 0xff && ((x & 0xffffffffffffffu64) >> 40u64) & 0xff == (x >> 40u64) & 0xff && ((x & 0xffffffffffffffu64) >> 48u64) & 0xff == (x >> 48u64) & 0xff && ((x & 0xffffffffffffffu64) >> 56u64) & 0xff == 0) by (bit_vector);
+    }
+    if n == 8 {
+        assert(mask == 0xffff_ffff_ffff_ffffu64);
+        assert(((x & 0xffff_ffff_ffff_ffffu64) >> 0u64) & 0xff == (x >> 0u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 8u64) & 0xff == (x >> 8u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 16u64) & 0xff == (x >> 16u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 24u64) & 0xff == (x >> 24u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 32u64) & 0xff == (x >> 32u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 40u64) & 0xff == (x >> 40u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 48u64) & 0xff == (x >> 48u64) & 0xff && ((x & 0xffff_ffff_ffff_ffffu64) >> 56u64) & 0xff == (x >> 56u64) & 0xff) by (bit_vector);
+    }
+    assert forall|k: int| 0 <= k < 8 implies #[trigger] (((x & mask) >> (8 * k) as u64) & 0xff)
+        == if k < n { (x >> (8 * k) as u64) & 0xff } else { 0 } by {
+        assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7);
+    }
+}
+
+/// Twenty bytes from three words: each of `raw`'s words (the third padded) masked to its share
+/// of `room` and spelled back into `r` keep `raw`'s first `room` bytes and clear the rest.
+proof fn lemma_words_kept(raw: Seq<u8>, r: Seq<u8>, s: (Seq<u8>, Seq<u8>, Seq<u8>), x: (u64, u64, u64), room: int)
+    requires
+        raw.len() == 20,
+        r.len() == 20,
+        s.0.len() == 8 && s.1.len() == 8 && s.2.len() == 8,
+        forall|k: int| 0 <= k < 8 ==> #[trigger] s.0[k] == raw[k],
+        forall|k: int| 0 <= k < 8 ==> #[trigger] s.1[k] == raw[8 + k],
+        forall|k: int| 0 <= k < 4 ==> #[trigger] s.2[k] == raw[16 + k],
+        forall|k: int| 0 <= k < 8 ==> #[trigger] ((x.0 >> (8 * k) as u64) & 0xff)
+            == if k < room { (u64_of(s.0) >> (8 * k) as u64) & 0xff } else { 0 },
+        forall|k: int| 0 <= k < 8 ==> #[trigger] ((x.1 >> (8 * k) as u64) & 0xff)
+            == if k < room - 8 { (u64_of(s.1) >> (8 * k) as u64) & 0xff } else { 0 },
+        forall|k: int| 0 <= k < 8 ==> #[trigger] ((x.2 >> (8 * k) as u64) & 0xff)
+            == if k < room - 16 { (u64_of(s.2) >> (8 * k) as u64) & 0xff } else { 0 },
+        forall|k: int| 0 <= k < 8 ==> r[k] == #[trigger] u64_bytes(x.0)[k],
+        forall|k: int| 0 <= k < 8 ==> r[8 + k] == #[trigger] u64_bytes(x.1)[k],
+        forall|k: int| 0 <= k < 4 ==> r[16 + k] == #[trigger] u64_bytes(x.2)[k],
+    ensures
+        forall|i: int| 0 <= i < 20 ==> #[trigger] r[i] == if i < room { raw[i] } else { 0u8 },
+{
+    lemma_u64();
+    lemma_u64_byte(s.0);
+    lemma_u64_byte(s.1);
+    lemma_u64_byte(s.2);
+    lemma_u64_byte(u64_bytes(x.0));
+    lemma_u64_byte(u64_bytes(x.1));
+    lemma_u64_byte(u64_bytes(x.2));
+    assert forall|i: int| 0 <= i < 20 implies #[trigger] r[i] == if i < room { raw[i] } else { 0u8 } by {
+        if i < 8 {
+            assert(r[i] == u64_bytes(x.0)[i]);
+            assert(s.0[i] == raw[i]);
+        } else if i < 16 {
+            let k = i - 8;
+            assert(r[8 + k] == u64_bytes(x.1)[k]);
+            assert(s.1[k] == raw[8 + k]);
+        } else {
+            let k = i - 16;
+            assert(r[16 + k] == u64_bytes(x.2)[k]);
+            assert(s.2[k] == raw[16 + k]);
+        }
+    }
+}
+
+
 /// `out`, for slot `to`, holds the `count` edges that `data` holds for slot `from`, with values of
 /// `width`, and nothing else.
 pub(in crate::bucket) open spec fn moved_data(data: Seq<u8>, count: int, from: Slot, out: Seq<u8>, to: Slot, width: int) -> bool {
@@ -1027,6 +1441,163 @@ pub(in crate::bucket) open spec fn moved_data(data: Seq<u8>, count: int, from: S
 }
 
 impl Head {
+    /// The head holds its edges itself, with room for `more` past them in a slot of `size`
+    /// bytes, values of `width`.
+    pub(crate) closed spec fn takes_more(self, width: Width, more: int, size: int) -> bool {
+        self.tier matches Tier::Inline { count, .. } && (count + more) * (4 + width.size()) <= size - 3
+    }
+
+    /// A head holding what one that takes `more` edges inline holds takes them too.
+    pub(crate) proof fn lemma_takes_same(self, other: Self, slots: (Slot, Slot), width: Width, more: int, size: int)
+        requires
+            self.fits(slots.0),
+            other.fits(slots.1),
+            self.held(slots.0, width) == other.held(slots.1, width),
+            self.takes_more(width, more, size),
+        ensures
+            other.takes_more(width, more, size),
+    {
+        if let (Tier::Inline { count: a, data: x }, Tier::Inline { count: b, data: y }) = (self.tier, other.tier) {
+            assert(x@.subrange(0, 4 * a).len() == y@.subrange(0, 4 * b).len());
+        }
+    }
+
+    /// A head laid out for a slot is laid out for a full one.
+    pub(crate) proof fn lemma_laid_full(self, slot: Slot, width: Width)
+        requires
+            self.laid(slot, width),
+            slot.size() <= FULL,
+        ensures
+            self.laid(Slot::Full, width),
+    {
+    }
+
+    /// What a head that fits `slot` writes is all in the first `slot.size()` of its bytes.
+    pub(crate) proof fn lemma_written_take(self, slot: Slot, bytes: Seq<u8>, kept: Seq<u8>)
+        requires
+            self.fits(slot),
+            self.written(slot, bytes),
+            kept.len() >= slot.size(),
+            kept.take(slot.size()) == bytes.take(slot.size()),
+        ensures
+            self.written(slot, kept),
+    {
+        let n = slot.size();
+        assert forall|x: int, y: int| 0 <= x <= y <= n implies #[trigger] kept.subrange(x, y) == bytes.subrange(x, y) by {
+            assert(kept.subrange(x, y) =~= kept.take(n).subrange(x, y));
+            assert(bytes.subrange(x, y) =~= bytes.take(n).subrange(x, y));
+        }
+        assert(kept[2] == kept.take(n)[2]);
+        assert(bytes[2] == bytes.take(n)[2]);
+        assert(kept.subrange(0, 2) == bytes.subrange(0, 2));
+        assert(kept.subrange(3, n) == bytes.subrange(3, n));
+        if n >= 11 {
+            assert(kept.subrange(3, 5) == bytes.subrange(3, 5));
+            assert(kept.subrange(6, 11) == bytes.subrange(6, 11));
+            assert(kept.subrange(3, 7) == bytes.subrange(3, 7));
+            assert(kept.subrange(7, 11) == bytes.subrange(7, 11));
+            assert(kept[5] == kept.take(n)[5]);
+            assert(bytes[5] == bytes.take(n)[5]);
+        }
+    }
+
+    /// What [`Head::takes_more`] says.
+    pub(in crate::bucket) proof fn lemma_takes_more(self, width: Width, more: int, size: int)
+        ensures
+            self.takes_more(width, more, size)
+                <==> (self.tier matches Tier::Inline { count, .. } && (count + more) * (4 + width.size()) <= size - 3),
+    {
+    }
+
+    /// Room for `more` edges inline is room for fewer, and for no more than five.
+    pub(crate) proof fn lemma_takes_fewer(self, width: Width, more: int, fewer: int, size: int)
+        requires
+            self.takes_more(width, more, size),
+            0 <= fewer <= more,
+            size <= 23,
+        ensures
+            self.takes_more(width, fewer, size),
+            more <= 5,
+    {
+        if let Tier::Inline { count, .. } = self.tier {
+            let w = width.size() as int;
+            assert((count + fewer) * (4 + w) <= (count + more) * (4 + w)) by (nonlinear_arith)
+                requires 0 <= fewer <= more, 0 <= w, 0 <= count;
+            assert(more * 4 <= (count + more) * (4 + w)) by (nonlinear_arith)
+                requires 0 <= more, 0 <= w, 0 <= count;
+        }
+    }
+
+    /// Room for `more` edges in a slot of some bytes is room for them in a larger one.
+    pub(crate) proof fn lemma_takes_more_in(self, width: Width, more: int, size: int, larger: int)
+        requires
+            self.takes_more(width, more, size),
+            size <= larger,
+        ensures
+            self.takes_more(width, more, larger),
+    {
+    }
+
+    /// The flags byte of a head written in some bytes spells its direction, tier and inline
+    /// count.
+    proof fn lemma_flags(self, slot: Slot)
+        requires
+            self.fits(slot),
+        ensures
+            self.flags() & 3 == self.key.direction_of().bit_of(),
+            (self.flags() >> 2) & 3 == code_of(self.tier),
+            self.flags() >> 4 == count_of(self.tier),
+            self.flags() & 3 != 3,
+    {
+        lemma_flag_bits();
+        assert(count_of(self.tier) < 16);
+        assert(flag_bits(self.key.direction_of().bit_of(), code_of(self.tier), count_of(self.tier)) & 3
+            == self.key.direction_of().bit_of());
+    }
+
+    /// An inline head written in `bytes` has its data there after its name.
+    pub(in crate::bucket) proof fn lemma_inline_written(self, slot: Slot, bytes: Seq<u8>)
+        requires
+            self.written(slot, bytes),
+            self.fits(slot),
+            self.tier is Inline,
+        ensures
+            bytes.len() >= slot.size(),
+            self.tier matches Tier::Inline { data, .. } && forall|i: int| 0 <= i < slot.room() ==> #[trigger] bytes[3 + i] == data@[i],
+    {
+        if let Tier::Inline { data, .. } = self.tier {
+            assert forall|i: int| 0 <= i < slot.room() implies #[trigger] bytes[3 + i] == data@[i] by {
+                assert(bytes.subrange(3, slot.size())[i] == bytes[3 + i]);
+                assert(data@.take(slot.room())[i] == data@[i]);
+            }
+        }
+    }
+
+    /// Target `k` of an inline head written in `bytes` is the word after its name.
+    pub(crate) proof fn lemma_inline_target(self, slot: Slot, width: Width, bytes: Seq<u8>, k: int)
+        requires
+            self.fits(slot),
+            self.written(slot, bytes),
+            self.is_inline(),
+            0 <= k < self.count_spec(),
+        ensures
+            NAME + 4 * k + 4 <= slot.size(),
+            fits(bytes, NAME + 4 * k, 4),
+            u32_of(window(bytes, NAME + 4 * k, 4)) == self.held(slot, width).edges(width.size() as int)[k].0,
+    {
+        if let Tier::Inline { count, data } = self.tier {
+            assert(4 * k + 4 <= 4 * count);
+            assert(4 * count <= slot.room());
+            let t = data@.subrange(0, 4 * count);
+            assert(bytes.subrange(3, slot.size()) == data@.take(slot.room()));
+            assert(window(bytes, NAME + 4 * k, 4) =~= t.subrange(4 * k, 4 * k + 4)) by {
+                assert forall|j: int| 0 <= j < 4 implies #[trigger] window(bytes, NAME + 4 * k, 4)[j] == t.subrange(4 * k, 4 * k + 4)[j] by {
+                    assert(bytes.subrange(3, slot.size())[4 * k + j] == bytes[3 + 4 * k + j]);
+                }
+            }
+        }
+    }
+
     /// How many edges the head says its bucket holds.
     pub(crate) closed spec fn count_spec(self) -> u32 {
         match self.tier {
@@ -1082,6 +1653,103 @@ mod proofs {
             assert_eq!(Head::decode(slot, &out), Some(head));
         }
     }
+}
+
+/// How many edges the head whose bytes begin `bytes` holds, read from its bytes alone.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(head): Ghost<Head>, Ghost(slot): Ghost<Slot>
+    requires
+        head.fits(slot),
+        head.written(slot, bytes@),
+    ensures
+        r == head.count_spec(),
+))]
+pub(crate) fn peek_count(bytes: &[u8; FULL]) -> u32 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        head.lemma_flags(slot);
+        head.lemma_count_tier();
+    }
+    let flags = bytes[2];
+    let code = (flags >> 2) & 3;
+    if code == INLINE {
+        return u32::from(flags >> 4);
+    }
+    if code == ARRAY {
+        let count = le::u16_at(bytes, NAME);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            le::lemma_u16();
+            if let Tier::Array { count: c, .. } = head.tier {
+                assert(window(bytes@, 3, 2) == bytes@.subrange(3, 5));
+                assert(u16_of(u16_bytes(c)) == c);
+            }
+        }
+        return u32::from(count);
+    }
+    let count = le::u32_at(bytes, NAME);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        le::lemma_u32();
+        if let Tier::Hub { count: c, .. } = head.tier {
+            assert(window(bytes@, 3, 4) == bytes@.subrange(3, 7));
+            assert(u32_of(u32_bytes(c)) == c);
+        }
+    }
+    count
+}
+
+/// How many edges the head whose bytes begin `bytes`, of `size`, holds within, if it is inline:
+/// their targets follow its name, a word each.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(head): Ghost<Head>, Ghost(slot): Ghost<Slot>
+    requires
+        head.fits(slot),
+        head.written(slot, bytes@),
+        slot.size() == size,
+    ensures
+        r is Some <==> head.is_inline(),
+        r matches Some(count) ==> count == head.count_spec() && NAME + 4 * count <= size,
+))]
+pub(crate) fn peek_inline(bytes: &[u8; FULL], size: u8) -> Option<usize> {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        head.lemma_flags(slot);
+        head.lemma_count_tier();
+    }
+    let flags = bytes[2];
+    let count = usize::from(flags >> 4);
+    if (flags >> 2) & 3 == INLINE && NAME + 4 * count <= usize::from(size) {
+        Some(count)
+    } else {
+        None
+    }
+}
+
+/// The key of the head whose bytes begin `bytes`, read from its bytes alone.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(head): Ghost<Head>, Ghost(slot): Ghost<Slot>
+    requires
+        head.fits(slot),
+        head.written(slot, bytes@),
+    ensures
+        r == Some(head.spec_key()),
+))]
+pub(crate) fn peek_key(bytes: &[u8; FULL]) -> Option<Key> {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        head.lemma_flags(slot);
+    }
+    let direction = Direction::of_bit(bytes[2])?;
+    let key = Key::new(Label::new(le::u16_at(bytes, 0)), direction);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        head.lemma_names(slot, bytes@, key);
+    }
+    Some(key)
 }
 
 #[cfg(test)]

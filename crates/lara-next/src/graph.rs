@@ -39,6 +39,8 @@ use model::counted::*;
 #[cfg(verus_keep_ghost)]
 use model::indexed::*;
 #[cfg(verus_keep_ghost)]
+use model::relisted::lemma_widened;
+#[cfg(verus_keep_ghost)]
 use model::*;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
@@ -196,6 +198,8 @@ impl<M: Memory> Graph<M> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+broadcast use crate::bucket::lemma_fitted;
 
 /// What a graph saves of itself when it gives its memory back: what the store saves, and the
 /// graph the memory holds. [`Graph::open`] takes it back.
@@ -545,6 +549,8 @@ impl<M: Memory> Graph<M> {
             width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key)) == self.labels.width_of(key.label_of()),
             n <= u32::MAX,
             bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)).stored_in(&self.store, n),
+            !(bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)).place_of() is Packed)
+                ==> bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)).place_of().slot_of().size() >= 11,
     {
         let j = key_at(self.heads@, n, key);
         assert(is_at(self.heads@, n, j) && self.heads@[n][j].spec_key() == key);
@@ -554,6 +560,7 @@ impl<M: Memory> Graph<M> {
         let b = bucket_at(&self.store, self.heads@, n, j);
         Bucket::lemma_of(places(&self.store, n)[j], self.heads@[n][j]);
         b.lemma_stored(&self.store, n);
+        crate::record::lemma_wide_place(self.store.record_bytes(n), self.store.spec_record_at(n) as u64, self.store.owned(), j);
     }
 
 }
@@ -1819,11 +1826,11 @@ impl<M: Memory> Graph<M> {
             found is None ==> !has_key(old(self).heads@, record.node_of(), key)
                 && room_of(old(self).store.record_bytes(record.node_of())) >= 1,
             value@.len() == old(self).labels.width_of(key.label_of()).size(),
-            old(self).store.spare() >= 8,
+            old(self).store.spare() >= 9,
         ensures
             final(self).put_half(old(self), record.node_of(), key, (other.number(), value@)),
             final(self).tally == old(self).tally,
-            final(self).store.spare() + 8 >= old(self).store.spare(),
+            final(self).store.spare() + 9 >= old(self).store.spare(),
             room_of(final(self).store.record_bytes(record.node_of())) + lacking(found)
                 >= room_of(old(self).store.record_bytes(record.node_of())),
             found is Some ==> final(self).heads@[record.node_of()].len() == old(self).heads@[record.node_of()].len(),
@@ -1848,8 +1855,40 @@ impl<M: Memory> Graph<M> {
             assert(node_ok(&s0, &self.labels, h0, n));
             self.labels.lemma_narrow(key.label_of());
         }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mut relaid = false;
+        }
         let mut bucket = if let Some(b) = found {
-            b
+            let width = self.labels.width(key.label());
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_bucket_of(n, key);
+            }
+            if let Some(size) = b.widening(width) {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost j = key_at(h0, n, key);
+                    assert(crate::record::entry_ok(&s0, &self.labels, n, h0[n], j));
+                    Bucket::lemma_of(places(&s0, n)[j], h0[n][j]);
+                    crate::bucket::lemma_fitted(b.head_of(), b.place_of().slot_of());
+                    b.head_of().lemma_laid_full(b.place_of().slot_of(), width);
+                }
+                let mut record = record;
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(h0[n]), Ghost(j));
+                let wide = record.widen(&mut self.store, &self.labels, &b, size);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(is_at(h0, n, j));
+                    let later = lemma_widened(&self.store, &s0, &self.labels, h0, (n, j), key, wide);
+                    self.heads@ = h0.update(n, later);
+                    relaid = true;
+                }
+                wide
+            } else {
+                b
+            }
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -1859,7 +1898,7 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(h0[n]));
-            let made = record.make(&mut self.store, &self.labels, key);
+            let made = record.make(&mut self.store, &self.labels, key, 1);
             let Some(b) = made else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -1873,15 +1912,6 @@ impl<M: Memory> Graph<M> {
                 lemma_made(&self.store, &s0, &self.labels, h0, n, b, put);
                 self.heads@ = h0.update(n, put.0);
                 lemma_key_at(&self.store, &self.labels, self.heads@, n, put.1);
-                assert forall|m: int, i: int| is_at(self.heads@, m, i)
-                    implies #[trigger] self.labels.used(self.heads@[m][i].spec_key().label_of()) by {
-                    if m != n {
-                        assert(self.heads@[m] == h0[m]);
-                        assert(is_at(h0, m, i));
-                    } else if i != put.1 {
-                        assert(is_at(h0, m, back_from(i, put.1)));
-                    }
-                }
             }
             b
         };
@@ -1903,18 +1933,13 @@ impl<M: Memory> Graph<M> {
                 assert(mark_of(&s1, m) == mark_of(&s0, m) && tail_of(&s1, m) == tail_of(&s0, m));
             }
             self.heads@ = edit(h1, n, i, bucket.head_of());
-            if found is None {
+            if found is None || relaid {
                 lemma_stays_then((&s0, &s1, &self.store), (h0, h1, self.heads@), n, key);
             }
-            assert forall|m: int, j: int| is_at(self.heads@, m, j)
-                implies #[trigger] self.labels.used(self.heads@[m][j].spec_key().label_of()) by {
-                assert(is_at(h1, m, j));
-                assert(self.heads@[m][j].spec_key() == h1[m][j].spec_key());
-            }
+            lemma_regrown_kept(&self.store, &s1, &self.labels, h1, (n, i), bucket);
             assert(h1[n][i].spec_key() == key);
             assert forall|o: Direction| o != key.direction_of()
                 implies #[trigger] half(&self.store, &self.labels, self.heads@, o) == half(&s0, &self.labels, h0, o) by {
-                assert(half(&self.store, &self.labels, self.heads@, o) == half(&s1, &self.labels, h1, o));
                 assert(half(&s1, &self.labels, h1, o) == half(&s0, &self.labels, h0, o));
             }
             assert(self.columns == old(self).columns);

@@ -199,7 +199,7 @@ impl<M: Memory> Graph<M> {
 
     /// The pages filling the run from `p` takes, with the page making its bucket may take.
     spec fn cost_at(&self, s: Seq<Seen>, p: int) -> int {
-        2 + fill_cost(span(s, p), self.labels.width_of(s[p].1.label_of()).size() as int)
+        3 + fill_cost(span(s, p), self.labels.width_of(s[p].1.label_of()).size() as int)
     }
 
     /// The pages the runs from `p` on take.
@@ -889,7 +889,7 @@ impl<M: Memory> Graph<M> {
             let Some(more) = pages.checked_add(fill) else {
                 return Err(BatchError::new(first.edge, Error::AddressSpaceExhausted));
             };
-            let Some(next) = more.checked_add(2) else {
+            let Some(next) = more.checked_add(3) else {
                 return Err(BatchError::new(first.edge, Error::AddressSpaceExhausted));
             };
             #[cfg(verus_keep_ghost)]

@@ -43,6 +43,8 @@ const DATA: usize = 20;
 #[cfg(verus_keep_ghost)]
 verus! {
 
+broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
+
 /// Target `k` of `targets` is the `u32` its four bytes there spell.
 proof fn lemma_word(targets: Seq<u8>, k: int)
     requires
@@ -673,6 +675,7 @@ impl Bucket {
             value@.len() == width.size(),
             bucket_ok(old(store), node, *old(self), width),
             old(self).head_of().tier is Inline,
+            old(self).spacious(width, 1),
         ensures
             final(store).spare() + 1 >= old(store).spare(),
             took_edge(final(store), old(store), node, (*final(self), *old(self)), width, (target, value@)),
@@ -717,6 +720,14 @@ impl Bucket {
                 lemma_saved_in(store, old(store), node, *self, r);
             }
             return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let room = self.place.slot_of().room();
+            let w = width.size() as int;
+            assert((count + 1) * (4 + w) > room) by (nonlinear_arith)
+                requires count >= room / (4 + w), w >= 0, room >= 0;
+            self.head.lemma_takes_more(width, 1, self.place.slot_of().size());
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(width));
@@ -798,6 +809,7 @@ impl Bucket {
             old(self).head_of().fits(old(self).place_of().slot_of()),
             old(self).head_of().laid(old(self).place_of().slot_of(), width),
             old(self).head_of().tier is Inline,
+            11 <= old(self).place_of().slot_of().size(),
             sorted(old(self).edges_of(width)),
         ensures
             final(self).place_of() == old(self).place_of(),

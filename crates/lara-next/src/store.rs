@@ -578,6 +578,19 @@ impl<M: Memory> Store<M> {
         self.pages.ensure(&mut self.bytes, &self.header, count)
     }
 
+    /// Whether an extent can be taken without growing the memory.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            r == (self.spare() >= 1),
+    ))]
+    pub(crate) fn has_spare(&self) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.header), Ghost(self.bytes.backed()));
+        self.pages.has_spare()
+    }
+
     /// Takes an extent of `class` for the graph, which owns it from then on.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires

@@ -538,11 +538,13 @@ impl<M: Memory> Graph<M> {
         let (mut directed, mut ends, mut looped) = (0_u128, 0_u128, 0_u128);
         let len = record.len();
         let mut i: u32 = 0;
+        let mut walk = crate::record::Walk::new();
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),
             record.read_from(&self.store),
             record.lists_owned(&self.store),
+            walk.unstarted() || walk.on(&self.store, record.front()),
             record.node_of() == n,
             n == v,
             v < heads.len(),
@@ -569,7 +571,7 @@ impl<M: Memory> Graph<M> {
                 Bucket::lemma_of(places(&self.store, n)[i as int], heads[n][i as int]);
                 assert(held(&self.store, n, bucket_at(&self.store, heads, n, i as int)));
             }
-            let Some(b) = record.nth(&self.store, i) else {
+            let Some(b) = record.nth_on(&self.store, i, &mut walk) else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(false);

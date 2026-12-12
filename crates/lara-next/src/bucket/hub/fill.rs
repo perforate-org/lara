@@ -35,6 +35,8 @@ use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]
 verus! {
 
+broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
+
 /// How many leaves `k` edges with values of `width` bytes fill.
 pub(in crate::bucket) open spec fn leaves_for(k: int, width: int) -> int {
     (k + leaf_cap_of(width) - 1) / leaf_cap_of(width)
@@ -152,18 +154,20 @@ proof fn lemma_hub_placed<M>(s: (&Store<M>, &Store<M>, &Store<M>), tops: (int, i
     lemma_pages_placed(s2, tops.0);
     assert forall|x: nat| #[trigger] p1.contains(x) implies !in_place(place, x as int) by {
         assert(!s0.owned().contains_key(x));
-        if let Place::Listed { at } = place {
-            if at <= x < at + FULL {
+        if !(place is Record) {
+            let (at, len) = crate::bucket::span_of(place);
+            if at <= x < at + len {
                 assert(s0.owned().dom().contains(x));
             }
         }
     }
-    if let Place::Listed { at } = place {
-        assert forall|i: nat| at <= i < at + FULL implies #[trigger] s1.owned().dom().contains(i) by {
+    if !(place is Record) {
+        let (at, len) = crate::bucket::span_of(place);
+        assert forall|i: nat| at <= i < at + len implies #[trigger] s1.owned().dom().contains(i) by {
             assert(s0.owned().dom().contains(i));
         }
         reveal(hub_grown);
-        assert forall|i: nat| at <= i < at + FULL implies #[trigger] s2.owned().dom().contains(i) by {
+        assert forall|i: nat| at <= i < at + len implies #[trigger] s2.owned().dom().contains(i) by {
             assert(s1.owned().contains_key(i));
             assert(!p1.contains(i));
             assert(!in_pages(hub_pages(s1, tops.1), i as int));
@@ -344,6 +348,7 @@ impl Bucket {
             old(scratch).ready(),
             bucket_ok(old(store), node, *old(self), width),
             old(self).head_of().tier matches Tier::Inline { count, .. } && count == 0,
+            11 <= old(self).place_of().slot_of().size(),
             1 <= n,
             run.0@.len() == 4 * n,
             run.1@.len() == width.size() * n,

@@ -20,7 +20,7 @@ use vstd::prelude::*;
 verus! {
 
 /// The target at index `i` of a leaf's targets `bytes`: 0 past their end.
-pub(super) closed spec fn key_of(bytes: Seq<u8>, i: int) -> u32 {
+pub(crate) closed spec fn key_of(bytes: Seq<u8>, i: int) -> u32 {
     if fits(bytes, 4 * i, 4) { u32_of(window(bytes, 4 * i, 4)) } else { 0 }
 }
 

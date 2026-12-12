@@ -158,7 +158,7 @@ fn add_mixed(g: &mut Graph, models: &mut Models, rng: &mut Rng, n: u32) {
     let len = usize::try_from(rng.below(30) + 1).unwrap();
     let mut picks = Vec::with_capacity(len);
     for step in 0..len {
-        let (u, l, v) = pick(rng, u32::try_from(step).unwrap(), n);
+        let (u, l, v) = pick(rng, u32::try_from(step).unwrap(), (n, 3));
         let v = if rng.below(8) == 0 { u } else { v };
         let joint = rng.below(2) == 0;
         let value = if joint {
@@ -196,7 +196,7 @@ fn run_mixed(seed: u64, n: u32, steps: u32) {
     let mut models = Models::default();
     let mut rng = Rng(seed);
     for step in 0..steps {
-        let (u, l, v) = pick(&mut rng, step, n);
+        let (u, l, v) = pick(&mut rng, step, (n, 3));
         match rng.below(10) {
             0..=3 => {
                 g.add_undirected_edge_with(node(u), label(l), node(v), &joint_value(l, u, v))
@@ -316,7 +316,7 @@ fn deleting_a_node_drops_its_undirected_edges_at_both_ends() {
     let mut models = Models::default();
     let mut rng = Rng(0x0123_4567_89AB_CDEF);
     for step in 0..4000 {
-        let (u, l, v) = pick(&mut rng, step, n);
+        let (u, l, v) = pick(&mut rng, step, (n, 3));
         if rng.below(2) == 0 {
             g.add_undirected_edge_with(node(u), label(l), node(v), &joint_value(l, u, v))
                 .unwrap();

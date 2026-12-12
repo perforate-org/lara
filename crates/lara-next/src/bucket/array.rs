@@ -34,6 +34,8 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 verus! {
 
+broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
+
 /// The bytes of an extent of class `c` an array uses: all of it, but a page's [`BODY`], so that
 /// an array holds no more than a hub's leaf.
 pub(super) open spec fn room_of(c: int) -> int {
@@ -223,14 +225,16 @@ pub(super) proof fn lemma_moved_in<M>(mid: &Store<M>, before: &Store<M>, node: i
     if let Tier::Array { class, at, .. } = b.head_of().tier {
         assert forall|x: nat| #[trigger] ext.contains(x) implies !before.owned().contains_key(x) && !in_place(b.place_of(), x as int) by {
             assert(at <= x < at + size_of(class.id()));
-            if let Place::Listed { at: p } = b.place_of() {
-                if p <= x < p + FULL {
+            if !(b.place_of() is Record) {
+                let (p, len) = crate::bucket::span_of(b.place_of());
+                if p <= x < p + len {
                     assert(before.owned().contains_key(x));
                 }
             }
         }
-        if let Place::Listed { at: p } = b.place_of() {
-            assert forall|x: nat| p <= x < p + FULL implies #[trigger] mid.owned().contains_key(x) by {
+        if !(b.place_of() is Record) {
+            let (p, len) = crate::bucket::span_of(b.place_of());
+            assert forall|x: nat| p <= x < p + len implies #[trigger] mid.owned().contains_key(x) by {
                 assert(before.owned().contains_key(x) && !gone.contains(x));
             }
         }
@@ -604,15 +608,17 @@ impl Bucket {
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_arrays(old(store), was.head, w, count as int);
-                if let Place::Listed { at } = self.place {
-                    assert forall|i: nat| at <= i < at + FULL implies #[trigger] mid.owned().dom().contains(i) by {
+                if !(self.place is Record) {
+                    let (at, len) = crate::bucket::span_of(self.place);
+                    assert forall|i: nat| at <= i < at + len implies #[trigger] mid.owned().dom().contains(i) by {
                         assert(old(store).owned().dom().contains(i));
                         assert(!extent.contains(i));
                     }
                 }
                 assert forall|x: nat| #[trigger] hub_set(&mid, made.head).contains(x) implies !in_place(self.place, x as int) by {
-                    if let Place::Listed { at } = self.place {
-                        if at <= x < at + FULL {
+                    if !(self.place is Record) {
+                        let (at, len) = crate::bucket::span_of(self.place);
+                        if at <= x < at + len {
                             assert(old(store).owned().dom().contains(x));
                         }
                     }

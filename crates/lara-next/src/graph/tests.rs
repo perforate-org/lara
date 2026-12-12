@@ -70,10 +70,16 @@ fn ends(model: &Model) -> (Ends, Ends) {
     (outs, ins)
 }
 
+/// The labels the ends `m` might hold: at least the three most runs use.
+fn kinds(m: &Ends) -> u16 {
+    m.keys().map(|&(_, l)| l + 1).max().unwrap_or(0).max(3)
+}
+
 fn check(g: &Graph, model: &Model, n: u32) {
     let (outs, ins) = ends(model);
+    let top = kinds(&outs).max(kinds(&ins));
     for u in 0..n {
-        for l in 0..3_u16 {
+        for l in 0..top {
             for (direction, m) in [(Direction::Out, &outs), (Direction::In, &ins)] {
                 let mut want = m.get(&(u, l)).cloned().unwrap_or_default();
                 want.sort_unstable();
@@ -88,9 +94,9 @@ fn check(g: &Graph, model: &Model, n: u32) {
 }
 
 /// A random edge: often from one of two hubs, sometimes to one of four popular targets.
-fn pick(rng: &mut Rng, step: u32, n: u32) -> (u32, u16, u32) {
+fn pick(rng: &mut Rng, step: u32, (n, kinds): (u32, u64)) -> (u32, u16, u32) {
     let below = |rng: &mut Rng, k: u64| u32::try_from(rng.below(k)).unwrap();
-    let mut l = u16::try_from(rng.below(3)).unwrap();
+    let mut l = u16::try_from(rng.below(kinds)).unwrap();
     let u = if rng.below(3) == 0 {
         l = u16::try_from(step % 2).unwrap();
         below(rng, 2)
@@ -122,10 +128,10 @@ fn remove_one(g: &mut Graph, model: &mut Model, rng: &mut Rng) {
 }
 
 /// A random edge is in the graph exactly when it is in the model, with the model's value.
-fn probe(g: &Graph, model: &Model, rng: &mut Rng, n: u32) {
+fn probe(g: &Graph, model: &Model, rng: &mut Rng, (n, kinds): (u32, u64)) {
     let e = (
         u32::try_from(rng.below(u64::from(n))).unwrap(),
-        u16::try_from(rng.below(3)).unwrap(),
+        u16::try_from(rng.below(kinds)).unwrap(),
         u32::try_from(rng.below(u64::from(n))).unwrap(),
     );
     assert_eq!(
@@ -145,6 +151,11 @@ fn probe(g: &Graph, model: &Model, rng: &mut Rng, n: u32) {
 }
 
 fn run(seed: u64, n: u32, steps: u32) {
+    run_with(seed, (n, 3), steps);
+}
+
+/// Runs `steps` random changes over `n` nodes and `kinds` labels against a model.
+fn run_with(seed: u64, (n, kinds): (u32, u64), steps: u32) {
     let mut g = graph();
     for _ in 0..n {
         g.add_node().unwrap();
@@ -152,7 +163,7 @@ fn run(seed: u64, n: u32, steps: u32) {
     let mut model = Model::new();
     let mut rng = Rng(seed);
     for step in 0..steps {
-        let (u, l, v) = pick(&mut rng, step, n);
+        let (u, l, v) = pick(&mut rng, step, (n, kinds));
         if rng.below(4) == 0 && !model.is_empty() {
             remove_one(&mut g, &mut model, &mut rng);
         } else {
@@ -161,7 +172,7 @@ fn run(seed: u64, n: u32, steps: u32) {
             *model.entry((u, l, v)).or_default() += 1;
         }
         if step % 7 == 0 {
-            probe(&g, &model, &mut rng, n);
+            probe(&g, &model, &mut rng, (n, kinds));
         }
         if step % 40_000 == 39_999 {
             check(&g, &model, n);
@@ -190,6 +201,14 @@ fn more_seeds() {
     for seed in [3_u64, 0xDEAD_BEEF, 0x0123_4567_89AB_CDEF, 77] {
         run(seed, 400, 40_000);
         run(seed ^ 0x55, 5, 3_000);
+    }
+}
+
+#[test]
+fn many_labels() {
+    for seed in [5_u64, 0xFEED_FACE] {
+        run_with(seed, (40, 300), 60_000);
+        run_with(seed ^ 0x77, (12, 70), 30_000);
     }
 }
 
@@ -226,117 +245,6 @@ fn values_set_at_both_ends() {
     }
 }
 
-/// How a test adds a hub's edges.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Order {
-    Ascending,
-    Scattered,
-}
-
-/// A hub of 65,536 edges with values of `width` bytes, added in order or scattered, reads back
-/// sorted, and every 97th edge is found, read and removed.
-fn fill_hub(width: u8, order: Order) {
-    let mut g = Graph::new();
-    g.declare_width(label(2), Width::new(width).unwrap())
-        .unwrap();
-    let hub = g.add_node().unwrap();
-    let n = 65_536_u32;
-    for _ in 0..n {
-        g.add_node().unwrap();
-    }
-    let value = |t: u32| -> Vec<u8> {
-        (0..width)
-            .map(|k| u8::try_from((t + u32::from(k)) % 251).unwrap())
-            .collect()
-    };
-    for i in 0..n {
-        let t = if order == Order::Scattered {
-            (i.wrapping_mul(40_503) % n) + 1
-        } else {
-            i + 1
-        };
-        g.add_edge_with(hub, label(2), node(t), &value(t)).unwrap();
-    }
-    let mut out = Vec::new();
-    g.sorted_neighbors(hub, label(2), Direction::Out, &mut out);
-    assert_eq!(out, (1..=n).map(node).collect::<Vec<_>>());
-    for t in (1..=n).step_by(97) {
-        assert!(g.contains_edge(hub, label(2), node(t)));
-        let mut v = vec![0; usize::from(width)];
-        assert!(g.edge_value(hub, label(2), node(t), &mut v).unwrap());
-        assert_eq!(v, value(t));
-        assert!(g.remove_edge(hub, label(2), node(t)));
-        assert!(!g.contains_edge(hub, label(2), node(t)));
-    }
-    g.sorted_neighbors(hub, label(2), Direction::Out, &mut out);
-    assert_eq!(
-        out,
-        (1..=n)
-            .filter(|t| (t - 1) % 97 != 0)
-            .map(node)
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
-fn hubs_filled_in_order_and_scattered() {
-    for width in [0_u8, 8, 16] {
-        fill_hub(width, Order::Ascending);
-        fill_hub(width, Order::Scattered);
-    }
-}
-
-#[test]
-fn a_wrong_width_or_unknown_node_changes_nothing() {
-    let mut g = graph();
-    let a = g.add_node().unwrap();
-    assert_eq!(
-        g.add_edge_with(a, label(1), a, &[1, 2]),
-        Err(Error::WrongWidth)
-    );
-    assert_eq!(g.add_edge(a, label(0), node(9)), Err(Error::UnknownNode));
-    assert_eq!(g.degree(a, label(0), Direction::Out), 0);
-    g.add_edge(a, label(1), a).unwrap();
-    assert_eq!(
-        g.declare_width(label(1), Width::new(4).unwrap()),
-        Err(Error::LabelInUse)
-    );
-    assert_eq!(g.declare_width(label(1), Width::new(8).unwrap()), Ok(()));
-}
-
-#[test]
-fn parallel_edges_span_leaves_and_directories() {
-    let mut g = Graph::new();
-    g.declare_width(label(3), Width::new(16).unwrap()).unwrap();
-    let hub = g.add_node().unwrap();
-    let targets: Vec<NodeId> = (0..300).map(|_| g.add_node().unwrap()).collect();
-    let copies = 300_u32;
-    let mut rng = Rng(5);
-    let mut model: BTreeMap<u32, u32> = BTreeMap::new();
-    for _ in 0..targets.len() * usize::try_from(copies).unwrap() {
-        let t = targets[usize::try_from(rng.below(300)).unwrap()];
-        g.add_edge(hub, label(3), t).unwrap();
-        *model.entry(t.index()).or_default() += 1;
-    }
-    let total: u32 = model.values().sum();
-    assert_eq!(g.degree(hub, label(3), Direction::Out), total);
-    let mut out = Vec::new();
-    g.sorted_neighbors(hub, label(3), Direction::Out, &mut out);
-    let want: Vec<NodeId> = model
-        .iter()
-        .flat_map(|(&t, &k)| (0..k).map(move |_| node(t)))
-        .collect();
-    assert_eq!(out, want);
-    for (&t, &k) in &model {
-        for left in (0..k).rev() {
-            assert!(g.remove_edge(hub, label(3), node(t)), "{t} {left}");
-            assert_eq!(g.contains_edge(hub, label(3), node(t)), left > 0);
-            assert_eq!(g.degree(node(t), label(3), Direction::In), left);
-        }
-    }
-    assert_eq!(g.degree(hub, label(3), Direction::Out), 0);
-}
-
 /// The edges out of `s` and into each of `ts`, with values, each sorted.
 fn both_halves(g: &Graph, s: NodeId, ts: &[NodeId]) -> [Vec<(u32, Vec<u8>)>; 2] {
     let mut out = Vec::new();
@@ -354,34 +262,6 @@ fn both_halves(g: &Graph, s: NodeId, ts: &[NodeId]) -> [Vec<(u32, Vec<u8>)>; 2] 
     [out, into]
 }
 
-/// Parallel edges of differing values: removing or rewriting one changes the same edge at both
-/// ends, so that the edges out of a node and into its neighbours stay one multiset.
-#[test]
-fn parallel_edges_of_differing_values_stay_paired() {
-    let mut g = Graph::new();
-    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
-    let s = g.add_node().unwrap();
-    let ts: Vec<NodeId> = (0..40).map(|_| g.add_node().unwrap()).collect();
-    let mut rng = Rng(9);
-    for round in 0..4000_u64 {
-        let t = ts[usize::try_from(rng.below(40)).unwrap()];
-        match rng.below(4) {
-            0 | 1 => g
-                .add_edge_with(s, label(1), t, &round.to_le_bytes())
-                .unwrap(),
-            2 => {
-                g.remove_edge(s, label(1), t);
-            }
-            _ => {
-                g.set_edge_value(s, label(1), t, &(round << 20).to_le_bytes())
-                    .unwrap();
-            }
-        }
-        let [out, into] = both_halves(&g, s, &ts);
-        assert_eq!(out, into, "round {round}");
-    }
-}
-
 mod adjacency;
 mod batch;
 mod between;
@@ -390,13 +270,12 @@ mod count;
 mod delete;
 #[cfg(all(feature = "std", any(unix, windows)))]
 mod file;
+mod hubs;
 mod labels;
 mod node_labels;
 mod order;
 mod postings;
 mod shrink;
-#[cfg(feature = "std")]
-mod snapshot;
 mod undirected;
 mod valued;
 

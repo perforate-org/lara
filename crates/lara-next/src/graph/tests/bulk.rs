@@ -250,7 +250,7 @@ fn reused_and_reopened_pages_are_blank() {
 fn a_load_the_memory_refuses_changes_nothing() {
     let mut rng = Rng(41);
     let mut edges = Vec::new();
-    for _ in 0..4_000 {
+    for _ in 0..12_000 {
         let u = u32::try_from(rng.below(300)).unwrap();
         let v = if rng.below(4) == 0 {
             0

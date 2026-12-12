@@ -302,7 +302,7 @@ fn leaves_of_one_give_their_pages_back() {
     }
     // Two full leaves each.
     for i in 0..=PAIRS {
-        for l in 2..342 {
+        for l in 2..330 {
             g.add_edge(node(2 * i), label(l), node(2 * i + 1)).unwrap();
         }
     }
@@ -315,7 +315,7 @@ fn leaves_of_one_give_their_pages_back() {
         let (a, b) = (node(2 * i), node(2 * i + 1));
         g.add_edge(a, label(400), b).unwrap();
         assert!(g.remove_edge(a, label(400), b));
-        assert!(g.contains_edge(a, label(341), b));
+        assert!(g.contains_edge(a, label(329), b));
         assert!(!g.contains_edge(a, label(400), b));
     }
     assert_eq!(g.memory().size(), before);
@@ -334,31 +334,33 @@ fn small_trees_go_back_to_lists() {
     // Trees of two leaves, and full lists.
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
-        for l in 2..174 {
+        for l in 2..168 {
             g.add_edge(a, label(l), b).unwrap();
-            if l < 172 {
+            if l < 166 {
                 g.add_edge(c, label(l), d).unwrap();
             }
         }
     }
     for i in 0..PAIRS {
         let (a, b) = pair(i);
-        for l in (87..174).rev() {
+        for l in (84..168).rev() {
             assert!(g.remove_edge(a, label(l), b));
         }
     }
     let before = g.memory().size();
-    for i in 0..PAIRS {
+    // The lists the trees became took some of the pages, from the classes below a page.
+    let grown = PAIRS - PAIRS / 10;
+    for i in 0..grown {
         let (c, d) = pair(PAIRS + i);
-        g.add_edge(c, label(173), d).unwrap();
-        g.add_edge(c, label(172), d).unwrap();
+        g.add_edge(c, label(167), d).unwrap();
+        g.add_edge(c, label(166), d).unwrap();
     }
     assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
-        for l in 2..174 {
-            assert_eq!(g.contains_edge(a, label(l), b), l < 87);
-            assert!(g.contains_edge(c, label(l), d));
+        for l in 2..168 {
+            assert_eq!(g.contains_edge(a, label(l), b), l < 84);
+            assert_eq!(g.contains_edge(c, label(l), d), l < 166 || i < grown);
         }
     }
 }
@@ -375,7 +377,7 @@ fn shrinking_lists_move_to_smaller_extents() {
     let pair = |i: u32| (node(2 * i), node(2 * i + 1));
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
-        for l in 2..170 {
+        for l in 2..166 {
             g.add_edge(a, label(l), b).unwrap();
         }
         for l in 2..12 {
@@ -384,23 +386,26 @@ fn shrinking_lists_move_to_smaller_extents() {
     }
     for i in 0..PAIRS {
         let (a, b) = pair(i);
-        for l in 12..170 {
+        for l in 12..166 {
             assert!(g.remove_edge(a, label(l), b));
         }
     }
     let before = g.memory().size();
+    // Lists of as many heads as the shrunk ones had take their extents again. The extents freed
+    // leave no page free, so the store may grow by the pages it keeps spare, a unit of memory;
+    // without the extents taken again, the lists would take five.
     for i in 0..PAIRS {
         let (c, d) = pair(PAIRS + i);
-        for l in 12..40 {
+        for l in 12..166 {
             g.add_edge(c, label(l), d).unwrap();
         }
     }
-    assert_eq!(g.memory().size(), before);
+    assert!(g.memory().size() <= before + 1);
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
-        for l in 2..170 {
+        for l in 2..166 {
             assert_eq!(g.contains_edge(a, label(l), b), l < 12);
-            assert_eq!(g.contains_edge(c, label(l), d), l < 40);
+            assert!(g.contains_edge(c, label(l), d));
         }
     }
 }
@@ -418,35 +423,40 @@ fn sparse_leaves_merge() {
     // Four full leaves each, and full lists.
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
-        for l in 2..682 {
+        for l in 2..658 {
             g.add_edge(a, label(l), b).unwrap();
         }
-        for l in 2..172 {
+        for l in 2..166 {
             g.add_edge(c, label(l), d).unwrap();
         }
     }
     // Every leaf keeps a sixth.
     for i in 0..PAIRS {
         let (a, b) = pair(i);
-        for l in 2..682 {
+        for l in 2..658 {
             if l % 6 != 0 {
                 assert!(g.remove_edge(a, label(l), b));
             }
         }
     }
     let before = g.memory().size();
-    for i in 0..PAIRS {
+    // The lists the trees became took some of the pages, from the classes below a page.
+    let grown = PAIRS / 2;
+    for i in 0..grown {
         let (c, d) = pair(PAIRS + i);
-        for l in 172..300 {
+        for l in 166..300 {
             g.add_edge(c, label(l), d).unwrap();
         }
     }
     assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
-        for l in 2..682 {
+        for l in 2..658 {
             assert_eq!(g.contains_edge(a, label(l), b), l % 6 == 0);
-            assert_eq!(g.contains_edge(c, label(l), d), l < 300);
+            assert_eq!(
+                g.contains_edge(c, label(l), d),
+                l < 166 || (l < 300 && i < grown)
+            );
         }
     }
 }

@@ -100,7 +100,8 @@ impl Bucket {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-broadcast use lemma_aligned_end;
+
+broadcast use {lemma_aligned_end, crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
 /// The one entry of a hub's top that is a root or a top over roots is readable.
 proof fn lemma_lower_entry<M>(store: &Store<M>, hub: (int, int, int))
@@ -301,10 +302,11 @@ proof fn lemma_lower_place<M>(mid: &Store<M>, before: &Store<M>, node: int, bs: 
         assert(hub_set(before, was.head_of()).contains(x));
         assert(bucket_set(before, was).contains(x));
     }
-    if let Place::Listed { at: p } = was.place_of() {
-        assert forall|x: nat| p <= x < p + FULL implies #[trigger] mid.owned().dom().contains(x) by {
+    if !(was.place_of() is Record) {
+        let (p, len) = crate::bucket::span_of(was.place_of());
+        assert forall|x: nat| p <= x < p + len implies #[trigger] mid.owned().dom().contains(x) by {
             assert(before.owned().dom().contains(x));
-            assert(in_place(Place::Listed { at: p }, x as int));
+            assert(in_place(was.place_of(), x as int));
             assert(!bucket_set(before, was).contains(x));
             assert(!in_pages(old_pages, x as int));
             if top <= x < top + PAGE {

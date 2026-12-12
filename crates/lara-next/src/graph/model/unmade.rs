@@ -110,37 +110,7 @@ pub(in crate::graph) proof fn lemma_unmade<M>(after: &Store<M>, before: &Store<M
             assert(listed_at(after, n2, x as int) == listed_at(before, n2, x as int));
         }
     }
-    assert forall|n1: int, n2: int, x: int|
-        0 <= n1 < hs.len() && 0 <= n2 < hs.len() && n1 != n2 && #[trigger] listed_at(after, n1, x)
-            implies !#[trigger] listed_at(after, n2, x) by {
-        if n1 == n {
-            assert(places(after, n2) == places(before, n2));
-            assert(in_list(after.owned(), after.record_bytes(n), x));
-            assert(in_list(before.owned(), before.record_bytes(n), x) || !before.owned().contains_key(x as nat));
-            if listed_at(after, n2, x) {
-                assert(listed_at(before, n2, x));
-                lemma_listed_owned(before, labels, heads, n2, x);
-                if in_list(before.owned(), before.record_bytes(n), x) {
-                    assert(listed_at(before, n, x));
-                }
-            }
-        } else if n2 == n {
-            assert(places(after, n1) == places(before, n1));
-            assert(listed_at(before, n1, x));
-            lemma_listed_owned(before, labels, heads, n1, x);
-            if listed_at(after, n2, x) {
-                assert(in_list(after.owned(), after.record_bytes(n), x));
-                assert(in_list(before.owned(), before.record_bytes(n), x) || !before.owned().contains_key(x as nat));
-                if in_list(before.owned(), before.record_bytes(n), x) {
-                    assert(listed_at(before, n, x));
-                }
-            }
-        } else {
-            assert(places(after, n1) == places(before, n1));
-            assert(places(after, n2) == places(before, n2));
-            assert(listed_at(before, n1, x));
-        }
-    }
+    relisted::lemma_lists_apart(after, before, labels, heads, n);
     // The edges are as they were.
     assert forall|d: Direction| #[trigger] half(after, labels, hs, d) == half(before, labels, heads, d) by {
         lemma_unmade_halves(after, before, labels, heads, n, (p, later), d);

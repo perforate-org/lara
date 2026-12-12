@@ -176,8 +176,8 @@ impl Cursor {
                 let n = usize::from(count);
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
-                    let ghost slot = self.bucket.place_of().slot_of();
-                    let ghost w = width.size() as int;
+                    let ghost (slot, w) = (self.bucket.place_of().slot_of(), width.size() as int);
+                    crate::bucket::lemma_fitted(self.bucket.head_of(), slot);
                     self.bucket.head_of().lemma_inline(slot, width);
                     slot.lemma_room(n as int, w);
                     let ghost head = buffer@.subrange(0, TARGETS as int);
