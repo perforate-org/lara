@@ -3,7 +3,7 @@
 //! block whose bounds lie outside them and a bitmap byte of no values. A block's bitmap and the
 //! entry of its values are read in one read, its values in another.
 
-use super::{Columns, ENTRIES, FLOOR, TABLES, number};
+use super::{Columns, ENTRIES, FLOOR, number};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, floor_at, lemma_be_room, lemma_room, values_as,
@@ -120,20 +120,24 @@ proof fn lemma_split(n: int, d: int, q: int, r: int)
 }
 
 impl Columns {
-    /// No node of column `c`'s table page `t` from `a` to `z` has a value when there is no page.
-    proof fn lemma_no_table(&self, c: int, t: int, a: int, z: int)
+    /// No node of column `c`'s table pages from `t` to `u` has a value, from `a` to `z`, when
+    /// none of those pages is.
+    proof fn lemma_no_tables(&self, c: int, t: int, u: int, a: int, z: int)
         requires
-            0 <= t < 32768,
-            self.table_of(c, t) == 0,
+            0 <= t,
+            forall|v: int| t <= v < u ==> #[trigger] self.table_of(c, v) == 0,
             t * 512 * 256 <= a,
-            z <= (t + 1) * 512 * 256,
+            z <= u * 512 * 256,
         ensures
             forall|n: int| a <= n < z ==> !#[trigger] self.holds(c, n),
     {
         assert forall|n: int| a <= n < z implies !#[trigger] self.holds(c, n) by {
             let q = n / 256;
+            let v = q / 512;
             lemma_split(n, 256, q, n % 256);
-            lemma_split(q, 512, t, q - t * 512);
+            lemma_split(q, 512, v, q % 512);
+            assert(t <= v < u);
+            assert(self.table_of(c, v) == 0);
             assert(self.entry(c, q) == 0);
         }
     }
@@ -280,9 +284,11 @@ impl Columns {
         let slot = self.slot(store, column, from)?;
         let mut b = from / 256;
         let mut lo = from % 256;
+        let (mut at, mut table) = (0, 0);
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf() && self.wf(store) && c == column as int,
+            table != 0 ==> at < 32768 && table == self.table_of(c, at as int),
             marked == |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int),
             self.at(&slot, column, from) && from < upto && upto == 0x1_0000_0000,
             b <= 0x100_0000 && lo < 256 && b * 256 + lo >= from,
@@ -295,17 +301,17 @@ impl Columns {
         decreases 0x100_0000 - b,
         ))]
         while b * 256 < upto {
+            let t = b / ENTRIES;
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(from));
-            let index = self.index(store, &slot, b / ENTRIES / TABLES);
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(column));
-            let table = self.table(store, index, b / ENTRIES);
-            if table == 0 {
-                let next = (b / ENTRIES + 1) * ENTRIES;
+            let found = self.table_from(store, &slot, t, (at, table));
+            at = found.0;
+            table = found.1;
+            if at != t || table == 0 {
+                let next = at * ENTRIES;
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    self.lemma_no_table(c, (b / 512) as int, reach(b * 256 + lo, upto as int), reach(next * 256, upto as int));
+                    self.lemma_no_tables(c, t as int, at as int, reach(b * 256 + lo, upto as int), reach(next * 256, upto as int));
                     lemma_skip(log@, marked, from as int, reach(b * 256 + lo, upto as int), reach(next * 256, upto as int));
                 }
                 b = next;

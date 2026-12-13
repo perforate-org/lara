@@ -34,7 +34,7 @@ use crate::node::aside::{bit_in, u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::page_at;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::window;
+use crate::store::le::{u32_of, window};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, size_of};
@@ -554,6 +554,25 @@ impl Columns {
         }
     }
 
+    /// Word `16 g + j` of column `c`'s index page `i`, read among the 16 words from `16 g`, names
+    /// its table page `1024 i + 16 g + j`.
+    proof fn lemma_table_word(&self, c: int, i: int, page: Seq<u8>, words: Seq<u8>, g: int, j: int)
+        requires
+            0 <= i < 32,
+            0 <= g < 64,
+            0 <= j < 16,
+            self.index_at(c, i) != 0,
+            page == self.pages@[index_key(c, i)].bytes(),
+            page.len() == 4096,
+            words == page.subrange(64 * g, 64 * g + 64),
+        ensures
+            self.table_of(c, i * 1024 + 16 * g + j) == u32_of(window(words, 4 * j, 4)),
+    {
+        let u = i * 1024 + 16 * g + j;
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(u, 1024, i, 16 * g + j);
+        assert(window(words, 4 * j, 4) =~= page.subrange(4 * (16 * g + j), 4 * (16 * g + j) + 4));
+    }
+
     /// `slot` is where node `n`'s value in `column` would sit, and the column is declared.
     closed spec fn at(&self, slot: &Slot, column: u16, n: u64) -> bool {
         &&& slot.column == column
@@ -869,13 +888,155 @@ impl Columns {
         proof! {
             assert(self.index_page_ok(store.id(), column as int, t as int / 1024));
         }
+        let mut four = [0; 4];
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(
             self.pages
                 .borrow()
                 .tracked_borrow(index_key(column as int, t as int / 1024))
         ));
-        aside::page_word(store, index, t % 1024)
+        store.read_aside(u64::from(index) * 4096 + 4 * (t % TABLES), &mut four);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let bytes = self.pages@[index_key(column as int, t as int / 1024)].bytes();
+            let k = t % 1024;
+            assert(four@ =~= bytes.subrange(4 * k as int, 4 * k + 4));
+            assert(window(four@, 0, 4) =~= four@);
+        }
+        le::u32_at(&four, 0)
+    }
+
+    /// As [`Self::find_table`], with `known`, a table page and its page if that is not 0, taken
+    /// as it is where it is the one at `t`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            self.at(slot, slot.column, n),
+            t < 32768,
+            known.1 != 0 ==> known.0 < 32768 && known.1 == self.table_of(slot.column as int, known.0 as int),
+        ensures
+            t <= r.0 <= (t / 1024 + 1) * 1024,
+            forall|u: int| t <= u < r.0 ==> #[trigger] self.table_of(slot.column as int, u) == 0,
+            r.1 == 0 ==> r.0 == (t / 1024 + 1) * 1024,
+            r.1 != 0 ==> r.0 < (t / 1024 + 1) * 1024 && r.1 == self.table_of(slot.column as int, r.0 as int),
+    ))]
+    fn table_from<M: Memory>(
+        &self,
+        store: &Store<M>,
+        slot: &Slot,
+        t: u64,
+        known: (u64, u32),
+    ) -> (u64, u32) {
+        if known.1 != 0 && known.0 == t {
+            return known;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        self.find_table(store, slot, t)
+    }
+
+    /// The first of `slot`'s column's table pages from `t` on, within the same index page, that
+    /// is one, and its page; the end of that index page and 0 where none is. An index page's
+    /// words are read 16 at a time.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            self.at(slot, slot.column, n),
+            t < 32768,
+        ensures
+            t <= r.0 <= (t / 1024 + 1) * 1024,
+            forall|u: int| t <= u < r.0 ==> #[trigger] self.table_of(slot.column as int, u) == 0,
+            r.1 == 0 ==> r.0 == (t / 1024 + 1) * 1024,
+            r.1 != 0 ==> r.0 < (t / 1024 + 1) * 1024 && r.1 == self.table_of(slot.column as int, r.0 as int),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "below 64; Verus has no `usize::try_from`"
+    )]
+    fn find_table<M: Memory>(&self, store: &Store<M>, slot: &Slot, t: u64) -> (u64, u32) {
+        let i = t / TABLES;
+        let end = (i + 1) * TABLES;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        let index = self.index(store, slot, i);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = slot.column as int;
+        }
+        if index == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|u: int| t <= u < end implies #[trigger] self.table_of(c, u) == 0 by {
+                    assert(u / 1024 == i);
+                }
+            }
+            return (end, 0);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            assert(self.index_page_ok(store.id(), c, i as int));
+            let ghost page = self.pages@[index_key(c, i as int)].bytes();
+        }
+        let mut u = t;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            store.wf() && self.pages_ok(store.id()),
+            c == slot.column as int,
+            i == t / 1024 && end == (i + 1) * 1024 && end <= 32768,
+            index != 0 && index == self.index_at(c, i as int),
+            page == self.pages@[index_key(c, i as int)].bytes() && page.len() == 4096,
+            self.pages@.contains_key(index_key(c, i as int)),
+            page_at(self.pages@[index_key(c, i as int)], store.id(), index),
+            t <= u <= end,
+            forall|v: int| t <= v < u ==> #[trigger] self.table_of(c, v) == 0,
+        decreases end - u,
+        ))]
+        while u < end {
+            let within = u % TABLES;
+            let mut words = [0; 64];
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(
+                self.pages.borrow().tracked_borrow(index_key(c, i as int))
+            ));
+            store.read_aside(u64::from(index) * 4096 + 64 * (within / 16), &mut words);
+            let mut j = within % 16;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(u == i * 1024 + (within / 16) * 16 + j);
+            }
+            #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                store.wf() && self.pages_ok(store.id()),
+                c == slot.column as int,
+                i == t / 1024 && end == (i + 1) * 1024 && end <= 32768,
+                index != 0 && index == self.index_at(c, i as int),
+                page == self.pages@[index_key(c, i as int)].bytes() && page.len() == 4096,
+                self.pages@.contains_key(index_key(c, i as int)),
+                page_at(self.pages@[index_key(c, i as int)], store.id(), index),
+                words@ == page.subrange(64 * (within / 16) as int, 64 * (within / 16) + 64),
+                within < 1024 && within / 16 < 64 && j <= 16,
+                u == i * 1024 + (within / 16) * 16 + j,
+                t <= u <= end,
+                forall|v: int| t <= v < u ==> #[trigger] self.table_of(c, v) == 0,
+            decreases 16 - j,
+            ))]
+            while j < 16 {
+                let word = le::u32_at(&words, (4 * j) as usize);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_table_word(c, i as int, page, words@, (within / 16) as int, j as int);
+                }
+                if word != 0 {
+                    return (u, word);
+                }
+                u += 1;
+                j += 1;
+            }
+        }
+        (end, 0)
     }
 
     /// Entry `e` of a column's table page `table`, its page `t`: block `512 t + e`'s.
