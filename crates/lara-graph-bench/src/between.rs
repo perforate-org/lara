@@ -1,14 +1,10 @@
-//! Edges between two given nodes (`contains_edge`, `visit_edges_between`): the cost follows the
-//! smaller end's bucket, read whole when it is small and through its target index when it is a
-//! hub's.
+//! Edges between two given nodes (`contains_edge`, `edges_between`): the cost follows the
+//! smaller end's bucket, searched in its sorted targets.
 
 use crate::{Bench, LABEL, directed, graph, node, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use core::ops::ControlFlow;
-use lara_graph::{NodeId, Order};
-
-const OUT: lara_graph::Adjacency = LABEL.outgoing();
+use lara_graph::{Direction, NodeId};
 
 /// 1024 nodes with 8 edges each to the next 8: every bucket small.
 fn ring() -> (Bench, Vec<NodeId>) {
@@ -23,11 +19,6 @@ fn ring() -> (Bench, Vec<NodeId>) {
     (g, all)
 }
 
-fn contains(g: &Bench, u: NodeId, v: NodeId) -> bool {
-    g.contains_edge(u, OUT, v)
-        .unwrap_or_else(|e| panic!("contains: {e}"))
-}
-
 /// 1024 lookups between each node of [`ring`] and the node `ahead` of it.
 fn ring_lookups(ahead: usize) -> BenchResult {
     let (g, all) = ring();
@@ -38,7 +29,7 @@ fn ring_lookups(ahead: usize) -> BenchResult {
         .collect();
     bench_fn(|| {
         for &(u, v) in &pairs {
-            black_box(contains(&g, u, v));
+            black_box(g.contains_edge(u, LABEL, v));
         }
     })
 }
@@ -55,7 +46,7 @@ fn contains_edge_absent_1024() -> BenchResult {
     ring_lookups(500)
 }
 
-/// From a hub of 1024 edges to each of its satellites: the satellite's tiny bucket is read.
+/// From a hub of 1024 edges to each of its satellites.
 #[bench(raw)]
 fn contains_edge_hub_to_satellite_1024() -> BenchResult {
     let mut g = graph();
@@ -66,22 +57,31 @@ fn contains_edge_hub_to_satellite_1024() -> BenchResult {
     }
     bench_fn(|| {
         for &s in &satellites {
-            black_box(contains(&g, hub, s));
+            black_box(g.contains_edge(hub, LABEL, s));
         }
     })
 }
 
-/// All 1024 parallel edges from a hub of 65536 (to 64 targets in turn) to one target: the
-/// target's bucket of 1024 is the smaller end, read whole.
-#[bench(raw)]
-fn edges_between_parallel_65536() -> BenchResult {
-    let (g, last) = crate::lookup::parallel_hub();
-    let (hub, target) = (last.canonical().node(), last.other().node());
-    bench_fn(|| black_box(visit_all(&g, hub, target)))
+/// The edges from `u` to `v`, counted.
+fn count_between(g: &Bench, u: NodeId, v: NodeId) -> usize {
+    let mut values = Vec::new();
+    g.edges_between(u, LABEL, Direction::Out, v, &mut values)
 }
 
-/// Between two hubs: 4096 edges out of one, 256 of them to a node that takes in 65536. The
-/// sender's indexed bucket is the smaller end; its index lists the 256 edges' blocks.
+/// All 1024 parallel edges from a hub of 65536 (to 64 targets in turn) to one target.
+#[bench(raw)]
+fn edges_between_parallel_65536() -> BenchResult {
+    let mut g = graph();
+    let hub = node(&mut g);
+    let targets = nodes(&mut g, 64);
+    for &t in targets.iter().cycle().take(65536) {
+        directed(&mut g, hub, t);
+    }
+    let target = targets.last().copied().unwrap_or(hub);
+    bench_fn(|| black_box(count_between(&g, hub, target)))
+}
+
+/// Between two hubs: 4096 edges out of one, 256 of them to a node that takes in 65536.
 #[bench(raw)]
 fn edges_between_hubs_4096() -> BenchResult {
     let mut g = graph();
@@ -94,15 +94,5 @@ fn edges_between_hubs_4096() -> BenchResult {
         let from = others.get(i % others.len()).copied().unwrap_or(sender);
         directed(&mut g, from, sink);
     }
-    bench_fn(|| black_box(visit_all(&g, sender, sink)))
-}
-
-fn visit_all(g: &Bench, u: NodeId, v: NodeId) -> u32 {
-    let mut n = 0;
-    g.visit_edges_between(u, OUT, v, Order::Ascending, |_| {
-        n += 1;
-        ControlFlow::<()>::Continue(())
-    })
-    .unwrap_or_else(|e| panic!("between: {e}"));
-    n
+    bench_fn(|| black_box(count_between(&g, sender, sink)))
 }

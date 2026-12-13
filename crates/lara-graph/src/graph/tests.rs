@@ -1,187 +1,364 @@
+//! The graph against a model: a multiset of edges.
+
+#![expect(
+    clippy::many_single_char_names,
+    reason = "a model test's nodes and edges read best as u, v, l, e"
+)]
+
 use super::*;
-use crate::bucket::LabelBucketKey;
-use crate::bucket::descriptor::{Descriptor, PACKED_SLOTS, PAGE_SLOTS, Paged, Slot};
-use crate::bucket::paged;
-use crate::bucket::slots;
-use crate::bucket::target_index;
-use crate::bucket::values;
-use crate::bucket::{Index, LabelBucket};
-use crate::error::{BatchError, InitError};
-use crate::graph::memories::Memories;
-use crate::id::{
-    Adjacency, Direction, EdgeLabel, EdgeRef, Halves, NodeId, NodeLabel, NodeState, Position,
-    ValueVersion, Width,
-};
-use crate::input::{Cursor, Order, Placement};
-use crate::input::{Edge, EdgeValue};
-use crate::node::label_bucket_list;
-use crate::node::layout::{Compact, Inline};
-use crate::outcome::{BucketFill, Progress, Removal, RemovedEdge};
-use crate::store::memory::{Memory, PAGE_SIZE, VecMemory};
-use crate::store::page_store::{ByteClass, Extent, Pages};
-use alloc::collections::{BTreeMap, BTreeSet};
+use crate::neighbors::Neighbors;
+use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::num::NonZeroU32;
-use core::ops::ControlFlow;
 
-/// The record layout the graph tests run under: the default, [`Inline`](crate::Inline);
-/// `--cfg lara_compact` runs them all with every label bucket listed in the page store.
-#[cfg(lara_compact)]
-type TestLayout = Compact;
-#[cfg(not(lara_compact))]
-type TestLayout = Inline;
+struct Rng(u64);
 
-/// The graph the tests make.
-type TestGraph = Graph<VecMemory, TestLayout>;
-
-/// The backing memories of a test graph; graphs borrow them so they can be reopened.
-#[derive(Default)]
-struct Backing {
-    memories: [VecMemory; 4],
-}
-
-impl Backing {
-    fn memories(&self) -> Memories<VecMemory> {
-        Memories::from_fn(|role| self.memories[usize::from(role.index())].clone())
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
     }
 
-    fn create(&self, n: u32) -> TestGraph {
-        self.create_as(n)
-    }
-
-    fn create_as<L: Layout>(&self, n: u32) -> Graph<VecMemory, L> {
-        let mut g = Graph::format(self.memories());
-        for _ in 0..n {
-            g.add_node(&[]).unwrap();
-        }
-        g
-    }
-
-    fn open(&self) -> TestGraph {
-        self.open_as()
-    }
-
-    fn open_as<L: Layout>(&self) -> Graph<VecMemory, L> {
-        Graph::load(self.memories())
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
     }
 }
 
-/// `edges`, each placed by `placement`.
-fn placed<'a>(edges: &[Edge<'a>], placement: Placement) -> Vec<Edge<'a>> {
-    edges.iter().map(|e| e.placement(placement)).collect()
+fn label(id: u16) -> Label {
+    Label::new(id)
 }
 
-/// `half`'s edge value, `None` when it is not live: [`Graph::edge_value`] into a fresh buffer.
-fn value_of<M: Memory, L: Layout>(
-    g: &Graph<M, L>,
-    half: EdgeRef,
-) -> Result<Option<Vec<u8>>, Error> {
-    let mut value = Vec::new();
-    Ok(g.edge_value(half, &mut value)?.then_some(value))
-}
-
-fn v(i: u32) -> NodeId {
+fn node(i: u32) -> NodeId {
     NodeId::new(i)
 }
 
-fn l(i: u16) -> EdgeLabel {
-    EdgeLabel::new(i)
+/// Label 1 carries 8-byte values, label 2 3-byte values, label 0 none.
+fn value_of(l: u16, u: u32, v: u32) -> Vec<u8> {
+    let x = (u64::from(u) << 32 | u64::from(v))
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .to_le_bytes();
+    match l {
+        1 => x.to_vec(),
+        2 => x[..3].to_vec(),
+        _ => Vec::new(),
+    }
 }
 
-fn nl(i: u16) -> NodeLabel {
-    NodeLabel::new(i)
+type Model = BTreeMap<(u32, u16, u32), u32>;
+
+fn graph() -> Graph {
+    let mut g = Graph::new();
+    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
+    g.declare_width(label(2), Width::new(3).unwrap()).unwrap();
+    g
 }
 
-fn p(i: u32) -> Position {
-    Position::new(i)
+/// The model's edges out of and into each (node, label), unsorted.
+type Ends = BTreeMap<(u32, u16), Vec<u32>>;
+
+fn ends(model: &Model) -> (Ends, Ends) {
+    let mut outs = Ends::new();
+    let mut ins = Ends::new();
+    for (&(u, l, v), &k) in model {
+        for _ in 0..k {
+            outs.entry((u, l)).or_default().push(v);
+            ins.entry((v, l)).or_default().push(u);
+        }
+    }
+    (outs, ins)
 }
 
-/// The live edges of `x`'s `(label, direction)` bucket as `(position, target)`.
-fn edges_on<M: Memory, L: Layout>(
-    g: &Graph<M, L>,
-    x: NodeId,
-    label: EdgeLabel,
-    direction: Direction,
-) -> Vec<(u32, u32)> {
+/// The labels the ends `m` might hold: at least the three most runs use.
+fn kinds(m: &Ends) -> u16 {
+    m.keys().map(|&(_, l)| l + 1).max().unwrap_or(0).max(3)
+}
+
+fn check(g: &Graph, model: &Model, n: u32) {
+    let (outs, ins) = ends(model);
+    let top = kinds(&outs).max(kinds(&ins));
+    for u in 0..n {
+        for l in 0..top {
+            for (direction, m) in [(Direction::Out, &outs), (Direction::In, &ins)] {
+                let mut want = m.get(&(u, l)).cloned().unwrap_or_default();
+                want.sort_unstable();
+                adjacency::check_bucket(g, (u, l, direction), &want);
+            }
+        }
+        for (direction, m) in [(Direction::Out, &outs), (Direction::In, &ins)] {
+            adjacency::check_labels(g, m, u, direction);
+            adjacency::check_common(g, m, (u, (u + 1) % n), direction);
+        }
+    }
+    for l in 0..top {
+        adjacency::check_each(g, n, label(l));
+    }
+}
+
+/// A random edge: often from one of two hubs, sometimes to one of four popular targets.
+fn pick(rng: &mut Rng, step: u32, (n, kinds): (u32, u64)) -> (u32, u16, u32) {
+    let below = |rng: &mut Rng, k: u64| u32::try_from(rng.below(k)).unwrap();
+    let mut l = u16::try_from(rng.below(kinds)).unwrap();
+    let u = if rng.below(3) == 0 {
+        l = u16::try_from(step % 2).unwrap();
+        below(rng, 2)
+    } else {
+        below(rng, u64::from(n))
+    };
+    let v = if rng.below(4) == 0 {
+        below(rng, 3) + 4
+    } else {
+        below(rng, u64::from(n))
+    };
+    (u, l, v % n)
+}
+
+/// Removes a random edge of the model from both.
+fn remove_one(g: &mut Graph, model: &mut Model, rng: &mut Rng) {
+    let k = usize::try_from(rng.below(u64::try_from(model.len()).unwrap())).unwrap();
+    let e = *model.keys().nth(k).unwrap();
+    assert!(
+        g.remove_edge(node(e.0), label(e.1), node(e.2)),
+        "remove {e:?}"
+    );
+    let c = model.get_mut(&e).unwrap();
+    *c -= 1;
+    if *c == 0 {
+        model.remove(&e);
+        assert!(!g.contains_edge(node(e.0), label(e.1), node(e.2)));
+    }
+}
+
+/// A random edge is in the graph exactly when it is in the model, with the model's value.
+fn probe(g: &Graph, model: &Model, rng: &mut Rng, (n, kinds): (u32, u64)) {
+    let e = (
+        u32::try_from(rng.below(u64::from(n))).unwrap(),
+        u16::try_from(rng.below(kinds)).unwrap(),
+        u32::try_from(rng.below(u64::from(n))).unwrap(),
+    );
+    assert_eq!(
+        g.contains_edge(node(e.0), label(e.1), node(e.2)),
+        model.contains_key(&e),
+        "{e:?}"
+    );
+    if model.contains_key(&e) {
+        let want = value_of(e.1, e.0, e.2);
+        let mut out = vec![0; want.len()];
+        assert!(
+            g.edge_value(node(e.0), label(e.1), node(e.2), &mut out)
+                .unwrap()
+        );
+        assert_eq!(out, want);
+    }
+}
+
+fn run(seed: u64, n: u32, steps: u32) {
+    run_with(seed, (n, 3), steps);
+}
+
+/// Runs `steps` random changes over `n` nodes and `kinds` labels against a model.
+fn run_with(seed: u64, (n, kinds): (u32, u64), steps: u32) {
+    let mut g = graph();
+    for _ in 0..n {
+        g.add_node().unwrap();
+    }
+    let mut model = Model::new();
+    let mut rng = Rng(seed);
+    for step in 0..steps {
+        let (u, l, v) = pick(&mut rng, step, (n, kinds));
+        if rng.below(4) == 0 && !model.is_empty() {
+            remove_one(&mut g, &mut model, &mut rng);
+        } else {
+            g.add_edge_with(node(u), label(l), node(v), &value_of(l, u, v))
+                .unwrap();
+            *model.entry((u, l, v)).or_default() += 1;
+        }
+        if step % 7 == 0 {
+            probe(&g, &model, &mut rng, (n, kinds));
+        }
+        if step % 40_000 == 39_999 {
+            check(&g, &model, n);
+        }
+    }
+    check(&g, &model, n);
+    check_count(&g, model.values().map(|&k| u64::from(k)).sum());
+    let g = Graph::open(g.into_memory()).unwrap();
+    check(&g, &model, n);
+    check_count(&g, model.values().map(|&k| u64::from(k)).sum());
+}
+
+/// The graph counts `want` edges, as it keeps them and as a walk of its buckets finds them.
+fn check_count(g: &Graph, want: u64) {
+    assert_eq!(g.edge_count(), want);
+    assert_eq!(g.walked_count(), want);
+}
+
+#[test]
+fn a_multiset_of_edges_with_values() {
+    run(0x9E37_79B9_7F4A_7C15, 2000, 160_000);
+}
+
+#[test]
+fn more_seeds() {
+    for seed in [3_u64, 0xDEAD_BEEF, 0x0123_4567_89AB_CDEF, 77] {
+        run(seed, 400, 40_000);
+        run(seed ^ 0x55, 5, 3_000);
+    }
+}
+
+#[test]
+fn many_labels() {
+    for seed in [5_u64, 0xFEED_FACE] {
+        run_with(seed, (40, 300), 60_000);
+        run_with(seed ^ 0x77, (12, 70), 30_000);
+    }
+}
+
+#[test]
+fn a_small_graph() {
+    run(0x1234_5678_9ABC_DEF1, 60, 20_000);
+}
+
+#[test]
+fn values_set_at_both_ends() {
+    let mut g = graph();
+    let nodes: Vec<NodeId> = (0..600).map(|_| g.add_node().unwrap()).collect();
+    for &v in &nodes[1..] {
+        g.add_edge(nodes[0], label(1), v).unwrap();
+    }
+    for &v in &nodes[1..] {
+        assert!(
+            g.set_edge_value(nodes[0], label(1), v, &u64::from(v.index()).to_le_bytes())
+                .unwrap()
+        );
+    }
+    for &v in &nodes[1..] {
+        let mut out = [0; 8];
+        assert!(g.edge_value(nodes[0], label(1), v, &mut out).unwrap());
+        assert_eq!(u64::from_le_bytes(out), u64::from(v.index()));
+        let mut seen = None;
+        g.visit_values(v, label(1), Direction::In, |t, val| {
+            seen = Some((t, val.to_vec()));
+        });
+        assert_eq!(
+            seen,
+            Some((nodes[0], u64::from(v.index()).to_le_bytes().to_vec()))
+        );
+    }
+}
+
+/// The edges out of `s` and into each of `ts`, with values, each sorted.
+fn both_halves(g: &Graph, s: NodeId, ts: &[NodeId]) -> [Vec<(u32, Vec<u8>)>; 2] {
     let mut out = Vec::new();
-    g.neighbors(x, Adjacency::new(label, direction), &mut out)
-        .unwrap();
-    out.into_iter()
-        .map(|e| (e.position().index(), e.node().index()))
-        .collect()
-}
-
-/// The live out-edges of `x` under `label`.
-fn edges<M: Memory, L: Layout>(g: &Graph<M, L>, x: NodeId, label: EdgeLabel) -> Vec<(u32, u32)> {
-    edges_on(g, x, label, Direction::Outgoing)
-}
-
-fn out_ref(x: NodeId, label: EdgeLabel, at: Position) -> EdgeRef {
-    EdgeRef::new(x, label.outgoing(), at)
-}
-
-/// Inserts `from -[label]-> to` and returns the out half's position.
-fn insert<M: Memory, L: Layout>(
-    g: &mut Graph<M, L>,
-    from: NodeId,
-    label: EdgeLabel,
-    to: NodeId,
-) -> Position {
-    g.add_edge(Edge::directed(from, label, to))
-        .unwrap()
-        .canonical()
-        .position()
-}
-
-/// The halves a removal reports, if it removed an edge.
-fn removed(removal: Result<Removal, Error>) -> Option<Halves> {
-    match removal {
-        Ok(Removal::Removed(edge)) => Some(edge.halves()),
-        Ok(Removal::Absent) | Err(_) => None,
+    g.visit_values(s, label(1), Direction::Out, |t, v| {
+        out.push((t.index(), v.to_vec()));
+    });
+    let mut into = Vec::new();
+    for &t in ts {
+        g.visit_values(t, label(1), Direction::In, |_, v| {
+            into.push((t.index(), v.to_vec()));
+        });
     }
+    out.sort();
+    into.sort();
+    [out, into]
 }
 
-/// Removes the directed edge whose out half is at `at`; returns its target if it was live.
-fn remove<M: Memory, L: Layout>(
-    g: &mut Graph<M, L>,
-    from: NodeId,
-    label: EdgeLabel,
-    at: Position,
-) -> Option<u32> {
-    match g.remove_edge(out_ref(from, label, at)).unwrap() {
-        Removal::Removed(r) => Some(r.halves().other().node().index()),
-        Removal::Absent => None,
+mod adjacency;
+mod batch;
+mod between;
+mod bulk;
+mod count;
+mod delete;
+#[cfg(all(feature = "std", any(unix, windows)))]
+mod file;
+mod hubs;
+mod labels;
+mod node_labels;
+mod order;
+mod postings;
+mod shrink;
+mod undirected;
+mod valued;
+
+#[test]
+fn a_new_graph_lives_on_the_heap_and_moves_between_threads() {
+    fn send<T: Send>(_: &T) {}
+    let mut g = Graph::new();
+    send(&g);
+    assert_eq!(g.memory().size(), 1);
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    g.add_edge(a, label(1), b).unwrap();
+    let copy = Graph::open(g.memory().clone()).unwrap();
+    assert_eq!(copy.degree(a, label(1), Direction::Out), 1);
+    assert_eq!(Graph::default().node_count(), 0);
+}
+
+#[test]
+fn init_formats_an_empty_memory_and_opens_a_graph() {
+    let mut g = Graph::init(HeapMemory::new()).unwrap();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    g.add_edge(a, label(1), b).unwrap();
+    let g = Graph::init(g.into_memory()).unwrap();
+    assert_eq!(g.degree(a, label(1), Direction::Out), 1);
+    let mut other = HeapMemory::new();
+    other.grow(1).unwrap();
+    other.write(0, b"BTR\x01");
+    assert!(matches!(Graph::init(other), Err(OpenError::NotAGraph)));
+}
+
+#[cfg(feature = "ic-stable-structures")]
+#[test]
+fn init_serves_a_canister_on_install_and_upgrade() {
+    use ic_stable_structures::VectorMemory;
+    use ic_stable_structures::memory_manager::{MemoryId, MemoryManager};
+    let stable = VectorMemory::default();
+    let manager = MemoryManager::init(stable.clone());
+    let mut g = Graph::init(manager.get(MemoryId::new(0))).unwrap();
+    let a = g.add_node().unwrap();
+    g.add_edge(a, label(1), a).unwrap();
+    drop(g);
+    let manager = MemoryManager::init(stable);
+    let g = Graph::init(manager.get(MemoryId::new(0))).unwrap();
+    assert_eq!(g.degree(a, label(1), Direction::Out), 1);
+}
+
+#[test]
+fn neighbors_are_walked_by_a_for_loop() {
+    let mut g = Graph::new();
+    let hub = g.add_node().unwrap();
+    let others: Vec<NodeId> = (0..5).map(|_| g.add_node().unwrap()).collect();
+    for &t in others.iter().rev() {
+        g.add_edge(hub, Label::DEFAULT, t).unwrap();
     }
+    let mut seen = Vec::new();
+    for n in g.neighbors(hub, Label::DEFAULT, Direction::Out) {
+        seen.push(n);
+    }
+    assert_eq!(seen, others);
+    assert_eq!(
+        g.neighbors(others[0], Label::DEFAULT, Direction::In).len(),
+        1
+    );
 }
 
-fn out_bucket<M: Memory, L: Layout>(
-    g: &Graph<M, L>,
-    x: NodeId,
-    label: EdgeLabel,
-) -> Option<Descriptor> {
-    g.bucket(
-        x,
-        LabelBucketKey {
-            label,
-            direction: Direction::Outgoing,
-        },
-    )
-    .unwrap()
+#[test]
+fn remove_node_deletes_a_node_and_its_edges_in_one_call() {
+    let mut g = Graph::new();
+    let (a, b, c) = (
+        g.add_node().unwrap(),
+        g.add_node().unwrap(),
+        g.add_node().unwrap(),
+    );
+    g.add_edge(a, Label::DEFAULT, b).unwrap();
+    g.add_edge(c, Label::DEFAULT, a).unwrap();
+    g.add_undirected_edge(a, label(2), c).unwrap();
+    g.remove_node(a).unwrap();
+    assert_eq!(g.node_state(a), Ok(NodeState::Deleted));
+    assert_eq!(g.degree(b, Label::DEFAULT, Direction::In), 0);
+    assert_eq!(g.degree(c, Label::DEFAULT, Direction::Out), 0);
+    assert_eq!(g.degree(c, label(2), Direction::Undirected), 0);
+    assert_eq!(g.remove_node(a), Err(Error::Deleted));
+    assert_eq!(g.remove_node(NodeId::new(9)), Err(Error::UnknownNode));
 }
-
-mod attributes;
-mod batch_writes;
-mod bucket_forms;
-mod compaction;
-mod detach;
-mod edges;
-mod index_pages;
-mod inline_record;
-mod invariants;
-mod lifecycle;
-mod model;
-mod proxies;
-mod reads;
-
-use invariants::check;

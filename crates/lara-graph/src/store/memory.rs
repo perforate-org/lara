@@ -1,131 +1,223 @@
-//! The memory seam: the one place bytes enter or leave the store.
+//! The memory a graph lives in: the [`Memory`] trait every backend implements, and the default
+//! backend, [`HeapMemory`].
 
-use crate::store::units::{ByteOffset, Overflow};
-use core::fmt;
-use core::mem::MaybeUninit;
+use crate::error::GrowFailed;
+use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-mod bytes;
-mod frozen;
-mod vec;
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+mod snapshot;
 
-pub use frozen::FrozenMemory;
-pub use vec::VecMemory;
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+mod file;
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+pub use file::FileMemory;
+#[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
+mod mapped;
+#[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
+pub use mapped::MmapMemory;
+
+/// A memory whose bytes live in a file, which [`Self::sync`] makes durable:
+/// [`crate::Graph::flush`] calls it.
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+pub trait Durable: Memory {
+    /// Syncs the bytes written to the file's device.
+    ///
+    /// # Errors
+    ///
+    /// The first read or write that failed since the file was opened, after which the memory
+    /// does not hold what was written, and the errors of syncing.
+    fn sync(&self) -> std::io::Result<()>;
+}
 
 /// Bytes per page; [`Memory::grow`] counts in pages.
 pub const PAGE_SIZE: u64 = 65_536;
 
-/// A growable, byte-addressed backend.
+/// A growable, byte-addressed backend, the one place a graph's bytes live.
 ///
-/// The shape mirrors `ic_stable_structures::Memory` (shared `&self`, interior mutability,
-/// page-granular growth); with the `ic-stable-structures` feature, every memory of that crate is
-/// one. All graph state lives
-/// behind this trait, which is what lets a graph be reopened.
-#[cfg_attr(verus_keep_ghost, vstd::prelude::verus_verify)]
+/// A graph owns its memory, so writes and growth take `&mut self`. The proofs trust exactly this
+/// contract: [`Self::size`] counts whole pages, [`Self::grow`] adds pages of zeros or changes
+/// nothing, [`Self::read`] gives back the bytes last written at an offset and [`Self::write`]
+/// changes only the bytes it is given. With the `ic-stable-structures` feature, every memory of
+/// that crate is one. A memory that holds its bytes in one place may also lend them, which
+/// [`Self::slice`] does by the same contract as [`Self::read`].
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub trait Memory {
-    /// Current size in pages.
+    /// Current size in pages of [`PAGE_SIZE`] bytes.
     fn size(&self) -> u64;
 
-    /// Grows by `pages` pages and returns the previous size in pages. The new pages read as
-    /// zeros.
+    /// Grows by `pages` pages, which read as zeros, and returns the previous size in pages.
     ///
     /// # Errors
     ///
     /// [`GrowFailed`] when the backend cannot provide the pages; the size is then unchanged.
-    fn grow(&self, pages: u64) -> Result<u64, GrowFailed>;
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed>;
 
-    /// Copies `buf.len()` bytes starting at `offset` into `buf`. The range must lie within the
-    /// current size.
+    /// Copies `buf.len()` bytes starting at `offset` into `buf`. The range lies within the current
+    /// size.
     fn read(&self, offset: u64, buf: &mut [u8]);
 
-    /// [`Self::read`] into a buffer that need not be initialized, returning it filled. The
-    /// default zeroes `buf` first; the IC's stable memory copies into it directly, skipping that,
-    /// which was most of the cost of reading a small bucket's slots.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
-    fn read_uninit<'b>(&self, offset: u64, buf: &'b mut [MaybeUninit<u8>]) -> &'b mut [u8] {
-        let buf = zeroed(buf);
-        self.read(offset, buf);
-        buf
+    /// Copies `buf` to `offset`. The range lies within the current size.
+    fn write(&mut self, offset: u64, buf: &[u8]);
+
+    /// The `len` bytes at `offset` where they lie, for a memory that holds its bytes in one
+    /// place, so that a read skips the copy; `None`, the default, has the reader copy them with
+    /// [`Self::read`]. The range lies within the current size.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn slice(&self, _offset: u64, _len: usize) -> Option<&[u8]> {
+        None
     }
 
-    /// Copies `buf` to `offset`. The range must lie within the current size.
-    fn write(&self, offset: u64, buf: &[u8]);
+    /// Hints that the bytes at `offset` will be read soon, so that a read of many nodes can
+    /// start the fetches of several before it waits on the first, and says whether it did.
+    /// Reads nothing, checks nothing and never fails; the default hints nothing.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn prefetch(&self, _offset: u64) -> Prefetch {
+        Prefetch::Ignored
+    }
+}
 
-    /// Whether [`Self::prefetch`] does anything. A batch read takes its nodes in stages, each
-    /// hinting the next one's reads, only for a memory whose prefetch does: without the hints,
-    /// staging only costs instructions (10-20 % on the IC). The default is
-    /// [`Prefetch::Ignored`].
-    const PREFETCH: Prefetch = Prefetch::Ignored;
+/// Whether a memory's [`Memory::prefetch`] hinted: a read of many nodes takes them in stages,
+/// each hinting the next one's reads, only when it does, since staging alone costs instructions.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Prefetch {
+    /// The bytes' cache line is on its way.
+    Hinted,
+    /// The memory hints nothing.
+    Ignored,
+}
 
-    /// Hints that the bytes at `offset` will be read soon, so that a batch read can start the
-    /// fetches of several nodes before it waits on the first. Reads nothing and checks nothing;
-    /// the default does nothing.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
-    fn prefetch(&self, offset: u64) {
-        let _ = offset;
+/// Hints the cache line of `bytes` at `offset`, on x86-64; nothing elsewhere. An offset past the
+/// end is no error: a prefetch never faults.
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn prefetch_in(bytes: &[u8], offset: u64) -> Prefetch {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        let at = usize::try_from(offset).unwrap_or(usize::MAX);
+        let line = bytes.as_ptr().wrapping_add(at).cast::<i8>();
+        #[expect(unsafe_code, reason = "a prefetch hint, which reads nothing")]
+        // SAFETY: a prefetch is a hint: it never faults and never reads into the program, so any
+        // address is sound.
+        unsafe {
+            _mm_prefetch::<_MM_HINT_T0>(line);
+        }
+        Prefetch::Hinted
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _hint = (bytes, offset);
+        Prefetch::Ignored
+    }
+}
+
+/// The default memory: bytes on the heap. A clone copies them.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[derive(Debug, PartialEq, Eq)]
+pub struct HeapMemory {
+    bytes: Vec<u8>,
+}
+
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+impl Clone for HeapMemory {
+    fn clone(&self) -> Self {
+        Self {
+            bytes: self.bytes.clone(),
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+impl Default for HeapMemory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl HeapMemory {
+    /// An empty memory of zero pages.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { bytes: Vec::new() }
     }
 
-    /// Hints that the `lines` cache lines of [`LINE_BYTES`] from `offset` will be read soon, as
-    /// [`Self::prefetch`] of each does; the default calls it for each.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
-    fn prefetch_lines(&self, offset: u64, lines: u32) {
-        for line in 0..u64::from(lines) {
-            self.prefetch(offset.wrapping_add(line * LINE_BYTES));
+    /// The bytes, whole pages.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The `len` bytes at `offset`, or `None` past the memory's end.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn window(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        let start = usize::try_from(offset).ok()?;
+        self.bytes.get(start..start.checked_add(len)?)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Memory for HeapMemory {
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn size(&self) -> u64 {
+        u64::try_from(self.bytes.len()).unwrap_or(u64::MAX) / PAGE_SIZE
+    }
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
+        let previous = self.size();
+        let len = previous
+            .checked_add(pages)
+            .and_then(|total| total.checked_mul(PAGE_SIZE))
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .ok_or(GrowFailed::new(previous, pages))?;
+        self.bytes.resize(len, 0);
+        Ok(previous)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        if let Some(source) = self.window(offset, buf.len()) {
+            buf.copy_from_slice(source);
         }
     }
 
-    /// Whether [`Self::lend`] lends the memory's own bytes. A scan reads a bucket's slots through
-    /// it only for a memory that does: one that copies is read into a reused buffer instead. The
-    /// default is [`Lend::Copied`].
-    const LEND: Lend = Lend::Copied;
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        self.window(offset, len)
+    }
 
-    /// Calls `f` with the `len` bytes at `offset`, which must lie within the current size, and
-    /// returns what it returns. A memory that holds its bytes lends them, saving the copy; the
-    /// default copies them into a new buffer.
-    #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
-    fn lend<R>(&self, offset: u64, len: usize, f: impl FnOnce(&[u8]) -> R) -> R {
-        let mut buf = alloc::vec![0; len];
-        self.read(offset, &mut buf);
-        f(&buf)
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn prefetch(&self, offset: u64) -> Prefetch {
+        prefetch_in(&self.bytes, offset)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        let target = usize::try_from(offset)
+            .ok()
+            .and_then(|start| self.bytes.get_mut(start..start.checked_add(buf.len())?));
+        if let Some(target) = target {
+            target.copy_from_slice(buf);
+        }
     }
 }
 
-/// What a memory's [`Memory::lend`] gives.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-pub enum Lend {
-    /// A copy of the bytes, as from the IC's stable memory.
-    Copied,
-    /// The memory's own bytes, without a copy.
-    Borrowed,
-}
-
-/// The bytes of a cache line, the unit of [`Memory::prefetch_lines`].
-pub const LINE_BYTES: u64 = 64;
-
-/// What a memory's [`Memory::prefetch`] does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-pub enum Prefetch {
-    /// Nothing: reads take what they take, as on the IC, whose memory has no cache to warm.
-    Ignored,
-    /// Starts fetching the bytes into the CPU's cache.
-    Hinted,
-}
-
-/// Every ic-stable-structures memory is a lara-graph memory: `DefaultMemoryImpl`, a
-/// `VirtualMemory` from a `MemoryManager`, a `RestrictedMemory`, a `VectorMemory`. Its `grow`
-/// reports failure as −1, which becomes [`GrowFailed`].
+/// Every ic-stable-structures memory is a lara-graph memory: `DefaultMemoryImpl`, a `VirtualMemory`
+/// from a `MemoryManager`, a `RestrictedMemory`, a `VectorMemory`. Its `grow` reports failure as
+/// −1, which becomes [`GrowFailed`].
 #[cfg(feature = "ic-stable-structures")]
 impl<M: ic_stable_structures::Memory> Memory for M {
     fn size(&self) -> u64 {
         ic_stable_structures::Memory::size(self)
     }
 
-    fn grow(&self, pages: u64) -> Result<u64, GrowFailed> {
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
         let previous = ic_stable_structures::Memory::grow(self, pages);
         u64::try_from(previous)
             .map_err(|_| GrowFailed::new(ic_stable_structures::Memory::size(self), pages))
@@ -135,281 +227,7 @@ impl<M: ic_stable_structures::Memory> Memory for M {
         ic_stable_structures::Memory::read(self, offset, buf);
     }
 
-    #[expect(
-        unsafe_code,
-        reason = "a read into uninitialized bytes, as the backend offers it"
-    )]
-    fn read_uninit<'b>(&self, offset: u64, buf: &'b mut [MaybeUninit<u8>]) -> &'b mut [u8] {
-        // SAFETY: `buf` is valid for writes of `buf.len()` bytes and is not the memory's own
-        // storage, as `read_unsafe` requires. Its contract is to copy `count` bytes into `dst`
-        // (the default zeroes them first; the IC's stable memory writes them with `stable64_read`;
-        // a virtual memory forwards each segment), else to trap, so on return every byte is
-        // initialized.
-        unsafe {
-            ic_stable_structures::Memory::read_unsafe(
-                self,
-                offset,
-                buf.as_mut_ptr().cast::<u8>(),
-                buf.len(),
-            );
-            assume_init(buf)
-        }
-    }
-
-    fn write(&self, offset: u64, buf: &[u8]) {
+    fn write(&mut self, offset: u64, buf: &[u8]) {
         ic_stable_structures::Memory::write(self, offset, buf);
-    }
-}
-
-/// A backend could not grow.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-pub struct GrowFailed {
-    current_pages: u64,
-    requested_pages: u64,
-}
-
-impl GrowFailed {
-    /// Reports a failed request for `requested_pages` more pages on a backend of `current_pages`.
-    #[must_use]
-    pub const fn new(current_pages: u64, requested_pages: u64) -> Self {
-        Self {
-            current_pages,
-            requested_pages,
-        }
-    }
-
-    /// Size of the backend, in pages, when growth failed.
-    #[must_use]
-    pub const fn current_pages(&self) -> u64 {
-        self.current_pages
-    }
-
-    /// Pages the failed request asked for.
-    #[must_use]
-    pub const fn requested_pages(&self) -> u64 {
-        self.requested_pages
-    }
-}
-
-impl fmt::Display for GrowFailed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "memory could not grow by {} pages from {} pages",
-            self.requested_pages, self.current_pages
-        )
-    }
-}
-
-impl core::error::Error for GrowFailed {}
-
-/// Typed access to a [`Memory`]: internal callers address it with [`ByteOffset`] and grow it on
-/// write, so no caller computes page counts.
-pub(crate) struct Region<'m, M: Memory> {
-    memory: &'m M,
-}
-
-/// A write could not be placed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WriteError {
-    Grow(GrowFailed),
-    Overflow(Overflow),
-}
-
-impl From<GrowFailed> for WriteError {
-    fn from(error: GrowFailed) -> Self {
-        Self::Grow(error)
-    }
-}
-
-impl From<Overflow> for WriteError {
-    fn from(error: Overflow) -> Self {
-        Self::Overflow(error)
-    }
-}
-
-impl<'m, M: Memory> Region<'m, M> {
-    pub(crate) const fn new(memory: &'m M) -> Self {
-        Self { memory }
-    }
-
-    /// Reads `buf.len()` bytes at `offset`.
-    pub(crate) fn read(&self, offset: ByteOffset, buf: &mut [u8]) {
-        self.memory.read(offset.get(), buf);
-    }
-
-    /// Reads `buf.len()` bytes at `offset` into `buf`, which need not be initialized.
-    pub(crate) fn read_uninit<'b>(
-        &self,
-        offset: ByteOffset,
-        buf: &'b mut [MaybeUninit<u8>],
-    ) -> &'b mut [u8] {
-        self.memory.read_uninit(offset.get(), buf)
-    }
-
-    /// Hints that the bytes at `offset` will be read soon ([`Memory::prefetch`]).
-    pub(crate) fn prefetch(&self, offset: ByteOffset) {
-        self.memory.prefetch(offset.get());
-    }
-
-    /// Hints that the `lines` cache lines from `offset` will be read soon ([`Memory::prefetch_lines`]).
-    pub(crate) fn prefetch_lines(&self, offset: ByteOffset, lines: u32) {
-        self.memory.prefetch_lines(offset.get(), lines);
-    }
-
-    /// Calls `f` with the `len` bytes at `offset` ([`Memory::lend`]).
-    pub(crate) fn lend<R>(&self, offset: ByteOffset, len: usize, f: impl FnOnce(&[u8]) -> R) -> R {
-        self.memory.lend(offset.get(), len, f)
-    }
-
-    /// Reads `N` bytes at `offset`.
-    pub(crate) fn read_array<const N: usize>(&self, offset: ByteOffset) -> [u8; N] {
-        let mut buf = [0; N];
-        self.memory.read(offset.get(), &mut buf);
-        buf
-    }
-
-    /// Overwrites bytes that are already addressable. Never grows, so it cannot fail; writing
-    /// past the current size is a caller bug and panics in the backend.
-    pub(crate) fn overwrite(&self, offset: ByteOffset, buf: &[u8]) {
-        self.memory.write(offset.get(), buf);
-    }
-
-    /// Ensures `[0, end)` is addressable, growing by whole pages.
-    pub(crate) fn reserve(&self, end: ByteOffset) -> Result<(), WriteError> {
-        let have = self.memory.size();
-        let need = end.get().div_ceil(PAGE_SIZE);
-        if need > have {
-            self.memory.grow(need - have)?;
-        }
-        Ok(())
-    }
-
-    /// Writes `buf` at `offset`, growing the memory first when needed.
-    pub(crate) fn write(&self, offset: ByteOffset, buf: &[u8]) -> Result<(), WriteError> {
-        let len = u64::try_from(buf.len()).map_err(|_| Overflow)?;
-        self.reserve(offset.advance(len)?)?;
-        self.memory.write(offset.get(), buf);
-        Ok(())
-    }
-}
-
-/// `buf` zeroed, as initialized bytes.
-#[expect(unsafe_code, reason = "viewing bytes just written as initialized")]
-pub(crate) fn zeroed(buf: &mut [MaybeUninit<u8>]) -> &mut [u8] {
-    buf.fill(MaybeUninit::new(0));
-    // SAFETY: every byte of `buf` was just written.
-    unsafe { assume_init(buf) }
-}
-
-/// `buf` as initialized bytes.
-///
-/// # Safety
-///
-/// Every byte of `buf` must have been written.
-#[expect(
-    unsafe_code,
-    reason = "the one conversion of written bytes to initialized ones"
-)]
-pub(crate) const unsafe fn assume_init(buf: &mut [MaybeUninit<u8>]) -> &mut [u8] {
-    // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and the caller guarantees every byte is
-    // initialized; the borrow is carried over, so nothing else can reach `buf` meanwhile.
-    unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len()) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use alloc::vec;
-    use alloc::vec::Vec;
-
-    #[test]
-    fn region_grows_on_write_and_reads_back() {
-        let memory = VecMemory::new();
-        let region = Region::new(&memory);
-        let at = ByteOffset::new(PAGE_SIZE - 2);
-        region.write(at, &[1, 2, 3, 4]).unwrap();
-        assert_eq!(memory.size(), 2);
-        let mut buf = [0; 4];
-        region.read(at, &mut buf);
-        assert_eq!(buf, [1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn grow_reports_previous_size() {
-        let memory = VecMemory::new();
-        assert_eq!(memory.grow(3), Ok(0));
-        assert_eq!(memory.grow(1), Ok(3));
-        assert_eq!(memory.size(), 4);
-    }
-
-    #[test]
-    fn write_past_address_space_is_an_error() {
-        let memory = VecMemory::new();
-        let region = Region::new(&memory);
-        let error = region.write(ByteOffset::new(u64::MAX), &[0]);
-        assert_eq!(error, Err(WriteError::Overflow(Overflow)));
-    }
-
-    /// Ranges a read into uninitialized bytes is checked on: empty, within a page, across one
-    /// page boundary and across two.
-    const RANGES: [(u64, usize); 5] = [
-        (0, 0),
-        (5, 10),
-        (PAGE_SIZE - 3, 7),
-        (PAGE_SIZE - 100, 300),
-        (PAGE_SIZE - 2, 65_540),
-    ];
-
-    /// Fills three pages of `memory` with a pattern, then checks that `read_uninit` returns what
-    /// `read` does over [`RANGES`], into a buffer never initialized. Small enough for Miri, which
-    /// checks the conversion of the bytes read to initialized ones.
-    fn read_uninit_matches_read<M: Memory>(memory: &M) {
-        let pattern: Vec<u8> = (0..PAGE_SIZE * 3)
-            .map(|i| u8::try_from(i * 7 % 251).unwrap())
-            .collect();
-        Region::new(memory)
-            .write(ByteOffset::new(0), &pattern)
-            .unwrap();
-        for (offset, len) in RANGES {
-            let mut want = vec![0; len];
-            memory.read(offset, &mut want);
-            let mut buf = vec![MaybeUninit::<u8>::uninit(); len];
-            let got = memory.read_uninit(offset, &mut buf);
-            assert_eq!(got, want.as_slice(), "{len} bytes at {offset}");
-            memory.lend(offset, len, |lent| {
-                assert_eq!(lent, want.as_slice(), "{len} bytes lent at {offset}");
-            });
-        }
-    }
-
-    #[test]
-    fn a_default_read_uninit_reads_what_read_does() {
-        read_uninit_matches_read(&VecMemory::new());
-    }
-
-    #[cfg(feature = "ic-stable-structures")]
-    #[test]
-    fn an_ic_read_uninit_reads_what_read_does_across_segments() {
-        use ic_stable_structures::memory_manager::{MemoryId, MemoryManager};
-        use ic_stable_structures::{DefaultMemoryImpl, VectorMemory};
-        read_uninit_matches_read(&VectorMemory::default());
-        // One-page buckets, grown in turn with another memory: a virtual page's neighbours lie
-        // apart in real memory, so a read across pages is several real reads.
-        let manager = MemoryManager::init_with_bucket_size(DefaultMemoryImpl::default(), 1);
-        let (ours, other) = (manager.get(MemoryId::new(0)), manager.get(MemoryId::new(1)));
-        for _ in 0..3 {
-            assert!(ic_stable_structures::Memory::grow(&ours, 1) >= 0);
-            assert!(ic_stable_structures::Memory::grow(&other, 1) >= 0);
-        }
-        read_uninit_matches_read(&ours);
-    }
-
-    #[test]
-    #[should_panic(expected = "out of bounds")]
-    fn raw_read_out_of_bounds_panics() {
-        let mut buf = [0; 1];
-        VecMemory::new().read(0, &mut buf);
     }
 }

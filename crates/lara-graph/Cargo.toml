@@ -2,36 +2,38 @@
 name = "lara-graph"
 version.workspace = true
 edition.workspace = true
-description = "LARA, a labeled multigraph store on paged memory: CSR-speed neighbour scans with bounded update cost."
+description = "LARA: a labeled multigraph store on paged memory whose buckets stay sorted by target."
 repository = "https://github.com/perforate-org/lara"
 keywords = ["graph", "csr", "dynamic", "stable-memory", "internet-computer"]
 categories = ["data-structures", "no-std"]
 license = "MIT OR Apache-2.0"
 rust-version = "1.88"
-readme = "../../README.md"
+publish = false
 
 [lints]
 workspace = true
 
 [features]
-default = []
-# Every ic-stable-structures memory (a `VirtualMemory` from a `MemoryManager`, say) is a
-# lara-graph memory.
+default = ["std"]
+# Files: snapshots of a heap memory (`save`/`load`).
+std = []
+# A memory that maps a file (`MmapMemory`), through memmap2.
+mmap = ["std", "dep:memmap2"]
+# Views of a label's edges as petgraph graphs, for petgraph's algorithms.
+petgraph = ["dep:petgraph"]
+# Every ic-stable-structures memory is a lara-graph memory.
 ic-stable-structures = ["dep:ic-stable-structures"]
-# `Graph::bulk_load_parallel`: a bulk load that sorts its edges on several threads. Needs `std`.
-parallel = []
-# Verification builds only (`just verus`): the real Verus macros and vstd. A plain build reads
-# the proved core as ordinary Rust.
+# Verification builds only (`just verus`): the real Verus macros and vstd.
 verus = ["dep:vstd"]
 
 [dependencies]
 ic-stable-structures = { version = "0.7", optional = true }
+memmap2 = { version = "0.9", optional = true }
+petgraph = { version = "0.8", optional = true, default-features = false }
 vstd = { version = "=0.0.0-2026-10-18-0147", optional = true, default-features = false, features = ["alloc"] }
-
-[dev-dependencies]
-expect-test = "1.5"
-public-api = "0.52"
-rustdoc-json = "0.9"
 
 [package.metadata.verus]
 verify = true
+
+[dev-dependencies]
+petgraph = "0.8"

@@ -1,41 +1,50 @@
-//! Reading a hub's bucket: whole scans collected or visited, in either order, in windows, and at
-//! scattered positions.
+//! Reading a hub's bucket whole: collected, visited, ascending by target, and resumed from a
+//! target.
 
 use crate::{LABEL, graph, seed_hub};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use core::num::NonZeroU32;
 use core::ops::ControlFlow;
-use lara_graph::{Cursor, Graph, Memory, Order, Position};
+use lara_graph::{Direction, Neighbors};
 
-/// 51 full scans of a 1024-edge hub bucket (ic-stable-lara `bench_l_s2_h_scn_d_1024`).
-pub(crate) fn scan_hub<M: Memory>(mut g: Graph<M>, degree: u32) -> BenchResult {
+/// 51 full scans of a hub's bucket, collected (ic-stable-lara `bench_l_s2_h_scn_d_1024`).
+fn scan_hub(degree: u32) -> BenchResult {
+    let mut g = graph();
     let (hub, _) = seed_hub(&mut g, degree);
-    let mut out = Vec::new();
+    let mut out = Neighbors::new();
     bench_fn(|| {
         for _ in 0..51 {
-            g.neighbors(hub, LABEL.outgoing(), &mut out)
-                .unwrap_or_else(|e| panic!("scan: {e}"));
+            g.neighbors_into(hub, LABEL, Direction::Out, &mut out);
             black_box(out.len());
         }
     })
 }
 
 /// The same scans through the visitor, counting edges without collecting them.
-pub(crate) fn visit_hub<M: Memory>(g: Graph<M>, degree: u32) -> BenchResult {
-    visit_hub_in(g, degree, Order::Ascending)
-}
-
-fn visit_hub_in<M: Memory>(mut g: Graph<M>, degree: u32, order: Order) -> BenchResult {
+fn visit_hub(degree: u32) -> BenchResult {
+    let mut g = graph();
     let (hub, _) = seed_hub(&mut g, degree);
     bench_fn(|| {
         for _ in 0..51 {
             let mut count = 0u32;
-            g.visit_neighbors(hub, LABEL.outgoing(), order, |_| {
+            g.visit(hub, LABEL, Direction::Out, |_| count += 1);
+            black_box(count);
+        }
+    })
+}
+
+/// The same scans in ascending target order, as Gleaph reads (edge ids rank parallel edges).
+fn ascend_hub(degree: u32) -> BenchResult {
+    let mut g = graph();
+    let (hub, leaves) = seed_hub(&mut g, degree);
+    let from = leaves.first().copied().unwrap_or(hub);
+    bench_fn(|| {
+        for _ in 0..51 {
+            let mut count = 0u32;
+            black_box(g.visit_ascending(hub, LABEL, Direction::Out, from, |_, _| {
                 count += 1;
                 ControlFlow::<()>::Continue(())
-            })
-            .unwrap_or_else(|e| panic!("visit: {e}"));
+            }));
             black_box(count);
         }
     })
@@ -43,94 +52,47 @@ fn visit_hub_in<M: Memory>(mut g: Graph<M>, degree: u32, order: Order) -> BenchR
 
 #[bench(raw)]
 fn hub_visit_1024() -> BenchResult {
-    visit_hub(graph(), 1024)
+    visit_hub(1024)
 }
 
 #[bench(raw)]
 fn hub_visit_65536() -> BenchResult {
-    visit_hub(graph(), 65536)
-}
-
-#[bench(raw)]
-fn hub_visit_descending_65536() -> BenchResult {
-    visit_hub_in(graph(), 65536, Order::Descending)
-}
-
-/// A whole 65536-edge hub read in windows of 256 positions, newest first.
-#[bench(raw)]
-fn hub_windows_descending_65536() -> BenchResult {
-    let mut g = graph();
-    let (hub, _) = seed_hub(&mut g, 65536);
-    let span = NonZeroU32::new(256).unwrap_or(NonZeroU32::MIN);
-    bench_fn(|| {
-        let mut cursor = Some(Cursor::first(Order::Descending, span));
-        let mut count = 0u32;
-        while let Some(at) = cursor {
-            cursor = g
-                .visit_window(hub, LABEL.outgoing(), at, |_| count += 1)
-                .unwrap_or_else(|e| panic!("window: {e}"));
-        }
-        black_box(count);
-    })
-}
-
-/// 256 scattered positions of a 65536-edge hub read in one call.
-#[bench(raw)]
-fn hub_targets_at_256_of_65536() -> BenchResult {
-    let mut g = graph();
-    let (hub, _) = seed_hub(&mut g, 65536);
-    let positions: Vec<Position> = (0..256u32)
-        .map(|i| Position::new(i * 251 % 65536))
-        .collect();
-    let mut out = Vec::new();
-    bench_fn(|| {
-        g.neighbors_at(hub, LABEL.outgoing(), &positions, &mut out)
-            .unwrap_or_else(|e| panic!("targets: {e}"));
-        black_box(out.len());
-    })
+    visit_hub(65536)
 }
 
 #[bench(raw)]
 fn hub_scan_1024() -> BenchResult {
-    scan_hub(graph(), 1024)
+    scan_hub(1024)
 }
 
 #[bench(raw)]
 fn hub_scan_65536() -> BenchResult {
-    scan_hub(graph(), 65536)
+    scan_hub(65536)
 }
 
-/// GQL `OFFSET 60000` over a hub of 65536 edges: where the 60,001st edge is, from the page index's
-/// live counts, against counting edges up to it.
 #[bench(raw)]
-fn offset_60000_of_hub_65536() -> BenchResult {
-    let mut g = graph();
-    let (hub, _) = seed_hub(&mut g, 65536);
-    bench_fn(|| {
-        black_box(
-            g.nth_position(hub, LABEL.outgoing(), Order::Ascending, 60_000)
-                .unwrap_or_else(|e| panic!("offset: {e}")),
-        )
-    })
+fn hub_ascending_1024() -> BenchResult {
+    ascend_hub(1024)
 }
 
-/// The same `OFFSET 60000`, counting edges through `visit_neighbors`.
 #[bench(raw)]
-fn offset_60000_of_hub_65536_counted() -> BenchResult {
+fn hub_ascending_65536() -> BenchResult {
+    ascend_hub(65536)
+}
+
+/// GQL `OFFSET 60000`-style paging over a hub of 65536 edges: the last 5536 edges, resumed from
+/// the 60,001st target.
+#[bench(raw)]
+fn ascending_from_60000_of_hub_65536() -> BenchResult {
     let mut g = graph();
-    let (hub, _) = seed_hub(&mut g, 65536);
+    let (hub, leaves) = seed_hub(&mut g, 65536);
+    let from = leaves.get(60_000).copied().unwrap_or(hub);
     bench_fn(|| {
-        let mut left = 60_000u32;
-        black_box(
-            g.visit_neighbors(hub, LABEL.outgoing(), Order::Ascending, |e| {
-                if left == 0 {
-                    ControlFlow::Break(e.position())
-                } else {
-                    left -= 1;
-                    ControlFlow::Continue(())
-                }
-            })
-            .unwrap_or_else(|e| panic!("offset: {e}")),
-        )
+        let mut count = 0u32;
+        black_box(g.visit_ascending(hub, LABEL, Direction::Out, from, |_, _| {
+            count += 1;
+            ControlFlow::<()>::Continue(())
+        }));
+        black_box(count)
     })
 }

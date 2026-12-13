@@ -9,11 +9,9 @@ use alloc::collections::{BinaryHeap, VecDeque};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::cmp::Reverse;
 use core::hint::black_box;
-use core::ops::ControlFlow;
-use lara_graph::{Edge, Graph, Memory, NodeId, Order, Placement, Width};
+use lara_graph::{Direction, Graph, Memory, NodeId, Width};
 
 const SIDE: u32 = 32;
-const OUT: lara_graph::Adjacency = LABEL.outgoing();
 
 /// A `SIDE` × `SIDE` grid with an edge each way between neighbours, weighted 1..=100 by a fixed
 /// sequence; returns the nodes in row-major order.
@@ -47,12 +45,8 @@ fn grid<M: Memory>(g: &mut Graph<M>) -> Vec<NodeId> {
         .collect();
     for (from, to) in links {
         let w = weight().to_le_bytes();
-        g.add_edge(
-            Edge::directed(from, LABEL, to)
-                .value(&w)
-                .placement(Placement::Append),
-        )
-        .unwrap_or_else(|e| panic!("insert: {e}"));
+        g.add_edge_with(from, LABEL, to, &w)
+            .unwrap_or_else(|e| panic!("insert: {e}"));
     }
     all
 }
@@ -77,20 +71,18 @@ fn dijkstra<M: Memory>(g: &Graph<M>, all: &[NodeId], source: NodeId) -> u64 {
         if dist.get(slot(v)).is_some_and(|&best| d > best) {
             continue;
         }
-        g.visit_neighbors_with_values(v, OUT, Order::Ascending, |e, value| {
+        g.visit_values(v, LABEL, Direction::Out, |to, value| {
             let w = value
                 .first_chunk::<8>()
                 .map_or(u64::MAX, |bytes| u64::from_le_bytes(*bytes));
             let next = d.saturating_add(w);
-            if let Some(best) = dist.get_mut(slot(e.node()))
+            if let Some(best) = dist.get_mut(slot(to))
                 && next < *best
             {
                 *best = next;
-                queue.push(Reverse((next, e.node().index())));
+                queue.push(Reverse((next, to.index())));
             }
-            ControlFlow::<()>::Continue(())
-        })
-        .unwrap_or_else(|e| panic!("visit: {e}"));
+        });
     }
     dist.iter().filter(|&&d| d != u64::MAX).sum()
 }
@@ -105,16 +97,14 @@ fn bfs<M: Memory>(g: &Graph<M>, all: &[NodeId], source: NodeId) -> u32 {
     let mut reached = 0;
     while let Some(v) = queue.pop_front() {
         reached += 1;
-        g.visit_neighbors(v, OUT, Order::Ascending, |e| {
-            if let Some(s) = seen.get_mut(slot(e.node()))
+        g.visit(v, LABEL, Direction::Out, |to| {
+            if let Some(s) = seen.get_mut(slot(to))
                 && !*s
             {
                 *s = true;
-                queue.push_back(e.node());
+                queue.push_back(to);
             }
-            ControlFlow::<()>::Continue(())
-        })
-        .unwrap_or_else(|e| panic!("visit: {e}"));
+        });
     }
     reached
 }

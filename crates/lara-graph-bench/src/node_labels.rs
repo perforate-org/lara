@@ -1,11 +1,11 @@
 //! Node labels: a far node's label checked during an expansion, as `(a)-[]->(b:L)` does for
-//! every neighbour, one node at a time.
+//! every neighbour, labels set, and a label's nodes scanned.
 
 use crate::{LABEL, directed, graph, node, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use core::ops::ControlFlow;
-use lara_graph::{Graph, Memory, NodeId, NodeLabel, Order};
+use lara_graph::{Direction, Graph, Memory, NodeId, NodeLabel};
 
 /// `n` nodes, each labelled with `per_node` labels from a pool of 16, the one checked among them
 /// for every other node.
@@ -42,20 +42,6 @@ fn has_node_label_1024() -> BenchResult {
     bench_fn(|| black_box(check_each(&g, &all)))
 }
 
-/// The 1024 checks of `has_node_label_1024` as one batch: eight cells read at once.
-#[bench(raw)]
-fn has_node_label_1024_batched() -> BenchResult {
-    let mut g = graph();
-    let all = labelled(&mut g, 1024, 1);
-    bench_fn(|| {
-        let mut has = Vec::new();
-        g.read_batch()
-            .has_node_label_each(&all, NodeLabel::new(0), &mut has)
-            .unwrap_or_else(|e| panic!("labels: {e}"));
-        black_box(has.iter().filter(|&&h| h).count())
-    })
-}
-
 /// 1024 label checks on nodes with eight labels each: a binary search of a spilled set.
 #[bench(raw)]
 fn has_node_label_spilled_1024() -> BenchResult {
@@ -76,15 +62,13 @@ fn expand_label_filter_1024() -> BenchResult {
     }
     bench_fn(|| {
         let mut kept = 0u32;
-        g.visit_neighbors(hub, LABEL.outgoing(), Order::Ascending, |e| {
-            if g.has_node_label(e.node(), NodeLabel::new(0))
+        g.visit(hub, LABEL, Direction::Out, |b| {
+            if g.has_node_label(b, NodeLabel::new(0))
                 .unwrap_or_else(|err| panic!("label: {err}"))
             {
                 kept += 1;
             }
-            ControlFlow::<()>::Continue(())
-        })
-        .unwrap_or_else(|e| panic!("visit: {e}"));
+        });
         black_box(kept)
     })
 }
@@ -128,10 +112,10 @@ fn scan_fixture<M: Memory>(g: &mut Graph<M>, rare: u32) {
 
 fn scan(g: &Graph<impl Memory>, label: NodeLabel) -> u32 {
     let mut n = 0;
-    g.visit_nodes_with_label(label, None, |_| {
+    black_box(g.visit_nodes_with_label(label, None, |_| {
         n += 1;
         ControlFlow::<()>::Continue(())
-    });
+    }));
     n
 }
 

@@ -1,20 +1,19 @@
 //! Node columns: 8-byte values (big-endian, close together, as timestamps are) written in id
-//! order or scattered, overwritten in place, filled, read one at a time, visited, and visited by
-//! a range of values.
+//! order or scattered, overwritten in place, read one at a time, visited, and visited by a range
+//! of values.
 
 use crate::{Bench, graph, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use core::ops::{Bound, ControlFlow};
-use lara_graph::{Column, NodeId, Width};
+use core::ops::ControlFlow;
+use lara_graph::{Column, NodeId};
 
 const COLUMN: Column = Column::new(0);
 
 /// A graph of `n` nodes with an 8-byte column declared.
 fn columned(n: u32) -> (Bench, Vec<NodeId>) {
     let mut g = graph();
-    let width = Width::new(8).unwrap_or_else(|| panic!("width"));
-    g.declare_column(COLUMN, width)
+    g.declare_column(COLUMN, 8)
         .unwrap_or_else(|e| panic!("declare: {e}"));
     let ids = nodes(&mut g, n);
     (g, ids)
@@ -44,6 +43,13 @@ fn set_all(g: &mut Bench, ids: &[NodeId]) {
     }
 }
 
+/// A graph of `n` nodes whose column holds every node's stamp.
+fn filled(n: u32) -> (Bench, Vec<NodeId>) {
+    let (mut g, ids) = columned(n);
+    set_all(&mut g, &ids);
+    (g, ids)
+}
+
 /// 4096 values written in id order: each appended to its block.
 #[bench(raw)]
 fn column_set_in_order_4096() -> BenchResult {
@@ -51,8 +57,7 @@ fn column_set_in_order_4096() -> BenchResult {
     bench_fn(|| set_all(&mut g, &ids))
 }
 
-/// 4096 values written in a scattered order: most land inside their block, which is stored
-/// anew.
+/// 4096 values written in a scattered order.
 #[bench(raw)]
 fn column_set_scattered_4096() -> BenchResult {
     let (mut g, ids) = columned(4096);
@@ -60,11 +65,10 @@ fn column_set_scattered_4096() -> BenchResult {
     bench_fn(|| set_all(&mut g, &order))
 }
 
-/// 4096 values overwritten with values their blocks hold in place.
+/// 4096 values overwritten in a scattered order.
 #[bench(raw)]
 fn column_overwrite_4096() -> BenchResult {
-    let (mut g, ids) = columned(4096);
-    set_all(&mut g, &ids);
+    let (mut g, ids) = filled(4096);
     let order = scattered(&ids);
     bench_fn(|| {
         for &v in &order {
@@ -75,21 +79,10 @@ fn column_overwrite_4096() -> BenchResult {
     })
 }
 
-/// One value given to 65,536 nodes at once, as a declared default.
-#[bench(raw)]
-fn column_fill_65536() -> BenchResult {
-    let (mut g, ids) = columned(65_536);
-    bench_fn(|| {
-        g.fill_node_values(COLUMN, &ids, &7u64.to_be_bytes())
-            .unwrap_or_else(|e| panic!("fill: {e}"));
-    })
-}
-
 /// 4096 values read one at a time, in a scattered order.
 #[bench(raw)]
 fn column_read_4096() -> BenchResult {
-    let (mut g, ids) = columned(4096);
-    set_all(&mut g, &ids);
+    let (g, ids) = filled(4096);
     let order = scattered(&ids);
     bench_fn(|| {
         let mut out = [0u8; 8];
@@ -102,44 +95,10 @@ fn column_read_4096() -> BenchResult {
     })
 }
 
-/// Reads `order`'s values by one batch read.
-fn read_batched(g: &Bench, order: &[NodeId]) {
-    let mut sum = 0u64;
-    g.read_batch()
-        .node_values_each(COLUMN, order, |_, value| {
-            sum = sum.wrapping_add(u64::from(value.last().copied().unwrap_or(0)));
-            ControlFlow::<()>::Continue(())
-        })
-        .unwrap_or_else(|e| panic!("read: {e}"));
-    black_box(sum);
-}
-
-/// The same 4096 values read in the same scattered order by one batch read: each block's cell
-/// and bitmap are read once.
-#[bench(raw)]
-fn column_read_batched_4096() -> BenchResult {
-    let (mut g, ids) = columned(4096);
-    set_all(&mut g, &ids);
-    let order = scattered(&ids);
-    bench_fn(|| read_batched(&g, &order))
-}
-
-/// 4096 of 65,536 values (every sixteenth node) read by one batch read in a scattered order:
-/// 32 of a block's 512, too few to decode the block, so each is read alone.
-#[bench(raw)]
-fn column_read_batched_sparse_4096() -> BenchResult {
-    let (mut g, ids) = columned(65_536);
-    set_all(&mut g, &ids);
-    let picked: Vec<NodeId> = ids.iter().copied().step_by(16).collect();
-    let order = scattered(&picked);
-    bench_fn(|| read_batched(&g, &order))
-}
-
 /// 65,536 values visited in id order.
 #[bench(raw)]
 fn column_visit_65536() -> BenchResult {
-    let (mut g, ids) = columned(65_536);
-    set_all(&mut g, &ids);
+    let (g, _) = filled(65_536);
     bench_fn(|| {
         let mut sum = 0u64;
         g.visit_node_values(COLUMN, None, |_, value| {
@@ -155,21 +114,15 @@ fn column_visit_65536() -> BenchResult {
 /// largest value leave them out are skipped.
 #[bench(raw)]
 fn column_visit_range_65536() -> BenchResult {
-    let (mut g, ids) = columned(65_536);
-    set_all(&mut g, &ids);
+    let (g, _) = filled(65_536);
     let low = stamp(NodeId::new(30_000));
     let high = stamp(NodeId::new(30_654));
     bench_fn(|| {
         let mut count = 0u32;
-        g.visit_node_values_in(
-            COLUMN,
-            None,
-            (Bound::Included(&low), Bound::Included(&high)),
-            |_, _| {
-                count += 1;
-                ControlFlow::<()>::Continue(())
-            },
-        )
+        g.visit_node_values_in(COLUMN, None, (&low, &high), |_, _| {
+            count += 1;
+            ControlFlow::<()>::Continue(())
+        })
         .unwrap_or_else(|e| panic!("visit: {e}"));
         assert_eq!(black_box(count), 655);
     })

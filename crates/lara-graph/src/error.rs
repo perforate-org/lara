@@ -1,180 +1,167 @@
-//! The errors a graph's operations return.
+//! Errors.
 
-#[cfg(doc)]
-use crate::graph::Graph;
-use crate::id::{Adjacency, Column, EdgeLabel, NodeId, NodeState, Width};
-use crate::store::memory::{GrowFailed, WriteError};
-use crate::store::units::Overflow;
 use core::fmt;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
-/// An operation failed; the graph is unchanged.
+/// Why a write changed nothing.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
-    /// A memory could not grow.
+    /// The memory could not grow by the pages the write needed.
     OutOfMemory(GrowFailed),
-    /// The graph outgrew its address space or a bucket outgrew 2^32 positions.
+    /// The write needed pages past the last a page id can name (16 TiB).
     AddressSpaceExhausted,
-    /// The node was never added.
-    UnknownNode(NodeId),
-    /// The node's label bucket list is full: it holds at least 86,870 `(label, direction)`
-    /// buckets, and up to 174,251 when its pages are full.
-    TooManyLabelBuckets(NodeId),
-    /// The node is being deleted ([`Graph::begin_delete`]) and takes no new edges.
-    Deleting(NodeId),
-    /// [`Graph::delete_step`] on a node that is not being deleted.
-    NotDeleting(NodeId),
-    /// The node was deleted ([`Graph::begin_delete`]); ids are never reused.
-    Deleted(NodeId),
-    /// [`Graph::bulk_load`] was called on a graph that already holds edges.
+    /// Every node id is taken.
+    NodeIdsExhausted,
+    /// A node named is not in the graph.
+    UnknownNode,
+    /// An edge's end is being deleted.
+    Deleting,
+    /// A node named is deleted.
+    Deleted,
+    /// A node was not being deleted ([`crate::Graph::begin_delete`]).
+    NotDeleting,
+    /// A value is not as wide as its label declares.
+    WrongWidth,
+    /// A node has buckets of as many keys (label and direction) as it can.
+    TooManyKeys,
+    /// A bucket can grow no more: it holds `u32::MAX` edges, or its hub's top over roots is full.
+    BucketFull,
+    /// A node would have more labels than it keeps: 2047.
+    TooManyLabels,
+    /// A label's width cannot change: edges of it were added.
+    LabelInUse,
+    /// The graph's bytes are not what it wrote.
+    Corrupt,
+    /// A node already has a bucket the load would fill: a bucket of the label in the direction.
     NotEmpty,
-    /// The bucket's values are in an older version of their label's layout
-    /// ([`Graph::change_width`]): [`Graph::migrate_values`] brings them to the current one before
-    /// they take writes.
-    StaleValues {
-        /// The bucket's node.
-        node: NodeId,
-        /// Its label and direction.
-        adjacency: Adjacency,
-    },
-    /// The node is a proxy ([`Graph::add_proxy`]), which takes no part in this: proxies have no
-    /// labels, no edge joins two of them, and a bulk load places none.
-    Proxy(NodeId),
-    /// [`Graph::add_proxies`] on a graph given no proxies memory ([`crate::Memories::proxies`]).
-    NoProxiesMemory,
-    /// The label already has a different width ([`Graph::declare_width`]).
-    WidthConflict {
-        /// The label.
-        label: EdgeLabel,
-        /// Its width.
-        declared: Width,
-    },
-    /// A value's length is not its label's width (empty for a label without one).
-    WrongValueLength {
-        /// The label.
-        label: EdgeLabel,
-        /// The label's width, if it declares one.
-        expected: Option<Width>,
-        /// The value's length.
-        actual: usize,
-    },
-    /// The column was never declared ([`Graph::declare_column`]), or was dropped.
-    UndeclaredColumn(Column),
-    /// The column already has a different width ([`Graph::declare_column`]).
-    ColumnWidthConflict {
-        /// The column.
-        column: Column,
-        /// Its width.
-        declared: Width,
-    },
-    /// A value's length is not its column's width.
-    WrongColumnValueLength {
-        /// The column.
-        column: Column,
-        /// The column's width.
-        expected: Width,
-        /// The value's length.
-        actual: usize,
-    },
+    /// A column named was not declared ([`crate::Graph::declare_column`]).
+    UndeclaredColumn,
+    /// A column is declared with another width.
+    ColumnWidthConflict,
 }
 
-/// A batch operation failed at `index`, with whether earlier elements were applied.
-///
-/// Only `add_edges` returns [`Self::PartiallyApplied`]; `set_edge_values`, `remove_edges` and
-/// `begin_delete_many` restore or avoid earlier changes on error. On the Internet Computer, a
-/// canister can trap on [`Self::PartiallyApplied`] to make the update call all-or-none; the IC
-/// discards the call's state changes when the call traps.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BatchError {
-    /// Nothing before `index` was applied; the graph is unchanged.
-    Unchanged {
-        /// The failing element.
-        index: usize,
-        /// The failure itself.
-        error: Error,
-    },
-    /// Elements before `index` were applied; `index` itself is all-or-none.
-    PartiallyApplied {
-        /// The failing element.
-        index: usize,
-        /// The failure itself.
-        error: Error,
-    },
+/// Why [`crate::Graph::add_edges`] stopped: the edge at `index` failed with `error`, and the
+/// edges before it were added.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchError {
+    index: usize,
+    error: Error,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl BatchError {
-    pub(crate) const fn unchanged(index: usize, error: Error) -> Self {
-        Self::Unchanged { index, error }
+    /// The edge at `index` failed with `error`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.spec_index() == index,
+            r.spec_error() == error,
+    ))]
+    pub(crate) const fn new(index: usize, error: Error) -> Self {
+        Self { index, error }
     }
 
-    pub(crate) const fn after_prefix(index: usize, error: Error) -> Self {
-        if index == 0 {
-            Self::Unchanged { index, error }
-        } else {
-            Self::PartiallyApplied { index, error }
-        }
-    }
-
-    /// Where in the batch the failure happened.
+    /// The index of the edge that failed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_index(),
+    ))]
     #[must_use]
     pub const fn index(&self) -> usize {
-        match *self {
-            Self::Unchanged { index, .. } | Self::PartiallyApplied { index, .. } => index,
-        }
+        self.index
     }
 
-    /// The failure itself.
+    /// Why it failed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.spec_error(),
+    ))]
     #[must_use]
-    pub const fn error(&self) -> &Error {
-        match self {
-            Self::Unchanged { error, .. } | Self::PartiallyApplied { error, .. } => error,
-        }
-    }
-
-    /// The failure itself, without the batch position.
-    #[must_use]
-    pub const fn into_error(self) -> Error {
-        match self {
-            Self::Unchanged { error, .. } | Self::PartiallyApplied { error, .. } => error,
-        }
+    pub const fn error(&self) -> Error {
+        self.error
     }
 }
 
-impl fmt::Display for BatchError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = match self {
-            Self::Unchanged { .. } => "nothing applied",
-            Self::PartiallyApplied { .. } => "earlier elements applied",
-        };
-        write!(
-            f,
-            "batch element {}: {} ({state})",
-            self.index(),
-            self.error()
-        )
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl BatchError {
+    /// The index of the edge that failed.
+    pub closed spec fn spec_index(self) -> usize {
+        self.index
+    }
+
+    /// Why it failed.
+    pub closed spec fn spec_error(self) -> Error {
+        self.error
     }
 }
 
-/// A graph could not be made or opened ([`Graph::try_format`], [`Graph::try_load`],
-/// [`Graph::try_init`]).
+} // verus!
+
+/// Why a memory could not be opened as a graph.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InitError {
-    /// A memory could not grow.
-    OutOfMemory(GrowFailed),
-    /// The memories do not hold a graph.
+#[non_exhaustive]
+pub enum OpenError {
+    /// The memory does not start with a graph's header.
     NotAGraph,
-    /// The graph was written by an unsupported layout version.
+    /// The header's fields contradict each other or the memory's size.
+    Corrupt,
+    /// The memory holds a graph of another layout version, the one given.
     UnsupportedVersion(u8),
-    /// The graph's node records are not of the [`Layout`](crate::Layout) asked for: the code
-    /// of the layout they are of (0 [`Compact`](crate::Compact), 1 [`Inline`](crate::Inline)),
-    /// or one no version knows.
-    UnsupportedLayout(u8),
+    /// [`crate::Graph::init`] found the memory empty and could not format it.
+    Format(Error),
 }
 
-impl From<WriteError> for Error {
-    fn from(error: WriteError) -> Self {
-        match error {
-            WriteError::Grow(grow) => Self::OutOfMemory(grow),
-            WriteError::Overflow(Overflow) => Self::AddressSpaceExhausted,
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAGraph => f.write_str("the memory does not hold a graph"),
+            Self::Corrupt => f.write_str("the graph's header is corrupt"),
+            Self::UnsupportedVersion(version) => {
+                write!(
+                    f,
+                    "the graph is of layout version {version}, which this library does not read"
+                )
+            }
+            Self::Format(error) => write!(f, "the empty memory could not be formatted: {error}"),
+        }
+    }
+}
+
+impl core::error::Error for OpenError {}
+
+/// Why [`crate::Graph::load`] or [`crate::Graph::read_from`] gave no graph.
+#[cfg(feature = "std")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum LoadError {
+    /// The bytes could not be read.
+    Io(std::io::Error),
+    /// The bytes are not a graph's.
+    Open(OpenError),
+}
+
+#[cfg(feature = "std")]
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "the graph could not be read: {error}"),
+            Self::Open(error) => write!(f, "the bytes read are no graph: {error}"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl core::error::Error for LoadError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Open(error) => Some(error),
         }
     }
 }
@@ -182,88 +169,67 @@ impl From<WriteError> for Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::OutOfMemory(grow) => write!(f, "out of memory: {grow}"),
-            Self::AddressSpaceExhausted => f.write_str("address space exhausted"),
-            Self::UnknownNode(v) => write!(f, "unknown node {}", v.index()),
-            Self::TooManyLabelBuckets(v) => {
-                write!(f, "node {} has too many label buckets", v.index())
-            }
-            Self::Deleting(v) => write!(f, "node {} is being deleted", v.index()),
-            Self::NotDeleting(v) => write!(f, "node {} is not being deleted", v.index()),
-            Self::Deleted(v) => write!(f, "node {} is deleted", v.index()),
-            Self::NotEmpty => f.write_str("the graph already holds edges"),
-            Self::Proxy(v) => write!(f, "node {} is a proxy", v.index()),
-            Self::NoProxiesMemory => f.write_str("the graph was given no proxies memory"),
-            Self::StaleValues { node, adjacency } => write!(
-                f,
-                "the {:?} values of label {} at node {} are in an older version",
-                adjacency.direction(),
-                adjacency.label().get(),
-                node.index()
-            ),
-            Self::WidthConflict { label, declared } => write!(
-                f,
-                "label {} already has width {}",
-                label.get(),
-                declared.get()
-            ),
-            Self::WrongValueLength {
-                label,
-                expected,
-                actual,
-            } => write!(
-                f,
-                "label {} takes {}-byte values, not {actual}",
-                label.get(),
-                expected.map_or(0, Width::get)
-            ),
-            Self::UndeclaredColumn(column) => {
-                write!(f, "column {} is not declared", column.get())
-            }
-            Self::ColumnWidthConflict { column, declared } => write!(
-                f,
-                "column {} already has width {}",
-                column.get(),
-                declared.get()
-            ),
-            Self::WrongColumnValueLength {
-                column,
-                expected,
-                actual,
-            } => write!(
-                f,
-                "column {} takes {}-byte values, not {actual}",
-                column.get(),
-                expected.get()
-            ),
-        }
-    }
-}
-
-impl fmt::Display for InitError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::OutOfMemory(grow) => write!(f, "out of memory: {grow}"),
-            Self::NotAGraph => f.write_str("the memories do not hold a graph"),
-            Self::UnsupportedVersion(v) => write!(f, "unsupported layout version {v}"),
-            Self::UnsupportedLayout(code) => {
-                write!(f, "node records of another layout (code {code})")
-            }
-        }
-    }
-}
-
-impl Error {
-    /// `Ok` for a live node `v` in `state`; otherwise the error an edge to it fails with.
-    pub(crate) const fn unless_live(state: NodeState, v: NodeId) -> Result<(), Self> {
-        match state {
-            NodeState::Live => Ok(()),
-            NodeState::Deleting => Err(Self::Deleting(v)),
-            NodeState::Deleted => Err(Self::Deleted(v)),
+            Self::OutOfMemory(failed) => write!(f, "the memory could not grow: {failed}"),
+            Self::AddressSpaceExhausted => f.write_str("the store's page ids are exhausted"),
+            Self::NodeIdsExhausted => f.write_str("every node id is taken"),
+            Self::UnknownNode => f.write_str("a node is not in the graph"),
+            Self::Deleting => f.write_str("an edge's end is being deleted"),
+            Self::Deleted => f.write_str("a node is deleted"),
+            Self::NotDeleting => f.write_str("a node is not being deleted"),
+            Self::WrongWidth => f.write_str("a value is not as wide as its label declares"),
+            Self::TooManyKeys => f.write_str("a node has as many buckets as it can"),
+            Self::BucketFull => f.write_str("a bucket can grow no more"),
+            Self::TooManyLabels => f.write_str("a node would have more than 2047 labels"),
+            Self::LabelInUse => f.write_str("edges of the label were added with another width"),
+            Self::Corrupt => f.write_str("the graph's bytes are not what it wrote"),
+            Self::NotEmpty => f.write_str("a node already has edges of a label the load adds"),
+            Self::UndeclaredColumn => f.write_str("a column is not declared"),
+            Self::ColumnWidthConflict => f.write_str("a column is declared with another width"),
         }
     }
 }
 
 impl core::error::Error for Error {}
-impl core::error::Error for BatchError {}
-impl core::error::Error for InitError {}
+
+/// A backend could not grow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub struct GrowFailed {
+    current_pages: u64,
+    requested_pages: u64,
+}
+
+impl GrowFailed {
+    /// Reports a failed request for `requested_pages` more pages on a backend of `current_pages`.
+    #[must_use]
+    pub const fn new(current_pages: u64, requested_pages: u64) -> Self {
+        Self {
+            current_pages,
+            requested_pages,
+        }
+    }
+
+    /// Size of the backend, in pages, when growth failed.
+    #[must_use]
+    pub const fn current_pages(&self) -> u64 {
+        self.current_pages
+    }
+
+    /// Pages the failed request asked for.
+    #[must_use]
+    pub const fn requested_pages(&self) -> u64 {
+        self.requested_pages
+    }
+}
+
+impl fmt::Display for GrowFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "memory could not grow by {} pages from {} pages",
+            self.requested_pages, self.current_pages
+        )
+    }
+}
+
+impl core::error::Error for GrowFailed {}
