@@ -1,6 +1,7 @@
 //! Sorting the halves of the edges to load: halves already in order stay as they are; others
-//! sort by stable counting passes on the other end, the key's rank and then the node (an LSD radix
-//! sort), each pass a read and a write of every half, whatever their order.
+//! spread by the high bits of their node into groups that fit in the cache (an MSD radix pass),
+//! and each group then sorts by stable counting passes on the other end, the key's rank and the
+//! node (an LSD radix sort), 11 bits at a time.
 
 mod spread;
 
@@ -9,14 +10,18 @@ use super::Half;
 use super::*;
 use crate::record::rank;
 use alloc::vec::Vec;
-use spread::{Digit, Field, Part, spread, top_of};
+use spread::{Digit, Field, Part, same, spread, top_of};
 
-/// The most values a pass counts by its whole value, past one per two halves.
+/// The most values a pass counts by: 11 bits.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const FEW: usize = 1 << 16;
+const FEW: usize = 1 << 11;
+
+/// The most values two passes count by: 22 bits.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const WIDE: usize = 1 << 22;
 
 /// `halves` in order: by node, the rank of the key, then the other end; none if sorting did not
-/// put them in order, which it does. The order of the passes is checked, not proved: what is
+/// put them in order, which it does. The order the passes make is checked, not proved: what is
 /// proved is that they keep the halves.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -28,24 +33,183 @@ pub(super) fn sorted_halves(halves: Vec<Half<'_>>) -> Option<Vec<Half<'_>>> {
     if bounds.len() <= 2 {
         return Some(halves);
     }
-    let mut from = halves;
-    let mut to = Vec::with_capacity(from.len());
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost all = from@;
+    let node = Digit {
+        field: Field::Node,
+        part: Part::Whole,
+    };
+    let top = top_of(&halves, node)?;
+    let mut shift: u32 = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            shift <= 21,
+        decreases 21 - shift,
+    ))]
+    while shift < 21 && (top >> shift) > FEW {
+        shift += 1;
     }
-    sort_by(&mut from, &mut to, Field::Other)?;
-    sort_by(&mut from, &mut to, Field::Rank)?;
-    sort_by(&mut from, &mut to, Field::Node)?;
-    if in_order_all(&from) {
-        Some(from)
+    let coarse = Digit {
+        field: Field::Node,
+        part: Part::Above(shift),
+    };
+    let groups = top_of(&halves, coarse)?;
+    let mut grouped = Vec::new();
+    let ends = spread(&halves, coarse, groups, &mut grouped);
+    let mut a = halves;
+    let mut b = Vec::new();
+    sort_groups(&mut grouped, &ends, &mut a, &mut b)?;
+    if in_order_all(&grouped) {
+        Some(grouped)
     } else {
         None
     }
 }
 
+/// `halves` with each group of them, which ends at the next of `ends`, sorted in place, `a` and
+/// `b` buffers.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r is Some ==> final(halves)@.to_multiset() == old(halves)@.to_multiset(),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+fn sort_groups<'a>(
+    halves: &mut Vec<Half<'a>>,
+    ends: &[usize],
+    a: &mut Vec<Half<'a>>,
+    b: &mut Vec<Half<'a>>,
+) -> Option<()> {
+    let mut lo: usize = 0;
+    let mut g: usize = 0;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost all = halves@;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            g <= ends@.len(),
+            lo <= halves@.len(),
+            halves@.to_multiset() == all.to_multiset(),
+        decreases ends@.len() - g,
+    ))]
+    while g < ends.len() {
+        let hi = ends[g];
+        if hi < lo || hi > halves.len() {
+            return None;
+        }
+        if hi - lo > 1 {
+            take(halves, (lo, hi), a);
+            sort_group(a, b)?;
+            put(halves, (lo, hi), a);
+        }
+        lo = hi;
+        g += 1;
+    }
+    Some(())
+}
+
+/// `a` sorted stably by the node, the key's rank and the other end, `b` a buffer.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r is Some ==> final(a)@.to_multiset() == old(a)@.to_multiset(),
+))]
+fn sort_group<'a>(a: &mut Vec<Half<'a>>, b: &mut Vec<Half<'a>>) -> Option<()> {
+    sort_by(a, b, Field::Other)?;
+    sort_by(a, b, Field::Rank)?;
+    sort_by(a, b, Field::Node)
+}
+
+/// Sets `to` to the halves of `from` from `run.0` up to `run.1`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        run.0 <= run.1 <= from@.len(),
+    ensures
+        final(to)@ == from@.subrange(run.0 as int, run.1 as int),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+fn take<'a>(from: &[Half<'a>], run: (usize, usize), to: &mut Vec<Half<'a>>) {
+    let (lo, hi) = run;
+    to.clear();
+    let mut i = lo;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            lo <= i <= hi <= from@.len(),
+            to@ == from@.subrange(lo as int, i as int),
+        decreases hi - i,
+    ))]
+    while i < hi {
+        to.push(from[i]);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(from@.subrange(lo as int, i + 1) =~= from@.subrange(lo as int, i as int).push(from@[i as int]));
+        }
+        i += 1;
+    }
+}
+
+/// Puts the halves of `group`, as many as there are from `run.0` to `run.1`, in their place:
+/// `halves` keeps its halves when `group` has those it had there.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        run.0 <= run.1 <= old(halves)@.len(),
+        group@.to_multiset() == old(halves)@.subrange(run.0 as int, run.1 as int).to_multiset(),
+    ensures
+        final(halves)@.to_multiset() == old(halves)@.to_multiset(),
+        final(halves)@.len() == old(halves)@.len(),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+fn put<'a>(halves: &mut [Half<'a>], run: (usize, usize), group: &[Half<'a>]) {
+    let lo = run.0;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        let ghost was = halves@;
+        let ghost part = was.subrange(lo as int, run.1 as int);
+        assert(group@.len() == part.len()) by {
+            assert(group@.to_multiset().len() == part.to_multiset().len());
+        }
+    }
+    let mut k: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            lo <= run.1 <= was.len(),
+            group@.len() == run.1 - lo,
+            k <= group@.len(),
+            halves@.len() == was.len(),
+            halves@ == was.take(lo as int) + group@.take(k as int) + was.skip(lo + k),
+        decreases group@.len() - k,
+    ))]
+    while k < group.len() {
+        halves[lo + k] = group[k];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(halves@ =~= was.take(lo as int) + group@.take(k + 1) + was.skip(lo + k + 1));
+        }
+        k += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        broadcast use vstd::seq_lib::lemma_multiset_commutative;
+        broadcast use vstd::multiset::group_multiset_axioms;
+        assert(group@.take(k as int) =~= group@);
+        assert(was =~= was.take(lo as int) + part + was.skip(run.1 as int));
+        assert(halves@ =~= was.take(lo as int) + group@ + was.skip(run.1 as int));
+    }
+}
+
 /// `from` sorted stably by `field`, `to` a buffer: by the whole value in one pass when there are
-/// few enough values, else by its low and then its high 16 bits.
+/// few enough values, else 11 bits at a time, skipping bits every half shares.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
@@ -56,12 +220,9 @@ fn sort_by<'a>(from: &mut Vec<Half<'a>>, to: &mut Vec<Half<'a>>, field: Field) -
         field,
         part: Part::Whole,
     };
-    match top_of(from, whole) {
-        Some(top) if top <= FEW || top <= from.len() / 2 => {
-            spread(from, whole, top, to);
-            core::mem::swap(from, to);
-            return Some(());
-        }
+    let top = top_of(from, whole);
+    match top {
+        Some(top) if top <= FEW => return pass(from, to, whole),
         _ => {}
     }
     pass(
@@ -77,20 +238,35 @@ fn sort_by<'a>(from: &mut Vec<Half<'a>>, to: &mut Vec<Half<'a>>, field: Field) -
         to,
         Digit {
             field,
-            part: Part::High,
+            part: Part::Middle,
         },
-    )
+    )?;
+    match top {
+        Some(top) if top <= WIDE => Some(()),
+        _ => pass(
+            from,
+            to,
+            Digit {
+                field,
+                part: Part::High,
+            },
+        ),
+    }
 }
 
-/// `from` sorted stably by `digit`, `to` a buffer.
+/// `from` sorted stably by `digit`, `to` a buffer; left as it is when every half has the same
+/// value of it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r is Some ==> final(from)@.to_multiset() == old(from)@.to_multiset(),
 ))]
 fn pass<'a>(from: &mut Vec<Half<'a>>, to: &mut Vec<Half<'a>>, digit: Digit) -> Option<()> {
+    if same(from, digit) {
+        return Some(());
+    }
     let top = top_of(from, digit)?;
-    spread(from, digit, top, to);
+    let _ends = spread(from, digit, top, to);
     core::mem::swap(from, to);
     Some(())
 }

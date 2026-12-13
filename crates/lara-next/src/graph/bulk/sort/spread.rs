@@ -28,16 +28,20 @@ pub(super) enum Field {
 }
 
 /// The part of a field's value a pass counts by: the whole value when there are few enough of
-/// them to count, else its low and then its high 16 bits.
+/// them to count, else 11 bits at a time, so that the counts stay in the cache.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
 pub(super) enum Part {
     /// The whole value.
     Whole,
-    /// The low 16 bits.
+    /// Bits 0 to 10.
     Low,
-    /// The high 16 bits.
+    /// Bits 11 to 21.
+    Middle,
+    /// Bits 22 to 31.
     High,
+    /// The bits from this one up (none past 31).
+    Above(u32),
 }
 
 /// What a pass spreads the halves by: a part of the value of a field.
@@ -67,8 +71,10 @@ pub(super) open spec fn value_of(h: Half<'_>, digit: Digit) -> int {
     let v = field_of(h, digit.field);
     match digit.part {
         Part::Whole => v as int,
-        Part::Low => (v & 0xffff) as int,
-        Part::High => (v >> 16u32) as int,
+        Part::Low => (v & 0x7ff) as int,
+        Part::Middle => ((v >> 11u32) & 0x7ff) as int,
+        Part::High => (v >> 22u32) as int,
+        Part::Above(shift) => if shift < 32 { (v >> shift) as int } else { 0 },
     }
 }
 
@@ -307,8 +313,16 @@ fn value(h: &Half<'_>, digit: Digit) -> usize {
     };
     let part = match digit.part {
         Part::Whole => v,
-        Part::Low => v & 0xffff,
-        Part::High => v >> 16u32,
+        Part::Low => v & 0x7ff,
+        Part::Middle => (v >> 11u32) & 0x7ff,
+        Part::High => v >> 22u32,
+        Part::Above(shift) => {
+            if shift < 32 {
+                v >> shift
+            } else {
+                0
+            }
+        }
     };
     part as usize
 }
@@ -345,7 +359,8 @@ pub(super) fn top_of(halves: &[Half<'_>], digit: Digit) -> Option<usize> {
 }
 
 /// The halves of `from` spread into `to` by the value of `digit`, each below `top`: a run per
-/// value, in ascending order of value, each in the order the halves come in.
+/// value, in ascending order of value, each in the order the halves come in. Returns where each
+/// run ends.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
@@ -355,18 +370,51 @@ pub(super) fn top_of(halves: &[Half<'_>], digit: Digit) -> Option<usize> {
         final(to)@.to_multiset() == from@.to_multiset(),
         final(to)@.len() == from@.len(),
 ))]
-pub(super) fn spread<'a>(from: &[Half<'a>], digit: Digit, top: usize, to: &mut Vec<Half<'a>>) {
+pub(super) fn spread<'a>(
+    from: &[Half<'a>],
+    digit: Digit,
+    top: usize,
+    to: &mut Vec<Half<'a>>,
+) -> Vec<usize> {
     to.clear();
     let Some(&first) = from.first() else {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(to@ =~= from@);
         }
-        return;
+        return Vec::new();
     };
     let mut start = starts(from, digit, top);
     to.resize(from.len(), first);
     scatter(from, digit, &mut start, to);
+    start
+}
+
+/// Whether every half of `halves` has the same value of `digit`, so that a pass by it would
+/// change nothing.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+pub(super) fn same(halves: &[Half<'_>], digit: Digit) -> bool {
+    let Some(first) = halves.first() else {
+        return true;
+    };
+    let v = value(first, digit);
+    let mut i = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            1 <= i,
+        decreases halves@.len() - i,
+    ))]
+    while i < halves.len() {
+        if value(&halves[i], digit) != v {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// Where the run of each value of `digit` below `top` starts in `from` spread by it, and the end
