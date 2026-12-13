@@ -58,7 +58,7 @@ pub(crate) const ROOT_FANOUT: u64 = 2;
 
 /// Root pages at most: the header names each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const ROOTS: u64 = 16;
+pub(crate) const ROOTS: u64 = 32;
 
 /// Nodes past which ids do not reach.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -411,7 +411,7 @@ impl Nodes {
     ))]
     #[expect(
         clippy::as_conversions,
-        reason = "Verus has no `u64::from(usize)`: at most 16, proved"
+        reason = "Verus has no `u64::from(usize)`: at most 32, proved"
     )]
     pub(crate) fn roots_left(&self) -> u64 {
         ROOTS - self.roots.len() as u64
@@ -469,7 +469,7 @@ impl Nodes {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         assert(or < ROOTS) by (nonlinear_arith)
-                            requires id == op * 128, op == ot * 1024, ot == or * 1024, id + want <= 0x800_0000, want >= 1, or <= 16;
+                            requires id == op * 128, op == ot * 1024, ot == or * 1024, id + want <= 0x800_0000, want >= 1, or <= 32;
                     }
                     self.add_root(bytes, header, pages);
                 }
@@ -550,7 +550,7 @@ impl Nodes {
     ))]
     #[expect(
         clippy::as_conversions,
-        reason = "Verus has no `u64::from(usize)`: at most 16, proved"
+        reason = "Verus has no `u64::from(usize)`: at most 32, proved"
     )]
     fn add_root<M: Memory>(
         &mut self,
