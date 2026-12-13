@@ -27,7 +27,11 @@ use alloc::vec::Vec;
         final(log)@ == old(log)@ + run_of(store, spot.at as int, spot.len as int),
         forall|t: NodeId| call_requires(*final(f), (t,)),
 ))]
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "called from two readers; left to itself LLVM stops inlining it and the caller's closure, which costs about a fifth on 2- and 3-hop reads"
+)]
+#[inline(always)]
 pub(super) fn visit_spot<M: Memory>(
     store: &Store<M>,
     spot: Spot,
@@ -65,7 +69,11 @@ pub(super) fn visit_spot<M: Memory>(
         final(log)@ == old(log)@ + neighbors::words(words@),
         forall|t: NodeId| call_requires(*final(f), (t,)),
 ))]
-#[inline]
+#[expect(
+    clippy::inline_always,
+    reason = "the per-target loop must take the caller's closure inline, as in visit_spot"
+)]
+#[inline(always)]
 fn visit_words(words: &[u8], f: &mut impl FnMut(NodeId)) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
