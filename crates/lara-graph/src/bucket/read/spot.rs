@@ -3,7 +3,7 @@
 
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::{BUFFER, Spot, TARGETS, Values, read_run};
+use super::{BUFFER, Chunk, Spot, TAIL_ROOM, TARGETS, Values, append_sorted, read_run};
 use crate::bucket::{Bucket, Tier};
 use crate::edge::NodeId;
 use crate::neighbors::Neighbors;
@@ -190,6 +190,63 @@ pub(super) fn array_spot<M: Memory>(
         at,
         len: usize::from(count),
     })
+}
+
+/// [`super::sorted_neighbors`] for an array, read whole into the read buffer with no cursor:
+/// its targets already ascend. Leaves a bucket of another tier, and `out`, alone, returning
+/// whether it read.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+    requires
+        store.wf(),
+        bucket.ok(store, node, width),
+        old(out)@.len() + bucket.edges_in(store, width).len() <= usize::MAX,
+    ensures
+        r == (bucket.head_of().tier is Array),
+        !r ==> final(out)@ == old(out)@,
+        r ==> final(out)@.len() == old(out)@.len() + bucket.edges_in(store, width).len(),
+        r ==> numbers(final(out)@).take(old(out)@.len() as int) == numbers(old(out)@),
+        r ==> ordered(numbers(final(out)@).skip(old(out)@.len() as int)),
+        r ==> numbers(final(out)@).skip(old(out)@.len() as int).to_multiset()
+            == targets(bucket.edges_in(store, width)).to_multiset(),
+))]
+pub(super) fn sorted_array<M: Memory>(
+    bucket: &Bucket,
+    store: &Store<M>,
+    buffer: &mut Vec<u8>,
+    out: &mut Vec<NodeId>,
+) -> bool {
+    let Tier::Array { count, at, .. } = bucket.head.tier else {
+        return false;
+    };
+    let n = usize::from(count);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        bucket.lemma_model(store, node, width);
+        let ghost w = width.size() as int;
+        lemma_arrays(store, bucket.head_of(), w, n as int);
+        let ghost edges = bucket_edges(store, *bucket, width);
+    }
+    if buffer.len() != BUFFER {
+        buffer.resize(BUFFER, 0);
+    }
+    read_run(store, (at, 0), n, Values::Skip, buffer);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_run_read(store, buffer@, arrays_of(bucket.head_of(), w), 0, n as int, w, Values::Skip);
+        lemma_whole_chunk(buffer@, edges, Values::Skip);
+        assert(chunk_targets(buffer@, n as int) =~= targets(edges));
+    }
+    let mut room = [(0_u32, 0_usize); TAIL_ROOM];
+    let mut spare = [(0_u32, 0_usize); TAIL_ROOM];
+    append_sorted(
+        out,
+        buffer.as_slice(),
+        Chunk { len: n, sorted: n },
+        &mut room,
+        &mut spare,
+    );
+    true
 }
 
 #[cfg(verus_keep_ghost)]

@@ -52,8 +52,7 @@ impl<M: Memory> Graph<M> {
             self.common_by_lookup((b, &y), (a, &x), label, direction, out);
             return;
         }
-        let mut xs = Vec::new();
-        let mut ys = Vec::new();
+        let (mut xs, mut ys) = self.buffer.take_lists();
         self.sorted_in(a, label, direction, &x, &mut xs);
         self.sorted_in(b, label, direction, &y, &mut ys);
         #[cfg(verus_keep_ghost)]
@@ -67,6 +66,7 @@ impl<M: Memory> Graph<M> {
             }
         }
         intersect(&xs, &ys, out);
+        self.buffer.put_lists((xs, ys));
     }
 
     /// [`Self::common_neighbors`] when the `big` node has many more edges than the `small` one,
@@ -95,7 +95,7 @@ impl<M: Memory> Graph<M> {
         direction: Direction,
         out: &mut Vec<NodeId>,
     ) {
-        let mut xs = Vec::new();
+        let (mut xs, ys) = self.buffer.take_lists();
         self.sorted_in(small.0, label, direction, small.1, &mut xs);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -115,6 +115,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(width));
         intersect_bucket(&xs, big.1, &self.store, out);
+        self.buffer.put_lists((xs, ys));
     }
 }
 

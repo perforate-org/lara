@@ -63,13 +63,14 @@ mod cursor;
 pub(crate) mod first;
 pub(crate) mod pick;
 pub(crate) mod picked;
+pub(crate) mod room;
 mod spot;
 #[cfg(verus_keep_ghost)]
 mod walk;
 
 #[cfg(verus_keep_ghost)]
-use spot::{_VERUS_VERIFIED_array_spot, _VERUS_VERIFIED_visit_spot};
-use spot::{append_spot, array_spot, visit_spot};
+use spot::{_VERUS_VERIFIED_array_spot, _VERUS_VERIFIED_sorted_array, _VERUS_VERIFIED_visit_spot};
+use spot::{append_spot, array_spot, sorted_array, visit_spot};
 
 /// Where a chunk's targets start in the read buffer, after a directory's entries.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -998,6 +999,12 @@ pub(crate) fn sorted_neighbors<M: Memory>(
         let ghost out0 = numbers(out@);
         let ghost base = out@.len() as int;
         bucket.lemma_model(store, node, width);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(node), Ghost(width));
+    let read = sorted_array(bucket, store, buffer, out);
+    if read {
+        return;
     }
     let mut room = [(0_u32, 0_usize); TAIL_ROOM];
     let mut spare = [(0_u32, 0_usize); TAIL_ROOM];
