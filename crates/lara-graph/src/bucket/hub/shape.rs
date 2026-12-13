@@ -617,6 +617,22 @@ pub(in crate::bucket) open spec fn fresh_off<M>(before: &Store<M>, p: int) -> bo
     &&& forall|a: nat| p <= a < p + PAGE ==> !#[trigger] before.owned().contains_key(a)
 }
 
+/// A byte of a page that is one of `old` or was free `before` is in `old` or was free.
+pub(in crate::bucket) proof fn lemma_old_or_fresh<M>(before: &Store<M>, old: Seq<int>, p: int, x: nat)
+    requires
+        page_start(p) <= x < page_end(p),
+        old.contains(p) || fresh_off(before, p),
+    ensures
+        in_pages(old, x as int) || !before.owned().contains_key(x),
+{
+    if old.contains(p) {
+        let j = choose|j: int| 0 <= j < old.len() && old[j] == p;
+        assert(page_start(old[j]) <= x < page_end(old[j]));
+    } else {
+        lemma_not_extent(p);
+    }
+}
+
 /// A page `before` held is kept in `mid` by [`fresh_page`].
 pub(in crate::bucket) proof fn lemma_fresh_kept<M>(mid: &Store<M>, before: &Store<M>, fresh: int, p: int)
     requires
@@ -855,13 +871,8 @@ proof fn lemma_grown_twice_at<M>(after: &Store<M>, mid: &Store<M>, before: &Stor
     assert(mid.owned().contains_key(a));
     if in_pages(p1, a as int) {
         let i = choose|i: int| 0 <= i < p1.len() && page_start(#[trigger] p1[i]) <= a < page_end(p1[i]);
-        if p0.contains(p1[i]) {
-            let k = choose|k: int| 0 <= k < p0.len() && p0[k] == p1[i];
-            assert(page_start(p0[k]) <= a < page_end(p0[k]));
-        } else {
-            assert(fresh_off(before, p1[i]));
-            lemma_not_extent(p1[i]);
-        }
+        assert((tops.1, tops.2).0 == tops.1 && (tops.1, tops.2).1 == tops.2);
+        lemma_old_or_fresh(before, p0, p1[i], a);
     }
 }
 

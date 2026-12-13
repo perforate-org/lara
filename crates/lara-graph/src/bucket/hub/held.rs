@@ -265,24 +265,14 @@ pub(in crate::bucket) proof fn lemma_grown_place<M>(after: &Store<M>, before: &S
     assert forall|x: nat| #[trigger] pages_set(pages).contains(x) && !pages_set(old_pages).contains(x)
         implies !before.owned().contains_key(x) by {
         let i = choose|i: int| 0 <= i < pages.len() && page_start(#[trigger] pages[i]) <= x < page_end(pages[i]);
-        if old_pages.contains(pages[i]) {
-            let j = choose|j: int| 0 <= j < old_pages.len() && old_pages[j] == pages[i];
-            assert(page_start(old_pages[j]) <= x < page_end(old_pages[j]));
-        } else {
-            assert(fresh_off(before, pages[i]));
-            lemma_not_extent(pages[i]);
-        }
+        lemma_old_or_fresh(before, old_pages, pages[i], x);
     }
     assert forall|x: nat| #[trigger] pages_set(pages).contains(x) implies !in_place(place, x as int) by {
         let i = choose|i: int| 0 <= i < pages.len() && page_start(#[trigger] pages[i]) <= x < page_end(pages[i]);
-        if old_pages.contains(pages[i]) {
-            let j = choose|j: int| 0 <= j < old_pages.len() && old_pages[j] == pages[i];
-            assert(page_start(old_pages[j]) <= x < page_end(old_pages[j]));
-            assert(in_pages(old_pages, x as int));
+        lemma_old_or_fresh(before, old_pages, pages[i], x);
+        if in_pages(old_pages, x as int) {
             assert(pages_set(old_pages).contains(x));
         } else {
-            assert(fresh_off(before, pages[i]));
-            assert(!before.owned().contains_key(x));
             if !(place is Record) {
                 let (at, len) = span_of(place);
                 if at <= x < at + len {
