@@ -10,7 +10,7 @@ use super::{EMPTY, LIST, ONE, RECORD, Record, TWO, extent};
 use super::{
     NODE_RECORD, bytes_at, contents, entry_ok, fresh_list, held, in_list, is_packed, is_tree,
     kept_apart, lemma_front_bytes, lemma_rank_unique, lemma_ranked, lemma_tidy, list_base, list_ok,
-    ordered, places, rank_of, shape_of, tidy, width_for,
+    ordered, places, rank_of, relisted, room_of, shape_of, tidy, width_for,
 };
 #[cfg(verus_keep_ghost)]
 use crate::bucket::FULL;
@@ -118,6 +118,54 @@ pub(crate) proof fn lemma_unlisted<M>(after: &Store<M>, mid: &Store<M>, before: 
         }
     }
     assert(fresh_list(after.owned(), after.record_bytes(node), before.owned(), rb));
+}
+
+/// A node whose packed list of two went into its record as two compact heads, `later`, once
+/// the list's extent went back to the store, laid its list anew.
+pub(crate) proof fn lemma_paired<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, later: Seq<Head>)
+    requires
+        before.wf(),
+        mid.wf(),
+        tidy(before, labels, node, heads),
+        tidy(mid, labels, node, later),
+        later.len() == heads.len(),
+        contents(mid, labels, node, later) == contents(before, labels, node, heads),
+        mid.id() == before.id(),
+        mid.nodes() == before.nodes(),
+        mid.spare() >= before.spare(),
+        mid.owned() == before.owned(),
+        forall|i: int| #[trigger] mid.spec_record_at(i) == before.spec_record_at(i),
+        forall|i: int| 0 <= i < before.nodes() && i != node ==> #[trigger] mid.record_bytes(i) == before.record_bytes(i),
+        mid.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int)
+            == before.record_bytes(node).subrange(RECORD as int, NODE_RECORD as int),
+        shape_of(mid.record_bytes(node)) == TWO,
+        shape_of(before.record_bytes(node)) == LIST,
+        !is_tree(before.record_bytes(node)),
+        after.wf(),
+        after.id() == mid.id(),
+        after.spare() >= mid.spare(),
+        after.owned() == mid.owned().remove_keys(crate::store::range(list_base(before.record_bytes(node)) as nat, size_of(before.record_bytes(node)[2] as int))),
+        after.nodes() == mid.nodes(),
+        forall|i: int| #[trigger] after.spec_record_at(i) == mid.spec_record_at(i),
+        forall|i: int| #[trigger] after.record_bytes(i) == mid.record_bytes(i),
+    ensures
+        relisted(after, before, labels, node, heads, later),
+{
+    let rb = before.record_bytes(node);
+    assert(places(after, node) == places(mid, node));
+    assert forall|i: int| 0 <= i < later.len() implies #[trigger] entry_ok(after, labels, node, later, i) by {
+        assert(entry_ok(mid, labels, node, later, i));
+    }
+    lemma_tidy(after, labels, node, later);
+    assert(contents(after, labels, node, later) =~= contents(mid, labels, node, later));
+    assert(kept_apart(after.owned(), before.owned(), rb)) by {
+        assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_list(before.owned(), rb, a as int)
+            implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
+            assert(!crate::store::range(list_base(rb) as nat, size_of(rb[2] as int)).contains(a));
+        }
+    }
+    assert(fresh_list(after.owned(), after.record_bytes(node), before.owned(), rb));
+    assert(room_of(after.record_bytes(node)) == room_of(rb));
 }
 
 } // verus!
@@ -324,6 +372,122 @@ impl Record {
             assert(list.class.id() == self.bytes@[2] as int);
             assert(list.base as int == list_base(rb));
             lemma_unlisted(store, &s1, &s0, labels, node, heads, (p, later));
+        }
+        true
+    }
+
+    /// Lays the node's packed list of two heads, if both fit compact slots, as two heads in the
+    /// record, and gives the list's extent back: one read then finds either. A list of two is
+    /// left when a head that did not fit a compact slot when the second came, an inline one,
+    /// later moved its edges out.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>
+        requires
+            old(store).wf(),
+            self.read_from(old(store)),
+            tidy(old(store), labels, self.node_of(), heads),
+        ensures
+            r ==> exists|later: Seq<Head>| #[trigger] relisted(final(store), old(store), labels, self.node_of(), heads, later),
+            r ==> final(store).spare() >= old(store).spare(),
+            !r ==> *final(store) == *old(store),
+    ))]
+    pub(crate) fn pair_list<M: Memory>(&self, store: &mut Store<M>, labels: &Labels) -> bool {
+        let (len, class, _) = self.list();
+        if self.shape() != LIST || len != 2 || class == TREE {
+            return false;
+        }
+        let Some(list) = self.packed() else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = *store;
+            let ghost node = self.node@;
+            let ghost rb = s0.record_bytes(node);
+            let ghost ps = places(store, node);
+            self.lemma_read(store);
+            self.lemma_heads(store, labels, heads);
+            lemma_ranked(store, labels, node, heads);
+            self.lemma_packed(store, heads, list);
+            assert(list_ok(store, rb));
+            assert(self.bytes@.len() >= RECORD);
+            Self::lemma_named_wf(store, list, self.bytes@);
+            assert(heads.len() == 2);
+            Bucket::lemma_of(ps[0], heads[0]);
+            Bucket::lemma_of(ps[1], heads[1]);
+            assert(held(store, node, Bucket::of(ps[0], heads[0])));
+            assert(held(store, node, Bucket::of(ps[1], heads[1])));
+            assert(ordered(heads));
+            assert(rank_of(heads[0].spec_key()) < rank_of(heads[1].spec_key()));
+        }
+        let Some(first) = self.packed_nth(store, list, 0) else {
+            return false;
+        };
+        let Some(second) = self.packed_nth(store, list, 1) else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_held_head(store, labels, node, heads, 0, first);
+            lemma_held_head(store, labels, node, heads, 1, second);
+            assert(entry_ok(store, labels, node, heads, 0));
+            assert(entry_ok(store, labels, node, heads, 1));
+        }
+        let (wa, wb) = (
+            labels.width(first.key().label()),
+            labels.width(second.key().label()),
+        );
+        if !first.compacts(wa) || !second.compacts(wb) {
+            return false;
+        }
+        let a = first.moved_to(Slot::Compact, wa);
+        let b = second.moved_to(Slot::Compact, wb);
+        let mut bytes = [0; RECORD];
+        bytes[0] = TWO;
+        put_head(&mut bytes, 1, Slot::Compact, &a);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost laid = bytes@;
+        }
+        put_head(&mut bytes, 12, Slot::Compact, &b);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node as u64));
+        store.write_record(self.at, 0, &bytes);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = *store;
+            let ghost later = seq![a, b];
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let after = s1.record_bytes(node);
+            assert(bytes@.subrange(1, 12) =~= laid.subrange(1, 12));
+            assert(after.subrange(0, RECORD as int) =~= bytes@);
+            assert(after.subrange(RECORD as int, NODE_RECORD as int) =~= rb.subrange(RECORD as int, NODE_RECORD as int));
+            assert(after.subrange(1, 12) =~= bytes@.subrange(1, 12));
+            assert(after.subrange(12, 23) =~= bytes@.subrange(12, 23));
+            assert(shape_of(after) == TWO) by {
+                assert(after[0] == bytes@[0]);
+                assert(TWO & 3 == TWO) by (bit_vector);
+            }
+            assert(places(&s1, node) == seq![self.place_spec(1, Slot::Compact), self.place_spec(12, Slot::Compact)]);
+            assert(later[0] == a && later[1] == b);
+            assert(entry_ok(&s1, labels, node, later, 0));
+            assert(entry_ok(&s1, labels, node, later, 1));
+            assert(ordered(later)) by {
+                assert(rank_of(later[0].spec_key()) < rank_of(later[1].spec_key()));
+            }
+            lemma_tidy(&s1, labels, node, later);
+            assert(contents(&s1, labels, node, later) =~= contents(&s0, labels, node, heads));
+            assert(s1.owns(list.base as int, size_of(list.class.id()) as int));
+        }
+        store.give(list.class, list.base);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_front_bytes(self.bytes@);
+            assert(self.bytes@[2] == rb[2]);
+            assert(list.class.id() == self.bytes@[2] as int);
+            assert(list.base as int == list_base(rb));
+            lemma_paired(store, &s1, &s0, labels, node, heads, later);
         }
         true
     }

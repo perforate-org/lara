@@ -786,7 +786,7 @@ impl<M: Memory> Graph<M> {
                     assert(is_at(self.heads@, sn, key_at(self.heads@, sn, out_key)));
                     assert(self.labels.used(self.heads@[sn][key_at(self.heads@, sn, out_key)].spec_key().label_of()));
                 }
-                self.insert_half(to, None, into, h.node, value);
+                self.insert_half((target, to), None, into, h.node, value);
                 targets[k] = None;
             }
             (None, Into::Hand(_)) => {}

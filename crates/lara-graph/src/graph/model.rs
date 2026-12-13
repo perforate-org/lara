@@ -1973,6 +1973,44 @@ pub(super) proof fn lemma_next_half<M>(after: &Store<M>, before: &Store<M>, labe
     }
 }
 
+/// An insert of `key` at node `n`, then a step that leaves the graph as it was and adds no
+/// bucket, is the insert: every bucket stays, the other directions' edges are as they were and
+/// so are the marks.
+pub(super) proof fn lemma_put_then_kept<M>(
+    stores: (&Store<M>, &Store<M>, &Store<M>),
+    hs: (Seq<Seq<Head>>, Seq<Seq<Head>>, Seq<Seq<Head>>),
+    labels: &Labels,
+    n: int,
+    key: Key,
+)
+    requires
+        0 <= n < hs.0.len(),
+        stays(stores.1, stores.0, hs.1, hs.0, n, key),
+        stays(stores.2, stores.1, hs.2, hs.1, n, key),
+        hs.2[n].len() == hs.1[n].len(),
+        rest_kept(stores.1, stores.0, labels, hs.1, hs.0, key.direction_of()),
+        forall|d: Direction| #[trigger] half(stores.2, labels, hs.2, d) == half(stores.1, labels, hs.1, d),
+        marks_kept(stores.1, stores.0),
+        marks_kept(stores.2, stores.1),
+        stores.1.nodes() == stores.0.nodes(),
+    ensures
+        stays(stores.2, stores.0, hs.2, hs.0, n, key),
+        rest_kept(stores.2, stores.0, labels, hs.2, hs.0, key.direction_of()),
+        marks_kept(stores.2, stores.0),
+        half(stores.2, labels, hs.2, key.direction_of()) == half(stores.1, labels, hs.1, key.direction_of()),
+{
+    lemma_stays_then(stores, hs, n, key);
+    assert forall|o: Direction| o != key.direction_of()
+        implies #[trigger] half(stores.2, labels, hs.2, o) == half(stores.0, labels, hs.0, o) by {
+        assert(half(stores.1, labels, hs.1, o) == half(stores.0, labels, hs.0, o));
+    }
+    assert forall|m: int| 0 <= m < stores.0.nodes()
+        implies #[trigger] mark_of(stores.2, m) == mark_of(stores.0, m) && tail_of(stores.2, m) == tail_of(stores.0, m) by {
+        assert(mark_of(stores.1, m) == mark_of(stores.0, m) && tail_of(stores.1, m) == tail_of(stores.0, m));
+        assert(mark_of(stores.2, m) == mark_of(stores.1, m) && tail_of(stores.2, m) == tail_of(stores.1, m));
+    }
+}
+
 /// Two steps that each [`stays`], the second adding no bucket, [`stays`].
 pub(super) proof fn lemma_stays_then<M>(
     stores: (&Store<M>, &Store<M>, &Store<M>),
