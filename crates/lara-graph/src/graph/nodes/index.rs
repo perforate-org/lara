@@ -250,7 +250,7 @@ impl<M: Memory> Graph<M> {
             final(self).shaped(),
             final(self).aside_only(old(self)),
             final(self).postings.wf(&final(self).store),
-            r is Ok ==> forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x800_0000 ==> #[trigger] final(self).postings.has(m, k)
+            r is Ok ==> forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x1_0000_0000 ==> #[trigger] final(self).postings.has(m, k)
                 == (old(self).postings.has(m, k) || (m == label && k == v)),
             r is Ok ==> forall|m: int| 0 <= m < 65536 ==> #[trigger] final(self).postings.spec_count(m)
                 == if m == label { old(self).postings.spec_count(m) + 1 } else { old(self).postings.spec_count(m) as int },
@@ -283,7 +283,7 @@ impl<M: Memory> Graph<M> {
             final(self).shaped(),
             final(self).aside_only(old(self)),
             final(self).postings.wf(&final(self).store),
-            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x800_0000 ==> #[trigger] final(self).postings.has(m, k)
+            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x1_0000_0000 ==> #[trigger] final(self).postings.has(m, k)
                 == (old(self).postings.has(m, k) && !(m == label && k == v)),
             forall|m: int| 0 <= m < 65536 ==> #[trigger] final(self).postings.spec_count(m)
                 == if m == label { old(self).postings.spec_count(m) - 1 } else { old(self).postings.spec_count(m) as int },
@@ -363,7 +363,7 @@ impl<M: Memory> Graph<M> {
                     assert(!joined(a, b, 0, i as int)(label.number()));
                     assert(labeled_as(&self.store, self.spills@, n, joined(a, b, 0, i as int))(n, l) == false);
                     self.store.lemma_most_nodes();
-                    lemma_at_most(self.nodes(), labeled_as(&self.store, self.spills@, n, joined(a, b, 0, i as int)), l);
+                    lemma_at_most(self.nodes(), labeled_as(&self.store, self.spills@, n, joined(a, b, 0, i as int)), l, n);
                 }
                 let added = self.index_add(v, label.id());
                 if let Err(e) = added {

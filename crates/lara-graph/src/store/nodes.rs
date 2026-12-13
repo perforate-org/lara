@@ -62,7 +62,7 @@ pub(crate) const ROOTS: u64 = 32;
 
 /// Nodes past which ids do not reach.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const MAX_NODES: u64 = 0x800_0000;
+pub(crate) const MAX_NODES: u64 = 0xFFFF_FFFF;
 
 // Every entry of every root and table page names a page before the table runs out of roots.
 #[cfg(not(test))]
@@ -247,8 +247,8 @@ impl Nodes {
     {
         if self.spec_needs() == 3 {
             let (c, p, t, r) = (self.count as int, self.pages@.len() as int, self.tables@.len() as int, self.roots@.len() as int);
-            assert(r <= 1) by (nonlinear_arith)
-                requires c == p * 128, p == t * 1024, t == r * 1024, c <= 0x800_0000, r >= 0;
+            assert(r <= 31) by (nonlinear_arith)
+                requires c == p * 128, p == t * 1024, t == r * 1024, c <= 0xFFFF_FFFF, r >= 0;
         }
     }
 
@@ -469,7 +469,7 @@ impl Nodes {
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         assert(or < ROOTS) by (nonlinear_arith)
-                            requires id == op * 128, op == ot * 1024, ot == or * 1024, id + want <= 0x800_0000, want >= 1, or <= 32;
+                            requires id == op * 128, op == ot * 1024, ot == or * 1024, id + want <= 0xFFFF_FFFF, want >= 1, or <= 32;
                     }
                     self.add_root(bytes, header, pages);
                 }
@@ -1068,8 +1068,8 @@ impl Nodes {
                 requires table_pages == (node_pages + 1023) / 1024;
             assert(table_pages <= root_pages * 1024 < table_pages + 1024) by (nonlinear_arith)
                 requires root_pages == (table_pages + 1023) / 1024;
-            assert(root_pages <= 1) by (nonlinear_arith)
-                requires count <= 0x800_0000, node_pages == (count + 127) / 128,
+            assert(root_pages <= 32) by (nonlinear_arith)
+                requires count <= 0xFFFF_FFFF, node_pages == (count + 127) / 128,
                     table_pages == (node_pages + 1023) / 1024, root_pages == (table_pages + 1023) / 1024;
         }
         (node_pages, table_pages, root_pages)

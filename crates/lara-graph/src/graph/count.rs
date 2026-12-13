@@ -423,9 +423,9 @@ impl<M: Memory> Graph<M> {
             r.0 == self.edges().len(),
             r.1 == self.undirected().len(),
             r.2 == loops(self.undirected()),
-            r.0 <= 0x800_0000 * 0x1_0000_0000_0000_0000,
-            r.1 <= 0x800_0000 * 0x1_0000_0000_0000_0000,
-            r.2 <= 0x800_0000 * 0x1_0000_0000_0000_0000,
+            r.0 <= 0xFFFF_FFFF * 0x1_0000_0000_0000_0000,
+            r.1 <= 0xFFFF_FFFF * 0x1_0000_0000_0000_0000,
+            r.2 <= 0xFFFF_FFFF * 0x1_0000_0000_0000_0000,
     ))]
     fn walk_counts(&self) -> (u128, u128, u128) {
         #[cfg(verus_keep_ghost)]
@@ -453,7 +453,7 @@ impl<M: Memory> Graph<M> {
             lens == widths(heads),
             nodes == self.nodes(),
             nodes == heads.len(),
-            nodes <= 0x800_0000,
+            nodes <= 0xFFFF_FFFF,
             v <= nodes,
             directed == rows(fo, lens, v as int).len(),
             ends == rows(fu, lens, v as int).len(),
@@ -473,7 +473,7 @@ impl<M: Memory> Graph<M> {
             #[expect(
                 clippy::as_conversions,
                 clippy::cast_possible_truncation,
-                reason = "a node number, below 2^27"
+                reason = "a node number, below 2^32"
             )]
             let Some(record) = Record::read(&self.store, v as u32) else {
                 #[cfg(verus_keep_ghost)]
@@ -551,7 +551,7 @@ impl<M: Memory> Graph<M> {
             heads == self.heads@,
             fo == terms(&self.store, &self.labels, heads, Direction::Out),
             fu == terms(&self.store, &self.labels, heads, Direction::Undirected),
-            heads.len() <= 0x800_0000,
+            heads.len() <= 0xFFFF_FFFF,
             len == heads[n].len(),
             len == record.count(),
             i <= len,
@@ -843,9 +843,9 @@ const fn saturate(n: u128) -> u64 {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        directed <= 0x800_0000 * 0x1_0000_0000_0000_0000,
-        ends <= 0x800_0000 * 0x1_0000_0000_0000_0000,
-        looped <= 0x800_0000 * 0x1_0000_0000_0000_0000,
+        directed <= 0xFFFF_FFFF * 0x1_0000_0000_0000_0000,
+        ends <= 0xFFFF_FFFF * 0x1_0000_0000_0000_0000,
+        looped <= 0xFFFF_FFFF * 0x1_0000_0000_0000_0000,
     ensures
         r == directed + (ends + looped) / 2,
 ))]

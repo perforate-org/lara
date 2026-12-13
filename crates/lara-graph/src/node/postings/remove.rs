@@ -85,13 +85,13 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            n < 0x800_0000,
+            n < 0x1_0000_0000,
             old(self).has(label as int, n as int),
             old(self).spec_count(label as int) >= 1,
         ensures
             aside_kept(final(store), old(store)),
             final(self).wf(final(store)),
-            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x800_0000 ==> #[trigger] final(self).has(m, k)
+            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x1_0000_0000 ==> #[trigger] final(self).has(m, k)
                 == (old(self).has(m, k) && !(m == label && k == n)),
             forall|m: int| 0 <= m < 65536 ==> #[trigger] final(self).spec_count(m)
                 == if m == label { old(self).spec_count(m) - 1 } else { old(self).spec_count(m) as int },
@@ -104,7 +104,7 @@ impl Postings {
         let c = n / CHUNK;
         let x = (n % CHUNK) as u16;
         let dir = self.dir(store, u64::from(label) / CELLS);
-        let table = self.read_slot(store, dir, label, 1 + c / ENTRIES);
+        let table = self.read_table(store, dir, label, c / ENTRIES);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(label));
         let e = self.read_entry_in(store, table, c);
@@ -114,7 +114,7 @@ impl Postings {
             let ghost l = label as int;
             assert(self.holds(l, c as int, x as int));
             assert(self.list_ok(store.id(), l, c as int));
-            assert(self.cell(l, 1 + c / 512) != 0);
+            assert(self.table_id(l, (c / 512) as int) != 0);
             assert(self.dir_id(l / 64) != 0);
         }
         let fields = Fields::of(e);
@@ -142,7 +142,7 @@ impl Postings {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_lists_kept(&placed_at, store.id());
-            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x800_0000 implies #[trigger] self.has(m, k)
+            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x1_0000_0000 implies #[trigger] self.has(m, k)
                 == (before.has(m, k) && !(m == l && k == n)) by {
                 let kc = k / 32768;
                 let ky = k % 32768;
@@ -165,7 +165,7 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            at.chunk < 4096,
+            at.chunk < 131072,
             at.offset < 32768,
             old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
@@ -214,7 +214,7 @@ impl Postings {
             assert(old(self).lists_ok_but(store.id(), l, c as int));
             self.lemma_one_chunk(&old(self), store.id(), l, c as int);
             assert(self.list_ok(store.id(), l, c as int));
-            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 implies #[trigger] self.list_ok(store.id(), m, k) by {
+            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 implies #[trigger] self.list_ok(store.id(), m, k) by {
                 if m != l || k != c {
                     assert(self.lists_ok_but(store.id(), l, c as int));
                 }
@@ -233,7 +233,7 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            at.chunk < 4096,
+            at.chunk < 131072,
             at.offset < 32768,
             old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),

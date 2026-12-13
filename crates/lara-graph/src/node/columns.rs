@@ -9,7 +9,10 @@
 //!
 //! ```text
 //! root page        256 directory page ids (u32), one per 256 columns; 0 where none is
-//! directory page   256 cells of 16 bytes: width (u32, 0 while undeclared), index page id (u32)
+//! directory page   256 cells of 16 bytes: width (u32, 0 while undeclared), the first index
+//!                  page's id (u32), the top page's id (u32)
+//! top page         32 index page ids (u32), one per 2^27 nodes; the first is unused, its page
+//!                  named in the cell, so that a column of fewer nodes reads no top page
 //! index page       1024 table page ids (u32), one per 512 blocks
 //! table page       512 entries (u64), one per block: its head's offset plus its class, 0 where
 //!                  none is
@@ -20,6 +23,8 @@
 //! values           256 values of the column's width, node offset `x`'s at `x` times it
 //! ```
 
+#[cfg(test)]
+mod tests;
 mod visit;
 mod write;
 
@@ -29,7 +34,7 @@ use crate::node::aside::{bit_in, u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::page_at;
 #[cfg(verus_keep_ghost)]
-use crate::store::le::window;
+use crate::store::le::{u32_of, window};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, size_of};
@@ -61,6 +66,10 @@ const BLOCK: u64 = 256;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const ENTRIES: u64 = 512;
 
+/// Table pages per index page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const TABLES: u64 = 1024;
+
 /// Bytes of a head's bitmap; the entry of the block's values follows it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const BITMAP: u64 = 32;
@@ -80,8 +89,10 @@ struct Slot {
     dir: u32,
     /// The width of the column's values.
     width: u64,
-    /// The column's index page, or 0 while none is.
+    /// The column's first index page, or 0 while none is.
     index: u32,
+    /// The column's top page, or 0 while none is.
+    top: u32,
     /// The node's block.
     block: u64,
     /// The node's offset within its block.
@@ -93,11 +104,11 @@ struct Slot {
 pub(crate) struct Columns {
     /// The root page's offset, or 0 while no column is declared.
     root: u64,
-    /// The pages' tokens: the root (key -1), directories (`d`), index pages (`256 + c`) and
-    /// table pages (`0x2_0000 + 1024 c + t`).
+    /// The pages' tokens: the root (key -1), directories (`d`), index pages (`256 + 32 c + i`),
+    /// top pages (`0x30_0000 + c`) and table pages (`0x400_0000 + 32768 c + t`).
     #[cfg(verus_keep_ghost)]
     pages: Tracked<Map<int, Span>>,
-    /// The tokens of the heads, by `0x8_0000 c + b`, and of the values, past them.
+    /// The tokens of the heads, by `0x100_0000 c + b`, and of the values, past them.
     #[cfg(verus_keep_ghost)]
     bodies: Tracked<Map<int, Span>>,
 }
@@ -114,24 +125,29 @@ impl Column {
     }
 }
 
-/// The key of column `c`'s index page.
-pub(crate) open spec fn index_key(c: int) -> int {
-    256 + c
+/// The key of column `c`'s index page `i`.
+pub(crate) open spec fn index_key(c: int, i: int) -> int {
+    256 + 32 * c + i
+}
+
+/// The key of column `c`'s top page.
+pub(crate) open spec fn top_key(c: int) -> int {
+    0x30_0000 + c
 }
 
 /// The key of column `c`'s table page `t`.
 pub(crate) open spec fn table_key(c: int, t: int) -> int {
-    0x2_0000 + 1024 * c + t
+    0x400_0000 + 32768 * c + t
 }
 
 /// The key of column `c`'s head of block `b`.
 pub(crate) open spec fn body_key(c: int, b: int) -> int {
-    0x8_0000 * c + b
+    0x100_0000 * c + b
 }
 
 /// The key of column `c`'s values of block `b`: past every head's.
 pub(crate) open spec fn values_key(c: int, b: int) -> int {
-    0x8_0000_0000 + body_key(c, b)
+    0x100_0000_0000 + body_key(c, b)
 }
 
 /// The class of an entry's extent.
@@ -212,7 +228,7 @@ impl Columns {
         if self.root == 0 { 0 } else { u32_in(self.root_bytes(), d) }
     }
 
-    /// Column `c`'s cell's slot `k`: its width (0) or its index page (1).
+    /// Column `c`'s cell's slot `k`: its width (0), its first index page (1) or its top page (2).
     pub(crate) closed spec fn cell(&self, c: int, k: int) -> u32 {
         if self.dir_id(c / 256) == 0 { 0 } else { u32_in(self.pages@[c / 256].bytes(), 4 * (c % 256) + k) }
     }
@@ -222,14 +238,32 @@ impl Columns {
         self.cell(c, 0)
     }
 
-    /// Column `c`'s index page, or 0.
+    /// Column `c`'s first index page, or 0.
     pub(crate) open spec fn index_of(&self, c: int) -> u32 {
         self.cell(c, 1)
     }
 
+    /// Column `c`'s top page, or 0.
+    pub(crate) open spec fn top_of(&self, c: int) -> u32 {
+        self.cell(c, 2)
+    }
+
+    /// Column `c`'s index page `i`, or 0: the first as its cell names it, the others as its
+    /// top page does.
+    pub(crate) closed spec fn index_at(&self, c: int, i: int) -> u32 {
+        if i == 0 {
+            self.index_of(c)
+        } else if self.top_of(c) == 0 {
+            0
+        } else {
+            u32_in(self.pages@[top_key(c)].bytes(), i)
+        }
+    }
+
     /// Column `c`'s table page `t`, or 0.
     pub(crate) closed spec fn table_of(&self, c: int, t: int) -> u32 {
-        if self.index_of(c) == 0 { 0 } else { u32_in(self.pages@[index_key(c)].bytes(), t) }
+        let i = t / 1024;
+        if self.index_at(c, i) == 0 { 0 } else { u32_in(self.pages@[index_key(c, i)].bytes(), t % 1024) }
     }
 
     /// Column `c`'s entry for block `b`.
@@ -291,15 +325,22 @@ impl Columns {
         self.dir_id(d) != 0 ==> self.pages@.contains_key(d) && page_at(self.pages@[d], id, self.dir_id(d))
     }
 
-    /// Whether column `c`'s width is one a column has, and its index page's token is held, if
-    /// its cell names one: only a declared column has one.
+    /// Whether column `c`'s width is one a column has, and its top page's token is held, if
+    /// its cell names one: only a declared column has one, or a first index page.
     closed spec fn index_ok(&self, id: Loc, c: int) -> bool {
         &&& self.width_of(c) <= 8
-        &&& self.index_of(c) != 0 ==> {
+        &&& self.index_of(c) != 0 ==> self.width_of(c) != 0
+        &&& self.top_of(c) != 0 ==> {
             &&& self.width_of(c) != 0
-            &&& self.pages@.contains_key(index_key(c))
-            &&& page_at(self.pages@[index_key(c)], id, self.index_of(c))
+            &&& self.pages@.contains_key(top_key(c))
+            &&& page_at(self.pages@[top_key(c)], id, self.top_of(c))
         }
+    }
+
+    /// Whether column `c`'s index page `i`'s token is held, if it has one.
+    closed spec fn index_page_ok(&self, id: Loc, c: int, i: int) -> bool {
+        self.index_at(c, i) != 0 ==> self.pages@.contains_key(index_key(c, i))
+            && page_at(self.pages@[index_key(c, i)], id, self.index_at(c, i))
     }
 
     /// Whether column `c`'s table page `t`'s token is held, if its index page names it.
@@ -313,7 +354,8 @@ impl Columns {
         &&& self.root_ok(id)
         &&& forall|d: int| 0 <= d < 256 ==> #[trigger] self.dir_ok(id, d)
         &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_ok(id, c)
-        &&& forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 ==> #[trigger] self.table_ok(id, c, t)
+        &&& forall|c: int, i: int| 0 <= c < 65536 && 0 <= i < 32 ==> #[trigger] self.index_page_ok(id, c, i)
+        &&& forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 32768 ==> #[trigger] self.table_ok(id, c, t)
     }
 
     /// Whether column `c`'s head of block `b` is held where its entry says, and its values
@@ -337,7 +379,7 @@ impl Columns {
     /// Every page and body the columns name is held, of authority `id`.
     pub(crate) closed spec fn held(&self, id: Loc) -> bool {
         &&& self.pages_ok(id)
-        &&& forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 ==> #[trigger] self.body_ok(id, c, b)
+        &&& forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 ==> #[trigger] self.body_ok(id, c, b)
     }
 
     /// Every page and body the columns name is held, of the store's authority.
@@ -349,67 +391,77 @@ impl Columns {
     /// column reaches.
     pub(crate) open spec fn same_view(&self, other: &Self) -> bool {
         &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == other.width_of(c)
-        &&& forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x800_0000 ==> #[trigger] self.value(c, n) == other.value(c, n)
+        &&& forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x1_0000_0000 ==> #[trigger] self.value(c, n) == other.value(c, n)
     }
 
     /// `self` holds what `before` does past the cells, which are as they were but for widths
-    /// given to columns that had none and no index page: the same pages past the directories
-    /// and the same bodies.
+    /// given to columns that had none: the same pages past the directories and the same bodies.
     proof fn lemma_above(&self, before: &Self, id: Loc)
         requires
             before.held(id),
-            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, 1) == before.cell(c, 1),
+            forall|c: int, k: int| 0 <= c < 65536 && 1 <= k < 3 ==> #[trigger] self.cell(c, k) == before.cell(c, k),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, 0) == before.cell(c, 0)
-                || (before.cell(c, 0) == 0 && before.cell(c, 1) == 0 && self.cell(c, 0) <= 8),
+                || (before.cell(c, 0) == 0 && self.cell(c, 0) <= 8),
             forall|k: int| k >= 256 ==> #[trigger] self.pages@.contains_key(k) == before.pages@.contains_key(k)
                 && self.pages@[k] == before.pages@[k],
             self.bodies@ == before.bodies@,
         ensures
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_ok(id, c),
-            forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 ==> #[trigger] self.table_ok(id, c, t),
-            forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 ==> #[trigger] self.table_of(c, t) == before.table_of(c, t),
-            forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 ==> #[trigger] self.body_ok(id, c, b),
-            forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 ==> #[trigger] self.entry(c, b) == before.entry(c, b),
-            forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x800_0000 ==> #[trigger] self.value(c, n) == before.value(c, n),
+            forall|c: int, i: int| 0 <= c < 65536 && 0 <= i < 32 ==> #[trigger] self.index_page_ok(id, c, i),
+            forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 32768 ==> #[trigger] self.table_ok(id, c, t),
+            forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 32768 ==> #[trigger] self.table_of(c, t) == before.table_of(c, t),
+            forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 ==> #[trigger] self.body_ok(id, c, b),
+            forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 ==> #[trigger] self.entry(c, b) == before.entry(c, b),
+            forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x1_0000_0000 ==> #[trigger] self.value(c, n) == before.value(c, n),
     {
         assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.index_ok(id, c) by {
             assert(before.index_ok(id, c));
-            assert(self.cell(c, 0) == before.cell(c, 0) || self.cell(c, 1) == 0);
-            assert(self.pages@.contains_key(index_key(c)) == before.pages@.contains_key(index_key(c)));
-            assert(self.pages@[index_key(c)] == before.pages@[index_key(c)]);
-        }
-        assert forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 implies #[trigger] self.table_of(c, t) == before.table_of(c, t) by {
             assert(self.cell(c, 1) == before.cell(c, 1));
-            assert(self.pages@.contains_key(index_key(c)) == before.pages@.contains_key(index_key(c)));
-            assert(self.pages@[index_key(c)] == before.pages@[index_key(c)]);
+            assert(self.cell(c, 2) == before.cell(c, 2));
+            assert(self.pages@.contains_key(top_key(c)) == before.pages@.contains_key(top_key(c)));
+            assert(self.pages@[top_key(c)] == before.pages@[top_key(c)]);
         }
-        assert forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 implies #[trigger] self.table_ok(id, c, t) by {
+        assert forall|c: int, i: int| 0 <= c < 65536 && 0 <= i < 32 implies #[trigger] self.index_at(c, i) == before.index_at(c, i) by {
+            assert(self.cell(c, 1) == before.cell(c, 1));
+            assert(self.cell(c, 2) == before.cell(c, 2));
+            assert(self.pages@.contains_key(top_key(c)) == before.pages@.contains_key(top_key(c)));
+            assert(self.pages@[top_key(c)] == before.pages@[top_key(c)]);
+        }
+        assert forall|c: int, i: int| 0 <= c < 65536 && 0 <= i < 32 implies #[trigger] self.index_page_ok(id, c, i) by {
+            assert(self.index_at(c, i) == before.index_at(c, i));
+            assert(before.index_page_ok(id, c, i));
+            assert(self.pages@.contains_key(index_key(c, i)) == before.pages@.contains_key(index_key(c, i)));
+            assert(self.pages@[index_key(c, i)] == before.pages@[index_key(c, i)]);
+        }
+        assert forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 32768 implies #[trigger] self.table_of(c, t) == before.table_of(c, t) by {
+            let i = t / 1024;
+            assert(self.index_at(c, i) == before.index_at(c, i));
+            assert(self.pages@.contains_key(index_key(c, i)) == before.pages@.contains_key(index_key(c, i)));
+            assert(self.pages@[index_key(c, i)] == before.pages@[index_key(c, i)]);
+        }
+        assert forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 32768 implies #[trigger] self.table_ok(id, c, t) by {
             assert(self.table_of(c, t) == before.table_of(c, t));
             assert(before.table_ok(id, c, t));
             assert(self.pages@.contains_key(table_key(c, t)) == before.pages@.contains_key(table_key(c, t)));
             assert(self.pages@[table_key(c, t)] == before.pages@[table_key(c, t)]);
         }
-        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 implies #[trigger] self.entry(c, b) == before.entry(c, b) by {
+        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 implies #[trigger] self.entry(c, b) == before.entry(c, b) by {
             assert(self.table_of(c, b / 512) == before.table_of(c, b / 512));
             assert(self.pages@.contains_key(table_key(c, b / 512)) == before.pages@.contains_key(table_key(c, b / 512)));
             assert(self.pages@[table_key(c, b / 512)] == before.pages@[table_key(c, b / 512)]);
         }
-        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 implies #[trigger] self.body_ok(id, c, b) by {
+        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 implies #[trigger] self.body_ok(id, c, b) by {
             assert(self.entry(c, b) == before.entry(c, b));
             assert(before.body_ok(id, c, b));
             if before.entry(c, b) != 0 {
-                assert(before.table_of(c, b / 512) != 0);
-                assert(before.index_ok(id, c));
                 assert(self.cell(c, 0) == before.cell(c, 0));
             }
         }
-        assert forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x800_0000 implies #[trigger] self.value(c, n) == before.value(c, n) by {
+        assert forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x1_0000_0000 implies #[trigger] self.value(c, n) == before.value(c, n) by {
             let b = n / 256;
             assert(self.entry(c, b) == before.entry(c, b));
             assert(self.body(c, b) == before.body(c, b));
-            if self.cell(c, 0) != before.cell(c, 0) {
-                assert(before.table_of(c, b / 512) == 0);
-            }
+            assert(before.body_ok(id, c, b));
         }
     }
 
@@ -423,8 +475,11 @@ impl Columns {
             forall|c: int, n: int| #[trigger] self.value(c, n) is None,
     {
         assert forall|c: int, k: int| #[trigger] self.cell(c, k) == 0 by {}
+        assert forall|c: int, i: int| #[trigger] self.index_at(c, i) == 0 by {
+            assert(self.cell(c, 1) == 0 && self.cell(c, 2) == 0);
+        }
         assert forall|c: int, t: int| #[trigger] self.table_of(c, t) == 0 by {
-            assert(self.cell(c, 1) == 0);
+            assert(self.index_at(c, t / 1024) == 0);
         }
         assert forall|c: int, b: int| #[trigger] self.entry(c, b) == 0 by {
             assert(self.table_of(c, b / 512) == 0);
@@ -439,6 +494,10 @@ impl Columns {
         assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.index_ok(id, c) by {
             assert(self.cell(c, 0) == 0);
             assert(self.cell(c, 1) == 0);
+            assert(self.cell(c, 2) == 0);
+        }
+        assert forall|c: int, i: int| 0 <= c < 65536 && 0 <= i < 32 implies #[trigger] self.index_page_ok(id, c, i) by {
+            assert(self.index_at(c, i) == 0);
         }
     }
 
@@ -458,8 +517,11 @@ impl Columns {
         assert forall|c: int, k: int| #[trigger] self.cell(c, k) == other.cell(c, k) by {
             assert(self.dir_id(c / 256) == other.dir_id(c / 256));
         }
+        assert forall|c: int, i: int| #[trigger] self.index_at(c, i) == other.index_at(c, i) by {
+            assert(self.cell(c, 1) == other.cell(c, 1) && self.cell(c, 2) == other.cell(c, 2));
+        }
         assert forall|c: int, t: int| #[trigger] self.table_of(c, t) == other.table_of(c, t) by {
-            assert(self.cell(c, 1) == other.cell(c, 1));
+            assert(self.index_at(c, t / 1024) == other.index_at(c, t / 1024));
         }
         assert forall|c: int, b: int| #[trigger] self.entry(c, b) == other.entry(c, b) by {
             assert(self.table_of(c, b / 512) == other.table_of(c, b / 512));
@@ -478,6 +540,10 @@ impl Columns {
         assert forall|c: int| #[trigger] self.index_ok(id, c) == other.index_ok(id, c) by {
             assert(self.cell(c, 0) == other.cell(c, 0));
             assert(self.cell(c, 1) == other.cell(c, 1));
+            assert(self.cell(c, 2) == other.cell(c, 2));
+        }
+        assert forall|c: int, i: int| #[trigger] self.index_page_ok(id, c, i) == other.index_page_ok(id, c, i) by {
+            assert(self.index_at(c, i) == other.index_at(c, i));
         }
         assert forall|c: int, t: int| #[trigger] self.table_ok(id, c, t) == other.table_ok(id, c, t) by {
             assert(self.table_of(c, t) == other.table_of(c, t));
@@ -488,6 +554,25 @@ impl Columns {
         }
     }
 
+    /// Word `16 g + j` of column `c`'s index page `i`, read among the 16 words from `16 g`, names
+    /// its table page `1024 i + 16 g + j`.
+    proof fn lemma_table_word(&self, c: int, i: int, page: Seq<u8>, words: Seq<u8>, g: int, j: int)
+        requires
+            0 <= i < 32,
+            0 <= g < 64,
+            0 <= j < 16,
+            self.index_at(c, i) != 0,
+            page == self.pages@[index_key(c, i)].bytes(),
+            page.len() == 4096,
+            words == page.subrange(64 * g, 64 * g + 64),
+        ensures
+            self.table_of(c, i * 1024 + 16 * g + j) == u32_of(window(words, 4 * j, 4)),
+    {
+        let u = i * 1024 + 16 * g + j;
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(u, 1024, i, 16 * g + j);
+        assert(window(words, 4 * j, 4) =~= page.subrange(4 * (16 * g + j), 4 * (16 * g + j) + 4));
+    }
+
     /// `slot` is where node `n`'s value in `column` would sit, and the column is declared.
     closed spec fn at(&self, slot: &Slot, column: u16, n: u64) -> bool {
         &&& slot.column == column
@@ -496,9 +581,10 @@ impl Columns {
         &&& slot.width == self.width_of(column as int)
         &&& 1 <= slot.width <= 8
         &&& slot.index == self.index_of(column as int)
+        &&& slot.top == self.top_of(column as int)
         &&& slot.block == n / 256
         &&& slot.offset == n % 256
-        &&& n < 0x800_0000
+        &&& n < 0x1_0000_0000
     }
 }
 
@@ -613,12 +699,13 @@ impl Columns {
         le::u32_at(&four, 0)
     }
 
-    /// Slot `k` of `column`'s cell in its directory page `dir`: its width (0) or index page (1).
+    /// Slot `k` of `column`'s cell in its directory page `dir`: its width (0), first index page
+    /// (1) or top page (2).
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             store.wf(),
             self.pages_ok(store.id()),
-            k < 2,
+            k < 3,
             dir != 0,
             dir == self.dir_id(column as int / 256),
         ensures
@@ -632,6 +719,42 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.dir_page(store.id(), column as int / 256)));
         aside::page_word(store, dir, 4 * (u64::from(column) % CELLS) + k)
+    }
+
+    /// `column`'s first index page and top page, as its cell in its directory page `dir` names
+    /// them: in one read.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            dir != 0,
+            dir == self.dir_id(column as int / 256),
+        ensures
+            r.0 == self.index_of(column as int),
+            r.1 == self.top_of(column as int),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn read_pages<M: Memory>(&self, store: &Store<M>, dir: u32, column: u16) -> (u32, u32) {
+        let x = u64::from(column) % CELLS;
+        let mut eight = [0; 8];
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked page = self.dir_page(store.id(), column as int / 256);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(page));
+        store.read_aside(u64::from(dir) * 4096 + 16 * x + 4, &mut eight);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let bytes = page.bytes();
+            assert(eight@ =~= bytes.subrange(16 * x + 4, 16 * x + 12));
+            assert(window(eight@, 0, 4) =~= bytes.subrange(4 * (4 * x + 1), 4 * (4 * x + 1) + 4));
+            assert(window(eight@, 4, 4) =~= bytes.subrange(4 * (4 * x + 2), 4 * (4 * x + 2) + 4));
+        }
+        (le::u32_at(&eight, 0), le::u32_at(&eight, 4))
     }
 
     /// `column`'s width, or 0 while it is undeclared.
@@ -665,7 +788,7 @@ impl Columns {
         requires
             store.wf(),
             self.pages_ok(store.id()),
-            n < 0x800_0000,
+            n < 0x1_0000_0000,
         ensures
             r is None <==> self.width_of(column as int) == 0,
             r matches Some(s) ==> self.at(&s, column, n),
@@ -683,23 +806,73 @@ impl Columns {
         if width == 0 {
             return None;
         }
+        let (index, top) = self.read_pages(store, dir, column);
         Some(Slot {
             column,
             dir,
             width: u64::from(width),
-            index: self.read_cell(store, dir, column, 1),
+            index,
+            top,
             block: n / BLOCK,
             offset: n % BLOCK,
         })
     }
 
-    /// Table page `t` of a column whose index page is `index`, or 0.
+    /// Index page `i` of the column whose top page is `top`, past the first, or 0.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(column): Ghost<u16>
         requires
             store.wf(),
             self.pages_ok(store.id()),
-            index == self.index_of(column as int),
-            t < 1024,
+            top == self.top_of(column as int),
+            1 <= i < 32,
+        ensures
+            r == self.index_at(column as int, i as int),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn index_in<M: Memory>(&self, store: &Store<M>, top: u32, i: u64) -> u32 {
+        if top == 0 {
+            return 0;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.index_ok(store.id(), column as int));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(
+            self.pages.borrow().tracked_borrow(top_key(column as int))
+        ));
+        aside::page_word(store, top, i)
+    }
+
+    /// Index page `i` of `slot`'s column, or 0.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            self.at(slot, slot.column, n),
+            i < 32,
+        ensures
+            r == self.index_at(slot.column as int, i as int),
+    ))]
+    fn index<M: Memory>(&self, store: &Store<M>, slot: &Slot, i: u64) -> u32 {
+        if i == 0 {
+            return slot.index;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(slot.column));
+        self.index_in(store, slot.top, i)
+    }
+
+    /// Table page `t` of a column whose index page `t / 1024` is `index`, or 0.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(column): Ghost<u16>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            index == self.index_at(column as int, t as int / 1024),
+            t < 32768,
         ensures
             r == self.table_of(column as int, t as int),
     ))]
@@ -713,21 +886,157 @@ impl Columns {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(self.index_ok(store.id(), column as int));
+            assert(self.index_page_ok(store.id(), column as int, t as int / 1024));
         }
         let mut four = [0; 4];
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(
-            self.pages.borrow().tracked_borrow(index_key(column as int))
+            self.pages
+                .borrow()
+                .tracked_borrow(index_key(column as int, t as int / 1024))
         ));
-        store.read_aside(u64::from(index) * 4096 + 4 * t, &mut four);
+        store.read_aside(u64::from(index) * 4096 + 4 * (t % TABLES), &mut four);
         #[cfg(verus_keep_ghost)]
         proof! {
-            let bytes = self.pages@[index_key(column as int)].bytes();
-            assert(four@ =~= bytes.subrange(4 * t as int, 4 * t + 4));
+            let bytes = self.pages@[index_key(column as int, t as int / 1024)].bytes();
+            let k = t % 1024;
+            assert(four@ =~= bytes.subrange(4 * k as int, 4 * k + 4));
             assert(window(four@, 0, 4) =~= four@);
         }
         le::u32_at(&four, 0)
+    }
+
+    /// As [`Self::find_table`], with `known`, a table page and its page if that is not 0, taken
+    /// as it is where it is the one at `t`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            self.at(slot, slot.column, n),
+            t < 32768,
+            known.1 != 0 ==> known.0 < 32768 && known.1 == self.table_of(slot.column as int, known.0 as int),
+        ensures
+            t <= r.0 <= (t / 1024 + 1) * 1024,
+            forall|u: int| t <= u < r.0 ==> #[trigger] self.table_of(slot.column as int, u) == 0,
+            r.1 == 0 ==> r.0 == (t / 1024 + 1) * 1024,
+            r.1 != 0 ==> r.0 < (t / 1024 + 1) * 1024 && r.1 == self.table_of(slot.column as int, r.0 as int),
+    ))]
+    fn table_from<M: Memory>(
+        &self,
+        store: &Store<M>,
+        slot: &Slot,
+        t: u64,
+        known: (u64, u32),
+    ) -> (u64, u32) {
+        if known.1 != 0 && known.0 == t {
+            return known;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        self.find_table(store, slot, t)
+    }
+
+    /// The first of `slot`'s column's table pages from `t` on, within the same index page, that
+    /// is one, and its page; the end of that index page and 0 where none is. An index page's
+    /// words are read 16 at a time.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            self.at(slot, slot.column, n),
+            t < 32768,
+        ensures
+            t <= r.0 <= (t / 1024 + 1) * 1024,
+            forall|u: int| t <= u < r.0 ==> #[trigger] self.table_of(slot.column as int, u) == 0,
+            r.1 == 0 ==> r.0 == (t / 1024 + 1) * 1024,
+            r.1 != 0 ==> r.0 < (t / 1024 + 1) * 1024 && r.1 == self.table_of(slot.column as int, r.0 as int),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "below 64; Verus has no `usize::try_from`"
+    )]
+    fn find_table<M: Memory>(&self, store: &Store<M>, slot: &Slot, t: u64) -> (u64, u32) {
+        let i = t / TABLES;
+        let end = (i + 1) * TABLES;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        let index = self.index(store, slot, i);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = slot.column as int;
+        }
+        if index == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|u: int| t <= u < end implies #[trigger] self.table_of(c, u) == 0 by {
+                    assert(u / 1024 == i);
+                }
+            }
+            return (end, 0);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            assert(self.index_page_ok(store.id(), c, i as int));
+            let ghost page = self.pages@[index_key(c, i as int)].bytes();
+        }
+        let mut u = t;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            store.wf() && self.pages_ok(store.id()),
+            c == slot.column as int,
+            i == t / 1024 && end == (i + 1) * 1024 && end <= 32768,
+            index != 0 && index == self.index_at(c, i as int),
+            page == self.pages@[index_key(c, i as int)].bytes() && page.len() == 4096,
+            self.pages@.contains_key(index_key(c, i as int)),
+            page_at(self.pages@[index_key(c, i as int)], store.id(), index),
+            t <= u <= end,
+            forall|v: int| t <= v < u ==> #[trigger] self.table_of(c, v) == 0,
+        decreases end - u,
+        ))]
+        while u < end {
+            let within = u % TABLES;
+            let mut words = [0; 64];
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(
+                self.pages.borrow().tracked_borrow(index_key(c, i as int))
+            ));
+            store.read_aside(u64::from(index) * 4096 + 64 * (within / 16), &mut words);
+            let mut j = within % 16;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(u == i * 1024 + (within / 16) * 16 + j);
+            }
+            #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                store.wf() && self.pages_ok(store.id()),
+                c == slot.column as int,
+                i == t / 1024 && end == (i + 1) * 1024 && end <= 32768,
+                index != 0 && index == self.index_at(c, i as int),
+                page == self.pages@[index_key(c, i as int)].bytes() && page.len() == 4096,
+                self.pages@.contains_key(index_key(c, i as int)),
+                page_at(self.pages@[index_key(c, i as int)], store.id(), index),
+                words@ == page.subrange(64 * (within / 16) as int, 64 * (within / 16) + 64),
+                within < 1024 && within / 16 < 64 && j <= 16,
+                u == i * 1024 + (within / 16) * 16 + j,
+                t <= u <= end,
+                forall|v: int| t <= v < u ==> #[trigger] self.table_of(c, v) == 0,
+            decreases 16 - j,
+            ))]
+            while j < 16 {
+                let word = le::u32_at(&words, (4 * j) as usize);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_table_word(c, i as int, page, words@, (within / 16) as int, j as int);
+                }
+                if word != 0 {
+                    return (u, word);
+                }
+                u += 1;
+                j += 1;
+            }
+        }
+        (end, 0)
     }
 
     /// Entry `e` of a column's table page `table`, its page `t`: block `512 t + e`'s.
@@ -735,7 +1044,7 @@ impl Columns {
         requires
             store.wf(),
             self.pages_ok(store.id()),
-            0 <= t < 1024,
+            0 <= t < 32768,
             table != 0,
             table == self.table_of(column as int, t),
             e < 512,
@@ -780,9 +1089,13 @@ impl Columns {
             r == self.entry(slot.column as int, slot.block as int),
     ))]
     fn entry_of<M: Memory>(&self, store: &Store<M>, slot: &Slot) -> u64 {
+        let t = slot.block / ENTRIES;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        let index = self.index(store, slot, t / TABLES);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(slot.column));
-        let table = self.table(store, slot.index, slot.block / ENTRIES);
+        let table = self.table(store, index, t);
         if table == 0 {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -802,7 +1115,7 @@ impl Columns {
             store.wf(),
             self.wf(store),
             0 <= c < 65536,
-            0 <= b < 0x8_0000,
+            0 <= b < 0x100_0000,
             self.entry(c, b) != 0,
             at == at_of(self.entry(c, b)),
             first + old(bits)@.len() <= BITMAP,
@@ -848,7 +1161,7 @@ impl Columns {
             store.wf(),
             self.wf(store),
             0 <= c < 65536,
-            0 <= b < 0x8_0000,
+            0 <= b < 0x100_0000,
             self.entry(c, b) != 0,
             at == at_of(self.entry(c, b)),
         ensures
@@ -879,7 +1192,7 @@ impl Columns {
         requires
             store.wf(),
             self.wf(store),
-            n < 0x800_0000,
+            n < 0x1_0000_0000,
             self.width_of(column as int) != 0,
             old(out)@.len() == self.width_of(column as int),
         ensures

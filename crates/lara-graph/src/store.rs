@@ -213,12 +213,12 @@ impl<M> Store<M> {
         self.nodes.lemma_record_len(&self.header, id);
     }
 
-    /// There are at most 2^27 nodes.
+    /// There are at most 2^32 − 1 nodes.
     pub(crate) proof fn lemma_most_nodes(&self)
         requires
             self.wf(),
         ensures
-            self.nodes() <= 0x800_0000,
+            self.nodes() <= 0xFFFF_FFFF,
     {
         self.nodes.lemma_most(&self.header);
     }
@@ -1206,7 +1206,7 @@ impl<M: Memory> Store<M> {
             final(self).owned() == old(self).owned(),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
-            r is Ok ==> final(self).nodes() <= MAX_NODES && MAX_NODES < u32::MAX,
+            r is Ok ==> final(self).nodes() <= MAX_NODES && MAX_NODES <= u32::MAX,
             r matches Ok(id) ==> id == old(self).nodes() && final(self).nodes() == old(self).nodes() + 1
                 && final(self).record_bytes(id as int) == Seq::new(NODE_RECORD as nat, |_i: int| 0u8),
             r is Err ==> final(self).nodes() == old(self).nodes(),
@@ -1252,7 +1252,7 @@ impl<M: Memory> Store<M> {
             final(self).owned() == old(self).owned(),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
-            r is Ok ==> final(self).nodes() <= MAX_NODES && MAX_NODES < u32::MAX,
+            r is Ok ==> final(self).nodes() <= MAX_NODES && MAX_NODES <= u32::MAX,
             r matches Ok(first) ==> first == old(self).nodes() && final(self).nodes() == old(self).nodes() + count
                 && forall|i: int| first <= i < final(self).nodes() ==> #[trigger] final(self).record_bytes(i)
                     == Seq::new(NODE_RECORD as nat, |_i: int| 0u8),

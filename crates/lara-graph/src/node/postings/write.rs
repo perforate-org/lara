@@ -2,9 +2,9 @@
 
 use super::{At, CELLS, ENTRIES, Postings};
 #[cfg(verus_keep_ghost)]
-use super::{at_of, class_of, count_of};
+use super::{INDEX, index_key, list_key, table_key, u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
-use super::{list_key, table_key, u32_in, u64_in};
+use super::{at_of, class_of, count_of};
 use crate::node::aside::{self, Word};
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::aside_written;
@@ -24,6 +24,7 @@ impl Postings {
         &&& self.root == before.root
         &&& forall|d: int| 0 <= d < 1024 ==> #[trigger] self.dir_id(d) == before.dir_id(d)
         &&& forall|l: int, j: int| 0 <= l < 65536 && 0 <= j < 16 ==> #[trigger] self.cell(l, j) == before.cell(l, j)
+        &&& forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 256 ==> #[trigger] self.table_id(l, t) == before.table_id(l, t)
     }
 
     /// Every list but label `l`'s of chunk `c` is as its entry says, and holds what it held in
@@ -31,22 +32,22 @@ impl Postings {
     pub(super) proof fn lemma_one_chunk(&self, before: &Self, id: Loc, l: int, c: int)
         requires
             0 <= l < 65536,
-            0 <= c < 4096,
+            0 <= c < 131072,
             before.lists_ok_but(id, l, c),
-            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c)
+            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 && (m != l || k != c)
                 ==> #[trigger] self.entry(m, k) == before.entry(m, k),
             self.lists@.remove(list_key(l, c)) == before.lists@.remove(list_key(l, c)),
         ensures
             self.lists_ok_but(id, l, c),
-            forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c)
+            forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 131072 && (m != l || k != c)
                 ==> #[trigger] self.holds(m, k, y) == before.holds(m, k, y),
     {
         let key = list_key(l, c);
-        assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c) implies
+        assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 && (m != l || k != c) implies
             #[trigger] self.list_ok(id, m, k) by {
             self.lemma_other_chunk(before, id, l, c, m, k);
         }
-        assert forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c) implies
+        assert forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 131072 && (m != l || k != c) implies
             #[trigger] self.holds(m, k, y) == before.holds(m, k, y) by {
             self.lemma_other_chunk(before, id, l, c, m, k);
         }
@@ -67,15 +68,29 @@ impl Postings {
         assert forall|m: int, j: int| #[trigger] self.cell(m, j) == other.cell(m, j) by {
             assert(self.dir_id(m / 64) == other.dir_id(m / 64));
         }
+        assert forall|m: int, t: int| #[trigger] self.table_id(m, t) == other.table_id(m, t) by {
+            assert(self.cell(m, INDEX as int) == other.cell(m, INDEX as int));
+            assert(self.cell(m, 1 + t) == other.cell(m, 1 + t));
+        }
         assert forall|m: int, k: int| #[trigger] self.entry(m, k) == other.entry(m, k) by {
-            assert(self.cell(m, 1 + k / 512) == other.cell(m, 1 + k / 512));
+            assert(self.pages@[index_key(m)] == other.pages@[index_key(m)]);
+            assert(self.cell(m, INDEX as int) == other.cell(m, INDEX as int));
+            assert(self.table_id(m, k / 512) == other.table_id(m, k / 512));
         }
         if other.pages_ok(id) {
             assert forall|d: int| 0 <= d < 1024 implies #[trigger] self.dir_ok(id, d) by {
                 assert(other.dir_ok(id, d));
             }
-            assert forall|m: int, t: int| 0 <= m < 65536 && 0 <= t < 8 implies #[trigger] self.table_ok(id, m, t) by {
-                assert(self.cell(m, 1 + t) == other.cell(m, 1 + t));
+            assert forall|m: int| 0 <= m < 65536 implies #[trigger] self.index_ok(id, m) by {
+                assert(self.cell(m, INDEX as int) == other.cell(m, INDEX as int));
+                assert(self.pages@[index_key(m)] == other.pages@[index_key(m)]);
+                assert(other.index_ok(id, m));
+            }
+            assert forall|m: int, t: int| 0 <= m < 65536 && 0 <= t < 256 implies #[trigger] self.table_ok(id, m, t) by {
+                assert(self.pages@[index_key(m)] == other.pages@[index_key(m)]);
+                assert(self.pages@[index_key(m)] == other.pages@[index_key(m)]);
+                assert(self.cell(m, INDEX as int) == other.cell(m, INDEX as int));
+                assert(self.table_id(m, t) == other.table_id(m, t));
                 assert(other.table_ok(id, m, t));
             }
         }
@@ -86,20 +101,20 @@ impl Postings {
     pub(super) proof fn lemma_taken(&self, before: &Self, id: Loc, l: int, c: int)
         requires
             0 <= l < 65536,
-            0 <= c < 4096,
-            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 ==> #[trigger] before.list_ok(id, m, k),
-            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 ==> #[trigger] self.entry(m, k) == before.entry(m, k),
+            0 <= c < 131072,
+            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 ==> #[trigger] before.list_ok(id, m, k),
+            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 ==> #[trigger] self.entry(m, k) == before.entry(m, k),
             self.lists@.remove(list_key(l, c)) == before.lists@.remove(list_key(l, c)),
         ensures
             self.lists_ok_but(id, l, c),
-            forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c)
+            forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 131072 && (m != l || k != c)
                 ==> #[trigger] self.holds(m, k, y) == before.holds(m, k, y),
     {
-        assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c) implies
+        assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 && (m != l || k != c) implies
             #[trigger] self.list_ok(id, m, k) by {
             self.lemma_other_chunk(before, id, l, c, m, k);
         }
-        assert forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c) implies
+        assert forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 131072 && (m != l || k != c) implies
             #[trigger] self.holds(m, k, y) == before.holds(m, k, y) by {
             self.lemma_other_chunk(before, id, l, c, m, k);
         }
@@ -109,9 +124,9 @@ impl Postings {
     pub(super) proof fn lemma_other_chunk(&self, before: &Self, id: Loc, l: int, c: int, m: int, k: int)
         requires
             0 <= l < 65536,
-            0 <= c < 4096,
+            0 <= c < 131072,
             0 <= m < 65536,
-            0 <= k < 4096,
+            0 <= k < 131072,
             m != l || k != c,
             before.list_ok(id, m, k),
             self.entry(m, k) == before.entry(m, k),
@@ -147,7 +162,7 @@ impl Postings {
             aside_written(final(store), old(store)),
             final(self).pages_ok(final(store).id()),
             final(self).framed(old(self)),
-            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 ==> #[trigger] final(self).entry(m, k)
+            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 ==> #[trigger] final(self).entry(m, k)
                 == if m == at.label && k == at.chunk { e } else { old(self).entry(m, k) },
             final(self).lists@ == old(self).lists@,
     ))]
@@ -187,10 +202,12 @@ impl Postings {
             assert forall|m: int, j: int| 0 <= m < 65536 && 0 <= j < 16 implies #[trigger] self.cell(m, j) == before.cell(m, j) by {
                 assert(self.pages@[m / 64] == before.pages@[m / 64]);
             }
-            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 implies #[trigger] self.entry(m, k)
+            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 implies #[trigger] self.entry(m, k)
                 == if m == l && k == c { e } else { before.entry(m, k) } by {
                 let u = k / 512;
-                assert(self.cell(m, 1 + u) == before.cell(m, 1 + u));
+                assert(self.pages@[index_key(m)] == before.pages@[index_key(m)]);
+                assert(self.cell(m, INDEX as int) == before.cell(m, INDEX as int));
+                assert(self.table_id(m, u) == before.table_id(m, u));
                 if m == l && u == t {
                     assert(u64_in(page.bytes(), k % 512) == if k % 512 == c % 512 { e } else { u64_in(was, k % 512) });
                 } else {
@@ -200,8 +217,22 @@ impl Postings {
             assert forall|d: int| 0 <= d < 1024 implies #[trigger] self.dir_ok(store.id(), d) by {
                 assert(before.dir_ok(store.id(), d));
             }
-            assert forall|m: int, u: int| 0 <= m < 65536 && 0 <= u < 8 implies #[trigger] self.table_ok(store.id(), m, u) by {
-                assert(self.cell(m, 1 + u) == before.cell(m, 1 + u));
+            assert forall|m: int| 0 <= m < 65536 implies #[trigger] self.index_ok(store.id(), m) by {
+                assert(self.cell(m, INDEX as int) == before.cell(m, INDEX as int));
+                assert(self.pages@[index_key(m)] == before.pages@[index_key(m)]);
+                assert(before.index_ok(store.id(), m));
+            }
+            assert forall|m: int, u: int| 0 <= m < 65536 && 0 <= u < 256 implies #[trigger] self.table_id(m, u) == before.table_id(m, u) by {
+                assert(self.pages@[index_key(m)] == before.pages@[index_key(m)]);
+                assert(self.cell(m, INDEX as int) == before.cell(m, INDEX as int));
+                if u < 14 {
+                    assert(self.cell(m, 1 + u) == before.cell(m, 1 + u));
+                }
+            }
+            assert forall|m: int, u: int| 0 <= m < 65536 && 0 <= u < 256 implies #[trigger] self.table_ok(store.id(), m, u) by {
+                assert(self.pages@[index_key(m)] == before.pages@[index_key(m)]);
+                assert(self.cell(m, INDEX as int) == before.cell(m, INDEX as int));
+                assert(self.table_id(m, u) == before.table_id(m, u));
                 assert(before.table_ok(store.id(), m, u));
             }
         }
@@ -220,7 +251,7 @@ impl Postings {
             forall|d: int| 0 <= d < 1024 ==> #[trigger] final(self).dir_id(d) == old(self).dir_id(d),
             forall|m: int, j: int| 0 <= m < 65536 && 0 <= j < 16 ==> #[trigger] final(self).cell(m, j)
                 == if m == at.label && j == 0 { count } else { old(self).cell(m, j) },
-            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 ==> #[trigger] final(self).entry(m, k) == old(self).entry(m, k),
+            forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 ==> #[trigger] final(self).entry(m, k) == old(self).entry(m, k),
             final(self).lists@ == old(self).lists@,
     ))]
     #[expect(
@@ -268,16 +299,32 @@ impl Postings {
                     assert(self.pages@[m / 64] == before.pages@[m / 64]);
                 }
             }
-            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 implies #[trigger] self.entry(m, k) == before.entry(m, k) by {
+            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 implies #[trigger] self.entry(m, k) == before.entry(m, k) by {
                 let u = k / 512;
-                assert(self.cell(m, 1 + u) == before.cell(m, 1 + u));
+                assert(self.pages@[index_key(m)] == before.pages@[index_key(m)]);
+                assert(self.cell(m, INDEX as int) == before.cell(m, INDEX as int));
+                assert(self.table_id(m, u) == before.table_id(m, u));
                 assert(self.pages@[table_key(m, u)] == before.pages@[table_key(m, u)]);
             }
             assert forall|e: int| 0 <= e < 1024 implies #[trigger] self.dir_ok(store.id(), e) by {
                 assert(before.dir_ok(store.id(), e));
             }
-            assert forall|m: int, u: int| 0 <= m < 65536 && 0 <= u < 8 implies #[trigger] self.table_ok(store.id(), m, u) by {
-                assert(self.cell(m, 1 + u) == before.cell(m, 1 + u));
+            assert forall|m: int| 0 <= m < 65536 implies #[trigger] self.index_ok(store.id(), m) by {
+                assert(self.cell(m, INDEX as int) == before.cell(m, INDEX as int));
+                assert(self.pages@[index_key(m)] == before.pages@[index_key(m)]);
+                assert(before.index_ok(store.id(), m));
+            }
+            assert forall|m: int, u: int| 0 <= m < 65536 && 0 <= u < 256 implies #[trigger] self.table_id(m, u) == before.table_id(m, u) by {
+                assert(self.pages@[index_key(m)] == before.pages@[index_key(m)]);
+                assert(self.cell(m, INDEX as int) == before.cell(m, INDEX as int));
+                if u < 14 {
+                    assert(self.cell(m, 1 + u) == before.cell(m, 1 + u));
+                }
+            }
+            assert forall|m: int, u: int| 0 <= m < 65536 && 0 <= u < 256 implies #[trigger] self.table_ok(store.id(), m, u) by {
+                assert(self.pages@[index_key(m)] == before.pages@[index_key(m)]);
+                assert(self.cell(m, INDEX as int) == before.cell(m, INDEX as int));
+                assert(self.table_id(m, u) == before.table_id(m, u));
                 assert(before.table_ok(store.id(), m, u));
             }
         }

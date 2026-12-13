@@ -16,7 +16,7 @@ pub(in crate::graph) open spec fn with_label(nodes: nat, marked: spec_fn(int, in
 /// The postings say which nodes below `nodes` have each label, as `marked(n, l)` does, and how
 /// many do.
 pub(in crate::graph) open spec fn index_by(postings: &Postings, nodes: nat, marked: spec_fn(int, int) -> bool) -> bool {
-    &&& forall|l: int, n: int| 0 <= l < 65536 && 0 <= n < 0x800_0000 ==> #[trigger] postings.has(l, n) == (n < nodes && marked(n, l))
+    &&& forall|l: int, n: int| 0 <= l < 65536 && 0 <= n < 0x1_0000_0000 ==> #[trigger] postings.has(l, n) == (n < nodes && marked(n, l))
     &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] postings.spec_count(l) as int == with_label(nodes, marked, l).len()
 }
 
@@ -46,13 +46,18 @@ pub(in crate::graph) proof fn lemma_index_same(postings: &Postings, nodes: nat, 
     }
 }
 
-/// No more nodes have a label than there are nodes.
-pub(in crate::graph) proof fn lemma_at_most(nodes: nat, marked: spec_fn(int, int) -> bool, l: int)
+/// Fewer nodes have a label than there are nodes, when node `v` lacks it.
+pub(in crate::graph) proof fn lemma_at_most(nodes: nat, marked: spec_fn(int, int) -> bool, l: int, v: int)
+    requires
+        0 <= v < nodes,
+        !marked(v, l),
     ensures
-        with_label(nodes, marked, l).len() <= nodes,
+        with_label(nodes, marked, l).len() < nodes,
 {
+    let all = set_int_range(0, nodes as int);
     lemma_int_range(0, nodes as int);
-    lemma_len_subset(with_label(nodes, marked, l), set_int_range(0, nodes as int));
+    assert(all.contains(v));
+    lemma_len_subset(with_label(nodes, marked, l), all.remove(v));
 }
 
 /// The postings say as much once node `v` has label `l` besides, where they recorded it.
@@ -65,7 +70,7 @@ pub(in crate::graph) proof fn lemma_index_added(after: &Postings, before: &Posti
         !marked(v, l),
         now(v, l),
         forall|n: int, m: int| 0 <= n < nodes && 0 <= m < 65536 && (n != v || m != l) ==> #[trigger] now(n, m) == marked(n, m),
-        forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x800_0000 ==> #[trigger] after.has(m, k)
+        forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x1_0000_0000 ==> #[trigger] after.has(m, k)
             == (before.has(m, k) || (m == l && k == v)),
         forall|m: int| 0 <= m < 65536 ==> #[trigger] after.spec_count(m)
             == if m == l { before.spec_count(m) + 1 } else { before.spec_count(m) as int },
@@ -91,7 +96,7 @@ pub(in crate::graph) proof fn lemma_index_removed(after: &Postings, before: &Pos
         marked(v, l),
         !now(v, l),
         forall|n: int, m: int| 0 <= n < nodes && 0 <= m < 65536 && (n != v || m != l) ==> #[trigger] now(n, m) == marked(n, m),
-        forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x800_0000 ==> #[trigger] after.has(m, k)
+        forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x1_0000_0000 ==> #[trigger] after.has(m, k)
             == (before.has(m, k) && !(m == l && k == v)),
         forall|m: int| 0 <= m < 65536 ==> #[trigger] after.spec_count(m)
             == if m == l { before.spec_count(m) - 1 } else { before.spec_count(m) as int },
