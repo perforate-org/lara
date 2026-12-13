@@ -1,16 +1,17 @@
 //! The node table: where each node's record lies.
 //!
 //! Node records are [`RECORD`] bytes, [`PER_PAGE`] to a node page, in node id order. The table is
-//! two levels of pages of little-endian `u32` page numbers: the root (the header names it) lists
-//! up to 1024 table pages, and each table page lists up to 1024 node pages, in order. The store
-//! keeps a copy of both levels in the heap, read when it opens, so finding a record reads no
-//! table page.
+//! two levels of pages of little-endian `u32` page numbers: up to [`ROOTS`] root pages, which the
+//! header names, each list up to [`ROOT_FANOUT`] table pages, and each table page lists up to
+//! [`FANOUT`] node pages, in order. A root page is taken only once the table pages before fill
+//! the roots before. The store keeps a copy of both levels in the heap, read when it opens, so
+//! finding a record reads no table page.
 //!
 //! # Proof
 //!
-//! Checked by Verus (`just verus`): `Nodes::wf` says the table holds the token of the root,
-//! of each table page and of each node page, the root and table pages list what the heap copy
-//! does, and there are as many node pages as the nodes need. [`Nodes::add_run`] keeps it.
+//! Checked by Verus (`just verus`): `Nodes::wf` says the table holds the token of each root,
+//! table and node page, the header, root and table pages list what the heap copy does, and there
+//! are as many root, table and node pages as the nodes need. [`Nodes::add_run`] keeps it.
 
 use super::bytes::Bytes;
 use super::claims::Claims;
@@ -22,6 +23,8 @@ use crate::store::memory::Memory;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, lemma_written_inside, lemma_written_outside, take, written};
@@ -40,27 +43,45 @@ const _: () = assert!(PER_PAGE == PAGE / RECORD);
 pub(crate) const RECORD_LEN: usize = 32;
 const _: () = assert!(RECORD < 256 && RECORD_LEN.to_le_bytes()[0] == RECORD.to_le_bytes()[0]);
 
-/// Entries per root or table page.
+/// Entries per table page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const FANOUT: u64 = 1024;
 
-/// Nodes past which ids do not reach: every entry of every table page names a node page.
+/// Entries per root page.
+#[cfg(not(test))]
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const MAX_NODES: u64 = FANOUT * FANOUT * PER_PAGE;
+pub(crate) const ROOT_FANOUT: u64 = 1024;
+
+/// Entries per root page: two in tests, so that a test reaches past the first root page.
+#[cfg(test)]
+pub(crate) const ROOT_FANOUT: u64 = 2;
+
+/// Root pages at most: the header names each.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const ROOTS: u64 = 32;
+
+/// Nodes past which ids do not reach.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const MAX_NODES: u64 = 0x800_0000;
+
+// Every entry of every root and table page names a page before the table runs out of roots.
+#[cfg(not(test))]
+const _: () = assert!(MAX_NODES <= ROOTS * ROOT_FANOUT * FANOUT * PER_PAGE);
 
 /// The node table.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Nodes {
     /// How many nodes there are.
     count: u64,
-    /// The root page.
-    root: PageId,
+    /// The root pages, in order.
+    roots: Vec<PageId>,
     /// The table pages, in order.
     tables: Vec<PageId>,
     /// The node pages, in order.
     pages: Vec<PageId>,
+    /// The token of each root page, by position.
     #[cfg(verus_keep_ghost)]
-    root_span: Tracked<Span>,
+    root_spans: Tracked<Map<int, Span>>,
     /// The token of each table page, by position.
     #[cfg(verus_keep_ghost)]
     table_spans: Tracked<Map<int, Span>>,
@@ -83,35 +104,44 @@ pub(crate) open spec fn entry(span: Span, k: int) -> u32 {
     u32_of(span.bytes().subrange(4 * k, 4 * k + 4))
 }
 
+/// `spans` holds the token of each of `list`'s pages, by position.
+pub(crate) open spec fn held(spans: Map<int, Span>, list: Seq<PageId>, id: Loc) -> bool {
+    forall|j: int| 0 <= j < list.len() ==> {
+        &&& #[trigger] spans.contains_key(j)
+        &&& spans[j].id() == id
+        &&& spans[j].start() == list[j].id() * PAGE
+        &&& spans[j].bytes().len() == PAGE
+    }
+}
+
+/// The pages whose tokens `spans` holds, `fanout` entries each, list `list`'s pages in order.
+pub(crate) open spec fn lists(spans: Map<int, Span>, fanout: int, list: Seq<PageId>) -> bool {
+    forall|t: int, k: int| 0 <= t && 0 <= k < fanout && t * fanout + k < list.len()
+        ==> #[trigger] entry(spans[t], k) == list[t * fanout + k].id()
+}
+
+/// `header` names `roots` as the root pages.
+pub(crate) open spec fn named(header: &Header, roots: Seq<PageId>) -> bool {
+    forall|r: int| 0 <= r < roots.len() ==> #[trigger] header.value(field::NODE_ROOTS + r) == roots[r].id()
+}
+
 impl Nodes {
     /// The table agrees with its tokens, its pages and the header.
     pub(crate) closed spec fn wf(&self, header: &Header) -> bool {
-        let tables = self.tables@;
-        let pages = self.pages@;
+        let (roots, tables, pages) = (self.roots@, self.tables@, self.pages@);
         &&& header.wf()
         &&& header.value(field::NODES as int) == self.count
-        &&& header.value(field::NODE_ROOT as int) == self.root.id()
-        &&& self.root_span@.id() == header.id()
-        &&& self.root_span@.start() == self.root.id() * PAGE
-        &&& self.root_span@.bytes().len() == PAGE
+        &&& self.count <= MAX_NODES
         &&& self.count <= pages.len() * PER_PAGE <= self.count + PER_PAGE
         &&& pages.len() <= tables.len() * FANOUT <= pages.len() + FANOUT
-        &&& tables.len() <= FANOUT
-        &&& forall|t: int| 0 <= t < tables.len() ==> {
-            &&& #[trigger] self.table_spans@.contains_key(t)
-            &&& self.table_spans@[t].id() == header.id()
-            &&& self.table_spans@[t].start() == tables[t].id() * PAGE
-            &&& self.table_spans@[t].bytes().len() == PAGE
-            &&& entry(self.root_span@, t) == tables[t].id()
-        }
-        &&& forall|j: int| 0 <= j < pages.len() ==> {
-            &&& #[trigger] self.page_spans@.contains_key(j)
-            &&& self.page_spans@[j].id() == header.id()
-            &&& self.page_spans@[j].start() == pages[j].id() * PAGE
-            &&& self.page_spans@[j].bytes().len() == PAGE
-        }
-        &&& forall|t: int, k: int| 0 <= t < tables.len() && 0 <= k < FANOUT && t * FANOUT + k < pages.len()
-            ==> #[trigger] entry(self.table_spans@[t], k) == pages[t * FANOUT + k].id()
+        &&& tables.len() <= roots.len() * ROOT_FANOUT <= tables.len() + ROOT_FANOUT
+        &&& roots.len() <= ROOTS
+        &&& named(header, roots)
+        &&& held(self.root_spans@, roots, header.id())
+        &&& held(self.table_spans@, tables, header.id())
+        &&& held(self.page_spans@, pages, header.id())
+        &&& lists(self.root_spans@, ROOT_FANOUT as int, tables)
+        &&& lists(self.table_spans@, FANOUT as int, pages)
         &&& forall|i: int| self.count <= i < pages.len() * PER_PAGE ==> #[trigger] self.record_bytes(i) == blank()
     }
 
@@ -121,19 +151,14 @@ impl Nodes {
             self.wf(a),
             b.wf(),
             b.id() == a.id(),
-            b.value(field::NODES as int) == a.value(field::NODES as int),
-            b.value(field::NODE_ROOT as int) == a.value(field::NODE_ROOT as int),
+            forall|f: int| field::NODES <= f < field::NODE_ROOTS + ROOTS ==> #[trigger] b.value(f) == a.value(f),
         ensures
             self.wf(b),
     {
-        let (tables, pages) = (self.tables@, self.pages@);
-        assert forall|t: int| 0 <= t < tables.len() implies #[trigger] self.table_spans@.contains_key(t)
-            && self.table_spans@[t].id() == b.id() by {
-            assert(self.table_spans@.contains_key(t));
-        }
-        assert forall|j: int| 0 <= j < pages.len() implies #[trigger] self.page_spans@.contains_key(j)
-            && self.page_spans@[j].id() == b.id() by {
-            assert(self.page_spans@.contains_key(j));
+        assert(b.value(field::NODES as int) == a.value(field::NODES as int));
+        assert forall|r: int| 0 <= r < self.roots@.len() implies #[trigger] b.value(field::NODE_ROOTS + r)
+            == self.roots@[r].id() by {
+            assert(a.value(field::NODE_ROOTS + r) == self.roots@[r].id());
         }
     }
 
@@ -147,24 +172,20 @@ impl Nodes {
             b.value(field::NODES as int) == self.count,
             self.count > before.count,
             self.count <= self.pages@.len() * PER_PAGE,
-            self.root == before.root,
+            self.count <= MAX_NODES,
+            self.roots@ == before.roots@,
             self.tables@ == before.tables@,
             self.pages@ == before.pages@,
-            self.root_span == before.root_span,
+            self.root_spans == before.root_spans,
             self.table_spans == before.table_spans,
             self.page_spans == before.page_spans,
         ensures
             self.wf(b),
     {
-        assert(b.value(field::NODE_ROOT as int) == a.value(field::NODE_ROOT as int));
-        let (tables, pages) = (self.tables@, self.pages@);
-        assert forall|t: int| 0 <= t < tables.len() implies #[trigger] self.table_spans@.contains_key(t)
-            && self.table_spans@[t].id() == b.id() by {
-            assert(before.table_spans@.contains_key(t));
-        }
-        assert forall|j: int| 0 <= j < pages.len() implies #[trigger] self.page_spans@.contains_key(j)
-            && self.page_spans@[j].id() == b.id() by {
-            assert(before.page_spans@.contains_key(j));
+        let pages = self.pages@;
+        assert forall|r: int| 0 <= r < self.roots@.len() implies #[trigger] b.value(field::NODE_ROOTS + r)
+            == self.roots@[r].id() by {
+            assert(a.value(field::NODE_ROOTS + r) == self.roots@[r].id());
         }
         assert forall|i: int| self.count <= i < pages.len() * PER_PAGE implies #[trigger] self.record_bytes(i) == blank() by {
             assert(before.record_bytes(i) == blank());
@@ -176,12 +197,15 @@ impl Nodes {
     pub(crate) closed spec fn settled(&self) -> bool {
         &&& self.pages@.len() * PER_PAGE < self.count + PER_PAGE
         &&& self.tables@.len() * FANOUT < self.pages@.len() + FANOUT
+        &&& self.roots@.len() * ROOT_FANOUT < self.tables@.len() + ROOT_FANOUT
     }
 
-    /// The table's sizes are within its two levels.
+    /// The table's sizes are within its levels.
     pub(crate) closed spec fn bounded(&self) -> bool {
-        &&& self.tables@.len() <= FANOUT
+        &&& self.roots@.len() <= ROOTS
+        &&& self.tables@.len() <= self.roots@.len() * ROOT_FANOUT
         &&& self.pages@.len() <= self.tables@.len() * FANOUT
+        &&& self.count <= MAX_NODES
     }
 
     /// A well-formed table is bounded.
@@ -193,21 +217,39 @@ impl Nodes {
     {
     }
 
-    /// Pages [`Nodes::add_run`] takes: a node page when the last is full, and a table page too when
-    /// the last table page is.
+    /// Pages [`Nodes::add_run`] takes: a node page when the last is full, a table page too when
+    /// the last table page is, and a root page too when the last root page is.
     pub(crate) closed spec fn spec_needs(&self) -> nat {
         if self.count == self.pages@.len() * PER_PAGE {
-            if self.pages@.len() == self.tables@.len() * FANOUT { 2 } else { 1 }
+            if self.pages@.len() == self.tables@.len() * FANOUT {
+                if self.tables@.len() == self.roots@.len() * ROOT_FANOUT { 3 } else { 2 }
+            } else {
+                1
+            }
         } else {
             0
         }
     }
 
-    /// A node page and a table page at most.
+    /// Root pages the table may still take.
+    pub(crate) closed spec fn spec_roots_left(&self) -> nat {
+        (ROOTS - self.roots@.len()) as nat
+    }
+
+    /// A node, a table and a root page at most, and the root page one of those left.
     pub(crate) proof fn lemma_needs(&self)
+        requires
+            self.bounded(),
         ensures
-            self.spec_needs() <= 2,
+            self.spec_needs() <= 3,
+            self.spec_needs() == 3 ==> self.spec_roots_left() >= 1,
+            self.spec_roots_left() <= ROOTS,
     {
+        if self.spec_needs() == 3 {
+            let (c, p, t, r) = (self.count as int, self.pages@.len() as int, self.tables@.len() as int, self.roots@.len() as int);
+            assert(r <= 1) by (nonlinear_arith)
+                requires c == p * 128, p == t * 1024, t == r * 1024, c <= 0x800_0000, r >= 0;
+        }
     }
 
     /// How many nodes there are.
@@ -222,10 +264,6 @@ impl Nodes {
         ensures
             self.spec_len() <= MAX_NODES,
     {
-        let pl = self.pages@.len();
-        let tl = self.tables@.len();
-        assert(self.count <= MAX_NODES) by (nonlinear_arith)
-            requires self.count <= pl * 128, pl <= tl * 1024, tl <= 1024;
     }
 
     /// The table names the same node pages as `other`, through the same tokens: their records
@@ -290,54 +328,35 @@ proof fn lemma_entry_written(before: Span, after: Span, k: int, value: u32)
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Nodes {
-    /// The table of a store being formatted: no nodes, a root page and nothing under it.
+    /// The table of a store being formatted: no nodes, and no page under it.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            old(header).wf(),
-            old(pages).wf(old(header), old(bytes)),
-            old(pages).spare() >= 1,
-            old(header).value(field::NODES as int) == 0,
+            header.wf(),
+            header.value(field::NODES as int) == 0,
         ensures
-            r.wf(final(header)),
-            final(header).wf(),
+            r.wf(header),
             r.spec_len() == 0,
             r.settled(),
-            final(pages).wf(final(header), final(bytes)),
-            final(bytes).kept(old(bytes)),
-            final(pages).spare() + 1 == old(pages).spare(),
-            final(header).same_outside(old(header), 0, field::NODE_ROOT + 1),
+            r.spec_roots_left() == ROOTS,
     ))]
-    pub(crate) fn format<M: Memory>(
-        bytes: &mut Bytes<M>,
-        header: &mut Header,
-        pages: &mut Pages,
-    ) -> Self {
-        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
-        let root = pages.take(bytes, header);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost mid = *header;
-            let ghost mid_bytes = *bytes;
-        }
-        header.set(bytes, field::NODE_ROOT, root.offset() / PAGE);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            pages.lemma_keeps(&mid, header, &mid_bytes, bytes);
-            vstd::arithmetic::div_mod::lemma_div_multiples_vanish(root.id() as int, PAGE as int);
-        }
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the proofs read the header")
+    )]
+    pub(crate) fn format(header: &Header) -> Self {
         #[cfg(verus_keep_ghost_body)]
         proof_with! {
-            root_span: Tracked(span),
+            root_spans: Tracked(Map::tracked_empty()),
             table_spans: Tracked(Map::tracked_empty()),
             page_spans: Tracked(Map::tracked_empty())
         }
         Self {
             count: 0,
-            root,
+            roots: Vec::new(),
             tables: Vec::new(),
             pages: Vec::new(),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            root_span: erased!(Tracked),
+            root_spans: erased!(Tracked),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             table_spans: erased!(Tracked),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -360,22 +379,42 @@ impl Nodes {
             self.bounded(),
         ensures
             r == self.spec_needs(),
-            r <= 2,
+            r <= 3,
     ))]
     #[expect(
         clippy::as_conversions,
-        reason = "Verus has no `u64::from(usize)`: lengths below 2^20, proved"
+        reason = "Verus has no `u64::from(usize)`: lengths below 2^24, proved"
     )]
     pub(crate) fn needs(&self) -> u64 {
         if self.count == self.pages.len() as u64 * PER_PAGE {
             if self.pages.len() as u64 == self.tables.len() as u64 * FANOUT {
-                2
+                if self.tables.len() as u64 == self.roots.len() as u64 * ROOT_FANOUT {
+                    3
+                } else {
+                    2
+                }
             } else {
                 1
             }
         } else {
             0
         }
+    }
+
+    /// Root pages the table may still take.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.bounded(),
+        ensures
+            r == self.spec_roots_left(),
+            r <= ROOTS,
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no `u64::from(usize)`: at most 32, proved"
+    )]
+    pub(crate) fn roots_left(&self) -> u64 {
+        ROOTS - self.roots.len() as u64
     }
 
     /// Adds up to `want` nodes, as many as the page the next goes in holds, returning how many:
@@ -395,17 +434,19 @@ impl Nodes {
             final(pages).wf(final(header), final(bytes)),
             final(bytes).kept(old(bytes)),
             final(pages).spare() + old(self).spec_needs() == old(pages).spare(),
+            final(self).spec_roots_left() + (if old(self).spec_needs() == 3 { 1nat } else { 0 })
+                == old(self).spec_roots_left(),
             1 <= r <= want,
             old(self).spec_needs() > 0 ==> r == want || r == PER_PAGE,
             final(self).spec_len() == old(self).spec_len() + r,
             forall|i: int| old(self).spec_len() <= i < final(self).spec_len() ==> #[trigger] final(self).record_bytes(i) == blank(),
-            final(header).same_outside(old(header), 0, field::NODES + 1),
+            final(header).same_outside(old(header), 0, field::NODE_ROOTS + ROOTS),
             forall|i: int| 0 <= i < old(self).spec_len() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).spec_len() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
     ))]
     #[expect(
         clippy::as_conversions,
-        reason = "Verus has no `u64::from(usize)`: lengths below 2^20, proved"
+        reason = "Verus has no `u64::from(usize)`: lengths below 2^24, proved"
     )]
     pub(crate) fn add_run<M: Memory>(
         &mut self,
@@ -418,10 +459,20 @@ impl Nodes {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost spare = pages.spare();
-            let ghost (op, ot) = (self.pages@.len(), self.tables@.len());
+            let ghost (op, ot, or) = (self.pages@.len(), self.tables@.len(), self.roots@.len());
+            let ghost h0 = *header;
+            assert(op <= ot * FANOUT && ot <= or * ROOT_FANOUT && or <= ROOTS);
         }
         if id == self.pages.len() as u64 * PER_PAGE {
             if self.pages.len() as u64 == self.tables.len() as u64 * FANOUT {
+                if self.tables.len() as u64 == self.roots.len() as u64 * ROOT_FANOUT {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert(or < ROOTS) by (nonlinear_arith)
+                            requires id == op * 128, op == ot * 1024, ot == or * 1024, id + want <= 0x800_0000, want >= 1, or <= 32;
+                    }
+                    self.add_root(bytes, header, pages);
+                }
                 self.add_table(bytes, header, pages);
             }
             self.add_page(bytes, header, pages);
@@ -459,6 +510,12 @@ impl Nodes {
                 assert(nt * FANOUT < np + FANOUT) by (nonlinear_arith)
                     requires nt == ot + 1, op == ot * 1024, np == op + 1;
             }
+            let nr = self.roots@.len();
+            if nr != or {
+                assert(nr == or + 1 && ot == or * ROOT_FANOUT);
+                assert(nr * ROOT_FANOUT < nt + ROOT_FANOUT) by (nonlinear_arith)
+                    requires nr == or + 1, ot == or * 1024, nt == ot + 1;
+            }
             assert(self.settled());
             assert(id <= op * PER_PAGE);
             assert forall|i: int| 0 <= i < id implies #[trigger] self.record_bytes(i) == old(self).record_bytes(i) by {
@@ -470,14 +527,15 @@ impl Nodes {
         run
     }
 
-    /// Adds a table page, listed in the root.
+    /// Adds a root page, named in the header.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).wf(old(header)),
             old(pages).wf(old(header), old(bytes)),
             old(pages).spare() >= 1,
             old(self).pages@.len() == old(self).tables@.len() * FANOUT,
-            old(self).tables@.len() < FANOUT,
+            old(self).tables@.len() == old(self).roots@.len() * ROOT_FANOUT,
+            old(self).roots@.len() < ROOTS,
         ensures
             final(self).wf(final(header)),
             final(pages).wf(final(header), final(bytes)),
@@ -486,12 +544,93 @@ impl Nodes {
             final(self).count == old(self).count,
             final(self).pages@ == old(self).pages@,
             final(self).page_spans@ == old(self).page_spans@,
+            final(self).tables@ == old(self).tables@,
+            final(header).same_outside(old(header), 0, field::NODE_ROOTS + ROOTS),
+            final(self).roots@.len() == old(self).roots@.len() + 1,
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no `u64::from(usize)`: at most 32, proved"
+    )]
+    fn add_root<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+        pages: &mut Pages,
+    ) {
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+        let page = pages.take(bytes, header);
+        let r = self.roots.len();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *header;
+            let ghost mid_bytes = *bytes;
+        }
+        header.set(bytes, field::NODE_ROOTS + r as u64, page.offset() / PAGE);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            pages.lemma_keeps(&mid, header, &mid_bytes, bytes);
+            vstd::arithmetic::div_mod::lemma_div_multiples_vanish(page.id() as int, PAGE as int);
+            self.root_spans.borrow_mut().tracked_insert(r as int, span);
+        }
+        self.roots.push(page);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let roots = self.roots@;
+            assert forall|q: int| 0 <= q < roots.len() implies #[trigger] header.value(field::NODE_ROOTS + q)
+                == roots[q].id() by {
+                if q < r {
+                    assert(mid.value(field::NODE_ROOTS + q) == old(header).value(field::NODE_ROOTS + q));
+                }
+            }
+            assert forall|q: int| 0 <= q < roots.len() implies {
+                &&& #[trigger] self.root_spans@.contains_key(q)
+                &&& self.root_spans@[q].id() == header.id()
+                &&& self.root_spans@[q].start() == roots[q].id() * PAGE
+                &&& self.root_spans@[q].bytes().len() == PAGE
+            } by {
+                if q < r {
+                    assert(old(self).root_spans@.contains_key(q));
+                }
+            }
+            assert forall|a: int, k: int| 0 <= a && 0 <= k < ROOT_FANOUT && a * ROOT_FANOUT + k < self.tables@.len()
+                implies #[trigger] entry(self.root_spans@[a], k) == self.tables@[a * ROOT_FANOUT + k].id() by {
+                assert(a < r) by (nonlinear_arith)
+                    requires a * 1024 + k < r * 1024, 0 <= k, 0 <= a;
+            }
+            assert(self.tables@.len() <= roots.len() * ROOT_FANOUT <= self.tables@.len() + ROOT_FANOUT);
+            assert forall|i: int| self.count <= i < self.pages@.len() * PER_PAGE implies #[trigger] self.record_bytes(i) == blank() by {
+                assert(old(self).record_bytes(i) == blank());
+            }
+            assert(header.value(field::NODES as int) == old(header).value(field::NODES as int));
+        }
+    }
+
+    /// Adds a table page, listed in the last root page.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(old(header)),
+            old(pages).wf(old(header), old(bytes)),
+            old(pages).spare() >= 1,
+            old(self).pages@.len() == old(self).tables@.len() * FANOUT,
+            old(self).tables@.len() < old(self).roots@.len() * ROOT_FANOUT,
+        ensures
+            final(self).wf(final(header)),
+            final(pages).wf(final(header), final(bytes)),
+            final(bytes).kept(old(bytes)),
+            final(pages).spare() + 1 == old(pages).spare(),
+            final(self).count == old(self).count,
+            final(self).pages@ == old(self).pages@,
+            final(self).page_spans@ == old(self).page_spans@,
+            final(self).roots@ == old(self).roots@,
             final(header).same_outside(old(header), 0, 3),
             final(self).tables@.len() == old(self).tables@.len() + 1,
     ))]
     #[expect(
         clippy::as_conversions,
-        reason = "Verus has no `u64::from(usize)`: lengths below 2^20, proved"
+        clippy::cast_possible_truncation,
+        clippy::indexing_slicing,
+        reason = "Verus has no `u64::from(usize)` and proves the index in bounds"
     )]
     fn add_table<M: Memory>(
         &mut self,
@@ -501,24 +640,70 @@ impl Nodes {
     ) {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
         let page = pages.take(bytes, header);
-        let t = self.tables.len();
+        let j = self.tables.len();
+        let (r, k) = (j / ROOT_FANOUT as usize, j % ROOT_FANOUT as usize);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost before = self.root_span@;
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(j as int, ROOT_FANOUT as int);
+            assert(r < self.roots@.len()) by (nonlinear_arith)
+                requires j == 1024 * r + k, 0 <= k, j < self.roots@.len() * 1024;
+            assert(self.root_spans@.contains_key(r as int));
+            let tracked mut slot = self.root_spans.borrow_mut().tracked_remove(r as int);
+            let ghost before = slot;
             let ghost mid_bytes = *bytes;
         }
+        let root = self.roots[r];
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.root_span.borrow_mut()));
-        bytes.write_u32(self.root.offset() + 4 * t as u64, page.get());
+        proof_with!(Tracked(&mut slot));
+        bytes.write_u32(root.offset() + 4 * k as u64, page.get());
         #[cfg(verus_keep_ghost)]
         proof! {
             pages.lemma_keeps(header, header, &mid_bytes, bytes);
-            lemma_entry_written(before, self.root_span@, t as int, page.id() as u32);
-            self.table_spans.borrow_mut().tracked_insert(t as int, span);
+            lemma_entry_written(before, slot, k as int, page.id() as u32);
+            self.root_spans.borrow_mut().tracked_insert(r as int, slot);
+            self.table_spans.borrow_mut().tracked_insert(j as int, span);
         }
         self.tables.push(page);
         #[cfg(verus_keep_ghost)]
         proof! {
+            let tables = self.tables@;
+            assert forall|q: int| 0 <= q < self.roots@.len() implies {
+                &&& #[trigger] self.root_spans@.contains_key(q)
+                &&& self.root_spans@[q].id() == header.id()
+                &&& self.root_spans@[q].start() == self.roots@[q].id() * PAGE
+                &&& self.root_spans@[q].bytes().len() == PAGE
+            } by {
+                assert(old(self).root_spans@.contains_key(q));
+            }
+            assert forall|u: int| 0 <= u < tables.len() implies {
+                &&& #[trigger] self.table_spans@.contains_key(u)
+                &&& self.table_spans@[u].id() == header.id()
+                &&& self.table_spans@[u].start() == tables[u].id() * PAGE
+                &&& self.table_spans@[u].bytes().len() == PAGE
+            } by {
+                if u < j {
+                    assert(old(self).table_spans@.contains_key(u));
+                    assert(tables[u] == old(self).tables@[u]);
+                }
+            }
+            assert forall|a: int, b: int| 0 <= a && 0 <= b < ROOT_FANOUT && a * ROOT_FANOUT + b < tables.len()
+                implies #[trigger] entry(self.root_spans@[a], b) == tables[a * ROOT_FANOUT + b].id() by {
+                if a * ROOT_FANOUT + b == j {
+                    assert(a == r && b == k) by (nonlinear_arith)
+                        requires a * 1024 + b == r * 1024 + k, 0 <= b < 1024, 0 <= k < 1024;
+                } else {
+                    assert(a < self.roots@.len()) by (nonlinear_arith)
+                        requires a * 1024 + b < j + 1, j < self.roots@.len() * 1024, 0 <= b, 0 <= a;
+                    if a == r {
+                        assert(b != k);
+                    }
+                }
+            }
+            assert forall|a: int, b: int| 0 <= a && 0 <= b < FANOUT && a * FANOUT + b < self.pages@.len()
+                implies #[trigger] entry(self.table_spans@[a], b) == self.pages@[a * FANOUT + b].id() by {
+                assert(a < j) by (nonlinear_arith)
+                    requires a * 1024 + b < j * 1024, 0 <= b, 0 <= a;
+            }
             assert forall|i: int| self.count <= i < self.pages@.len() * PER_PAGE implies #[trigger] self.record_bytes(i) == blank() by {
                 assert(old(self).record_bytes(i) == blank());
             }
@@ -541,6 +726,7 @@ impl Nodes {
             final(self).count == old(self).count,
             final(self).pages@.len() == old(self).pages@.len() + 1,
             final(self).tables@ == old(self).tables@,
+            final(self).roots@ == old(self).roots@,
             forall|i: int| 0 <= i < old(self).pages@.len() ==> #[trigger] final(self).pages@[i] == old(self).pages@[i],
             forall|i: int| 0 <= i < old(self).pages@.len() ==> #[trigger] final(self).page_spans@[i] == old(self).page_spans@[i],
             final(header).same_outside(old(header), 0, 3),
@@ -605,8 +791,10 @@ impl Nodes {
                     assert(pages_now[i] == old(self).pages@[i]);
                 }
             }
-            assert forall|a: int, b: int| 0 <= a < self.tables@.len() && 0 <= b < FANOUT && a * FANOUT + b < pages_now.len()
+            assert forall|a: int, b: int| 0 <= a && 0 <= b < FANOUT && a * FANOUT + b < pages_now.len()
                 implies #[trigger] entry(self.table_spans@[a], b) == pages_now[a * FANOUT + b].id() by {
+                assert(a < self.tables@.len()) by (nonlinear_arith)
+                    requires a * 1024 + b < j + 1, j < self.tables@.len() * 1024, 0 <= b, 0 <= a;
                 if a * FANOUT + b == j {
                     assert(a == t && b == k) by (nonlinear_arith)
                         requires a * 1024 + b == t * 1024 + k, 0 <= b < 1024, 0 <= k < 1024;
@@ -619,7 +807,6 @@ impl Nodes {
                 &&& self.table_spans@[u].id() == header.id()
                 &&& self.table_spans@[u].start() == self.tables@[u].id() * PAGE
                 &&& self.table_spans@[u].bytes().len() == PAGE
-                &&& entry(self.root_span@, u) == self.tables@[u].id()
             } by {
                 assert(old(self).table_spans@.contains_key(u));
             }
@@ -855,8 +1042,41 @@ impl Nodes {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Nodes {
+    /// How many node, table and root pages `count` nodes take.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            count <= MAX_NODES,
+        ensures
+            count <= r.0 * PER_PAGE < count + PER_PAGE,
+            r.0 <= r.1 * FANOUT < r.0 + FANOUT,
+            r.1 <= r.2 * ROOT_FANOUT < r.1 + ROOT_FANOUT,
+            r.2 <= ROOTS,
+    ))]
+    #[expect(
+        clippy::manual_div_ceil,
+        reason = "Verus has no specification of `div_ceil`"
+    )]
+    fn sizes(count: u64) -> (u64, u64, u64) {
+        let node_pages = (count + (PER_PAGE - 1)) / PER_PAGE;
+        let table_pages = (node_pages + (FANOUT - 1)) / FANOUT;
+        let root_pages = (table_pages + (ROOT_FANOUT - 1)) / ROOT_FANOUT;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(count <= node_pages * 128 < count + 128) by (nonlinear_arith)
+                requires node_pages == (count + 127) / 128;
+            assert(node_pages <= table_pages * 1024 < node_pages + 1024) by (nonlinear_arith)
+                requires table_pages == (node_pages + 1023) / 1024;
+            assert(table_pages <= root_pages * 1024 < table_pages + 1024) by (nonlinear_arith)
+                requires root_pages == (table_pages + 1023) / 1024;
+            assert(root_pages <= 1) by (nonlinear_arith)
+                requires count <= 0x800_0000, node_pages == (count + 127) / 128,
+                    table_pages == (node_pages + 1023) / 1024, root_pages == (table_pages + 1023) / 1024;
+        }
+        (node_pages, table_pages, root_pages)
+    }
+
     /// The table of a store being reopened, given what the store saved of it: the count and the
-    /// root come from the header, the table and node pages from the root and table pages.
+    /// root pages come from the header, the table and node pages from the root and table pages.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<Nodes>
         requires
             saved.wf(header),
@@ -868,201 +1088,189 @@ impl Nodes {
             r.spec_len() == saved.spec_len(),
             r.same_records(&saved),
     ))]
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "Verus proves the root below u32::MAX"
-    )]
     pub(crate) fn reopen<M: Memory>(bytes: &Bytes<M>, header: &Header) -> Self {
         let count = header.get(bytes, field::NODES);
-        let root = PageId::new(header.get(bytes, field::NODE_ROOT) as u32);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = saved;
-            let ghost (pl, tl) = (s.pages@.len(), s.tables@.len());
-            s.root.lemma_fits();
-            assert(header.value(field::NODE_ROOT as int) == s.root.id());
-            assert(count <= MAX_NODES) by (nonlinear_arith)
-                requires count <= pl * 128, pl <= tl * 1024, tl <= 1024;
+            let ghost (pl, tl, rl) = (s.pages@.len(), s.tables@.len(), s.roots@.len());
         }
-        #[expect(
-            clippy::manual_div_ceil,
-            reason = "Verus has no specification of `div_ceil`"
-        )]
-        let node_pages = (count + (PER_PAGE - 1)) / PER_PAGE;
-        #[expect(
-            clippy::manual_div_ceil,
-            reason = "Verus has no specification of `div_ceil`"
-        )]
-        let table_pages = (node_pages + (FANOUT - 1)) / FANOUT;
+        let (node_pages, table_pages, root_pages) = Self::sizes(count);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(node_pages == pl) by (nonlinear_arith)
-                requires count <= pl * 128, pl * 128 < count + 128, node_pages == (count + 127) / 128;
+                requires count <= pl * 128, pl * 128 < count + 128, count <= node_pages * 128 < count + 128;
             assert(table_pages == tl) by (nonlinear_arith)
-                requires pl <= tl * 1024, tl * 1024 < pl + 1024, table_pages == (pl + 1023) / 1024;
+                requires pl <= tl * 1024, tl * 1024 < pl + 1024, node_pages == pl,
+                    node_pages <= table_pages * 1024 < node_pages + 1024;
+            assert(root_pages == rl) by (nonlinear_arith)
+                requires tl <= rl * 1024, rl * 1024 < tl + 1024, table_pages == tl,
+                    table_pages <= root_pages * 1024 < table_pages + 1024;
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&saved), Ghost(*header));
-        let tables = Self::read_tables(bytes, root, table_pages);
+        proof_with!(Tracked(&saved));
+        let roots = Self::read_roots(bytes, header, root_pages);
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&saved), Ghost(*header));
-        let pages = Self::read_pages(bytes, &tables, node_pages);
+        proof! {
+            assert forall|i: int| 0 <= i < roots@.len() implies #[trigger] roots@[i] == s.roots@[i] by {
+                PageId::lemma_numbered(roots@[i], s.roots@[i]);
+            }
+            assert(roots@ =~= s.roots@);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(saved.root_spans.borrow()), Ghost(*header), Ghost(s.tables@));
+        let tables = Self::read_list(bytes, &roots, ROOT_FANOUT, table_pages);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i: int| 0 <= i < tables@.len() implies #[trigger] tables@[i] == s.tables@[i] by {
+                PageId::lemma_numbered(tables@[i], s.tables@[i]);
+            }
+            assert(tables@ =~= s.tables@);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(saved.table_spans.borrow()), Ghost(*header), Ghost(s.pages@));
+        let pages = Self::read_list(bytes, &tables, FANOUT, node_pages);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i: int| 0 <= i < pages@.len() implies #[trigger] pages@[i] == s.pages@[i] by {
+                PageId::lemma_numbered(pages@[i], s.pages@[i]);
+            }
+            assert(pages@ =~= s.pages@);
+        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let tracked Nodes { root_span: Tracked(root_span), table_spans: Tracked(table_spans), page_spans: Tracked(page_spans), .. } = saved;
+            let tracked Nodes { root_spans: Tracked(root_spans), table_spans: Tracked(table_spans), page_spans: Tracked(page_spans), .. } = saved;
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(
-            Tracked(root_span),
+            Tracked(root_spans),
             Tracked(table_spans),
             Tracked(page_spans)
         );
-        let r = Self::assemble(count, root, tables, pages);
+        let r = Self::assemble(count, roots, tables, pages);
         #[cfg(verus_keep_ghost)]
         proof! {
-            let (tables, pages) = (r.tables@, r.pages@);
-            assert forall|u: int| 0 <= u < tables.len() implies {
-                &&& #[trigger] r.table_spans@.contains_key(u)
-                &&& r.table_spans@[u].id() == header.id()
-                &&& r.table_spans@[u].start() == tables[u].id() * PAGE
-                &&& r.table_spans@[u].bytes().len() == PAGE
-                &&& entry(r.root_span@, u) == tables[u].id()
-            } by {
-                assert(s.table_spans@.contains_key(u));
-            }
-            assert forall|i: int| 0 <= i < pages.len() implies {
-                &&& #[trigger] r.page_spans@.contains_key(i)
-                &&& r.page_spans@[i].id() == header.id()
-                &&& r.page_spans@[i].start() == pages[i].id() * PAGE
-                &&& r.page_spans@[i].bytes().len() == PAGE
-            } by {
-                assert(s.page_spans@.contains_key(i));
-            }
-            assert forall|a: int, b: int| 0 <= a < tables.len() && 0 <= b < FANOUT && a * FANOUT + b < pages.len()
-                implies #[trigger] entry(r.table_spans@[a], b) == pages[a * FANOUT + b].id() by {
-                assert(entry(s.table_spans@[a], b) == s.pages@[a * FANOUT + b].id());
-            }
-            assert forall|i: int| 0 <= i < pages.len() implies #[trigger] pages[i] == s.pages@[i] by {
-                PageId::lemma_numbered(pages[i], s.pages@[i]);
-            }
-            assert(pages =~= s.pages@);
-            assert forall|i: int| r.count <= i < pages.len() * PER_PAGE implies #[trigger] r.record_bytes(i) == blank() by {
+            assert forall|i: int| r.count <= i < r.pages@.len() * PER_PAGE implies #[trigger] r.record_bytes(i) == blank() by {
                 assert(s.record_bytes(i) == blank());
             }
         }
         r
     }
 
-    /// The table pages the root lists, the first `count`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<&Nodes>, Ghost(header): Ghost<Header>
+    /// The root pages the header names, the first `count`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<&Nodes>
         requires
-            saved.wf(&header),
+            saved.wf(header),
             bytes.serves(header.id()),
-            root.id() == saved.root.id(),
-            count == saved.tables@.len(),
+            count == saved.roots@.len(),
         ensures
             r@.len() == count,
-            forall|i: int| 0 <= i < count ==> #[trigger] r@[i].id() == saved.tables@[i].id(),
-    ))]
-    fn read_tables<M: Memory>(bytes: &Bytes<M>, root: PageId, count: u64) -> Vec<PageId> {
-        let table_pages = count;
-        let mut tables: Vec<PageId> = Vec::new();
-        let mut t: u64 = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant
-                saved.wf(&header),
-                bytes.serves(header.id()),
-                root.id() == saved.root.id(),
-                table_pages == saved.tables@.len(),
-                t <= table_pages,
-                tables@.len() == t,
-                forall|i: int| 0 <= i < t ==> #[trigger] tables@[i].id() == saved.tables@[i].id(),
-            decreases table_pages - t,
-        ))]
-        while t < table_pages {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(saved.root_span.borrow()));
-            let page = bytes.read_u32(root.offset() + 4 * t);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let span = saved.root_span@;
-                assert(saved.table_spans@.contains_key(t as int));
-                assert(span.at(root.id() * PAGE + 4 * t, 4) == span.bytes().subrange(4 * t, 4 * t + 4));
-                assert(entry(span, t as int) == saved.tables@[t as int].id());
-            }
-            tables.push(PageId::new(page));
-            t += 1;
-        }
-        tables
-    }
-
-    /// The node pages the table pages `tables` list, the first `count`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<&Nodes>, Ghost(header): Ghost<Header>
-        requires
-            saved.wf(&header),
-            bytes.serves(header.id()),
-            tables@.len() == saved.tables@.len(),
-            forall|i: int| 0 <= i < tables@.len() ==> #[trigger] tables@[i].id() == saved.tables@[i].id(),
-            count == saved.pages@.len(),
-        ensures
-            r@.len() == count,
-            forall|i: int| 0 <= i < count ==> #[trigger] r@[i].id() == saved.pages@[i].id(),
+            forall|i: int| 0 <= i < count ==> #[trigger] r@[i].id() == saved.roots@[i].id(),
     ))]
     #[expect(
         clippy::as_conversions,
-        clippy::indexing_slicing,
-        reason = "Verus proves the lengths below 2^20 and every index in bounds"
+        clippy::cast_possible_truncation,
+        reason = "Verus proves each root below u32::MAX"
     )]
-    fn read_pages<M: Memory>(bytes: &Bytes<M>, tables: &[PageId], count: u64) -> Vec<PageId> {
-        let node_pages = count;
-        let mut pages: Vec<PageId> = Vec::new();
+    fn read_roots<M: Memory>(bytes: &Bytes<M>, header: &Header, count: u64) -> Vec<PageId> {
+        let mut roots: Vec<PageId> = Vec::new();
+        let mut r: u64 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                saved.wf(header),
+                bytes.serves(header.id()),
+                count == saved.roots@.len(),
+                r <= count,
+                roots@.len() == r,
+                forall|i: int| 0 <= i < r ==> #[trigger] roots@[i].id() == saved.roots@[i].id(),
+            decreases count - r,
+        ))]
+        while r < count {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                saved.roots@[r as int].lemma_fits();
+                assert(header.value(field::NODE_ROOTS + r) == saved.roots@[r as int].id());
+            }
+            let id = header.get(bytes, field::NODE_ROOTS + r);
+            roots.push(PageId::new(id as u32));
+            r += 1;
+        }
+        roots
+    }
+
+    /// The first `count` pages that the pages `parents` list, `fanout` to a page.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(spans): Tracked<&Map<int, Span>>, Ghost(header): Ghost<Header>, Ghost(list): Ghost<Seq<PageId>>
+        requires
+            bytes.serves(header.id()),
+            held(*spans, parents@, header.id()),
+            lists(*spans, fanout as int, list),
+            fanout == FANOUT || fanout == ROOT_FANOUT,
+            count == list.len(),
+            count <= parents@.len() * fanout,
+        ensures
+            r@.len() == count,
+            forall|i: int| 0 <= i < count ==> #[trigger] r@[i].id() == list[i].id(),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    fn read_list<M: Memory>(
+        bytes: &Bytes<M>,
+        parents: &[PageId],
+        fanout: u64,
+        count: u64,
+    ) -> Vec<PageId> {
+        let mut out: Vec<PageId> = Vec::new();
         let mut j: u64 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
-                saved.wf(&header),
                 bytes.serves(header.id()),
-                tables@.len() == saved.tables@.len(),
-                forall|i: int| 0 <= i < tables@.len() ==> #[trigger] tables@[i].id() == saved.tables@[i].id(),
-                node_pages == saved.pages@.len(),
-                j <= node_pages,
-                pages@.len() == j,
-                forall|i: int| 0 <= i < j ==> #[trigger] pages@[i].id() == saved.pages@[i].id(),
-            decreases node_pages - j,
+                held(*spans, parents@, header.id()),
+                lists(*spans, fanout as int, list),
+                fanout == FANOUT || fanout == ROOT_FANOUT,
+                count == list.len(),
+                count <= parents@.len() * fanout,
+                j <= count,
+                out@.len() == j,
+                forall|i: int| 0 <= i < j ==> #[trigger] out@[i].id() == list[i].id(),
+            decreases count - j,
         ))]
-        while j < node_pages {
-            let t = j / FANOUT;
-            let k = j % FANOUT;
+        while j < count {
+            let t = j / fanout;
+            let k = j % fanout;
             #[cfg(verus_keep_ghost)]
             proof! {
-                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(j as int, FANOUT as int);
-                assert(t < saved.tables@.len()) by (nonlinear_arith)
-                    requires j == 1024 * t + k, 0 <= k, j < saved.pages@.len(), saved.pages@.len() <= saved.tables@.len() * 1024;
-                assert(saved.table_spans@.contains_key(t as int));
+                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(j as int, fanout as int);
+                assert(t < parents@.len() && t * fanout + k == j) by (nonlinear_arith)
+                    requires j == fanout * t + k, 0 <= k, j < count, count <= parents@.len() * fanout, fanout > 0;
+                assert(spans.contains_key(t as int));
             }
-            let table = tables[t as usize];
+            let parent = parents[t as usize];
             #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(saved.table_spans.borrow().tracked_borrow(t as int)));
-            let page = bytes.read_u32(table.offset() + 4 * k);
+            proof_with!(Tracked(spans.tracked_borrow(t as int)));
+            let page = bytes.read_u32(parent.offset() + 4 * k);
             #[cfg(verus_keep_ghost)]
             proof! {
-                let span = saved.table_spans@[t as int];
-                assert(span.at(table.id() * PAGE + 4 * k, 4) == span.bytes().subrange(4 * k, 4 * k + 4));
-                assert(entry(span, k as int) == saved.pages@[t * FANOUT + k].id());
+                let span = spans[t as int];
+                assert(span.at(parent.id() * PAGE + 4 * k, 4) == span.bytes().subrange(4 * k, 4 * k + 4));
+                assert(entry(span, k as int) == list[t * fanout + k].id());
             }
-            pages.push(PageId::new(page));
+            out.push(PageId::new(page));
             j += 1;
         }
-        pages
+        out
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Nodes {
-    /// The table of a memory opened with nothing saved: the count and the root from the header,
-    /// the table and node pages from the root and table pages, taking each page's token from
-    /// `claims`. `None` when there are more nodes than ids reach, or a page is named twice, is
-    /// the header, or is held elsewhere.
+    /// The table of a memory opened with nothing saved: the count and the root pages from the
+    /// header, the table and node pages from the root and table pages, taking each page's token
+    /// from `claims`. `None` when there are more nodes than ids reach, or a page is named twice,
+    /// is the header, or is held elsewhere.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             header.wf(),
@@ -1074,57 +1282,39 @@ impl Nodes {
             final(claims).grew(old(claims)),
             r matches Some(nodes) ==> nodes.wf(header) && nodes.settled(),
     ))]
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "checked below u32::MAX"
-    )]
     pub(crate) fn check<M: Memory>(
         bytes: &Bytes<M>,
         header: &Header,
         claims: &mut Claims,
     ) -> Option<Self> {
         let count = header.get(bytes, field::NODES);
-        let root_at = header.get(bytes, field::NODE_ROOT);
-        if count > MAX_NODES || root_at > MAX_PAGES {
+        if count > MAX_NODES {
             return None;
         }
-        let root = PageId::new(root_at as u32);
-        #[expect(
-            clippy::manual_div_ceil,
-            reason = "Verus has no specification of `div_ceil`"
-        )]
-        let node_pages = (count + (PER_PAGE - 1)) / PER_PAGE;
-        #[expect(
-            clippy::manual_div_ceil,
-            reason = "Verus has no specification of `div_ceil`"
-        )]
-        let table_pages = (node_pages + (FANOUT - 1)) / FANOUT;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(count <= node_pages * 128 < count + 128) by (nonlinear_arith)
-                requires node_pages == (count + 127) / 128;
-            assert(node_pages <= table_pages * 1024 < node_pages + 1024) by (nonlinear_arith)
-                requires table_pages == (node_pages + 1023) / 1024;
-            assert(table_pages <= 1024) by (nonlinear_arith)
-                requires count <= 134217728, node_pages == (count + 127) / 128, table_pages == (node_pages + 1023) / 1024;
-        }
-        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(root_span)))]
-        let claimed = claims.claim(root.offset(), PAGE);
-        if !claimed {
-            return None;
-        }
+        let (node_pages, table_pages, root_pages) = Self::sizes(count);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
+            let tracked mut root_spans: Map<int, Span> = Map::tracked_empty();
             let tracked mut table_spans: Map<int, Span> = Map::tracked_empty();
             let tracked mut page_spans: Map<int, Span> = Map::tracked_empty();
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&root_span), Tracked(&mut table_spans));
-        let tables = Self::check_tables(bytes, header, claims, root, table_pages)?;
+        proof_with!(Tracked(&mut root_spans));
+        let roots = Self::check_roots(bytes, header, claims, root_pages)?;
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&table_spans), Tracked(&mut page_spans));
-        let pages = Self::check_pages(bytes, header, claims, &tables, node_pages)?;
+        proof_with!(
+            Ghost(*header),
+            Tracked(&root_spans),
+            Tracked(&mut table_spans)
+        );
+        let tables = Self::check_list(bytes, claims, &roots, ROOT_FANOUT, table_pages)?;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(
+            Ghost(*header),
+            Tracked(&table_spans),
+            Tracked(&mut page_spans)
+        );
+        let pages = Self::check_list(bytes, claims, &tables, FANOUT, node_pages)?;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(*header), Tracked(&page_spans));
         let blank = Self::blank_tail(bytes, count, &pages);
@@ -1133,11 +1323,11 @@ impl Nodes {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(
-            Tracked(root_span),
+            Tracked(root_spans),
             Tracked(table_spans),
             Tracked(page_spans)
         );
-        let nodes = Self::assemble(count, root, tables, pages);
+        let nodes = Self::assemble(count, roots, tables, pages);
         Some(nodes)
     }
 
@@ -1217,26 +1407,26 @@ impl Nodes {
     }
 
     /// The table of its parts.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(root_span): Tracked<Span>, Tracked(table_spans): Tracked<Map<int, Span>>, Tracked(page_spans): Tracked<Map<int, Span>>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(root_spans): Tracked<Map<int, Span>>, Tracked(table_spans): Tracked<Map<int, Span>>, Tracked(page_spans): Tracked<Map<int, Span>>
         ensures
             r.count == count,
-            r.root == root,
+            r.roots@ == roots@,
             r.tables@ == tables@,
             r.pages@ == pages@,
-            r.root_span@ == root_span,
+            r.root_spans@ == root_spans,
             r.table_spans@ == table_spans,
             r.page_spans@ == page_spans,
     ))]
-    fn assemble(count: u64, root: PageId, tables: Vec<PageId>, pages: Vec<PageId>) -> Self {
+    fn assemble(count: u64, roots: Vec<PageId>, tables: Vec<PageId>, pages: Vec<PageId>) -> Self {
         #[cfg(verus_keep_ghost_body)]
-        proof_with! {root_span: Tracked(root_span), table_spans: Tracked(table_spans), page_spans: Tracked(page_spans)}
+        proof_with! {root_spans: Tracked(root_spans), table_spans: Tracked(table_spans), page_spans: Tracked(page_spans)}
         Self {
             count,
-            root,
+            roots,
             tables,
             pages,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-            root_span: erased!(Tracked),
+            root_spans: erased!(Tracked),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             table_spans: erased!(Tracked),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -1244,46 +1434,38 @@ impl Nodes {
         }
     }
 
-    /// The first `count` table pages the root lists, taking each page's token from `claims` into
-    /// `spans`, empty; `None` when one cannot be taken.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(root_span): Tracked<&Span>, Tracked(spans): Tracked<&mut Map<int, Span>>
+    /// The first `count` root pages the header names, taking each page's token from `claims`
+    /// into `spans`, empty; `None` when one cannot be taken.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(spans): Tracked<&mut Map<int, Span>>
         requires
             header.wf(),
             bytes.serves(header.id()),
             old(claims).wf(),
             old(claims).id() == header.id(),
             old(claims).len() == bytes.backed(),
-            root_span.id() == header.id(),
-            root_span.start() == root.id() * PAGE,
-            root_span.bytes().len() == PAGE,
-            count <= FANOUT,
+            count <= ROOTS,
             *old(spans) == Map::<int, Span>::empty(),
         ensures
             final(claims).grew(old(claims)),
-            r matches Some(tables) ==> {
-                &&& tables@.len() == count
-                &&& forall|t: int| 0 <= t < count ==> {
-                    &&& #[trigger] final(spans).contains_key(t)
-                    &&& final(spans)[t].id() == header.id()
-                    &&& final(spans)[t].start() == tables@[t].id() * PAGE
-                    &&& final(spans)[t].bytes().len() == PAGE
-                    &&& entry(*root_span, t) == tables@[t].id()
-                }
+            r matches Some(roots) ==> {
+                &&& roots@.len() == count
+                &&& held(*final(spans), roots@, header.id())
+                &&& named(header, roots@)
             },
     ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(unused_variables, reason = "the proofs read the header")
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "checked below u32::MAX"
     )]
-    fn check_tables<M: Memory>(
+    fn check_roots<M: Memory>(
         bytes: &Bytes<M>,
         header: &Header,
         claims: &mut Claims,
-        root: PageId,
         count: u64,
     ) -> Option<Vec<PageId>> {
-        let mut tables: Vec<PageId> = Vec::new();
-        let mut t: u64 = 0;
+        let mut roots: Vec<PageId> = Vec::new();
+        let mut r: u64 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 header.wf(),
@@ -1291,94 +1473,89 @@ impl Nodes {
                 claims.grew(old(claims)),
                 claims.id() == header.id(),
                 claims.len() == bytes.backed(),
-                root_span.id() == header.id(),
-                root_span.start() == root.id() * PAGE,
-                root_span.bytes().len() == PAGE,
-                count <= FANOUT,
-                t <= count,
-                tables@.len() == t,
-                forall|u: int| 0 <= u < t ==> {
-                    &&& #[trigger] spans.contains_key(u)
-                    &&& spans[u].id() == header.id()
-                    &&& spans[u].start() == tables@[u].id() * PAGE
-                    &&& spans[u].bytes().len() == PAGE
-                    &&& entry(*root_span, u) == tables@[u].id()
-                },
-            decreases count - t,
+                count <= ROOTS,
+                r <= count,
+                roots@.len() == r,
+                held(*spans, roots@, header.id()),
+                named(header, roots@),
+            decreases count - r,
         ))]
-        while t < count {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(root_span));
-            let id = bytes.read_u32(root.offset() + 4 * t);
-            let page = PageId::new(id);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(root_span.at(root.id() * PAGE + 4 * t, 4) == root_span.bytes().subrange(4 * t, 4 * t + 4));
+        while r < count {
+            let id = header.get(bytes, field::NODE_ROOTS + r);
+            if id > MAX_PAGES {
+                return None;
             }
+            let page = PageId::new(id as u32);
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
             let claimed = claims.claim(page.offset(), PAGE);
             if !claimed {
                 return None;
             }
             #[cfg(verus_keep_ghost)]
-            proof! {
-                spans.tracked_insert(t as int, span);
+            proof_decl! {
+                let ghost before = roots@;
+                spans.tracked_insert(r as int, span);
             }
-            tables.push(page);
-            t += 1;
+            roots.push(page);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|i: int| 0 <= i < roots@.len() implies #[trigger] header.value(field::NODE_ROOTS + i)
+                    == roots@[i].id() by {
+                    if i < r {
+                        assert(roots@[i] == before[i]);
+                    }
+                }
+                assert forall|i: int| 0 <= i < roots@.len() implies {
+                    &&& #[trigger] spans.contains_key(i)
+                    &&& spans[i].id() == header.id()
+                    &&& spans[i].start() == roots@[i].id() * PAGE
+                    &&& spans[i].bytes().len() == PAGE
+                } by {
+                    if i < r {
+                        assert(roots@[i] == before[i]);
+                    }
+                }
+            }
+            r += 1;
         }
-        Some(tables)
+        Some(roots)
     }
 
-    /// The first `count` node pages the table pages `tables` list, taking each page's token from
-    /// `claims` into `spans`, empty; `None` when one cannot be taken.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(table_spans): Tracked<&Map<int, Span>>, Tracked(spans): Tracked<&mut Map<int, Span>>
+    /// The first `count` pages that the pages `parents` list, `fanout` to a page, taking each
+    /// page's token from `claims` into `spans`, empty; `None` when one cannot be taken.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>, Tracked(parent_spans): Tracked<&Map<int, Span>>, Tracked(spans): Tracked<&mut Map<int, Span>>
         requires
             header.wf(),
             bytes.serves(header.id()),
             old(claims).wf(),
             old(claims).id() == header.id(),
             old(claims).len() == bytes.backed(),
-            count <= tables@.len() * FANOUT,
-            tables@.len() <= FANOUT,
-            forall|t: int| 0 <= t < tables@.len() ==> {
-                &&& #[trigger] table_spans.contains_key(t)
-                &&& table_spans[t].id() == header.id()
-                &&& table_spans[t].start() == tables@[t].id() * PAGE
-                &&& table_spans[t].bytes().len() == PAGE
-            },
+            fanout == FANOUT || fanout == ROOT_FANOUT,
+            count <= parents@.len() * fanout,
+            held(*parent_spans, parents@, header.id()),
             *old(spans) == Map::<int, Span>::empty(),
         ensures
             final(claims).grew(old(claims)),
-            r matches Some(pages) ==> {
-                &&& pages@.len() == count
-                &&& forall|j: int| 0 <= j < count ==> {
-                    &&& #[trigger] final(spans).contains_key(j)
-                    &&& final(spans)[j].id() == header.id()
-                    &&& final(spans)[j].start() == pages@[j].id() * PAGE
-                    &&& final(spans)[j].bytes().len() == PAGE
-                }
-                &&& forall|t: int, k: int| 0 <= t < tables@.len() && 0 <= k < FANOUT && t * FANOUT + k < count
-                    ==> #[trigger] entry(table_spans[t], k) == pages@[t * FANOUT + k].id()
+            r matches Some(list) ==> {
+                &&& list@.len() == count
+                &&& held(*final(spans), list@, header.id())
+                &&& lists(*parent_spans, fanout as int, list@)
             },
     ))]
     #[expect(
         clippy::as_conversions,
+        clippy::cast_possible_truncation,
         clippy::indexing_slicing,
-        reason = "Verus proves the lengths below 2^20 and every index in bounds"
+        reason = "Verus proves every index in bounds"
     )]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(unused_variables, reason = "the proofs read the header")
-    )]
-    fn check_pages<M: Memory>(
+    fn check_list<M: Memory>(
         bytes: &Bytes<M>,
-        header: &Header,
         claims: &mut Claims,
-        tables: &[PageId],
+        parents: &[PageId],
+        fanout: u64,
         count: u64,
     ) -> Option<Vec<PageId>> {
-        let mut pages: Vec<PageId> = Vec::new();
+        let mut list: Vec<PageId> = Vec::new();
         let mut j: u64 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
@@ -1387,44 +1564,34 @@ impl Nodes {
                 claims.grew(old(claims)),
                 claims.id() == header.id(),
                 claims.len() == bytes.backed(),
-                count <= tables@.len() * FANOUT,
-                tables@.len() <= FANOUT,
-                forall|t: int| 0 <= t < tables@.len() ==> {
-                    &&& #[trigger] table_spans.contains_key(t)
-                    &&& table_spans[t].id() == header.id()
-                    &&& table_spans[t].start() == tables@[t].id() * PAGE
-                    &&& table_spans[t].bytes().len() == PAGE
-                },
+                fanout == FANOUT || fanout == ROOT_FANOUT,
+                count <= parents@.len() * fanout,
+                held(*parent_spans, parents@, header.id()),
                 j <= count,
-                pages@.len() == j,
-                forall|i: int| 0 <= i < j ==> {
-                    &&& #[trigger] spans.contains_key(i)
-                    &&& spans[i].id() == header.id()
-                    &&& spans[i].start() == pages@[i].id() * PAGE
-                    &&& spans[i].bytes().len() == PAGE
-                    &&& entry(table_spans[i / 1024], i % 1024) == pages@[i].id()
-                },
+                list@.len() == j,
+                held(*spans, list@, header.id()),
+                forall|i: int| 0 <= i < j ==> #[trigger] entry(parent_spans[i / fanout as int], i % fanout as int) == list@[i].id(),
             decreases count - j,
         ))]
         while j < count {
-            let t = j / FANOUT;
-            let k = j % FANOUT;
+            let t = j / fanout;
+            let k = j % fanout;
             #[cfg(verus_keep_ghost)]
             proof! {
-                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(j as int, FANOUT as int);
-                assert(t < tables@.len()) by (nonlinear_arith)
-                    requires j == 1024 * t + k, 0 <= k, j < count, count <= tables@.len() * 1024;
-                assert(table_spans.contains_key(t as int));
+                vstd::arithmetic::div_mod::lemma_fundamental_div_mod(j as int, fanout as int);
+                assert(t < parents@.len()) by (nonlinear_arith)
+                    requires j == fanout * t + k, 0 <= k, j < count, count <= parents@.len() * fanout, fanout > 0;
+                assert(parent_spans.contains_key(t as int));
             }
-            let table = tables[t as usize];
+            let parent = parents[t as usize];
             #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(table_spans.tracked_borrow(t as int)));
-            let id = bytes.read_u32(table.offset() + 4 * k);
+            proof_with!(Tracked(parent_spans.tracked_borrow(t as int)));
+            let id = bytes.read_u32(parent.offset() + 4 * k);
             let page = PageId::new(id);
             #[cfg(verus_keep_ghost)]
             proof! {
-                let span = table_spans[t as int];
-                assert(span.at(table.id() * PAGE + 4 * k, 4) == span.bytes().subrange(4 * k, 4 * k + 4));
+                let span = parent_spans[t as int];
+                assert(span.at(parent.id() * PAGE + 4 * k, 4) == span.bytes().subrange(4 * k, 4 * k + 4));
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
             let claimed = claims.claim(page.offset(), PAGE);
@@ -1432,22 +1599,41 @@ impl Nodes {
                 return None;
             }
             #[cfg(verus_keep_ghost)]
-            proof! {
+            proof_decl! {
+                let ghost before = list@;
                 spans.tracked_insert(j as int, span);
             }
-            pages.push(page);
+            list.push(page);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|i: int| 0 <= i < list@.len() implies {
+                    &&& #[trigger] spans.contains_key(i)
+                    &&& spans[i].id() == header.id()
+                    &&& spans[i].start() == list@[i].id() * PAGE
+                    &&& spans[i].bytes().len() == PAGE
+                } by {
+                    if i < j {
+                        assert(list@[i] == before[i]);
+                    }
+                }
+                assert forall|i: int| 0 <= i < list@.len() implies #[trigger] entry(parent_spans[i / fanout as int], i % fanout as int)
+                    == list@[i].id() by {
+                    if i < j {
+                        assert(list@[i] == before[i]);
+                    }
+                }
+            }
             j += 1;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|t: int, k: int| 0 <= t < tables@.len() && 0 <= k < FANOUT && t * FANOUT + k < count
-                implies #[trigger] entry(table_spans[t], k) == pages@[t * FANOUT + k].id() by {
-                let i = t * 1024 + k;
-                vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(i, 1024, t, k);
-                assert(spans.contains_key(i));
+            assert forall|t: int, k: int| 0 <= t && 0 <= k < fanout && t * fanout + k < count
+                implies #[trigger] entry(parent_spans[t], k) == list@[t * fanout + k].id() by {
+                let i = t * fanout + k;
+                vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(i, fanout as int, t, k);
             }
         }
-        Some(pages)
+        Some(list)
     }
 }
 

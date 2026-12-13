@@ -58,7 +58,7 @@ pub(crate) const fn named(word: u64) -> Result<(), OpenError> {
 
 /// How many fields the header holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const FIELDS: u64 = 39;
+pub(crate) const FIELDS: u64 = 70;
 
 /// Bytes per page of the store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -98,33 +98,34 @@ pub(crate) mod field {
     /// How many nodes the store holds.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) const NODES: u64 = 3;
-    /// The node table's root page.
+    /// The node table's root pages, 0 past the last: field `NODE_ROOTS + r`, for `r` below
+    /// [`crate::store::nodes::ROOTS`].
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const NODE_ROOT: u64 = 4;
+    pub(crate) const NODE_ROOTS: u64 = 4;
     /// The first free extent of slab class `c`: field `SLAB_HEADS + c`.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const SLAB_HEADS: u64 = 5;
+    pub(crate) const SLAB_HEADS: u64 = 36;
     /// Where slab class `c` carves its next extent: field `SLAB_BUMPS + c`.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const SLAB_BUMPS: u64 = 19;
+    pub(crate) const SLAB_BUMPS: u64 = 50;
     /// A page the graph holds aside and finds its other such pages from, or 0 when none is.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const ASIDE_ROOT: u64 = 33;
+    pub(crate) const ASIDE_ROOT: u64 = 64;
     /// The graph's directed edges, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const DIRECTED: u64 = 34;
+    pub(crate) const DIRECTED: u64 = 65;
     /// The graph's undirected edges' ends, a self-loop's once, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const ENDS: u64 = 35;
+    pub(crate) const ENDS: u64 = 66;
     /// The graph's undirected self-loops, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const LOOPS: u64 = 36;
+    pub(crate) const LOOPS: u64 = 67;
     /// 0 when the three counts before hold, 1 once the graph changed since they were written.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const STALE: u64 = 37;
+    pub(crate) const STALE: u64 = 68;
     /// The root page of the graph's columns, or 0 while none is declared.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const COLUMN_ROOT: u64 = 38;
+    pub(crate) const COLUMN_ROOT: u64 = 69;
 }
 
 /// Where field `field` lies.

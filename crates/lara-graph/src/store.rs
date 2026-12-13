@@ -339,13 +339,13 @@ impl<M: Memory> Store<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let mut header = Header::format(&mut bytes);
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(rest)))]
-        let mut pages = Pages::format(&mut bytes, &mut header, contents);
+        let pages = Pages::format(&mut bytes, &mut header, contents);
         let slabs = Slabs::format(&header);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = header;
         }
-        let nodes = Nodes::format(&mut bytes, &mut header, &mut pages);
+        let nodes = Nodes::format(&header);
         #[cfg(verus_keep_ghost)]
         proof! {
             slabs.lemma_keeps(&before, &header);
@@ -627,7 +627,8 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
-            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
+            assert forall|f: int| field::NODES <= f < field::NODE_ROOTS + nodes::ROOTS implies #[trigger] self.header.value(f)
+                == before.value(f) by {}
             self.nodes.lemma_keeps(&before, &self.header);
             let ghost owned = self.graph@@;
             let tracked (_, _, map) = extent.into_parts();
@@ -676,7 +677,8 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
-            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
+            assert forall|f: int| field::NODES <= f < field::NODE_ROOTS + nodes::ROOTS implies #[trigger] self.header.value(f)
+                == before.value(f) by {}
             self.nodes.lemma_keeps(&before, &self.header);
         }
     }
@@ -716,7 +718,8 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
-            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
+            assert forall|f: int| field::NODES <= f < field::NODE_ROOTS + nodes::ROOTS implies #[trigger] self.header.value(f)
+                == before.value(f) by {}
             self.nodes.lemma_keeps(&before, &self.header);
         }
         #[cfg(verus_keep_ghost)]
@@ -761,7 +764,8 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
-            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
+            assert forall|f: int| field::NODES <= f < field::NODE_ROOTS + nodes::ROOTS implies #[trigger] self.header.value(f)
+                == before.value(f) by {}
             self.nodes.lemma_keeps(&before, &self.header);
         }
     }
@@ -1024,7 +1028,8 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
-            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
+            assert forall|f: int| field::NODES <= f < field::NODE_ROOTS + nodes::ROOTS implies #[trigger] self.header.value(f)
+                == before.value(f) by {}
             self.pages.lemma_keeps(&before, &self.header, &before_bytes, &self.bytes);
             self.nodes.lemma_keeps(&before, &self.header);
             self.slabs.lemma_keeps(&before, &self.header);
@@ -1061,7 +1066,8 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
-            assert(self.header.value(field::NODE_ROOT as int) == before.value(field::NODE_ROOT as int));
+            assert forall|f: int| field::NODES <= f < field::NODE_ROOTS + nodes::ROOTS implies #[trigger] self.header.value(f)
+                == before.value(f) by {}
             self.nodes.lemma_keeps(&before, &self.header);
             self.slabs.lemma_keeps(&before, &self.header);
         }
@@ -1260,12 +1266,14 @@ impl<M: Memory> Store<M> {
         proof! {
             self.nodes.lemma_bounded(&self.header);
         }
-        // Each page of nodes takes at most a node page and a table page.
+        // Each page of nodes takes at most a node page and a table page, and the table may take
+        // its root pages left.
         #[expect(
             clippy::manual_div_ceil,
             reason = "Verus has no specification of `div_ceil`"
         )]
-        let pages = 2 * ((count + (nodes::PER_PAGE - 1)) / nodes::PER_PAGE);
+        let pages =
+            2 * ((count + (nodes::PER_PAGE - 1)) / nodes::PER_PAGE) + self.nodes.roots_left();
         self.pages.ensure(&mut self.bytes, &self.header, pages)?;
         let first = self.nodes.len();
         let mut left = count;
@@ -1279,7 +1287,7 @@ impl<M: Memory> Store<M> {
                 left <= count,
                 self.nodes() + left == first + count,
                 first + count <= MAX_NODES,
-                self.pages.spare() >= 2 * ((left + 127) / 128),
+                self.pages.spare() >= 2 * ((left + 127) / 128) + self.nodes.spec_roots_left(),
                 forall|i: int| 0 <= i < first ==> #[trigger] self.spec_record_at(i) == old(self).spec_record_at(i),
                 forall|i: int| 0 <= i < first ==> #[trigger] self.record_bytes(i) == old(self).record_bytes(i),
                 forall|i: int| first <= i < self.nodes() ==> #[trigger] self.record_bytes(i) == nodes::blank(),

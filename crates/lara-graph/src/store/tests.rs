@@ -187,15 +187,15 @@ fn many_nodes_span_table_pages_and_survive_reopening() {
 fn a_memory_that_cannot_grow_fails_the_write_and_changes_nothing() {
     let memory = Capped::new(1);
     let mut store = Store::format(memory.clone()).unwrap();
-    // One memory page: 16 store pages, the header and the node root taken.
-    assert!(store.ensure(14).is_ok());
-    assert!(matches!(store.ensure(15), Err(Error::OutOfMemory(_))));
+    // One memory page: 16 store pages, the header taken.
+    assert!(store.ensure(15).is_ok());
+    assert!(matches!(store.ensure(16), Err(Error::OutOfMemory(_))));
     let page = Class::fitting(PAGE).unwrap();
     for _ in 0..12 {
         store.ensure(1).unwrap();
         store.take(page);
     }
-    // The first node takes a table page and a node page: the last two.
+    // The first node takes a root, a table and a node page: the last three.
     assert_eq!(store.add_node().unwrap(), 0);
     assert!(matches!(store.ensure(1), Err(Error::OutOfMemory(_))));
     for i in 1..PER_PAGE {
@@ -314,4 +314,25 @@ fn a_checked_open_refuses_a_node_table_naming_a_free_page() {
     let root = u64::from_le_bytes(root) * PAGE;
     memory.write(root, &u32::try_from(head / PAGE).unwrap().to_le_bytes());
     refused(memory);
+}
+
+#[test]
+fn many_nodes_span_root_pages_and_survive_reopening() {
+    use super::nodes::ROOT_FANOUT;
+    let mut store = Store::format(HeapMemory::new()).unwrap();
+    // Past two root pages (each `ROOT_FANOUT` table pages in tests), by one run of nodes and
+    // then one node at a time.
+    let reach = ROOT_FANOUT * 1024 * PER_PAGE;
+    assert_eq!(store.add_nodes(2 * reach - 3).unwrap(), 0);
+    for i in 2 * reach - 3..2 * reach + 7 {
+        assert_eq!(store.add_node().unwrap(), i);
+    }
+    let count = 2 * reach + 7;
+    let pages = store.nodes.page_ids().to_vec();
+    let store = Store::open(store.into_memory()).unwrap();
+    assert_eq!(store.node_count(), count);
+    assert_eq!(store.nodes.page_ids(), pages);
+    let store = Store::open_checked(store.into_memory()).unwrap();
+    assert_eq!(store.node_count(), count);
+    assert_eq!(store.nodes.page_ids(), pages);
 }
