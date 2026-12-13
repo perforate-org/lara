@@ -11,7 +11,9 @@
 //! it carves next, 0 when it has no page), and
 //! keeps the extents freed in a list linked through them: the first eight bytes of a free extent
 //! hold the next one's offset, 0 ending the list, and the header holds the first. An extent is
-//! taken from the list before any is carved. A page given to a class stays with it.
+//! taken from the list before any is carved. A page given to a class stays with it, unless the
+//! class's extents tile a page: then a page all of whose extents are free goes back to the pages
+//! before the memory grows ([`sweep`]).
 //!
 //! # Proof
 //!
@@ -34,6 +36,13 @@ use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, lemma_written_inside, take};
+
+mod sweep;
+
+/// How many extents the slabs free before they look at their classes for a sweep again: the
+/// look costs a few instructions a class, and the memory may be about to grow at each write.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const SWEEP_AFTER: u32 = 64;
 
 /// Classes below a page: they carve pages into extents.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -413,6 +422,13 @@ pub(crate) struct Slabs {
     heads: [u64; 14],
     /// Where each class carves its next extent, or 0 when it has no page to carve.
     bumps: [u64; 14],
+    /// About how many extents each class holds free: counted since the slabs were made, so
+    /// fewer after a reopen. It only decides when to sweep.
+    frees: [u32; 14],
+    /// How many extents each class held free after it was last swept.
+    swept: [u32; 14],
+    /// How many extents were freed since the classes were last looked at for a sweep.
+    freed: u32,
     /// Each class's free list, in order.
     #[cfg(verus_keep_ghost)]
     lists: Ghost<Seq<Seq<u64>>>,
@@ -820,6 +836,9 @@ impl Slabs {
         Self {
             heads: [0; 14],
             bumps: [0; 14],
+            frees: [0; 14],
+            swept: [0; 14],
+            freed: 0,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             lists: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -891,6 +910,7 @@ impl Slabs {
             old(self).heads[class.id()] != 0,
         ensures
             final(self).gave(final(header), old(header), final(bytes), old(bytes), field::SLAB_HEADS + class.id(), extent@, r, class.id()),
+            final(self).lists@[class.id()].len() < old(self).lists@[class.id()].len(),
     ))]
     #[expect(
         clippy::indexing_slicing,
@@ -918,6 +938,9 @@ impl Slabs {
             self.lists@ = lists.update(c as int, list.drop_first());
         }
         self.heads[c] = next;
+        if self.frees[c] > 0 {
+            self.frees[c] -= 1;
+        }
         header.set(bytes, field::SLAB_HEADS + u64::from(class.0), next);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1173,7 +1196,9 @@ impl Slabs {
             header.apart(&mut extent);
             if list.contains(offset) {
                 let j = choose|j: int| 0 <= j < list.len() && list[j] == offset;
+                assert(self.entry_wf(header.id(), c as int, list, j));
                 assert(self.free@.contains_key((c as int, offset)));
+                assert(self.free@[(c as int, offset)].id() == header.id());
                 extent.disjoint(self.free.borrow().tracked_borrow((c as int, offset)));
             }
             let ghost was = extent.bytes();
@@ -1193,6 +1218,8 @@ impl Slabs {
             self.lists@ = lists.update(c as int, seq![offset] + list);
         }
         self.heads[c] = offset;
+        self.frees[c] = self.frees[c].saturating_add(1);
+        self.freed = self.freed.saturating_add(1);
         header.set(bytes, field::SLAB_HEADS + u64::from(class.0), offset);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1200,6 +1227,87 @@ impl Slabs {
         }
     }
 }
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Slabs {
+    /// Notes that `class` was swept: what it holds free now is what its next sweep is measured
+    /// against.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(header): Ghost<Header>
+        requires
+            old(self).wf(&header),
+            class.slab(),
+        ensures
+            final(self).wf(&header),
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    fn mark_swept(&mut self, class: Class) {
+        let c = usize::from(class.0);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = *self;
+        }
+        self.swept[c] = self.frees[c];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_counted(&was, &header);
+        }
+    }
+
+    /// Whether enough extents were freed since the classes were last looked at for a sweep to
+    /// look again; if so, counts afresh.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>
+        requires
+            old(self).wf(&header),
+        ensures
+            final(self).wf(&header),
+    ))]
+    fn due(&mut self) -> bool {
+        if self.freed < SWEEP_AFTER {
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = *self;
+        }
+        self.freed = 0;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_counted(&was, &header);
+        }
+        true
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Slabs {
+    /// Slabs that differ from well formed ones in their counts alone are well formed.
+    proof fn lemma_counted(&self, was: &Slabs, header: &Header)
+        requires
+            was.wf(header),
+            self.heads == was.heads,
+            self.bumps == was.bumps,
+            self.lists@ == was.lists@,
+            self.free@ == was.free@,
+            self.carved@ == was.carved@,
+        ensures
+            self.wf(header),
+    {
+        assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
+            assert(was.class_wf(header, k));
+            let l = self.lists@[k];
+            assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(header.id(), k, l, i) by {
+                assert(was.entry_wf(header.id(), k, l, i));
+            }
+        }
+    }
+}
+
+} // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Slabs {
@@ -1589,6 +1697,9 @@ impl Slabs {
         let r = Self {
             heads,
             bumps,
+            frees: [0; 14],
+            swept: [0; 14],
+            freed: 0,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             lists: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
