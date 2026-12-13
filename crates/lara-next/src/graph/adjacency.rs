@@ -464,6 +464,17 @@ impl<M: Memory> Graph<M> {
                 let ghost width = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
                 self.lemma_bucket_of(n, key);
                 bucket.lemma_count(&self.store, n, width);
+                bucket.lemma_ok(&self.store, n, width);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(width));
+            let inline = bucket.append_inline(out);
+            if inline {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    bucket.lemma_inline_edges(&self.store, width);
+                }
+                return;
             }
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
@@ -617,6 +628,10 @@ impl<M: Memory> Graph<M> {
     /// storage order), until it breaks; returns the break value. The proofs note each in `log`:
     /// every such edge, or, once `f` broke, every one to a node below the last one's and no
     /// other edge.
+    ///
+    /// Slower than [`Self::visit_values`] on large buckets: each leaf sorts its recent edges and
+    /// merges them in, several times the cost per edge. Use it only where the order matters,
+    /// such as to start from a node or to meet parallel edges together.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
         requires
             self.inv(),

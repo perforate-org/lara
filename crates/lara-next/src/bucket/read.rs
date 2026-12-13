@@ -1953,4 +1953,39 @@ impl Bucket {
         }
         true
     }
+    /// Appends the nodes at the other end of the bucket's edges to `out`, if it holds them in its
+    /// head, returning whether it did: those need no buffer.
+    #[inline]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<Width>
+        requires
+            self.head_of().fits(self.place_of().slot_of()),
+        ensures
+            r == self.head_of().is_inline(),
+            r ==> final(out)@ == old(out)@ + targets(self.edges_of(width)),
+            !r ==> final(out)@ == old(out)@,
+    ))]
+    pub(crate) fn append_inline(&self, out: &mut Neighbors) -> bool {
+        let Tier::Inline { count, data } = self.head.tier else {
+            return false;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = self.place_of().slot_of();
+            super::lemma_fitted(self.head, slot);
+            self.head.lemma_inline(slot, width);
+        }
+        let words = le::slice(&data, 0, 4 * usize::from(count));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let edges = self.edges_of(width);
+            assert(neighbors::words(words@) =~= targets(edges)) by {
+                assert forall|k: int| 0 <= k < count implies #[trigger] neighbors::words(words@)[k] == targets(edges)[k] by {
+                    assert(window(data@, 4 * k, 4) =~= data@.subrange(0, 4 * count).subrange(4 * k, 4 * k + 4));
+                    assert(words@.subrange(4 * k, 4 * k + 4) =~= window(data@, 4 * k, 4));
+                }
+            }
+        }
+        out.append(words);
+        true
+    }
 }
