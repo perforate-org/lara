@@ -40,7 +40,8 @@ pub const PAGE_SIZE: u64 = 65_536;
 /// contract: [`Self::size`] counts whole pages, [`Self::grow`] adds pages of zeros or changes
 /// nothing, [`Self::read`] gives back the bytes last written at an offset and [`Self::write`]
 /// changes only the bytes it is given. With the `ic-stable-structures` feature, every memory of
-/// that crate is one.
+/// that crate is one. A memory that holds its bytes in one place may also lend them, which
+/// [`Self::slice`] does by the same contract as [`Self::read`].
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub trait Memory {
     /// Current size in pages of [`PAGE_SIZE`] bytes.
@@ -59,6 +60,14 @@ pub trait Memory {
 
     /// Copies `buf` to `offset`. The range lies within the current size.
     fn write(&mut self, offset: u64, buf: &[u8]);
+
+    /// The `len` bytes at `offset` where they lie, for a memory that holds its bytes in one
+    /// place, so that a read skips the copy; `None`, the default, has the reader copy them with
+    /// [`Self::read`]. The range lies within the current size.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn slice(&self, _offset: u64, _len: usize) -> Option<&[u8]> {
+        None
+    }
 }
 
 /// The default memory: bytes on the heap. A clone copies them.
@@ -132,6 +141,11 @@ impl Memory for HeapMemory {
         if let Some(source) = self.window(offset, buf.len()) {
             buf.copy_from_slice(source);
         }
+    }
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        self.window(offset, len)
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]

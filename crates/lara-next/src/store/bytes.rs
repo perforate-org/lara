@@ -219,6 +219,18 @@ fn read_into<M: Memory>(memory: &M, offset: u64, buf: &mut [u8]) {
     memory.read(offset, buf);
 }
 
+/// The `len` bytes at `offset` where they lie, if the memory lends them.
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        offset + len <= view(memory).len(),
+    ensures
+        r matches Some(bytes) ==> bytes@ == view(memory).subrange(offset as int, offset + len),
+))]
+fn slice_at<M: Memory>(memory: &M, offset: u64, len: usize) -> Option<&[u8]> {
+    memory.slice(offset, len)
+}
+
 /// Writes `data` at `offset`.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -600,6 +612,27 @@ impl<M: Memory> Bytes<M> {
             self.lemma_region(region, offset as int, buf@.len() as int);
         }
         read_into(&self.memory, offset, buf);
+    }
+
+    /// The `len` bytes at `offset`, which `region`, a piece of this memory, owns, where they lie,
+    /// if the memory lends them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(region): Tracked<&GhostSubmap<nat, u8>>
+        requires
+            self.wf(),
+            region.id() == self.id(),
+            owned(region@, offset as int, len as int),
+        ensures
+            r matches Some(bytes) ==> bytes@ == bytes_of(region@, offset as nat, len as nat),
+    ))]
+    pub(crate) fn slice_in(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        if len == 0 {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_region(region, offset as int, len as int);
+        }
+        slice_at(&self.memory, offset, len)
     }
 
     /// Writes `data` at `offset`, which `region`, a piece of this memory, owns.

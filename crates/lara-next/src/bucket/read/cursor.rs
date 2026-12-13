@@ -3,7 +3,7 @@
 
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::{BUFFER, Chunk, Cursor, Values, chunk_areas, read_run};
+use super::{BUFFER, Chunk, Cursor, Spot, Values, chunk_areas, read_run};
 use crate::bucket::hub::{self, Entry};
 use crate::bucket::{Bucket, DIRECTORY_HEADER, Tier, array, index};
 use crate::store::memory::Memory;
@@ -307,6 +307,97 @@ impl Cursor {
         proof_with!(Ghost(node), Ghost(width));
         let entry = self.step(store, buffer, top);
         Some(entry)
+    }
+
+    /// Moves past the next chunk of an array's or a hub's edges without reading them, and returns
+    /// where their targets lie. None once every edge has been.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            old(self).wf(store, node, width, old(buffer)@),
+            !(old(self).bucket.head_of().tier is Inline),
+        ensures
+            final(self).wf(store, node, width, final(buffer)@),
+            final(self).bucket == old(self).bucket,
+            r is None ==> old(self).done(store, width) == bucket_edges(store, old(self).bucket, width)
+                && *final(self) == *old(self) && final(buffer)@ == old(buffer)@,
+            r matches Some(s) ==> {
+                &&& 0 <= final(self).left(store) < old(self).left(store)
+                &&& s.len <= 1024
+                &&& store.owns(s.at as int, 4 * s.len)
+                &&& 4 * s.len <= PAGE
+                &&& final(self).bucket.head_of().tier is Hub ==> ENTRY * final(self).leaves <= TARGETS
+                &&& spotted(store, s.at as int, old(self).done(store, width), final(self).done(store, width), s.len as int)
+            },
+    ))]
+    pub(super) fn spot<M: Memory>(
+        &mut self,
+        store: &Store<M>,
+        buffer: &mut Vec<u8>,
+    ) -> Option<Spot> {
+        match self.bucket.head.tier {
+            Tier::Array { count, at, .. } => {
+                if self.leaf > 0 {
+                    return None;
+                }
+                self.leaf = 1;
+                let n = usize::from(count);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let w = width.size() as int;
+                    lemma_arrays(store, self.bucket.head_of(), w, n as int);
+                    let edges = bucket_edges(store, self.bucket, width);
+                    assert(self.done(store, width) == edges);
+                    assert(edges == run_edges(store, arrays_of(self.bucket.head_of(), w), n as int, w));
+                    assert(edges.skip(0) =~= edges);
+                    assert(edges.take(0) =~= Seq::<(u32, Seq<u8>)>::empty());
+                    assert(arrays_of(self.bucket.head_of(), w).0 == at);
+                    assert(edges.len() == n);
+                    assert forall|k: int| 0 <= k < n implies #[trigger] edges.skip(0)[k].0 == word_of(store, at + 4 * k) by {
+                        assert(edges[k].0 == run_of(store, at as int, n as int)[k]);
+                    }
+                    assert(store.owns(at as int, 4 * n));
+                    assert(4 * n <= PAGE);
+                    assert(0 <= self.left(store) < old(self).left(store));
+                }
+                Some(Spot { at, len: n })
+            }
+            Tier::Hub { directory: top, .. } => {
+                if self.past_hub() {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        self.lemma_hub_done(store, node, width, buffer@);
+                    }
+                    return None;
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost w = width.size() as int;
+                    let ghost done = self.done(store, width);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(width));
+                let entry = self.step(store, buffer, top);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_leaf_arrays(store, entry, w);
+                    lemma_leaf(w, entry.sorted + entry.tail);
+                    let after = self.done(store, width);
+                    assert(after.take(done.len() as int) =~= done);
+                    assert(after.skip(done.len() as int) =~= leaf_edges(store, entry, w));
+                    let n = entry.sorted + entry.tail;
+                    assert forall|k: int| 0 <= k < n implies #[trigger] after.skip(done.len() as int)[k].0 == word_of(store, entry.leaf + 4 * k) by {
+                        assert(leaf_edges(store, entry, w)[k].0 == run_of(store, entry.leaf as int, n)[k]);
+                    }
+                    assert(store.owns(entry.leaf as int, 4 * n));
+                    assert(4 * n <= PAGE);
+                }
+                Some(Spot {
+                    at: entry.leaf,
+                    len: index(entry.len()),
+                })
+            }
+            Tier::Inline { .. } => None,
+        }
     }
 
     /// Moves a hub's cursor past its next leaf, moving to the next directory first when it has

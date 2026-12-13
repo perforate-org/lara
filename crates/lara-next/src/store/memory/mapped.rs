@@ -133,6 +133,11 @@ impl Memory for MmapMemory {
         }
     }
 
+    fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        let start = usize::try_from(offset).ok()?;
+        self.bytes().get(start..start.checked_add(len)?)
+    }
+
     fn write(&mut self, offset: u64, buf: &[u8]) {
         let target = self.map.as_deref_mut().and_then(|bytes| {
             let start = usize::try_from(offset).ok()?;

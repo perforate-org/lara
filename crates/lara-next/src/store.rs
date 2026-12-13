@@ -1131,6 +1131,22 @@ impl<M: Memory> Store<M> {
         self.bytes.read_in(offset, buf);
     }
 
+    /// The `len` bytes at `offset`, which the graph owns, where they lie, if the memory lends
+    /// them ([`Memory::slice`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+            self.owns(offset as int, len as int),
+        ensures
+            r matches Some(bytes) ==> bytes@ == bytes_of(self.owned(), offset as nat, len as nat),
+    ))]
+    #[inline]
+    pub(crate) fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.graph.borrow()));
+        self.bytes.slice_in(offset, len)
+    }
+
     /// Writes `data` at `offset`, which the graph owns.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
