@@ -351,6 +351,29 @@ pub(crate) proof fn lemma_u40()
 
 } // verus!
 
+/// `bytes` split at `at`, which is no further than their end: `split_at`, but an empty front
+/// for nothing, as for edges without values, costs no call.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        at <= bytes@.len(),
+    ensures
+        r.0@ == bytes@.subrange(0, at as int),
+        r.1@ == bytes@.subrange(at as int, bytes@.len() as int),
+))]
+#[inline]
+pub(crate) fn split(bytes: &[u8], at: usize) -> (&[u8], &[u8]) {
+    if at == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(bytes@.subrange(0, bytes@.len() as int) =~= bytes@);
+        }
+        (&[], bytes)
+    } else {
+        bytes.split_at(at)
+    }
+}
+
 /// The bytes at `at..at + len`, or none past the end.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

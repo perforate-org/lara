@@ -1567,7 +1567,7 @@ pub(crate) fn emit<B>(
             assert(width * (i + 1) == width * i + width) by (nonlinear_arith);
         }
         let (word, others) = left.split_at(4);
-        let (value, later) = rest.split_at(width);
+        let (value, later) = le::split(rest, width);
         let t = le::u32_at(word, 0);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
