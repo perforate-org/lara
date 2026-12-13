@@ -85,6 +85,8 @@ fn a_load_matches_a_batch() {
     loads_as_a_batch(7, 3, 500);
     loads_as_a_batch(0xDEAD_BEEF, 2000, 6000);
     loads_as_a_batch(11, 1, 0);
+    // More nodes than halves: sorted by the low and then the high 16 bits of each node.
+    loads_as_a_batch(5, 100_000, 2000);
 }
 
 #[test]
