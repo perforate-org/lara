@@ -1,46 +1,98 @@
-//! Sorting the halves of the edges to load: a merge sort of the runs already in order, so that
-//! halves mostly in order, as those of a hub's edges are, sort in a pass or two.
+//! Sorting the halves of the edges to load: halves already in order stay as they are; others
+//! sort by stable counting passes on the other end, the key's rank and then the node (an LSD radix
+//! sort), each pass a read and a write of every half, whatever their order.
+
+mod spread;
 
 use super::Half;
 #[cfg(verus_keep_ghost)]
 use super::*;
 use crate::record::rank;
 use alloc::vec::Vec;
+use spread::{Digit, Field, Part, spread, top_of};
+
+/// The most values a pass counts by its whole value, past one per two halves.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const FEW: usize = 1 << 16;
 
 /// `halves` in order: by node, the rank of the key, then the other end; none if sorting did not
-/// put them in order, which it does. A merge sort of the runs already in order, so that halves
-/// mostly in order, as those of a hub's edges are, sort in a pass or two.
+/// put them in order, which it does. The order of the passes is checked, not proved: what is
+/// proved is that they keep the halves.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r matches Some(s) ==> s@.to_multiset() == halves@.to_multiset() && in_order(seen_all(s@)),
 ))]
 pub(super) fn sorted_halves(halves: Vec<Half<'_>>) -> Option<Vec<Half<'_>>> {
-    let mut bounds = runs_of(&halves);
+    let bounds = runs_of(&halves);
     if bounds.len() <= 2 {
         return Some(halves);
     }
     let mut from = halves;
+    let mut to = Vec::with_capacity(from.len());
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost all = from@;
     }
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            bounded(bounds@, from@.len() as int),
-            from@.to_multiset() == all.to_multiset(),
-        decreases bounds@.len(),
-    ))]
-    while bounds.len() > 2 {
-        let (to, merged) = merge_runs(&from, &bounds);
-        from = to;
-        bounds = merged;
-    }
+    sort_by(&mut from, &mut to, Field::Other)?;
+    sort_by(&mut from, &mut to, Field::Rank)?;
+    sort_by(&mut from, &mut to, Field::Node)?;
     if in_order_all(&from) {
         Some(from)
     } else {
         None
     }
+}
+
+/// `from` sorted stably by `field`, `to` a buffer: by the whole value in one pass when there are
+/// few enough values, else by its low and then its high 16 bits.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r is Some ==> final(from)@.to_multiset() == old(from)@.to_multiset(),
+))]
+fn sort_by<'a>(from: &mut Vec<Half<'a>>, to: &mut Vec<Half<'a>>, field: Field) -> Option<()> {
+    let whole = Digit {
+        field,
+        part: Part::Whole,
+    };
+    match top_of(from, whole) {
+        Some(top) if top <= FEW || top <= from.len() / 2 => {
+            spread(from, whole, top, to);
+            core::mem::swap(from, to);
+            return Some(());
+        }
+        _ => {}
+    }
+    pass(
+        from,
+        to,
+        Digit {
+            field,
+            part: Part::Low,
+        },
+    )?;
+    pass(
+        from,
+        to,
+        Digit {
+            field,
+            part: Part::High,
+        },
+    )
+}
+
+/// `from` sorted stably by `digit`, `to` a buffer.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r is Some ==> final(from)@.to_multiset() == old(from)@.to_multiset(),
+))]
+fn pass<'a>(from: &mut Vec<Half<'a>>, to: &mut Vec<Half<'a>>, digit: Digit) -> Option<()> {
+    let top = top_of(from, digit)?;
+    spread(from, digit, top, to);
+    core::mem::swap(from, to);
+    Some(())
 }
 
 #[cfg(verus_keep_ghost)]
@@ -144,146 +196,6 @@ proof fn lemma_in_order_push<'a>(halves: Seq<Half<'a>>, k: int)
 }
 
 } // verus!
-
-/// `from` with each two neighbouring runs of `bounds` merged into one, and where the merged
-/// runs start, and their end: fewer runs, when there were two or more.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        bounded(bounds@, from@.len() as int),
-        bounds@.len() > 2,
-    ensures
-        r.0@.to_multiset() == from@.to_multiset(),
-        r.0@.len() == from@.len(),
-        bounded(r.1@, from@.len() as int),
-        r.1@.len() < bounds@.len(),
-))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "Verus proves the indices in bounds"
-)]
-fn merge_runs<'a>(from: &[Half<'a>], bounds: &[usize]) -> (Vec<Half<'a>>, Vec<usize>) {
-    let mut to: Vec<Half<'a>> = Vec::with_capacity(from.len());
-    let mut merged = Vec::new();
-    merged.push(0);
-    let mut k: usize = 0;
-    let runs = bounds.len();
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(from@.take(0) =~= Seq::<Half<'a>>::empty());
-        assert(to@ =~= Seq::<Half<'a>>::empty());
-    }
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            runs == bounds@.len(),
-            bounded(bounds@, from@.len() as int),
-            k < bounds@.len(),
-            k % 2 == 0 || k == bounds@.len() - 1,
-            to@.len() == bounds@[k as int],
-            to@.to_multiset() == from@.take(bounds@[k as int] as int).to_multiset(),
-            merged@.len() >= 1,
-            merged@.len() - 1 <= (k + 1) / 2,
-            merged@[0] == 0,
-            merged@.last() == bounds@[k as int],
-            forall|a: int, b: int| 0 <= a < b < merged@.len() ==> #[trigger] merged@[a] < #[trigger] merged@[b],
-        decreases bounds@.len() - k,
-    ))]
-    while k + 1 < runs {
-        let lo = bounds[k];
-        let mid = bounds[k + 1];
-        let step = if k + 2 < runs { 2 } else { 1 };
-        let hi = bounds[k + step];
-        merge(from, (lo, mid, hi), &mut to);
-        merged.push(hi);
-        k += step;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(from@.take(from@.len() as int) =~= from@);
-    }
-    (to, merged)
-}
-
-/// Pushes onto `to` the halves of `from` from `run.0` to `run.1` and from `run.1` to `run.2`,
-/// merged: each two runs in order make one.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
-    requires
-        run.0 <= run.1 <= run.2 <= from@.len(),
-        old(to)@.len() == run.0,
-        old(to)@.to_multiset() == from@.take(run.0 as int).to_multiset(),
-    ensures
-        final(to)@.len() == run.2,
-        final(to)@.to_multiset() == from@.take(run.2 as int).to_multiset(),
-))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "Verus proves the indices in bounds"
-)]
-fn merge<'a>(from: &[Half<'a>], run: (usize, usize, usize), to: &mut Vec<Half<'a>>) {
-    let (lo, mid, hi) = run;
-    let mut i = lo;
-    let mut j = mid;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        broadcast use vstd::multiset::group_multiset_axioms;
-        assert(from@.subrange(lo as int, lo as int) =~= Seq::<Half<'a>>::empty());
-        assert(from@.subrange(mid as int, mid as int) =~= Seq::<Half<'a>>::empty());
-        Seq::<Half<'a>>::empty().to_multiset_ensures();
-        vstd::multiset::lemma_multiset_empty_len(Seq::<Half<'a>>::empty().to_multiset());
-        assert(Seq::<Half<'a>>::empty().to_multiset() =~= Multiset::<Half<'a>>::empty());
-        assert(to@.to_multiset() =~= from@.take(lo as int).to_multiset()
-            .add(from@.subrange(lo as int, i as int).to_multiset())
-            .add(from@.subrange(mid as int, j as int).to_multiset()));
-    }
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            lo <= i <= mid <= j <= hi <= from@.len(),
-            to@.len() == lo + (i - lo) + (j - mid),
-            to@.to_multiset() == from@.take(lo as int).to_multiset()
-                .add(from@.subrange(lo as int, i as int).to_multiset())
-                .add(from@.subrange(mid as int, j as int).to_multiset()),
-        decreases (mid - i) + (hi - j),
-    ))]
-    while i < mid || j < hi {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost was = to@;
-        }
-        if j >= hi || i < mid && in_turn(&from[i], &from[j]) {
-            to.push(from[i]);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                broadcast use vstd::seq_lib::group_to_multiset_ensures;
-                broadcast use vstd::multiset::group_multiset_axioms;
-                assert(from@.subrange(lo as int, i + 1) =~= from@.subrange(lo as int, i as int).push(from@[i as int]));
-                assert(to@.to_multiset() =~= from@.take(lo as int).to_multiset()
-                    .add(from@.subrange(lo as int, i + 1).to_multiset())
-                    .add(from@.subrange(mid as int, j as int).to_multiset()));
-            }
-            i += 1;
-        } else {
-            to.push(from[j]);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                broadcast use vstd::seq_lib::group_to_multiset_ensures;
-                broadcast use vstd::multiset::group_multiset_axioms;
-                assert(from@.subrange(mid as int, j + 1) =~= from@.subrange(mid as int, j as int).push(from@[j as int]));
-                assert(to@.to_multiset() =~= from@.take(lo as int).to_multiset()
-                    .add(from@.subrange(lo as int, i as int).to_multiset())
-                    .add(from@.subrange(mid as int, j + 1).to_multiset()));
-            }
-            j += 1;
-        }
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        broadcast use vstd::seq_lib::lemma_multiset_commutative;
-        broadcast use vstd::multiset::group_multiset_axioms;
-        assert(from@.take(hi as int) =~= from@.take(lo as int) + from@.subrange(lo as int, mid as int) + from@.subrange(mid as int, hi as int));
-        assert(to@.to_multiset() =~= from@.take(hi as int).to_multiset());
-    }
-}
 
 /// Whether `halves` are in order.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
