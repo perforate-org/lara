@@ -337,9 +337,11 @@ pub(super) proof fn lemma_regrouped<M>(after: &Store<M>, before: &Store<M>, hub:
     assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         implies in_pages(p2, a as int) by {
         if pages.0 <= a < pages.0 + PAGE {
-            assert(p2[0] <= a < p2[0] + PAGE);
+            lemma_not_extent(pages.0);
+            assert(page_start(p2[0]) <= a < page_end(p2[0]));
         } else {
-            assert(p2[1 + r + 1] <= a < p2[1 + r + 1] + PAGE);
+            lemma_not_extent(pages.1);
+            assert(page_start(p2[1 + r + 1]) <= a < page_end(p2[1 + r + 1]));
         }
     }
     assert forall|i: int| 0 <= i < p2.len() implies p0.contains(#[trigger] p2[i]) || fresh_off(before, p2[i]) by {
@@ -382,7 +384,10 @@ pub(super) proof fn lemma_regrouped<M>(after: &Store<M>, before: &Store<M>, hub:
             assert(p2[1 + n + 1 + (i - 1 - below)] == p0[i]);
         }
     }
-    lemma_contained(p0, p2);
+    assert((pages.0, top).0 == pages.0 && (pages.0, top).1 == top);
+    assert forall|i: int| 0 <= i < p0.len() implies page_in(p2, #[trigger] p0[i]) by {
+        assert(p2.contains(p0[i]));
+    }
 }
 
 /// A full directory of `path` cut in half (`cut`), its upper half moved to the fresh page at

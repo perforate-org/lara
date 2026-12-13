@@ -352,7 +352,7 @@ proof fn lemma_joined_shape<M>(after: &Store<M>, copied: &Store<M>, before: &Sto
             }
             assert(before.owned().dom().contains(a));
         }
-        assert forall|a: nat| pages[j] <= a < page_end(pages[j]) && before.owned().contains_key(a)
+        assert forall|a: nat| page_start(pages[j]) <= a < page_end(pages[j]) && before.owned().contains_key(a)
             implies #[trigger] after.owned().contains_key(a) by {
             assert(before.owned().dom().contains(a));
         }
@@ -365,7 +365,7 @@ proof fn lemma_joined_shape<M>(after: &Store<M>, copied: &Store<M>, before: &Sto
     }
     assert(directory_ok(after, d)) by {
         lemma_hub_page_owns(before, d);
-        assert forall|a: nat| d <= a < page_end(d) implies #[trigger] after.owned().dom().contains(a) by {
+        assert forall|a: nat| page_start(d) <= a < page_end(d) implies #[trigger] after.owned().dom().contains(a) by {
             assert(before.owned().dom().contains(a));
         }
     }
@@ -457,7 +457,7 @@ pub(super) proof fn lemma_leaves_joined<M>(after: &Store<M>, copied: &Store<M>, 
         if e0.leaf <= a < page_end(e0.leaf as int) {
             assert(in_pages(pages, a as int));
         }
-        if d <= a < page_end(d) {
+        if page_start(d) <= a < page_end(d) {
             assert(pages[dir_at(before, top, path_r(before, top, path))] == d);
             assert(in_pages(pages, a as int));
         }
@@ -502,10 +502,15 @@ pub(super) proof fn lemma_join_done<M>(after: &Store<M>, joined: &Store<M>, mid:
     lemma_remove_distinct(pages, j);
     assert forall|x: nat| #[trigger] given.contains(x) implies !pages_set(hub_pages(joined, top)).contains(x) by {
         if pages_set(hub_pages(joined, top)).contains(x) {
-            let i = choose|i: int| 0 <= i < hub_pages(joined, top).len() && #[trigger] hub_pages(joined, top)[i] <= x < page_end(hub_pages(joined, top)[i]);
+            let i = choose|i: int| 0 <= i < hub_pages(joined, top).len() && page_start(#[trigger] hub_pages(joined, top)[i]) <= x < page_end(hub_pages(joined, top)[i]);
             let p = hub_pages(joined, top)[i];
             lemma_page_ok(joined, top, count, w, i);
             lemma_hub_page_owns(joined, p);
+            if in_extent(p) {
+                lemma_extent_top(joined, top, count, w, i);
+                lemma_extent_off(mid, top, count, w, j);
+                assert(false);
+            }
             lemma_page_host(p, q, x as int);
             if p % PAGE as int != 0 {
                 assert(i == 0 && p == top);
@@ -517,7 +522,7 @@ pub(super) proof fn lemma_join_done<M>(after: &Store<M>, joined: &Store<M>, mid:
     }
     lemma_hub_given(after, joined, hub, given);
     assert forall|a: int| #[trigger] in_pages(hub_pages(after, top), a) implies in_pages(hub_pages(before, top), a) by {
-        let i = choose|i: int| 0 <= i < hub_pages(after, top).len() && #[trigger] hub_pages(after, top)[i] <= a < page_end(hub_pages(after, top)[i]);
+        let i = choose|i: int| 0 <= i < hub_pages(after, top).len() && page_start(#[trigger] hub_pages(after, top)[i]) <= a < page_end(hub_pages(after, top)[i]);
         let k = if i < j { i } else { i + 1 };
         assert(pages[k] == hub_pages(after, top)[i]);
     }
@@ -525,11 +530,11 @@ pub(super) proof fn lemma_join_done<M>(after: &Store<M>, joined: &Store<M>, mid:
         implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
         assert(mid.owned().contains_key(a));
         if in_pages(hub_pages(joined, top), a as int) {
-            let i = choose|i: int| 0 <= i < hub_pages(joined, top).len() && #[trigger] hub_pages(joined, top)[i] <= a < page_end(hub_pages(joined, top)[i]);
+            let i = choose|i: int| 0 <= i < hub_pages(joined, top).len() && page_start(#[trigger] hub_pages(joined, top)[i]) <= a < page_end(hub_pages(joined, top)[i]);
             let k = if i < j { i } else { i + 1 };
             assert(pages[k] == hub_pages(joined, top)[i]);
         }
-        assert(pages[j] <= a < page_end(pages[j]) ==> in_pages(pages, a as int));
+        assert(page_start(pages[j]) <= a < page_end(pages[j]) ==> in_pages(pages, a as int));
         assert(!(q <= a < q + PAGE));
         assert(!given.contains(a));
     }
@@ -684,7 +689,7 @@ pub(super) proof fn lemma_join_listing<M>(written: &Store<M>, copied: &Store<M>,
             lemma_body_apart(d, e0.leaf as int, a as int);
         }
     }
-    assert forall|a: nat| d <= a < page_end(d) && before.owned().contains_key(a) implies #[trigger] copied.owned().contains_key(a) by {
+    assert forall|a: nat| page_start(d) <= a < page_end(d) && before.owned().contains_key(a) implies #[trigger] copied.owned().contains_key(a) by {
         assert(before.owned().dom().contains(a));
     }
     lemma_directory_kept(copied, before, d);

@@ -291,7 +291,7 @@ proof fn lemma_lower_place<M>(mid: &Store<M>, before: &Store<M>, node: int, bs: 
     }
     lemma_pages_set(pages);
     assert forall|x: nat| #[trigger] hub_set(mid, now.head_of()).contains(x) implies hub_set(before, was.head_of()).contains(x) by {
-        let i = choose|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= x < page_end(pages[i]);
+        let i = choose|i: int| 0 <= i < pages.len() && page_start(#[trigger] pages[i]) <= x < page_end(pages[i]);
         assert(pages[i] == old_pages[i + 1]);
         assert(in_pages(old_pages, x as int));
     }

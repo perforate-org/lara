@@ -44,12 +44,14 @@ mod join;
 mod joined;
 #[cfg(verus_keep_ghost)]
 mod lift;
+mod listing;
 pub(super) mod lone;
 mod lower;
 #[cfg(verus_keep_ghost)]
 mod model;
 #[cfg(verus_keep_ghost)]
 mod regroup;
+mod rise;
 #[cfg(verus_keep_ghost)]
 mod shape;
 #[cfg(verus_keep_ghost)]
@@ -132,6 +134,11 @@ pub(super) use model::{
 };
 #[cfg(verus_keep_ghost)]
 use regroup::*;
+use rise::rise;
+#[cfg(verus_keep_ghost)]
+pub(super) use rise::rises;
+#[cfg(verus_keep_ghost)]
+use rise::*;
 #[cfg(verus_keep_ghost)]
 use shape::*;
 #[cfg(verus_keep_ghost)]
@@ -1005,7 +1012,7 @@ impl Bucket {
             assert(store.owned() =~= made.owned().remove_keys(extent_set(was)));
             lemma_hub_given(store, &made, (directory as int, n as int, w), extent_set(was));
             assert forall|x: nat| directory <= x < directory + 4 implies #[trigger] pages_set(pages).contains(x) by {
-                assert(pages[0] <= x < page_end(pages[0]));
+                assert(page_start(pages[0]) <= x < page_end(pages[0]));
             }
             assert(bytes_of(store.owned(), directory as nat, 4) =~= bytes_of(made.owned(), directory as nat, 4));
             assert forall|a: nat| #[trigger] hub_set(store, self.head).contains(a) implies !old(store).owned().contains_key(a) by {
@@ -1089,11 +1096,12 @@ impl Bucket {
     }
 
     /// Inserts into the tail of the leaf where `target` belongs, making room first when the
-    /// leaf is full.
+    /// leaf is full, and before that moving the directory up ([`rise()`]) when it is a full nook
+    /// or extent.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>
         requires
             old(store).wf(),
-            old(store).spare() >= 4,
+            old(store).spare() >= if rises(old(store), old(self).head_of()) { 6int } else { 4int },
             old(scratch).ready(),
             sits(old(store), node, old(self).place_of()),
             old(self).place_of() matches Place::Record { .. } ==> old(store).record_bytes(node).len() == NODE_RECORD,
@@ -1109,11 +1117,13 @@ impl Bucket {
             hub_held(final(store), final(self).head_of(), value@.len() as int),
             forall|x: nat| #[trigger] hub_set(final(store), final(self).head_of()).contains(x)
                 ==> !in_place(final(self).place_of(), x as int),
-            changed(final(store), old(store), node, *final(self), hub_set(final(store), final(self).head_of())),
-            hub_set(old(store), old(self).head_of()).subset_of(hub_set(final(store), final(self).head_of())),
+            changed(final(store), old(store), node, *final(self),
+                hub_set(old(store), old(self).head_of()) + hub_set(final(store), final(self).head_of())),
+            !rises(old(store), old(self).head_of())
+                ==> hub_set(old(store), old(self).head_of()).subset_of(hub_set(final(store), final(self).head_of())),
             forall|x: nat| #[trigger] hub_set(final(store), final(self).head_of()).contains(x)
                 ==> hub_set(old(store), old(self).head_of()).contains(x) || !old(store).owned().contains_key(x),
-            final(store).spare() + 4 >= old(store).spare(),
+            final(store).spare() + (if rises(old(store), old(self).head_of()) { 6int } else { 4int }) >= old(store).spare(),
             final(scratch).ready(),
             hub_edges_of(final(store), final(self).head_of(), value@.len() as int).to_multiset()
                 == hub_edges_of(old(store), old(self).head_of(), value@.len() as int).to_multiset().insert((target, value@)),
@@ -1131,10 +1141,41 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost was = self.head;
+            let ghost w = value@.len() as int;
+            let ghost d = directory as int;
+            let ghost slot = self.place.slot_of();
+            crate::bucket::lemma_fitted(was, slot);
+            crate::bucket::head::lemma_least(was);
+            was.lemma_hub(slot);
+            lemma_pages(store, d, count as int, w);
+            lemma_page_ok(store, d, count as int, w, 0);
+            lemma_hub_page_owns(store, d);
+            let ghost mut top = d;
+            let ghost mut moved = *store;
+            lemma_risen_same(store, d);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(count as int));
-        let grown = insert_in_hub(store, scratch, directory, (target, value));
+        let first = insert_in_hub(store, scratch, directory, (target, value));
+        let grown = if let Some(grown) = first {
+            grown
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(count as int), Ghost(w));
+            let risen = rise(store, scratch, directory);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                top = risen as int;
+                moved = *store;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(count as int));
+            let again = insert_in_hub(store, scratch, risen, (target, value));
+            let Some(grown) = again else {
+                return;
+            };
+            grown
+        };
         self.head.tier = Tier::Hub {
             count: count + 1,
             directory: grown,
@@ -1146,36 +1187,26 @@ impl Bucket {
         #[cfg(verus_keep_ghost)]
         proof! {
             let slot = self.place.slot_of();
-            crate::bucket::lemma_fitted(was, slot);
-            crate::bucket::head::lemma_least(was);
-            was.lemma_hub(slot);
             self.head.lemma_hub(slot);
             assert(hub_page_ok(&mid, grown as int));
             lemma_hub_page_owns(&mid, grown as int);
-            assert(mid.owns(grown as int, PAGE - BODY));
-            store.lemma_bounded(grown as int, PAGE - BODY);
-            assert(grown / PAGE <= u32::MAX) by (nonlinear_arith)
-                requires grown + 64 < 0x1000_0000_0000;
-            assert(hub_set(old(store), was) == pages_set(hub_pages(old(store), directory as int)));
-            lemma_grown_place(&mid, old(store), (grown as int, directory as int), self.place);
-            if !(self.place is Record) {
-                let (at, len) = crate::bucket::span_of(self.place);
-                reveal(hub_grown);
-                assert forall|i: nat| at <= i < at + len implies #[trigger] mid.owned().dom().contains(i) by {
-                    assert(old(store).owned().dom().contains(i));
-                }
+            if !in_extent(grown as int) {
+                store.lemma_bounded(grown as int, 1);
+                assert(grown / PAGE <= u32::MAX) by (nonlinear_arith)
+                    requires grown < 0x1000_0000_0000;
             }
+            assert(hub_set(old(store), was) == pages_set(hub_pages(old(store), d)));
+            lemma_risen_grown(&mid, &moved, old(store), (d, top, grown as int), self.place);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node));
         self.save(store);
         #[cfg(verus_keep_ghost)]
         proof! {
-            let w = value@.len() as int;
             let region = hub_set(&mid, self.head);
             lemma_saved_apart(store, &mid, node, *self, region);
             lemma_hub_apart(store, &mid, (grown as int, count + 1, w));
-            lemma_changed(store, &mid, old(store), node, *self, region);
+            lemma_changed(store, &mid, old(store), node, *self, hub_set(old(store), was) + region);
         }
     }
 

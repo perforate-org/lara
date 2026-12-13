@@ -48,6 +48,7 @@ pub use read::ascend::{kept, rising_from};
 pub use read::{numbers, ordered, targets};
 mod run;
 mod search;
+mod seat;
 mod shrink;
 
 #[cfg(verus_keep_ghost)]
@@ -66,6 +67,8 @@ pub(crate) use head::{lemma_blank_held, lemma_fitted, lemma_least_small};
 pub(crate) use model::stored;
 #[cfg(verus_keep_ghost)]
 use model::*;
+#[cfg(verus_keep_ghost)]
+pub(crate) use seat::{extent_len, in_extent};
 
 /// The most edges an array holds; one more makes the bucket a hub.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -1109,7 +1112,7 @@ impl Bucket {
                     head::lemma_least(self.head);
                     self.head.lemma_hub(self.place.slot_of());
                     let r = bucket_set(old(store), was) + bucket_set(store, *self);
-                    lemma_changed_in(store, old(store), node, *self, bucket_set(store, *self), r);
+                    assert(r == hub::hub_set(old(store), was.head_of()) + hub::hub_set(store, self.head_of()));
                     lemma_changed_sits(store, old(store), node, *self, r);
                 }
             }

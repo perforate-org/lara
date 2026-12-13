@@ -212,12 +212,13 @@ pub(in crate::bucket) proof fn lemma_grown_in<M>(after: &Store<M>, before: &Stor
     assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         implies in_pages(pages2, a as int) by {
         assert(pages2[j] == fresh);
+        lemma_not_extent(fresh);
+        assert(page_start(pages2[j]) <= a < page_end(pages2[j]));
     }
     assert forall|i: int| 0 <= i < pages.len() implies pages2.contains(#[trigger] pages[i]) by {
         let x = if i < j { i } else { i + 1 };
         assert(pages2[x] == pages[i]);
     }
-    lemma_contained(pages, pages2);
     assert forall|i: int| 0 <= i < pages2.len() implies pages.contains(#[trigger] pages2[i]) || fresh_off(before, pages2[i]) by {
         if i < j {
             assert(pages2[i] == pages[i]);
@@ -227,13 +228,16 @@ pub(in crate::bucket) proof fn lemma_grown_in<M>(after: &Store<M>, before: &Stor
     }
 }
 
-/// A hub at `tops.0` whose leaves are those of the right hub `hub`, each leaf page kept, with
-/// right roots and directories and pages apart, is right and holds the same edges.
+/// A hub at `top` (a page, or an extent its leaves lie off) whose leaves are those of the right
+/// hub `hub`, each leaf page kept, with right roots and directories and pages apart, is right and
+/// holds the same edges.
 pub(in crate::bucket) proof fn lemma_rebuilt<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), top: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         directory_ok(after, top),
-        top % PAGE as int == 0,
+        top % PAGE as int == 0 || (in_extent(top) && dir_max(top) < DIRECTORY_MAX && level_of(word_of(after, top)) == 0
+            && forall|i: int| 0 <= i < hub_leaves(after, top).len()
+                ==> off_page(top - top % 16, page_end(top), #[trigger] hub_leaves(after, top)[i].leaf as int)),
         level_of(word_of(after, top)) <= 2,
         root_ok(after, top),
         hub_leaves(after, top) == hub_leaves(before, hub.0),
@@ -247,6 +251,11 @@ pub(in crate::bucket) proof fn lemma_rebuilt<M>(after: &Store<M>, before: &Store
 {
     let w = hub.2;
     let leaves = hub_leaves(before, hub.0);
+    if top % PAGE as int == 0 {
+        lemma_not_extent(top);
+    } else {
+        lemma_extent_apart(top);
+    }
     assert forall|i: int| 0 <= i < leaves.len() implies {
         &&& #[trigger] leaf_edges(after, leaves[i], w) == leaf_edges(before, leaves[i], w)
         &&& leaf_ok(after, leaves[i], w)
@@ -334,7 +343,7 @@ pub(super) proof fn lemma_lifted<M>(after: &Store<M>, before: &Store<M>, hub: (i
 pub(super) proof fn lemma_promoted<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), page: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
-        hub.0 % PAGE as int != 0,
+        hub.0 % PAGE as int == BODY,
         fresh_page(after, before, page),
         table(after, page) == table(before, hub.0),
         level_of(word_of(after, page)) == 0,
@@ -383,13 +392,14 @@ pub(super) proof fn lemma_promoted<M>(after: &Store<M>, before: &Store<M>, hub: 
     assert(pages[1] == leaf0);
     assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
         implies in_pages(pages2, a as int) by {
-        assert(pages2[0] <= a < page_end(pages2[0]));
+        assert(page_start(pages2[0]) <= a < page_end(pages2[0]));
     }
-    assert forall|i: int| 0 <= i < pages.len() implies in_pages(pages2, #[trigger] pages[i]) by {
+    assert((page, top).0 == page && (page, top).1 == top);
+    assert forall|i: int| 0 <= i < pages.len() implies page_in(pages2, #[trigger] pages[i]) by {
         if i == 0 {
-            assert(pages2[1] <= pages[0] < page_end(pages2[1]));
+            assert(pages2[1] == pages[0] - BODY);
         } else {
-            assert(pages2[i] <= pages[i] < page_end(pages2[i]));
+            assert(pages2[i] == pages[i]);
         }
     }
     assert forall|i: int| 0 <= i < pages2.len() implies pages.contains(#[trigger] pages2[i]) || fresh_off(before, pages2[i]) by {

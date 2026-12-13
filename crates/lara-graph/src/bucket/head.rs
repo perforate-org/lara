@@ -1,22 +1,26 @@
 //! A head's bytes.
 //!
 //! Three bytes name the bucket: the label (two bytes), then the direction (bits 0 and 1), the
-//! tier (bits 2 and 3) and an inline bucket's count, or for a hub whether its directory is the
-//! nook at the end of a leaf's page (bits 4 to 7). An inline bucket holds at most
+//! tier (bits 2 and 3) and an inline bucket's count, or for a hub the kind of place its
+//! directory lies in (bits 4 to 7, at most 6: [`super::seat`]). An inline bucket holds at most
 //! five edges, so bit 7 is 0 in every head written: it is left for one more bit of the label,
 //! should labels outgrow a `u16`. The rest is the tier's:
 //!
 //! - inline: the targets and values, 20 bytes in a full slot, 8 in a compact one;
 //! - array: the count (two bytes), the class (one) and the extent's offset in 16-byte units
 //!   (five);
-//! - hub: the count (four bytes) and the page holding the directory (four).
+//! - hub: the count (four bytes) and where the directory lies (four, [`super::seat`]).
 
-use super::{BODY, Head, Tier, page_of};
 #[cfg(verus_keep_ghost)]
-use super::{Held, page_spec};
+use super::Held;
+#[cfg(verus_keep_ghost)]
+use super::seat::{hub_fits, lemma_seat, lemma_seat_read, room_code, spot_spec};
+use super::seat::{seat, seat_of};
+use super::{Head, Tier};
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;
 use crate::edge::{Direction, Key, Label, Width};
+use crate::store::Class;
 #[cfg(verus_keep_ghost)]
 use crate::store::SLAB_CLASSES;
 use crate::store::le;
@@ -25,7 +29,6 @@ use crate::store::le::{
     fits, lemma_u64, lemma_u64_byte, u16_bytes, u16_of, u32_bytes, u32_of, u64_bytes, u64_of,
     window,
 };
-use crate::store::{Class, PAGE};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -232,12 +235,12 @@ spec fn code_of(tier: Tier) -> u8 {
     }
 }
 
-/// An inline bucket's count, as its head's flags record it; for a hub, 1 when its directory is
-/// the nook at the end of a leaf's page; 0 otherwise.
+/// An inline bucket's count, as its head's flags record it; for a hub, its directory's room
+/// code ([`room_code`]); 0 otherwise.
 spec fn count_of(tier: Tier) -> u8 {
     match tier {
         Tier::Inline { count, .. } => count,
-        Tier::Hub { directory, .. } => if directory % PAGE == 0 { 0 } else { 1 },
+        Tier::Hub { directory, .. } => room_code(directory),
         _ => 0,
     }
 }
@@ -276,13 +279,14 @@ impl Head {
             },
             Tier::Hub { count, directory } => {
                 &&& bytes.subrange(3, 7) == u32_bytes(count)
-                &&& bytes.subrange(7, 11) == u32_bytes(page_spec(directory))
+                &&& bytes.subrange(7, 11) == u32_bytes(spot_spec(directory))
             },
         }
     }
 
-    /// Whether the head is one `slot` holds: an inline count and data that fit, an array's class and 16-byte aligned offset below 2^44, a hub's page-aligned
-    /// directory below 2^32 pages.
+    /// Whether the head is one `slot` holds: an inline count and data that fit, an array's
+    /// class and 16-byte aligned offset below 2^44, a hub's directory in a place a head can
+    /// name ([`hub_fits`]).
     pub(crate) closed spec fn fits(self, slot: Slot) -> bool {
         &&& NAME <= slot.size() <= FULL
         &&& match self.tier {
@@ -298,8 +302,7 @@ impl Head {
             },
             Tier::Hub { directory, .. } => {
                 &&& COMPACT <= slot.size()
-                &&& directory % PAGE == 0 || directory % PAGE == BODY
-                &&& directory / PAGE <= u32::MAX as u64
+                &&& hub_fits(directory)
             },
         }
     }
@@ -393,8 +396,10 @@ impl Head {
                 Tier::Hub { count: n, directory: q },
             ) => {
                 assert(u32_bytes(m).len() == 4 && u32_bytes(n).len() == 4);
-                assert(u32_bytes(page_spec(p)).len() == 4 && u32_bytes(page_spec(q)).len() == 4);
-                assert(page_spec(p) == page_spec(q));
+                assert(u32_bytes(spot_spec(p)).len() == 4 && u32_bytes(spot_spec(q)).len() == 4);
+                assert(spot_spec(p) == spot_spec(q));
+                lemma_seat(p);
+                lemma_seat(q);
             },
             _ => {},
         }
@@ -600,8 +605,8 @@ impl Head {
     {
     }
 
-    /// What a hub's head is: of its key; fitting a slot when its directory is page-aligned below
-    /// 2^32 pages; laid out in any slot, and holding itself.
+    /// What a hub's head is: of its key; fitting a slot when a head can name its directory;
+    /// laid out in any slot, and holding itself.
     pub(in crate::bucket) proof fn lemma_hub(self, slot: Slot)
         requires
             slot.wf(),
@@ -609,10 +614,7 @@ impl Head {
             self.tier is Hub,
         ensures
             self.spec_key() == self.key,
-            self.tier matches Tier::Hub { directory, .. } && (self.fits(slot) <==> {
-                &&& directory % PAGE == 0 || directory % PAGE == BODY
-                &&& directory / PAGE <= u32::MAX as u64
-            }),
+            self.tier matches Tier::Hub { directory, .. } && (self.fits(slot) <==> hub_fits(directory)),
             forall|width: Width| #[trigger] self.laid(slot, width),
             forall|width: Width| #[trigger] self.held(slot, width) == (Held::Other { head: self }),
     {
@@ -627,7 +629,7 @@ proof fn lemma_held(slot: Slot, bytes: Seq<u8>)
             &&& (bytes[2] >> 2) & 3 != 0
             &&& (bytes[2] >> 2) & 3 == INLINE ==> bytes[2] >> 4 <= slot.room() / 4
             &&& (bytes[2] >> 2) & 3 == ARRAY ==> bytes[2] >> 4 == 0
-            &&& (bytes[2] >> 2) & 3 == HUB ==> bytes[2] >> 4 <= 1
+            &&& (bytes[2] >> 2) & 3 == HUB ==> bytes[2] >> 4 <= 6
             &&& (bytes[2] >> 2) & 3 == ARRAY ==> bytes[5] <= SLAB_CLASSES
         },
 {
@@ -640,26 +642,22 @@ proof fn lemma_held(slot: Slot, bytes: Seq<u8>)
         if let Tier::Array { class, .. } = h.tier {
             class.lemma_valid();
         }
+        if let Tier::Hub { directory, .. } = h.tier {
+            lemma_seat(directory);
+        }
     }
 }
 
-/// The hub's count and page that `bytes` spell, and the directory `page` and `nook` name, which
-/// lies `nook` into that page.
-proof fn lemma_hub_read(bytes: Seq<u8>, page: u32, nook: u64)
+/// The hub's count and spot that `bytes` spell are what they spell.
+proof fn lemma_hub_read(bytes: Seq<u8>)
     requires
         bytes.len() >= 11,
-        nook < 4096,
     ensures
         u32_bytes(u32_of(bytes.subrange(3, 7))) == bytes.subrange(3, 7),
         u32_bytes(u32_of(bytes.subrange(7, 11))) == bytes.subrange(7, 11),
-        (page as int * 4096 + nook as int) % 4096 == nook,
-        (page as int * 4096 + nook as int) / 4096 == page as int,
 {
     le::lemma_u32();
     assert(bytes.subrange(3, 7).len() == 4 && bytes.subrange(7, 11).len() == 4);
-    let d = page as int * 4096 + nook as int;
-    assert(d % 4096 == nook && d / 4096 == page as int) by (nonlinear_arith)
-        requires d == page as int * 4096 + nook as int, 0 <= nook < 4096, 0 <= page;
 }
 
 /// A number below 2^40 is the one its first five bytes, then three zeros, spell.
@@ -940,20 +938,17 @@ impl Head {
             }
             Tier::Hub { count, directory } => {
                 le::put_u32(out, NAME, count);
-                le::put_u32(out, NAME + 4, page_of(directory));
-                let nook = match directory % PAGE {
-                    0 => 0,
-                    _ => 1,
-                };
+                let (room, unit) = seat_of(directory);
+                le::put_u32(out, NAME + 4, unit);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     le::lemma_u32();
                     assert(u32_bytes(count).len() == 4);
-                    assert(u32_bytes(page_spec(directory)).len() == 4);
+                    assert(u32_bytes(spot_spec(directory)).len() == 4);
                     assert(out@.subrange(3, 7) =~= u32_bytes(count));
-                    assert(out@.subrange(7, 11) =~= u32_bytes(page_spec(directory)));
+                    assert(out@.subrange(7, 11) =~= u32_bytes(spot_spec(directory)));
                 }
-                (HUB, nook)
+                (HUB, room)
             }
         };
         #[cfg(verus_keep_ghost)]
@@ -1060,18 +1055,17 @@ impl Head {
                     at: unit * 16,
                 }
             }
-            HUB if flags >> 4 <= 1 && slot.len() >= COMPACT => {
+            HUB if flags >> 4 <= 6 && slot.len() >= COMPACT => {
                 let count = le::u32_at(bytes, NAME);
-                let page = le::u32_at(bytes, NAME + 4);
-                // A small hub's directory is the nook at the end of its first leaf's page.
-                let nook = if flags >> 4 == 0 { 0 } else { BODY };
+                let unit = le::u32_at(bytes, NAME + 4);
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    lemma_hub_read(bytes@, page, nook);
+                    lemma_hub_read(bytes@);
+                    lemma_seat_read((flags >> 4) as int, unit as int);
                 }
                 Tier::Hub {
                     count,
-                    directory: u64::from(page) * PAGE + nook,
+                    directory: seat(flags >> 4, unit),
                 }
             }
             _ => return None,
@@ -1834,6 +1828,8 @@ pub(crate) fn key_in(bytes: &[u8]) -> Option<Key> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bucket::BODY;
+    use crate::store::PAGE;
 
     fn key(label: u16, direction: Direction) -> Key {
         Key::new(Label::new(label), direction)
@@ -1862,6 +1858,34 @@ mod tests {
                 tier: Tier::Hub {
                     count: u32::MAX,
                     directory: 0xFFFF_FFFF * PAGE,
+                },
+            },
+            Head {
+                key: key(1, Direction::Out),
+                tier: Tier::Hub {
+                    count: 4,
+                    directory: 0xFFFF_FFFF * PAGE + BODY,
+                },
+            },
+            Head {
+                key: key(1, Direction::Out),
+                tier: Tier::Hub {
+                    count: 9,
+                    directory: 0xFFFF_FFFF * 128 + 5,
+                },
+            },
+            Head {
+                key: key(1, Direction::In),
+                tier: Tier::Hub {
+                    count: 100,
+                    directory: 0xFFFF_FFFF * 2048 + 1,
+                },
+            },
+            Head {
+                key: key(1, Direction::In),
+                tier: Tier::Hub {
+                    count: 30,
+                    directory: 3 * PAGE + 512 + 3,
                 },
             },
         ];

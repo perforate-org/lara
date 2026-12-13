@@ -17,6 +17,7 @@ use crate::bucket::run::{
     vals_of, zip,
 };
 use crate::bucket::search::{run_ascending, word_of};
+pub(in crate::bucket) use crate::bucket::seat::{extent_len, in_extent, lemma_not_extent};
 use crate::bucket::{
     BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, TAIL, Want, page_spec,
 };
@@ -191,16 +192,36 @@ pub(in crate::bucket) open spec fn nook_ok<M>(store: &Store<M>, d: int) -> bool 
     &&& d - BODY + PAGE <= u64::MAX
 }
 
-/// The most entries the directory at `d` lists: a page's worth, or [`NOOK_MAX`] in a nook.
-pub(in crate::bucket) open spec fn dir_max(d: int) -> int {
-    if d % PAGE as int == 0 { DIRECTORY_MAX as int } else { NOOK_MAX as int }
+/// The graph's slab extent that holds the directory at `d`, from the extent's start.
+pub(in crate::bucket) open spec fn extent_ok<M>(store: &Store<M>, d: int) -> bool {
+    &&& 0 <= d
+    &&& in_extent(d)
+    &&& store.owns(d - d % 16, extent_len(d % 16))
+    &&& d - d % 16 + extent_len(d % 16) <= u64::MAX
 }
 
-/// The directory at `d` is a page or a nook of the graph's listing between one and
+/// The most entries the directory at `d` lists: a page's worth, as many as fit its extent, or
+/// [`NOOK_MAX`] in a nook.
+pub(in crate::bucket) open spec fn dir_max(d: int) -> int {
+    if d % PAGE as int == 0 {
+        DIRECTORY_MAX as int
+    } else if in_extent(d) {
+        (extent_len(d % 16) - d % 16 - DIRECTORY_HEADER) / ENTRY as int
+    } else {
+        NOOK_MAX as int
+    }
+}
+
+/// The directory at `d` is a page, an extent or a nook of the graph's listing between one and
 /// [`dir_max`] entries.
 pub(in crate::bucket) open spec fn directory_ok<M>(store: &Store<M>, d: int) -> bool {
-    &&& page_ok(store, d) || nook_ok(store, d)
+    &&& page_ok(store, d) || nook_ok(store, d) || extent_ok(store, d)
     &&& 1 <= count_of(word_of(store, d)) <= dir_max(d)
+}
+
+/// The bytes at `lo` up to `hi` share none with those of the page at `leaf`.
+pub(in crate::bucket) open spec fn off_page(lo: int, hi: int, leaf: int) -> bool {
+    hi <= leaf || leaf + PAGE <= lo
 }
 
 /// The pages of the hub under `top`: those above its directories, its directories, then its
@@ -256,7 +277,9 @@ pub(in crate::bucket) open spec fn hub_ok<M>(store: &Store<M>, top: int, count: 
     &&& forall|i: int, j: int| 0 <= i < j < hub_pages(store, top).len() ==> #[trigger] hub_pages(store, top)[i] != #[trigger] hub_pages(store, top)[j]
     &&& fenced(hub_fences(store, top), hub_targets(store, top, width))
     &&& count == hub_edges(store, top, width).len()
-    &&& top % PAGE as int != 0 ==> level_of(word_of(store, top)) == 0 && hub_leaves(store, top)[0].leaf == top - BODY
+    &&& top % PAGE as int == BODY ==> level_of(word_of(store, top)) == 0 && hub_leaves(store, top)[0].leaf == top - BODY
+    &&& in_extent(top) ==> dir_max(top) < DIRECTORY_MAX && level_of(word_of(store, top)) == 0 && forall|i: int| 0 <= i < hub_leaves(store, top).len()
+        ==> off_page(top - top % 16, page_end(top), #[trigger] hub_leaves(store, top)[i].leaf as int)
 }
 
 /// Leaf `l` of directory `r` is leaf `flat_at(tables, r) + l` of them all.
@@ -622,7 +645,7 @@ pub(in crate::bucket) proof fn lemma_entry(e: Entry)
 /// `after` holds the bytes `before` holds in the body of the page at `p`, but those in `skip`,
 /// and still has the rest of the page's.
 pub(in crate::bucket) open spec fn page_kept<M>(after: &Store<M>, before: &Store<M>, p: int, skip: Set<nat>) -> bool {
-    &&& forall|a: nat| p <= a < page_end(p) && before.owned().contains_key(a) ==> #[trigger] after.owned().contains_key(a)
+    &&& forall|a: nat| page_start(p) <= a < page_end(p) && before.owned().contains_key(a) ==> #[trigger] after.owned().contains_key(a)
     &&& forall|a: nat| p <= a < body_end(p) && !skip.contains(a) ==> #[trigger] after.owned()[a] == before.owned()[a]
 }
 
@@ -630,11 +653,12 @@ pub(in crate::bucket) open spec fn page_kept<M>(after: &Store<M>, before: &Store
 pub(in crate::bucket) proof fn lemma_set_kept<M>(after: &Store<M>, before: &Store<M>, set: Set<nat>, p: int)
     requires
         forall|x: nat| #[trigger] set.contains(x) ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
-        forall|a: nat| p <= a < page_end(p) ==> #[trigger] set.contains(a),
+        forall|a: nat| page_start(p) <= a < page_end(p) ==> #[trigger] set.contains(a),
+        page_start(p) <= p,
     ensures
         page_kept(after, before, p, Set::empty()),
 {
-    assert forall|a: nat| p <= a < page_end(p) && before.owned().contains_key(a) implies #[trigger] after.owned().contains_key(a) by {
+    assert forall|a: nat| page_start(p) <= a < page_end(p) && before.owned().contains_key(a) implies #[trigger] after.owned().contains_key(a) by {
         assert(set.contains(a));
     }
     assert forall|a: nat|
@@ -842,7 +866,7 @@ pub(super) proof fn lemma_rewrite_tables<M>(after: &Store<M>, before: &Store<M>,
     assert(table(after, d) =~= t);
     assert(directory_ok(after, d)) by {
         lemma_hub_page_owns(before, d);
-        assert forall|a: nat| d <= a < page_end(d) implies #[trigger] after.owned().dom().contains(a) by {
+        assert forall|a: nat| page_start(d) <= a < page_end(d) implies #[trigger] after.owned().dom().contains(a) by {
             assert(before.owned().dom().contains(a));
         }
     }
@@ -989,10 +1013,23 @@ pub(super) proof fn lemma_leaf_rewrite<M>(after: &Store<M>, before: &Store<M>, h
     assert(tables(before, top)[r][0] == entry_in(before, path.directory as int, 0));
 }
 
-/// Where the page holding `p` ends: a hub page's own end, or for a small hub's directory at the
-/// end of a leaf's page, that page's.
+/// Where the page holding `p` ends: a hub page's own end, for a small hub's directory at the
+/// end of a leaf's page, that page's, and for a directory in an extent, the extent's. Any other
+/// address holds just its own byte.
 pub(in crate::bucket) open spec fn page_end(p: int) -> int {
-    p - p % (PAGE as int) + PAGE
+    if p % PAGE as int == 0 || p % PAGE as int == BODY {
+        p - p % (PAGE as int) + PAGE
+    } else if in_extent(p) {
+        p - p % 16 + extent_len(p % 16)
+    } else {
+        p + 1
+    }
+}
+
+/// Where the bytes the graph holds for the hub page at `p` start: at `p`, but for a directory
+/// in an extent, at the extent's start, a few bytes before.
+pub(in crate::bucket) open spec fn page_start(p: int) -> int {
+    if in_extent(p) && !(p % PAGE as int == 0 || p % PAGE as int == BODY) { p - p % 16 } else { p }
 }
 
 /// Where the bytes a write to the hub page at `p` may change end: past its body when it is
@@ -1020,7 +1057,32 @@ pub(in crate::bucket) broadcast proof fn lemma_body_within(p: int)
 
 /// Whether `a` is in one of the pages at `pages`, from each to the end of its page.
 pub(in crate::bucket) open spec fn in_pages(pages: Seq<int>, a: int) -> bool {
-    exists|i: int| 0 <= i < pages.len() && #[trigger] pages[i] <= a < page_end(pages[i])
+    exists|i: int| 0 <= i < pages.len() && page_start(#[trigger] pages[i]) <= a < page_end(pages[i])
+}
+
+/// The hub page at `p` is one of `pages`, or a nook whose page is.
+pub(in crate::bucket) open spec fn page_in(pages: Seq<int>, p: int) -> bool {
+    pages.contains(p) || (p % PAGE as int == BODY && pages.contains(p - BODY))
+}
+
+/// A byte of the hub page at `p`, which [`page_in`] `pages`, lies in one of them.
+pub(in crate::bucket) proof fn lemma_page_in(pages: Seq<int>, p: int, a: int)
+    requires
+        page_in(pages, p),
+        page_start(p) <= a < page_end(p),
+    ensures
+        in_pages(pages, a),
+{
+    if pages.contains(p) {
+        let k = choose|k: int| 0 <= k < pages.len() && pages[k] == p;
+        assert(page_start(pages[k]) <= a < page_end(pages[k]));
+    } else {
+        let k = choose|k: int| 0 <= k < pages.len() && pages[k] == p - BODY;
+        lemma_not_extent(p);
+        assert(pages[k] % PAGE as int == 0);
+        lemma_not_extent(pages[k]);
+        assert(page_start(pages[k]) <= a < page_end(pages[k]));
+    }
 }
 
 /// `after` holds the graph's bytes `before` holds, as they were outside the hub's pages.
@@ -1044,23 +1106,59 @@ pub(in crate::bucket) proof fn lemma_page_apart(p: int, q: int, a: int)
         requires p % 4096 == 0, q % 4096 == 0, p <= a < p + 4096, q <= a < q + 4096;
 }
 
-/// A hub's page at `p`: an aligned page, or the nook at the end of one.
+/// A hub's page at `p`: an aligned page, the nook at the end of one, or a directory's extent.
 pub(in crate::bucket) open spec fn hub_page_ok<M>(store: &Store<M>, p: int) -> bool {
-    page_ok(store, p) || nook_ok(store, p)
+    page_ok(store, p) || nook_ok(store, p) || extent_ok(store, p)
 }
 
-/// The graph holds every byte of a hub's page or nook to the end of its page, and the page is
-/// below the top of memory.
+/// A directory in an extent is neither an aligned page nor a nook.
+pub(in crate::bucket) proof fn lemma_extent_apart(p: int)
+    requires
+        in_extent(p),
+    ensures
+        p % PAGE as int != 0,
+        p % PAGE as int != BODY,
+{
+    if p % PAGE as int == 0 || p % PAGE as int == BODY {
+        lemma_not_extent(p);
+    }
+}
+
+/// The graph holds every byte of a hub's page or nook to the end of its page, or of a
+/// directory's extent to the end of the extent, and the page is below the top of memory.
 pub(in crate::bucket) proof fn lemma_hub_page_owns<M>(store: &Store<M>, p: int)
     requires
         hub_page_ok(store, p),
     ensures
         0 <= p,
-        p % PAGE as int == 0 || p % PAGE as int == BODY,
-        forall|a: nat| p <= a < page_end(p) ==> #[trigger] store.owned().dom().contains(a),
+        p % PAGE as int == 0 || p % PAGE as int == BODY || in_extent(p),
+        forall|a: nat| page_start(p) <= a < page_end(p) ==> #[trigger] store.owned().dom().contains(a),
+        page_start(p) <= p,
         body_end(p) <= page_end(p) <= u64::MAX,
         p % PAGE as int == 0 ==> page_end(p) == p + PAGE && body_end(p) == p + BODY,
-        p % PAGE as int != 0 ==> page_end(p) == p + (PAGE - BODY) && body_end(p) == page_end(p),
+        p % PAGE as int == BODY ==> page_end(p) == p + (PAGE - BODY) && body_end(p) == page_end(p),
+        in_extent(p) ==> page_end(p) == p - p % 16 + extent_len(p % 16) && body_end(p) == page_end(p),
+        in_extent(p) ==> p % PAGE as int != 0 && p % PAGE as int != BODY,
+{
+    if in_extent(p) {
+        lemma_extent_apart(p);
+        assert forall|a: nat| page_start(p) <= a < page_end(p) implies #[trigger] store.owned().dom().contains(a) by {
+            assert(p - p % 16 <= a < p - p % 16 + extent_len(p % 16));
+        }
+    } else {
+        lemma_not_extent_ok(store, p);
+    }
+}
+
+/// A hub page not in an extent is an aligned page or a nook.
+proof fn lemma_not_extent_ok<M>(store: &Store<M>, p: int)
+    requires
+        hub_page_ok(store, p),
+        !in_extent(p),
+    ensures
+        page_ok(store, p) || nook_ok(store, p),
+        p % PAGE as int == 0 ==> page_end(p) == p + PAGE,
+        p % PAGE as int == BODY ==> page_end(p) == p + (PAGE - BODY),
 {
 }
 
@@ -1099,30 +1197,503 @@ pub(in crate::bucket) proof fn lemma_page_host(p: int, q: int, a: int)
     lemma_page_apart(h, q, a);
 }
 
-/// A page or nook that starts within the page holding `q` ends with it.
+/// An extent lies within one page, and starts past that page's start.
+pub(in crate::bucket) proof fn lemma_extent_in_page(p: int)
+    requires
+        in_extent(p),
+    ensures
+        p - p % 16 - (p - p % 16) % PAGE as int == p - p % PAGE as int,
+        (p - p % 16) % PAGE as int + extent_len(p % 16) <= PAGE,
+        p % PAGE as int == p % 16 + (p - p % 16) % PAGE as int,
+{
+    let s = p - p % 16;
+    let t = p % 16;
+    assert(s % 4096 == p % 4096 - t && s - s % 4096 == p - p % 4096) by (nonlinear_arith)
+        requires s == p - p % 16, t == p % 16, 1 <= t <= 5;
+    if t == 1 {
+        assert(s % 4096 + 2048 <= 4096) by (nonlinear_arith)
+            requires s % 2048 == 0;
+    } else if t == 2 {
+        assert(s % 4096 + 1024 <= 4096) by (nonlinear_arith)
+            requires s % 1024 == 0;
+    } else if t == 3 {
+        assert(s % 4096 + 512 <= 4096) by (nonlinear_arith)
+            requires s % 512 == 0;
+    } else if t == 4 {
+        assert(s % 4096 + 256 <= 4096) by (nonlinear_arith)
+            requires s % 256 == 0;
+    } else if t == 5 {
+        assert(s % 4096 + 128 <= 4096) by (nonlinear_arith)
+            requires s % 128 == 0;
+    }
+}
+
+/// Anything that starts within the page holding `q` ends no later.
 pub(in crate::bucket) proof fn lemma_same_page(q: int, p: int)
     requires
         q <= p < page_end(q),
     ensures
-        page_end(p) == page_end(q),
+        page_end(p) <= page_end(q),
 {
-    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(p, 4096);
-    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(q, 4096);
-    let (a, b) = (p / 4096, q / 4096);
-    assert(a == b) by (nonlinear_arith)
-        requires p == 4096 * a + p % 4096, 0 <= p % 4096 < 4096, q == 4096 * b + q % 4096, 0 <= q % 4096 < 4096,
-            q <= p, p < q - q % 4096 + 4096;
+    if q % PAGE as int == 0 || q % PAGE as int == BODY {
+        assert(p - p % 4096 == q - q % 4096) by (nonlinear_arith)
+            requires q <= p, p < q - q % 4096 + 4096;
+        if in_extent(p) && !(p % PAGE as int == 0 || p % PAGE as int == BODY) {
+            lemma_extent_in_page(p);
+        }
+    } else if in_extent(q) {
+        lemma_extent_in_page(q);
+        lemma_extents_nest(q, p);
+    }
+}
+
+/// Anything that starts within the extent holding `q` ends no later: an aligned page cannot,
+/// a nook ends with the extent at the end of its page, and an extent nests in it.
+#[verifier::spinoff_prover]
+proof fn lemma_extents_nest(q: int, p: int)
+    requires
+        in_extent(q),
+        !(q % PAGE as int == 0 || q % PAGE as int == BODY),
+        q <= p < q - q % 16 + extent_len(q % 16),
+    ensures
+        page_end(p) <= page_end(q),
+{
+    let (s, t) = (q - q % 16, q % 16);
+    lemma_extent_in_page(q);
+    assert(p - p % 4096 == s - s % 4096) by (nonlinear_arith)
+        requires s <= p, p < s - s % 4096 + 4096;
+    if p % PAGE as int == 0 || p % PAGE as int == BODY {
+        assert(p % 4096 == 4032);
+        lemma_nook_in_extent(s, t, p);
+    } else if in_extent(p) {
+        let (s2, t2) = (p - p % 16, p % 16);
+        assert(s <= s2) by (nonlinear_arith)
+            requires s == q - q % 16, s2 == p - p % 16, q <= p;
+        lemma_extent_nests(s, t, s2, t2, p, q);
+    }
+}
+
+/// An extent aligned to its size that holds the nook at offset [`BODY`] of a page ends with
+/// that page.
+#[verifier::spinoff_prover]
+#[verifier::rlimit(30)]
+proof fn lemma_nook_in_extent(s: int, t: int, p: int)
+    requires
+        1 <= t <= 5,
+        s % extent_len(t) == 0,
+        s <= p < s + extent_len(t),
+        p % 4096 == 4032,
+    ensures
+        s + extent_len(t) == p - p % 4096 + 4096,
+{
+    if t == 1 {
+        assert(s + 2048 == p + 64);
+    } else if t == 2 {
+        assert(s + 1024 == p + 64);
+    } else if t == 3 {
+        assert(s + 512 == p + 64);
+    } else if t == 4 {
+        assert(s + 256 == p + 64);
+    } else {
+        assert(s + 128 == p + 64);
+    }
+}
+
+/// Two extents aligned to their sizes, the second starting within the first and its directory
+/// no earlier, nest.
+proof fn lemma_extent_nests(s: int, t: int, s2: int, t2: int, p: int, q: int)
+    requires
+        1 <= t <= 5,
+        1 <= t2 <= 5,
+        s % 16 == 0,
+        s2 % 16 == 0,
+        s % extent_len(t) == 0,
+        s2 % extent_len(t2) == 0,
+        q == s + t,
+        p == s2 + t2,
+        q <= p,
+        s <= s2 < s + extent_len(t),
+    ensures
+        s2 + extent_len(t2) <= s + extent_len(t),
+{
+    let (l, l2) = (extent_len(t), extent_len(t2));
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(s, l);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(s2, l2);
+    let (k, k2) = (s / l, s2 / l2);
+    assert(s == l * k && s2 == l2 * k2);
+    assert(l2 > l ==> s2 > s);
+    if t == 1 {
+        lemma_extent_nests_in(s, s2, k, k2, 2048, l2, t2);
+    } else if t == 2 {
+        lemma_extent_nests_in(s, s2, k, k2, 1024, l2, t2);
+    } else if t == 3 {
+        lemma_extent_nests_in(s, s2, k, k2, 512, l2, t2);
+    } else if t == 4 {
+        lemma_extent_nests_in(s, s2, k, k2, 256, l2, t2);
+    } else {
+        lemma_extent_nests_in(s, s2, k, k2, 128, l2, t2);
+    }
+}
+
+/// [`lemma_extent_nests`] for an outer extent of `l` bytes, `k` of them in.
+proof fn lemma_extent_nests_in(s: int, s2: int, k: int, k2: int, l: int, l2: int, t2: int)
+    requires
+        l == 2048 || l == 1024 || l == 512 || l == 256 || l == 128,
+        1 <= t2 <= 5,
+        l2 == extent_len(t2),
+        s == l * k,
+        s2 == l2 * k2,
+        s <= s2 < s + l,
+        l2 > l ==> s2 > s,
+    ensures
+        s2 + l2 <= s + l,
+{
+    if l == 2048 {
+        if t2 == 1 {
+            assert(s2 + 2048 <= s + 2048) by (nonlinear_arith)
+                requires s == 2048 * k, s2 == 2048 * k2, s <= s2, s2 < s + 2048;
+        } else if t2 == 2 {
+            assert(s2 + 1024 <= s + 2048) by (nonlinear_arith)
+                requires s == 2048 * k, s2 == 1024 * k2, s <= s2, s2 < s + 2048;
+        } else if t2 == 3 {
+            assert(s2 + 512 <= s + 2048) by (nonlinear_arith)
+                requires s == 2048 * k, s2 == 512 * k2, s <= s2, s2 < s + 2048;
+        } else if t2 == 4 {
+            assert(s2 + 256 <= s + 2048) by (nonlinear_arith)
+                requires s == 2048 * k, s2 == 256 * k2, s <= s2, s2 < s + 2048;
+        } else if t2 == 5 {
+            assert(s2 + 128 <= s + 2048) by (nonlinear_arith)
+                requires s == 2048 * k, s2 == 128 * k2, s <= s2, s2 < s + 2048;
+        }
+    } else if l == 1024 {
+        if t2 == 1 {
+            assert(s2 + 2048 <= s + 1024) by (nonlinear_arith)
+                requires s == 1024 * k, s2 == 2048 * k2, s2 > s, s <= s2, s2 < s + 1024;
+        } else if t2 == 2 {
+            assert(s2 + 1024 <= s + 1024) by (nonlinear_arith)
+                requires s == 1024 * k, s2 == 1024 * k2, s <= s2, s2 < s + 1024;
+        } else if t2 == 3 {
+            assert(s2 + 512 <= s + 1024) by (nonlinear_arith)
+                requires s == 1024 * k, s2 == 512 * k2, s <= s2, s2 < s + 1024;
+        } else if t2 == 4 {
+            assert(s2 + 256 <= s + 1024) by (nonlinear_arith)
+                requires s == 1024 * k, s2 == 256 * k2, s <= s2, s2 < s + 1024;
+        } else if t2 == 5 {
+            assert(s2 + 128 <= s + 1024) by (nonlinear_arith)
+                requires s == 1024 * k, s2 == 128 * k2, s <= s2, s2 < s + 1024;
+        }
+    } else if l == 512 {
+        if t2 == 1 {
+            assert(s2 + 2048 <= s + 512) by (nonlinear_arith)
+                requires s == 512 * k, s2 == 2048 * k2, s2 > s, s <= s2, s2 < s + 512;
+        } else if t2 == 2 {
+            assert(s2 + 1024 <= s + 512) by (nonlinear_arith)
+                requires s == 512 * k, s2 == 1024 * k2, s2 > s, s <= s2, s2 < s + 512;
+        } else if t2 == 3 {
+            assert(s2 + 512 <= s + 512) by (nonlinear_arith)
+                requires s == 512 * k, s2 == 512 * k2, s <= s2, s2 < s + 512;
+        } else if t2 == 4 {
+            assert(s2 + 256 <= s + 512) by (nonlinear_arith)
+                requires s == 512 * k, s2 == 256 * k2, s <= s2, s2 < s + 512;
+        } else if t2 == 5 {
+            assert(s2 + 128 <= s + 512) by (nonlinear_arith)
+                requires s == 512 * k, s2 == 128 * k2, s <= s2, s2 < s + 512;
+        }
+    } else if l == 256 {
+        if t2 == 1 {
+            assert(s2 + 2048 <= s + 256) by (nonlinear_arith)
+                requires s == 256 * k, s2 == 2048 * k2, s2 > s, s <= s2, s2 < s + 256;
+        } else if t2 == 2 {
+            assert(s2 + 1024 <= s + 256) by (nonlinear_arith)
+                requires s == 256 * k, s2 == 1024 * k2, s2 > s, s <= s2, s2 < s + 256;
+        } else if t2 == 3 {
+            assert(s2 + 512 <= s + 256) by (nonlinear_arith)
+                requires s == 256 * k, s2 == 512 * k2, s2 > s, s <= s2, s2 < s + 256;
+        } else if t2 == 4 {
+            assert(s2 + 256 <= s + 256) by (nonlinear_arith)
+                requires s == 256 * k, s2 == 256 * k2, s <= s2, s2 < s + 256;
+        } else if t2 == 5 {
+            assert(s2 + 128 <= s + 256) by (nonlinear_arith)
+                requires s == 256 * k, s2 == 128 * k2, s <= s2, s2 < s + 256;
+        }
+    } else if l == 128 {
+        if t2 == 1 {
+            assert(s2 + 2048 <= s + 128) by (nonlinear_arith)
+                requires s == 128 * k, s2 == 2048 * k2, s2 > s, s <= s2, s2 < s + 128;
+        } else if t2 == 2 {
+            assert(s2 + 1024 <= s + 128) by (nonlinear_arith)
+                requires s == 128 * k, s2 == 1024 * k2, s2 > s, s <= s2, s2 < s + 128;
+        } else if t2 == 3 {
+            assert(s2 + 512 <= s + 128) by (nonlinear_arith)
+                requires s == 128 * k, s2 == 512 * k2, s2 > s, s <= s2, s2 < s + 128;
+        } else if t2 == 4 {
+            assert(s2 + 256 <= s + 128) by (nonlinear_arith)
+                requires s == 128 * k, s2 == 256 * k2, s2 > s, s <= s2, s2 < s + 128;
+        } else if t2 == 5 {
+            assert(s2 + 128 <= s + 128) by (nonlinear_arith)
+                requires s == 128 * k, s2 == 128 * k2, s <= s2, s2 < s + 128;
+        }
+    }
 }
 
 /// Entry `l` of the directory at `d` that lists more than `l` lies in its body.
 pub(in crate::bucket) proof fn lemma_entry_in_body(d: int, l: int)
     requires
-        d % PAGE as int == 0 || d % PAGE as int == BODY,
+        d % PAGE as int == 0 || d % PAGE as int == BODY || in_extent(d),
         0 <= l < dir_max(d),
     ensures
         d <= entry_spec(d, l),
         entry_spec(d, l) + ENTRY <= body_end(d),
 {
+    if in_extent(d) && !(d % PAGE as int == 0 || d % PAGE as int == BODY) {
+        let x = extent_len(d % 16) - d % 16 - DIRECTORY_HEADER;
+        assert(l < x / 12);
+        assert(12 * l + 12 <= x);
+    }
+}
+
+/// No byte is in both the body of the hub page at `p` and that at `q`.
+pub(in crate::bucket) open spec fn bodies_apart(p: int, q: int) -> bool {
+    forall|a: int| #[trigger] in_body(p, a) ==> !in_body(q, a)
+}
+
+/// Whether `a` is in the body of the hub page at `p`.
+pub(in crate::bucket) open spec fn in_body(p: int, a: int) -> bool {
+    p <= a < body_end(p)
+}
+
+/// Two pages of a right hub have no body byte in common.
+pub(in crate::bucket) proof fn lemma_hub_bodies_apart<M>(store: &Store<M>, top: int, count: int, width: int, i: int, j: int)
+    requires
+        hub_ok(store, top, count, width),
+        0 <= i < hub_pages(store, top).len(),
+        0 <= j < hub_pages(store, top).len(),
+        i != j,
+    ensures
+        bodies_apart(hub_pages(store, top)[i], hub_pages(store, top)[j]),
+{
+    let pages = hub_pages(store, top);
+    assert forall|a: int| #[trigger] in_body(pages[i], a) implies !in_body(pages[j], a) by {
+        if in_body(pages[j], a) {
+            lemma_bodies_apart(store, top, count, width, (i, j), a);
+            if i < j {
+                assert(pages[i] != pages[j]);
+            } else {
+                assert(pages[j] != pages[i]);
+            }
+        }
+    }
+}
+
+/// The directory at `top`, in one of the graph's extents, shares no byte with a page none of
+/// whose bytes the graph holds.
+pub(in crate::bucket) proof fn lemma_off_fresh<M>(store: &Store<M>, top: int, p: int)
+    requires
+        directory_ok(store, top),
+        in_extent(top),
+        forall|a: nat| p <= a < p + PAGE ==> !#[trigger] store.owned().contains_key(a),
+    ensures
+        off_page(top - top % 16, page_end(top), p),
+{
+    lemma_hub_page_owns(store, top);
+    let s = top - top % 16;
+    if !off_page(s, page_end(top), p) {
+        let a = if s < p { p } else { s };
+        assert(store.owned().dom().contains(a as nat));
+        assert(!store.owned().contains_key(a as nat));
+    }
+}
+
+/// A page none of whose bytes the graph holds shares no body byte with a hub page it holds.
+pub(in crate::bucket) proof fn lemma_fresh_body_apart<M>(store: &Store<M>, d: int, p: int)
+    requires
+        hub_page_ok(store, d),
+        p % PAGE as int == 0,
+        forall|a: nat| p <= a < p + PAGE ==> !#[trigger] store.owned().contains_key(a),
+    ensures
+        bodies_apart(p, d),
+{
+    lemma_hub_page_owns(store, d);
+    assert forall|a: int| #[trigger] in_body(p, a) implies !in_body(d, a) by {
+        if in_body(d, a) {
+            assert(store.owned().dom().contains(a as nat));
+        }
+    }
+}
+
+/// A right hub whose top is in an extent, and whose leaves were rewritten in place and one
+/// listed that the graph did not hold, keeps its leaves off the extent.
+pub(in crate::bucket) proof fn lemma_off_inserted<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), pos: int, es: (Entry, Entry))
+    requires
+        hub_ok(before, hub.0, hub.1, hub.2),
+        in_extent(hub.0),
+        0 <= pos < hub_leaves(before, hub.0).len(),
+        es.0.leaf == hub_leaves(before, hub.0)[pos].leaf,
+        hub_leaves(after, hub.0) == hub_leaves(before, hub.0).update(pos, es.0).insert(pos + 1, es.1),
+        forall|a: nat| es.1.leaf <= a < es.1.leaf + PAGE ==> !#[trigger] before.owned().contains_key(a),
+    ensures
+        forall|i: int| 0 <= i < hub_leaves(after, hub.0).len()
+            ==> off_page(hub.0 - hub.0 % 16, page_end(hub.0), #[trigger] hub_leaves(after, hub.0)[i].leaf as int),
+{
+    let top = hub.0;
+    let (old, new) = (hub_leaves(before, top), hub_leaves(after, top));
+    assert forall|i: int| 0 <= i < new.len() implies off_page(top - top % 16, page_end(top), #[trigger] new[i].leaf as int) by {
+        if i < pos {
+            assert(new[i] == old[i]);
+        } else if i == pos {
+            assert(new[i] == es.0);
+            assert(off_page(top - top % 16, page_end(top), old[pos].leaf as int));
+        } else if i == pos + 1 {
+            assert(new[i] == es.1);
+            lemma_off_fresh(before, top, es.1.leaf as int);
+        } else {
+            assert(new[i] == old[i - 1]);
+        }
+    }
+}
+
+/// A right hub of one directory has as many leaves as its top lists.
+pub(in crate::bucket) proof fn lemma_lone_count<M>(store: &Store<M>, top: int, count: int, width: int)
+    requires
+        hub_ok(store, top, count, width),
+        level_of(word_of(store, top)) == 0,
+    ensures
+        hub_leaves(store, top).len() == count_of(word_of(store, top)),
+{
+    lemma_tables(store, top, count, width);
+    let ts = tables(store, top);
+    assert(ts =~= seq![table(store, top)]);
+    lemma_flat_one(table(store, top));
+}
+
+/// A right hub whose top, when in an extent, is not full has fewer leaves than the extent
+/// lists.
+pub(super) proof fn lemma_extent_roomy<M>(store: &Store<M>, top: int, count: int, width: int)
+    requires
+        hub_ok(store, top, count, width),
+        in_extent(top) ==> count_of(word_of(store, top)) < dir_max(top),
+    ensures
+        in_extent(top) ==> hub_leaves(store, top).len() < dir_max(top),
+{
+    if in_extent(top) {
+        lemma_pages(store, top, count, width);
+        lemma_extent_apart(top);
+        lemma_extent_top(store, top, count, width, 0);
+        lemma_lone_count(store, top, count, width);
+    }
+}
+
+/// A full directory of a right hub whose top, when in an extent, is not full is not in an
+/// extent.
+pub(super) proof fn lemma_full_not_extent<M>(store: &Store<M>, top: int, count: int, width: int, path: Path)
+    requires
+        hub_ok(store, top, count, width),
+        path_ok(store, top, path),
+        in_extent(top) ==> hub_leaves(store, top).len() < dir_max(top),
+    ensures
+        path.leaves == dir_max(path.directory as int) ==> !in_extent(path.directory as int),
+{
+    if path.leaves == dir_max(path.directory as int) && in_extent(path.directory as int) {
+        lemma_path(store, top, count, width, path);
+        lemma_pages(store, top, count, width);
+        let r = path_r(store, top, path);
+        lemma_directory(store, top, count, width, r);
+        lemma_extent_apart(path.directory as int);
+        lemma_extent_top(store, top, count, width, dir_at(store, top, r));
+        lemma_lone_count(store, top, count, width);
+    }
+}
+
+/// Only the top of a right hub may be in an extent, and then it is its only directory.
+pub(in crate::bucket) proof fn lemma_extent_top<M>(store: &Store<M>, top: int, count: int, width: int, i: int)
+    requires
+        hub_ok(store, top, count, width),
+        0 <= i < hub_pages(store, top).len(),
+        !(hub_pages(store, top)[i] % PAGE as int == 0 || hub_pages(store, top)[i] % PAGE as int == BODY),
+    ensures
+        i == 0,
+        hub_pages(store, top)[i] == top,
+        in_extent(top),
+        level_of(word_of(store, top)) == 0,
+        heads(store, top).len() == 0,
+        dirs(store, top).len() == 1,
+        forall|j: int| 0 <= j < hub_leaves(store, top).len() ==> #[trigger] leaf_at(store, top, j) == 1 + j,
+{
+    lemma_page_ok(store, top, count, width, i);
+    lemma_pages(store, top, count, width);
+    lemma_hub_page_owns(store, hub_pages(store, top)[i]);
+}
+
+/// Two pages of a right hub whose bodies share a byte are the same.
+pub(in crate::bucket) proof fn lemma_bodies_apart<M>(store: &Store<M>, top: int, count: int, width: int, ij: (int, int), a: int)
+    requires
+        hub_ok(store, top, count, width),
+        0 <= ij.0 < hub_pages(store, top).len(),
+        0 <= ij.1 < hub_pages(store, top).len(),
+        hub_pages(store, top)[ij.0] <= a < body_end(hub_pages(store, top)[ij.0]),
+        hub_pages(store, top)[ij.1] <= a < body_end(hub_pages(store, top)[ij.1]),
+    ensures
+        hub_pages(store, top)[ij.0] == hub_pages(store, top)[ij.1],
+{
+    let (i, j) = ij;
+    let pages = hub_pages(store, top);
+    lemma_page_ok(store, top, count, width, i);
+    lemma_page_ok(store, top, count, width, j);
+    lemma_hub_page_owns(store, pages[i]);
+    lemma_hub_page_owns(store, pages[j]);
+    let placed_i = pages[i] % PAGE as int == 0 || pages[i] % PAGE as int == BODY;
+    let placed_j = pages[j] % PAGE as int == 0 || pages[j] % PAGE as int == BODY;
+    if placed_i && placed_j {
+        lemma_body_apart(pages[i], pages[j], a);
+    } else if !placed_i {
+        lemma_extent_top(store, top, count, width, i);
+        lemma_extent_leaf(store, top, count, width, j, a);
+    } else {
+        lemma_extent_top(store, top, count, width, j);
+        lemma_extent_leaf(store, top, count, width, i, a);
+    }
+}
+
+/// A right hub whose top is in an extent has every other page off the extent.
+pub(in crate::bucket) proof fn lemma_extent_off<M>(store: &Store<M>, top: int, count: int, width: int, j: int)
+    requires
+        hub_ok(store, top, count, width),
+        in_extent(top),
+        0 < j < hub_pages(store, top).len(),
+    ensures
+        off_page(top - top % 16, page_end(top), hub_pages(store, top)[j]),
+        hub_pages(store, top)[j] % PAGE as int == 0,
+{
+    lemma_pages(store, top, count, width);
+    lemma_extent_apart(top);
+    lemma_extent_top(store, top, count, width, 0);
+    assert(leaf_at(store, top, j - 1) == j);
+    assert(off_page(top - top % 16, page_end(top), hub_leaves(store, top)[j - 1].leaf as int));
+    lemma_page_ok(store, top, count, width, j);
+}
+
+/// No byte of a leaf's body is in its hub's extent.
+proof fn lemma_extent_leaf<M>(store: &Store<M>, top: int, count: int, width: int, j: int, a: int)
+    requires
+        hub_ok(store, top, count, width),
+        in_extent(top),
+        level_of(word_of(store, top)) == 0,
+        0 <= j < hub_pages(store, top).len(),
+        top <= a < body_end(top),
+        hub_pages(store, top)[j] <= a < body_end(hub_pages(store, top)[j]),
+    ensures
+        hub_pages(store, top)[j] == top,
+{
+    lemma_pages(store, top, count, width);
+    if j > 0 {
+        let pages = hub_pages(store, top);
+        let leaf = hub_leaves(store, top)[j - 1];
+        assert(leaf_at(store, top, j - 1) == j);
+        assert(off_page(top - top % 16, page_end(top), leaf.leaf as int));
+        lemma_page_ok(store, top, count, width, j);
+        lemma_hub_page_owns(store, pages[j]);
+        assert(false);
+    }
 }
 
 /// Every page of a right hub is aligned, the graph's, and below the top of memory; its top may
@@ -1189,13 +1760,15 @@ pub(super) proof fn lemma_touched_leaf<M>(after: &Store<M>, before: &Store<M>, h
     assert(d != e.leaf);
     lemma_page_ok(before, top, count, width, di);
     lemma_hub_page_owns(before, d);
+    lemma_page_ok(before, top, count, width, li);
+    lemma_hub_page_owns(before, e.leaf as int);
     assert(leaf_ok(before, entry_in(before, d, l), width));
     lemma_entry_in_body(d, l);
     assert forall|a: nat| d <= a < body_end(d) && !entry_set(d, l).contains(a)
         implies #[trigger] after.owned()[a] == before.owned()[a] by {
         assert(before.owned().dom().contains(a));
         if e.leaf <= a < e.leaf + BODY {
-            lemma_body_apart(d, e.leaf as int, a as int);
+            lemma_bodies_apart(before, top, count, width, (di, li), a as int);
         }
     }
     assert forall|i: int| 0 <= i < pages.len() && pages[i] != d && pages[i] != e.leaf
@@ -1206,20 +1779,20 @@ pub(super) proof fn lemma_touched_leaf<M>(after: &Store<M>, before: &Store<M>, h
             implies #[trigger] after.owned()[a] == before.owned()[a] by {
             assert(before.owned().dom().contains(a));
             if e.leaf <= a < e.leaf + BODY {
-                lemma_body_apart(pages[i], e.leaf as int, a as int);
+                lemma_bodies_apart(before, top, count, width, (i, li), a as int);
             }
             if entry_set(d, l).contains(a) {
-                lemma_body_apart(pages[i], d, a as int);
+                lemma_bodies_apart(before, top, count, width, (i, di), a as int);
             }
         }
     }
     assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(pages, a as int)
         implies after.owned()[a] == before.owned()[a] by {
         if e.leaf <= a < e.leaf + BODY {
-            assert(pages[li] <= a < page_end(pages[li]));
+            assert(page_start(pages[li]) <= a < page_end(pages[li]));
         }
         if entry_set(d, l).contains(a) {
-            assert(pages[di] <= a < page_end(pages[di]));
+            assert(page_start(pages[di]) <= a < page_end(pages[di]));
         }
     }
 }
@@ -1253,6 +1826,7 @@ pub(super) proof fn lemma_leaf_apart<M>(store: &Store<M>, hub: (int, int, int), 
     lemma_path(store, top, count, w, path);
     lemma_pages(store, top, count, w);
     let di = dir_at(store, top, r);
+    let li = leaf_at(store, top, pos);
     lemma_directory(store, top, count, w, r);
     lemma_tables(store, top, count, w);
     assert(hub_pages(store, top)[di] == d && hub_pages(store, top)[leaf_at(store, top, pos)] == leaf);
@@ -1260,10 +1834,12 @@ pub(super) proof fn lemma_leaf_apart<M>(store: &Store<M>, hub: (int, int, int), 
     lemma_page_ok(store, top, count, w, di);
     assert(leaf_ok(store, entry_in(store, d, l), w));
     lemma_hub_page_owns(store, d);
+    lemma_page_ok(store, top, count, w, li);
+    lemma_hub_page_owns(store, leaf as int);
     lemma_entry_in_body(d, l);
     assert forall|a: nat| leaf <= a < leaf + BODY implies !#[trigger] entry_set(d, l).contains(a) by {
         if entry_set(d, l).contains(a) {
-            lemma_body_apart(d, leaf as int, a as int);
+            lemma_bodies_apart(store, top, count, w, (di, li), a as int);
         }
     }
 }
