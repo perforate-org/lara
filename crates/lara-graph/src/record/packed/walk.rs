@@ -3,8 +3,8 @@
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{
-    Bucket, FULL, Head, KEPT, Key, List, Memory, PEEK, Place, ShortHeads, Slot, Started, Store,
-    Walk, head_bytes, le, nth, peek_count, peek_key, peek_to, place_of, prefix, read_head, total,
+    Bucket, FULL, Head, KEPT, Key, List, Memory, Place, ShortHeads, Slot, Started, Store, Walk,
+    head_bytes, le, nth, peek_count, peek_key, peek_to, place_of, prefix, read_head, total,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -118,7 +118,7 @@ impl Walk {
         if self.started.is_none() {
             let list = list?;
             let mut bytes = [0; KEPT];
-            let len = peek_to(store, &list, &mut bytes, PEEK)?;
+            let len = peek_to(store, &list, &mut bytes, usize::from(list.used))?;
             self.started = Some(Started { list, bytes, len });
             self.index = 0;
             self.offset = prefix(usize::from(list.count));

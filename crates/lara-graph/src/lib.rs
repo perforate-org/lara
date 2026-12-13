@@ -99,12 +99,14 @@ pub use edge::{Direction, Edge, LABELS, Label, MAX_WIDTH, NodeId, Width};
 #[cfg(feature = "std")]
 pub use error::LoadError;
 pub use error::{BatchError, Error, GrowFailed, OpenError};
-pub use graph::Graph;
 /// The specification of common neighbours.
 #[cfg(verus_keep_ghost)]
 pub use graph::ascending;
+#[cfg(verus_keep_ghost)]
+pub use graph::labels_of;
 #[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
 pub use graph::petgraph;
+pub use graph::{Graph, LabelEdges};
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]
 pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};

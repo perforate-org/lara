@@ -1955,6 +1955,9 @@ pub use count::{looped, loops, pairs};
 #[cfg(verus_keep_ghost)]
 pub use remove::{between, none_at, shrunk_at, unjoined, without};
 mod adjacency;
+pub use adjacency::LabelEdges;
+#[cfg(verus_keep_ghost)]
+pub use adjacency::labels_of;
 #[cfg(verus_keep_ghost)]
 mod model;
 mod nodes;
