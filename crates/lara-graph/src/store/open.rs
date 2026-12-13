@@ -11,7 +11,7 @@
 
 use super::bytes::Bytes;
 use super::header::{FIELDS, GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, PAGE, field};
-use super::nodes::{FANOUT, MAX_NODES, PER_PAGE};
+use super::nodes::{FANOUT, MAX_NODES, PER_PAGE, ROOT_FANOUT, ROOTS};
 use super::pages::MAX_PAGES;
 use super::slabs::SLAB_CLASSES;
 use crate::error::OpenError;
@@ -21,9 +21,15 @@ use alloc::vec;
 use vstd::prelude::*;
 
 /// The header's fields, as stored.
-type Fields = [u64; 39];
+type Fields = [u64; 54];
 
-const _: () = assert!(FIELDS == 39);
+/// [`FIELDS`] as a length.
+const FIELDS_LEN: usize = 54;
+
+/// [`ROOTS`] as a length.
+const ROOTS_LEN: usize = 16;
+
+const _: () = assert!(FIELDS == 54 && ROOTS == 16);
 
 /// Field `field` of `fields`.
 fn get(fields: &Fields, field: u64) -> u64 {
@@ -34,11 +40,13 @@ fn get(fields: &Fields, field: u64) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-/// What [`check_fields`] accepts: the root page and how many table and node pages it lists.
+/// What [`check_fields`] accepts: the root pages, the first `root_pages` of `roots`, and how many
+/// table and node pages they list.
 #[derive(Debug)]
 struct Checked {
     minted: u64,
-    root: u32,
+    roots: [u64; ROOTS_LEN],
+    root_pages: u64,
     tables: u64,
     node_pages: u64,
 }
@@ -46,7 +54,7 @@ struct Checked {
 /// Whether header fields `fields` describe a store in a memory of `len` bytes.
 fn check_fields(fields: &Fields, len: u64) -> Result<Checked, OpenError> {
     let minted = get(fields, field::MINTED);
-    let pages_ok = (2..=MAX_PAGES).contains(&minted)
+    let pages_ok = (1..=MAX_PAGES).contains(&minted)
         && minted.checked_mul(PAGE).is_some_and(|bytes| bytes <= len)
         && get(fields, field::FREE_COUNT) < minted
         && get(fields, field::FREE_HEAD) < minted;
@@ -60,26 +68,39 @@ fn check_fields(fields: &Fields, len: u64) -> Result<Checked, OpenError> {
         in_bytes(get(fields, field::SLAB_HEADS + c)) && in_bytes(get(fields, field::SLAB_BUMPS + c))
     });
     let nodes = get(fields, field::NODES);
-    let root = get(fields, field::NODE_ROOT);
     // The roots of what the graph holds aside: 0, or the offset of a page.
     let aside =
         |at: u64| at == 0 || ((1..minted).contains(&(at / PAGE)) && at.is_multiple_of(PAGE));
     let asides = [field::ASIDE_ROOT, field::COLUMN_ROOT];
-    if !slabs_ok
-        || !asides.iter().all(|&f| aside(get(fields, f)))
-        || !(1..minted).contains(&root)
-        || nodes > MAX_NODES
-    {
+    if !slabs_ok || !asides.iter().all(|&f| aside(get(fields, f))) || nodes > MAX_NODES {
         return Err(OpenError::Corrupt);
     }
     let node_pages = nodes.div_ceil(PER_PAGE);
-    let root = u32::try_from(root).map_err(|_| OpenError::Corrupt)?;
+    let tables = node_pages.div_ceil(FANOUT);
+    let root_pages = tables.div_ceil(ROOT_FANOUT);
+    if root_pages > ROOTS {
+        return Err(OpenError::Corrupt);
+    }
     Ok(Checked {
         minted,
-        root,
-        tables: node_pages.div_ceil(FANOUT),
+        roots: roots(fields, root_pages, minted)?,
+        root_pages,
+        tables,
         node_pages,
     })
+}
+
+/// The first `count` root pages that `fields` name, 0 past them; an error when one is not a page
+/// below `minted` that the store made.
+fn roots(fields: &Fields, count: u64, minted: u64) -> Result<[u64; ROOTS_LEN], OpenError> {
+    let mut roots = [0; ROOTS_LEN];
+    for (r, root) in (0..count).zip(roots.iter_mut()) {
+        *root = get(fields, field::NODE_ROOTS + r);
+        if !(1..minted).contains(root) {
+            return Err(OpenError::Corrupt);
+        }
+    }
+    Ok(roots)
 }
 
 /// Refuses `bytes` when the header's fields contradict each other or the memory's size.
@@ -89,9 +110,9 @@ pub(super) fn check<M: Memory>(bytes: &Bytes<M>) -> Result<(), OpenError> {
     if len < PAGE {
         return Err(OpenError::NotAGraph);
     }
-    let mut raw = [0; 8 * 39];
+    let mut raw = [0; 8 * FIELDS_LEN];
     bytes.peek(8, &mut raw);
-    let mut fields: Fields = [0; 39];
+    let mut fields: Fields = [0; FIELDS_LEN];
     for (value, word) in fields.iter_mut().zip(raw.as_chunks::<8>().0) {
         *value = u64::from_le_bytes(*word);
     }
@@ -125,11 +146,21 @@ fn check_lists<M: Memory>(bytes: &Bytes<M>, checked: &Checked) -> Result<(), Ope
     }
     // A table page's worth of ids, read at once.
     let mut list = vec![0; TABLE_BYTES];
-    let tables = list
-        .get_mut(..usize::try_from(4 * checked.tables).map_err(|_| OpenError::Corrupt)?)
-        .ok_or(OpenError::Corrupt)?;
-    bytes.peek(u64::from(checked.root) * PAGE, tables);
-    let tables: vec::Vec<u64> = page_ids(tables).collect();
+    let mut tables = vec::Vec::new();
+    let mut left = checked.tables;
+    for &root in checked
+        .roots
+        .iter()
+        .take(usize::try_from(checked.root_pages).map_err(|_| OpenError::Corrupt)?)
+    {
+        let count = left.min(ROOT_FANOUT);
+        left = left.saturating_sub(count);
+        let ids = list
+            .get_mut(..usize::try_from(4 * count).map_err(|_| OpenError::Corrupt)?)
+            .ok_or(OpenError::Corrupt)?;
+        bytes.peek(root * PAGE, ids);
+        tables.extend(page_ids(ids));
+    }
     let mut left = checked.node_pages;
     for table in tables {
         if !made(table) {
@@ -153,15 +184,16 @@ mod proofs {
     use super::*;
 
     /// No header makes [`check_fields`] panic or overflow, and what it accepts lists table pages
-    /// within the root page and node pages within the table pages.
+    /// within the root pages and node pages within the table pages.
     #[kani::proof]
     fn check_is_total_and_bounded() {
         let fields: Fields = kani::any();
         let len: u64 = kani::any();
         if let Ok(checked) = check_fields(&fields, len) {
-            assert!(checked.tables <= FANOUT);
+            assert!(checked.root_pages <= ROOTS);
+            assert!(checked.tables <= checked.root_pages * ROOT_FANOUT);
             assert!(checked.node_pages <= checked.tables * FANOUT);
-            assert!(u64::from(checked.root) < checked.minted);
+            assert!(checked.roots.iter().all(|&root| root < checked.minted));
             assert!(checked.minted * PAGE <= len);
         }
     }
