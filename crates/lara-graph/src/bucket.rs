@@ -58,7 +58,7 @@ pub(crate) use head::names_of;
 pub(crate) use head::{
     _VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_inline, _VERUS_VERIFIED_peek_key,
 };
-pub(crate) use head::{FULL, Slot, peek_count, peek_inline, peek_key};
+pub(crate) use head::{FULL, Slot, key_in, peek_count, peek_inline, peek_key};
 #[cfg(verus_keep_ghost)]
 pub(crate) use head::{lemma_blank_held, lemma_fitted, lemma_least_small};
 #[cfg(verus_keep_ghost)]

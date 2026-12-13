@@ -21,7 +21,7 @@ use super::{LIST, MOST};
 use crate::bucket::NAME;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{_VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_key};
-use crate::bucket::{Bucket, FULL, Head, Place, Slot, peek_count, peek_key};
+use crate::bucket::{Bucket, FULL, Head, Place, Slot, key_in, peek_count, peek_key};
 use crate::edge::Key;
 #[cfg(verus_keep_ghost)]
 use crate::edge::MAX_WIDTH;

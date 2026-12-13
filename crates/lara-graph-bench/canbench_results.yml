@@ -30,14 +30,14 @@ benches:
   all_labels_walk_1:
     total:
       calls: 1
-      instructions: 1242761
+      instructions: 1269389
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   all_labels_walk_8:
     total:
       calls: 1
-      instructions: 12077978
+      instructions: 10941342
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}

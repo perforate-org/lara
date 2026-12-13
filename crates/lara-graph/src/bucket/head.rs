@@ -1745,6 +1745,39 @@ pub(crate) fn peek_key(bytes: &[u8; FULL]) -> Option<Key> {
     Some(key)
 }
 
+/// The key of the head whose bytes begin `bytes`, read from its bytes alone, with no head in
+/// hand: any head written there names it, and none is if it reads no key.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        forall|head: Head, slot: Slot| head.fits(slot) && #[trigger] head.written(slot, bytes@)
+            ==> r == Some(head.spec_key()),
+))]
+pub(crate) fn key_in(bytes: &[u8]) -> Option<Key> {
+    let &flags = bytes.get(2)?;
+    let Some(direction) = Direction::of_bit(flags) else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|head: Head, slot: Slot| head.fits(slot) && #[trigger] head.written(slot, bytes@)
+                implies false by {
+                head.lemma_flags(slot);
+            }
+        }
+        return None;
+    };
+    let key = Key::new(Label::new(le::u16_at(bytes, 0)), direction);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|head: Head, slot: Slot| head.fits(slot) && #[trigger] head.written(slot, bytes@)
+            implies Some(key) == Some(head.spec_key()) by {
+            head.lemma_flags(slot);
+            head.lemma_names(slot, bytes@, key);
+        }
+    }
+    Some(key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
