@@ -247,8 +247,7 @@ impl<M: Memory> Graph<M> {
     ///
     /// [`Error::UnknownNode`], [`Error::UndeclaredColumn`], [`Error::WrongWidth`] when `value` is
     /// not as wide as the column, [`Error::OutOfMemory`], or [`Error::AddressSpaceExhausted`]
-    /// when there is no room for it, or `v` lies past the 2^27 nodes a column reaches. Nothing
-    /// changes then.
+    /// when there is no room for it. Nothing changes then.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),

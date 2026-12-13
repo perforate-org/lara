@@ -299,7 +299,7 @@ pub(crate) struct Among {
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "within a chunk and below 2^27; Verus has no `usize::try_from`"
+    reason = "within a chunk and below 2^32; Verus has no `usize::try_from`"
 )]
 fn visit_list<M: Memory, B>(
     store: &Store<M>,
@@ -464,7 +464,7 @@ proof fn lemma_gap(ls: Seq<u16>, i: int, a: int, b: int)
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "within a page and below 2^27; Verus has no `usize::try_from`"
+    reason = "within a page and below 2^32; Verus has no `usize::try_from`"
 )]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
 fn visit_bitmap<M: Memory, B>(
@@ -548,7 +548,7 @@ fn visit_bitmap<M: Memory, B>(
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "below 8 and 2^27; Verus has no `u8::try_from`"
+    reason = "below 8 and 2^32; Verus has no `u8::try_from`"
 )]
 fn byte_nodes<B>(
     byte: u8,

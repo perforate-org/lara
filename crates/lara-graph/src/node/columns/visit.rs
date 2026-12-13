@@ -479,7 +479,7 @@ impl Columns {
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "a node below 2^27 and a body within a page; Verus has no `u32::try_from`"
+        reason = "a node below 2^32 and a body within a page; Verus has no `u32::try_from`"
     )]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     fn visit_block<M: Memory, B>(
