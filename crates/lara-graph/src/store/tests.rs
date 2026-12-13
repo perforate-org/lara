@@ -167,6 +167,44 @@ fn freed_extents_are_taken_again_before_new_ones() {
 }
 
 #[test]
+fn pages_a_class_frees_whole_serve_other_classes() {
+    let mut store = Store::format(HeapMemory::new()).unwrap();
+    let small = Class::fitting(16).unwrap();
+    let per = usize::try_from(PAGE / 16).unwrap();
+    let mut taken = Vec::new();
+    for _ in 0..17 * per {
+        store.ensure(1).unwrap();
+        taken.push(store.take(small));
+    }
+    // Kept: one extent pins its page, which stays with the class.
+    let kept = taken.swap_remove(5 * per + 3);
+    for offset in taken {
+        store.give(small, offset);
+    }
+    let page = Class::fitting(PAGE).unwrap();
+    // The pages the memory has spare already, none of them the class's.
+    while store.has_spare() {
+        store.take(page);
+    }
+    let size = store.bytes.len();
+    for _ in 0..16 {
+        store.ensure(1).unwrap();
+        let p = store.take(page);
+        assert_ne!(p / PAGE, kept / PAGE);
+    }
+    assert_eq!(
+        store.bytes.len(),
+        size,
+        "the freed pages served without growing"
+    );
+    assert!(!store.has_spare());
+    let memory = store.into_memory();
+    let mut store = Store::open_checked(memory).unwrap();
+    store.ensure(1).unwrap();
+    assert_ne!(store.take(small), kept);
+}
+
+#[test]
 fn many_nodes_span_table_pages_and_survive_reopening() {
     let mut store = Store::format(HeapMemory::new()).unwrap();
     // Past one table page: 1024 node pages of PER_PAGE records.

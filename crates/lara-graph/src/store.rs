@@ -61,6 +61,7 @@ mod nodes;
 mod open;
 mod pages;
 mod slabs;
+mod sort;
 mod span;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -576,7 +577,59 @@ impl<M: Memory> Store<M> {
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
     ))]
     pub(crate) fn ensure(&mut self, count: u64) -> Result<(), Error> {
-        self.pages.ensure(&mut self.bytes, &self.header, count)
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(self.header), Ghost(self.bytes.backed())))]
+        let covered = self.pages.covers(count);
+        if !covered {
+            self.reclaim();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *self;
+        }
+        let ensured = self.pages.ensure(&mut self.bytes, &self.header, count);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i: int| #[trigger] self.spec_record_at(i) == old(self).spec_record_at(i) by {
+                assert(mid.spec_record_at(i) == old(self).spec_record_at(i));
+            }
+            assert forall|i: int| #[trigger] self.record_bytes(i) == old(self).record_bytes(i) by {
+                assert(mid.record_bytes(i) == old(self).record_bytes(i));
+            }
+        }
+        ensured
+    }
+
+    /// Gives back the slab pages all of whose extents are free, as [`Slabs::reclaim`] does, so
+    /// that the memory grows only when they are too few.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).spare() >= old(self).spare(),
+            final(self).id() == old(self).id(),
+            final(self).owned() == old(self).owned(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).area() == old(self).area(),
+            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
+            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
+    ))]
+    #[cold]
+    #[inline(never)]
+    fn reclaim(&mut self) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.header;
+        }
+        self.slabs
+            .reclaim(&mut self.bytes, &mut self.header, &mut self.pages);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
+            assert forall|f: int| field::NODES <= f < field::NODE_ROOTS + nodes::ROOTS implies #[trigger] self.header.value(f)
+                == before.value(f) by {}
+            self.nodes.lemma_keeps(&before, &self.header);
+        }
     }
 
     /// Whether an extent can be taken without growing the memory.
