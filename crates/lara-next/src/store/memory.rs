@@ -68,6 +68,50 @@ pub trait Memory {
     fn slice(&self, _offset: u64, _len: usize) -> Option<&[u8]> {
         None
     }
+
+    /// Hints that the bytes at `offset` will be read soon, so that a read of many nodes can
+    /// start the fetches of several before it waits on the first, and says whether it did.
+    /// Reads nothing, checks nothing and never fails; the default hints nothing.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn prefetch(&self, _offset: u64) -> Prefetch {
+        Prefetch::Ignored
+    }
+}
+
+/// Whether a memory's [`Memory::prefetch`] hinted: a read of many nodes takes them in stages,
+/// each hinting the next one's reads, only when it does, since staging alone costs instructions.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Prefetch {
+    /// The bytes' cache line is on its way.
+    Hinted,
+    /// The memory hints nothing.
+    Ignored,
+}
+
+/// Hints the cache line of `bytes` at `offset`, on x86-64; nothing elsewhere. An offset past the
+/// end is no error: a prefetch never faults.
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn prefetch_in(bytes: &[u8], offset: u64) -> Prefetch {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        let at = usize::try_from(offset).unwrap_or(usize::MAX);
+        let line = bytes.as_ptr().wrapping_add(at).cast::<i8>();
+        #[expect(unsafe_code, reason = "a prefetch hint, which reads nothing")]
+        // SAFETY: a prefetch is a hint: it never faults and never reads into the program, so any
+        // address is sound.
+        unsafe {
+            _mm_prefetch::<_MM_HINT_T0>(line);
+        }
+        Prefetch::Hinted
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let _hint = (bytes, offset);
+        Prefetch::Ignored
+    }
 }
 
 /// The default memory: bytes on the heap. A clone copies them.
@@ -146,6 +190,11 @@ impl Memory for HeapMemory {
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
         self.window(offset, len)
+    }
+
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    fn prefetch(&self, offset: u64) -> Prefetch {
+        prefetch_in(&self.bytes, offset)
     }
 
     #[cfg_attr(verus_keep_ghost, verifier::external_body)]

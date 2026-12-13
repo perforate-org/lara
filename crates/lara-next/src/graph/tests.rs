@@ -91,6 +91,9 @@ fn check(g: &Graph, model: &Model, n: u32) {
             adjacency::check_common(g, m, (u, (u + 1) % n), direction);
         }
     }
+    for l in 0..top {
+        adjacency::check_each(g, n, label(l));
+    }
 }
 
 /// A random edge: often from one of two hubs, sometimes to one of four popular targets.

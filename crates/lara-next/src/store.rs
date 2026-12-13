@@ -12,7 +12,7 @@
 //! formed for any bytes the memory holds.
 
 use crate::error::{Error, OpenError};
-use crate::store::memory::Memory;
+use crate::store::memory::{Memory, Prefetch};
 use bytes::Bytes;
 pub(crate) mod memory;
 #[cfg(verus_keep_ghost)]
@@ -1145,6 +1145,13 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.graph.borrow()));
         self.bytes.slice_in(offset, len)
+    }
+
+    /// Hints that the bytes at `offset` will be read soon ([`Memory::prefetch`]), and says
+    /// whether it did.
+    #[inline]
+    pub(crate) fn prefetch(&self, offset: u64) -> Prefetch {
+        self.bytes.prefetch(offset)
     }
 
     /// Writes `data` at `offset`, which the graph owns.

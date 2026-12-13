@@ -1,0 +1,236 @@
+//! Reading the neighbours of many nodes at once, a stage at a time: every node's record is
+//! hinted, then every node's bucket is looked up and its edges hinted, then every node's edges are
+//! read, so that the memory waits of a stage's nodes overlap instead of following one another.
+
+use super::Look;
+#[cfg(verus_keep_ghost)]
+use super::*;
+use crate::edge::{Direction, Key, Label, NodeId};
+use crate::graph::Graph;
+use crate::neighbors::Neighbors;
+use crate::store::memory::{Memory, Prefetch};
+use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+/// Nodes a read of many takes a stage at a time: enough for their memory waits to overlap, few
+/// enough for what the first stage hinted to stay in the cache until the last reads it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const STAGE: usize = 16;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<M: Memory> Graph<M> {
+    /// The nodes at the other end of the edges of `label` in `direction` of each of `nodes`, in
+    /// storage order, node after node.
+    pub open spec fn adjacent_each(&self, nodes: Seq<NodeId>, label: Label, direction: Direction) -> Seq<u32>
+        decreases nodes.len(),
+    {
+        if nodes.len() == 0 {
+            Seq::empty()
+        } else {
+            self.adjacent_each(nodes.drop_last(), label, direction) + targets(self.adjacent(nodes.last(), label, direction))
+        }
+    }
+
+    /// The nodes of the first `i + 1` read add those of node `i` to those of the first `i`.
+    proof fn lemma_each_step(&self, nodes: Seq<NodeId>, label: Label, direction: Direction, i: int)
+        requires
+            0 <= i < nodes.len(),
+        ensures
+            self.adjacent_each(nodes.take(i + 1), label, direction)
+                == self.adjacent_each(nodes.take(i), label, direction) + targets(self.adjacent(nodes[i], label, direction)),
+    {
+        assert(nodes.take(i + 1).drop_last() =~= nodes.take(i));
+        assert(nodes.take(i + 1).last() == nodes[i]);
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> Graph<M> {
+    /// [`Self::neighbors_into`] for each of `nodes`, into one list: `out` gets the neighbours of
+    /// each node after those of the one before, and `ends` the length of `out` after each node,
+    /// so that node `i`'s are `out[ends[i - 1]..ends[i]]` (from 0 for the first). Both are cleared
+    /// first.
+    ///
+    /// On a memory that prefetches ([`Memory::prefetch`]), the nodes are read a few at a time,
+    /// each step hinting the next one's reads: their memory waits overlap, where a loop of
+    /// [`Self::neighbors_into`] waits on each in turn. Nodes with many edges gain nothing: their
+    /// reads are long enough to hide the wait, and the one list grows with all of them, so a
+    /// caller reading hubs is better served by [`Self::neighbors_into`] or by short slices of
+    /// `nodes`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+        ensures
+            final(out)@ == self.adjacent_each(nodes@, label, direction),
+            final(ends)@.len() == nodes@.len(),
+            forall|i: int| 0 <= i < nodes@.len() ==> #[trigger] final(ends)@[i]
+                == self.adjacent_each(nodes@.take(i + 1), label, direction).len(),
+    ))]
+    pub fn neighbors_each(
+        &self,
+        nodes: &[NodeId],
+        label: Label,
+        direction: Direction,
+        out: &mut Neighbors,
+        ends: &mut Vec<usize>,
+    ) {
+        out.clear();
+        ends.clear();
+        let key = Key::new(label, direction);
+        let mut looks: Vec<Look> = Vec::new();
+        let mut i = 0;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(nodes@.take(0) =~= Seq::<NodeId>::empty());
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.inv(),
+            i <= nodes@.len(),
+            key == Key::of(label, direction),
+            out@ == self.adjacent_each(nodes@.take(i as int), label, direction),
+            ends@.len() == i,
+            forall|j: int| 0 <= j < i ==> #[trigger] ends@[j]
+                == self.adjacent_each(nodes@.take(j + 1), label, direction).len(),
+        decreases nodes@.len() - i,
+        ))]
+        while i < nodes.len() {
+            let end = if nodes.len() - i > STAGE {
+                i + STAGE
+            } else {
+                nodes.len()
+            };
+            self.look_stage(nodes, (i, end), key, &mut looks);
+            let mut k = 0;
+            #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.inv(),
+                i + looks@.len() == end <= nodes@.len(),
+                k <= looks@.len(),
+                key == Key::of(label, direction),
+                forall|m: int| 0 <= m < looks@.len() ==> self.looked(#[trigger] nodes@[i + m], key, looks@[m]),
+                out@ == self.adjacent_each(nodes@.take(i + k), label, direction),
+                ends@.len() == i + k,
+                forall|m: int| 0 <= m < i + k ==> #[trigger] ends@[m]
+                    == self.adjacent_each(nodes@.take(m + 1), label, direction).len(),
+            ensures
+                k == looks@.len(),
+                out@ == self.adjacent_each(nodes@.take(end as int), label, direction),
+                ends@.len() == end,
+                forall|m: int| 0 <= m < end ==> #[trigger] ends@[m]
+                    == self.adjacent_each(nodes@.take(m + 1), label, direction).len(),
+            decreases looks@.len() - k,
+            ))]
+            while k < looks.len() {
+                let Some(&look) = looks.get(k) else {
+                    break;
+                };
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost node = nodes@[i + k];
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(self.looked(nodes@[i + k], key, looks@[k as int]));
+                    self.lemma_each_step(nodes@, label, direction, (i + k) as int);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(label), Ghost(direction));
+                self.append_looked(look, out);
+                ends.push(out.len());
+                k += 1;
+            }
+            i = end;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(nodes@.take(nodes@.len() as int) =~= nodes@);
+        }
+    }
+
+    /// Looks up the buckets of `key` of `nodes` from `range.0` up to `range.1` into `looks`, after
+    /// hinting their records, and hints the edges of each as it is found.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+            range.0 <= range.1 <= nodes@.len(),
+        ensures
+            final(looks)@.len() == range.1 - range.0,
+            forall|k: int| 0 <= k < final(looks)@.len()
+                ==> self.looked(#[trigger] nodes@[range.0 + k], key, final(looks)@[k]),
+    ))]
+    fn look_stage(&self, nodes: &[NodeId], range: (usize, usize), key: Key, looks: &mut Vec<Look>) {
+        let (i, end) = range;
+        let hint = self.hint_records(nodes, range);
+        looks.clear();
+        let mut j = i;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.inv(),
+            i <= j <= end <= nodes@.len(),
+            looks@.len() == j - i,
+            forall|k: int| 0 <= k < looks@.len() ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+        ensures
+            looks@.len() == end - i,
+            forall|k: int| 0 <= k < looks@.len() ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+        decreases end - j,
+        ))]
+        while j < end {
+            let Some(&node) = nodes.get(j) else {
+                break;
+            };
+            let look = self.look(node, key);
+            if matches!(hint, Prefetch::Hinted) {
+                self.hint_look(look);
+            }
+            looks.push(look);
+            j += 1;
+        }
+    }
+
+    /// Hints the records of `nodes` from `range.0` up to `range.1`, and says whether the memory
+    /// hinted.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+    ))]
+    fn hint_records(&self, nodes: &[NodeId], range: (usize, usize)) -> Prefetch {
+        let (mut j, end) = range;
+        let mut hint = Prefetch::Ignored;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.inv(),
+        decreases end - j,
+        ))]
+        while j < end {
+            if let Some(&node) = nodes.get(j) {
+                let id = u64::from(node.index());
+                if id < self.store.node_count() {
+                    hint = self.store.prefetch(self.store.record_at(id));
+                }
+            }
+            j += 1;
+        }
+        hint
+    }
+
+    /// Hints where the edges a look found lie outside their head.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+    ))]
+    fn hint_look(&self, look: Look) {
+        let at = match look {
+            Look::Found(Some(bucket)) => bucket.edges_at(),
+            Look::Found(None) | Look::Inline(..) => None,
+        };
+        if let Some(at) = at {
+            let _hint = self.store.prefetch(at);
+        }
+    }
+}

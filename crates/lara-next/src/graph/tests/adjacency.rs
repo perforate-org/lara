@@ -54,6 +54,28 @@ pub(super) fn check_common(g: &Graph, m: &Ends, (u, v): (u32, u32), direction: D
     }
 }
 
+/// A read of many nodes at once, the `n` there are and one past them, in an order that repeats
+/// some, lists for each what a read of that node alone does.
+pub(super) fn check_each(g: &Graph, n: u32, l: Label) {
+    let nodes: Vec<NodeId> = (0..=n).rev().chain(0..n.min(40)).map(node).collect();
+    for direction in [Direction::Out, Direction::In] {
+        let mut out = Neighbors::new();
+        let mut ends = vec![7];
+        g.neighbors_each(&nodes, l, direction, &mut out, &mut ends);
+        assert_eq!(ends.len(), nodes.len());
+        let mut start = 0;
+        let mut alone = Neighbors::new();
+        for (&u, &end) in nodes.iter().zip(&ends) {
+            g.neighbors_into(u, l, direction, &mut alone);
+            let got: Vec<NodeId> = (start..end).filter_map(|i| out.get(i)).collect();
+            let want: Vec<NodeId> = alone.iter().collect();
+            assert_eq!(got, want, "each {u:?} {l:?} {direction:?}");
+            start = end;
+        }
+        assert_eq!(start, out.len());
+    }
+}
+
 /// Every read of the bucket of `l` and `direction` at `u` lists `want` (ascending).
 pub(super) fn check_bucket(g: &Graph, (u, l, direction): (u32, u16, Direction), want: &[u32]) {
     let want_ids: Vec<NodeId> = want.iter().map(|&t| node(t)).collect();

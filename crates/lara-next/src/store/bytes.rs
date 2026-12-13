@@ -21,7 +21,7 @@
 
 use crate::error::GrowFailed;
 use crate::store::le;
-use crate::store::memory::{HeapMemory, Memory};
+use crate::store::memory::{HeapMemory, Memory, Prefetch};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -229,6 +229,12 @@ fn read_into<M: Memory>(memory: &M, offset: u64, buf: &mut [u8]) {
 ))]
 fn slice_at<M: Memory>(memory: &M, offset: u64, len: usize) -> Option<&[u8]> {
     memory.slice(offset, len)
+}
+
+/// Hints that the bytes at `offset` will be read soon ([`Memory::prefetch`]).
+#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+fn prefetch_at<M: Memory>(memory: &M, offset: u64) -> Prefetch {
+    memory.prefetch(offset)
 }
 
 /// Writes `data` at `offset`.
@@ -633,6 +639,11 @@ impl<M: Memory> Bytes<M> {
             self.lemma_region(region, offset as int, len as int);
         }
         slice_at(&self.memory, offset, len)
+    }
+
+    /// Hints that the bytes at `offset` will be read soon, and says whether it did.
+    pub(crate) fn prefetch(&self, offset: u64) -> Prefetch {
+        prefetch_at(&self.memory, offset)
     }
 
     /// Writes `data` at `offset`, which `region`, a piece of this memory, owns.
