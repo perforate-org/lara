@@ -628,6 +628,10 @@ impl<M: Memory> Graph<M> {
     /// storage order), until it breaks; returns the break value. The proofs note each in `log`:
     /// every such edge, or, once `f` broke, every one to a node below the last one's and no
     /// other edge.
+    ///
+    /// Slower than [`Self::visit_values`] on large buckets: each leaf sorts its recent edges and
+    /// merges them in, several times the cost per edge. Use it only where the order matters,
+    /// such as to start from a node or to meet parallel edges together.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
         requires
             self.inv(),
