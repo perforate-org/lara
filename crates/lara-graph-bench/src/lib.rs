@@ -1,19 +1,15 @@
 //! Instruction counts of lara-graph operations on the Internet Computer, measured with canbench.
-//! Every bench runs on the memory a canister gives a graph: four virtual memories of a
+//! Every bench runs on the memory a canister gives a graph: a virtual memory of a
 //! `MemoryManager` over `DefaultMemoryImpl` (stable memory on wasm32), through [`graph`].
 //!
-//! Scenarios mirror ic-stable-lara's `canbench_results.yml` where one exists, so the two can be
-//! compared. Every edge here is stored at both ends, as Gleaph needs; ic-stable-lara's
-//! single-label hub benches store one side only.
+//! Every edge here is stored at both ends, as every lara-graph edge is.
 
 extern crate alloc;
 
 use core::hint::black_box;
 use ic_stable_structures::DefaultMemoryImpl;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
-use lara_graph::{
-    Edge, EdgeLabel, EdgeRef, Error, Graph, Halves, Memories, Memory, NodeId, Position, ReadBatch,
-};
+use lara_graph::{Graph, Label, Memory, NodeId};
 
 mod all_labels;
 mod between;
@@ -23,17 +19,16 @@ mod columns;
 mod detach;
 mod insert;
 mod locality;
-mod lookup;
 mod node_labels;
 mod open;
 mod remove;
 mod scan;
 mod shortest;
 mod sorted;
-pub mod two_hop;
+mod two_hop;
 mod values;
 
-const LABEL: EdgeLabel = EdgeLabel::new(2);
+const LABEL: Label = Label::new(2);
 
 /// The memory a canister gives a graph.
 type BenchMemory = VirtualMemory<DefaultMemoryImpl>;
@@ -41,84 +36,62 @@ type BenchMemory = VirtualMemory<DefaultMemoryImpl>;
 /// The graph every bench measures.
 type Bench = Graph<BenchMemory>;
 
-/// A graph in four virtual stable memories (ids 0..4), as a canister wires it.
+/// A graph in a virtual stable memory (id 0), as a canister wires it.
 fn graph() -> Bench {
     let manager = MemoryManager::init(DefaultMemoryImpl::default());
-    Graph::init(Memories::from_fn(|role| {
-        manager.get(MemoryId::new(role.index()))
-    }))
+    Graph::init(manager.get(MemoryId::new(0))).unwrap_or_else(|e| panic!("init: {e}"))
 }
 
 fn node<M: Memory>(g: &mut Graph<M>) -> NodeId {
-    g.add_node(&[]).unwrap_or_else(|e| panic!("node: {e}"))
+    g.add_node().unwrap_or_else(|e| panic!("node: {e}"))
 }
 
 fn nodes<M: Memory>(g: &mut Graph<M>, n: u32) -> Vec<NodeId> {
     (0..n).map(|_| node(g)).collect()
 }
 
-/// The last edge a seed inserted.
-fn last(edges: &[Halves]) -> Halves {
-    edges.last().copied().unwrap_or_else(|| panic!("no edges"))
+fn directed<M: Memory>(g: &mut Graph<M>, from: NodeId, to: NodeId) {
+    g.add_edge(from, LABEL, to)
+        .unwrap_or_else(|e| panic!("insert: {e}"));
 }
 
-fn directed<M: Memory>(g: &mut Graph<M>, from: NodeId, to: NodeId) -> Halves {
-    g.add_edge(Edge::directed(from, LABEL, to))
-        .unwrap_or_else(|e| panic!("insert: {e}"))
-}
-
-/// A hub with an edge to each of `degree` fresh leaves; returns the hub and the edges.
-fn seed_hub<M: Memory>(g: &mut Graph<M>, degree: u32) -> (NodeId, Vec<Halves>) {
+/// A hub with an edge to each of `degree` fresh leaves; returns the hub and the leaves.
+fn seed_hub<M: Memory>(g: &mut Graph<M>, degree: u32) -> (NodeId, Vec<NodeId>) {
     let hub = node(g);
     let leaves = nodes(g, degree);
-    let edges = leaves
-        .into_iter()
-        .map(|leaf| directed(g, hub, leaf))
-        .collect();
-    (hub, edges)
+    for &leaf in &leaves {
+        directed(g, hub, leaf);
+    }
+    (hub, leaves)
 }
 
-/// A hub with `n` parallel edges to one target.
-fn seed_parallel<M: Memory>(g: &mut Graph<M>, n: u32) -> (NodeId, Vec<EdgeRef>) {
+/// A hub with `n` parallel edges to one target; returns the hub and the target.
+fn seed_parallel<M: Memory>(g: &mut Graph<M>, n: u32) -> (NodeId, NodeId) {
     let hub = node(g);
     let target = node(g);
     for _ in 0..n {
-        black_box(directed(g, hub, target));
+        directed(g, hub, black_box(target));
     }
-    (hub, first_halves(hub, n))
+    (hub, target)
 }
 
-/// The out halves at `hub`'s first `n` positions.
-fn first_halves(hub: NodeId, n: u32) -> Vec<EdgeRef> {
-    (0..n)
-        .map(|i| EdgeRef::new(hub, LABEL.outgoing(), Position::new(i)))
-        .collect()
-}
+/// splitmix64: deterministic shuffles without a dependency.
+struct Rng(u64);
 
-/// Reads each of `halves` one call at a time; returns how many found their edge.
-fn live_each<T>(
-    halves: &[EdgeRef],
-    mut read: impl FnMut(EdgeRef) -> Result<Option<T>, Error>,
-) -> u64 {
-    let mut live = 0u64;
-    for &half in halves {
-        live += u64::from(
-            read(half)
-                .unwrap_or_else(|err| panic!("read: {err}"))
-                .is_some(),
-        );
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let n = u64::try_from(n).unwrap_or(u64::MAX).max(1);
+        usize::try_from((z ^ (z >> 31)) % n).unwrap_or(0)
     }
-    live
-}
 
-/// Reads all of `halves` through one `ReadBatch`; returns how many found their edge.
-fn live_batched<'g, M: Memory, T>(
-    g: &'g Graph<M>,
-    halves: &[EdgeRef],
-    read: impl FnOnce(&mut ReadBatch<'g, M>, &[EdgeRef], &mut Vec<Option<T>>) -> Result<(), Error>,
-) -> u64 {
-    let mut batch = g.read_batch();
-    let mut out = Vec::new();
-    read(&mut batch, halves, &mut out).unwrap_or_else(|err| panic!("batch: {err}"));
-    out.iter().map(|found| u64::from(found.is_some())).sum()
+    /// Fisher-Yates.
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for i in (1..items.len()).rev() {
+            items.swap(i, self.below(i + 1));
+        }
+    }
 }

@@ -1,36 +1,22 @@
-//! LARA (Labeled Adjacency Rooted Array): a labeled multigraph store on paged memory.
+//! LARA: a labeled multigraph store on paged memory whose buckets stay sorted by target.
 //!
-//! # What LARA guarantees, in priority order
+//! The design: <https://claude.ai/artifact/3NY1A3NfXuE1WbwrquZJ2C>.
 //!
-//! 1. **CSR-level scans.** A `(node, label)` label bucket is read as contiguous slots: a node read,
-//!    a label bucket list read and one data read. A read cannot consult allocation metadata.
-//! 2. **Bounded update cost.** An insert or removal copies at most one run below a page or one
-//!    page of index entries; a full one-page run becomes the first data page without copying.
-//!    Every update finishes within its call: there is no deferred maintenance. Work a caller may
-//!    spread out (compaction, deleting a node) is offered as bounded steps it calls.
-//! 3. Supporting mechanisms: a few edges live inline in the descriptor, edges keep stable
-//!    positions (removal leaves a hole), and freed pages serve any use.
+//! A graph lives in a [`Memory`]. [`Graph::new`] puts it on the heap, in a [`HeapMemory`];
+//! [`Graph::create_in`] and [`Graph::open`] take any other memory, such as the IC's stable memory
+//! with the `ic-stable-structures` feature.
 //!
-//! Every piece of state lives behind the memory seam, so a graph can be reopened. Behaviour is
-//! carried by types rather than by raw integers or flags.
-//!
-//! The code is the specification: each module documents its persistent layout and the reasons
-//! for its choices, `tests/public-api.txt` pins the public surface, and
-//! `crates/lara-graph-bench/canbench_results.yml` holds the measured costs.
-//!
-//! Proofs cover what tests can only sample: Kani checks the persistent codecs over every input
-//! (`just kani`), and Verus how an edge's two halves find each other and what a compaction step
-//! may do (`just verus`; see `bucket::rank` and `bucket::compact::pick`).
-//!
-//! The crate is `no_std` + `alloc`; the `parallel` feature brings in `std` for its threads.
+//! With the `std` feature, on by default, a graph on the heap is kept in a file as a snapshot:
+//! `Graph::save` replaces the file whole, so a crash leaves the old snapshot or the new one, and
+//! `Graph::load` reads it back. A `FileMemory` instead reads and writes a file in place
+//! (`Graph::open_file`, `Graph::flush`): no load or save, but not crash-safe.
 
 #![no_std]
 // Verus reads loop invariants from attributes on loops (`just verus`).
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 
 extern crate alloc;
-// Threads, for `Graph::bulk_load_parallel` only.
-#[cfg(feature = "parallel")]
+#[cfg(feature = "std")]
 extern crate std;
 
 // vstd is used only under Verus (`verus_keep_ghost`); a plain build with the feature links it
@@ -38,38 +24,109 @@ extern crate std;
 #[cfg(feature = "verus")]
 use vstd as _;
 
-// Runs the README's examples as doctests.
-#[cfg(all(doctest, feature = "ic-stable-structures"))]
-#[doc = include_str!("../../../README.md")]
-struct ReadmeDoctests;
+/// A ghost or tracked field's value in the build that erases proofs: Verus compiles a crate twice,
+/// verifying with `verus_keep_ghost_body` and then building without it, and a constructor's
+/// `proof_with!` fields are dropped from the second build.
+#[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+macro_rules! erased {
+    (Tracked) => {
+        vstd::prelude::Tracked::assume_new_fallback(|| unreachable!())
+    };
+    (Ghost) => {
+        vstd::prelude::Ghost::assume_new_fallback(|| unreachable!())
+    };
+}
 
-// Layers, each using only those before it: `store`, `bucket`, then `node` and `edge` side by
-// side, then `graph`.
+/// A newtype over a `u16` number: `new` and `id`, and for the proofs the closed `number`.
+macro_rules! numbered {
+    ($(#[$doc:meta])* $name:ident, $what:literal) => {
+        $(#[$doc])*
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(u16);
+
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
+        impl $name {
+            #[doc = concat!("The ", $what, " numbered `id`.")]
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                ensures
+                    r.number() == id,
+            ))]
+            #[must_use]
+            pub const fn new(id: u16) -> Self {
+                Self(id)
+            }
+
+            #[doc = concat!("The ", $what, "'s number.")]
+            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+                ensures
+                    r == self.number(),
+            ))]
+            #[must_use]
+            pub const fn id(self) -> u16 {
+                self.0
+            }
+        }
+
+        #[cfg(verus_keep_ghost)]
+        verus! {
+
+        impl $name {
+            #[doc = concat!("The ", $what, "'s number.")]
+            pub closed spec fn number(self) -> u16 {
+                self.0
+            }
+        }
+
+        } // verus!
+    };
+}
+
 mod bucket;
 mod edge;
 mod error;
 mod graph;
-mod id;
-mod input;
+mod labels;
+mod neighbors;
 mod node;
-mod outcome;
+mod record;
 mod store;
 
-pub use error::{BatchError, Error, InitError};
-pub use graph::{
-    DeletingSet, FrozenGraph, Graph, GraphMemories, Memories, MemoriesOf, MemoryRole, NeighborSet,
-    ReadBatch,
-};
-pub use id::{
-    Adjacency, Column, Direction, EdgeLabel, EdgeRef, Halves, Neighbor, NodeId, NodeIds, NodeLabel,
-    NodeState, Position, ValueVersion, Width,
-};
-pub use input::{Cursor, Edge, EdgeKind, EdgeValue, Order, Placement};
-pub use node::layout::{Compact, Inline, Layout};
-
-pub use outcome::{
-    BucketFill, Compaction, Deletion, Move, Progress, Removal, RemovedEdge, Step, Sweep,
-};
-pub use store::memory::{
-    FrozenMemory, GrowFailed, LINE_BYTES, Lend, Memory, PAGE_SIZE, Prefetch, VecMemory,
-};
+/// The specifications of the graph's reads.
+#[cfg(verus_keep_ghost)]
+pub use bucket::{kept, numbers, ordered, rising_from, targets};
+pub use edge::{Direction, Edge, LABELS, Label, MAX_WIDTH, NodeId, Width};
+#[cfg(feature = "std")]
+pub use error::LoadError;
+pub use error::{BatchError, Error, GrowFailed, OpenError};
+pub use graph::Graph;
+/// The specification of common neighbours.
+#[cfg(verus_keep_ghost)]
+pub use graph::ascending;
+#[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
+pub use graph::petgraph;
+/// What a graph saves of itself to be opened again, for the proofs.
+#[cfg(verus_keep_ghost)]
+pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};
+#[cfg(not(verus_keep_ghost))]
+pub use graph::{Relation, Value};
+/// The specification of counting edges.
+#[cfg(verus_keep_ghost)]
+pub use graph::{looped, loops, pairs};
+pub use neighbors::{IntoNeighbors, Neighbors, NeighborsIter};
+pub use node::columns::{Column, MAX_COLUMN_WIDTH};
+pub use node::label::NodeLabel;
+/// The specifications of a node's labels.
+#[cfg(verus_keep_ghost)]
+pub use node::label::{label_numbers, rising};
+/// The specification of visiting a label's nodes.
+#[cfg(verus_keep_ghost)]
+pub use node::postings::visited;
+pub use node::{NodeState, Progress};
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+pub use store::memory::Durable;
+#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
+pub use store::memory::FileMemory;
+#[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
+pub use store::memory::MmapMemory;
+pub use store::memory::{HeapMemory, Memory, PAGE_SIZE, Prefetch};

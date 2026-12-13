@@ -1,13 +1,10 @@
-//! Edges with 8-byte values: growing a valued hub, scanning values with or without their edges,
-//! one node at a time or batched, and reading or overwriting values by handle.
+//! Edges with 8-byte values: growing a valued hub, scanning values with their edges, one node at
+//! a time, and reading or overwriting one edge's value.
 
-use crate::{Bench, LABEL, first_halves, graph, node, nodes};
+use crate::{Bench, LABEL, graph, node, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use core::ops::ControlFlow;
-use lara_graph::{Edge, EdgeRef, EdgeValue, Error, NodeId, Order, Placement, Position, Width};
-
-const OUT: lara_graph::Adjacency = LABEL.outgoing();
+use lara_graph::{Direction, Edge, NodeId, Width};
 
 /// Declares `LABEL`'s values 8 bytes wide.
 fn declare_width(g: &mut Bench) {
@@ -17,22 +14,24 @@ fn declare_width(g: &mut Bench) {
 
 /// Inserts `from -[LABEL]-> to` carrying `value`.
 fn valued(g: &mut Bench, from: NodeId, to: NodeId, value: &[u8]) {
-    g.add_edge(
-        Edge::directed(from, LABEL, to)
-            .value(value)
-            .placement(Placement::Append),
-    )
-    .unwrap_or_else(|e| panic!("insert: {e}"));
+    g.add_edge_with(from, LABEL, to, value)
+        .unwrap_or_else(|e| panic!("insert: {e}"));
 }
 
-/// A hub whose label carries 8-byte values, each edge given one.
-fn seed_valued_hub(g: &mut Bench, degree: u32) -> NodeId {
+/// The value the seeds give the edge to `leaf`.
+fn value_of(leaf: NodeId) -> [u8; 8] {
+    u64::from(leaf.index()).to_le_bytes()
+}
+
+/// A hub whose label carries 8-byte values, each edge given one; returns the hub and leaves.
+fn seed_valued_hub(g: &mut Bench, degree: u32) -> (NodeId, Vec<NodeId>) {
     declare_width(g);
     let hub = node(g);
-    for leaf in nodes(g, degree) {
-        valued(g, hub, leaf, &u64::from(leaf.index()).to_le_bytes());
+    let leaves = nodes(g, degree);
+    for &leaf in &leaves {
+        valued(g, hub, leaf, &value_of(leaf));
     }
-    hub
+    (hub, leaves)
 }
 
 /// 1024 sources, each with one valued out-edge.
@@ -51,24 +50,6 @@ fn one_valued_edge_per_source() -> (Bench, Vec<NodeId>) {
     (g, sources)
 }
 
-/// Counts one visited edge.
-fn tick(count: &mut u32) -> ControlFlow<()> {
-    *count += 1;
-    ControlFlow::Continue(())
-}
-
-/// Visits each of `sources` with `visit`, which ticks the count it is given; returns the count.
-fn count_each(
-    sources: &[NodeId],
-    mut visit: impl FnMut(NodeId, &mut u32) -> Result<Option<()>, Error>,
-) -> u32 {
-    let mut count = 0u32;
-    for &source in sources {
-        visit(source, &mut count).unwrap_or_else(|e| panic!("visit: {e}"));
-    }
-    count
-}
-
 /// Growing a hub to 4096 edges with 8-byte values: both halves of each.
 #[bench(raw)]
 fn hub_insert_valued_4096() -> BenchResult {
@@ -78,121 +59,45 @@ fn hub_insert_valued_4096() -> BenchResult {
     let leaves = nodes(&mut g, 4096);
     bench_fn(|| {
         for &leaf in &leaves {
-            let value = u64::from(leaf.index()).to_le_bytes();
-            black_box(
-                g.add_edge(
-                    Edge::directed(hub, LABEL, leaf)
-                        .value(&value)
-                        .placement(Placement::Append),
-                )
-                .unwrap_or_else(|e| panic!("insert: {e}")),
-            );
+            valued(&mut g, hub, black_box(leaf), &value_of(leaf));
         }
     })
 }
 
-/// 51 values-first scans of a 65536-edge hub (values only).
-#[bench(raw)]
-fn hub_visit_values_65536() -> BenchResult {
+/// 51 scans of a valued hub's edges with their values.
+fn visit_values_hub(degree: u32) -> BenchResult {
     let mut g = graph();
-    let hub = seed_valued_hub(&mut g, 65536);
+    let (hub, _) = seed_valued_hub(&mut g, degree);
     bench_fn(|| {
         for _ in 0..51 {
             let mut sum = 0u64;
-            g.visit_values(hub, OUT, Order::Ascending, |_, v| {
+            g.visit_values(hub, LABEL, Direction::Out, |_, v| {
                 sum = sum.wrapping_add(u64::from(v.first().copied().unwrap_or(0)));
-                ControlFlow::<()>::Continue(())
-            })
-            .unwrap_or_else(|e| panic!("values: {e}"));
+            });
             black_box(sum);
         }
     })
 }
 
-/// 51 combined scans (edge and value) of a 1024-edge hub.
-/// The values at 1024 consecutive positions of a valued hub, by position (`values_at`), as a
-/// reader of a window or a compaction's moved edges asks for them, and at every other one.
 #[bench(raw)]
-fn hub_values_at_1024() -> BenchResult {
-    let mut g = graph();
-    let hub = seed_valued_hub(&mut g, 2048);
-    let consecutive: Vec<Position> = (0..1024).map(Position::new).collect();
-    let spaced: Vec<Position> = (0..1024).map(|i| Position::new(2 * i)).collect();
-    let mut out = Vec::new();
-    bench_fn(|| {
-        {
-            let _scope = canbench_rs::bench_scope("consecutive");
-            g.values_at(hub, OUT, &consecutive, &mut out)
-                .unwrap_or_else(|e| panic!("values: {e}"));
-            black_box(out.len());
-        }
-        let _scope = canbench_rs::bench_scope("spaced");
-        g.values_at(hub, OUT, &spaced, &mut out)
-            .unwrap_or_else(|e| panic!("values: {e}"));
-        black_box(out.len());
-    })
+fn hub_visit_with_values_1024() -> BenchResult {
+    visit_values_hub(1024)
 }
 
 #[bench(raw)]
-fn hub_visit_with_values_1024() -> BenchResult {
-    let mut g = graph();
-    let hub = seed_valued_hub(&mut g, 1024);
-    bench_fn(|| {
-        for _ in 0..51 {
-            let mut count = 0u32;
-            g.visit_neighbors_with_values(hub, OUT, Order::Ascending, |_, _| tick(&mut count))
-                .unwrap_or_else(|e| panic!("visit: {e}"));
-            black_box(count);
-        }
-    })
+fn hub_visit_values_65536() -> BenchResult {
+    visit_values_hub(65536)
 }
 
 /// 1024 sources, each with one valued out-edge, one node at a time.
 #[bench(raw)]
-fn visit_with_values_many_1024_loop() -> BenchResult {
-    let (g, sources) = one_valued_edge_per_source();
-    bench_fn(|| {
-        black_box(count_each(&sources, |source, count| {
-            g.visit_neighbors_with_values(source, OUT, Order::Ascending, |_, _| tick(count))
-        }))
-    })
-}
-
-/// The same 1024 sources through one `ReadBatch`.
-#[bench(raw)]
-fn visit_with_values_many_1024_batched() -> BenchResult {
-    let (g, sources) = one_valued_edge_per_source();
-    bench_fn(|| {
-        let mut batch = g.read_batch();
-        let mut count = 0u32;
-        batch
-            .visit_neighbors_with_values_each(&sources, OUT, Order::Ascending, |_, _, _| {
-                tick(&mut count)
-            })
-            .unwrap_or_else(|e| panic!("batch: {e}"));
-        black_box(count)
-    })
-}
-
-#[bench(raw)]
 fn visit_values_many_1024_loop() -> BenchResult {
     let (g, sources) = one_valued_edge_per_source();
     bench_fn(|| {
-        black_box(count_each(&sources, |source, count| {
-            g.visit_values(source, OUT, Order::Ascending, |_, _| tick(count))
-        }))
-    })
-}
-
-#[bench(raw)]
-fn visit_values_many_1024_batched() -> BenchResult {
-    let (g, sources) = one_valued_edge_per_source();
-    bench_fn(|| {
-        let mut batch = g.read_batch();
         let mut count = 0u32;
-        batch
-            .visit_values_each(&sources, OUT, Order::Ascending, |_, _, _| tick(&mut count))
-            .unwrap_or_else(|e| panic!("batch: {e}"));
+        for &source in &sources {
+            g.visit_values(source, LABEL, Direction::Out, |_, _| count += 1);
+        }
         black_box(count)
     })
 }
@@ -201,78 +106,48 @@ fn visit_values_many_1024_batched() -> BenchResult {
 #[bench(raw)]
 fn set_value_4096() -> BenchResult {
     let mut g = graph();
-    let hub = seed_valued_hub(&mut g, 4096);
-    let half = EdgeRef::new(hub, LABEL.outgoing(), Position::new(4000));
-    bench_fn(|| black_box(g.set_edge_value(half, &[7; 8])))
+    let (hub, leaves) = seed_valued_hub(&mut g, 4096);
+    let leaf = leaves.get(4000).copied().unwrap_or(hub);
+    bench_fn(|| black_box(g.set_edge_value(hub, LABEL, leaf, &[7; 8])))
+}
+
+/// A valued hub of 65536 edges and its first 1024 leaves.
+fn first_leaves() -> (Bench, NodeId, Vec<NodeId>) {
+    let mut g = graph();
+    let (hub, mut leaves) = seed_valued_hub(&mut g, 65536);
+    leaves.truncate(1024);
+    (g, hub, leaves)
 }
 
 /// 1024 edge values in one hub bucket, one call each.
 #[bench(raw)]
 fn edge_value_1024_loop() -> BenchResult {
-    let mut g = graph();
-    let halves = first_halves(seed_valued_hub(&mut g, 65536), 1024);
+    let (g, hub, leaves) = first_leaves();
     bench_fn(|| {
-        let mut value = Vec::new();
-        let mut live = 0u64;
-        for &half in &halves {
-            let found = g
-                .edge_value(half, &mut value)
-                .unwrap_or_else(|e| panic!("read: {e}"));
-            live += u64::from(found);
-        }
-        black_box(live)
-    })
-}
-
-/// The same 1024 edge values through one `ReadBatch`, reusing the bucket lookup.
-#[bench(raw)]
-fn edge_value_1024_batched() -> BenchResult {
-    let mut g = graph();
-    let halves = first_halves(seed_valued_hub(&mut g, 65536), 1024);
-    bench_fn(|| {
-        let mut live = 0u64;
-        g.read_batch()
-            .edge_values_each(&halves, |_, value| {
-                live += u64::from(!value.is_empty());
-                ControlFlow::<()>::Continue(())
-            })
-            .unwrap_or_else(|e| panic!("batch: {e}"));
-        black_box(live)
-    })
-}
-
-/// 1024 edge values in one hub bucket, one write each.
-#[bench(raw)]
-fn set_edge_value_1024_loop() -> BenchResult {
-    let mut g = graph();
-    let halves = first_halves(seed_valued_hub(&mut g, 65536), 1024);
-    let value = [7u8; 8];
-    bench_fn(|| {
-        for &half in &halves {
-            black_box(
-                g.set_edge_value(half, &value)
+        let mut value = [0u8; 8];
+        let mut found = 0u64;
+        for &leaf in &leaves {
+            found += u64::from(
+                g.edge_value(hub, LABEL, leaf, &mut value)
                     .unwrap_or_else(|err| panic!("value: {err}")),
             );
         }
+        black_box(found)
     })
 }
 
-/// The same 1024 writes through one batch.
+/// 1024 edge values overwritten in one hub bucket, one call each.
 #[bench(raw)]
-fn set_edge_value_1024_batched() -> BenchResult {
-    let mut g = graph();
-    let hub = seed_valued_hub(&mut g, 65536);
+fn set_edge_value_1024_loop() -> BenchResult {
+    let (mut g, hub, leaves) = first_leaves();
     let value = [7u8; 8];
-    let halves = first_halves(hub, 1024);
-    let writes: Vec<EdgeValue<'_>> = halves
-        .iter()
-        .map(|&half| EdgeValue::new(half, &value))
-        .collect();
     bench_fn(|| {
-        black_box(
-            g.set_edge_values(&writes)
-                .unwrap_or_else(|err| panic!("value batch: {err}")),
-        )
+        for &leaf in &leaves {
+            black_box(
+                g.set_edge_value(hub, LABEL, leaf, &value)
+                    .unwrap_or_else(|err| panic!("value: {err}")),
+            );
+        }
     })
 }
 
@@ -283,16 +158,14 @@ fn bulk_valued_hub_65536() -> BenchResult {
     declare_width(&mut g);
     let hub = node(&mut g);
     let leaves = nodes(&mut g, 65536);
-    let values: Vec<[u8; 8]> = leaves
-        .iter()
-        .map(|leaf| u64::from(leaf.index()).to_le_bytes())
-        .collect();
+    let values: Vec<[u8; 8]> = leaves.iter().map(|&leaf| value_of(leaf)).collect();
     let edges: Vec<Edge<'_>> = leaves
         .iter()
         .zip(&values)
-        .map(|(&leaf, value)| Edge::directed(hub, LABEL, leaf).value(value))
+        .map(|(&leaf, value)| Edge::with(hub, LABEL, leaf, value))
         .collect();
     bench_fn(|| {
-        black_box(g.bulk_load(&edges).unwrap_or_else(|e| panic!("bulk: {e}")));
+        g.bulk_load(&edges)
+            .unwrap_or_else(|e| panic!("bulk: {e:?}"));
     })
 }

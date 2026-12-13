@@ -4,8 +4,7 @@
 use crate::{LABEL, directed, graph, node, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use core::num::NonZeroU32;
-use lara_graph::{Edge, EdgeKind, Graph, Memory};
+use lara_graph::{Edge, Graph, Memory, NodeId};
 
 /// 1024 nodes added one at a time.
 #[bench(raw)]
@@ -13,7 +12,7 @@ fn add_nodes_1024_loop() -> BenchResult {
     let mut g = graph();
     bench_fn(|| {
         for _ in 0..1024 {
-            black_box(g.add_node(&[]).unwrap_or_else(|e| panic!("node: {e}")));
+            black_box(node(&mut g));
         }
     })
 }
@@ -22,33 +21,33 @@ fn add_nodes_1024_loop() -> BenchResult {
 #[bench(raw)]
 fn add_nodes_1024_batched() -> BenchResult {
     let mut g = graph();
-    bench_fn(|| {
-        black_box(
-            g.add_nodes(NonZeroU32::new(1024).unwrap_or(NonZeroU32::MIN), &[])
-                .unwrap_or_else(|e| panic!("nodes: {e}")),
-        )
-    })
+    bench_fn(|| black_box(g.add_nodes(1024).unwrap_or_else(|e| panic!("nodes: {e}"))))
 }
 
-pub(crate) fn grow_hub<M: Memory>(mut g: Graph<M>, degree: u32) -> BenchResult {
+fn grow_hub<M: Memory>(mut g: Graph<M>, degree: u32) -> BenchResult {
     let hub = node(&mut g);
     let leaves = nodes(&mut g, degree);
     bench_fn(|| {
         for &leaf in &leaves {
-            black_box(directed(&mut g, hub, black_box(leaf)));
+            directed(&mut g, hub, black_box(leaf));
         }
     })
 }
 
+/// A hub's edges, one per leaf.
+fn hub_edges<M: Memory>(g: &mut Graph<M>, degree: u32) -> Vec<Edge<'static>> {
+    let hub = node(g);
+    nodes(g, degree)
+        .into_iter()
+        .map(|leaf| Edge::new(hub, LABEL, leaf))
+        .collect()
+}
+
 fn bulk_hub<M: Memory>(mut g: Graph<M>, degree: u32) -> BenchResult {
-    let hub = node(&mut g);
-    let leaves = nodes(&mut g, degree);
-    let edges: Vec<Edge<'_>> = leaves
-        .iter()
-        .map(|&leaf| Edge::directed(hub, LABEL, leaf))
-        .collect();
+    let edges = hub_edges(&mut g, degree);
     bench_fn(|| {
-        black_box(g.bulk_load(&edges).unwrap_or_else(|e| panic!("bulk: {e}")));
+        g.bulk_load(&edges)
+            .unwrap_or_else(|e| panic!("bulk: {e:?}"));
     })
 }
 
@@ -77,8 +76,8 @@ fn hub_insert_65536() -> BenchResult {
     grow_hub(graph(), 65536)
 }
 
-/// A hub gaining edges to its leaves in a scattered order, as a popular node does: each block
-/// of its bucket indexes targets spread over the whole index, not appended to its end.
+/// A hub gaining edges to its leaves in a scattered order, as a popular node does: each edge
+/// lands inside the hub's sorted bucket, not at its end.
 #[bench(raw)]
 fn hub_insert_scattered_65536() -> BenchResult {
     let mut g = graph();
@@ -90,144 +89,144 @@ fn hub_insert_scattered_65536() -> BenchResult {
         .collect();
     bench_fn(|| {
         for &leaf in &scattered {
-            black_box(directed(&mut g, hub, black_box(leaf)));
+            directed(&mut g, hub, black_box(leaf));
         }
     })
 }
 
-fn grow_hub_batched(mut g: Graph<impl Memory>, degree: u32) -> BenchResult {
-    let hub = node(&mut g);
-    let leaves = nodes(&mut g, degree);
-    let edges: Vec<Edge<'_>> = leaves
-        .iter()
-        .map(|&leaf| Edge::directed(hub, LABEL, leaf))
-        .collect();
-    bench_fn(|| black_box(g.add_edges(&edges).unwrap_or_else(|e| panic!("batch: {e}"))))
+/// Adds `edges` through one `add_edges`.
+fn batched<M: Memory>(mut g: Graph<M>, edges: &[Edge<'_>]) -> BenchResult {
+    bench_fn(|| {
+        g.add_edges(edges)
+            .unwrap_or_else(|e| panic!("batch: {e:?}"));
+    })
+}
+
+/// How an edge of a hub is added one at a time.
+#[derive(Clone, Copy)]
+enum Kind {
+    Directed,
+    Undirected,
+}
+
+/// Adds an edge from `hub` to each of `targets` one call each, of the kind `kind` gives its
+/// index.
+fn looped<M: Memory>(
+    mut g: Graph<M>,
+    hub: NodeId,
+    targets: &[NodeId],
+    kind: impl Fn(usize) -> Kind,
+) -> BenchResult {
+    bench_fn(|| {
+        for (i, &target) in targets.iter().enumerate() {
+            match kind(i) {
+                Kind::Directed => g.add_edge(hub, LABEL, black_box(target)),
+                Kind::Undirected => g.add_undirected_edge(hub, LABEL, black_box(target)),
+            }
+            .unwrap_or_else(|e| panic!("insert: {e}"));
+        }
+    })
+}
+
+/// The kind of every other edge of a mixed hub.
+const fn mixed(i: usize) -> Kind {
+    if i.is_multiple_of(2) {
+        Kind::Directed
+    } else {
+        Kind::Undirected
+    }
 }
 
 #[bench(raw)]
 fn hub_insert_4096_batched() -> BenchResult {
-    grow_hub_batched(graph(), 4096)
+    let mut g = graph();
+    let edges = hub_edges(&mut g, 4096);
+    batched(g, &edges)
 }
 
-fn grow_hub_undirected(mut g: Graph<impl Memory>, degree: u32) -> BenchResult {
-    let hub = node(&mut g);
-    let leaves = nodes(&mut g, degree);
-    bench_fn(|| {
-        for &leaf in &leaves {
-            black_box(
-                g.add_edge(Edge::undirected(hub, LABEL, black_box(leaf)))
-                    .unwrap_or_else(|e| panic!("insert: {e}")),
-            );
-        }
-    })
+/// A hub's undirected edges, one per leaf.
+fn undirected_edges<M: Memory>(g: &mut Graph<M>, degree: u32) -> Vec<Edge<'static>> {
+    let hub = node(g);
+    nodes(g, degree)
+        .into_iter()
+        .map(|leaf| Edge::undirected(hub, LABEL, leaf))
+        .collect()
 }
 
 #[bench(raw)]
 fn hub_insert_undirected_4096() -> BenchResult {
-    grow_hub_undirected(graph(), 4096)
-}
-
-fn grow_hub_undirected_batched(mut g: Graph<impl Memory>, degree: u32) -> BenchResult {
+    let mut g = graph();
     let hub = node(&mut g);
-    let leaves = nodes(&mut g, degree);
-    let edges: Vec<Edge<'_>> = leaves
-        .iter()
-        .map(|&leaf| Edge::undirected(hub, LABEL, leaf))
-        .collect();
-    bench_fn(|| black_box(g.add_edges(&edges).unwrap_or_else(|e| panic!("batch: {e}"))))
+    let leaves = nodes(&mut g, 4096);
+    looped(g, hub, &leaves, |_| Kind::Undirected)
 }
 
 #[bench(raw)]
 fn hub_insert_undirected_4096_batched() -> BenchResult {
-    grow_hub_undirected_batched(graph(), 4096)
+    let mut g = graph();
+    let edges = undirected_edges(&mut g, 4096);
+    batched(g, &edges)
 }
 
-/// Parallel edges to a few targets: every insert also lands in a target's growing in bucket.
+/// 4096 parallel edges to 8 targets in turn: every insert also lands in a target's growing in
+/// bucket.
+fn parallel_edges<M: Memory>(g: &mut Graph<M>) -> Vec<Edge<'static>> {
+    let hub = node(g);
+    let targets = nodes(g, 8);
+    targets
+        .iter()
+        .cycle()
+        .take(4096)
+        .map(|&target| Edge::new(hub, LABEL, target))
+        .collect()
+}
+
 #[bench(raw)]
 fn hub_insert_parallel_4096() -> BenchResult {
     let mut g = graph();
     let hub = node(&mut g);
-    let targets = nodes(&mut g, 8);
-    bench_fn(|| {
-        for &target in targets.iter().cycle().take(4096) {
-            black_box(directed(&mut g, hub, target));
-        }
-    })
-}
-
-fn grow_hub_parallel_batched(mut g: Graph<impl Memory>) -> BenchResult {
-    let hub = node(&mut g);
-    let targets = nodes(&mut g, 8);
-    let edges: Vec<Edge<'_>> = targets
-        .iter()
-        .cycle()
-        .take(4096)
-        .map(|&target| Edge::directed(hub, LABEL, target))
-        .collect();
-    bench_fn(|| black_box(g.add_edges(&edges).unwrap_or_else(|e| panic!("batch: {e}"))))
+    let targets: Vec<NodeId> = nodes(&mut g, 8).into_iter().cycle().take(4096).collect();
+    looped(g, hub, &targets, |_| Kind::Directed)
 }
 
 #[bench(raw)]
 fn hub_insert_parallel_4096_batched() -> BenchResult {
-    grow_hub_parallel_batched(graph())
+    let mut g = graph();
+    let edges = parallel_edges(&mut g);
+    batched(g, &edges)
 }
 
-#[derive(Clone, Copy)]
-enum Mixed {
-    Loop,
-    Batch,
-}
-
-fn grow_hub_mixed(mut g: Graph<impl Memory>, degree: u32, mode: Mixed) -> BenchResult {
-    let hub = node(&mut g);
-    let leaves = nodes(&mut g, degree);
-    let kinds: Vec<EdgeKind> = (0..degree)
-        .map(|i| {
-            if i % 2 == 0 {
-                EdgeKind::Directed
-            } else {
-                EdgeKind::Undirected
-            }
+/// A hub's edges, directed and undirected in turn.
+fn mixed_edges<M: Memory>(g: &mut Graph<M>, degree: u32) -> Vec<Edge<'static>> {
+    let hub = node(g);
+    nodes(g, degree)
+        .into_iter()
+        .enumerate()
+        .map(|(i, leaf)| match mixed(i) {
+            Kind::Directed => Edge::new(hub, LABEL, leaf),
+            Kind::Undirected => Edge::undirected(hub, LABEL, leaf),
         })
-        .collect();
-    let edges: Vec<Edge<'_>> = leaves
-        .iter()
-        .zip(&kinds)
-        .map(|(&leaf, &kind)| match kind {
-            EdgeKind::Directed => Edge::directed(hub, LABEL, leaf),
-            EdgeKind::Undirected => Edge::undirected(hub, LABEL, leaf),
-        })
-        .collect();
-    bench_fn(|| {
-        if matches!(mode, Mixed::Batch) {
-            black_box(
-                g.add_edges(&edges)
-                    .unwrap_or_else(|e| panic!("batch: {e}"))
-                    .len(),
-            )
-        } else {
-            for &edge in &edges {
-                black_box(g.add_edge(edge).unwrap_or_else(|e| panic!("insert: {e}")));
-            }
-            black_box(edges.len())
-        }
-    })
+        .collect()
 }
 
 #[bench(raw)]
 fn hub_insert_mixed_4096() -> BenchResult {
-    grow_hub_mixed(graph(), 4096, Mixed::Loop)
+    let mut g = graph();
+    let hub = node(&mut g);
+    let leaves = nodes(&mut g, 4096);
+    looped(g, hub, &leaves, mixed)
 }
 
 #[bench(raw)]
 fn hub_insert_mixed_4096_batched() -> BenchResult {
-    grow_hub_mixed(graph(), 4096, Mixed::Batch)
+    let mut g = graph();
+    let edges = mixed_edges(&mut g, 4096);
+    batched(g, &edges)
 }
 
 /// Inserts the `nth` (1-based) out-edge of each of 512 nodes, whose earlier edges are in
-/// place, to a fresh target each: the cost of a small bucket's growth. The third fills a tiny
-/// bucket's last inline slot; the fourth moves it to a run.
+/// place, to a fresh target each: the cost of a small bucket's growth, as it moves from the
+/// node's record to a bucket of its own and on to an array.
 fn grow_small(nth: u32) -> BenchResult {
     let mut g = graph();
     let sources = nodes(&mut g, 512);
@@ -240,7 +239,7 @@ fn grow_small(nth: u32) -> BenchResult {
     let targets = nodes(&mut g, 512);
     bench_fn(|| {
         for (&v, &target) in sources.iter().zip(&targets) {
-            black_box(directed(&mut g, v, target));
+            directed(&mut g, v, target);
         }
     })
 }

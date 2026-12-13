@@ -1,579 +1,818 @@
-//! Node columns: per column, one fixed-width value for some of the nodes.
+//! Node columns: for each column, one value of a fixed width for some of the nodes.
 //!
-//! A column is cut into blocks of [`BLOCK_NODES`] consecutive node ids (see `block`), and its
-//! block plane holds one 40-byte cell per block, read by the block's number. A point read takes
-//! the block's cell, its bitmap when it has holes, and the value: three or four reads, all in the
-//! page store. A scan reads a block's cell and its values at once, and can skip a block by its
-//! smallest and largest value. A batch read keeps the cells and bitmaps of the blocks it read,
-//! and decodes a block's values at once when it reads enough of them.
+//! Node ids are cut into blocks of 256 (`n / 256`); a column keeps, for each block that has any
+//! of its values, a body: a bitmap of the block's nodes that have one, then a value's room for
+//! each of the block's nodes. Every page and extent is held aside, outside the bytes the graph's
+//! records own; the graph names the root in the store's header when it saves itself.
 //!
-//! One column per property, not per label: a node holds one value for a property whatever its
-//! labels, and the nodes without one cost nothing beyond their block's bitmap. Nodes of one label
-//! that were added together share blocks, so a column over a label made of runs of ids is as
-//! compact as a per-label array; one whose nodes interleave with others' takes a bitmap a block.
-//!
-//! # Directory
-//!
-//! A value plane in the page store with a 12-byte cell per column: its width (two bytes, zero
-//! for none), its block plane's root (six bytes) and four reserved bytes. Its root is in the
-//! node labels memory's header (see `super::labels`). The graph keeps the declared columns in
-//! the heap, sorted.
+//! ```text
+//! root page        256 directory page ids (u32), one per 256 columns; 0 where none is
+//! directory page   256 cells of 16 bytes: width (u32, 0 while undeclared), index page id (u32)
+//! index page       1024 table page ids (u32), one per 512 blocks
+//! table page       512 entries (u64), one per block: its body's offset plus its class, 0 where
+//!                  none is
+//! body             32 bytes of bitmap, bit `x % 8` of byte `x / 8` set where node offset `x`
+//!                  has a value, then 256 values of the column's width, then two more: one no
+//!                  greater and one no less than each value the bitmap marks, compared as
+//!                  big-endian numbers, so that a range scan passes over a block outside it
+//! ```
 
-pub(crate) mod block;
-mod within;
+mod visit;
+mod write;
 
-use crate::bucket::reserved;
-use crate::bucket::values::{self, PAGES_PER_WRITE, Plane, ROOT_BYTES};
-use crate::error::Error;
-use crate::id::{Column, NodeId, Width};
-use crate::outcome::Progress;
-use crate::store::corrupt::corrupt;
+use crate::node::aside;
+#[cfg(verus_keep_ghost)]
+use crate::node::aside::{bit_in, u32_in, u64_in};
+#[cfg(verus_keep_ghost)]
+use crate::node::postings::page_at;
+#[cfg(verus_keep_ghost)]
+use crate::store::le::window;
 use crate::store::memory::Memory;
-use crate::store::page_store::{PageStore, Pages};
-use alloc::vec::Vec;
-use block::{BLOCK_NODES, CELL, CELL_BYTES, Cell, Cleared, Decoded, Ranked, Written};
-use core::num::NonZeroU32;
-use core::ops::ControlFlow;
-use within::Overlap;
-pub(crate) use within::Within;
+#[cfg(verus_keep_ghost)]
+use crate::store::{PAGE, SLAB_CLASSES, Span, size_of};
+use crate::store::{Store, le};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
 
-/// Blocks a column can have: local node ids are below 2^31.
-const MAX_BLOCKS: u32 = (1 << 31) / BLOCK_NODES;
+numbered!(
+    /// A column of node values: one value of a fixed width for some of the nodes.
+    Column,
+    "column"
+);
 
-/// Bytes in a directory cell: the width, the block plane's root and four reserved bytes.
-const ENTRY_LEN: usize = 12;
+/// The widest value a column holds, in bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub const MAX_COLUMN_WIDTH: u8 = 8;
 
-/// The directory plane's cell width.
-const ENTRY: Width = match Width::new(12) {
-    Some(width) => width,
-    None => panic!("a directory cell is twelve bytes"),
-};
-const _: () = assert!(ENTRY.get() == 12 && ENTRY_LEN == 12);
+/// Columns per directory page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const CELLS: u64 = 256;
 
-/// A declared column: its width and its block plane.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Declared {
-    width: Width,
-    blocks: Plane,
+/// Nodes per block.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const BLOCK: u64 = 256;
+
+/// Blocks per table page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const ENTRIES: u64 = 512;
+
+/// Bytes of a body's bitmap.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const BITMAP: u64 = 32;
+
+/// Where a node's value would sit: its column, the column's directory page, width and index
+/// page, and the node's block and offset there.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+struct Slot {
+    /// The column.
+    column: u16,
+    /// The column's directory page.
+    dir: u32,
+    /// The width of the column's values.
+    width: u64,
+    /// The column's index page, or 0 while none is.
+    index: u32,
+    /// The node's block.
+    block: u64,
+    /// The node's offset within its block.
+    offset: u64,
 }
 
-impl Declared {
-    fn encode(self) -> [u8; ENTRY_LEN] {
-        let mut out = [0u8; ENTRY_LEN];
-        let [w0, w1] = self.width.get().to_le_bytes();
-        let root = self.blocks.encode();
-        for (dst, src) in out.iter_mut().zip([w0, w1].iter().chain(root.iter())) {
-            *dst = *src;
-        }
-        out
+/// The columns of a graph.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Columns {
+    /// The root page's offset, or 0 while no column is declared.
+    root: u64,
+    /// The pages' tokens: the root (key -1), directories (`d`), index pages (`256 + c`) and
+    /// table pages (`0x2_0000 + 1024 c + t`).
+    #[cfg(verus_keep_ghost)]
+    pages: Tracked<Map<int, Span>>,
+    /// The bodies' tokens, by `0x8_0000 c + b`.
+    #[cfg(verus_keep_ghost)]
+    bodies: Tracked<Map<int, Span>>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Column {
+    /// Each column has its own number.
+    pub proof fn lemma_numbered(a: Self, b: Self)
+        ensures
+            a.number() == b.number() ==> a == b,
+    {
+    }
+}
+
+/// The key of column `c`'s index page.
+pub(crate) open spec fn index_key(c: int) -> int {
+    256 + c
+}
+
+/// The key of column `c`'s table page `t`.
+pub(crate) open spec fn table_key(c: int, t: int) -> int {
+    0x2_0000 + 1024 * c + t
+}
+
+/// The key of column `c`'s body of block `b`.
+pub(crate) open spec fn body_key(c: int, b: int) -> int {
+    0x8_0000 * c + b
+}
+
+/// The class of an entry's body.
+pub(crate) open spec fn class_of(e: u64) -> int {
+    (e % 16) as int
+}
+
+/// The offset of an entry's body.
+pub(crate) open spec fn at_of(e: u64) -> int {
+    e - e % 16
+}
+
+/// Where the value of node offset `x` of width `w` sits in a body.
+pub(crate) open spec fn value_at(w: int, x: int) -> int {
+    32 + x * w
+}
+
+/// Where a body of values `w` wide keeps the bound below its values, and the one above them
+/// past it.
+pub(crate) open spec fn floor_at(w: int) -> int {
+    32 + 256 * w
+}
+
+/// `bytes` read as a big-endian number.
+pub(crate) open spec fn be(bytes: Seq<u8>) -> nat
+    decreases bytes.len(),
+{
+    if bytes.len() == 0 { 0 } else { be(bytes.drop_last()) * 256 + bytes.last() as nat }
+}
+
+/// The `w` bytes of `bytes` at `at`, as a big-endian number.
+pub(crate) open spec fn be_at(bytes: Seq<u8>, at: int, w: int) -> nat {
+    be(bytes.subrange(at, at + w))
+}
+
+/// Whether each value the bitmap of `bytes`, a body of values `w` wide, marks lies between
+/// the body's bounds.
+pub(crate) open spec fn bounded(bytes: Seq<u8>, w: int) -> bool {
+    forall|x: int| 0 <= x < 256 && #[trigger] bit_in(bytes, x) ==> {
+        &&& be_at(bytes, floor_at(w), w) <= be_at(bytes, value_at(w, x), w)
+        &&& be_at(bytes, value_at(w, x), w) <= be_at(bytes, floor_at(w) + w, w)
+    }
+}
+
+/// Whether `bytes`, a body of values `w` wide, is as entry `e` says: an extent of `e`'s class,
+/// with room for 256 values and their bounds.
+pub(crate) open spec fn body_as(e: u64, w: int, bytes: Seq<u8>) -> bool {
+    &&& 0 <= class_of(e) <= SLAB_CLASSES
+    &&& bytes.len() == size_of(class_of(e))
+    &&& 1 <= w <= 8
+    &&& 32 + 258 * w <= bytes.len()
+    &&& at_of(e) >= PAGE
+    &&& at_of(e) < 0x10_0000_0000_0000
+    &&& at_of(e) % 16 == 0
+    &&& class_of(e) == SLAB_CLASSES ==> at_of(e) % (PAGE as int) == 0
+}
+
+impl Columns {
+    /// The root page's bytes.
+    pub(crate) closed spec fn root_bytes(&self) -> Seq<u8> {
+        self.pages@[-1].bytes()
     }
 
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        let (&[w0, w1], rest) = bytes.split_first_chunk::<2>()?;
-        let width = Width::stored(u16::from_le_bytes([w0, w1]))?;
-        let (root, _) = rest.split_first_chunk::<ROOT_BYTES>()?;
-        Some(Self {
-            width,
-            blocks: Plane::decode(*root),
+    /// The page of directory `d`, or 0.
+    pub(crate) closed spec fn dir_id(&self, d: int) -> u32 {
+        if self.root == 0 { 0 } else { u32_in(self.root_bytes(), d) }
+    }
+
+    /// Column `c`'s cell's slot `k`: its width (0) or its index page (1).
+    pub(crate) closed spec fn cell(&self, c: int, k: int) -> u32 {
+        if self.dir_id(c / 256) == 0 { 0 } else { u32_in(self.pages@[c / 256].bytes(), 4 * (c % 256) + k) }
+    }
+
+    /// Column `c`'s width, or 0 while it is undeclared.
+    pub(crate) open spec fn width_of(&self, c: int) -> u32 {
+        self.cell(c, 0)
+    }
+
+    /// Column `c`'s index page, or 0.
+    pub(crate) open spec fn index_of(&self, c: int) -> u32 {
+        self.cell(c, 1)
+    }
+
+    /// Column `c`'s table page `t`, or 0.
+    pub(crate) closed spec fn table_of(&self, c: int, t: int) -> u32 {
+        if self.index_of(c) == 0 { 0 } else { u32_in(self.pages@[index_key(c)].bytes(), t) }
+    }
+
+    /// Column `c`'s entry for block `b`.
+    pub(crate) closed spec fn entry(&self, c: int, b: int) -> u64 {
+        let t = b / 512;
+        if self.table_of(c, t) == 0 { 0 } else { u64_in(self.pages@[table_key(c, t)].bytes(), b % 512) }
+    }
+
+    /// Column `c`'s body of block `b`, as its token holds it.
+    pub(crate) closed spec fn body(&self, c: int, b: int) -> Seq<u8> {
+        self.bodies@[body_key(c, b)].bytes()
+    }
+
+    /// Node `n`'s value in column `c`, if it has one.
+    pub(crate) closed spec fn value(&self, c: int, n: int) -> Option<Seq<u8>> {
+        let w = self.width_of(c) as int;
+        let (b, x) = (n / 256, n % 256);
+        if w == 0 || self.entry(c, b) == 0 || !bit_in(self.body(c, b), x) {
+            None
+        } else {
+            Some(self.body(c, b).subrange(value_at(w, x), value_at(w, x) + w))
+        }
+    }
+
+    /// The root page's offset, or 0.
+    pub(crate) closed spec fn root_of(&self) -> u64 {
+        self.root
+    }
+
+    /// The tokens of the pages and of the bodies.
+    pub(crate) closed spec fn parts(&self) -> (Map<int, Span>, Map<int, Span>) {
+        (self.pages@, self.bodies@)
+    }
+
+    /// Whether the root's token is held where the root is, of authority `id`.
+    closed spec fn root_ok(&self, id: Loc) -> bool {
+        self.root != 0 ==> {
+            &&& self.pages@.contains_key(-1)
+            &&& self.pages@[-1].id() == id
+            &&& self.pages@[-1].start() == self.root
+            &&& self.pages@[-1].bytes().len() == PAGE
+            &&& self.root % PAGE == 0
+            &&& self.root < 0x10_0000_0000_0000
+        }
+    }
+
+    /// Whether directory `d`'s token is held, if the root names it.
+    closed spec fn dir_ok(&self, id: Loc, d: int) -> bool {
+        self.dir_id(d) != 0 ==> self.pages@.contains_key(d) && page_at(self.pages@[d], id, self.dir_id(d))
+    }
+
+    /// Whether column `c`'s width is one a column has, and its index page's token is held, if
+    /// its cell names one: only a declared column has one.
+    closed spec fn index_ok(&self, id: Loc, c: int) -> bool {
+        &&& self.width_of(c) <= 8
+        &&& self.index_of(c) != 0 ==> {
+            &&& self.width_of(c) != 0
+            &&& self.pages@.contains_key(index_key(c))
+            &&& page_at(self.pages@[index_key(c)], id, self.index_of(c))
+        }
+    }
+
+    /// Whether column `c`'s table page `t`'s token is held, if its index page names it.
+    closed spec fn table_ok(&self, id: Loc, c: int, t: int) -> bool {
+        self.table_of(c, t) != 0 ==> self.pages@.contains_key(table_key(c, t))
+            && page_at(self.pages@[table_key(c, t)], id, self.table_of(c, t))
+    }
+
+    /// Whether every page the columns name is held, of authority `id`.
+    pub(crate) closed spec fn pages_ok(&self, id: Loc) -> bool {
+        &&& self.root_ok(id)
+        &&& forall|d: int| 0 <= d < 256 ==> #[trigger] self.dir_ok(id, d)
+        &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_ok(id, c)
+        &&& forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 ==> #[trigger] self.table_ok(id, c, t)
+    }
+
+    /// Whether column `c`'s body of block `b` is held where its entry says.
+    pub(crate) closed spec fn body_ok(&self, id: Loc, c: int, b: int) -> bool {
+        let e = self.entry(c, b);
+        e != 0 ==> {
+            &&& self.width_of(c) != 0
+            &&& self.bodies@.contains_key(body_key(c, b))
+            &&& self.bodies@[body_key(c, b)].id() == id
+            &&& self.bodies@[body_key(c, b)].start() == at_of(e)
+            &&& body_as(e, self.width_of(c) as int, self.body(c, b))
+            &&& bounded(self.body(c, b), self.width_of(c) as int)
+        }
+    }
+
+    /// Every page and body the columns name is held, of authority `id`.
+    pub(crate) closed spec fn held(&self, id: Loc) -> bool {
+        &&& self.pages_ok(id)
+        &&& forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 ==> #[trigger] self.body_ok(id, c, b)
+    }
+
+    /// Every page and body the columns name is held, of the store's authority.
+    pub(crate) open spec fn wf<M>(&self, store: &Store<M>) -> bool {
+        self.held(store.id())
+    }
+
+    /// The columns say what `other`'s do: the same widths, and the same values of nodes a
+    /// column reaches.
+    pub(crate) open spec fn same_view(&self, other: &Self) -> bool {
+        &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == other.width_of(c)
+        &&& forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x800_0000 ==> #[trigger] self.value(c, n) == other.value(c, n)
+    }
+
+    /// `self` holds what `before` does past the cells, which are as they were but for widths
+    /// given to columns that had none and no index page: the same pages past the directories
+    /// and the same bodies.
+    proof fn lemma_above(&self, before: &Self, id: Loc)
+        requires
+            before.held(id),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, 1) == before.cell(c, 1),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, 0) == before.cell(c, 0)
+                || (before.cell(c, 0) == 0 && before.cell(c, 1) == 0 && self.cell(c, 0) <= 8),
+            forall|k: int| k >= 256 ==> #[trigger] self.pages@.contains_key(k) == before.pages@.contains_key(k)
+                && self.pages@[k] == before.pages@[k],
+            self.bodies@ == before.bodies@,
+        ensures
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_ok(id, c),
+            forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 ==> #[trigger] self.table_ok(id, c, t),
+            forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 ==> #[trigger] self.table_of(c, t) == before.table_of(c, t),
+            forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 ==> #[trigger] self.body_ok(id, c, b),
+            forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 ==> #[trigger] self.entry(c, b) == before.entry(c, b),
+            forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x800_0000 ==> #[trigger] self.value(c, n) == before.value(c, n),
+    {
+        assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.index_ok(id, c) by {
+            assert(before.index_ok(id, c));
+            assert(self.cell(c, 0) == before.cell(c, 0) || self.cell(c, 1) == 0);
+            assert(self.pages@.contains_key(index_key(c)) == before.pages@.contains_key(index_key(c)));
+            assert(self.pages@[index_key(c)] == before.pages@[index_key(c)]);
+        }
+        assert forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 implies #[trigger] self.table_of(c, t) == before.table_of(c, t) by {
+            assert(self.cell(c, 1) == before.cell(c, 1));
+            assert(self.pages@.contains_key(index_key(c)) == before.pages@.contains_key(index_key(c)));
+            assert(self.pages@[index_key(c)] == before.pages@[index_key(c)]);
+        }
+        assert forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 1024 implies #[trigger] self.table_ok(id, c, t) by {
+            assert(self.table_of(c, t) == before.table_of(c, t));
+            assert(before.table_ok(id, c, t));
+            assert(self.pages@.contains_key(table_key(c, t)) == before.pages@.contains_key(table_key(c, t)));
+            assert(self.pages@[table_key(c, t)] == before.pages@[table_key(c, t)]);
+        }
+        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 implies #[trigger] self.entry(c, b) == before.entry(c, b) by {
+            assert(self.table_of(c, b / 512) == before.table_of(c, b / 512));
+            assert(self.pages@.contains_key(table_key(c, b / 512)) == before.pages@.contains_key(table_key(c, b / 512)));
+            assert(self.pages@[table_key(c, b / 512)] == before.pages@[table_key(c, b / 512)]);
+        }
+        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x8_0000 implies #[trigger] self.body_ok(id, c, b) by {
+            assert(self.entry(c, b) == before.entry(c, b));
+            assert(before.body_ok(id, c, b));
+            if before.entry(c, b) != 0 {
+                assert(before.table_of(c, b / 512) != 0);
+                assert(before.index_ok(id, c));
+                assert(self.cell(c, 0) == before.cell(c, 0));
+            }
+        }
+        assert forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x800_0000 implies #[trigger] self.value(c, n) == before.value(c, n) by {
+            let b = n / 256;
+            assert(self.entry(c, b) == before.entry(c, b));
+            assert(self.body(c, b) == before.body(c, b));
+            if self.cell(c, 0) != before.cell(c, 0) {
+                assert(before.table_of(c, b / 512) == 0);
+            }
+        }
+    }
+
+    /// Columns with no root hold nothing.
+    pub(crate) proof fn lemma_none<M>(&self, store: &Store<M>)
+        requires
+            self.root_of() == 0,
+        ensures
+            self.wf(store),
+            forall|c: int| #[trigger] self.width_of(c) == 0,
+            forall|c: int, n: int| #[trigger] self.value(c, n) is None,
+    {
+        assert forall|c: int, k: int| #[trigger] self.cell(c, k) == 0 by {}
+        assert forall|c: int, t: int| #[trigger] self.table_of(c, t) == 0 by {
+            assert(self.cell(c, 1) == 0);
+        }
+        assert forall|c: int, b: int| #[trigger] self.entry(c, b) == 0 by {
+            assert(self.table_of(c, b / 512) == 0);
+        }
+        assert forall|c: int| #[trigger] self.width_of(c) == 0 by {
+            assert(self.cell(c, 0) == 0);
+        }
+        assert forall|c: int, n: int| #[trigger] self.value(c, n) is None by {
+            assert(self.width_of(c) == 0);
+        }
+        let id = store.id();
+        assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.index_ok(id, c) by {
+            assert(self.cell(c, 0) == 0);
+            assert(self.cell(c, 1) == 0);
+        }
+    }
+
+    /// Columns of the same root and tokens are the same columns.
+    pub(crate) proof fn lemma_same_parts<M>(&self, other: &Self, store: &Store<M>)
+        requires
+            self.root_of() == other.root_of(),
+            self.parts() == other.parts(),
+        ensures
+            self.wf(store) == other.wf(store),
+            forall|c: int| #[trigger] self.width_of(c) == other.width_of(c),
+            forall|c: int, n: int| #[trigger] self.value(c, n) == other.value(c, n),
+    {
+        assert(self.pages@ == other.pages@);
+        assert(self.bodies@ == other.bodies@);
+        assert forall|d: int| #[trigger] self.dir_id(d) == other.dir_id(d) by {}
+        assert forall|c: int, k: int| #[trigger] self.cell(c, k) == other.cell(c, k) by {
+            assert(self.dir_id(c / 256) == other.dir_id(c / 256));
+        }
+        assert forall|c: int, t: int| #[trigger] self.table_of(c, t) == other.table_of(c, t) by {
+            assert(self.cell(c, 1) == other.cell(c, 1));
+        }
+        assert forall|c: int, b: int| #[trigger] self.entry(c, b) == other.entry(c, b) by {
+            assert(self.table_of(c, b / 512) == other.table_of(c, b / 512));
+        }
+        assert forall|c: int| #[trigger] self.width_of(c) == other.width_of(c) by {
+            assert(self.cell(c, 0) == other.cell(c, 0));
+        }
+        assert forall|c: int, n: int| #[trigger] self.value(c, n) == other.value(c, n) by {
+            assert(self.width_of(c) == other.width_of(c));
+            assert(self.entry(c, n / 256) == other.entry(c, n / 256));
+        }
+        let id = store.id();
+        assert forall|d: int| #[trigger] self.dir_ok(id, d) == other.dir_ok(id, d) by {
+            assert(self.dir_id(d) == other.dir_id(d));
+        }
+        assert forall|c: int| #[trigger] self.index_ok(id, c) == other.index_ok(id, c) by {
+            assert(self.cell(c, 0) == other.cell(c, 0));
+            assert(self.cell(c, 1) == other.cell(c, 1));
+        }
+        assert forall|c: int, t: int| #[trigger] self.table_ok(id, c, t) == other.table_ok(id, c, t) by {
+            assert(self.table_of(c, t) == other.table_of(c, t));
+        }
+        assert forall|c: int, b: int| #[trigger] self.body_ok(id, c, b) == other.body_ok(id, c, b) by {
+            assert(self.entry(c, b) == other.entry(c, b));
+            assert(self.cell(c, 0) == other.cell(c, 0));
+        }
+    }
+
+    /// `slot` is where node `n`'s value in `column` would sit, and the column is declared.
+    closed spec fn at(&self, slot: &Slot, column: u16, n: u64) -> bool {
+        &&& slot.column == column
+        &&& slot.dir != 0
+        &&& slot.dir == self.dir_id(column as int / 256)
+        &&& slot.width == self.width_of(column as int)
+        &&& 1 <= slot.width <= 8
+        &&& slot.index == self.index_of(column as int)
+        &&& slot.block == n / 256
+        &&& slot.offset == n % 256
+        &&& n < 0x800_0000
+    }
+}
+
+/// `256` to the `n`th: one past the greatest number `n` bytes spell.
+pub(crate) open spec fn room(n: nat) -> nat
+    decreases n,
+{
+    if n == 0 { 1 } else { 256 * room((n - 1) as nat) }
+}
+
+/// No more than 8 bytes spell no number past a `u64`.
+pub(crate) proof fn lemma_room(n: nat)
+    requires
+        n <= 8,
+    ensures
+        1 <= room(n) <= 0x1_0000_0000_0000_0000,
+        n < 8 ==> room(n) <= 0x1_0000_0000_0000_00,
+{
+    reveal_with_fuel(room, 9);
+    if n == 0 {} else if n == 1 {} else if n == 2 {} else if n == 3 {} else if n == 4 {}
+    else if n == 5 {} else if n == 6 {} else if n == 7 {} else {}
+}
+
+/// `bytes` spell a number below [`room`] of their length.
+pub(crate) proof fn lemma_be_room(bytes: Seq<u8>)
+    ensures
+        be(bytes) < room(bytes.len()),
+    decreases bytes.len(),
+{
+    if bytes.len() > 0 {
+        lemma_be_room(bytes.drop_last());
+        let r = room(bytes.drop_last().len());
+        let n = be(bytes.drop_last());
+        assert(n * 256 + bytes.last() < 256 * r) by (nonlinear_arith)
+            requires n < r, bytes.last() < 256;
+    }
+}
+
+} // verus!
+
+/// `bytes`, at most 8, as a big-endian number: of two as wide, the one that sorts first byte by
+/// byte is the smaller.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        bytes@.len() <= 8,
+    ensures
+        r == be(bytes@),
+))]
+#[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+pub(crate) fn number(bytes: &[u8]) -> u64 {
+    let mut n: u64 = 0;
+    let mut i: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        i <= bytes@.len() <= 8,
+        n == be(bytes@.take(i as int)),
+        n < room(i as nat),
+    decreases bytes@.len() - i,
+    ))]
+    while i < bytes.len() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_room(i as nat);
+            assert(n * 256 + bytes@[i as int] < 256 * room(i as nat)) by (nonlinear_arith)
+                requires n < room(i as nat), bytes@[i as int] < 256;
+            assert(bytes@.take(i + 1).drop_last() =~= bytes@.take(i as int));
+        }
+        n = n * 256 + u64::from(bytes[i]);
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(bytes@.take(i as int) =~= bytes@);
+    }
+    n
+}
+
+held_aside!(
+    Columns,
+    bodies,
+    256,
+    "Columns of none declared.",
+    "The root page's offset, or 0 while no column is declared, for the store to name.",
+    "columns"
+);
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Columns {
+    /// The directory page of `column`, or 0.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+        ensures
+            r == self.dir_id(column as int / 256),
+    ))]
+    fn dir<M: Memory>(&self, store: &Store<M>, column: u16) -> u32 {
+        if self.root == 0 {
+            return 0;
+        }
+        let d = u64::from(column) / CELLS;
+        let mut four = [0; 4];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.pages.borrow().tracked_borrow(-1)));
+        store.read_aside(self.root + 4 * d, &mut four);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(four@ =~= self.root_bytes().subrange(4 * d as int, 4 * d + 4));
+            assert(window(four@, 0, 4) =~= four@);
+        }
+        le::u32_at(&four, 0)
+    }
+
+    /// Slot `k` of `column`'s cell in its directory page `dir`: its width (0) or index page (1).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            k < 2,
+            dir != 0,
+            dir == self.dir_id(column as int / 256),
+        ensures
+            r == self.cell(column as int, k as int),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn read_cell<M: Memory>(&self, store: &Store<M>, dir: u32, column: u16, k: u64) -> u32 {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.dir_page(store.id(), column as int / 256)));
+        aside::page_word(store, dir, 4 * (u64::from(column) % CELLS) + k)
+    }
+
+    /// `column`'s width, or 0 while it is undeclared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.wf(store),
+        ensures
+            r as u32 == self.width_of(column as int),
+            r <= 8,
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "a width of at most 8; Verus has no `u8::try_from`"
+    )]
+    pub(crate) fn width<M: Memory>(&self, store: &Store<M>, column: u16) -> u8 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.index_ok(store.id(), column as int));
+        }
+        let dir = self.dir(store, column);
+        if dir == 0 {
+            return 0;
+        }
+        self.read_cell(store, dir, column, 0) as u8
+    }
+
+    /// Where node `n`'s value in `column` would sit, if the column is declared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            n < 0x800_0000,
+        ensures
+            r is None <==> self.width_of(column as int) == 0,
+            r matches Some(s) ==> self.at(&s, column, n),
+    ))]
+    fn slot<M: Memory>(&self, store: &Store<M>, column: u16, n: u64) -> Option<Slot> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.index_ok(store.id(), column as int));
+        }
+        let dir = self.dir(store, column);
+        if dir == 0 {
+            return None;
+        }
+        let width = self.read_cell(store, dir, column, 0);
+        if width == 0 {
+            return None;
+        }
+        Some(Slot {
+            column,
+            dir,
+            width: u64::from(width),
+            index: self.read_cell(store, dir, column, 1),
+            block: n / BLOCK,
+            offset: n % BLOCK,
         })
     }
-}
 
-/// The block holding node `index`, and its offset there. Always inlined: left a call once
-/// batch reads shared it, a batched read cost 8 % more.
-#[expect(clippy::inline_always, reason = "measured: see the doc")]
-#[inline(always)]
-fn place(index: u32) -> (u32, u16) {
-    let offset = u16::try_from(index % BLOCK_NODES).unwrap_or_else(|_| corrupt("block offset"));
-    (index / BLOCK_NODES, offset)
-}
-
-/// Block `b`'s cell in `blocks`.
-fn cell_of<M: Memory>(view: &Pages<'_, M>, blocks: Plane, b: u32) -> Option<Cell> {
-    let mut bytes = [0u8; CELL_BYTES];
-    values::read(view, blocks, CELL, b, &mut bytes);
-    Cell::decode(bytes)
-}
-
-/// Calls `f` with each block in `span` that has values, and its cell, ascending, until it breaks.
-fn visit_cells<M: Memory, B>(
-    view: &Pages<'_, M>,
-    blocks: Plane,
-    span: (u32, u32),
-    mut f: impl FnMut(u32, Cell) -> ControlFlow<B>,
-) -> Option<B> {
-    values::visit_stored(view, blocks, CELL, span, |at, bytes| {
-        for (b, cell) in (at..).zip(bytes.as_chunks::<CELL_BYTES>().0) {
-            if let Some(cell) = Cell::decode(*cell) {
-                f(b, cell)?;
-            }
+    /// Table page `t` of a column whose index page is `index`, or 0.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(column): Ghost<u16>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            index == self.index_of(column as int),
+            t < 1024,
+        ensures
+            r == self.table_of(column as int, t as int),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn table<M: Memory>(&self, store: &Store<M>, index: u32, t: u64) -> u32 {
+        if index == 0 {
+            return 0;
         }
-        ControlFlow::Continue(())
-    })
-}
-
-/// Blocks a batch read keeps at most, by block number modulo: a slot per node it reads, up to
-/// this many (40 KiB of cells and bitmaps).
-const KEPT: usize = 256;
-
-/// The blocks of one column a batch read read lately, with their bitmaps and values, and a
-/// value's buffer.
-struct KeptBlocks {
-    slots: Vec<Option<Kept>>,
-    value: Vec<u8>,
-}
-
-/// A block a batch keeps.
-struct Kept {
-    block: u32,
-    /// Its cell and bitmap, if it has values.
-    ranked: Option<Ranked>,
-    values: KeptValues,
-}
-
-/// Of a block's values, the share a batch reads one at a time before it decodes them all: one
-/// in this many. Decoding a block costs about as much as reading this share of its values
-/// one at a time (60 instructions a value against 300 a read on the IC), so a batch that reads
-/// few values of a block never pays for the whole, and one that reads many pays at most twice.
-const DECODE_AFTER: u32 = 5;
-
-/// A kept block's values: read one at a time until enough of them were, then decoded at once.
-enum KeptValues {
-    /// Values read one at a time so far.
-    Unread(u32),
-    /// Every value, decoded.
-    Decoded(Decoded),
-    /// Too wide to decode: read one at a time.
-    Each,
-}
-
-impl KeptBlocks {
-    /// Buffers for a batch of `nodes` nodes, values of `width`.
-    fn new(width: Width, nodes: usize) -> Self {
-        let mut slots = Vec::new();
-        slots.resize_with(nodes.next_power_of_two().clamp(1, KEPT), || None);
-        Self {
-            slots,
-            value: alloc::vec![0; usize::from(width.get())],
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.index_ok(store.id(), column as int));
         }
-    }
-
-    /// Calls `f` with the value of `offset` in block `b` of `declared`, if it holds one.
-    #[inline]
-    fn read<M: Memory, B>(
-        &mut self,
-        view: &Pages<'_, M>,
-        declared: Declared,
-        (b, offset): (u32, u16),
-        f: impl FnOnce(&[u8]) -> ControlFlow<B>,
-    ) -> ControlFlow<B> {
-        let mask = self.slots.len().saturating_sub(1);
-        let Some(slot) = self.slots.get_mut(usize::try_from(b).unwrap_or(0) & mask) else {
-            return ControlFlow::Continue(());
-        };
-        let width = declared.width;
-        let kept = match slot {
-            Some(kept) if kept.block == b => kept,
-            _ => slot.insert(Kept {
-                block: b,
-                ranked: cell_of(view, declared.blocks, b).map(|cell| Ranked::of(view, cell)),
-                values: KeptValues::Unread(0),
-            }),
-        };
-        let Some(ranked) = &kept.ranked else {
-            return ControlFlow::Continue(());
-        };
-        let Some(rank) = ranked.rank(offset) else {
-            return ControlFlow::Continue(());
-        };
-        let cell = ranked.cell();
-        if let KeptValues::Unread(reads) = kept.values {
-            kept.values = if reads.saturating_mul(DECODE_AFTER) < ranked.count() {
-                KeptValues::Unread(reads.saturating_add(1))
-            } else {
-                Decoded::of(view, cell, width).map_or(KeptValues::Each, KeptValues::Decoded)
-            };
-        }
-        match &kept.values {
-            KeptValues::Decoded(decoded) => decoded.value(width, rank, f),
-            KeptValues::Unread(_) | KeptValues::Each => {
-                block::read(view, cell, width, rank, &mut self.value);
-                f(&self.value)
-            }
-        }
-    }
-}
-
-/// The declared columns, in column order, and the directory that stores them.
-pub(crate) struct Columns {
-    sorted: Vec<(Column, Declared)>,
-    directory: Plane,
-}
-
-impl Columns {
-    /// Reads the directory at `directory`: only its pages with storage.
-    pub(crate) fn load<M: Memory>(directory: Plane, view: &Pages<'_, M>) -> Self {
-        let mut sorted = Vec::new();
-        if directory == Plane::Empty {
-            return Self { sorted, directory };
-        }
-        values::visit_stored(view, directory, ENTRY, (0, 1 << 16), |at, bytes| {
-            for (column, cell) in (at..).zip(bytes.as_chunks::<ENTRY_LEN>().0) {
-                if let Some(declared) = Declared::decode(cell) {
-                    let column = u16::try_from(column).unwrap_or_else(|_| corrupt("column"));
-                    sorted.push((Column::new(column), declared));
-                }
-            }
-            ControlFlow::<()>::Continue(())
-        });
-        Self { sorted, directory }
-    }
-
-    /// The directory's root, for the node labels header.
-    pub(crate) const fn root(&self) -> Plane {
-        self.directory
-    }
-
-    /// `column`'s declaration. Always inlined: left a call once batch reads shared it, a point
-    /// read cost 2 % more.
-    #[expect(clippy::inline_always, reason = "measured: see the doc")]
-    #[inline(always)]
-    fn find(&self, column: Column) -> Result<Declared, Error> {
-        let i = self
-            .sorted
-            .binary_search_by_key(&column, |&(c, _)| c)
-            .map_err(|_| Error::UndeclaredColumn(column))?;
-        self.sorted
-            .get(i)
-            .map(|&(_, declared)| declared)
-            .ok_or(Error::UndeclaredColumn(column))
-    }
-
-    /// `column`'s width, if declared.
-    pub(crate) fn width(&self, column: Column) -> Option<Width> {
-        self.find(column).ok().map(|declared| declared.width)
-    }
-
-    /// `column`'s width, checking that `value` is as long.
-    pub(crate) fn check(&self, column: Column, value: &[u8]) -> Result<Width, Error> {
-        let width = self.find(column)?.width;
-        if usize::from(width.get()) == value.len() {
-            Ok(width)
-        } else {
-            Err(Error::WrongColumnValueLength {
-                column,
-                expected: width,
-                actual: value.len(),
-            })
-        }
-    }
-
-    /// Declares `column` with values of `width` bytes; whether the directory's root changed.
-    /// Declaring the same width again changes nothing. On error nothing changes.
-    pub(crate) fn declare<M: Memory>(
-        &mut self,
-        lists: &mut PageStore<M>,
-        column: Column,
-        width: Width,
-    ) -> Result<(), Error> {
-        let place = match self.sorted.binary_search_by_key(&column, |&(c, _)| c) {
-            Ok(i) => {
-                return match self.sorted.get(i) {
-                    Some(&(_, declared)) if declared.width == width => Ok(()),
-                    Some(&(_, declared)) => Err(Error::ColumnWidthConflict {
-                        column,
-                        declared: declared.width,
-                    }),
-                    None => corrupt("a found column"),
-                };
-            }
-            Err(place) => place,
-        };
-        let declared = Declared {
-            width,
-            blocks: Plane::Empty,
-        };
-        lists.reserve(PAGES_PER_WRITE)?;
-        self.write_entry(lists, column, &declared.encode());
-        self.sorted.insert(place, (column, declared));
-        Ok(())
-    }
-
-    /// Writes `column`'s directory cell, within reserved pages.
-    fn write_entry<M: Memory>(&mut self, lists: &mut PageStore<M>, column: Column, cell: &[u8]) {
-        self.directory = reserved(values::write(
-            lists,
-            self.directory,
-            ENTRY,
-            u32::from(column.get()),
-            cell,
+        let mut four = [0; 4];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(
+            self.pages.borrow().tracked_borrow(index_key(column as int))
         ));
-    }
-
-    /// Records `column`'s new block plane, within reserved pages.
-    fn set_blocks<M: Memory>(&mut self, lists: &mut PageStore<M>, column: Column, blocks: Plane) {
-        let Ok(i) = self.sorted.binary_search_by_key(&column, |&(c, _)| c) else {
-            return;
-        };
-        let Some(entry) = self.sorted.get_mut(i) else {
-            return;
-        };
-        if entry.1.blocks == blocks {
-            return;
+        store.read_aside(u64::from(index) * 4096 + 4 * t, &mut four);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let bytes = self.pages@[index_key(column as int)].bytes();
+            assert(four@ =~= bytes.subrange(4 * t as int, 4 * t + 4));
+            assert(window(four@, 0, 4) =~= four@);
         }
-        entry.1.blocks = blocks;
-        let cell = entry.1.encode();
-        self.write_entry(lists, column, &cell);
+        le::u32_at(&four, 0)
     }
 
-    /// Fills `out` (the column's width long) with `v`'s value; whether it has one. `v` is a local
-    /// node and `column` declared with `out`'s length.
+    /// Entry `e` of a column's table page `table`, its page `t`: block `512 t + e`'s.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(column): Ghost<u16>, Ghost(t): Ghost<int>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            0 <= t < 1024,
+            table != 0,
+            table == self.table_of(column as int, t),
+            e < 512,
+        ensures
+            r == self.entry(column as int, 512 * t + e),
+    ))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the proofs take the page's token from `self`"
+    )]
+    fn read_entry<M: Memory>(&self, store: &Store<M>, table: u32, e: u64) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.table_ok(store.id(), column as int, t));
+        }
+        let mut eight = [0; 8];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(
+            self.pages
+                .borrow()
+                .tracked_borrow(table_key(column as int, t))
+        ));
+        store.read_aside(u64::from(table) * 4096 + 8 * e, &mut eight);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let bytes = self.pages@[table_key(column as int, t)].bytes();
+            assert(eight@ =~= bytes.subrange(8 * e as int, 8 * e + 8));
+            assert(window(eight@, 0, 8) =~= eight@);
+            assert((512 * t + e) / 512 == t);
+            assert((512 * t + e) % 512 == e);
+        }
+        le::u64_at(&eight, 0)
+    }
+
+    /// The entry of `slot`'s block.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            self.at(slot, slot.column, n),
+        ensures
+            r == self.entry(slot.column as int, slot.block as int),
+    ))]
+    fn entry_of<M: Memory>(&self, store: &Store<M>, slot: &Slot) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(slot.column));
+        let table = self.table(store, slot.index, slot.block / ENTRIES);
+        if table == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(self.table_of(slot.column as int, slot.block as int / 512) == 0);
+            }
+            return 0;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(slot.column), Ghost((slot.block / 512) as int));
+        self.read_entry(store, table, slot.block % ENTRIES)
+    }
+
+    /// Fills `out`, as wide as the column, with node `n`'s value in `column`; whether it has
+    /// one. `out` is unchanged when it has none.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.wf(store),
+            n < 0x800_0000,
+            self.width_of(column as int) != 0,
+            old(out)@.len() == self.width_of(column as int),
+        ensures
+            r == self.value(column as int, n as int) is Some,
+            r ==> Some(final(out)@) == self.value(column as int, n as int),
+            !r ==> final(out)@ == old(out)@,
+    ))]
     pub(crate) fn read<M: Memory>(
         &self,
-        view: &Pages<'_, M>,
-        (column, v): (Column, NodeId),
+        store: &Store<M>,
+        column: u16,
+        n: u64,
         out: &mut [u8],
-    ) -> Result<bool, Error> {
-        let declared = self.find(column)?;
-        let (b, offset) = place(v.index());
-        let Some(cell) = cell_of(view, declared.blocks, b) else {
-            return Ok(false);
+    ) -> bool {
+        let Some(slot) = self.slot(store, column, n) else {
+            return false;
         };
-        let Some(rank) = block::rank(view, cell, offset) else {
-            return Ok(false);
-        };
-        block::read(view, cell, declared.width, rank, out);
-        Ok(true)
-    }
-
-    /// Calls `f` with each of `nodes` that has a value in `column`, and the value, in `nodes`
-    /// order, until it breaks. `nodes` are local. Reads a block's cell and bitmap once while it
-    /// keeps them, and decodes the block's values once it read enough of them.
-    pub(crate) fn read_each<M: Memory, B>(
-        &self,
-        view: &Pages<'_, M>,
-        (column, nodes): (Column, &[NodeId]),
-        f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-    ) -> Result<Option<B>, Error> {
-        let declared = self.find(column)?;
-        let mut kept = KeptBlocks::new(declared.width, nodes.len());
-        for &v in nodes {
-            if let ControlFlow::Break(found) =
-                kept.read(view, declared, place(v.index()), |value| f(v, value))
-            {
-                return Ok(Some(found));
-            }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n));
+        let e = self.entry_of(store, &slot);
+        if e == 0 {
+            return false;
         }
-        Ok(None)
-    }
-
-    /// Gives `v` the value `value` in `column`, checked. On error nothing changes.
-    pub(crate) fn set<M: Memory>(
-        &mut self,
-        lists: &mut PageStore<M>,
-        (column, v): (Column, NodeId),
-        value: &[u8],
-    ) -> Result<(), Error> {
-        let declared = self.find(column)?;
-        let width = declared.width;
-        lists.reserve(block::pages_per_block(width) + 2 * PAGES_PER_WRITE)?;
-        let (b, offset) = place(v.index());
-        let old = cell_of(&lists.pages(), declared.blocks, b);
-        let next = match reserved(block::set(lists, old, width, (offset, value))) {
-            Written::Cell(next) => next,
-            Written::Restore => {
-                let mut entries = block::entries(&lists.pages(), old, width);
-                entries.set(width, offset, value);
-                restore(lists, old, &entries, width)
-            }
-        };
-        self.write_cell(lists, (column, declared), b, next);
-        Ok(())
-    }
-
-    /// Clears `v`'s value in `column`; whether it had one. On error nothing changes.
-    pub(crate) fn clear<M: Memory>(
-        &mut self,
-        lists: &mut PageStore<M>,
-        (column, v): (Column, NodeId),
-    ) -> Result<bool, Error> {
-        let declared = self.find(column)?;
-        let width = declared.width;
-        let (b, offset) = place(v.index());
-        let old = cell_of(&lists.pages(), declared.blocks, b);
-        lists.reserve(block::pages_per_block(width) + 2 * PAGES_PER_WRITE)?;
-        let next = match reserved(block::clear(lists, old, width, offset)) {
-            Cleared::Absent => return Ok(false),
-            Cleared::Cell(next) => next,
-            Cleared::Restore => {
-                let mut entries = block::entries(&lists.pages(), old, width);
-                entries.remove(width, offset);
-                restore(lists, old, &entries, width)
-            }
-        };
-        self.write_cell(lists, (column, declared), b, next);
-        Ok(true)
-    }
-
-    /// Gives every node of `nodes` (ascending, local) the value `value` in `column`, checked:
-    /// each block stored once. All or nothing: the pages every block may take are reserved first.
-    pub(crate) fn fill<M: Memory>(
-        &mut self,
-        lists: &mut PageStore<M>,
-        column: Column,
-        (nodes, value): (&[NodeId], &[u8]),
-    ) -> Result<(), Error> {
-        let width = self.check(column, value)?;
-        let mut blocks: Vec<u32> = nodes.iter().map(|v| v.index() / BLOCK_NODES).collect();
-        blocks.dedup();
-        let count = u32::try_from(blocks.len()).map_err(|_| Error::AddressSpaceExhausted)?;
-        let per = block::pages_per_block(width) + 2 * PAGES_PER_WRITE;
-        lists.reserve(count.checked_mul(per).ok_or(Error::AddressSpaceExhausted)?)?;
-        for group in nodes.chunk_by(|a, b| a.index() / BLOCK_NODES == b.index() / BLOCK_NODES) {
-            let Some(first) = group.first() else {
-                continue;
-            };
-            let declared = self.find(column)?;
-            let b = first.index() / BLOCK_NODES;
-            let old = cell_of(&lists.pages(), declared.blocks, b);
-            let mut entries = block::entries(&lists.pages(), old, width);
-            for v in group {
-                entries.set(width, place(v.index()).1, value);
-            }
-            let next = restore(lists, old, &entries, width);
-            self.write_cell(lists, (column, declared), b, next);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost key = body_key(column as int, slot.block as int);
+            assert(self.body_ok(store.id(), column as int, slot.block as int));
         }
-        Ok(())
-    }
-
-    /// Writes block `b`'s cell and the column's block plane, within reserved pages.
-    fn write_cell<M: Memory>(
-        &mut self,
-        lists: &mut PageStore<M>,
-        (column, declared): (Column, Declared),
-        b: u32,
-        cell: Option<Cell>,
-    ) {
-        let blocks = reserved(values::write(
-            lists,
-            declared.blocks,
-            CELL,
-            b,
-            &Cell::encode(cell),
-        ));
-        self.set_blocks(lists, column, blocks);
-    }
-
-    /// Calls `f` with each node from `from` below `end` that has a value in `column` within
-    /// `within`, and the value, ascending, until it breaks. Skips the blocks whose smallest and
-    /// largest value leave them out.
-    pub(crate) fn visit<M: Memory, B>(
-        &self,
-        view: &Pages<'_, M>,
-        (column, from, end): (Column, u32, u32),
-        within: &Within<'_>,
-        f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-    ) -> Result<Option<B>, Error> {
-        let declared = self.find(column)?;
-        if within.is_empty() {
-            return Ok(None);
+        let at = e - e % 16;
+        let mut one = [0; 1];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.bodies.borrow().tracked_borrow(key)));
+        store.read_aside(at + slot.offset / 8, &mut one);
+        let [byte] = one;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(byte == self.body(column as int, slot.block as int)[slot.offset as int / 8]);
         }
-        let width = declared.width;
-        let span = (from / BLOCK_NODES, end.div_ceil(BLOCK_NODES));
-        let wanted = from..end;
-        Ok(visit_cells(view, declared.blocks, span, |b, cell| {
-            let overlap = within.overlap(&cell);
-            if overlap == Overlap::Nothing {
-                return ControlFlow::Continue(());
-            }
-            let base = b * BLOCK_NODES;
-            let found = block::visit(view, cell, width, &mut |offset, value| {
-                let index = base + u32::from(offset);
-                if wanted.contains(&index) && (overlap == Overlap::All || within.holds(value)) {
-                    f(NodeId::new(index), value)
-                } else {
-                    ControlFlow::Continue(())
-                }
-            });
-            found.map_or(ControlFlow::Continue(()), ControlFlow::Break)
-        }))
-    }
-
-    /// Releases up to `budget` of `column`'s blocks, lowest first; once none is left, the column
-    /// itself, and [`Progress::Done`]. Never allocates.
-    pub(crate) fn drop_step<M: Memory>(
-        &mut self,
-        lists: &mut PageStore<M>,
-        column: Column,
-        budget: NonZeroU32,
-    ) -> Result<Progress, Error> {
-        let declared = self.find(column)?;
-        let mut found = Vec::new();
-        let limit = usize::try_from(budget.get()).unwrap_or(usize::MAX);
-        visit_cells(
-            &lists.pages(),
-            declared.blocks,
-            (0, MAX_BLOCKS),
-            |b, cell| {
-                found.push((b, cell));
-                if found.len() >= limit {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
-            },
-        );
-        let Some(&(last, _)) = found.last() else {
-            values::release(lists, declared.blocks);
-            self.write_entry(lists, column, &[0; ENTRY_LEN]);
-            self.sorted.retain(|&(c, _)| c != column);
-            return Ok(Progress::Done);
-        };
-        for &(b, cell) in &found {
-            block::release(lists, Some(cell));
-            // The cell is stored, so zeroing it allocates nothing.
-            reserved(values::write(
-                lists,
-                declared.blocks,
-                CELL,
-                b,
-                &Cell::encode(None),
-            ));
+        if (byte >> (slot.offset % 8)) & 1 != 1 {
+            return false;
         }
-        let blocks = values::release_range(lists, declared.blocks, CELL, (0, last + 1));
-        self.set_blocks(lists, column, blocks);
-        Ok(Progress::Remaining)
-    }
-}
-
-#[cfg(test)]
-impl Columns {
-    /// Every extent the directory and the columns own, each block checked (test invariant
-    /// checks).
-    pub(crate) fn checked_extents<M: Memory>(
-        &self,
-        view: &Pages<'_, M>,
-    ) -> Vec<crate::store::page_store::Extent> {
-        let mut out = values::extents(view, self.directory);
-        for &(_, declared) in &self.sorted {
-            out.extend(values::extents(view, declared.blocks));
-            visit_cells(view, declared.blocks, (0, MAX_BLOCKS), |_, cell| {
-                out.extend(block::checked_extents(view, cell, declared.width));
-                ControlFlow::<()>::Continue(())
-            });
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(slot.offset * slot.width + slot.width <= 256 * slot.width) by (nonlinear_arith)
+                requires slot.offset < 256, slot.width <= 8;
+            assert(at == at_of(e));
         }
-        out
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.bodies.borrow().tracked_borrow(key)));
+        store.read_aside(at + BITMAP + slot.offset * slot.width, out);
+        true
     }
-}
-
-/// Stores `entries` as block storage in place of `old`'s, within reserved pages.
-fn restore<M: Memory>(
-    lists: &mut PageStore<M>,
-    old: Option<Cell>,
-    entries: &block::Entries,
-    width: Width,
-) -> Option<Cell> {
-    let next = reserved(block::store(lists, entries, width));
-    block::release(lists, old);
-    next
 }

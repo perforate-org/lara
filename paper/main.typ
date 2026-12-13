@@ -46,6 +46,6 @@ changes the cost by #change("add_nodes_1024_loop", "add_nodes_1024_batched").
 )
 
 #figure(
-  item("/crates/lara-graph/src/bucket/paged.rs", "struct Leaf", docs: true),
-  caption: [A leaf of the paged bucket.],
+  item("/crates/lara-graph/src/bucket.rs", "pub(crate) struct Head", docs: true),
+  caption: [A bucket's head.],
 )
