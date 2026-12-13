@@ -1,0 +1,227 @@
+//! Reading a run of targets where it lies, or through the buffer when the memory does not lend
+//! it: an array's whole, or a chunk a cursor spotted.
+
+#[cfg(verus_keep_ghost)]
+use super::*;
+use super::{BUFFER, Spot, TARGETS, Values, read_run};
+use crate::bucket::{Bucket, Tier};
+use crate::edge::NodeId;
+use crate::neighbors::Neighbors;
+use crate::store::memory::Memory;
+use crate::store::{Store, le};
+use alloc::vec::Vec;
+
+/// Calls `f` with each of the `spot.len` targets at `spot.at`, from where they lie if the
+/// memory lends them, else read into the buffer, noting each in `log`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+    requires
+        store.wf(),
+        old(buffer)@.len() == BUFFER,
+        store.owns(spot.at as int, 4 * spot.len),
+        4 * spot.len <= PAGE,
+        forall|t: NodeId| call_requires(*old(f), (t,)),
+    ensures
+        final(buffer)@.len() == BUFFER,
+        final(buffer)@.subrange(0, TARGETS as int) == old(buffer)@.subrange(0, TARGETS as int),
+        final(log)@ == old(log)@ + run_of(store, spot.at as int, spot.len as int),
+        forall|t: NodeId| call_requires(*final(f), (t,)),
+))]
+#[expect(
+    clippy::inline_always,
+    reason = "called from two readers; left to itself LLVM stops inlining it and the caller's closure, which costs about a fifth on 2- and 3-hop reads"
+)]
+#[inline(always)]
+pub(super) fn visit_spot<M: Memory>(
+    store: &Store<M>,
+    spot: Spot,
+    buffer: &mut Vec<u8>,
+    f: &mut impl FnMut(NodeId),
+) {
+    let lent = store.slice(spot.at, spot.len * 4);
+    if let Some(words) = lent {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_lent(store, spot.at as int, spot.len as int, words@);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(log));
+        visit_words(words, f);
+        return;
+    }
+    read_run(store, (spot.at, 0), spot.len, Values::Skip, buffer);
+    let words = le::slice(buffer.as_slice(), TARGETS, spot.len * 4);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_read_words(store, buffer@, spot.at as int, spot.len as int, words@);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(log));
+    visit_words(words, f);
+}
+
+/// Calls `f` with each node that `words` spell, four bytes each, noting each in `log`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+    requires
+        forall|t: NodeId| call_requires(*old(f), (t,)),
+    ensures
+        final(log)@ == old(log)@ + neighbors::words(words@),
+        forall|t: NodeId| call_requires(*final(f), (t,)),
+))]
+#[expect(
+    clippy::inline_always,
+    reason = "the per-target loop must take the caller's closure inline, as in visit_spot"
+)]
+#[inline(always)]
+fn visit_words(words: &[u8], f: &mut impl FnMut(NodeId)) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost log0 = log@;
+        let ghost mut i: int = 0;
+    }
+    let len = words.len();
+    let mut at = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        at <= len,
+        at == 4 * i,
+        len == words@.len(),
+        log@ == log0 + Seq::new(i as nat, |k: int| u32_of(words@.subrange(4 * k, 4 * k + 4))),
+        forall|t: NodeId| call_requires(*f, (t,)),
+    decreases len - at,
+    ))]
+    while len - at >= 4 {
+        let t = le::u32_at(words, at);
+        f(NodeId::new(t));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(window(words@, at as int, 4) =~= words@.subrange(4 * i, 4 * i + 4));
+            *log = Ghost(log@.push(t));
+            assert(Seq::new((i + 1) as nat, |k: int| u32_of(words@.subrange(4 * k, 4 * k + 4)))
+                =~= Seq::new(i as nat, |k: int| u32_of(words@.subrange(4 * k, 4 * k + 4))).push(t));
+            i = i + 1;
+        }
+        at += 4;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(i == len / 4) by (nonlinear_arith)
+            requires 4 * i <= len, len - 4 * i < 4, 0 <= i;
+        assert(Seq::new(i as nat, |k: int| u32_of(words@.subrange(4 * k, 4 * k + 4))) =~= neighbors::words(words@));
+    }
+}
+
+/// Appends the `spot.len` targets at `spot.at` to `out`, from where they lie if the memory lends
+/// them, else read into the buffer.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        store.wf(),
+        old(buffer)@.len() == BUFFER,
+        store.owns(spot.at as int, 4 * spot.len),
+        4 * spot.len <= PAGE,
+    ensures
+        final(buffer)@.len() == BUFFER,
+        final(buffer)@.subrange(0, TARGETS as int) == old(buffer)@.subrange(0, TARGETS as int),
+        final(out)@ == old(out)@ + run_of(store, spot.at as int, spot.len as int),
+))]
+#[inline]
+pub(super) fn append_spot<M: Memory>(
+    store: &Store<M>,
+    spot: Spot,
+    buffer: &mut Vec<u8>,
+    out: &mut Neighbors,
+) {
+    let lent = store.slice(spot.at, spot.len * 4);
+    if let Some(words) = lent {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_lent(store, spot.at as int, spot.len as int, words@);
+        }
+        out.append(words);
+        return;
+    }
+    read_run(store, (spot.at, 0), spot.len, Values::Skip, buffer);
+    let words = le::slice(buffer.as_slice(), TARGETS, spot.len * 4);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_read_words(store, buffer@, spot.at as int, spot.len as int, words@);
+    }
+    out.append(words);
+}
+
+/// Where an array's targets lie, with the buffer ready to read them there; none for a bucket
+/// of another tier, the buffer left as it was.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+    requires
+        store.wf(),
+        bucket.ok(store, node, width),
+    ensures
+        r is None ==> !(bucket.head_of().tier is Array) && final(buffer)@ == old(buffer)@,
+        r matches Some(s) ==> {
+            &&& final(buffer)@.len() == BUFFER
+            &&& store.owns(s.at as int, 4 * s.len)
+            &&& 4 * s.len <= PAGE
+            &&& targets(bucket.edges_in(store, width)) == run_of(store, s.at as int, s.len as int)
+        },
+))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(unused_variables, reason = "the store is the proof's")
+)]
+pub(super) fn array_spot<M: Memory>(
+    bucket: &Bucket,
+    store: &Store<M>,
+    buffer: &mut Vec<u8>,
+) -> Option<Spot> {
+    let Tier::Array { count, at, .. } = bucket.head.tier else {
+        return None;
+    };
+    if buffer.len() != BUFFER {
+        buffer.resize(BUFFER, 0);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_array_spot(store, node, *bucket, width);
+    }
+    Some(Spot {
+        at,
+        len: usize::from(count),
+    })
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// An array's targets are the run its head names, which fits in a page the graph owns.
+proof fn lemma_array_spot<M>(store: &Store<M>, node: int, bucket: Bucket, width: Width)
+    requires
+        store.wf(),
+        bucket.ok(store, node, width),
+        bucket.head_of().tier is Array,
+    ensures
+        bucket.head_of().tier matches Tier::Array { count, at, .. } && {
+            &&& store.owns(at as int, 4 * count)
+            &&& 4 * count <= PAGE
+            &&& targets(bucket.edges_in(store, width)) == run_of(store, at as int, count as int)
+        },
+{
+    bucket.lemma_model(store, node, width);
+    if let Tier::Array { count, at, .. } = bucket.head_of().tier {
+        let w = width.size() as int;
+        let n = count as int;
+        lemma_arrays(store, bucket.head_of(), w, n);
+        let edges = bucket.edges_in(store, width);
+        assert(edges == run_edges(store, arrays_of(bucket.head_of(), w), n, w));
+        assert(arrays_of(bucket.head_of(), w).0 == at);
+        assert(edges.len() == n);
+        assert forall|k: int| 0 <= k < n implies #[trigger] targets(edges)[k] == run_of(store, at as int, n)[k] by {
+            assert(edges[k].0 == run_of(store, at as int, n)[k]);
+        }
+        assert(targets(edges) =~= run_of(store, at as int, n));
+    }
+}
+
+} // verus!
