@@ -234,6 +234,7 @@ impl<M: Memory> Graph<M> {
         ensures
             held(&self.store, n, bucket_at(&self.store, self.heads@, n, i)),
             bucket_at(&self.store, self.heads@, n, i).place_of() == places(&self.store, n)[i],
+            bucket_at(&self.store, self.heads@, n, i).head_of() == self.heads@[n][i],
     {
         let heads = self.heads@;
         assert(node_ok(&self.store, &self.labels, heads, n));
@@ -361,9 +362,13 @@ impl<M: Memory> Graph<M> {
         decreases len - i,
         ))]
         while i < len {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                self.lemma_head_held(record, n, i as int);
+            if self.elsewhere(&record, i, &mut walk, direction) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_labeled_step(n, i as int, direction, seen, seen);
+                }
+                i += 1;
+                continue;
             }
             let Some(b) = record.nth_on(&self.store, i, &mut walk) else {
                 return;
@@ -375,23 +380,9 @@ impl<M: Memory> Graph<M> {
                 self.lemma_walked(node, n, j, b, direction, before);
             }
             if along(key.direction(), direction) && b.count() > 0 {
-                let label = key.label();
-                #[cfg(verus_keep_ghost_body)]
-                proof_with! {node: Ghost(n), model: Ghost(self.labels.width_of(label)),
-                edges: Ghost(self.adjacent(node, label, direction))}
-                let edges = LabelEdges {
-                    store: &self.store,
-                    buffer: &self.buffer,
-                    label,
-                    width: self.labels.width(label).len(),
-                    bucket: b,
-                    #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-                    node: erased!(Ghost),
-                    #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-                    model: erased!(Ghost),
-                    #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
-                    edges: erased!(Ghost),
-                };
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(direction));
+                let edges = self.found(key.label(), b);
                 out.push(edges);
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -409,6 +400,67 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_labeled_all(node, direction, seen);
+        }
+    }
+
+    /// The reader of `node`'s edges of `label` in `direction`, whose bucket is `b`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<NodeId>, Ghost(direction): Ghost<Direction>
+        requires
+            self.inv(),
+            b.ok(&self.store, node.number() as int, self.labels.width_of(label)),
+            b.edges_in(&self.store, self.labels.width_of(label)) == self.adjacent(node, label, direction),
+        ensures
+            r.wf(),
+            r.label_of() == label,
+            r.edges() == self.adjacent(node, label, direction),
+    ))]
+    fn found(&self, label: Label, b: Bucket) -> LabelEdges<'_, M> {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {node: Ghost(node.number() as int), model: Ghost(self.labels.width_of(label)),
+        edges: Ghost(self.adjacent(node, label, direction))}
+        LabelEdges {
+            store: &self.store,
+            buffer: &self.buffer,
+            label,
+            width: self.labels.width(label).len(),
+            bucket: b,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            node: erased!(Ghost),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            model: erased!(Ghost),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            edges: erased!(Ghost),
+        }
+    }
+
+    /// Whether `record`'s head `i`, read from the bytes `walk` keeps, is in another direction
+    /// than `direction`, so that its bucket is passed over undecoded; false when it is in
+    /// `direction` or the walk does not keep its bytes. The bucket there is held all the same.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+            record.read_from(&self.store),
+            record.lists_owned(&self.store),
+            old(walk).unstarted() || old(walk).on(&self.store, record.front()),
+            0 <= record.node_of() < self.heads@.len(),
+            i < record.count(),
+            record.count() == self.heads@[record.node_of()].len(),
+        ensures
+            final(walk).unstarted() || final(walk).on(&self.store, record.front()),
+            r ==> self.heads@[record.node_of()][i as int].spec_key().direction_of() != direction,
+            held(&self.store, record.node_of(), bucket_at(&self.store, self.heads@, record.node_of(), i as int)),
+            bucket_at(&self.store, self.heads@, record.node_of(), i as int).place_of()
+                == places(&self.store, record.node_of())[i as int],
+    ))]
+    #[inline]
+    fn elsewhere(&self, record: &Record, i: u32, walk: &mut Walk, direction: Direction) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_head_held(*record, record.node_of(), i as int);
+        }
+        match record.key_on(&self.store, i, walk) {
+            Some(key) => !along(key.direction(), direction),
+            None => false,
         }
     }
 }

@@ -4,7 +4,7 @@
 use super::*;
 use super::{
     Bucket, FULL, Head, KEPT, Key, List, Memory, Place, ShortHeads, Slot, Started, Store, Walk,
-    head_bytes, le, nth, peek_count, peek_key, peek_to, place_of, prefix, read_head, total,
+    head_bytes, key_in, le, nth, peek_count, peek_key, peek_to, place_of, prefix, read_head, total,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -89,6 +89,77 @@ impl Walk {
     ))]
     pub(super) const fn is_started(&self) -> bool {
         self.started.is_some()
+    }
+
+    /// The key of the list's `i`-th head, read from the bytes the walk keeps without decoding
+    /// the head, the walk moving past it; none when the walk is yet to start or keeps too few
+    /// bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(bytes): Ghost<Seq<u8>>, Ghost(named): Ghost<List>
+        requires
+            store.wf(),
+            named.named(bytes),
+            named.right(store),
+            old(self).on(store, bytes),
+        ensures
+            final(self).on(store, bytes),
+            r matches Some(k) ==> i < named.count
+                && forall|h: Head| #[trigger] named.held_at(store, i as int, h) ==> h.spec_key() == k,
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the store is the proof's")
+    )]
+    pub(super) fn key_at<M: Memory>(&mut self, store: &Store<M>, i: usize) -> Option<Key> {
+        let walk = self.started.as_ref()?;
+        let list = walk.list;
+        let len = walk.len;
+        let count = usize::from(list.count);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            list.lemma_named_same(named, bytes);
+            let ghost ext = list.ext(store);
+            list.class.lemma_valid();
+            store.lemma_bounded(list.base as int, size_of(list.class.id()) as int);
+        }
+        if i >= count || i >= len {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_offsets(ext, count as int, i as int, count as int);
+            lemma_offsets_sum(ext, count as int, 0, i as int);
+            lemma_offset_front(ext, count as int, i as int);
+            assert(count <= prefix_of(count as int));
+            assert(walk.bytes@.subrange(0, i as int) =~= ext.subrange(0, i as int));
+        }
+        let offset = if self.index == i {
+            self.offset
+        } else {
+            prefix(count) + total(walk.bytes.get(..i)?)
+        };
+        let size = *walk.bytes.get(i)?;
+        if offset + usize::from(size) > len {
+            return None;
+        }
+        let near = le::slice(&walk.bytes, offset, FULL);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let slot = Slot::Fit(size);
+            let written = list.head_at(store, i as int);
+            assert(size == ext[i as int]);
+            assert(offset == offset_in(ext, count as int, i as int));
+            assert(written =~= ext.subrange(offset as int, offset + size));
+            assert forall|k: int| 0 <= k < size implies #[trigger] near@[k] == ext[offset + k] by {}
+            assert(near@.subrange(0, size as int) =~= written.subrange(0, size as int));
+            assert forall|h: Head| #[trigger] list.held_at(store, i as int, h) implies h.written(slot, near@) by {
+                crate::bucket::lemma_fitted(h, slot);
+                h.lemma_prefix(slot, written, near@);
+            }
+        }
+        let key = key_in(near);
+        self.index = i + 1;
+        self.offset = offset + usize::from(size);
+        key
     }
 
     /// The bucket of the list's `i`-th head, `list` naming it if the walk is yet to start.

@@ -317,6 +317,56 @@ impl Record {
         found
     }
 
+    /// The key of the record's head `i`, if it is in a packed list whose bytes `walk` keeps:
+    /// read from those bytes, with no head decoded; none otherwise.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.read_from(store),
+            self.lists_owned(store),
+            i < self.count(),
+            old(walk).unstarted() || old(walk).on(store, self.front()),
+        ensures
+            final(walk).unstarted() || final(walk).on(store, self.front()),
+            r matches Some(k) ==> forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
+                && #[trigger] held(store, self.node_of(), b) ==> b.head_of().spec_key() == k,
+    ))]
+    #[inline]
+    pub(crate) fn key_on<M: Memory>(
+        &self,
+        store: &Store<M>,
+        i: u32,
+        walk: &mut Walk,
+    ) -> Option<Key> {
+        if !walk.is_started() || !self.is_packed() {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        let named = self.packed();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            self.lemma_read(store);
+            let ghost l = named.unwrap();
+            self.lemma_list_right(store, l);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.bytes@), Ghost(l));
+        let key = walk.key_at(store, usize::try_from(i).ok()?);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if let Some(k) = key {
+                let ext = l.ext(store);
+                lemma_offsets(ext, l.count as int, i as int, l.count as int);
+                super::super::lemma_entry_owned(store, self.bytes@, i as int);
+                assert forall|b: Bucket| b.place_of() == places(store, self.node_of())[i as int]
+                    && #[trigger] held(store, self.node_of(), b) implies b.head_of().spec_key() == k by {
+                    assert(l.held_at(store, i as int, b.head_of()));
+                }
+            }
+        }
+        key
+    }
+
     /// Whether the record names a packed list.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
