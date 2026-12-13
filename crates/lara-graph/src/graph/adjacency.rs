@@ -21,7 +21,7 @@ use crate::neighbors::Neighbors;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{_VERUS_VERIFIED_peeked, held, lemma_ranked, places};
-use crate::record::{Peek, Probe, peeked};
+use crate::record::{Need, Peek, Probe, peeked};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, u32_of, window};
@@ -45,6 +45,8 @@ mod labels;
 pub(super) enum Look {
     /// The head, an inline one in a short list: its bytes, its entry's size and its edge count.
     Inline([u8; FULL], u8, usize),
+    /// The head, an array's, when only the targets are needed: where they begin and how many.
+    Array(u64, u16),
     /// The bucket, if there is one, read the slow way.
     Found(Option<Bucket>),
 }
@@ -80,6 +82,8 @@ impl<M: Memory> Graph<M> {
                 &&& b.head_of().is_inline()
                 &&& count == b.head_of().count_spec()
             },
+            Look::Array(at, count) => has_key(heads, n, key)
+                && bucket_at(&self.store, heads, n, key_at(heads, n, key)).head_of().arrays(at, count),
         }
     }
 
@@ -112,11 +116,12 @@ impl<M: Memory> Graph<M> {
             self.inv(),
         ensures
             self.looked(node, key, r),
+            need is Bucket ==> !(r is Array),
     ))]
-    fn look(&self, node: NodeId, key: Key) -> Look {
+    fn look(&self, node: NodeId, key: Key, need: Need) -> Look {
         if cfg!(target_family = "wasm") {
             // On the Internet Computer, instructions count: decide where the head is read.
-            self.look_probed(node, key)
+            self.look_probed(node, key, need)
         } else {
             // Natively, memory waits count: hand the head over whole, deciding once it is here.
             self.look_glanced(node, key)
@@ -134,8 +139,9 @@ impl<M: Memory> Graph<M> {
             self.inv(),
         ensures
             self.looked(node, key, r),
+            need is Bucket ==> !(r is Array),
     ))]
-    fn look_probed(&self, node: NodeId, key: Key) -> Look {
+    fn look_probed(&self, node: NodeId, key: Key, need: Need) -> Look {
         let Some(record) = Record::read(&self.store, node.index()) else {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -154,9 +160,20 @@ impl<M: Memory> Graph<M> {
             record.lemma_heads(&self.store, &self.labels, heads[n]);
             lemma_ranked(&self.store, &self.labels, n, heads[n]);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(heads[n]));
-        let probe = record.probe(&self.store, key);
+        let quick = if let Need::Targets = need {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(heads[n]));
+            record.probe_two(&self.store, key)
+        } else {
+            Probe::Slow
+        };
+        let probe = if let Probe::Slow = quick {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(heads[n]));
+            record.probe(&self.store, key, need)
+        } else {
+            quick
+        };
         match probe {
             Probe::Inline(bytes, size, count) => {
                 #[cfg(verus_keep_ghost)]
@@ -169,6 +186,16 @@ impl<M: Memory> Graph<M> {
                     Bucket::lemma_of(places(&self.store, n)[j], heads[n][j]);
                 }
                 Look::Inline(bytes, size, count)
+            }
+            Probe::Array(at, count) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let j = choose|j: int| 0 <= j < heads[n].len() && #[trigger] heads[n][j].arrays(at, count)
+                        && heads[n][j].spec_key() == key;
+                    lemma_key_at(&self.store, &self.labels, heads, n, j);
+                    Bucket::lemma_of(places(&self.store, n)[j], heads[n][j]);
+                }
+                Look::Array(at, count)
             }
             Probe::Done(found) => {
                 #[cfg(verus_keep_ghost)]
@@ -200,6 +227,7 @@ impl<M: Memory> Graph<M> {
             self.inv(),
         ensures
             self.looked(node, key, r),
+            !(r is Array),
     ))]
     fn look_glanced(&self, node: NodeId, key: Key) -> Look {
         match self.glance(node, key) {
@@ -308,7 +336,7 @@ impl<M: Memory> Graph<M> {
         mut f: impl FnMut(NodeId),
     ) {
         let key = Key::new(label, direction);
-        let found = match self.look(node, key) {
+        let found = match self.look(node, key, Need::Targets) {
             #[cfg_attr(
                 not(verus_keep_ghost),
                 expect(unused_variables, reason = "the size is the proof's")
@@ -346,6 +374,19 @@ impl<M: Memory> Graph<M> {
                 proof! {
                     assert(e.take(count as int) =~= e);
                 }
+                return;
+            }
+            Look::Array(at, count) => {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost n = node.number() as int;
+                    let ghost (b, width) = self.lemma_array_look(node, label, direction);
+                }
+                let mut buffer = self.buffer.take();
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(n), Ghost(width), Ghost(b), Tracked(log));
+                read::visit_array(&self.store, at, count, &mut buffer, &mut f);
+                self.buffer.put(buffer);
                 return;
             }
             Look::Found(found) => found,
@@ -413,7 +454,7 @@ impl<M: Memory> Graph<M> {
         out: &mut Neighbors,
     ) {
         out.clear();
-        let look = self.look(node, Key::new(label, direction));
+        let look = self.look(node, Key::new(label, direction), Need::Targets);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(label), Ghost(direction));
         self.append_looked(look, out);
@@ -459,6 +500,19 @@ impl<M: Memory> Graph<M> {
                     }
                 }
                 out.append(words);
+                return;
+            }
+            Look::Array(at, count) => {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost n = node.number() as int;
+                    let ghost (b, width) = self.lemma_array_look(node, label, direction);
+                }
+                let mut buffer = self.buffer.take();
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(n), Ghost(width), Ghost(b));
+                read::append_array(&self.store, at, count, &mut buffer, out);
+                self.buffer.put(buffer);
                 return;
             }
             Look::Found(found) => found,
@@ -590,7 +644,7 @@ impl<M: Memory> Graph<M> {
     ) {
         let width = self.labels.width(label).len();
         let key = Key::new(label, direction);
-        let found = match self.look(node, key) {
+        let found = match self.look(node, key, Need::Bucket) {
             Look::Inline(bytes, size, count) => {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
@@ -638,6 +692,8 @@ impl<M: Memory> Graph<M> {
                 }
                 return;
             }
+            // A look for the bucket finds no array's head alone.
+            Look::Array(..) => None,
             Look::Found(found) => found,
         };
         if let Some(bucket) = found {
@@ -688,7 +744,7 @@ impl<M: Memory> Graph<M> {
     ) -> Option<B> {
         let width = self.labels.width(label).len();
         let key = Key::new(label, direction);
-        let found = match self.look(node, key) {
+        let found = match self.look(node, key, Need::Bucket) {
             Look::Inline(bytes, size, count) => {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
@@ -708,6 +764,8 @@ impl<M: Memory> Graph<M> {
                 );
                 return r;
             }
+            // A look for the bucket finds no array's head alone.
+            Look::Array(..) => None,
             Look::Found(found) => found,
         };
         if let Some(bucket) = found {
@@ -756,7 +814,7 @@ impl<M: Memory> Graph<M> {
     #[must_use]
     pub fn degree(&self, node: NodeId, label: Label, direction: Direction) -> u32 {
         let key = Key::new(label, direction);
-        let found = match self.look(node, key) {
+        let found = match self.look(node, key, Need::Targets) {
             #[cfg_attr(
                 not(verus_keep_ghost),
                 expect(unused_variables, reason = "the size is the proof's")
@@ -775,6 +833,18 @@ impl<M: Memory> Graph<M> {
                 proof_with!(Ghost(b.head_of()), Ghost(Slot::Fit(size)));
                 let count = peek_count(&bytes);
                 return count;
+            }
+            #[cfg_attr(
+                not(verus_keep_ghost),
+                expect(unused_variables, reason = "where the targets lie is the proof's")
+            )]
+            Look::Array(at, count) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let (b, width) = self.lemma_array_look(node, label, direction);
+                    read::lemma_array_count(&self.store, node.number() as int, width, b, at, count);
+                }
+                return u32::from(count);
             }
             Look::Found(found) => found,
         };
@@ -817,6 +887,31 @@ pub open spec fn ascending(nodes: Seq<u32>) -> bool {
 }
 
 impl<M: Memory> Graph<M> {
+    /// The bucket of node `n`'s edges of `key` and its width, which a look found an array's head
+    /// of: the bucket the graph holds, whose edges are the node's.
+    proof fn lemma_array_look(&self, node: NodeId, label: Label, direction: Direction) -> (r: (Bucket, Width))
+        requires
+            self.inv(),
+            has_key(self.heads@, node.number() as int, Key::of(label, direction)),
+        ensures
+            ({
+                let (heads, n, key) = (self.heads@, node.number() as int, Key::of(label, direction));
+                &&& r.0 == bucket_at(&self.store, heads, n, key_at(heads, n, key))
+                &&& r.0.ok(&self.store, n, r.1)
+                &&& r.0.edges_in(&self.store, r.1) == self.adjacent(node, label, direction)
+            }),
+    {
+        let (heads, n, key) = (self.heads@, node.number() as int, Key::of(label, direction));
+        self.lemma_bucket_of(n, key);
+        let j = key_at(heads, n, key);
+        let b = bucket_at(&self.store, heads, n, j);
+        let width = width_at(&self.labels, heads, n, j);
+        b.lemma_ok(&self.store, n, width);
+        Key::lemma_both(label, direction);
+        assert(width == self.labels.width_of(label));
+        (b, width)
+    }
+
     /// A quick look that found the head of node `node`'s edges of `label` in `direction`, an
     /// inline one, in `bytes`: the edges are the words after its name and the values after the
     /// room for them.

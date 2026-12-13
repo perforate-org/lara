@@ -8,6 +8,7 @@ use super::*;
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::graph::Graph;
 use crate::neighbors::Neighbors;
+use crate::record::Need;
 use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -184,7 +185,7 @@ impl<M: Memory> Graph<M> {
             let Some(&node) = nodes.get(j) else {
                 break;
             };
-            let look = self.look(node, key);
+            let look = self.look(node, key, Need::Targets);
             if matches!(hint, Prefetch::Hinted) {
                 self.hint_look(look);
             }
@@ -227,6 +228,7 @@ impl<M: Memory> Graph<M> {
     fn hint_look(&self, look: Look) {
         let at = match look {
             Look::Found(Some(bucket)) => bucket.edges_at(),
+            Look::Array(at, _) => Some(at),
             Look::Found(None) | Look::Inline(..) => None,
         };
         if let Some(at) = at {

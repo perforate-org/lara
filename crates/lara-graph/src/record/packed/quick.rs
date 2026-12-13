@@ -28,10 +28,22 @@ pub(crate) enum Peek {
 pub(crate) enum Probe {
     /// The key's head, an inline one: its bytes, its entry's size and its edge count.
     Inline([u8; FULL], u8, usize),
+    /// The key's head, an array's: where its targets begin and its edge count.
+    Array(u64, u16),
     /// The bucket of the key, if there is one.
     Done(Option<Bucket>),
     /// The quick way does not reach the head.
     Slow,
+}
+
+/// What a reader of a key's bucket needs of it.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) enum Need {
+    /// Only the targets and their count: an array's head may answer with where they lie.
+    Targets,
+    /// The bucket, or an inline head's bytes.
+    Bucket,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -56,6 +68,7 @@ pub(in crate::record) open spec fn probed_in<M>(store: &Store<M>, list: List, he
             && #[trigger] list.place_at(store, j).slot_of() == Slot::Fit(size)
             && heads[j].spec_key() == key && heads[j].fits(Slot::Fit(size)) && heads[j].written(Slot::Fit(size), bytes@)
             && heads[j].is_inline() && count == heads[j].count_spec(),
+        Probe::Array(a, c) => exists|j: int| 0 <= j < list.count && #[trigger] heads[j].arrays(a, c) && heads[j].spec_key() == key,
         Probe::Done(Some(b)) => exists|j: int| 0 <= j < list.count && b.place_of() == #[trigger] list.place_at(store, j)
             && b.head_of() == heads[j] && heads[j].spec_key() == key,
         Probe::Done(None) => forall|i: int| 0 <= i < list.count ==> #[trigger] heads[i].spec_key() != key,
@@ -82,6 +95,7 @@ pub(crate) open spec fn probe_found<M>(store: &Store<M>, node: int, heads: Seq<H
             && #[trigger] places(store, node)[j].slot_of() == Slot::Fit(size)
             && heads[j].spec_key() == key && heads[j].fits(Slot::Fit(size)) && heads[j].written(Slot::Fit(size), bytes@)
             && heads[j].is_inline() && count == heads[j].count_spec(),
+        Probe::Array(a, c) => exists|j: int| 0 <= j < heads.len() && #[trigger] heads[j].arrays(a, c) && heads[j].spec_key() == key,
         Probe::Done(Some(b)) => exists|j: int| 0 <= j < heads.len() && b.place_of() == #[trigger] places(store, node)[j]
             && b.head_of() == heads[j] && heads[j].spec_key() == key,
         Probe::Done(None) => forall|i: int| 0 <= i < heads.len() ==> #[trigger] heads[i].spec_key() != key,
@@ -188,12 +202,13 @@ pub(crate) fn peeked(bytes: &[u8; FULL], place: Place) -> Option<Bucket> {
         list.count <= HINTS,
     ensures
         probed_in(store, *list, heads, key, r),
+        need is Bucket ==> !(r is Array),
 ))]
 #[expect(
     clippy::as_conversions,
     reason = "an offset within a list is below a page"
 )]
-pub(super) fn probe_short<M: Memory>(store: &Store<M>, list: &List, key: Key) -> Probe {
+pub(super) fn probe_short<M: Memory>(store: &Store<M>, list: &List, key: Key, need: Need) -> Probe {
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(heads));
     let hit = short_hit(store, list, super::super::extent::rank(key));
@@ -221,6 +236,20 @@ pub(super) fn probe_short<M: Memory>(store: &Store<M>, list: &List, key: Key) ->
     let inline = crate::bucket::peek_inline(&bytes, size);
     if let Some(edges) = inline {
         return Probe::Inline(bytes, size, edges);
+    }
+    if let Need::Targets = need {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads[j as int]), Ghost(Slot::Fit(size)));
+        let array = crate::bucket::peek_array(&bytes);
+        if let Some((at, count)) = array {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let p = Probe::Array(at, count);
+                assert(p matches Probe::Array(a, c) && a == at && c == count);
+                assert(heads[j as int].arrays(at, count) && 0 <= j < list.count);
+            }
+            return Probe::Array(at, count);
+        }
     }
     let decoded = Head::decode(Slot::Fit(size), &bytes);
     #[cfg(verus_keep_ghost)]

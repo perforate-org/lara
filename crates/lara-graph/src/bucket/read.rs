@@ -69,7 +69,12 @@ mod spot;
 mod walk;
 
 #[cfg(verus_keep_ghost)]
+pub(crate) use spot::{
+    _VERUS_VERIFIED_append_array, _VERUS_VERIFIED_visit_array, lemma_array_count,
+};
+#[cfg(verus_keep_ghost)]
 use spot::{_VERUS_VERIFIED_array_spot, _VERUS_VERIFIED_sorted_array, _VERUS_VERIFIED_visit_spot};
+pub(crate) use spot::{append_array, visit_array};
 use spot::{append_spot, array_spot, sorted_array, visit_spot};
 
 /// Where a chunk's targets start in the read buffer, after a directory's entries.

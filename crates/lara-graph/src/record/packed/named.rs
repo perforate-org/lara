@@ -4,7 +4,7 @@ use super::super::Record;
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{
-    Bucket, Change, Entry, HINTS, Head, Key, LIST, Labels, List, Memory, Peek, Place, Probe,
+    Bucket, Change, Entry, HINTS, Head, Key, LIST, Labels, List, Memory, Need, Peek, Place, Probe,
     ShortHeads, Slot, Store, Walk, find, find_short, le, nth, peek_short, place_of, prefix,
     probe_short, seek, short_nth, splice,
 };
@@ -51,8 +51,9 @@ impl Record {
             ranked(store, self.node_of(), heads),
         ensures
             probe_found(store, self.node_of(), heads, key, r),
+            need is Bucket ==> !(r is Array),
     ))]
-    pub(crate) fn probe<M: Memory>(&self, store: &Store<M>, key: Key) -> Probe {
+    pub(crate) fn probe<M: Memory>(&self, store: &Store<M>, key: Key, need: Need) -> Probe {
         match self.packed() {
             Some(list) if usize::from(list.count) <= HINTS => {
                 #[cfg(verus_keep_ghost)]
@@ -61,7 +62,7 @@ impl Record {
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(heads));
-                let r = probe_short(store, &list, key);
+                let r = probe_short(store, &list, key, need);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let ps = places(store, self.node_of());

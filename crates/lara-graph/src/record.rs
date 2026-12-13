@@ -52,7 +52,7 @@ pub(crate) use packed::_VERUS_VERIFIED_peeked;
 #[cfg(verus_keep_ghost)]
 use packed::HINTS;
 pub(crate) use packed::Walk;
-pub(crate) use packed::{Peek, Probe, ShortHeads, peeked};
+pub(crate) use packed::{Need, Peek, Probe, ShortHeads, peeked};
 #[cfg(verus_keep_ghost)]
 pub(crate) use packed::{peek_found, probe_found};
 #[cfg(verus_keep_ghost)]
@@ -61,6 +61,7 @@ mod unmake;
 #[cfg(verus_keep_ghost)]
 pub(crate) use unmake::{unmade, unmade_as};
 mod tree;
+mod two;
 use tree::TREE;
 #[cfg(verus_keep_ghost)]
 use tree::{LEAVES, dir_bytes, dir_ok, in_tree, leaf_rank, start, tree_places};
