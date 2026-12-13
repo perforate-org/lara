@@ -1401,7 +1401,7 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             let ghost sb = self.store;
         }
-        self.insert_half(from, found_out, out, target, value);
+        self.insert_half((source, from), found_out, out, target, value);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost sc = self.store;
@@ -1416,13 +1416,13 @@ impl<M: Memory> Graph<M> {
                 assert(places(&self.store, tn) == places(&sb, tn));
                 to.lemma_read_kept(&self.store, &sb);
             }
-            self.insert_half(to, found_in, into, source, value);
+            self.insert_half((target, to), found_in, into, source, value);
         } else if !matches!(direction, Direction::Undirected) {
             let Some(again) = Record::read(&self.store, target.index()) else {
                 return Err(Error::Corrupt);
             };
             let found = self.find_key(&again, into);
-            self.insert_half(again, found, into, source, value);
+            self.insert_half((target, again), found, into, source, value);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1811,34 +1811,35 @@ impl<M: Memory> Graph<M> {
         Ok((found_out, found_in))
     }
 
-    /// Inserts one half of an edge: `other` into the bucket of `key` at `record`'s node, `found`
-    /// there or made.
+    /// Inserts one half of an edge: `other` into the bucket of `key` at node `at.0`, whose record
+    /// is `at.1`, `found` there or made.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             sound(&old(self).store, &old(self).labels, old(self).heads@),
             old(self).scratch.ready(),
             labeled(&old(self).labels, old(self).heads@),
             old(self).labels.used(key.label_of()),
-            record.read_from(&old(self).store),
-            found matches Some(b) ==> has_key(old(self).heads@, record.node_of(), key)
-                && b == bucket_at(&old(self).store, old(self).heads@, record.node_of(), key_at(old(self).heads@, record.node_of(), key))
+            at.1.read_from(&old(self).store),
+            at.1.node_of() == at.0.number(),
+            found matches Some(b) ==> has_key(old(self).heads@, at.1.node_of(), key)
+                && b == bucket_at(&old(self).store, old(self).heads@, at.1.node_of(), key_at(old(self).heads@, at.1.node_of(), key))
                 && b.roomy_in(&old(self).store),
-            found is None ==> !has_key(old(self).heads@, record.node_of(), key)
-                && room_of(old(self).store.record_bytes(record.node_of())) >= 1,
+            found is None ==> !has_key(old(self).heads@, at.1.node_of(), key)
+                && room_of(old(self).store.record_bytes(at.1.node_of())) >= 1,
             value@.len() == old(self).labels.width_of(key.label_of()).size(),
             old(self).store.spare() >= 9,
         ensures
-            final(self).put_half(old(self), record.node_of(), key, (other.number(), value@)),
+            final(self).put_half(old(self), at.1.node_of(), key, (other.number(), value@)),
             final(self).tally == old(self).tally,
             final(self).store.spare() + 9 >= old(self).store.spare(),
-            room_of(final(self).store.record_bytes(record.node_of())) + lacking(found)
-                >= room_of(old(self).store.record_bytes(record.node_of())),
-            found is Some ==> final(self).heads@[record.node_of()].len() == old(self).heads@[record.node_of()].len(),
+            room_of(final(self).store.record_bytes(at.1.node_of())) + lacking(found)
+                >= room_of(old(self).store.record_bytes(at.1.node_of())),
+            found is Some ==> final(self).heads@[at.1.node_of()].len() == old(self).heads@[at.1.node_of()].len(),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn insert_half(
         &mut self,
-        record: Record,
+        at: (NodeId, Record),
         found: Option<Bucket>,
         key: Key,
         other: NodeId,
@@ -1846,17 +1847,13 @@ impl<M: Memory> Graph<M> {
     ) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost n = record.node_of();
+            let ghost n = at.1.node_of();
             let ghost s0 = self.store;
             let ghost h0 = self.heads@;
-            assert(old(self).store == s0 && old(self).heads@ == h0);
-            record.lemma_node(&s0);
-            record.lemma_room(&s0);
+            at.1.lemma_node(&s0);
+            at.1.lemma_room(&s0);
             assert(node_ok(&s0, &self.labels, h0, n));
             self.labels.lemma_narrow(key.label_of());
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
             let ghost mut relaid = false;
         }
         let mut bucket = if let Some(b) = found {
@@ -1874,7 +1871,7 @@ impl<M: Memory> Graph<M> {
                     crate::bucket::lemma_fitted(b.head_of(), b.place_of().slot_of());
                     b.head_of().lemma_laid_full(b.place_of().slot_of(), width);
                 }
-                let mut record = record;
+                let mut record = at.1;
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(h0[n]), Ghost(j));
                 let wide = record.widen(&mut self.store, &self.labels, &b, size);
@@ -1898,12 +1895,8 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(h0[n]));
-            let made = record.make(&mut self.store, &self.labels, key, 1);
+            let made = at.1.make(&mut self.store, &self.labels, key, 1);
             let Some(b) = made else {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(false);
-                }
                 return;
             };
             #[cfg(verus_keep_ghost)]
@@ -1923,6 +1916,7 @@ impl<M: Memory> Graph<M> {
             let ghost width = width_at(&self.labels, h1, n, i);
             self.lemma_bucket_of(n, key);
         }
+        let edges_were = bucket.edges_at();
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(width));
         bucket.insert(&mut self.store, &mut self.scratch, other.index(), value);
@@ -1942,13 +1936,18 @@ impl<M: Memory> Graph<M> {
                 implies #[trigger] half(&self.store, &self.labels, self.heads@, o) == half(&s0, &self.labels, h0, o) by {
                 assert(half(&s1, &self.labels, h1, o) == half(&s0, &self.labels, h0, o));
             }
-            assert(self.columns == old(self).columns);
+            assert(forall|m: int| 0 <= m < h0.len() && m != n ==> #[trigger] places(&self.store, m) == places(&s0, m) && self.store.record_bytes(m) == s0.record_bytes(m));
+            Self::lemma_put_half(self, old(self), n, key, (other.number(), value@));
         }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(key), Ghost(*old(self)), Ghost((other.number(), value@)));
+        self.pair_heads(at.0, &bucket, edges_were);
     }
 }
 
 mod bulk;
 mod count;
+mod pair;
 #[cfg(verus_keep_ghost)]
 pub use adjacency::ascending;
 #[cfg(verus_keep_ghost)]

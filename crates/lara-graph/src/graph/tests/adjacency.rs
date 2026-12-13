@@ -172,3 +172,52 @@ fn common_neighbors_of_a_hub_and_small_nodes() {
         check_common(&g, &ins, (u, v), Direction::In);
     }
 }
+
+/// A node whose out- and in-edges of one valued label first share a packed list, an inline head
+/// there too wide for half the record, lays both heads in the record once each moves its edges
+/// out, and its edges read as before, through more inserts and removals.
+#[test]
+fn heads_of_a_list_of_two_move_into_the_record() {
+    let mut g = graph();
+    for _ in 0..16 {
+        g.add_node().unwrap();
+    }
+    let mut model = Model::new();
+    let add = |g: &mut Graph, model: &mut Model, u: u32, v: u32| {
+        g.add_edge_with(node(u), label(1), node(v), &[7_u8; 8])
+            .unwrap();
+        *model.entry((u, 1, v)).or_default() += 1;
+    };
+    add(&mut g, &mut model, 0, 1);
+    add(&mut g, &mut model, 2, 0);
+    for v in 3..9 {
+        add(&mut g, &mut model, 0, v);
+    }
+    for u in 9..15 {
+        add(&mut g, &mut model, u, 0);
+    }
+    let check = |g: &Graph, model: &Model| {
+        let (outs, ins) = ends(model);
+        for (m, direction) in [(&outs, Direction::Out), (&ins, Direction::In)] {
+            let mut want = m.get(&(0, 1)).cloned().unwrap_or_default();
+            want.sort_unstable();
+            let mut got = Vec::new();
+            g.sorted_neighbors(node(0), label(1), direction, &mut got);
+            let got: Vec<u32> = got.iter().map(|t| t.index()).collect();
+            assert_eq!(got, want, "{direction:?}");
+            let mut seen = Vec::new();
+            g.visit(node(0), label(1), direction, |t| seen.push(t.index()));
+            seen.sort_unstable();
+            assert_eq!(seen, want, "visit {direction:?}");
+        }
+    };
+    check(&g, &model);
+    add(&mut g, &mut model, 0, 15);
+    add(&mut g, &mut model, 15, 0);
+    check(&g, &model);
+    for (u, v) in [(0, 3), (9, 0), (0, 1), (2, 0)] {
+        assert!(g.remove_edge(node(u), label(1), node(v)));
+        model.remove(&(u, 1, v));
+    }
+    check(&g, &model);
+}
