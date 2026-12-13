@@ -291,7 +291,7 @@ impl<M: Memory> Graph<M> {
             let ghost before = *self;
             self.lemma_columns_held();
         }
-        let ensured = self.store.ensure(3);
+        let ensured = self.store.ensure(4);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_columns_moved(&before);

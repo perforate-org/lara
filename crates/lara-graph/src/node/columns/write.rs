@@ -1,19 +1,19 @@
 //! Declaring a column, and giving a node a value in one or taking it away: the pages leading to a
-//! block are taken aside and zeroed where none is yet, and a block's body when its first value
-//! comes; a body goes back when its last value goes.
+//! block are taken aside and zeroed where none is yet, and a block's head and values when its
+//! first value comes; they go back when its last value goes.
 
-use super::{BITMAP, CELLS, Columns, ENTRIES, Slot, number};
+use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, Slot, number};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, class_of, floor_at, index_key, table_key,
-    value_at,
+    value_at, values_as, values_key,
 };
 use crate::error::Error;
 use crate::node::aside::{self, Bit, Word};
 #[cfg(verus_keep_ghost)]
 use crate::node::aside::{aside_kept, bit_in, lemma_zeroed, u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
-use crate::store::le::{lemma_u64_zero_bytes, u64_of, window};
+use crate::store::le::{lemma_u64, lemma_u64_zero_bytes, u64_of, window};
 use crate::store::memory::Memory;
 use crate::store::{Class, Store, le};
 #[cfg(verus_keep_ghost)]
@@ -34,7 +34,7 @@ const EMPTY_BOUNDS: [u8; 16] = [
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const FARTHEST: u64 = 0x10_0000_0000_0000;
 
-/// Widens the bounds of the body at `at`, of values `width` wide, to take in `value`: the
+/// Widens the bounds of the head at `at`, of values `width` wide, to take in `value`: the
 /// floor comes down to it, or the ceiling up to it, where it lies outside them.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
@@ -44,7 +44,7 @@ const FARTHEST: u64 = 0x10_0000_0000_0000;
         old(span).start() == at,
         1 <= width <= 8,
         value@.len() == width,
-        32 + 258 * width <= old(span).bytes().len(),
+        40 + 2 * width <= old(span).bytes().len(),
         at < FARTHEST,
     ensures
         aside_kept(final(store), old(store)),
@@ -72,7 +72,7 @@ fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
         let ghost was = span.bytes();
         let ghost f = floor_at(w);
     }
-    let floor = at + BITMAP + 256 * width;
+    let floor = at + FLOOR;
     let mut room = [0; 16];
     let (bounds, _) = room.split_at_mut((2 * width) as usize);
     #[cfg(verus_keep_ghost)]
@@ -117,6 +117,67 @@ fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
                 assert(span.bytes().subrange(i, i + 1)[0] == span.bytes()[i]);
                 assert(lowered.subrange(i, i + 1)[0] == lowered[i]);
             }
+        }
+    }
+}
+
+/// Starts the head at `at` of a block of values `width` wide whose values' entry is `v`: no bit
+/// set, and bounds that the first value lowers and raises to itself.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
+    requires
+        old(store).wf(),
+        old(span).id() == old(store).id(),
+        old(span).start() == at,
+        1 <= width <= 8,
+        40 + 2 * width <= old(span).bytes().len(),
+        at < FARTHEST,
+    ensures
+        aside_kept(final(store), old(store)),
+        final(store).spare() == old(store).spare(),
+        final(span).id() == old(span).id(),
+        final(span).start() == at,
+        final(span).bytes().len() == old(span).bytes().len(),
+        u64_in(final(span).bytes(), 4) == v,
+        forall|y: int| 0 <= y < 256 ==> !#[trigger] bit_in(final(span).bytes(), y),
+))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "a width of at most 8; Verus has no `usize::try_from`"
+)]
+fn start_head<M: Memory>(store: &mut Store<M>, at: u64, width: u64, v: u64) {
+    let (_, empty) = EMPTY_BOUNDS.split_at((8 - width) as usize);
+    let (empty, _) = empty.split_at((2 * width) as usize);
+    let entry = le::u64_to(v);
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&mut *span));
+    store.write_aside(at + FLOOR, empty);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost bounded_only = span.bytes();
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&mut *span));
+    store.write_aside(at + BITMAP, &entry);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = span.bytes();
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&mut *span));
+    store.write_aside(at, &[0; 32]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let now = span.bytes();
+        lemma_written_inside(bounded_only, 32, entry@);
+        lemma_written_outside(was, 0, seq![0u8; 32], 32, 8);
+        assert(now.subrange(32, 40) =~= entry@);
+        lemma_u64();
+        lemma_written_inside(was, 0, seq![0u8; 32]);
+        assert forall|y: int| 0 <= y < 256 implies !#[trigger] bit_in(now, y) by {
+            assert(now.subrange(0, 32)[y / 8] == now[y / 8]);
+            lemma_clear(now, y);
         }
     }
 }
@@ -222,104 +283,101 @@ proof fn lemma_empty_bitmap(m: Seq<u8>, body: Seq<u8>)
     }
 }
 
-/// A body whose bytes before its bounds are as another's has the same bits and values.
-proof fn lemma_below_floor(now: Seq<u8>, was: Seq<u8>, w: int)
+/// A head whose bytes before its bounds are as another's has the same bits and values' entry.
+proof fn lemma_below_floor(now: Seq<u8>, was: Seq<u8>)
     requires
-        1 <= w <= 8,
-        32 + 256 * w <= was.len(),
+        40 <= was.len(),
         now.len() == was.len(),
-        forall|i: int| 0 <= i < floor_at(w) ==> #[trigger] now[i] == was[i],
+        forall|i: int| 0 <= i < 40 ==> #[trigger] now[i] == was[i],
     ensures
         forall|y: int| 0 <= y < 256 ==> #[trigger] bit_in(now, y) == bit_in(was, y),
-        forall|y: int| 0 <= y < 256 ==> #[trigger] now.subrange(value_at(w, y), value_at(w, y) + w)
-            == was.subrange(value_at(w, y), value_at(w, y) + w),
+        u64_in(now, 4) == u64_in(was, 4),
 {
     assert forall|y: int| 0 <= y < 256 implies #[trigger] bit_in(now, y) == bit_in(was, y) by {
         assert(now[y / 8] == was[y / 8]);
     }
-    assert forall|y: int| 0 <= y < 256 implies #[trigger] now.subrange(value_at(w, y), value_at(w, y) + w)
-        == was.subrange(value_at(w, y), value_at(w, y) + w) by {
-        assert(y * w + w <= 256 * w && 0 <= y * w) by (nonlinear_arith)
-            requires 0 <= y < 256, 1 <= w;
-        assert(now.subrange(value_at(w, y), value_at(w, y) + w) =~= was.subrange(value_at(w, y), value_at(w, y) + w));
-    }
+    assert(now.subrange(32, 40) =~= was.subrange(32, 40));
 }
 
-/// A body whose bitmap lost bits and whose other bytes stayed keeps its values between its
-/// bounds.
-proof fn lemma_bounded_kept(was: Seq<u8>, now: Seq<u8>, w: int)
+/// A head that lost bits and whose other bytes stayed keeps its values between its bounds.
+proof fn lemma_bounded_kept(was: Seq<u8>, now: Seq<u8>, vals: Seq<u8>, w: int)
     requires
         1 <= w <= 8,
-        32 + 258 * w <= was.len(),
+        40 + 2 * w <= was.len(),
         now.len() == was.len(),
-        bounded(was, w),
+        bounded(was, vals, w),
         forall|i: int| 32 <= i < now.len() ==> #[trigger] now[i] == was[i],
         forall|y: int| 0 <= y < 256 && #[trigger] bit_in(now, y) ==> bit_in(was, y),
     ensures
-        bounded(now, w),
+        bounded(now, vals, w),
+        u64_in(now, 4) == u64_in(was, 4),
 {
     let f = floor_at(w);
     assert(now.subrange(f, f + w) =~= was.subrange(f, f + w));
     assert(now.subrange(f + w, f + 2 * w) =~= was.subrange(f + w, f + 2 * w));
+    assert(now.subrange(32, 40) =~= was.subrange(32, 40));
     assert forall|y: int| 0 <= y < 256 && #[trigger] bit_in(now, y) implies {
-        &&& be_at(now, floor_at(w), w) <= be_at(now, value_at(w, y), w)
-        &&& be_at(now, value_at(w, y), w) <= be_at(now, floor_at(w) + w, w)
+        &&& be_at(now, floor_at(w), w) <= be_at(vals, value_at(w, y), w)
+        &&& be_at(vals, value_at(w, y), w) <= be_at(now, floor_at(w) + w, w)
     } by {
         assert(bit_in(was, y));
-        lemma_values_kept(now, was, w, y);
     }
 }
 
-/// A body given the value `v` at `x`, with its bounds widened to take it in, keeps each value
-/// its bitmap marks between them.
-proof fn lemma_bounded_set(was: Seq<u8>, now: Seq<u8>, w: int, x: int, v: Seq<u8>)
+/// A head given bit `x`, with its bounds widened to take in `v`, of values given `v` at `x`,
+/// keeps each value its bitmap marks between them.
+proof fn lemma_bounded_set(was: Seq<u8>, now: Seq<u8>, old_vals: Seq<u8>, vals: Seq<u8>, w: int, x: int, v: Seq<u8>)
     requires
         1 <= w <= 8,
         0 <= x < 256,
-        32 + 258 * w <= was.len(),
-        now.len() == was.len(),
-        bounded(was, w),
+        bounded(was, old_vals, w),
         forall|y: int| 0 <= y < 256 ==> #[trigger] bit_in(now, y) == (y == x || bit_in(was, y)),
-        forall|y: int| 0 <= y < 256 && y != x && bit_in(was, y) ==> #[trigger] now.subrange(value_at(w, y), value_at(w, y) + w)
-            == was.subrange(value_at(w, y), value_at(w, y) + w),
-        now.subrange(value_at(w, x), value_at(w, x) + w) == v,
+        forall|y: int| 0 <= y < 256 && y != x && bit_in(was, y) ==> #[trigger] vals.subrange(value_at(w, y), value_at(w, y) + w)
+            == old_vals.subrange(value_at(w, y), value_at(w, y) + w),
+        vals.subrange(value_at(w, x), value_at(w, x) + w) == v,
         be_at(now, floor_at(w), w) <= be_at(was, floor_at(w), w),
         be_at(now, floor_at(w), w) <= be(v),
         be_at(now, floor_at(w) + w, w) >= be_at(was, floor_at(w) + w, w),
         be_at(now, floor_at(w) + w, w) >= be(v),
     ensures
-        bounded(now, w),
+        bounded(now, vals, w),
 {
     assert forall|y: int| 0 <= y < 256 && #[trigger] bit_in(now, y) implies {
-        &&& be_at(now, floor_at(w), w) <= be_at(now, value_at(w, y), w)
-        &&& be_at(now, value_at(w, y), w) <= be_at(now, floor_at(w) + w, w)
+        &&& be_at(now, floor_at(w), w) <= be_at(vals, value_at(w, y), w)
+        &&& be_at(vals, value_at(w, y), w) <= be_at(now, floor_at(w) + w, w)
     } by {
         if y != x {
             assert(bit_in(was, y));
-            assert(now.subrange(value_at(w, y), value_at(w, y) + w) == was.subrange(value_at(w, y), value_at(w, y) + w));
+            assert(vals.subrange(value_at(w, y), value_at(w, y) + w) == old_vals.subrange(value_at(w, y), value_at(w, y) + w));
         }
     }
 }
 
-/// The value bytes of a body whose bitmap alone changed are as they were.
-proof fn lemma_values_kept(now: Seq<u8>, was: Seq<u8>, w: int, y: int)
+/// The keys of two blocks' heads and values differ unless they are one block's, and a head's key
+/// is never a values' key.
+proof fn lemma_keys_apart(c: int, x: int, c0: int, b: int)
     requires
-        1 <= w <= 8,
-        0 <= y < 256,
-        32 + 256 * w <= was.len(),
-        now.len() == was.len(),
-        forall|i: int| 32 <= i < now.len() ==> #[trigger] now[i] == was[i],
+        0 <= c < 65536,
+        0 <= c0 < 65536,
+        0 <= x < 0x8_0000,
+        0 <= b < 0x8_0000,
     ensures
-        now.subrange(value_at(w, y), value_at(w, y) + w) == was.subrange(value_at(w, y), value_at(w, y) + w),
+        (c != c0 || x != b) ==> body_key(c, x) != body_key(c0, b) && values_key(c, x) != values_key(c0, b),
+        body_key(c, x) != values_key(c0, b),
+        values_key(c, x) != body_key(c0, b),
 {
-    assert(y * w + w <= 256 * w) by (nonlinear_arith)
-        requires y < 256, w <= 8, w >= 1, y >= 0;
-    assert(now.subrange(value_at(w, y), value_at(w, y) + w) =~= was.subrange(value_at(w, y), value_at(w, y) + w));
+    assert(0 <= body_key(c, x) < 0x8_0000_0000 && 0 <= body_key(c0, b) < 0x8_0000_0000) by (nonlinear_arith)
+        requires 0 <= c < 65536, 0 <= c0 < 65536, 0 <= x < 0x8_0000, 0 <= b < 0x8_0000;
+    if c != c0 || x != b {
+        assert(body_key(c, x) != body_key(c0, b)) by (nonlinear_arith)
+            requires c != c0 || x != b, 0 <= x < 0x8_0000, 0 <= b < 0x8_0000;
+    }
 }
 
 impl Columns {
-    /// The columns are `before` with column `c0`'s entry for block `b` made `e`, its body, if
-    /// any, held where `e` says: they are held, with the same widths, pages and other values.
+    /// The columns are `before` with column `c0`'s entry for block `b` made `e`, its head and
+    /// values, if any, held where `e` and the head say: they are held, with the same widths,
+    /// pages and other values.
     proof fn lemma_entry_put(&self, before: &Self, id: Loc, c0: int, b: int, e: u64, page: Span)
         requires
             before.held(id),
@@ -333,15 +391,19 @@ impl Columns {
             page.bytes().len() == PAGE,
             forall|j: int| 0 <= j < 512 ==> #[trigger] u64_in(page.bytes(), j)
                 == if j == b % 512 { e } else { u64_in(before.pages@[table_key(c0, b / 512)].bytes(), j) },
-            forall|k: int| k != body_key(c0, b) ==> #[trigger] self.bodies@.contains_key(k) == before.bodies@.contains_key(k)
-                && self.bodies@[k] == before.bodies@[k],
+            forall|k: int| k != body_key(c0, b) && k != values_key(c0, b) ==> #[trigger] self.bodies@.contains_key(k)
+                == before.bodies@.contains_key(k) && self.bodies@[k] == before.bodies@[k],
             e != 0 ==> {
                 &&& before.width_of(c0) != 0
                 &&& self.bodies@.contains_key(body_key(c0, b))
                 &&& self.bodies@[body_key(c0, b)].id() == id
                 &&& self.bodies@[body_key(c0, b)].start() == at_of(e)
                 &&& body_as(e, before.width_of(c0) as int, self.body(c0, b))
-                &&& bounded(self.body(c0, b), before.width_of(c0) as int)
+                &&& self.bodies@.contains_key(values_key(c0, b))
+                &&& self.bodies@[values_key(c0, b)].id() == id
+                &&& self.bodies@[values_key(c0, b)].start() == at_of(self.vals_entry(c0, b))
+                &&& values_as(self.vals_entry(c0, b), before.width_of(c0) as int, self.vals(c0, b))
+                &&& bounded(self.body(c0, b), self.vals(c0, b), before.width_of(c0) as int)
             },
         ensures
             self.held(id),
@@ -380,8 +442,12 @@ impl Columns {
             assert(self.entry(c, q) == before.entry(c, q));
             assert(body_key(c, q) != key) by (nonlinear_arith)
                 requires c != c0 || q != b, 0 <= q < 0x8_0000, 0 <= b < 0x8_0000, key == 0x8_0000 * c0 + b;
+            lemma_keys_apart(c, q, c0, b);
             assert(self.bodies@.contains_key(body_key(c, q)) == before.bodies@.contains_key(body_key(c, q)));
             assert(self.body(c, q) == before.body(c, q));
+            assert(self.bodies@.contains_key(values_key(c, q)) == before.bodies@.contains_key(values_key(c, q)));
+            assert(self.bodies@[values_key(c, q)] == before.bodies@[values_key(c, q)]);
+            assert(self.vals(c, q) == before.vals(c, q));
         }
         assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.index_ok(id, c) by {
             assert(before.index_ok(id, c));
@@ -393,17 +459,17 @@ impl Columns {
             assert(before.body_ok(id, c, x));
             assert(self.entry(c, x) == if c == c0 && x == b { e } else { before.entry(c, x) });
             if c != c0 || x != b {
-                assert(body_key(c, x) != key) by (nonlinear_arith)
-                    requires c != c0 || x != b, 0 <= x < 0x8_0000, 0 <= b < 0x8_0000, key == 0x8_0000 * c0 + b;
+                lemma_keys_apart(c, x, c0, b);
                 assert(self.bodies@.contains_key(body_key(c, x)) == before.bodies@.contains_key(body_key(c, x)));
+                assert(self.bodies@.contains_key(values_key(c, x)) == before.bodies@.contains_key(values_key(c, x)));
             }
         }
     }
 
-    /// The columns are `before` but for the bytes of column `c0`'s body of block `b`, which
-    /// stays where it was, as long: they are held as `before` is, with the same widths, entries
-    /// and values but in that block.
-    proof fn lemma_body_changed(&self, before: &Self, id: Loc, c0: int, b: int, body: Span)
+    /// The columns are `before` but for the bytes of column `c0`'s head and values of block
+    /// `b`, which stay where they were, as long, the head naming the same values: they are held
+    /// as `before` is, with the same widths, entries and values but in that block.
+    proof fn lemma_body_changed(&self, before: &Self, id: Loc, c0: int, b: int, body: Span, vals: Span)
         requires
             before.held(id),
             0 <= c0 < 65536,
@@ -411,17 +477,23 @@ impl Columns {
             before.entry(c0, b) != 0,
             self.root == before.root,
             self.pages@ == before.pages@,
-            self.bodies@ == before.bodies@.insert(body_key(c0, b), body),
+            self.bodies@ == before.bodies@.insert(body_key(c0, b), body).insert(values_key(c0, b), vals),
             body.id() == before.bodies@[body_key(c0, b)].id(),
             body.start() == before.bodies@[body_key(c0, b)].start(),
             body.bytes().len() == before.body(c0, b).len(),
-            bounded(body.bytes(), before.width_of(c0) as int),
+            u64_in(body.bytes(), 4) == before.vals_entry(c0, b),
+            vals.id() == before.bodies@[values_key(c0, b)].id(),
+            vals.start() == before.bodies@[values_key(c0, b)].start(),
+            vals.bytes().len() == before.vals(c0, b).len(),
+            bounded(body.bytes(), vals.bytes(), before.width_of(c0) as int),
         ensures
             self.held(id),
             forall|c: int, x: int| #[trigger] self.entry(c, x) == before.entry(c, x),
             self.body(c0, b) == body.bytes(),
+            self.vals(c0, b) == vals.bytes(),
             self.kept_but(before, c0, b),
     {
+        lemma_keys_apart(c0, b, c0, b);
         assert forall|d: int| #[trigger] self.dir_id(d) == before.dir_id(d) by {}
         assert forall|c: int, k: int| #[trigger] self.cell(c, k) == before.cell(c, k) by {
             assert(self.dir_id(c / 256) == before.dir_id(c / 256));
@@ -438,9 +510,9 @@ impl Columns {
         assert forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x800_0000 && (c != c0 || m / 256 != b)
             implies #[trigger] self.value(c, m) == before.value(c, m) by {
             assert(self.entry(c, m / 256) == before.entry(c, m / 256));
-            assert(body_key(c, m / 256) != body_key(c0, b)) by (nonlinear_arith)
-                requires c != c0 || m / 256 != b, 0 <= m / 256 < 0x8_0000, 0 <= b < 0x8_0000;
+            lemma_keys_apart(c, m / 256, c0, b);
             assert(self.body(c, m / 256) == before.body(c, m / 256));
+            assert(self.vals(c, m / 256) == before.vals(c, m / 256));
         }
         assert forall|d: int| 0 <= d < 256 implies #[trigger] self.dir_ok(id, d) by {
             assert(before.dir_ok(id, d));
@@ -456,8 +528,7 @@ impl Columns {
             if c == c0 && x == b {
                 assert(before.body_ok(id, c0, b));
             } else {
-                assert(body_key(c, x) != body_key(c0, b)) by (nonlinear_arith)
-                    requires c != c0 || x != b, 0 <= x < 0x8_0000, 0 <= b < 0x8_0000;
+                lemma_keys_apart(c, x, c0, b);
             }
         }
     }
@@ -896,12 +967,12 @@ impl Columns {
         number
     }
 
-    /// The entry of `slot`'s block, whose table page is `table`: a body is taken, its bitmap
-    /// cleared, where none is.
+    /// The entry of `slot`'s block, whose table page is `table`: a head and values are taken,
+    /// the head's bitmap cleared, where none are.
     ///
     /// # Errors
     ///
-    /// [`Error::AddressSpaceExhausted`] when the body would lie farther than an entry reaches.
+    /// [`Error::AddressSpaceExhausted`] when either would lie farther than an entry reaches.
     /// Nothing changes then.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
         requires
@@ -910,21 +981,16 @@ impl Columns {
             old(self).at(slot, slot.column, n),
             table != 0,
             table == old(self).table_of(slot.column as int, slot.block as int / 512),
-            old(store).spare() >= 1,
+            old(store).spare() >= 2,
         ensures
             aside_kept(final(store), old(store)),
-            final(store).spare() + 1 >= old(store).spare(),
+            final(store).spare() + 2 >= old(store).spare(),
             final(self).wf(final(store)),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
             r matches Ok(e) ==> e != 0 && e == final(self).entry(slot.column as int, slot.block as int),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).index_of(c) == old(self).index_of(c),
     ))]
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "a width of at most 8; Verus has no `usize::try_from`"
-    )]
     fn ensure_body<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -954,17 +1020,31 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_same_parts(self, store);
-            assert(BITMAP + 258 * slot.width <= PAGE);
+            assert(FLOOR + 2 * slot.width <= PAGE && 256 * slot.width <= PAGE);
         }
-        let Some(class) = Class::fitting(BITMAP + 258 * slot.width) else {
+        let Some(head_class) = Class::fitting(FLOOR + 2 * slot.width) else {
             return Err(Error::AddressSpaceExhausted);
         };
+        let Some(values_class) = Class::fitting(256 * slot.width) else {
+            return Err(Error::AddressSpaceExhausted);
+        };
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(values)))]
+        let v_at = store.take_aside(values_class);
+        if v_at >= FARTHEST {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(values));
+            store.give_aside(values_class, v_at);
+            return Err(Error::AddressSpaceExhausted);
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(extent)))]
-        let at = store.take_aside(class);
+        let at = store.take_aside(head_class);
         if at >= FARTHEST {
             #[cfg(verus_keep_ghost)]
             proof_with!(Tracked(extent));
-            store.give_aside(class, at);
+            store.give_aside(head_class, at);
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(values));
+            store.give_aside(values_class, v_at);
             return Err(Error::AddressSpaceExhausted);
         }
         #[cfg(verus_keep_ghost)]
@@ -975,19 +1055,11 @@ impl Columns {
             let tracked mut page = self.pages.borrow_mut().tracked_remove(table_key(column, t));
             let ghost was = page.bytes();
         }
-        let (_, empty) = EMPTY_BOUNDS.split_at((8 - slot.width) as usize);
-        let (empty, _) = empty.split_at((2 * slot.width) as usize);
+        let v = v_at + u64::from(values_class.index());
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut extent));
-        store.write_aside(at + BITMAP + 256 * slot.width, empty);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost was_body = extent.bytes();
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&mut extent));
-        store.write_aside(at, &[0; 32]);
-        let e = at + u64::from(class.index());
+        start_head(store, at, slot.width, v);
+        let e = at + u64::from(head_class.index());
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut page));
         aside::put(
@@ -1000,16 +1072,19 @@ impl Columns {
         proof! {
             self.pages.borrow_mut().tracked_insert(table_key(column, t), page);
             self.bodies.borrow_mut().tracked_insert(body_key(column, b), extent);
-            class.lemma_valid();
-            assert(e % 16 == class.id() && e - e % 16 == at) by (nonlinear_arith)
-                requires at % 16 == 0, 0 <= class.id() <= 14, e == at + class.id();
-            lemma_written_inside(was_body, 0, seq![0u8; 32]);
+            self.bodies.borrow_mut().tracked_insert(values_key(column, b), values);
+            head_class.lemma_valid();
+            values_class.lemma_valid();
+            assert(e % 16 == head_class.id() && e - e % 16 == at) by (nonlinear_arith)
+                requires at % 16 == 0, 0 <= head_class.id() <= 14, e == at + head_class.id();
+            assert(v % 16 == values_class.id() && v - v % 16 == v_at) by (nonlinear_arith)
+                requires v_at % 16 == 0, 0 <= values_class.id() <= 14, v == v_at + values_class.id();
             assert(self.pages@ =~= before.pages@.insert(table_key(column, t), page));
-            assert forall|y: int| 0 <= y < 256 implies !#[trigger] bit_in(extent.bytes(), y) by {
-                assert(extent.bytes().subrange(0, 32)[y / 8] == extent.bytes()[y / 8]);
-                lemma_clear(extent.bytes(), y);
-            }
-            assert(bounded(extent.bytes(), slot.width as int));
+            lemma_keys_apart(column, b, column, b);
+            assert(self.body(column, b) == extent.bytes());
+            assert(self.vals(column, b) == values.bytes());
+            assert(self.vals_entry(column, b) == v);
+            assert(bounded(extent.bytes(), values.bytes(), slot.width as int));
             self.lemma_entry_put(&before, store.id(), column, b, e, page);
         }
         Ok(e)
@@ -1028,10 +1103,10 @@ impl Columns {
             n < 0x800_0000,
             old(self).width_of(column as int) != 0,
             value@.len() == old(self).width_of(column as int),
-            old(store).spare() >= 3,
+            old(store).spare() >= 4,
         ensures
             aside_kept(final(store), old(store)),
-            final(store).spare() + 3 >= old(store).spare(),
+            final(store).spare() + 4 >= old(store).spare(),
             final(self).wf(final(store)),
             final(self).kept_but(old(self), column as int, n as int / 256),
             r is Ok ==> forall|m: int| 0 <= m < 0x800_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
@@ -1062,44 +1137,47 @@ impl Columns {
             let ghost c0 = column as int;
             let ghost b = slot.block as int;
             let ghost key = body_key(c0, b);
+            let ghost vkey = values_key(c0, b);
             let ghost w = slot.width as int;
             let ghost x = slot.offset as int;
             assert(before.body_ok(store.id(), c0, b));
-            let tracked mut body = self.bodies.borrow_mut().tracked_remove(key);
-            let ghost orig = body.bytes();
+            lemma_keys_apart(c0, b, c0, b);
             assert(x * w + w <= 256 * w && x * w >= 0) by (nonlinear_arith)
                 requires 0 <= x < 256, 1 <= w <= 8;
         }
         let at = e - e % 16;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(c0), Ghost(b));
+        let v = self.values_of(store, at);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked mut body = self.bodies.borrow_mut().tracked_remove(key);
+            let tracked mut vals = self.bodies.borrow_mut().tracked_remove(vkey);
+            let ghost orig = body.bytes();
+            let ghost old_vals = vals.bytes();
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut body));
         widen(store, at, slot.width, value);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost was = body.bytes();
-            lemma_below_floor(was, orig, w);
+            lemma_below_floor(was, orig);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut body));
         aside::put_bit(store, at, slot.offset, Bit::Set);
         #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost marked = body.bytes();
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&mut body));
-        store.write_aside(at + BITMAP + slot.offset * slot.width, value);
+        proof_with!(Tracked(&mut vals));
+        store.write_aside(v - v % 16 + slot.offset * slot.width, value);
         #[cfg(verus_keep_ghost)]
         proof! {
             let now = body.bytes();
-            lemma_written_inside(marked, value_at(w, x), value@);
-            assert forall|y: int| 0 <= y < 256 implies #[trigger] bit_in(now, y) == bit_in(marked, y) by {
-                lemma_written_outside(marked, value_at(w, x), value@, y / 8, 1);
-                assert(now.subrange(y / 8, y / 8 + 1)[0] == now[y / 8]);
-                assert(marked.subrange(y / 8, y / 8 + 1)[0] == marked[y / 8]);
-            }
-            assert forall|y: int| 0 <= y < 256 && y != x && bit_in(orig, y) implies #[trigger] now.subrange(value_at(w, y), value_at(w, y) + w)
-                == orig.subrange(value_at(w, y), value_at(w, y) + w) by {
+            let nv = vals.bytes();
+            lemma_written_inside(old_vals, value_at(w, x), value@);
+            assert(now.subrange(32, 40) =~= was.subrange(32, 40));
+            assert forall|y: int| 0 <= y < 256 && y != x && bit_in(orig, y) implies #[trigger] nv.subrange(value_at(w, y), value_at(w, y) + w)
+                == old_vals.subrange(value_at(w, y), value_at(w, y) + w) by {
                 if y < x {
                     assert(y * w + w <= x * w) by (nonlinear_arith) requires y < x, w >= 1;
                 } else {
@@ -1107,20 +1185,17 @@ impl Columns {
                 }
                 assert(y * w + w <= 256 * w) by (nonlinear_arith) requires 0 <= y < 256, 1 <= w <= 8;
                 assert(y * w >= 0) by (nonlinear_arith) requires 0 <= y, w >= 1;
-                lemma_written_outside(marked, value_at(w, x), value@, value_at(w, y), w);
-                assert forall|i: int| 32 <= i < marked.len() implies #[trigger] marked[i] == was[i] by {}
-                lemma_values_kept(marked, was, w, y);
+                lemma_written_outside(old_vals, value_at(w, x), value@, value_at(w, y), w);
             }
             let f = floor_at(w);
-            lemma_written_outside(marked, value_at(w, x), value@, f, w);
-            lemma_written_outside(marked, value_at(w, x), value@, f + w, w);
-            assert(marked.subrange(f, f + w) =~= was.subrange(f, f + w));
-            assert(marked.subrange(f + w, f + 2 * w) =~= was.subrange(f + w, f + 2 * w));
-            assert(be(value@) == be_at(now, value_at(w, x), w));
-            lemma_bounded_set(orig, now, w, x, value@);
+            assert(now.subrange(f, f + w) =~= was.subrange(f, f + w));
+            assert(now.subrange(f + w, f + 2 * w) =~= was.subrange(f + w, f + 2 * w));
+            assert(be(value@) == be_at(nv, value_at(w, x), w));
+            lemma_bounded_set(orig, now, old_vals, nv, w, x, value@);
             self.bodies.borrow_mut().tracked_insert(key, body);
-            assert(self.bodies@ =~= before.bodies@.insert(key, body));
-            self.lemma_body_changed(&before, store.id(), c0, b, body);
+            self.bodies.borrow_mut().tracked_insert(vkey, vals);
+            assert(self.bodies@ =~= before.bodies@.insert(key, body).insert(vkey, vals));
+            self.lemma_body_changed(&before, store.id(), c0, b, body, vals);
             assert forall|m: int| 0 <= m < 0x800_0000 && m / 256 == n / 256 implies #[trigger] self.value(c0, m)
                 == if m == n { Some(value@) } else { before.value(c0, m) } by {
                 let y = m % 256;
@@ -1196,17 +1271,13 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof! {
             let now = body.bytes();
+            let vkey = values_key(c0, b);
+            lemma_keys_apart(c0, b, c0, b);
             assert forall|i: int| 32 <= i < now.len() implies #[trigger] now[i] == was[i] by {}
-            lemma_bounded_kept(was, now, w);
+            lemma_bounded_kept(was, now, before.vals(c0, b), w);
             self.bodies.borrow_mut().tracked_insert(key, body);
-            assert(self.bodies@ =~= before.bodies@.insert(key, body));
-            self.lemma_body_changed(&before, store.id(), c0, b, body);
-            assert forall|m: int| 0 <= m < 0x800_0000 && m / 256 == n / 256 implies #[trigger] self.value(c0, m)
-                == if m == n { None } else { before.value(c0, m) } by {
-                if m != n {
-                    lemma_values_kept(now, was, w, m % 256);
-                }
-            }
+            assert(self.bodies@ =~= before.bodies@.insert(key, body).insert(vkey, before.bodies@[vkey]));
+            self.lemma_body_changed(&before, store.id(), c0, b, body, before.bodies@[vkey]);
         }
         let mut bitmap = [0; 32];
         #[cfg(verus_keep_ghost)]
@@ -1228,8 +1299,8 @@ impl Columns {
         true
     }
 
-    /// Gives back the body of `slot`'s block, which holds no value, and clears its entry `e` in
-    /// its table page `table`.
+    /// Gives back the head and values of `slot`'s block, which holds no value, and clears its
+    /// entry `e` in its table page `table`.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(n): Ghost<u64>
         requires
             old(store).wf(),
@@ -1248,12 +1319,16 @@ impl Columns {
             forall|m: int| 0 <= m < 0x800_0000 && m / 256 == slot.block ==> #[trigger] final(self).value(slot.column as int, m)
                 == old(self).value(slot.column as int, m),
     ))]
-    #[expect(
-        clippy::unused_self,
-        reason = "the proofs take the pages' tokens from `self`"
-    )]
     fn give_back<M: Memory>(&mut self, store: &mut Store<M>, slot: &Slot, table: u32, e: u64) {
-        let Some(class) = class_in(e) else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.body_ok(store.id(), slot.column as int, slot.block as int));
+            lemma_keys_apart(slot.column as int, slot.block as int, slot.column as int, slot.block as int);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(slot.column as int), Ghost(slot.block as int));
+        let v = self.values_of(store, e - e % 16);
+        let (Some(class), Some(values_class)) = (class_in(e), class_in(v)) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(self.body_ok(store.id(), slot.column as int, slot.block as int));
@@ -1270,6 +1345,7 @@ impl Columns {
             assert(before.table_ok(store.id(), c0, t));
             let tracked mut page = self.pages.borrow_mut().tracked_remove(table_key(c0, t));
             let tracked body = self.bodies.borrow_mut().tracked_remove(body_key(c0, b));
+            let tracked vals = self.bodies.borrow_mut().tracked_remove(values_key(c0, b));
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut page));
@@ -1282,6 +1358,9 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(body));
         store.give_aside(class, e - e % 16);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(vals));
+        store.give_aside(values_class, v - v % 16);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.pages.borrow_mut().tracked_insert(table_key(c0, t), page);
