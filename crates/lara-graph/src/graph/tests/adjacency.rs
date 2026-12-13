@@ -2,6 +2,7 @@
 //! counts, and of the neighbours two nodes share; and threads that share a graph to read it.
 
 use super::*;
+use core::ops::ControlFlow;
 
 /// The labels of `u`'s edges in `direction` are those the model's ends `m` hold for it.
 pub(super) fn check_labels(g: &Graph, m: &Ends, u: u32, direction: Direction) {
@@ -27,11 +28,40 @@ pub(super) fn check_labels(g: &Graph, m: &Ends, u: u32, direction: Direction) {
         })
         .collect();
     assert_eq!(degrees, counts, "edge degrees {u} {direction:?}");
+    check_label_edges(g, u, direction, &want);
     for l in 0..kinds(m) {
         assert_eq!(
             g.has_edges(node(u), label(l), direction),
             want.contains(&label(l))
         );
+    }
+}
+
+/// One walk of `u`'s labels in `direction` finds `want` (ascending), and reads each label's
+/// edges as the reads by label do.
+fn check_label_edges(g: &Graph, u: u32, direction: Direction, want: &[Label]) {
+    let mut found = Vec::new();
+    g.label_edges(node(u), direction, &mut found);
+    let labels: Vec<Label> = found.iter().map(LabelEdges::label).collect();
+    assert_eq!(labels, want, "label edges {u} {direction:?}");
+    for edges in &found {
+        let l = edges.label();
+        assert_eq!(edges.count(), g.degree(node(u), l, direction));
+        let (mut got, mut alone) = (Vec::new(), Vec::new());
+        edges.visit(|t| got.push(t));
+        g.visit(node(u), l, direction, |t| alone.push(t));
+        assert_eq!(got, alone, "label edges visit {u} {l:?} {direction:?}");
+        let from = got.get(1).copied().unwrap_or(node(0));
+        let (mut got, mut alone) = (Vec::new(), Vec::new());
+        edges.visit_ascending::<()>(from, |t, v| {
+            got.push((t, v.to_vec()));
+            ControlFlow::Continue(())
+        });
+        g.visit_ascending::<()>(node(u), l, direction, from, |t, v| {
+            alone.push((t, v.to_vec()));
+            ControlFlow::Continue(())
+        });
+        assert_eq!(got, alone, "label edges ascending {u} {l:?} {direction:?}");
     }
 }
 

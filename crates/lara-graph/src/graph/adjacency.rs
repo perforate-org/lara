@@ -31,6 +31,10 @@ use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod by_label;
+pub use by_label::LabelEdges;
+#[cfg(verus_keep_ghost)]
+pub use by_label::labels_of;
 mod common;
 mod each;
 mod labels;

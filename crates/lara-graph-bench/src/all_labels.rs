@@ -1,5 +1,6 @@
 //! Reading each node's edges under every label on one direction: a visit per label that
-//! `edge_labels` lists. 1024 nodes with 8 labels of 4 out-edges each, or 1 label of 32.
+//! `edge_labels` lists, or through one walk of the labels (`label_edges`). 1024 nodes with 8
+//! labels of 4 out-edges each, or 1 label of 32.
 
 use crate::{Bench, graph, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
@@ -36,6 +37,32 @@ fn by_labels(labels: u16) -> BenchResult {
         }
         black_box(count);
     })
+}
+
+/// The same reads through one walk of each node's labels.
+fn by_walk(labels: u16) -> BenchResult {
+    let (g, all) = build(labels);
+    bench_fn(|| {
+        let mut count = 0u32;
+        let mut found = Vec::new();
+        for &v in &all {
+            g.label_edges(v, Direction::Out, &mut found);
+            for edges in &found {
+                edges.visit(|_| count += 1);
+            }
+        }
+        black_box(count);
+    })
+}
+
+#[bench(raw)]
+fn all_labels_walk_8() -> BenchResult {
+    by_walk(8)
+}
+
+#[bench(raw)]
+fn all_labels_walk_1() -> BenchResult {
+    by_walk(1)
 }
 
 #[bench(raw)]

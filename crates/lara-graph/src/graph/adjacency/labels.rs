@@ -420,7 +420,7 @@ impl<M: Memory> Graph<M> {
     ensures
         r == (a == b),
 ))]
-const fn along(a: Direction, b: Direction) -> bool {
+pub(super) const fn along(a: Direction, b: Direction) -> bool {
     matches!(
         (a, b),
         (Direction::Out, Direction::Out)
@@ -435,17 +435,17 @@ verus! {
 broadcast use crate::bucket::lemma_fitted;
 
 /// Whether node `n`'s bucket at `k` holds an edge.
-spec fn filled<M: Memory>(g: &Graph<M>, n: int, k: int) -> bool {
+pub(super) open spec fn filled<M: Memory>(g: &Graph<M>, n: int, k: int) -> bool {
     bucket_at(&g.store, g.heads@, n, k).edges_in(&g.store, width_at(&g.labels, g.heads@, n, k)).len() > 0
 }
 
 /// Whether one of node `n`'s first `i` buckets is of `label` in `direction` and holds an edge.
-spec fn labeled_before<M: Memory>(g: &Graph<M>, n: int, label: Label, direction: Direction, i: int) -> bool {
+pub(super) open spec fn labeled_before<M: Memory>(g: &Graph<M>, n: int, label: Label, direction: Direction, i: int) -> bool {
     exists|k: int| 0 <= k < i && #[trigger] g.heads@[n][k].spec_key() == Key::of(label, direction) && filled(g, n, k)
 }
 
 /// A value not in a list without duplicates leaves none when pushed.
-proof fn lemma_pushed_new<T>(before: Seq<T>, x: T)
+pub(super) proof fn lemma_pushed_new<T>(before: Seq<T>, x: T)
     requires
         before.no_duplicates(),
         !before.contains(x),
@@ -487,7 +487,7 @@ impl<M: Memory> Graph<M> {
 
     /// The labels of node `n`'s first `j + 1` buckets, `after`: those of its first `j`,
     /// `before`, and the label of bucket `j` if it is in `direction` and holds an edge.
-    proof fn lemma_labeled_step(&self, n: int, j: int, direction: Direction, before: Seq<Label>, after: Seq<Label>)
+    pub(super) proof fn lemma_labeled_step(&self, n: int, j: int, direction: Direction, before: Seq<Label>, after: Seq<Label>)
         requires
             self.inv(),
             0 <= n < self.heads@.len(),
@@ -639,7 +639,7 @@ impl<M: Memory> Graph<M> {
     }
 
     /// A node past the store's has no edges.
-    proof fn lemma_beyond(&self, node: NodeId)
+    pub(super) proof fn lemma_beyond(&self, node: NodeId)
         requires
             self.inv(),
             node.number() >= self.store.nodes(),
@@ -656,7 +656,7 @@ impl<M: Memory> Graph<M> {
 
     /// The labels of all of `node`'s buckets in `direction` that hold an edge are those of its
     /// edges in `direction`.
-    proof fn lemma_labeled_all(&self, node: NodeId, direction: Direction, out: Seq<Label>)
+    pub(super) proof fn lemma_labeled_all(&self, node: NodeId, direction: Direction, out: Seq<Label>)
         requires
             self.inv(),
             0 <= node.number() < self.heads@.len(),
