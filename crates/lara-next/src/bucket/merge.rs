@@ -124,7 +124,7 @@ pub(super) fn first_above(bytes: &[u8], sorted: usize, bound: u32) -> usize {
         forall|a: int| run.0 <= a < r ==> #[trigger] key_of(bytes@, a) <= bound,
         r < run.1 ==> key_of(bytes@, r as int) > bound,
 ))]
-fn above_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usize {
+pub(super) fn above_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usize {
     let (mut low, mut high) = run;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
