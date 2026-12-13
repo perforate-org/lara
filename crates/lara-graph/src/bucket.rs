@@ -42,7 +42,6 @@ mod merge;
 #[cfg(verus_keep_ghost)]
 mod model;
 pub(crate) mod read;
-pub(crate) use read::BUFFER;
 #[cfg(verus_keep_ghost)]
 pub use read::ascend::{kept, rising_from};
 #[cfg(verus_keep_ghost)]
