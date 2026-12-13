@@ -29,11 +29,13 @@ use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod each;
 mod labels;
 
 /// What a quick look at a node's bucket of a key found.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-enum Look {
+#[derive(Clone, Copy)]
+pub(super) enum Look {
     /// The head, an inline one in a short list: its bytes, its entry's size and its edge count.
     Inline([u8; FULL], u8, usize),
     /// The bucket, if there is one, read the slow way.
@@ -57,7 +59,7 @@ verus! {
 impl<M: Memory> Graph<M> {
     /// A quick look at node `node`'s bucket of `key` found what `look` says: the bucket, if
     /// there is one, or the bytes of its head, an inline one.
-    spec fn looked(&self, node: NodeId, key: Key, look: Look) -> bool {
+    pub(super) open spec fn looked(&self, node: NodeId, key: Key, look: Look) -> bool {
         let (heads, n) = (self.heads@, node.number() as int);
         match look {
             Look::Found(found) => {
@@ -404,8 +406,32 @@ impl<M: Memory> Graph<M> {
         out: &mut Neighbors,
     ) {
         out.clear();
-        let key = Key::new(label, direction);
-        let found = match self.look(node, key) {
+        let look = self.look(node, Key::new(label, direction));
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(label), Ghost(direction));
+        self.append_looked(look, out);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(Seq::<u32>::empty() + targets(self.adjacent(node, label, direction))
+                =~= targets(self.adjacent(node, label, direction)));
+        }
+    }
+
+    /// Appends to `out` the nodes at the other end of `node`'s edges of `relation`, a label and a
+    /// direction, from what a quick look at their bucket found.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<NodeId>, Ghost(label): Ghost<Label>, Ghost(direction): Ghost<Direction>
+        requires
+            self.inv(),
+            self.looked(node, Key::of(label, direction), look),
+        ensures
+            final(out)@ == old(out)@ + targets(self.adjacent(node, label, direction)),
+    ))]
+    pub(super) fn append_looked(&self, look: Look, out: &mut Neighbors) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost out0 = out@;
+        }
+        let found = match look {
             #[cfg_attr(
                 not(verus_keep_ghost),
                 expect(unused_variables, reason = "the size is the proof's")
@@ -419,7 +445,7 @@ impl<M: Memory> Graph<M> {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let e = self.adjacent(node, label, direction);
-                    assert(out@ + crate::neighbors::words(words@) =~= targets(e)) by {
+                    assert(crate::neighbors::words(words@) =~= targets(e)) by {
                         assert forall|k: int| 0 <= k < count implies #[trigger] crate::neighbors::words(words@)[k] == targets(e)[k] by {
                             assert(words@.subrange(4 * k, 4 * k + 4) =~= window(bytes@, 3 + 4 * k, 4));
                         }
@@ -444,14 +470,10 @@ impl<M: Memory> Graph<M> {
             proof_with!(Ghost(n), Ghost(width));
             read::neighbors(&bucket, &self.store, &mut buffer, out);
             self.buffer.put(buffer);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(Seq::<u32>::empty() + targets(bucket.edges_in(&self.store, width)) =~= targets(bucket.edges_in(&self.store, width)));
-            }
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(out@ =~= targets(Seq::empty()));
+                assert(out@ =~= out0 + targets(Seq::empty()));
             }
         }
     }

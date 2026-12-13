@@ -849,6 +849,16 @@ impl Bucket {
         }
     }
 
+    /// Where a read of the edges outside the head starts: an array's targets or a hub's top.
+    #[inline]
+    pub(crate) const fn edges_at(&self) -> Option<u64> {
+        match self.head.tier {
+            Tier::Array { at, .. } => Some(at),
+            Tier::Hub { directory, .. } => Some(directory),
+            Tier::Inline { .. } => None,
+        }
+    }
+
     /// The bytes a packed entry needs for the bucket to take `more` edges, when its place has
     /// too few: an inline head in a packed list grows before it spills.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>

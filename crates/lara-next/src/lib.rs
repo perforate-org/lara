@@ -130,4 +130,4 @@ pub use store::memory::Durable;
 pub use store::memory::FileMemory;
 #[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
 pub use store::memory::MmapMemory;
-pub use store::memory::{HeapMemory, Memory, PAGE_SIZE};
+pub use store::memory::{HeapMemory, Memory, PAGE_SIZE, Prefetch};
