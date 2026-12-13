@@ -15,7 +15,7 @@ use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, placed, u32_bytes, u32_of, window};
 use crate::store::memory::Memory;
-use crate::store::{PAGE, PageId, Store};
+use crate::store::{LABEL_LIST, LABEL_LIST_LEN, PAGE, PageId, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{Span, written};
 use alloc::vec;
@@ -57,6 +57,8 @@ const _: () = assert!(
         && HEAD == 1984
         && PAGE == 4096
         && PER_PAGE == 4096
+        && HEAD_AT == LABEL_LIST
+        && LIST == LABEL_LIST_LEN
 );
 
 /// The label table, held in the heap and written through.

@@ -362,3 +362,71 @@ fn remove_node_deletes_a_node_and_its_edges_in_one_call() {
     assert_eq!(g.remove_node(a), Err(Error::Deleted));
     assert_eq!(g.remove_node(NodeId::new(9)), Err(Error::UnknownNode));
 }
+
+/// A saved graph whose header names a label table page, a column and node pages, and a page id
+/// past every page it made.
+fn saved_with_pages() -> (HeapMemory, u64) {
+    let mut g = Graph::new();
+    g.add_nodes(300).unwrap();
+    g.declare_width(label(5000), Width::new(4).unwrap())
+        .unwrap();
+    let column = crate::Column::new(0);
+    g.declare_column(column, 8).unwrap();
+    g.set_node_value(NodeId::new(7), column, &[1; 8]).unwrap();
+    let memory = g.into_memory();
+    let mut minted = [0; 8];
+    memory.read(8, &mut minted);
+    (memory, u64::from_le_bytes(minted))
+}
+
+/// Opening `memory` is refused as corrupt, not read out of bounds.
+fn refused_as_corrupt(memory: HeapMemory) {
+    assert!(matches!(Graph::open(memory), Err(OpenError::Corrupt)));
+}
+
+#[test]
+fn open_accepts_the_page_lists_it_saved() {
+    let (memory, _) = saved_with_pages();
+    let g = Graph::open(memory).unwrap();
+    assert_eq!(g.node_count(), 300);
+}
+
+#[test]
+fn open_refuses_a_label_table_page_it_never_made() {
+    let (mut memory, minted) = saved_with_pages();
+    let mut list = [0; 64];
+    memory.read(4032, &mut list);
+    let taken = list
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .position(|id| *id != [0; 4])
+        .unwrap();
+    let at = 4032 + 4 * u64::try_from(taken).unwrap();
+    memory.write(at, &u32::try_from(minted).unwrap().to_le_bytes());
+    refused_as_corrupt(memory);
+}
+
+#[test]
+fn open_refuses_a_column_root_it_never_made() {
+    let (mut memory, minted) = saved_with_pages();
+    memory.write(8 + 8 * 38, &(minted * 4096).to_le_bytes());
+    refused_as_corrupt(memory);
+}
+
+#[test]
+fn open_refuses_a_node_table_or_page_it_never_made() {
+    let (memory, minted) = saved_with_pages();
+    let mut root = [0; 8];
+    memory.read(8 + 8 * 4, &mut root);
+    let root = u64::from_le_bytes(root);
+    let mut table = [0; 4];
+    memory.read(root * 4096, &mut table);
+    let table = u64::from(u32::from_le_bytes(table));
+    let past = u32::try_from(minted).unwrap().to_le_bytes();
+    for at in [root * 4096, table * 4096 + 4] {
+        let mut copy = memory.clone();
+        copy.write(at, &past);
+        refused_as_corrupt(copy);
+    }
+}

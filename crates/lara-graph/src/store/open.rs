@@ -1,18 +1,22 @@
 //! The cheap checks [`Store::open`](super::Store::open) makes before it reads a memory back.
 //!
-//! [`check`] refuses a memory whose header fields contradict each other or the memory's size. It
-//! promises nothing to the proofs, which rest on `open`'s precondition instead: it is there for
-//! unproved callers, so that a memory holding something else is refused rather than read out of
-//! bounds. Kani proves [`check_fields`] total: no header makes it panic or overflow, and what it
-//! accepts only reads inside the memory.
+//! [`check`] refuses a memory whose header fields contradict each other or the memory's size, or
+//! whose page lists that opening reads (the label table's pages, the node tables and the node
+//! pages they list) name a page the store never made. It promises nothing to the proofs, which
+//! rest on `open`'s precondition instead: it is there for unproved callers, so that a memory
+//! holding something else is refused rather than read out of bounds. It checks only what opening
+//! reads: what a later read of a damaged graph reaches is `open`'s precondition, or
+//! [`Store::open_checked`](super::Store::open_checked)'s to check. Kani proves [`check_fields`]
+//! total: no header makes it panic or overflow, and what it accepts only reads inside the memory.
 
 use super::bytes::Bytes;
-use super::header::{FIELDS, PAGE, field};
+use super::header::{FIELDS, GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, PAGE, field};
 use super::nodes::{FANOUT, MAX_NODES, PER_PAGE};
 use super::pages::MAX_PAGES;
 use super::slabs::SLAB_CLASSES;
 use crate::error::OpenError;
 use crate::store::memory::Memory;
+use alloc::vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -32,10 +36,6 @@ fn get(fields: &Fields, field: u64) -> u64 {
 
 /// What [`check_fields`] accepts: the root page and how many table and node pages it lists.
 #[derive(Debug)]
-#[cfg_attr(
-    not(kani),
-    expect(dead_code, reason = "the Kani proof reads what was accepted")
-)]
 struct Checked {
     minted: u64,
     root: u32,
@@ -61,10 +61,15 @@ fn check_fields(fields: &Fields, len: u64) -> Result<Checked, OpenError> {
     });
     let nodes = get(fields, field::NODES);
     let root = get(fields, field::NODE_ROOT);
-    let aside = get(fields, field::ASIDE_ROOT);
-    let aside_ok =
-        aside == 0 || ((1..minted).contains(&(aside / PAGE)) && aside.is_multiple_of(PAGE));
-    if !slabs_ok || !aside_ok || !(1..minted).contains(&root) || nodes > MAX_NODES {
+    // The roots of what the graph holds aside: 0, or the offset of a page.
+    let aside =
+        |at: u64| at == 0 || ((1..minted).contains(&(at / PAGE)) && at.is_multiple_of(PAGE));
+    let asides = [field::ASIDE_ROOT, field::COLUMN_ROOT];
+    if !slabs_ok
+        || !asides.iter().all(|&f| aside(get(fields, f)))
+        || !(1..minted).contains(&root)
+        || nodes > MAX_NODES
+    {
         return Err(OpenError::Corrupt);
     }
     let node_pages = nodes.div_ceil(PER_PAGE);
@@ -84,11 +89,63 @@ pub(super) fn check<M: Memory>(bytes: &Bytes<M>) -> Result<(), OpenError> {
     if len < PAGE {
         return Err(OpenError::NotAGraph);
     }
+    let mut raw = [0; 8 * 39];
+    bytes.peek(8, &mut raw);
     let mut fields: Fields = [0; 39];
-    for (at, value) in (8..).step_by(8).zip(fields.iter_mut()) {
-        *value = bytes.peek_u64(at);
+    for (value, word) in fields.iter_mut().zip(raw.as_chunks::<8>().0) {
+        *value = u64::from_le_bytes(*word);
     }
-    check_fields(&fields, len).map(|_| ())
+    let checked = check_fields(&fields, len)?;
+    check_lists(bytes, &checked)
+}
+
+/// The bytes of a node table page's list: [`FANOUT`] page ids.
+const TABLE_BYTES: usize = 4096;
+
+const _: () = assert!(FANOUT * 4 == PAGE && TABLE_BYTES == 4096);
+
+/// The page ids (`u32`) that `words` spell.
+fn page_ids(words: &[u8]) -> impl Iterator<Item = u64> + '_ {
+    words
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u64::from(u32::from_le_bytes(*word)))
+}
+
+/// Refuses `bytes` when a page list that opening reads names a page `checked` says the store
+/// never made: the label table's, which may list 0 for a page not taken, and the node tables
+/// and node pages, which list none.
+fn check_lists<M: Memory>(bytes: &Bytes<M>, checked: &Checked) -> Result<(), OpenError> {
+    let made = |id: u64| (1..checked.minted).contains(&id);
+    let mut labels = [0; LABEL_LIST_LEN];
+    bytes.peek(GRAPH_AREA + LABEL_LIST, &mut labels);
+    if !page_ids(&labels).all(|id| id == 0 || made(id)) {
+        return Err(OpenError::Corrupt);
+    }
+    // A table page's worth of ids, read at once.
+    let mut list = vec![0; TABLE_BYTES];
+    let tables = list
+        .get_mut(..usize::try_from(4 * checked.tables).map_err(|_| OpenError::Corrupt)?)
+        .ok_or(OpenError::Corrupt)?;
+    bytes.peek(u64::from(checked.root) * PAGE, tables);
+    let tables: vec::Vec<u64> = page_ids(tables).collect();
+    let mut left = checked.node_pages;
+    for table in tables {
+        if !made(table) {
+            return Err(OpenError::Corrupt);
+        }
+        let count = left.min(FANOUT);
+        left = left.saturating_sub(count);
+        let pages = list
+            .get_mut(..usize::try_from(4 * count).map_err(|_| OpenError::Corrupt)?)
+            .ok_or(OpenError::Corrupt)?;
+        bytes.peek(table * PAGE, pages);
+        if !page_ids(pages).all(made) {
+            return Err(OpenError::Corrupt);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(kani)]
