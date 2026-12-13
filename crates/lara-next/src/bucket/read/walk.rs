@@ -14,6 +14,25 @@ impl Cursor {
         }
     }
 
+    /// A cursor stays right when the buffer keeps what comes before the targets' area, where a
+    /// hub's directory's entries are.
+    pub(super) proof fn lemma_kept<M>(self, store: &Store<M>, node: int, width: Width, before: Seq<u8>, after: Seq<u8>)
+        requires
+            self.wf(store, node, width, before),
+            self.bucket.head_of().tier is Hub ==> ENTRY * self.leaves <= TARGETS,
+            after.len() == BUFFER,
+            after.subrange(0, TARGETS as int) == before.subrange(0, TARGETS as int),
+        ensures
+            self.wf(store, node, width, after),
+    {
+        if self.bucket.head_of().tier is Hub {
+            assert(after.subrange(0, ENTRY * self.leaves)
+                =~= after.subrange(0, TARGETS as int).subrange(0, ENTRY * self.leaves));
+            assert(before.subrange(0, ENTRY * self.leaves)
+                =~= before.subrange(0, TARGETS as int).subrange(0, ENTRY * self.leaves));
+        }
+    }
+
     /// A cursor through a hub reads a right hub: its directory is the hub's and lists the
     /// hub's leaves from where the cursor's directory starts, and those before the cursor and
     /// after it are the hub's too.

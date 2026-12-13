@@ -34,7 +34,7 @@ use super::merge::indices;
 #[cfg(verus_keep_ghost)]
 use super::model::{bucket_edges, bucket_ok};
 #[cfg(verus_keep_ghost)]
-use super::run::run_edges;
+use super::run::{run_edges, run_of};
 #[cfg(verus_keep_ghost)]
 use super::search::word_of;
 #[cfg(verus_keep_ghost)]
@@ -97,6 +97,17 @@ struct Chunk {
     len: usize,
     /// How many of them, from the first, ascend: all but a hub leaf's tail.
     sorted: usize,
+}
+
+/// Where the targets of the next chunk of an array's or a hub's edges lie, which
+/// [`Cursor::spot`] tells without reading them.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    /// The first target.
+    at: u64,
+    /// How many edges.
+    len: usize,
 }
 
 /// Where a read of a bucket's edges has got to.
@@ -288,6 +299,73 @@ spec fn extended(buf: Seq<u8>, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u
     &&& after.len() == done.len() + len
     &&& after.take(done.len() as int) == done
     &&& holds_part(buf, after.skip(done.len() as int), values)
+}
+
+/// The edges after `done`, `len` of them whose targets are the words from `at`, extend it to
+/// `after`.
+spec fn spotted<M>(store: &Store<M>, at: int, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u8>)>, len: int) -> bool {
+    &&& after.len() == done.len() + len
+    &&& after.take(done.len() as int) == done
+    &&& forall|k: int| 0 <= k < len ==> #[trigger] after.skip(done.len() as int)[k].0 == word_of(store, at + 4 * k)
+}
+
+/// The targets of `done` and then the `len` words from `at` are the targets of the edges a spot
+/// there extends `done` to.
+proof fn lemma_spotted<M>(store: &Store<M>, at: int, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u8>)>, len: int)
+    requires
+        0 <= len,
+        spotted(store, at, done, after, len),
+    ensures
+        targets(after) == targets(done) + run_of(store, at, len),
+{
+    let part = after.skip(done.len() as int);
+    assert(after =~= done + part);
+    assert(targets(part) =~= run_of(store, at, len)) by {
+        assert forall|k: int| 0 <= k < len implies #[trigger] targets(part)[k] == run_of(store, at, len)[k] by {
+            assert(part[k].0 == word_of(store, at + 4 * k));
+        }
+    }
+    assert(targets(after) =~= targets(done) + targets(part));
+}
+
+/// The `len` words a memory lent from `at` spell the targets there.
+proof fn lemma_lent<M>(store: &Store<M>, at: int, len: int, words: Seq<u8>)
+    requires
+        0 <= len,
+        0 <= at,
+        words == bytes_of(store.owned(), at as nat, (len * 4) as nat),
+    ensures
+        neighbors::words(words) == run_of(store, at, len),
+{
+    assert(words.len() / 4 == len) by (nonlinear_arith)
+        requires words.len() == len * 4;
+    assert forall|k: int| 0 <= k < len implies #[trigger] neighbors::words(words)[k] == run_of(store, at, len)[k] by {
+        assert(4 * k + 4 <= len * 4) by (nonlinear_arith)
+            requires k < len;
+        assert(words.subrange(4 * k, 4 * k + 4) =~= bytes_of(store.owned(), (at + 4 * k) as nat, 4));
+    }
+    assert(neighbors::words(words) =~= run_of(store, at, len));
+}
+
+/// The `len` words read from `at` into the buffer `buf` spell the targets there.
+proof fn lemma_read_words<M>(store: &Store<M>, buf: Seq<u8>, at: int, len: int, words: Seq<u8>)
+    requires
+        0 <= len <= 1024,
+        buf.len() == BUFFER,
+        words == window(buf, TARGETS as int, len * 4),
+        forall|k: int| 0 <= k < len ==> #[trigger] target_at(buf, k) == word_of(store, at + 4 * k),
+    ensures
+        neighbors::words(words) == run_of(store, at, len),
+{
+    assert(words.len() / 4 == len) by (nonlinear_arith)
+        requires words.len() == len * 4;
+    assert forall|k: int| 0 <= k < len implies #[trigger] neighbors::words(words)[k] == run_of(store, at, len)[k] by {
+        assert(4 * k + 4 <= len * 4) by (nonlinear_arith)
+            requires k < len;
+        assert(words.subrange(4 * k, 4 * k + 4) =~= buf.subrange(TARGETS + 4 * k, TARGETS + 4 * k + 4));
+        assert(target_at(buf, k) == word_of(store, at + 4 * k));
+    }
+    assert(neighbors::words(words) =~= run_of(store, at, len));
 }
 
 /// The targets of `done` and then of a chunk of `len` read from `buf` are the targets of the
@@ -640,6 +718,133 @@ fn read_run<M: Memory>(
     }
 }
 
+/// Calls `f` with each of the `spot.len` targets at `spot.at`, from where they lie if the
+/// memory lends them, else read into the buffer, noting each in `log`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+    requires
+        store.wf(),
+        old(buffer)@.len() == BUFFER,
+        store.owns(spot.at as int, 4 * spot.len),
+        4 * spot.len <= PAGE,
+        forall|t: NodeId| call_requires(*old(f), (t,)),
+    ensures
+        final(buffer)@.len() == BUFFER,
+        final(buffer)@.subrange(0, TARGETS as int) == old(buffer)@.subrange(0, TARGETS as int),
+        final(log)@ == old(log)@ + run_of(store, spot.at as int, spot.len as int),
+        forall|t: NodeId| call_requires(*final(f), (t,)),
+))]
+#[inline]
+fn visit_spot<M: Memory>(
+    store: &Store<M>,
+    spot: Spot,
+    buffer: &mut Vec<u8>,
+    f: &mut impl FnMut(NodeId),
+) {
+    let lent = store.slice(spot.at, spot.len * 4);
+    if let Some(words) = lent {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_lent(store, spot.at as int, spot.len as int, words@);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(log));
+        visit_words(words, f);
+        return;
+    }
+    read_run(store, (spot.at, 0), spot.len, Values::Skip, buffer);
+    let words = le::slice(buffer.as_slice(), TARGETS, spot.len * 4);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_read_words(store, buffer@, spot.at as int, spot.len as int, words@);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(log));
+    visit_words(words, f);
+}
+
+/// Calls `f` with each node that `words` spell, four bytes each, noting each in `log`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+    requires
+        forall|t: NodeId| call_requires(*old(f), (t,)),
+    ensures
+        final(log)@ == old(log)@ + neighbors::words(words@),
+        forall|t: NodeId| call_requires(*final(f), (t,)),
+))]
+#[inline]
+fn visit_words(words: &[u8], f: &mut impl FnMut(NodeId)) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost log0 = log@;
+        let ghost mut i: int = 0;
+    }
+    let len = words.len();
+    let mut at = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        at <= len,
+        at == 4 * i,
+        len == words@.len(),
+        log@ == log0 + Seq::new(i as nat, |k: int| u32_of(words@.subrange(4 * k, 4 * k + 4))),
+        forall|t: NodeId| call_requires(*f, (t,)),
+    decreases len - at,
+    ))]
+    while len - at >= 4 {
+        let t = le::u32_at(words, at);
+        f(NodeId::new(t));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(window(words@, at as int, 4) =~= words@.subrange(4 * i, 4 * i + 4));
+            *log = Ghost(log@.push(t));
+            assert(Seq::new((i + 1) as nat, |k: int| u32_of(words@.subrange(4 * k, 4 * k + 4)))
+                =~= Seq::new(i as nat, |k: int| u32_of(words@.subrange(4 * k, 4 * k + 4))).push(t));
+            i = i + 1;
+        }
+        at += 4;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(i == len / 4) by (nonlinear_arith)
+            requires 4 * i <= len, len - 4 * i < 4, 0 <= i;
+        assert(Seq::new(i as nat, |k: int| u32_of(words@.subrange(4 * k, 4 * k + 4))) =~= neighbors::words(words@));
+    }
+}
+
+/// Appends the `spot.len` targets at `spot.at` to `out`, from where they lie if the memory lends
+/// them, else read into the buffer.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        store.wf(),
+        old(buffer)@.len() == BUFFER,
+        store.owns(spot.at as int, 4 * spot.len),
+        4 * spot.len <= PAGE,
+    ensures
+        final(buffer)@.len() == BUFFER,
+        final(buffer)@.subrange(0, TARGETS as int) == old(buffer)@.subrange(0, TARGETS as int),
+        final(out)@ == old(out)@ + run_of(store, spot.at as int, spot.len as int),
+))]
+#[inline]
+fn append_spot<M: Memory>(store: &Store<M>, spot: Spot, buffer: &mut Vec<u8>, out: &mut Neighbors) {
+    let lent = store.slice(spot.at, spot.len * 4);
+    if let Some(words) = lent {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_lent(store, spot.at as int, spot.len as int, words@);
+        }
+        out.append(words);
+        return;
+    }
+    read_run(store, (spot.at, 0), spot.len, Values::Skip, buffer);
+    let words = le::slice(buffer.as_slice(), TARGETS, spot.len * 4);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_read_words(store, buffer@, spot.at as int, spot.len as int, words@);
+    }
+    out.append(words);
+}
+
 /// Calls `f` with each target, in storage order, noting each in `log`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
@@ -665,6 +870,47 @@ pub(crate) fn visit<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(width));
     let mut cursor = Cursor::new(*bucket, store, buffer);
+    if !matches!(bucket.head.tier, Tier::Inline { .. }) {
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            cursor.wf(store, node, width, buffer@),
+            cursor.bucket == *bucket,
+            !(bucket.head_of().tier is Inline),
+            log@ == log0 + targets(cursor.done(store, width)),
+            forall|t: NodeId| call_requires(*f, (t,)),
+        ensures
+            log@ == log0 + targets(bucket_edges(store, *bucket, width)),
+            forall|t: NodeId| call_requires(*f, (t,)),
+        decreases cursor.left(store),
+        ))]
+        loop {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost done = cursor.done(store, width);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(width));
+            let next = cursor.spot(store, buffer);
+            let Some(spot) = next else {
+                break;
+            };
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = buffer@;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(log));
+            visit_spot(store, spot, buffer, f);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                cursor.lemma_kept(store, node, width, before, buffer@);
+                lemma_spotted(store, spot.at as int, done, cursor.done(store, width), spot.len as int);
+                assert(log0 + targets(done) + run_of(store, spot.at as int, spot.len as int)
+                    =~= log0 + targets(cursor.done(store, width)));
+            }
+        }
+        return;
+    }
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, width, buffer@),
@@ -740,6 +986,43 @@ pub(crate) fn neighbors<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(width));
     let mut cursor = Cursor::new(*bucket, store, buffer);
+    if !matches!(bucket.head.tier, Tier::Inline { .. }) {
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            cursor.wf(store, node, width, buffer@),
+            cursor.bucket == *bucket,
+            !(bucket.head_of().tier is Inline),
+            out@ == out0 + targets(cursor.done(store, width)),
+        ensures
+            out@ == out0 + targets(bucket_edges(store, *bucket, width)),
+        decreases cursor.left(store),
+        ))]
+        loop {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost done = cursor.done(store, width);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(node), Ghost(width));
+            let next = cursor.spot(store, buffer);
+            let Some(spot) = next else {
+                break;
+            };
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = buffer@;
+            }
+            append_spot(store, spot, buffer, out);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                cursor.lemma_kept(store, node, width, before, buffer@);
+                lemma_spotted(store, spot.at as int, done, cursor.done(store, width), spot.len as int);
+                assert(out0 + targets(done) + run_of(store, spot.at as int, spot.len as int)
+                    =~= out0 + targets(cursor.done(store, width)));
+            }
+        }
+        return;
+    }
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, width, buffer@),
