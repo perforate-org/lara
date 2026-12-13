@@ -186,6 +186,7 @@ mod proofs {
     /// No header makes [`check_fields`] panic or overflow, and what it accepts lists table pages
     /// within the root pages and node pages within the table pages.
     #[kani::proof]
+    #[kani::unwind(33)]
     fn check_is_total_and_bounded() {
         let fields: Fields = kani::any();
         let len: u64 = kani::any();
