@@ -1310,7 +1310,7 @@ fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, f: &mut impl FnMut(
             assert(width * (i + 1) == width * i + width) by (nonlinear_arith);
         }
         let (word, rest) = targets.split_at(4);
-        let (value, others) = values.split_at(width);
+        let (value, others) = le::split(values, width);
         let t = le::u32_at(word, 0);
         f(NodeId::new(t), value);
         #[cfg(verus_keep_ghost)]
