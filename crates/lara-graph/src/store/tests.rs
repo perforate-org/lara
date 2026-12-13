@@ -166,27 +166,32 @@ fn freed_extents_are_taken_again_before_new_ones() {
     assert_ne!(a, b);
 }
 
-#[test]
-fn pages_a_class_frees_whole_serve_other_classes() {
+/// Takes 17 pages' worth of `size`-byte extents, or more for at least 66 of them (the slabs
+/// sweep after 64 frees), reopening the store with `reopen` once they are
+/// taken, gives back all but one, and checks that the freed pages serve page takes without the
+/// memory growing, and survive a checked reopen.
+fn frees_whole_pages(size: u64, reopen: fn(HeapMemory) -> Store<HeapMemory>) {
     let mut store = Store::format(HeapMemory::new()).unwrap();
-    let small = Class::fitting(16).unwrap();
-    let per = usize::try_from(PAGE / 16).unwrap();
+    let class = Class::fitting(size).unwrap();
+    let per = usize::try_from(PAGE / size).unwrap();
+    let pages = 17.max(66_usize.div_ceil(per));
     let mut taken = Vec::new();
-    for _ in 0..17 * per {
+    for _ in 0..pages * per {
         store.ensure(1).unwrap();
-        taken.push(store.take(small));
+        taken.push(store.take(class));
     }
+    let mut store = reopen(store.into_memory());
     // Kept: one extent pins its page, which stays with the class.
-    let kept = taken.swap_remove(5 * per + 3);
+    let kept = taken.swap_remove(5 * per + 1);
     for offset in taken {
-        store.give(small, offset);
+        store.give(class, offset);
     }
     let page = Class::fitting(PAGE).unwrap();
     // The pages the memory has spare already, none of them the class's.
     while store.has_spare() {
         store.take(page);
     }
-    let size = store.bytes.len();
+    let len = store.bytes.len();
     for _ in 0..16 {
         store.ensure(1).unwrap();
         let p = store.take(page);
@@ -194,14 +199,41 @@ fn pages_a_class_frees_whole_serve_other_classes() {
     }
     assert_eq!(
         store.bytes.len(),
-        size,
+        len,
         "the freed pages served without growing"
     );
-    assert!(!store.has_spare());
-    let memory = store.into_memory();
-    let mut store = Store::open_checked(memory).unwrap();
+    let mut store = Store::open_checked(store.into_memory()).unwrap();
     store.ensure(1).unwrap();
-    assert_ne!(store.take(small), kept);
+    assert_ne!(store.take(class), kept);
+}
+
+/// Opens a store the way its user does, trusting what it saved.
+fn trusted(memory: HeapMemory) -> Store<HeapMemory> {
+    Store::open(memory).unwrap()
+}
+
+/// Opens a store checking all it reads.
+fn checked(memory: HeapMemory) -> Store<HeapMemory> {
+    Store::open_checked(memory).unwrap()
+}
+
+#[test]
+fn pages_a_class_frees_whole_serve_other_classes() {
+    frees_whole_pages(16, trusted);
+}
+
+#[test]
+fn pages_of_a_class_with_front_bytes_go_back_too() {
+    for size in [48, 96, 192, 400, 816, 1360] {
+        frees_whole_pages(size, trusted);
+    }
+}
+
+#[test]
+fn a_checked_open_finds_the_pages_of_classes_with_front_bytes() {
+    for size in [16, 400, 1360] {
+        frees_whole_pages(size, checked);
+    }
 }
 
 #[test]
