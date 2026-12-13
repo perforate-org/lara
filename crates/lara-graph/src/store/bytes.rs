@@ -763,10 +763,8 @@ impl<M> Bytes<M> {
 /// A read that needs no token, for the cheap header check of reopening a store
 /// ([`super::open`]): nothing proved relies on what it returns.
 impl<M: Memory> Bytes<M> {
-    /// The `u64` stored little-endian at `offset`.
-    pub(crate) fn peek_u64(&self, offset: u64) -> u64 {
-        let mut word = [0; 8];
-        self.memory.read(offset, &mut word);
-        u64::from_le_bytes(word)
+    /// Fills `buf` from `offset` on; the caller has checked the range lies within the memory.
+    pub(crate) fn peek(&self, offset: u64, buf: &mut [u8]) {
+        self.memory.read(offset, buf);
     }
 }

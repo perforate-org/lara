@@ -27,6 +27,7 @@ use header::GRAPH_AREA;
 use header::Header;
 pub(crate) use header::PAGE;
 use header::field;
+pub(crate) use header::{LABEL_LIST, LABEL_LIST_LEN};
 #[cfg(verus_keep_ghost)]
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};

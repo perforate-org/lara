@@ -69,6 +69,18 @@ pub(crate) const PAGE: u64 = 4096;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const GRAPH_AREA: u64 = 2048;
 
+/// Where in the graph's area its label table lists the pages it takes: page ids (`u32`, 0 for
+/// none) over the [`LABEL_LIST_LEN`] bytes ending the header page. The store checks them when it
+/// reopens.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const LABEL_LIST: u64 = 1984;
+
+/// The bytes of the label table's list of pages at [`LABEL_LIST`].
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const LABEL_LIST_LEN: usize = 64;
+
+const _: () = assert!(GRAPH_AREA + LABEL_LIST + 64 == PAGE && LABEL_LIST_LEN == 64);
+
 /// The header's fields, each a `u64`.
 pub(crate) mod field {
     #[cfg(verus_keep_ghost)]
