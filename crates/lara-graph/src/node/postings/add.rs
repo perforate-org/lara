@@ -45,21 +45,21 @@ impl Postings {
     /// `self` holds what `before` held, and label `l`'s chunk `c` offset `x` as well.
     pub(super) open spec fn added(&self, before: &Self, l: int, c: int, x: int) -> bool {
         &&& self.framed(before)
-        &&& forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && 0 <= y < 32768
+        &&& forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 131072 && 0 <= y < 32768
             ==> #[trigger] self.holds(m, k, y) == (before.holds(m, k, y) || (m == l && k == c && y == x))
     }
 
     /// `self` holds what `before` held but label `l`'s chunk `c` offset `x`.
     pub(super) open spec fn taken(&self, before: &Self, l: int, c: int, x: int) -> bool {
         &&& self.framed(before)
-        &&& forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && 0 <= y < 32768
+        &&& forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 131072 && 0 <= y < 32768
             ==> #[trigger] self.holds(m, k, y) == (before.holds(m, k, y) && !(m == l && k == c && y == x))
     }
 
     /// `self` holds what `before` held, wherever it holds it.
     pub(super) open spec fn moved(&self, before: &Self) -> bool {
         &&& self.framed(before)
-        &&& forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && 0 <= y < 32768
+        &&& forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 131072 && 0 <= y < 32768
             ==> #[trigger] self.holds(m, k, y) == before.holds(m, k, y)
     }
 }
@@ -177,13 +177,13 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            n < 0x800_0000,
+            n < 0x1_0000_0000,
             !old(self).has(label as int, n as int),
             old(self).spec_count(label as int) < u32::MAX,
         ensures
             aside_kept(final(store), old(store)),
             final(self).wf(final(store)),
-            r is Ok ==> forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x800_0000 ==> #[trigger] final(self).has(m, k)
+            r is Ok ==> forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x1_0000_0000 ==> #[trigger] final(self).has(m, k)
                 == (old(self).has(m, k) || (m == label && k == n)),
             r is Ok ==> forall|m: int| 0 <= m < 65536 ==> #[trigger] final(self).spec_count(m)
                 == if m == label { old(self).spec_count(m) + 1 } else { old(self).spec_count(m) as int },
@@ -199,7 +199,7 @@ impl Postings {
         label: u16,
         n: u64,
     ) -> Result<(), Error> {
-        store.ensure(4)?;
+        store.ensure(5)?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
@@ -268,7 +268,7 @@ impl Postings {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_lists_kept(&placed_at, store.id());
-            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x800_0000 implies #[trigger] self.has(m, k)
+            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 0x1_0000_0000 implies #[trigger] self.has(m, k)
                 == (before.has(m, k) || (m == l && k == n)) by {
                 let kc = k / 32768;
                 let ky = k % 32768;
@@ -306,7 +306,7 @@ impl Postings {
             final(self).framed(old(self)),
             final(self).entry(at.label as int, at.chunk as int) == e,
             forall|y: int| #[trigger] final(self).holds(at.label as int, at.chunk as int, y) == held(e, token.bytes(), y),
-            forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != at.label || k != at.chunk)
+            forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 131072 && (m != at.label || k != at.chunk)
                 ==> #[trigger] final(self).holds(m, k, y) == old(self).holds(m, k, y),
     ))]
     pub(super) fn settle<M: Memory>(&mut self, store: &mut Store<M>, at: &At, e: u64) {
@@ -329,7 +329,7 @@ impl Postings {
             assert(self.entry(l, c as int) == e);
             assert(self.lists@[key] == token);
             assert(self.list_ok(store.id(), l, c as int));
-            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 implies #[trigger] self.list_ok(store.id(), m, k) by {
+            assert forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 implies #[trigger] self.list_ok(store.id(), m, k) by {
                 if m != l || k != c {
                     assert(self.lists_ok_but(store.id(), l, c as int));
                 }
@@ -342,7 +342,7 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            at.chunk < 4096,
+            at.chunk < 131072,
             at.offset < 32768,
             old(self).locates(at),
             count_of(old(self).entry(at.label as int, at.chunk as int)) == 0,
@@ -413,7 +413,7 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            at.chunk < 4096,
+            at.chunk < 131072,
             at.offset < 32768,
             old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
@@ -479,7 +479,7 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            at.chunk < 4096,
+            at.chunk < 131072,
             at.offset < 32768,
             old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
@@ -523,7 +523,7 @@ impl Postings {
         self.insert(store, at, e);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 4096 && 0 <= y < 32768 implies
+            assert forall|m: int, k: int, y: int| 0 <= m < 65536 && 0 <= k < 131072 && 0 <= y < 32768 implies
                 #[trigger] self.holds(m, k, y) == (before.holds(m, k, y) || (m == label && k == c && y == x)) by {}
         }
         Ok(())
@@ -628,7 +628,7 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            at.chunk < 4096,
+            at.chunk < 131072,
             at.offset < 32768,
             old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),
@@ -705,7 +705,7 @@ impl Postings {
         requires
             old(store).wf(),
             old(self).wf(old(store)),
-            at.chunk < 4096,
+            at.chunk < 131072,
             at.offset < 32768,
             old(self).locates(at),
             e == old(self).entry(at.label as int, at.chunk as int),

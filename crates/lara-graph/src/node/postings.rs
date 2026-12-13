@@ -1,13 +1,17 @@
 //! Label postings: for each node label, the nodes that have it, rising.
 //!
-//! Node ids are cut into chunks of 32,768 (`n / 32768`); a label keeps, for each chunk that has
-//! any of its nodes, a rising list of their offsets in the chunk ([`listed`](super::listed)), or,
-//! past 2048 of them, a bitmap of the chunk. Every page and extent is held aside, outside the
-//! bytes the graph's records own; the store's header names the root.
+//! Node ids, below 2^32, are cut into chunks of 32,768 (`n / 32768`); a label keeps, for each
+//! chunk that has any of its nodes, a rising list of their offsets in the chunk
+//! ([`listed`](super::listed)), or, past 2048 of them, a bitmap of the chunk. Every page and
+//! extent is held aside, outside the bytes the graph's records own; the store's header names the
+//! root. A table page covers 2^24 nodes; the cell names the first [`DIRECT`] and an index page
+//! the rest, so that a label of nodes below 14 × 2^24 reads no index page.
 //!
 //! ```text
 //! root page        1024 directory page ids (u32), one per 64 labels; 0 where none is
-//! directory page   64 cells of 64 bytes: nodes with the label (u32), 8 table page ids (u32)
+//! directory page   64 cells of 64 bytes: nodes with the label (u32), 14 table page ids (u32),
+//!                  the index page id (u32)
+//! index page       table page ids (u32) for tables 14 to 255
 //! table page       512 entries (u64), one per chunk: count (16 bits), class (4), offset / 16
 //! list             a rising list of `count` u16 in an extent of the entry's class (0 to 8)
 //! bitmap           a page, bit `x % 8` of byte `x / 8` set where offset `x` is (class 15)
@@ -21,6 +25,8 @@ mod add;
 mod bits;
 mod grow;
 mod remove;
+#[cfg(test)]
+mod tests;
 #[cfg(verus_keep_ghost)]
 pub(crate) use crate::node::aside::aside_kept;
 #[cfg(verus_keep_ghost)]
@@ -63,6 +69,14 @@ pub(crate) const BITMAP: u64 = 15;
 /// Chunks per table page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const ENTRIES: u64 = 512;
+
+/// Table pages a cell names; the index page names the rest.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const DIRECT: u64 = 14;
+
+/// The slot of a cell that names its index page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const INDEX: u64 = 15;
 
 /// Where an offset sits: a label's chunk and the offset within it, and the directory and table
 /// pages that lead there.
@@ -113,12 +127,17 @@ pub(crate) open spec fn at_of(e: u64) -> int {
 
 /// The key of label `l`'s table page `t`.
 pub(crate) open spec fn table_key(l: int, t: int) -> int {
-    1024 + 8 * l + t
+    1024 + 256 * l + t
+}
+
+/// The key of label `l`'s index page.
+pub(crate) open spec fn index_key(l: int) -> int {
+    1024 + 256 * 65536 + l
 }
 
 /// The key of label `l`'s list of chunk `c`.
 pub(crate) open spec fn list_key(l: int, c: int) -> int {
-    4096 * l + c
+    131072 * l + c
 }
 
 /// Whether the list or bitmap of entry `e`, of `bytes`, holds offset `x`.
@@ -168,9 +187,22 @@ impl Postings {
         if self.root == 0 { 0 } else { u32_in(self.root_bytes(), d) }
     }
 
-    /// Label `l`'s directory cell's slot `k`: its count (0) or a table page (1 to 8).
+    /// Label `l`'s directory cell's slot `k`: its count (0), a table page (1 to 14) or its index
+    /// page (15).
     pub(crate) closed spec fn cell(&self, l: int, k: int) -> u32 {
         if self.dir_id(l / CELLS as int) == 0 { 0 } else { u32_in(self.pages@[l / CELLS as int].bytes(), 16 * (l % CELLS as int) + k) }
+    }
+
+    /// The page of label `l`'s table `t`, or 0: named by its cell, or past [`DIRECT`] by its index
+    /// page.
+    pub(crate) closed spec fn table_id(&self, l: int, t: int) -> u32 {
+        if t < DIRECT {
+            self.cell(l, 1 + t)
+        } else if self.cell(l, INDEX as int) == 0 {
+            0
+        } else {
+            u32_in(self.pages@[index_key(l)].bytes(), t - DIRECT)
+        }
     }
 
     /// How many nodes have label `l`, as its cell says.
@@ -181,7 +213,7 @@ impl Postings {
     /// Label `l`'s entry for chunk `c`.
     pub(crate) closed spec fn entry(&self, l: int, c: int) -> u64 {
         let t = c / ENTRIES as int;
-        if self.cell(l, 1 + t) == 0 { 0 } else { u64_in(self.pages@[table_key(l, t)].bytes(), c % ENTRIES as int) }
+        if self.table_id(l, t) == 0 { 0 } else { u64_in(self.pages@[table_key(l, t)].bytes(), c % ENTRIES as int) }
     }
 
     /// Whether label `l`'s list or bitmap of chunk `c` holds offset `x`.
@@ -202,19 +234,19 @@ impl Postings {
 
     /// The postings say what `other` says: the same entries, lists and counts.
     pub(crate) closed spec fn same_view(&self, other: &Self) -> bool {
-        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 ==> #[trigger] self.entry(l, c) == other.entry(l, c)
+        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] self.entry(l, c) == other.entry(l, c)
         &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] self.spec_count(l) == other.spec_count(l)
         &&& self.lists@ == other.lists@
     }
 
     /// `at` names its label's directory page and its chunk's table page.
     spec fn locates(&self, at: &At) -> bool {
-        &&& at.chunk < 4096
+        &&& at.chunk < 131072
         &&& at.offset < 32768
         &&& at.dir != 0
         &&& at.dir == self.dir_id(at.label as int / CELLS as int)
         &&& at.table != 0
-        &&& at.table == self.cell(at.label as int, 1 + at.chunk / 512)
+        &&& at.table == self.table_id(at.label as int, (at.chunk / 512) as int)
     }
 
     /// The root page's offset, or 0.
@@ -245,7 +277,9 @@ impl Postings {
             assert(self.dir_id(l / 64) == other.dir_id(l / 64));
         }
         assert forall|l: int, c: int| #[trigger] self.entry(l, c) == other.entry(l, c) by {
-            assert(self.cell(l, 1 + c / 512) == other.cell(l, 1 + c / 512));
+            assert(self.pages@[index_key(l)] == other.pages@[index_key(l)]);
+            assert(self.cell(l, INDEX as int) == other.cell(l, INDEX as int));
+            assert(self.table_id(l, c / 512) == other.table_id(l, c / 512));
         }
         assert forall|l: int, n: int| #[trigger] self.has(l, n) == other.has(l, n) by {
             assert(self.entry(l, n / 32768) == other.entry(l, n / 32768));
@@ -257,8 +291,13 @@ impl Postings {
         assert forall|d: int| #[trigger] self.dir_ok(id, d) == other.dir_ok(id, d) by {
             assert(self.dir_id(d) == other.dir_id(d));
         }
+        assert forall|l: int| #[trigger] self.index_ok(id, l) == other.index_ok(id, l) by {
+            assert(self.cell(l, INDEX as int) == other.cell(l, INDEX as int));
+        }
         assert forall|l: int, t: int| #[trigger] self.table_ok(id, l, t) == other.table_ok(id, l, t) by {
-            assert(self.cell(l, 1 + t) == other.cell(l, 1 + t));
+            assert(self.pages@[index_key(l)] == other.pages@[index_key(l)]);
+            assert(self.cell(l, INDEX as int) == other.cell(l, INDEX as int));
+            assert(self.table_id(l, t) == other.table_id(l, t));
         }
         assert forall|l: int, c: int| #[trigger] self.list_ok(id, l, c) == other.list_ok(id, l, c) by {
             assert(self.entry(l, c) == other.entry(l, c));
@@ -286,7 +325,7 @@ impl Postings {
     {
         assert forall|l: int, k: int| #[trigger] self.cell(l, k) == 0 by {}
         assert forall|l: int, c: int| #[trigger] self.entry(l, c) == 0 by {
-            assert(self.cell(l, 1 + c / 512) == 0);
+            assert(self.table_id(l, c / 512) == 0);
         }
         assert forall|l: int, n: int| !#[trigger] self.has(l, n) by {
             assert(self.entry(l, n / 32768) == 0);
@@ -295,10 +334,10 @@ impl Postings {
             assert(self.cell(l, 0) == 0);
         }
         let id = store.id();
-        assert forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 8 implies #[trigger] self.table_ok(id, l, t) by {
-            assert(self.cell(l, 1 + t) == 0);
+        assert forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 256 implies #[trigger] self.table_ok(id, l, t) by {
+            assert(self.table_id(l, t) == 0);
         }
-        assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 implies #[trigger] self.list_ok(id, l, c) by {
+        assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 implies #[trigger] self.list_ok(id, l, c) by {
             assert(self.entry(l, c) == 0);
         }
     }
@@ -308,10 +347,10 @@ impl Postings {
         requires
             self.same_view(other),
         ensures
-            forall|l: int, n: int| 0 <= l < 65536 && 0 <= n < 0x800_0000 ==> #[trigger] self.has(l, n) == other.has(l, n),
+            forall|l: int, n: int| 0 <= l < 65536 && 0 <= n < 0x1_0000_0000 ==> #[trigger] self.has(l, n) == other.has(l, n),
             forall|l: int| 0 <= l < 65536 ==> #[trigger] self.spec_count(l) == other.spec_count(l),
     {
-        assert forall|l: int, n: int| 0 <= l < 65536 && 0 <= n < 0x800_0000 implies #[trigger] self.has(l, n) == other.has(l, n) by {
+        assert forall|l: int, n: int| 0 <= l < 65536 && 0 <= n < 0x1_0000_0000 implies #[trigger] self.has(l, n) == other.has(l, n) by {
             assert(self.entry(l, n / 32768) == other.entry(l, n / 32768));
         }
     }
@@ -343,17 +382,24 @@ impl Postings {
         self.dir_id(d) != 0 ==> self.pages@.contains_key(d) && page_at(self.pages@[d], id, self.dir_id(d))
     }
 
-    /// Whether label `l`'s table `t`'s token is held, if its cell names it.
+    /// Whether label `l`'s index page's token is held, if its cell names it.
+    closed spec fn index_ok(&self, id: Loc, l: int) -> bool {
+        self.cell(l, INDEX as int) != 0 ==> self.pages@.contains_key(index_key(l))
+            && page_at(self.pages@[index_key(l)], id, self.cell(l, INDEX as int))
+    }
+
+    /// Whether label `l`'s table `t`'s token is held, if its cell or index page names it.
     closed spec fn table_ok(&self, id: Loc, l: int, t: int) -> bool {
-        self.cell(l, 1 + t) != 0 ==> self.pages@.contains_key(table_key(l, t))
-            && page_at(self.pages@[table_key(l, t)], id, self.cell(l, 1 + t))
+        self.table_id(l, t) != 0 ==> self.pages@.contains_key(table_key(l, t))
+            && page_at(self.pages@[table_key(l, t)], id, self.table_id(l, t))
     }
 
     /// Whether every page the postings name is held, of authority `id`.
     pub(crate) closed spec fn pages_ok(&self, id: Loc) -> bool {
         &&& self.root_ok(id)
         &&& forall|d: int| 0 <= d < 1024 ==> #[trigger] self.dir_ok(id, d)
-        &&& forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 8 ==> #[trigger] self.table_ok(id, l, t)
+        &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] self.index_ok(id, l)
+        &&& forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 256 ==> #[trigger] self.table_ok(id, l, t)
     }
 
     /// Whether label `l`'s list or bitmap of chunk `c` is held where its entry says, as many
@@ -372,13 +418,13 @@ impl Postings {
 
     /// Every list but label `l`'s of chunk `c` is as its entry says.
     pub(crate) closed spec fn lists_ok_but(&self, id: Loc, l: int, c: int) -> bool {
-        forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 4096 && (m != l || k != c) ==> #[trigger] self.list_ok(id, m, k)
+        forall|m: int, k: int| 0 <= m < 65536 && 0 <= k < 131072 && (m != l || k != c) ==> #[trigger] self.list_ok(id, m, k)
     }
 
     /// Every page and list the postings name is held, of the store's authority.
     pub(crate) closed spec fn wf<M>(&self, store: &Store<M>) -> bool {
         &&& self.pages_ok(store.id())
-        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 ==> #[trigger] self.list_ok(store.id(), l, c)
+        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] self.list_ok(store.id(), l, c)
     }
 
     /// Label `l`'s chunk `c` holds what `other`'s does where their entries and tokens agree.
@@ -398,13 +444,13 @@ impl Postings {
     /// Every list is as its entry says where every entry and token is as `other`'s.
     proof fn lemma_lists_kept(&self, other: &Self, id: Loc)
         requires
-            forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 ==> #[trigger] self.entry(l, c) == other.entry(l, c),
+            forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] self.entry(l, c) == other.entry(l, c),
             self.lists@ == other.lists@,
-            forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 ==> #[trigger] other.list_ok(id, l, c),
+            forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] other.list_ok(id, l, c),
         ensures
-            forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 ==> #[trigger] self.list_ok(id, l, c),
+            forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] self.list_ok(id, l, c),
     {
-        assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 4096 implies #[trigger] self.list_ok(id, l, c) by {
+        assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 implies #[trigger] self.list_ok(id, l, c) by {
             self.lemma_chunk_kept(other, id, l, c);
         }
     }
@@ -464,6 +510,36 @@ impl Postings {
         aside::page_word(store, dir, 16 * (u64::from(label) % CELLS) + k)
     }
 
+    /// The page of `label`'s table `t`, whose directory page is `dir`, or 0 where none is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.pages_ok(store.id()),
+            t < 256,
+            dir != 0,
+            dir == self.dir_id(label as int / CELLS as int),
+        ensures
+            r == self.table_id(label as int, t as int),
+    ))]
+    fn read_table<M: Memory>(&self, store: &Store<M>, dir: u32, label: u16, t: u64) -> u32 {
+        if t < DIRECT {
+            return self.read_slot(store, dir, label, 1 + t);
+        }
+        let index = self.read_slot(store, dir, label, INDEX);
+        if index == 0 {
+            return 0;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.index_ok(store.id(), label as int));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(
+            self.pages.borrow().tracked_borrow(index_key(label as int))
+        ));
+        aside::page_word(store, index, t - DIRECT)
+    }
+
     /// The page of directory `d`, or 0 where none is.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
@@ -497,12 +573,16 @@ impl Postings {
         requires
             store.wf(),
             self.pages_ok(store.id()),
-            c < 4096,
+            c < 131072,
         ensures
             r == self.entry(label as int, c as int),
     ))]
     fn read_entry<M: Memory>(&self, store: &Store<M>, label: u16, c: u64) -> u64 {
-        let table = self.read_cell(store, label, 1 + c / ENTRIES);
+        let dir = self.dir(store, u64::from(label) / CELLS);
+        if dir == 0 {
+            return 0;
+        }
+        let table = self.read_table(store, dir, label, c / ENTRIES);
         if table == 0 {
             return 0;
         }
@@ -516,9 +596,9 @@ impl Postings {
         requires
             store.wf(),
             self.pages_ok(store.id()),
-            c < 4096,
+            c < 131072,
             table != 0,
-            table == self.cell(label as int, 1 + c / 512),
+            table == self.table_id(label as int, (c / 512) as int),
         ensures
             r == self.entry(label as int, c as int),
     ))]

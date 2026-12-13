@@ -284,7 +284,7 @@ pub(crate) struct Among {
         class_of(run.e) != BITMAP,
         kept_as(run.e, span.bytes()),
         run.lo <= run.hi <= CHUNK,
-        run.base + CHUNK <= 0x800_0000,
+        run.base + CHUNK <= 0x1_0000_0000,
         from <= run.base + run.lo,
         visited(old(log)@, marked, from, run.base + run.lo, false),
         forall|n: int| run.base + run.lo <= n < run.base + run.hi
@@ -330,7 +330,7 @@ fn visit_list<M: Memory, B>(
         class_of(run.e) != BITMAP,
         run.lo <= cur <= run.hi <= CHUNK,
         base == run.base,
-        run.base + CHUNK <= 0x800_0000,
+        run.base + CHUNK <= 0x1_0000_0000,
         from <= run.base + run.lo,
         forall|j: int| 0 <= j < i ==> #[trigger] ls[j] < cur,
         visited(log@, marked, from, base + cur, false),
@@ -449,7 +449,7 @@ proof fn lemma_gap(ls: Seq<u16>, i: int, a: int, b: int)
         class_of(run.e) == BITMAP,
         kept_as(run.e, span.bytes()),
         run.lo < run.hi <= CHUNK,
-        run.base + CHUNK <= 0x800_0000,
+        run.base + CHUNK <= 0x1_0000_0000,
         from <= run.base + run.lo,
         visited(old(log)@, marked, from, run.base + run.lo, false),
         forall|n: int| run.base + run.lo <= n < run.base + run.hi
@@ -488,7 +488,7 @@ fn visit_bitmap<M: Memory, B>(
         hi == run.hi <= CHUNK,
         first == run.lo / 8,
         base == run.base,
-        run.base + CHUNK <= 0x800_0000,
+        run.base + CHUNK <= 0x1_0000_0000,
         from <= run.base + run.lo,
         bits@.len() == (hi - 1) / 8 + 1 - first,
         span.bytes().len() == PAGE,
@@ -534,7 +534,7 @@ fn visit_bitmap<M: Memory, B>(
     requires
         x < end <= (x / 8 + 1) * 8,
         end <= CHUNK,
-        base + CHUNK <= 0x800_0000,
+        base + CHUNK <= 0x1_0000_0000,
         from <= base + x,
         bytes.len() == PAGE,
         byte == bytes[(x / 8) as int],
@@ -568,7 +568,7 @@ fn byte_nodes<B>(
     invariant
         x < end <= (x / 8 + 1) * 8,
         end <= CHUNK,
-        base + CHUNK <= 0x800_0000,
+        base + CHUNK <= 0x1_0000_0000,
         from <= base + x,
         shift == x % 8,
         bytes.len() == PAGE,
@@ -642,7 +642,7 @@ impl Postings {
         requires
             store.wf(),
             self.wf(store),
-            part.c < 4096,
+            part.c < 131072,
             part.lo < part.hi <= CHUNK,
             from <= part.c * CHUNK + part.lo,
             marked == (|n: int| self.has(part.label as int, n)),
@@ -710,7 +710,7 @@ impl Postings {
         requires
             store.wf(),
             self.wf(store),
-            among.from <= among.upto <= 0x800_0000,
+            among.from <= among.upto <= 0x1_0000_0000,
             old(log)@.len() == 0,
             forall|t: NodeId| call_requires(*old(f), (t,)),
             old(buffer)@.len() >= PAGE,
@@ -739,7 +739,7 @@ impl Postings {
         invariant
             store.wf(),
             self.wf(store),
-            from <= done <= upto <= 0x800_0000,
+            from <= done <= upto <= 0x1_0000_0000,
             from == among.from as int,
             upto == among.upto,
             label == among.label,
