@@ -1,0 +1,1022 @@
+//! The pages of each slab class whose extents leave bytes at the front of a page.
+//!
+//! Such a class carves its extents after the first `PAGE % size` bytes of a page, at least 16,
+//! and those bytes link the class's pages into a list: the first eight hold the page before (its
+//! offset, 0 for none) and the next eight the page after, and header field `SLAB_PAGES + c` the
+//! first. A page joins the list when the class takes it and leaves when a sweep gives it back,
+//! with its front bytes: what a sweep needs to join the page's token again, and a checked open
+//! finds them by the list.
+
+use super::super::bytes::Bytes;
+use super::super::claims::Claims;
+use super::super::header::{Header, PAGE, field};
+#[cfg(verus_keep_ghost)]
+use super::super::le::{lemma_u64, u64_bytes, u64_of};
+#[cfg(verus_keep_ghost)]
+use super::super::span::{Span, lemma_written_inside, lemma_written_outside};
+use super::{Class, SLAB_CLASSES};
+#[cfg(verus_keep_ghost)]
+use super::{checking, lemma_page_divides, link, next_of, size_of};
+use crate::store::memory::Memory;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
+
+/// The pages of each class with front bytes, in the order their fronts link them.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Fronts {
+    /// Each class's pages, by offset, first to last.
+    #[cfg(verus_keep_ghost)]
+    lists: Ghost<Seq<Seq<u64>>>,
+    /// The token of each listed page's front bytes, by class and page offset.
+    #[cfg(verus_keep_ghost)]
+    tokens: Tracked<Map<(int, u64), Span>>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The bytes at the front of a page of class `c` that its extents leave: 0 when they tile it.
+pub(crate) open spec fn front_of(c: int) -> nat {
+    (PAGE as nat) % size_of(c)
+}
+
+/// The page before the `i`-th of `list`, or 0 before the first.
+spec fn back_of(list: Seq<u64>, i: int) -> u64 {
+    if i > 0 { list[i - 1] } else { 0 }
+}
+
+/// The page a front's second eight bytes name: the next.
+spec fn on(span: Span) -> u64 {
+    u64_of(span.bytes().subrange(8, 16))
+}
+
+/// Front bytes, where any, are whole units of at least 16 bytes.
+proof fn lemma_front(c: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+    ensures
+        front_of(c) % 16 == 0,
+        front_of(c) < PAGE,
+        front_of(c) != 0 ==> front_of(c) >= 16,
+{
+    lemma_page_divides(c);
+}
+
+impl Fronts {
+    /// Entry `i` of `list`, class `c`'s pages, is a page whose front's token is held and names
+    /// the pages before and after it.
+    closed spec fn entry_wf(&self, id: Loc, c: int, list: Seq<u64>, i: int) -> bool {
+        let p = list[i];
+        let t = self.tokens@[(c, p)];
+        &&& p >= PAGE
+        &&& p % PAGE == 0
+        &&& p <= u64::MAX - PAGE
+        &&& self.tokens@.contains_key((c, p))
+        &&& t.id() == id
+        &&& t.start() == p
+        &&& t.bytes().len() == front_of(c)
+        &&& link(t) == back_of(list, i)
+        &&& on(t) == next_of(list, i)
+    }
+
+    /// Class `c`'s pages agree with their fronts and the header: none for a class whose extents
+    /// tile a page.
+    closed spec fn class_wf(&self, header: &Header, c: int) -> bool {
+        let list = self.lists@[c];
+        &&& header.value(field::SLAB_PAGES + c) == (if list.len() > 0 { list[0] } else { 0 })
+        &&& front_of(c) == 0 ==> list.len() == 0
+        &&& list.no_duplicates()
+        &&& forall|i: int| #![trigger list[i]] 0 <= i < list.len() ==> self.entry_wf(header.id(), c, list, i)
+    }
+
+    /// Every class's pages agree with their fronts and the header.
+    pub(crate) closed spec fn wf(&self, header: &Header) -> bool {
+        &&& self.lists@.len() == SLAB_CLASSES
+        &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] self.class_wf(header, c)
+    }
+
+    /// Whether `page` is one of class `c`'s pages.
+    pub(crate) closed spec fn holds(&self, c: int, page: u64) -> bool {
+        self.lists@[c].contains(page)
+    }
+
+    /// The fronts stay well formed under a header whose pages' fields are the same.
+    pub(crate) proof fn lemma_keeps(&self, a: &Header, b: &Header)
+        requires
+            self.wf(a),
+            b.id() == a.id(),
+            forall|f: int| field::SLAB_PAGES <= f < field::SLAB_PAGES + SLAB_CLASSES ==> #[trigger] b.value(f) == a.value(f),
+        ensures
+            self.wf(b),
+    {
+        assert forall|c: int| 0 <= c < SLAB_CLASSES implies #[trigger] self.class_wf(b, c) by {
+            assert(self.class_wf(a, c));
+            assert(b.value(field::SLAB_PAGES + c) == a.value(field::SLAB_PAGES + c));
+        }
+    }
+
+    /// A page of class `c` is a page past the header that a whole page fits after.
+    pub(crate) proof fn lemma_held(&self, header: &Header, c: int, page: u64)
+        requires
+            self.wf(header),
+            0 <= c < SLAB_CLASSES,
+            self.holds(c, page),
+        ensures
+            page >= PAGE,
+            page % PAGE == 0,
+            page <= u64::MAX - PAGE,
+            front_of(c) > 0,
+    {
+        assert(self.class_wf(header, c));
+        let list = self.lists@[c];
+        let i = choose|i: int| 0 <= i < list.len() && list[i] == page;
+        assert(self.entry_wf(header.id(), c, list, i));
+    }
+
+    /// Classes other than `c` stay well formed when their lists, tokens and fields do.
+    #[verifier::spinoff_prover]
+    proof fn lemma_others(&self, before: &Fronts, mid: &Header, header: &Header, c: int)
+        requires
+            before.wf(mid),
+            header.id() == mid.id(),
+            self.lists@.len() == SLAB_CLASSES,
+            forall|k: int| k != c ==> #[trigger] self.lists@[k] == before.lists@[k],
+            forall|key: (int, u64)| key.0 != c ==> {
+                &&& #[trigger] self.tokens@.contains_key(key) == before.tokens@.contains_key(key)
+                &&& self.tokens@.contains_key(key) ==> self.tokens@[key] == before.tokens@[key]
+            },
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c
+                ==> #[trigger] header.value(field::SLAB_PAGES + k) == mid.value(field::SLAB_PAGES + k),
+            self.class_wf(header, c),
+        ensures
+            self.wf(header),
+    {
+        assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
+            if k != c {
+                assert(before.class_wf(mid, k));
+                let lk = self.lists@[k];
+                assert forall|j: int| 0 <= j < lk.len() implies #[trigger] self.entry_wf(header.id(), k, lk, j) by {
+                    assert(before.entry_wf(mid.id(), k, lk, j));
+                    assert(self.tokens@.contains_key((k, lk[j])) == before.tokens@.contains_key((k, lk[j])));
+                    assert(self.tokens@[(k, lk[j])] == before.tokens@[(k, lk[j])]);
+                }
+            }
+        }
+    }
+
+    /// Removing entry `i` of a list without duplicates leaves one without.
+    proof fn lemma_removed(list: Seq<u64>, i: int)
+        requires
+            list.no_duplicates(),
+            0 <= i < list.len(),
+        ensures
+            list.remove(i).no_duplicates(),
+    {
+        let l = list.remove(i);
+        assert forall|a: int, b: int| 0 <= a < b < l.len() implies l[a] != l[b] by {
+            let a0 = if a < i { a } else { a + 1 };
+            let b0 = if b < i { b } else { b + 1 };
+            assert(l[a] == list[a0] && l[b] == list[b0]);
+        }
+    }
+
+    /// Removing entry `i` of a list without duplicates removes its value alone.
+    proof fn lemma_removed_holds(list: Seq<u64>, i: int, p: u64)
+        requires
+            list.no_duplicates(),
+            0 <= i < list.len(),
+        ensures
+            list.remove(i).contains(p) == (list.contains(p) && p != list[i]),
+    {
+        let l = list.remove(i);
+        if list.contains(p) && p != list[i] {
+            let j = choose|j: int| 0 <= j < list.len() && list[j] == p;
+            if j < i {
+                assert(l[j] == p);
+            } else {
+                assert(l[j - 1] == p);
+            }
+        }
+        if l.contains(p) {
+            let j = choose|j: int| 0 <= j < l.len() && l[j] == p;
+            let j0 = if j < i { j } else { j + 1 };
+            assert(list[j0] == p);
+        }
+    }
+
+    /// After entry `i` of class `c`'s list leaves it, the pages before and after it naming each
+    /// other and the rest unchanged, every entry of the shorter list is well formed.
+    #[verifier::spinoff_prover]
+    proof fn lemma_unlinked(&self, before: &Fronts, id: Loc, c: int, i: int)
+        requires
+            0 <= i < before.lists@[c].len(),
+            before.lists@[c].no_duplicates(),
+            forall|j: int| #![trigger before.lists@[c][j]] 0 <= j < before.lists@[c].len()
+                ==> before.entry_wf(id, c, before.lists@[c], j),
+            self.lists@[c] == before.lists@[c].remove(i),
+            forall|p: u64| p != before.lists@[c][i] && p != back_of(before.lists@[c], i) && p != next_of(before.lists@[c], i) ==> {
+                &&& #[trigger] self.tokens@.contains_key((c, p)) == before.tokens@.contains_key((c, p))
+                &&& self.tokens@.contains_key((c, p)) ==> self.tokens@[(c, p)] == before.tokens@[(c, p)]
+            },
+            i > 0 ==> {
+                let p = before.lists@[c][i - 1];
+                &&& self.tokens@.contains_key((c, p))
+                &&& self.tokens@[(c, p)].id() == before.tokens@[(c, p)].id()
+                &&& self.tokens@[(c, p)].start() == before.tokens@[(c, p)].start()
+                &&& self.tokens@[(c, p)].bytes().len() == before.tokens@[(c, p)].bytes().len()
+                &&& link(self.tokens@[(c, p)]) == link(before.tokens@[(c, p)])
+                &&& on(self.tokens@[(c, p)]) == next_of(before.lists@[c], i)
+            },
+            i + 1 < before.lists@[c].len() ==> {
+                let p = before.lists@[c][i + 1];
+                &&& self.tokens@.contains_key((c, p))
+                &&& self.tokens@[(c, p)].id() == before.tokens@[(c, p)].id()
+                &&& self.tokens@[(c, p)].start() == before.tokens@[(c, p)].start()
+                &&& self.tokens@[(c, p)].bytes().len() == before.tokens@[(c, p)].bytes().len()
+                &&& link(self.tokens@[(c, p)]) == back_of(before.lists@[c], i)
+                &&& on(self.tokens@[(c, p)]) == on(before.tokens@[(c, p)])
+            },
+        ensures
+            forall|j: int| #![trigger self.lists@[c][j]] 0 <= j < self.lists@[c].len()
+                ==> self.entry_wf(id, c, self.lists@[c], j),
+    {
+        let list = before.lists@[c];
+        let l = self.lists@[c];
+        assert forall|j: int| #![trigger l[j]] 0 <= j < l.len() implies self.entry_wf(id, c, l, j) by {
+            let j0 = if j < i { j } else { j + 1 };
+            assert(l[j] == list[j0]);
+            assert(before.entry_wf(id, c, list, j0));
+            assert(list[j0] != list[i]);
+            if j + 1 < i || j > i {
+                assert(list[j0] != back_of(list, i)) by {
+                    if i > 0 {
+                        assert(j0 != i - 1);
+                    }
+                }
+                assert(list[j0] != next_of(list, i)) by {
+                    if i + 1 < list.len() {
+                        assert(j0 != i + 1);
+                    }
+                }
+                let p = list[j0];
+                assert(self.tokens@.contains_key((c, p)) == before.tokens@.contains_key((c, p)));
+                assert(self.tokens@[(c, p)] == before.tokens@[(c, p)]);
+                assert(next_of(l, j) == next_of(list, j0));
+                assert(back_of(l, j) == back_of(list, j0));
+            } else if j + 1 == i {
+                assert(next_of(l, j) == next_of(list, i));
+                assert(back_of(l, j) == back_of(list, j0));
+            } else {
+                assert(back_of(l, j) == back_of(list, i));
+                assert(next_of(l, j) == next_of(list, j0));
+            }
+        }
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Fronts {
+    /// No class with a page.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            forall|f: int| field::SLAB_PAGES <= f < field::SLAB_PAGES + SLAB_CLASSES ==> #[trigger] header.value(f) == 0,
+        ensures
+            r.wf(header),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the proofs read the header")
+    )]
+    pub(crate) fn format(header: &Header) -> Self {
+        let r = Self::empty();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|c: int| 0 <= c < SLAB_CLASSES implies #[trigger] r.class_wf(header, c) by {
+                assert(r.lists@[c] == Seq::<u64>::empty());
+                assert(header.value(field::SLAB_PAGES + c) == 0);
+            }
+        }
+        r
+    }
+
+    /// No pages in any class.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.lists@ == Seq::new(SLAB_CLASSES as nat, |_c: int| Seq::<u64>::empty()),
+            r.tokens@ == Map::<(int, u64), Span>::empty(),
+    ))]
+    fn empty() -> Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {
+            lists: Ghost(Seq::new(SLAB_CLASSES as nat, |_c: int| Seq::empty())),
+            tokens: Tracked(Map::tracked_empty())
+        }
+        Self {
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            lists: erased!(Ghost),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            tokens: erased!(Tracked),
+        }
+    }
+
+    /// Fronts to be replaced by those a check reads.
+    pub(crate) fn unread() -> Self {
+        Self::empty()
+    }
+
+    /// The fronts of a store being reopened, given what the store saved of them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(saved): Tracked<Fronts>
+        requires
+            saved.wf(header),
+        ensures
+            r.wf(header),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "the proofs read the header")
+    )]
+    pub(crate) fn reopen(header: &Header) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = saved;
+            let tracked Fronts { lists: Ghost(lists), tokens: Tracked(tokens) } = saved;
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {lists: Ghost(lists), tokens: Tracked(tokens)}
+        let r = Self {
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            lists: erased!(Ghost),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            tokens: erased!(Tracked),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|c: int| 0 <= c < SLAB_CLASSES implies #[trigger] r.class_wf(header, c) by {
+                assert(s0.class_wf(header, c));
+                let l = r.lists@[c];
+                assert forall|i: int| 0 <= i < l.len() implies #[trigger] r.entry_wf(header.id(), c, l, i) by {
+                    assert(s0.entry_wf(header.id(), c, l, i));
+                }
+            }
+        }
+        r
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Fronts {
+    /// Puts `page`, which `class` takes and whose front's token is `front`, first in the class's
+    /// list.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(front): Tracked<Span>
+        requires
+            old(self).wf(old(header)),
+            old(header).wf(),
+            old(bytes).serves(old(header).id()),
+            class.slab(),
+            front_of(class.id()) > 0,
+            front.id() == old(header).id(),
+            front.start() == page,
+            front.bytes().len() == front_of(class.id()),
+            page >= PAGE,
+            page % PAGE == 0,
+            page <= u64::MAX - PAGE,
+        ensures
+            final(bytes).kept(old(bytes)),
+            final(header).wf(),
+            final(self).wf(final(header)),
+            final(header).same_but(old(header), field::SLAB_PAGES + class.id()),
+    ))]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Verus proves the front's second word lies within the page"
+    )]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "the lists and their tokens are ghost: only the proofs read them"
+        )
+    )]
+    pub(crate) fn link<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+        class: Class,
+        page: u64,
+    ) {
+        let f = field::SLAB_PAGES + u64::from(class.0);
+        let head = header.get(bytes, f);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = class.id();
+            let ghost list = self.lists@[c];
+            let ghost before = *header;
+            let tracked mut front = front;
+            lemma_front(c);
+            assert(self.class_wf(header, c));
+            if list.contains(page) {
+                let j = choose|j: int| 0 <= j < list.len() && list[j] == page;
+                assert(self.entry_wf(header.id(), c, list, j));
+                front.disjoint(self.tokens.borrow().tracked_borrow((c, page)));
+            }
+            if list.len() > 0 {
+                assert(self.entry_wf(header.id(), c, list, 0));
+            }
+            let ghost was = front.bytes();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut front));
+        bytes.write_u64(page, 0);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            lemma_u64();
+            let ghost mid = front.bytes();
+            lemma_written_inside(was, 0, u64_bytes(0));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut front));
+        bytes.write_u64(page + 8, head);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_written_inside(mid, 8, u64_bytes(head));
+            lemma_written_outside(mid, 8, u64_bytes(head), 0, 8);
+            assert(front.bytes().take(8) =~= front.bytes().subrange(0, 8));
+            assert(mid.take(8) =~= mid.subrange(0, 8));
+            assert(link(front) == 0);
+            assert(on(front) == head);
+        }
+        if head != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let tracked mut t = self.tokens.borrow_mut().tracked_remove((c, head));
+                let ghost old_t = t.bytes();
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&mut t));
+            bytes.write_u64(head, page);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_written_inside(old_t, 0, u64_bytes(page));
+                lemma_written_outside(old_t, 0, u64_bytes(page), 8, 8);
+                assert(t.bytes().take(8) =~= t.bytes().subrange(0, 8));
+                assert(link(t) == page);
+                assert(on(t) == next_of(list, 0));
+                self.tokens.borrow_mut().tracked_insert((c, head), t);
+            }
+        }
+        header.set(bytes, f, page);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let l = seq![page] + list;
+            self.tokens.borrow_mut().tracked_insert((c, page), front);
+            self.lists@ = self.lists@.update(c, l);
+            assert(l.no_duplicates()) by {
+                assert forall|a: int, b: int| 0 <= a < b < l.len() implies l[a] != l[b] by {
+                    if a == 0 {
+                        assert(list.contains(l[b]));
+                    }
+                }
+            }
+            assert forall|i: int| #![trigger l[i]] 0 <= i < l.len() implies self.entry_wf(header.id(), c, l, i) by {
+                if i == 0 {
+                    assert(next_of(l, 0) == head);
+                } else if i == 1 {
+                    assert(l[1] == list[0] && list[0] == head);
+                    assert(back_of(l, 1) == page);
+                    assert(next_of(l, 1) == next_of(list, 0));
+                } else {
+                    assert(l[i] == list[i - 1]);
+                    assert(old(self).entry_wf(before.id(), c, list, i - 1));
+                    assert(list[i - 1] != head && list[i - 1] != page);
+                    assert(back_of(l, i) == back_of(list, i - 1));
+                    assert(next_of(l, i) == next_of(list, i - 1));
+                }
+            }
+            assert(self.class_wf(header, c));
+            assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
+                if k != c {
+                    assert(old(self).class_wf(&before, k));
+                    let lk = self.lists@[k];
+                    assert(header.value(field::SLAB_PAGES + k) == before.value(field::SLAB_PAGES + k));
+                    assert forall|i: int| 0 <= i < lk.len() implies #[trigger] self.entry_wf(header.id(), k, lk, i) by {
+                        assert(old(self).entry_wf(before.id(), k, lk, i));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes `page` out of `class`'s list, returning the page after it, or 0, and the token of
+    /// its front.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> front: Tracked<Span>
+        requires
+            old(self).wf(old(header)),
+            old(header).wf(),
+            old(bytes).serves(old(header).id()),
+            class.slab(),
+            old(self).holds(class.id(), page),
+        ensures
+            final(bytes).kept(old(bytes)),
+            final(header).wf(),
+            final(self).wf(final(header)),
+            final(header).same_but(old(header), field::SLAB_PAGES + class.id()),
+            forall|p: u64| #[trigger] final(self).holds(class.id(), p) == (old(self).holds(class.id(), p) && p != page),
+            front@.id() == old(header).id(),
+            front@.start() == page,
+            front@.bytes().len() == front_of(class.id()),
+            page >= PAGE,
+            page % PAGE == 0,
+            page <= u64::MAX - PAGE,
+    ))]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Verus proves the fronts' second words lie within their pages"
+    )]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "the lists and their tokens are ghost: only the proofs read them"
+        )
+    )]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
+    pub(crate) fn unlink<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+        class: Class,
+        page: u64,
+    ) -> u64 {
+        let f = field::SLAB_PAGES + u64::from(class.0);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = class.id();
+            let ghost list = self.lists@[c];
+            let ghost before = *header;
+            assert(self.class_wf(header, c));
+            let ghost i = choose|i: int| 0 <= i < list.len() && list[i] == page;
+            assert(self.entry_wf(header.id(), c, list, i));
+            lemma_front(c);
+            if i > 0 {
+                assert(self.entry_wf(header.id(), c, list, i - 1));
+            }
+            if i + 1 < list.len() {
+                assert(self.entry_wf(header.id(), c, list, i + 1));
+            }
+            let tracked t = self.tokens.borrow_mut().tracked_remove((c, page));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&t));
+        let back = bytes.read_u64(page);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&t));
+        let after = bytes.read_u64(page + 8);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(t.at(page as int, 8) =~= t.bytes().take(8));
+            assert(t.at(page + 8, 8) =~= t.bytes().subrange(8, 16));
+            assert(back == back_of(list, i));
+            assert(after == next_of(list, i));
+            assert(back != 0 <==> i > 0);
+            assert(after != 0 <==> i + 1 < list.len());
+        }
+        if back == 0 {
+            header.set(bytes, f, after);
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let tracked mut ta = self.tokens.borrow_mut().tracked_remove((c, back));
+                let ghost old_a = ta.bytes();
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&mut ta));
+            bytes.write_u64(back + 8, after);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_u64();
+                lemma_written_inside(old_a, 8, u64_bytes(after));
+                lemma_written_outside(old_a, 8, u64_bytes(after), 0, 8);
+                assert(ta.bytes().take(8) =~= ta.bytes().subrange(0, 8));
+                assert(old_a.take(8) =~= old_a.subrange(0, 8));
+                assert(on(ta) == after);
+                assert(link(ta) == back_of(list, i - 1));
+                self.tokens.borrow_mut().tracked_insert((c, back), ta);
+            }
+        }
+        if after != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                assert(after != back);
+                let tracked mut tb = self.tokens.borrow_mut().tracked_remove((c, after));
+                let ghost old_b = tb.bytes();
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&mut tb));
+            bytes.write_u64(after, back);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_u64();
+                lemma_written_inside(old_b, 0, u64_bytes(back));
+                lemma_written_outside(old_b, 0, u64_bytes(back), 8, 8);
+                assert(tb.bytes().take(8) =~= tb.bytes().subrange(0, 8));
+                assert(link(tb) == back);
+                assert(on(tb) == next_of(list, i + 1));
+                self.tokens.borrow_mut().tracked_insert((c, after), tb);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let l = list.remove(i);
+            self.lists@ = self.lists@.update(c, l);
+            assert(self.lists@[c] == l);
+            self.lemma_unlinked(old(self), before.id(), c, i);
+            Self::lemma_removed(list, i);
+            assert forall|p: u64| #[trigger] self.holds(c, p) == (old(self).holds(c, p) && p != page) by {
+                Self::lemma_removed_holds(list, i, p);
+            }
+            assert(header.value(field::SLAB_PAGES + c) == (if l.len() > 0 { l[0] } else { 0 }));
+            assert(self.class_wf(header, c));
+            self.lemma_others(old(self), &before, header, c);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(t));
+        after
+    }
+
+    /// Class `class`'s pages, first to last.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(header),
+            header.wf(),
+            bytes.serves(header.id()),
+            class.slab(),
+        ensures
+            forall|p: u64| r@.contains(p) ==> #[trigger] self.holds(class.id(), p),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "the lists and their tokens are ghost: only the proofs read them"
+        )
+    )]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
+    pub(crate) fn walk<M: Memory>(
+        &self,
+        bytes: &Bytes<M>,
+        header: &Header,
+        class: Class,
+    ) -> alloc::vec::Vec<u64> {
+        let mut pages = alloc::vec::Vec::new();
+        let mut at = header.get(bytes, field::SLAB_PAGES + u64::from(class.0));
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = class.id();
+            let ghost list = self.lists@[c];
+            assert(self.class_wf(header, c));
+            let ghost mut i: int = 0;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.wf(header),
+                header.wf(),
+                bytes.serves(header.id()),
+                c == class.id(),
+                0 <= c < SLAB_CLASSES,
+                list == self.lists@[c],
+                0 <= i <= list.len(),
+                pages@ == list.take(i),
+                at == (if i < list.len() { list[i] } else { 0 }),
+            decreases list.len() - i,
+        ))]
+        while at != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                assert(self.class_wf(header, c));
+                assert(i < list.len());
+                assert(self.entry_wf(header.id(), c, list, i));
+                let tracked t = self.tokens.borrow().tracked_borrow((c, at));
+            }
+            pages.push(at);
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(t));
+            #[expect(
+                clippy::arithmetic_side_effects,
+                reason = "Verus proves the front's second word lies within the page"
+            )]
+            let next = bytes.read_u64(at + 8);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(t.at(at + 8, 8) =~= t.bytes().subrange(8, 16));
+                assert(list.take(i + 1) =~= list.take(i).push(list[i]));
+                i = i + 1;
+                if i < list.len() {
+                    assert(list[i] != 0) by {
+                        assert(self.entry_wf(header.id(), c, list, i));
+                    }
+                }
+            }
+            at = next;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|p: u64| pages@.contains(p) implies #[trigger] self.holds(c, p) by {
+                let j = choose|j: int| 0 <= j < pages@.len() && pages@[j] == p;
+                assert(list[j] == p);
+            }
+        }
+        pages
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Entry `j` of class `c`'s pages read so far: a page whose front `claims` took and `tokens`
+/// holds, linked back to the page before it and on to the next, but the last, whose next is to
+/// come.
+spec fn walked_at(list: Seq<u64>, tokens: Map<(int, u64), Span>, claims: Claims, id: Loc, c: int, j: int) -> bool {
+    let p = list[j];
+    let t = tokens[(c, p)];
+    &&& p >= PAGE
+    &&& p % PAGE == 0
+    &&& p <= u64::MAX - PAGE
+    &&& p / 16 < claims.len() / 16
+    &&& claims.taken(p as int / 16)
+    &&& tokens.contains_key((c, p))
+    &&& t.id() == id
+    &&& t.start() == p
+    &&& t.bytes().len() == front_of(c)
+    &&& link(t) == back_of(list, j)
+    &&& j + 1 < list.len() ==> on(t) == list[j + 1]
+}
+
+/// Class `c`'s pages read so far: distinct, and each as `walked_at` says.
+#[verifier::opaque]
+spec fn walked(list: Seq<u64>, tokens: Map<(int, u64), Span>, claims: Claims, id: Loc, c: int) -> bool {
+    &&& list.no_duplicates()
+    &&& forall|j: int| #![trigger list[j]] 0 <= j < list.len() ==> walked_at(list, tokens, claims, id, c, j)
+}
+
+} // verus!
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Reading the front at `next`, which the last page links on to and which names `back`, the
+/// last page, before it, and whose first unit `claims` took and `was` had not, extends the list.
+proof fn lemma_walked_on(
+    list: Seq<u64>,
+    tokens: Map<(int, u64), Span>,
+    was: Claims,
+    claims: Claims,
+    id: Loc,
+    c: int,
+    next: u64,
+    back: u64,
+    span: Span,
+)
+    requires
+        walked(list, tokens, was, id, c),
+        claims.grew(&was),
+        next / 16 < was.len() / 16,
+        !was.taken(next as int / 16),
+        claims.taken(next as int / 16),
+        list.len() > 0 ==> on(tokens[(c, list.last())]) == next,
+        back == back_of(list, list.len() as int),
+        next >= PAGE,
+        next % PAGE == 0,
+        next <= u64::MAX - PAGE,
+        span.id() == id,
+        span.start() == next,
+        span.bytes().len() == front_of(c),
+        link(span) == back,
+    ensures
+        walked(list.push(next), tokens.insert((c, next), span), claims, id, c),
+{
+    reveal(walked);
+    let (l, t) = (list.push(next), tokens.insert((c, next), span));
+    assert(!list.contains(next)) by {
+        if list.contains(next) {
+            let j = choose|j: int| 0 <= j < list.len() && list[j] == next;
+            assert(was.taken(list[j] as int / 16));
+        }
+    }
+    assert forall|j: int| #![trigger l[j]] 0 <= j < l.len() implies walked_at(l, t, claims, id, c, j) by {
+        if j < list.len() {
+            assert(l[j] == list[j]);
+            assert(list[j] != next);
+            assert(was.taken(list[j] as int / 16));
+            assert(back_of(l, j) == back_of(list, j));
+            if j + 1 == list.len() {
+                assert(list.last() == list[j]);
+            }
+        }
+    }
+    assert(l.no_duplicates()) by {
+        assert forall|a: int, b: int| 0 <= a < b < l.len() implies l[a] != l[b] by {
+            if b == list.len() {
+                assert(list.contains(l[a]));
+            }
+        }
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Fronts {
+    /// The fronts of a memory opened with nothing saved, read from the header and the fronts,
+    /// taking each front's token from `claims`. `None` when a class whose extents tile a page
+    /// names a page, or a list names a page twice, the header, bytes held elsewhere, a page
+    /// before that is not the one before, or does not end.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            checking(header, bytes, old(claims)),
+        ensures
+            final(claims).grew(old(claims)),
+            r matches Some(fronts) ==> fronts.wf(header),
+    ))]
+    pub(crate) fn check<M: Memory>(
+        bytes: &Bytes<M>,
+        header: &Header,
+        claims: &mut Claims,
+    ) -> Option<Self> {
+        let mut fronts = Self::empty();
+        let mut c: u8 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                c <= SLAB_CLASSES,
+                header.wf(),
+                bytes.serves(header.id()),
+                claims.grew(old(claims)),
+                claims.id() == header.id(),
+                claims.len() == bytes.backed(),
+                fronts.lists@.len() == SLAB_CLASSES,
+                forall|k: int| 0 <= k < c ==> #[trigger] fronts.class_wf(header, k),
+                forall|k: int| c <= k < SLAB_CLASSES ==> #[trigger] fronts.lists@[k] == Seq::<u64>::empty(),
+                forall|key: (int, u64)| #[trigger] fronts.tokens@.contains_key(key) ==> 0 <= key.0 < c,
+            decreases SLAB_CLASSES - c,
+        ))]
+        while c < SLAB_CLASSES {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = fronts;
+            }
+            if !fronts.check_class(bytes, header, claims, Class(c)) {
+                return None;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|k: int| 0 <= k < c implies #[trigger] fronts.class_wf(header, k) by {
+                    assert(before.class_wf(header, k));
+                    let l = fronts.lists@[k];
+                    assert(l == before.lists@[k]);
+                    assert forall|i: int| 0 <= i < l.len() implies #[trigger] fronts.entry_wf(header.id(), k, l, i) by {
+                        assert(before.entry_wf(header.id(), k, l, i));
+                        assert(before.tokens@.contains_key((k, l[i])));
+                    }
+                }
+            }
+            c += 1;
+        }
+        Some(fronts)
+    }
+
+    /// Reads class `class`'s pages into the fronts, which hold none of them yet; false when they
+    /// are not as [`Self::check`] needs.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            class.slab(),
+            checking(header, bytes, old(claims)),
+            old(self).lists@.len() == SLAB_CLASSES,
+            old(self).lists@[class.id()] == Seq::<u64>::empty(),
+            forall|key: (int, u64)| #[trigger] old(self).tokens@.contains_key(key) ==> 0 <= key.0 < class.id(),
+        ensures
+            final(claims).grew(old(claims)),
+            final(self).lists@.len() == SLAB_CLASSES,
+            forall|k: int| k != class.id() ==> #[trigger] final(self).lists@[k] == old(self).lists@[k],
+            forall|key: (int, u64)| #[trigger] final(self).tokens@.contains_key(key) ==> 0 <= key.0 <= class.id(),
+            forall|key: (int, u64)| key.0 != class.id() ==> {
+                &&& #[trigger] final(self).tokens@.contains_key(key) == old(self).tokens@.contains_key(key)
+                &&& final(self).tokens@.contains_key(key) ==> final(self).tokens@[key] == old(self).tokens@[key]
+            },
+            r ==> final(self).class_wf(header, class.id()),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            reason = "the lists and their tokens are ghost: only the proofs write them"
+        )
+    )]
+    #[expect(
+        clippy::manual_is_multiple_of,
+        clippy::arithmetic_side_effects,
+        reason = "Verus has no specification of `is_multiple_of`, and proves the fronts' second words lie within their pages"
+    )]
+    fn check_class<M: Memory>(
+        &mut self,
+        bytes: &Bytes<M>,
+        header: &Header,
+        claims: &mut Claims,
+        class: Class,
+    ) -> bool {
+        let head = header.get(bytes, field::SLAB_PAGES + u64::from(class.0));
+        let front = PAGE % class.bytes();
+        if front == 0 {
+            return head == 0;
+        }
+        let limit = bytes.len() / PAGE;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost ci = class.id();
+            let ghost mut list: Seq<u64> = Seq::empty();
+            lemma_front(ci);
+            reveal(walked);
+        }
+        let mut back: u64 = 0;
+        let mut next = head;
+        let mut steps: u64 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                ci == class.id(),
+                0 <= ci < SLAB_CLASSES,
+                front == front_of(ci),
+                front >= 16,
+                front % 16 == 0,
+                header.wf(),
+                bytes.serves(header.id()),
+                claims.grew(old(claims)),
+                claims.id() == header.id(),
+                claims.len() == bytes.backed(),
+                self.lists@ == old(self).lists@,
+                self.lists@.len() == SLAB_CLASSES,
+                forall|key: (int, u64)| key.0 != ci ==> {
+                    &&& #[trigger] self.tokens@.contains_key(key) == old(self).tokens@.contains_key(key)
+                    &&& self.tokens@.contains_key(key) ==> self.tokens@[key] == old(self).tokens@[key]
+                },
+                forall|key: (int, u64)| #[trigger] self.tokens@.contains_key(key) ==> 0 <= key.0 <= ci,
+                steps <= limit,
+                list.len() == steps,
+                steps == 0 ==> next == head && back == 0,
+                steps > 0 ==> list[0] == head,
+                steps > 0 ==> back == list[steps - 1],
+                steps > 0 ==> on(self.tokens@[(ci, list[steps - 1])]) == next,
+                walked(list, self.tokens@, *claims, header.id(), ci),
+            decreases limit - steps,
+        ))]
+        while next != 0 {
+            if steps == limit || next < PAGE || next % PAGE != 0 || next > u64::MAX - PAGE {
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost was = *claims;
+            }
+            #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+            let claimed = claims.claim(next, front);
+            if !claimed {
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&span));
+            let before = bytes.read_u64(next);
+            if before != back {
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&span));
+            let after = bytes.read_u64(next + 8);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(span.at(next as int, 8) =~= span.bytes().take(8));
+                assert(span.at(next + 8, 8) =~= span.bytes().subrange(8, 16));
+                assert(next / 16 < (next + front) / 16);
+                assert(claims.taken(next as int / 16) && !was.taken(next as int / 16));
+                lemma_walked_on(list, self.tokens@, was, *claims, header.id(), ci, next, back, span);
+                self.tokens.borrow_mut().tracked_insert((ci, next), span);
+                list = list.push(next);
+            }
+            back = next;
+            next = after;
+            steps += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal(walked);
+            self.lists = Ghost(self.lists@.update(ci, list));
+            let l = self.lists@[ci];
+            assert(l == list);
+            assert forall|i: int| #![trigger l[i]] 0 <= i < l.len() implies self.entry_wf(header.id(), ci, l, i) by {
+            }
+        }
+        true
+    }
+}

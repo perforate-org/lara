@@ -21,15 +21,15 @@ use alloc::vec;
 use vstd::prelude::*;
 
 /// The header's fields, as stored.
-type Fields = [u64; 70];
+type Fields = [u64; 84];
 
 /// [`FIELDS`] as a length.
-const FIELDS_LEN: usize = 70;
+const FIELDS_LEN: usize = 84;
 
 /// [`ROOTS`] as a length.
 const ROOTS_LEN: usize = 32;
 
-const _: () = assert!(FIELDS == 70 && ROOTS == 32);
+const _: () = assert!(FIELDS == 84 && ROOTS == 32);
 
 /// Field `field` of `fields`.
 fn get(fields: &Fields, field: u64) -> u64 {
@@ -65,7 +65,11 @@ fn check_fields(fields: &Fields, len: u64) -> Result<Checked, OpenError> {
     let end = minted * PAGE;
     let in_bytes = |offset: u64| offset == 0 || (PAGE..end).contains(&offset);
     let slabs_ok = (0..u64::from(SLAB_CLASSES)).all(|c| {
-        in_bytes(get(fields, field::SLAB_HEADS + c)) && in_bytes(get(fields, field::SLAB_BUMPS + c))
+        let pages = get(fields, field::SLAB_PAGES + c);
+        in_bytes(get(fields, field::SLAB_HEADS + c))
+            && in_bytes(get(fields, field::SLAB_BUMPS + c))
+            && in_bytes(pages)
+            && pages.is_multiple_of(PAGE)
     });
     let nodes = get(fields, field::NODES);
     // The roots of what the graph holds aside: 0, or the offset of a page.

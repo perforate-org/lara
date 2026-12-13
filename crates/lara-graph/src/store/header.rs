@@ -58,7 +58,7 @@ pub(crate) const fn named(word: u64) -> Result<(), OpenError> {
 
 /// How many fields the header holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const FIELDS: u64 = 70;
+pub(crate) const FIELDS: u64 = 84;
 
 /// Bytes per page of the store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -108,24 +108,28 @@ pub(crate) mod field {
     /// Where slab class `c` carves its next extent: field `SLAB_BUMPS + c`.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) const SLAB_BUMPS: u64 = 50;
+    /// The first of the pages slab class `c` carves, when its extents leave bytes at the front of
+    /// a page, or 0: field `SLAB_PAGES + c`. Those bytes link the class's pages.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const SLAB_PAGES: u64 = 64;
     /// A page the graph holds aside and finds its other such pages from, or 0 when none is.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const ASIDE_ROOT: u64 = 64;
+    pub(crate) const ASIDE_ROOT: u64 = 78;
     /// The graph's directed edges, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const DIRECTED: u64 = 65;
+    pub(crate) const DIRECTED: u64 = 79;
     /// The graph's undirected edges' ends, a self-loop's once, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const ENDS: u64 = 66;
+    pub(crate) const ENDS: u64 = 80;
     /// The graph's undirected self-loops, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const LOOPS: u64 = 67;
+    pub(crate) const LOOPS: u64 = 81;
     /// 0 when the three counts before hold, 1 once the graph changed since they were written.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const STALE: u64 = 68;
+    pub(crate) const STALE: u64 = 82;
     /// The root page of the graph's columns, or 0 while none is declared.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const COLUMN_ROOT: u64 = 69;
+    pub(crate) const COLUMN_ROOT: u64 = 83;
 }
 
 /// Where field `field` lies.
