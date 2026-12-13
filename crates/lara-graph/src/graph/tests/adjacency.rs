@@ -139,3 +139,36 @@ fn threads_read_one_graph() {
         }
     });
 }
+
+/// Common neighbours of a hub and nodes with far fewer edges, which look their targets up in the
+/// hub's bucket, agree with the model: targets present once or many times, absent, below and
+/// above the hub's, an end with no edges, and one just short of the ratio that reads both whole.
+#[test]
+fn common_neighbors_of_a_hub_and_small_nodes() {
+    let mut g = graph();
+    for _ in 0..3600 {
+        g.add_node().unwrap();
+    }
+    let mut model = Model::new();
+    let mut add = |g: &mut Graph, u: u32, v: u32| {
+        g.add_edge(node(u), label(0), node(v)).unwrap();
+        *model.entry((u, 0, v)).or_default() += 1;
+    };
+    for v in (10..3010).rev() {
+        add(&mut g, 0, v);
+        if v % 97 == 0 {
+            add(&mut g, 0, v);
+        }
+    }
+    for v in [3500, 12, 5, 2999, 12, 500, 3010, 9] {
+        add(&mut g, 1, v);
+    }
+    for v in 0..190 {
+        add(&mut g, 3, v * 17 % 3600);
+    }
+    let (outs, ins) = ends(&model);
+    for (u, v) in [(0, 1), (1, 0), (0, 2), (2, 0), (0, 3), (3, 1), (1, 1)] {
+        check_common(&g, &outs, (u, v), Direction::Out);
+        check_common(&g, &ins, (u, v), Direction::In);
+    }
+}
