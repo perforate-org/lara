@@ -3,7 +3,7 @@
 //! block whose bounds lie outside them and a bitmap byte of no values. A block's bitmap and the
 //! entry of its values are read in one read, its values in another.
 
-use super::{Columns, ENTRIES, FLOOR, number};
+use super::{Columns, ENTRIES, FLOOR, TABLES, number};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, floor_at, lemma_be_room, lemma_room, values_as,
@@ -56,9 +56,9 @@ impl Columns {
             self.wf(store),
             0 <= c < 65536,
         ensures
-            forall|n: int| 0 <= n < 0x800_0000 ==> #[trigger] self.holds_in(c, n, 0, u64::MAX as int) == self.holds(c, n),
+            forall|n: int| 0 <= n < 0x1_0000_0000 ==> #[trigger] self.holds_in(c, n, 0, u64::MAX as int) == self.holds(c, n),
     {
-        assert forall|n: int| 0 <= n < 0x800_0000 implies #[trigger] self.holds_in(c, n, 0, u64::MAX as int) == self.holds(c, n) by {
+        assert forall|n: int| 0 <= n < 0x1_0000_0000 implies #[trigger] self.holds_in(c, n, 0, u64::MAX as int) == self.holds(c, n) by {
             if let Some(v) = self.value(c, n) {
                 let (b, x, w) = (n / 256, n % 256, self.width_of(c) as int);
                 assert(self.index_ok(store.id(), c));
@@ -79,7 +79,7 @@ impl Columns {
     proof fn lemma_value_read(&self, c: int, b: int, x: int, lo: int, vals: Seq<u8>, value: Seq<u8>)
         requires
             self.entry(c, b) != 0,
-            0 <= b < 0x8_0000,
+            0 <= b < 0x100_0000,
             1 <= self.width_of(c) <= 8,
             256 * self.width_of(c) <= self.vals(c, b).len(),
             0 <= lo <= x < 256,
@@ -123,7 +123,7 @@ impl Columns {
     /// No node of column `c`'s table page `t` from `a` to `z` has a value when there is no page.
     proof fn lemma_no_table(&self, c: int, t: int, a: int, z: int)
         requires
-            0 <= t < 1024,
+            0 <= t < 32768,
             self.table_of(c, t) == 0,
             t * 512 * 256 <= a,
             z <= (t + 1) * 512 * 256,
@@ -251,12 +251,12 @@ impl Columns {
             store.wf(),
             self.wf(store),
             self.width_of(column as int) != 0,
-            from <= 0x800_0000,
+            from <= 0x1_0000_0000,
             old(log)@.len() == 0,
             old(values)@.len() == 0,
             forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
         ensures
-            visited(final(log)@, |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int), from as int, 0x800_0000, r is Some),
+            visited(final(log)@, |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int), from as int, 0x1_0000_0000, r is Some),
             self.shown(column as int, final(log)@, final(values)@),
     ))]
     pub(crate) fn visit<M: Memory, B>(
@@ -273,7 +273,7 @@ impl Columns {
             let ghost marked = |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int);
             lemma_none(marked, from as int);
         }
-        let upto: u64 = 0x800_0000;
+        let upto: u64 = 0x1_0000_0000;
         if from >= upto {
             return None;
         }
@@ -284,20 +284,23 @@ impl Columns {
         invariant
             store.wf() && self.wf(store) && c == column as int,
             marked == |n: int| self.holds_in(column as int, n, bounds.0 as int, bounds.1 as int),
-            self.at(&slot, column, from) && from < upto && upto == 0x800_0000,
-            b <= 0x8_0000 && lo < 256 && b * 256 + lo >= from,
+            self.at(&slot, column, from) && from < upto && upto == 0x1_0000_0000,
+            b <= 0x100_0000 && lo < 256 && b * 256 + lo >= from,
             lo != 0 ==> b * 256 + lo == from,
             visited(log@, marked, from as int, reach(b * 256 + lo, upto as int), false),
             self.shown(c, log@, values@),
             forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
         ensures
             visited(log@, marked, from as int, upto as int, false),
-        decreases 0x8_0000 - b,
+        decreases 0x100_0000 - b,
         ))]
         while b * 256 < upto {
             #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(from));
+            let index = self.index(store, &slot, b / ENTRIES / TABLES);
+            #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(column));
-            let table = self.table(store, slot.index, b / ENTRIES);
+            let table = self.table(store, index, b / ENTRIES);
             if table == 0 {
                 let next = (b / ENTRIES + 1) * ENTRIES;
                 #[cfg(verus_keep_ghost)]
@@ -369,7 +372,7 @@ impl Columns {
             self.wf(store),
             1 <= slot.width <= 8,
             slot.width == self.width_of(slot.column as int),
-            block.number < 0x8_0000,
+            block.number < 0x100_0000,
             block.entry == self.entry(slot.column as int, block.number as int),
         ensures
             block.entry == 0 ==> r is Outside,
@@ -450,12 +453,12 @@ impl Columns {
             store.wf(),
             self.wf(store),
             self.at(slot, slot.column, from as u64),
-            0 <= from < 0x800_0000,
-            block.number < 0x8_0000,
+            0 <= from < 0x1_0000_0000,
+            block.number < 0x100_0000,
             block.entry != 0,
             block.entry == self.entry(slot.column as int, block.number as int),
             block.lo < block.hi <= 256,
-            block.number * 256 + block.hi <= 0x800_0000,
+            block.number * 256 + block.hi <= 0x1_0000_0000,
             from <= block.number * 256 + block.lo,
             block.reach is Within ==> forall|x: int| 0 <= x < 256 && #[trigger] self.holds(slot.column as int, block.number * 256 + x) ==>
                 self.holds_in(slot.column as int, block.number * 256 + x, bounds.0 as int, bounds.1 as int),
@@ -513,12 +516,12 @@ impl Columns {
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf() && self.wf(store),
-            c == slot.column as int && b == block.number as int && 0 <= b < 0x8_0000 && key == body_key(c, b),
+            c == slot.column as int && b == block.number as int && 0 <= b < 0x100_0000 && key == body_key(c, b),
             marked == (|n: int| self.holds_in(slot.column as int, n, bounds.0 as int, bounds.1 as int)) && block.entry != 0 && block.entry == self.entry(c, b),
             self.bodies@.contains_key(key) && self.bodies@[key].id() == store.id() && self.bodies@[key].start() == at,
             bytes == self.body(c, b) && body_as(block.entry, w, bytes) && at == at_of(block.entry) && bytes == self.bodies@[key].bytes(),
             256 * w <= self.vals(c, b).len(),
-            0 <= from <= base + x && base == block.number * 256 && block.number * 256 + block.hi <= 0x800_0000,
+            0 <= from <= base + x && base == block.number * 256 && block.number * 256 + block.hi <= 0x1_0000_0000,
             lo == block.lo && hi == block.hi && lo <= x <= hi <= 256 && lo < hi && first == lo / 8,
             w == width && w == slot.width && w == self.width_of(c) && 1 <= w <= 8,
             bits@.len() == (hi - 1) / 8 + 1 - first && vals@.len() == (hi - lo) * w && (hi - lo) * w <= 2048,
