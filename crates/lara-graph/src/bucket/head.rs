@@ -1600,6 +1600,20 @@ impl Head {
         }
     }
 
+    /// Whether the head is an array's, of `count` edges whose targets begin at `at`.
+    pub(crate) closed spec fn arrays(self, at: u64, count: u16) -> bool {
+        self.tier matches Tier::Array { count: c, at: a, .. } && c == count && a == at
+    }
+
+    /// An array's head says where and how many.
+    pub(in crate::bucket) proof fn lemma_arrays(self, at: u64, count: u16)
+        requires
+            self.arrays(at, count),
+        ensures
+            self.tier matches Tier::Array { count: c, at: a, .. } && c == count && a == at,
+    {
+    }
+
     /// What a head counts, by its tier.
     pub(in crate::bucket) proof fn lemma_count_tier(self)
         ensures
@@ -1719,6 +1733,45 @@ pub(crate) fn peek_inline(bytes: &[u8; FULL], size: u8) -> Option<usize> {
     } else {
         None
     }
+}
+
+/// Where the targets of the array the head whose bytes begin `bytes` names begin, and how many
+/// edges it holds, if it is an array's: read from its bytes alone, without decoding it.
+#[inline]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(head): Ghost<Head>, Ghost(slot): Ghost<Slot>
+    requires
+        head.fits(slot),
+        head.written(slot, bytes@),
+    ensures
+        r matches Some((at, count)) ==> head.arrays(at, count),
+))]
+pub(crate) fn peek_array(bytes: &[u8]) -> Option<(u64, u16)> {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        head.lemma_flags(slot);
+        le::lemma_u16();
+        lemma_u64();
+        le::lemma_u40();
+    }
+    let &flags = bytes.get(2)?;
+    if (flags >> 2) & 3 != ARRAY {
+        return None;
+    }
+    let count = le::u16_at(bytes, NAME);
+    let unit = le::u40_at(bytes, NAME + 3);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(head.tier is Array);
+        if let Tier::Array { count: c, at: a, .. } = head.tier {
+            assert(window(bytes@, 3, 2) =~= bytes@.subrange(3, 5));
+            assert(u16_of(u16_bytes(c)) == c);
+            assert(window(bytes@, 6, 5) =~= bytes@.subrange(6, 11));
+            lemma_u40_take(a / 16);
+            assert(unit == a / 16);
+        }
+    }
+    Some((unit * 16, count))
 }
 
 /// The key of the head whose bytes begin `bytes`, read from its bytes alone.

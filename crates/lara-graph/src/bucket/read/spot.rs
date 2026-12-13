@@ -151,6 +151,90 @@ pub(super) fn append_spot<M: Memory>(
     out.append(words);
 }
 
+/// [`super::visit`] for an array whose head said where its `count` targets begin, at `at`: no
+/// bucket needed.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>, Ghost(bucket): Ghost<Bucket>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+    requires
+        store.wf(),
+        bucket.ok(store, node, width),
+        bucket.head_of().arrays(at, count),
+        forall|t: NodeId| call_requires(*old(f), (t,)),
+    ensures
+        final(log)@ == old(log)@ + targets(bucket.edges_in(store, width)),
+        forall|t: NodeId| call_requires(*final(f), (t,)),
+))]
+#[expect(
+    clippy::inline_always,
+    reason = "as visit_spot: the per-target loop must take the caller's closure inline"
+)]
+#[inline(always)]
+pub(crate) fn visit_array<M: Memory>(
+    store: &Store<M>,
+    at: u64,
+    count: u16,
+    buffer: &mut Vec<u8>,
+    f: &mut impl FnMut(NodeId),
+) {
+    if buffer.len() != BUFFER {
+        buffer.resize(BUFFER, 0);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        bucket.head_of().lemma_arrays(at, count);
+        lemma_array_spot(store, node, bucket, width);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(log));
+    visit_spot(
+        store,
+        Spot {
+            at,
+            len: usize::from(count),
+        },
+        buffer,
+        f,
+    );
+}
+
+/// [`super::neighbors`] for an array whose head said where its `count` targets begin, at `at`:
+/// appends them to `out`, no bucket needed.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>, Ghost(bucket): Ghost<Bucket>
+    requires
+        store.wf(),
+        bucket.ok(store, node, width),
+        bucket.head_of().arrays(at, count),
+    ensures
+        final(out)@ == old(out)@ + targets(bucket.edges_in(store, width)),
+))]
+#[inline]
+pub(crate) fn append_array<M: Memory>(
+    store: &Store<M>,
+    at: u64,
+    count: u16,
+    buffer: &mut Vec<u8>,
+    out: &mut Neighbors,
+) {
+    if buffer.len() != BUFFER {
+        buffer.resize(BUFFER, 0);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        bucket.head_of().lemma_arrays(at, count);
+        lemma_array_spot(store, node, bucket, width);
+    }
+    append_spot(
+        store,
+        Spot {
+            at,
+            len: usize::from(count),
+        },
+        buffer,
+        out,
+    );
+}
+
 /// Where an array's targets lie, with the buffer ready to read them there; none for a bucket
 /// of another tier, the buffer left as it was.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -252,6 +336,19 @@ pub(super) fn sorted_array<M: Memory>(
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// An array whose head says it holds `count` edges holds that many.
+pub(crate) proof fn lemma_array_count<M>(store: &Store<M>, node: int, width: Width, bucket: Bucket, at: u64, count: u16)
+    requires
+        store.wf(),
+        bucket.ok(store, node, width),
+        bucket.head_of().arrays(at, count),
+    ensures
+        bucket.edges_in(store, width).len() == count,
+{
+    bucket.head_of().lemma_arrays(at, count);
+    lemma_array_spot(store, node, bucket, width);
+}
+
 /// An array's targets are the run its head names, which fits in a page the graph owns.
 proof fn lemma_array_spot<M>(store: &Store<M>, node: int, bucket: Bucket, width: Width)
     requires
@@ -263,6 +360,7 @@ proof fn lemma_array_spot<M>(store: &Store<M>, node: int, bucket: Bucket, width:
             &&& store.owns(at as int, 4 * count)
             &&& 4 * count <= PAGE
             &&& targets(bucket.edges_in(store, width)) == run_of(store, at as int, count as int)
+            &&& bucket.edges_in(store, width).len() == count
         },
 {
     bucket.lemma_model(store, node, width);
