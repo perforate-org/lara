@@ -1,8 +1,11 @@
 //! Slab extents: the store's units below a page, 16 B to 2 KiB, and whole pages as the last
 //! class.
 //!
-//! The classes rise by half and by a third in turn (16, 32, 48, 64, 96, 128, 192, ... 2048 bytes),
-//! all multiples of 16, so that an extent wastes at most a third of what it holds rather than half.
+//! The classes rise by about half and by a third in turn (16, 32, 48, 64, 96, 128, 192, 256, 400,
+//! 512, 816, 1024, 1360, 2048 bytes), all multiples of 16, so that an extent wastes at most about a
+//! third of what it holds rather than half. Those that do not divide a page are the largest
+//! multiples of 16 that fit as many to a page as they do: 400 fits ten and 816 five, and 1360 fits
+//! three where 1536 would fit two, as many as 2048, and leave a quarter of the page unused.
 //! A class below a page carves its extents from a page of its own, in order, after skipping the
 //! page's first `PAGE % size` bytes so that the last extent ends the page (the header holds where
 //! it carves next, 0 when it has no page), and
@@ -54,11 +57,11 @@ pub(crate) open spec fn size_of(c: int) -> nat {
     else if c == 5 { 128 }
     else if c == 6 { 192 }
     else if c == 7 { 256 }
-    else if c == 8 { 384 }
+    else if c == 8 { 400 }
     else if c == 9 { 512 }
-    else if c == 10 { 768 }
+    else if c == 10 { 816 }
     else if c == 11 { 1024 }
-    else if c == 12 { 1536 }
+    else if c == 12 { 1360 }
     else if c == 13 { 2048 }
     else { 4096 }
 }
@@ -143,20 +146,20 @@ proof fn lemma_page_divides(c: int)
             assert(size == 256);
             assert(4096nat % 256 == 0);
         } else if c == 8 {
-            assert(size == 384);
-            assert(4096nat % 384 == 256);
+            assert(size == 400);
+            assert(4096nat % 400 == 96);
         } else if c == 9 {
             assert(size == 512);
             assert(4096nat % 512 == 0);
         } else if c == 10 {
-            assert(size == 768);
-            assert(4096nat % 768 == 256);
+            assert(size == 816);
+            assert(4096nat % 816 == 16);
         } else if c == 11 {
             assert(size == 1024);
             assert(4096nat % 1024 == 0);
         } else if c == 12 {
-            assert(size == 1536);
-            assert(4096nat % 1536 == 1024);
+            assert(size == 1360);
+            assert(4096nat % 1360 == 16);
         } else if c == 13 {
             assert(size == 2048);
             assert(4096nat % 2048 == 0);
@@ -342,11 +345,11 @@ impl Class {
             5 => 128,
             6 => 192,
             7 => 256,
-            8 => 384,
+            8 => 400,
             9 => 512,
-            10 => 768,
+            10 => 816,
             11 => 1024,
-            12 => 1536,
+            12 => 1360,
             13 => 2048,
             _ => PAGE,
         }
