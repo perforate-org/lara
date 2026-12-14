@@ -34,17 +34,12 @@ impl<M: Memory> Graph<M> {
     /// [`Error::UnknownNode`] when `v` is not a node, [`Error::WrongWidth`] when values of
     /// another type were written under `property`.
     pub fn property<V: Value>(&self, v: NodeId, property: Property<V>) -> Result<Option<V>, Error> {
-        self.known_node(v)?;
-        let width = sortable_width::<V>()?;
-        match self.column_width(property.column()) {
-            None => Ok(None),
-            Some(have) if have != width => Err(Error::WrongWidth),
-            Some(_) => {
-                let mut bytes = V::Bytes::default();
-                let found = self.node_value(v, property.column(), bytes.as_mut())?;
-                Ok(found.then(|| V::from_sortable_bytes(&bytes)))
-            }
+        if self.undeclared(v, property)?.is_some() {
+            return Ok(None);
         }
+        let mut bytes = V::Bytes::default();
+        let found = self.node_value(v, property.column(), bytes.as_mut())?;
+        Ok(found.then(|| V::from_sortable_bytes(&bytes)))
     }
 
     /// Gives `v` the value `value` of `property`, replacing any it had.
@@ -77,12 +72,8 @@ impl<M: Memory> Graph<M> {
         property: Property<V>,
         value: V,
     ) -> Result<(), Error> {
-        self.known_node(v)?;
-        let width = sortable_width::<V>()?;
-        match self.column_width(property.column()) {
-            None => self.declare_column(property.column(), width)?,
-            Some(have) if have != width => return Err(Error::WrongWidth),
-            Some(_) => {}
+        if let Some(width) = self.undeclared(v, property)? {
+            self.declare_column(property.column(), width)?;
         }
         self.set_node_value(v, property.column(), value.to_sortable_bytes().as_ref())
     }
@@ -200,6 +191,18 @@ impl<M: Memory> Graph<M> {
         Ok(labels)
     }
 
+    /// Checks that `v` is a node and that `property` holds values of `V`'s width: returns the
+    /// width to declare when no value was written under `property` yet, and none otherwise.
+    fn undeclared<V: Value>(&self, v: NodeId, property: Property<V>) -> Result<Option<u8>, Error> {
+        self.known_node(v)?;
+        let width = sortable_width::<V>()?;
+        match self.column_width(property.column()) {
+            None => Ok(Some(width)),
+            Some(have) if have == width => Ok(None),
+            Some(_) => Err(Error::WrongWidth),
+        }
+    }
+
     /// Fails with [`Error::UnknownNode`] unless `v` is a node.
     fn known_node(&self, v: NodeId) -> Result<(), Error> {
         if u64::from(v.id()) < self.node_count_inner() {
@@ -226,23 +229,22 @@ fn filled<V: Value>(byte: u8) -> V::Bytes {
 }
 
 /// The bytes just after `bytes`, as big-endian numbers; none after the greatest.
-fn after<B: AsMut<[u8]>>(mut bytes: B) -> Option<B> {
-    for byte in bytes.as_mut().iter_mut().rev() {
-        let (next, carried) = byte.overflowing_add(1);
-        *byte = next;
-        if !carried {
-            return Some(bytes);
-        }
-    }
-    None
+fn after<B: AsMut<[u8]>>(bytes: B) -> Option<B> {
+    step(bytes, u8::overflowing_add)
 }
 
 /// The bytes just before `bytes`, as big-endian numbers; none before the least.
-fn before<B: AsMut<[u8]>>(mut bytes: B) -> Option<B> {
+fn before<B: AsMut<[u8]>>(bytes: B) -> Option<B> {
+    step(bytes, u8::overflowing_sub)
+}
+
+/// `bytes` moved by one through `by`, which carries or borrows from the last byte on; none when
+/// the first byte carries too.
+fn step<B: AsMut<[u8]>>(mut bytes: B, by: fn(u8, u8) -> (u8, bool)) -> Option<B> {
     for byte in bytes.as_mut().iter_mut().rev() {
-        let (next, borrowed) = byte.overflowing_sub(1);
+        let (next, carried) = by(*byte, 1);
         *byte = next;
-        if !borrowed {
+        if !carried {
             return Some(bytes);
         }
     }
