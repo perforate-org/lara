@@ -3,7 +3,7 @@
 //!
 //! A slot is where one of a class's extents lies on its page: past the front bytes, a whole
 //! number of extents in. A page whose entry counts as many extents as it has slots has every
-//! slot on the class's free list ([`lemma_tally_whole`]): the slots held are distinct, and there
+//! slot on the class's free list (`lemma_tally_whole`): the slots held are distinct, and there
 //! are no more slots than that.
 
 #[cfg(verus_keep_ghost)]
