@@ -11,9 +11,10 @@
 //! property is likewise as wide as [`RawMut::declare_column`] says, and kept as the bytes
 //! [`Value::to_sortable_bytes`] gives when written through [`Graph::set_property`].
 
+use super::{EdgeLabel, Property, Value, decoded};
 use crate::edge::{Direction, NodeId};
 use crate::error::{BatchError, Error};
-use crate::graph::{EdgeLabel, Graph, Property, Value, decoded};
+use crate::graph::Graph;
 use crate::neighbors::Neighbors;
 use crate::node::label::NodeLabel;
 use crate::store::memory::Memory;

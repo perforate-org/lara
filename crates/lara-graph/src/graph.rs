@@ -1917,20 +1917,16 @@ pub use adjacency::labels_of;
 #[cfg(verus_keep_ghost)]
 mod model;
 mod nodes;
-#[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
-pub mod petgraph;
 mod remove;
 mod single;
 #[cfg(test)]
 mod tests;
 // Unverified, like a caller: the proofs neither cover nor rely on it.
 #[cfg(not(verus_keep_ghost))]
-mod properties;
-#[cfg(not(verus_keep_ghost))]
-mod surface;
-#[cfg(not(verus_keep_ghost))]
 mod valued;
+#[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
+pub use valued::petgraph;
 #[cfg(not(verus_keep_ghost))]
-pub(crate) use valued::decoded;
+pub use valued::raw;
 #[cfg(not(verus_keep_ghost))]
 pub use valued::{EdgeLabel, Property, Value};

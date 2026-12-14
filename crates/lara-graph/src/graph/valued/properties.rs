@@ -6,10 +6,10 @@
 //! values are kept as [`Value::to_sortable_bytes`] gives them, so that a range of values is a
 //! range of bytes.
 
-use super::Graph;
-use super::valued::{Property, Value};
+use super::{Property, Value};
 use crate::edge::NodeId;
 use crate::error::Error;
+use crate::graph::Graph;
 use crate::node::NodeState;
 use crate::node::label::NodeLabel;
 use crate::store::memory::Memory;

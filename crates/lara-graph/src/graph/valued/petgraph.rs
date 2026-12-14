@@ -25,9 +25,9 @@
 //! # Ok::<(), lara_graph::Error>(())
 //! ```
 
-use super::Graph;
-use super::valued::{EdgeLabel, Value, decoded};
+use super::{EdgeLabel, Value, decoded};
 use crate::edge::{Direction, Label, NodeId};
+use crate::graph::Graph;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 use core::fmt;
