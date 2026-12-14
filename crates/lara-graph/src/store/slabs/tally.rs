@@ -9,9 +9,9 @@
 #[cfg(verus_keep_ghost)]
 use super::super::header::PAGE;
 #[cfg(verus_keep_ghost)]
-use super::counts::page_of;
+use super::counts::{Added, Counts, Seen, page_of, tracked};
 #[cfg(verus_keep_ghost)]
-use super::fronts::front_of;
+use super::fronts::{Fronts, front_of};
 #[cfg(verus_keep_ghost)]
 use super::{SLAB_CLASSES, lemma_page_divides, size_of};
 #[cfg(verus_keep_ghost)]
@@ -208,6 +208,250 @@ pub(crate) proof fn lemma_all_held(list: Seq<u64>, c: int, p: int, x: u64)
         if o != x {
             assert(held.contains(o));
         }
+    }
+}
+
+/// Whether the entries count all of class `c`'s free list.
+pub(crate) open spec fn all(seen: Seq<Seen>, c: int) -> bool {
+    0 <= c < SLAB_CLASSES && seen[c] == Seen::All
+}
+
+/// The entries agree with the free lists `lists` and the pages with front bytes `fronts`: a
+/// tracked page whose entry is of a class counted in full counts the slots of that class the
+/// class's list holds on it; such a class's list holds slots on the pages whose entries are
+/// of the class alone; and a page marked fronted is on its class's list of pages with front
+/// bytes.
+#[verifier::opaque]
+pub(crate) closed spec fn tallied(lists: Seq<Seq<u64>>, seen: Seq<Seen>, counts: Counts, fronts: Fronts) -> bool {
+    &&& counts.wf()
+    &&& forall|p: int| #![trigger counts.entry(p)] 0 <= p < 0x1_0000_0000 && all(seen, counts.class(p))
+        ==> held_on(lists[counts.class(p)], counts.class(p), p).len() == counts.count(p)
+    &&& forall|c: int, o: u64| #![trigger lists[c].contains(o)] all(seen, c) && lists[c].contains(o) && slot(c, o) && tracked(o)
+        ==> counts.class(page_of(o)) == c
+    &&& forall|p: int| #![trigger counts.entry(p)] 0 <= p < 0x1_0000_0000 && counts.fronted(p)
+        ==> 0 <= counts.class(p) < SLAB_CLASSES && fronts.holds(counts.class(p), (p * PAGE) as u64)
+}
+
+/// `after` is `before` with `x` taken from class `c`'s list, where it was.
+pub(crate) open spec fn without(after: Seq<Seq<u64>>, before: Seq<Seq<u64>>, c: int, x: u64) -> bool {
+    &&& after.len() == before.len()
+    &&& forall|k: int| 0 <= k < before.len() && k != c ==> #[trigger] after[k] == before[k]
+    &&& forall|o: u64| #[trigger] after[c].contains(o) == (before[c].contains(o) && o != x)
+}
+
+/// Entries that count nothing agree with any lists, with no class counted in full.
+pub(crate) proof fn lemma_tally_none(lists: Seq<Seq<u64>>, seen: Seq<Seen>, counts: Counts, fronts: Fronts)
+    requires
+        counts.wf(),
+        forall|p: int| #[trigger] counts.entry(p) == 0,
+        forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] seen[c] == Seen::Some,
+    ensures
+        tallied(lists, seen, counts, fronts),
+{
+    reveal(tallied);
+}
+
+/// The entries agree still when a class is no longer counted in full.
+pub(crate) proof fn lemma_tally_less(lists: Seq<Seq<u64>>, seen: Seq<Seen>, counts: Counts, fronts: Fronts, t: int)
+    requires
+        tallied(lists, seen, counts, fronts),
+        0 <= t < seen.len(),
+    ensures
+        tallied(lists, seen.update(t, Seen::Some), counts, fronts),
+{
+    reveal(tallied);
+    let less = seen.update(t, Seen::Some);
+    assert forall|c: int| all(less, c) implies all(seen, c) by {}
+}
+
+/// The entries agree after an extent leaves class `c`'s list, once the entries no longer
+/// count it if they did: if the class is counted in full and the extent is a slot.
+pub(crate) proof fn lemma_tally_taken(
+    lists: Seq<Seq<u64>>,
+    after: Seq<Seq<u64>>,
+    seen: Seq<Seen>,
+    counts: Counts,
+    now: Counts,
+    fronts: Fronts,
+    c: int,
+    x: u64,
+)
+    requires
+        tallied(lists, seen, counts, fronts),
+        0 <= c < SLAB_CLASSES,
+        lists.len() == SLAB_CLASSES,
+        without(after, lists, c, x),
+        lists[c].contains(x),
+        if all(seen, c) && slot(c, x) {
+            now.removed(&counts, x)
+        } else {
+            now == counts
+        },
+    ensures
+        tallied(after, seen, now, fronts),
+{
+    reveal(tallied);
+    broadcast use vstd::set::group_set_lemmas;
+    let p = page_of(x);
+    let counted = all(seen, c) && slot(c, x);
+    lists[c].to_set_ensures();
+    after[c].to_set_ensures();
+    if counted && tracked(x) {
+        assert(counts.class(p) == c);
+        assert(held_on(lists[c], c, p).contains(x));
+        assert(counts.count(p) > 0);
+    }
+    assert forall|q: int| #![trigger now.entry(q)] 0 <= q < 0x1_0000_0000 && all(seen, now.class(q))
+        implies held_on(after[now.class(q)], now.class(q), q).len() == now.count(q) by {
+        let t = now.class(q);
+        assert(now.class(q) == counts.class(q));
+        assert(counts.entry(q) == counts.entry(q));
+        if t != c {
+            assert(after[t] == lists[t]);
+        } else if q == p && counted {
+            assert(held_on(after[c], c, q) =~= held_on(lists[c], c, q).remove(x));
+        } else {
+            assert(held_on(after[c], c, q) =~= held_on(lists[c], c, q));
+        }
+    }
+    assert forall|k: int, o: u64| #![trigger after[k].contains(o)] all(seen, k) && after[k].contains(o) && slot(k, o) && tracked(o)
+        implies now.class(page_of(o)) == k by {
+        assert(lists[k].contains(o));
+        assert(counts.entry(page_of(o)) == counts.entry(page_of(o)));
+    }
+    assert forall|q: int| #![trigger now.entry(q)] 0 <= q < 0x1_0000_0000 && now.fronted(q)
+        implies 0 <= now.class(q) < SLAB_CLASSES && fronts.holds(now.class(q), (q * PAGE) as u64) by {
+        assert(counts.entry(q) == counts.entry(q));
+    }
+}
+
+/// `after` is `before` with `x`, which was not there, put on class `c`'s list.
+pub(crate) open spec fn with(after: Seq<Seq<u64>>, before: Seq<Seq<u64>>, c: int, x: u64) -> bool {
+    &&& after.len() == before.len()
+    &&& forall|k: int| 0 <= k < before.len() && k != c ==> #[trigger] after[k] == before[k]
+    &&& forall|o: u64| #[trigger] after[c].contains(o) == (before[c].contains(o) || o == x)
+    &&& !before[c].contains(x)
+}
+
+/// The entries agree after an extent they do not count joins class `c`'s list: the class is
+/// not counted in full, or the extent is no slot or lies past the pages tracked.
+pub(crate) proof fn lemma_tally_uncounted(
+    lists: Seq<Seq<u64>>,
+    after: Seq<Seq<u64>>,
+    seen: Seq<Seen>,
+    counts: Counts,
+    fronts: Fronts,
+    c: int,
+    x: u64,
+)
+    requires
+        tallied(lists, seen, counts, fronts),
+        0 <= c < SLAB_CLASSES,
+        lists.len() == SLAB_CLASSES,
+        with(after, lists, c, x),
+        !(all(seen, c) && slot(c, x) && tracked(x)),
+    ensures
+        tallied(after, seen, counts, fronts),
+{
+    reveal(tallied);
+    broadcast use vstd::set::group_set_lemmas;
+    lists[c].to_set_ensures();
+    after[c].to_set_ensures();
+    assert forall|q: int| #![trigger counts.entry(q)] 0 <= q < 0x1_0000_0000 && all(seen, counts.class(q))
+        implies held_on(after[counts.class(q)], counts.class(q), q).len() == counts.count(q) by {
+        let t = counts.class(q);
+        if t != c {
+            assert(after[t] == lists[t]);
+        } else {
+            assert(held_on(after[c], c, q) =~= held_on(lists[c], c, q));
+        }
+    }
+    assert forall|k: int, o: u64| #![trigger after[k].contains(o)] all(seen, k) && after[k].contains(o) && slot(k, o) && tracked(o)
+        implies counts.class(page_of(o)) == k by {
+        assert(lists[k].contains(o));
+    }
+}
+
+/// The entries agree after a slot of class `c`, counted in full, joins the class's list and
+/// the entries count it, the class it displaced on its page, if any, no longer counted in
+/// full.
+pub(crate) proof fn lemma_tally_given(
+    lists: Seq<Seq<u64>>,
+    after: Seq<Seq<u64>>,
+    seen: Seq<Seen>,
+    counts: Counts,
+    now: Counts,
+    fronts: Fronts,
+    c: int,
+    x: u64,
+    r: Added,
+)
+    requires
+        tallied(lists, seen, counts, fronts),
+        0 <= c < SLAB_CLASSES,
+        lists.len() == SLAB_CLASSES,
+        with(after, lists, c, x),
+        all(seen, c),
+        slot(c, x),
+        tracked(x),
+        now.added(&counts, x, c, r),
+        r != Added::Full,
+        match r {
+            Added::Displaced(other) => !all(seen, other as int),
+            _ => true,
+        },
+    ensures
+        tallied(after, seen, now, fronts),
+{
+    reveal(tallied);
+    broadcast use vstd::set::group_set_lemmas;
+    let p = page_of(x);
+    lists[c].to_set_ensures();
+    after[c].to_set_ensures();
+    let was = held_on(lists[c], c, p);
+    assert(counts.entry(p) == counts.entry(p));
+    let joined = r == Added::Joined || (r == Added::Began && counts.class(p) == c);
+    if !joined {
+        // No slot of the class was on the page: its entry was another class's.
+        assert(was =~= Set::<u64>::empty()) by {
+            assert forall|o: u64| !was.contains(o) by {
+                if was.contains(o) {
+                    assert(lists[c].contains(o));
+                    assert(tracked(o));
+                }
+            }
+        }
+    } else if r == Added::Began {
+        was.lemma_len0_is_empty();
+    }
+    assert forall|q: int| #![trigger now.entry(q)] 0 <= q < 0x1_0000_0000 && all(seen, now.class(q))
+        implies held_on(after[now.class(q)], now.class(q), q).len() == now.count(q) by {
+        let t = now.class(q);
+        assert(counts.entry(q) == counts.entry(q));
+        if q == p {
+            assert(held_on(after[c], c, p) =~= was.insert(x));
+        } else if t != c {
+            assert(after[t] == lists[t]);
+        } else {
+            assert(held_on(after[c], c, q) =~= held_on(lists[c], c, q));
+        }
+    }
+    assert forall|k: int, o: u64| #![trigger after[k].contains(o)] all(seen, k) && after[k].contains(o) && slot(k, o) && tracked(o)
+        implies now.class(page_of(o)) == k by {
+        let q = page_of(o);
+        assert(counts.entry(q) == counts.entry(q));
+        if !(k == c && o == x) {
+            assert(lists[k].contains(o));
+            if q == p && k != c {
+                // The page's entry was of class `k`, counted in full, and counted nothing.
+                lists[k].to_set_ensures();
+                assert(held_on(lists[k], k, p).contains(o));
+            }
+        }
+    }
+    assert forall|q: int| #![trigger now.entry(q)] 0 <= q < 0x1_0000_0000 && now.fronted(q)
+        implies 0 <= now.class(q) < SLAB_CLASSES && fronts.holds(now.class(q), (q * PAGE) as u64) by {
+        assert(counts.entry(q) == counts.entry(q));
     }
 }
 

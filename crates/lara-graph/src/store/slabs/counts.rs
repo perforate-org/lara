@@ -28,6 +28,16 @@ const FRONTED: u16 = 8192;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const MOST: u16 = 256;
 
+/// How much of a class's free list the entries count.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    /// Not all of it: the class's extents are not counted, and its pages' entries mean nothing.
+    Some,
+    /// All of it: each tracked page's entry counts the class's free slots on the page.
+    All,
+}
+
 /// What counting a freed extent did to its page's entry.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +115,56 @@ impl Counts {
     pub(crate) closed spec fn wf(&self) -> bool {
         &&& self.entries@.len() <= 0x1_0000_0000
         &&& forall|p: int| 0 <= p < self.entries@.len() ==> #[trigger] self.entries@[p] < 16384
+    }
+
+    /// What counting the extent of `class` freed at `offset` made of `was`, by what it
+    /// answered.
+    pub(crate) open spec fn added(&self, was: &Counts, offset: u64, class: int, r: Added) -> bool {
+        let p = page_of(offset);
+        &&& self.wf()
+        &&& self.same_but(was, p)
+        &&& match r {
+            Added::Joined => {
+                &&& tracked(offset)
+                &&& was.class(p) == class
+                &&& was.count(p) > 0
+                &&& self.class(p) == class
+                &&& self.count(p) == was.count(p) + 1
+                &&& self.fronted(p) == was.fronted(p)
+            },
+            Added::Began => {
+                &&& tracked(offset)
+                &&& was.count(p) == 0
+                &&& self.class(p) == class
+                &&& self.count(p) == 1
+                &&& self.fronted(p) == (was.fronted(p) && was.class(p) == class)
+            },
+            Added::Displaced(other) => {
+                &&& tracked(offset)
+                &&& was.count(p) > 0
+                &&& was.class(p) == other
+                &&& other != class
+                &&& self.class(p) == class
+                &&& self.count(p) == 1
+                &&& !self.fronted(p)
+            },
+            Added::Full => self.entry(p) == was.entry(p),
+            Added::Untracked => !tracked(offset) && self.entry(p) == was.entry(p),
+        }
+    }
+
+    /// What ceasing to count an extent taken at `offset` made of `was`.
+    pub(crate) open spec fn removed(&self, was: &Counts, offset: u64) -> bool {
+        let p = page_of(offset);
+        &&& self.wf()
+        &&& self.same_but(was, p)
+        &&& if tracked(offset) && was.count(p) > 0 {
+            &&& self.count(p) == was.count(p) - 1
+            &&& self.class(p) == was.class(p)
+            &&& self.fronted(p) == was.fronted(p)
+        } else {
+            self.entry(p) == was.entry(p)
+        }
     }
 
     /// The entries are those of `other` but for page `p`'s.
@@ -230,40 +290,7 @@ impl Counts {
             old(self).wf(),
             class < 14,
         ensures
-            final(self).wf(),
-            final(self).same_but(old(self), page_of(offset)),
-            ({
-                let p = page_of(offset);
-                let (was, now) = (*old(self), *final(self));
-                match r {
-                    Added::Joined => {
-                        &&& tracked(offset)
-                        &&& was.class(p) == class
-                        &&& was.count(p) > 0
-                        &&& now.class(p) == class
-                        &&& now.count(p) == was.count(p) + 1
-                        &&& now.fronted(p) == was.fronted(p)
-                    },
-                    Added::Began => {
-                        &&& tracked(offset)
-                        &&& was.count(p) == 0
-                        &&& now.class(p) == class
-                        &&& now.count(p) == 1
-                        &&& now.fronted(p) == (was.fronted(p) && was.class(p) == class)
-                    },
-                    Added::Displaced(other) => {
-                        &&& tracked(offset)
-                        &&& was.count(p) > 0
-                        &&& was.class(p) == other
-                        &&& other != class
-                        &&& now.class(p) == class
-                        &&& now.count(p) == 1
-                        &&& !now.fronted(p)
-                    },
-                    Added::Full => now.entry(p) == was.entry(p),
-                    Added::Untracked => !tracked(offset) && now.entry(p) == was.entry(p),
-                }
-            }),
+            final(self).added(old(self), offset, class as int, r),
     ))]
     #[expect(
         clippy::arithmetic_side_effects,
@@ -302,18 +329,7 @@ impl Counts {
         requires
             old(self).wf(),
         ensures
-            final(self).wf(),
-            final(self).same_but(old(self), page_of(offset)),
-            ({
-                let p = page_of(offset);
-                if tracked(offset) && old(self).count(p) > 0 {
-                    &&& final(self).count(p) == old(self).count(p) - 1
-                    &&& final(self).class(p) == old(self).class(p)
-                    &&& final(self).fronted(p) == old(self).fronted(p)
-                } else {
-                    final(self).entry(p) == old(self).entry(p)
-                }
-            }),
+            final(self).removed(old(self), offset),
     ))]
     #[expect(
         clippy::arithmetic_side_effects,
