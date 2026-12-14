@@ -167,6 +167,33 @@ impl Counts {
         }
     }
 
+    /// What marking the page at `offset` as on `class`'s list of pages with front bytes made
+    /// of `was`, by what it answered.
+    pub(crate) open spec fn marked(&self, was: &Counts, offset: u64, class: int, r: Fronting) -> bool {
+        let p = page_of(offset);
+        &&& self.wf()
+        &&& self.same_but(was, p)
+        &&& match r {
+            Fronting::Marked => {
+                &&& tracked(offset)
+                &&& self.class(p) == class
+                &&& self.fronted(p)
+                &&& self.count(p) == (if was.class(p) == class { was.count(p) } else { 0 })
+                &&& was.class(p) != class ==> was.count(p) == 0
+            },
+            Fronting::Displaced(other) => {
+                &&& tracked(offset)
+                &&& was.count(p) > 0
+                &&& was.class(p) == other
+                &&& other != class
+                &&& self.class(p) == class
+                &&& self.fronted(p)
+                &&& self.count(p) == 0
+            },
+            Fronting::Untracked => !tracked(offset) && self.entry(p) == was.entry(p),
+        }
+    }
+
     /// The entries are those of `other` but for page `p`'s.
     pub(crate) open spec fn same_but(&self, other: &Counts, p: int) -> bool {
         forall|q: int| q != p ==> #[trigger] self.entry(q) == other.entry(q)
@@ -405,31 +432,7 @@ impl Counts {
             old(self).wf(),
             class < 14,
         ensures
-            final(self).wf(),
-            final(self).same_but(old(self), page_of(offset)),
-            ({
-                let p = page_of(offset);
-                let (was, now) = (*old(self), *final(self));
-                match r {
-                    Fronting::Marked => {
-                        &&& tracked(offset)
-                        &&& now.class(p) == class
-                        &&& now.fronted(p)
-                        &&& now.count(p) == (if was.class(p) == class { was.count(p) } else { 0 })
-                        &&& was.class(p) != class ==> was.count(p) == 0
-                    },
-                    Fronting::Displaced(other) => {
-                        &&& tracked(offset)
-                        &&& was.count(p) > 0
-                        &&& was.class(p) == other
-                        &&& other != class
-                        &&& now.class(p) == class
-                        &&& now.fronted(p)
-                        &&& now.count(p) == 0
-                    },
-                    Fronting::Untracked => !tracked(offset) && now.entry(p) == was.entry(p),
-                }
-            }),
+            final(self).marked(old(self), offset, class as int, r),
     ))]
     #[expect(
         clippy::arithmetic_side_effects,

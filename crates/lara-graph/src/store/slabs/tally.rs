@@ -9,7 +9,7 @@
 #[cfg(verus_keep_ghost)]
 use super::super::header::PAGE;
 #[cfg(verus_keep_ghost)]
-use super::counts::{Added, Counts, Seen, page_of, tracked};
+use super::counts::{Added, Counts, Fronting, Seen, page_of, tracked};
 #[cfg(verus_keep_ghost)]
 use super::fronts::{Fronts, front_of};
 #[cfg(verus_keep_ghost)]
@@ -452,6 +452,151 @@ pub(crate) proof fn lemma_tally_given(
     assert forall|q: int| #![trigger now.entry(q)] 0 <= q < 0x1_0000_0000 && now.fronted(q)
         implies 0 <= now.class(q) < SLAB_CLASSES && fronts.holds(now.class(q), (q * PAGE) as u64) by {
         assert(counts.entry(q) == counts.entry(q));
+    }
+}
+
+/// The entries agree after a page joins class `c`'s list of pages with front bytes and is
+/// marked so, the class it displaced on the page, if any, no longer counted in full.
+pub(crate) proof fn lemma_tally_fronted(
+    lists: Seq<Seq<u64>>,
+    seen: Seq<Seen>,
+    counts: Counts,
+    now: Counts,
+    fronts: Fronts,
+    linked: Fronts,
+    c: int,
+    page: u64,
+    r: Fronting,
+)
+    requires
+        tallied(lists, seen, counts, fronts),
+        0 <= c < SLAB_CLASSES,
+        page % PAGE == 0,
+        forall|k: int, q: u64| fronts.holds(k, q) ==> #[trigger] linked.holds(k, q),
+        linked.holds(c, page),
+        now.marked(&counts, page, c, r),
+        match r {
+            Fronting::Displaced(other) => !all(seen, other as int),
+            _ => true,
+        },
+    ensures
+        tallied(lists, seen, now, linked),
+{
+    reveal(tallied);
+    broadcast use vstd::set::group_set_lemmas;
+    let p = page_of(page);
+    assert(counts.entry(p) == counts.entry(p));
+    assert(p * PAGE == page) by {
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(page as int, PAGE as int);
+    }
+    assert forall|q: int| #![trigger now.entry(q)] 0 <= q < 0x1_0000_0000 && all(seen, now.class(q))
+        implies held_on(lists[now.class(q)], now.class(q), q).len() == now.count(q) by {
+        assert(counts.entry(q) == counts.entry(q));
+        if q == p && tracked(page) && counts.class(p) != c {
+            let held = held_on(lists[c], c, p);
+            lists[c].to_set_ensures();
+            assert(held =~= Set::<u64>::empty()) by {
+                assert forall|o: u64| !held.contains(o) by {
+                    if held.contains(o) {
+                        assert(lists[c].contains(o));
+                        assert(tracked(o));
+                    }
+                }
+            }
+        }
+    }
+    assert forall|k: int, o: u64| #![trigger lists[k].contains(o)] all(seen, k) && lists[k].contains(o) && slot(k, o) && tracked(o)
+        implies now.class(page_of(o)) == k by {
+        let q = page_of(o);
+        assert(counts.entry(q) == counts.entry(q));
+        if q == p && k != c && tracked(page) {
+            lists[k].to_set_ensures();
+            assert(held_on(lists[k], k, p).contains(o));
+        }
+    }
+    assert forall|q: int| #![trigger now.entry(q)] 0 <= q < 0x1_0000_0000 && now.fronted(q)
+        implies 0 <= now.class(q) < SLAB_CLASSES && linked.holds(now.class(q), (q * PAGE) as u64) by {
+        assert(counts.entry(q) == counts.entry(q));
+        if q != p || !tracked(page) {
+            assert(fronts.holds(counts.class(q), (q * PAGE) as u64));
+        }
+    }
+}
+
+/// The entries agree after every slot of class `c` on page `p`, whose entry was the class's,
+/// has left the class's list, the page's entry counts nothing and is unmarked, and the page
+/// may have left the class's list of pages with front bytes.
+pub(crate) proof fn lemma_tally_gone(
+    lists: Seq<Seq<u64>>,
+    after: Seq<Seq<u64>>,
+    seen: Seq<Seen>,
+    counts: Counts,
+    now: Counts,
+    fronts: Fronts,
+    left: Fronts,
+    c: int,
+    p: int,
+)
+    requires
+        tallied(lists, seen, counts, fronts),
+        0 <= c < SLAB_CLASSES,
+        lists.len() == SLAB_CLASSES,
+        0 <= p < 0x1_0000_0000,
+        counts.class(p) == c,
+        after.len() == lists.len(),
+        forall|k: int| 0 <= k < lists.len() && k != c ==> #[trigger] after[k] == lists[k],
+        forall|o: u64| #[trigger] after[c].contains(o) == (lists[c].contains(o) && !(slot(c, o) && page_of(o) == p)),
+        now.wf(),
+        now.same_but(&counts, p),
+        now.count(p) == 0,
+        !now.fronted(p),
+        forall|k: int, q: u64| fronts.holds(k, q) && !(k == c && q == p * PAGE) ==> #[trigger] left.holds(k, q),
+    ensures
+        tallied(after, seen, now, left),
+{
+    reveal(tallied);
+    broadcast use vstd::set::group_set_lemmas;
+    lists[c].to_set_ensures();
+    after[c].to_set_ensures();
+    assert(counts.entry(p) == counts.entry(p));
+    assert forall|q: int| #![trigger now.entry(q)] 0 <= q < 0x1_0000_0000 && all(seen, now.class(q))
+        implies held_on(after[now.class(q)], now.class(q), q).len() == now.count(q) by {
+        let t = now.class(q);
+        assert(counts.entry(q) == counts.entry(q));
+        let held = held_on(after[t], t, q);
+        if q == p {
+            after[t].to_set_ensures();
+            assert(held =~= Set::<u64>::empty()) by {
+                assert forall|o: u64| !held.contains(o) by {
+                    if held.contains(o) && t != c {
+                        assert(lists[t].contains(o));
+                        assert(tracked(o));
+                    }
+                }
+            }
+        } else if t != c {
+            assert(after[t] == lists[t]);
+        } else {
+            assert(held =~= held_on(lists[c], c, q));
+        }
+    }
+    assert forall|k: int, o: u64| #![trigger after[k].contains(o)] all(seen, k) && after[k].contains(o) && slot(k, o) && tracked(o)
+        implies now.class(page_of(o)) == k by {
+        assert(lists[k].contains(o));
+        assert(counts.entry(page_of(o)) == counts.entry(page_of(o)));
+    }
+    assert forall|q: int| #![trigger now.entry(q)] 0 <= q < 0x1_0000_0000 && now.fronted(q)
+        implies 0 <= now.class(q) < SLAB_CLASSES && left.holds(now.class(q), (q * PAGE) as u64) by {
+        assert(counts.entry(q) == counts.entry(q));
+        assert(q != p);
+        assert((q * PAGE) as u64 != p * PAGE) by (nonlinear_arith)
+            requires
+                0 <= q < 0x1_0000_0000,
+                0 <= p < 0x1_0000_0000,
+                q != p,
+                PAGE == 4096,
+        ;
+        assert(fronts.holds(counts.class(q), (q * PAGE) as u64));
     }
 }
 
