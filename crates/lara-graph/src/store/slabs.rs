@@ -37,6 +37,7 @@ use vstd::resource::Loc;
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, lemma_written_inside, lemma_written_outside, take};
 
+mod counts;
 mod fronts;
 mod sweep;
 mod whole;
