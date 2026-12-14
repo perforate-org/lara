@@ -376,8 +376,8 @@ impl Counts {
         self.set(i, raw - 1);
     }
 
-    /// Whether the page holding `offset` counts all but one of its `per` extents of `class`,
-    /// and, for a class with `front` bytes at the front of its pages, is marked fronted.
+    /// Whether the page holding `offset` counts all `per` of its extents of `class`, and, for a
+    /// class with `front` bytes at the front of its pages, is marked fronted.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.wf(),
@@ -386,7 +386,7 @@ impl Counts {
                 let p = page_of(offset);
                 &&& tracked(offset)
                 &&& self.class(p) == class
-                &&& self.count(p) + 1 == per
+                &&& self.count(p) == per
                 &&& front != 0 ==> self.fronted(p)
             },
     ))]
@@ -394,7 +394,7 @@ impl Counts {
         clippy::as_conversions,
         reason = "a class is below 2^8 and a count below 2^9"
     )]
-    pub(crate) fn one_short(&self, offset: u64, class: u8, per: u64, front: u64) -> bool {
+    pub(crate) fn whole(&self, offset: u64, class: u8, per: u64, front: u64) -> bool {
         let Some(i) = Self::page(offset) else {
             return false;
         };
@@ -403,7 +403,7 @@ impl Counts {
         }
         let raw = self.get(i);
         (raw / CLASS) % 16 == class as u16
-            && (raw % CLASS) as u64 + 1 == per
+            && (raw % CLASS) as u64 == per
             && (front == 0 || raw >= FRONTED)
     }
 
@@ -499,17 +499,18 @@ mod tests {
     use super::{Added, Counts, Fronting, PAGE};
 
     #[test]
-    fn a_page_is_one_short_before_its_last_extent_is_counted() {
+    fn a_page_is_whole_once_its_last_extent_is_counted() {
         let mut counts = Counts::new();
         let page = 3 * PAGE;
         assert_eq!(counts.add(page, 9), Added::Began);
-        assert!(!counts.one_short(page + 1024, 9, 4, 0));
         assert_eq!(counts.add(page + 1024, 9), Added::Joined);
         assert_eq!(counts.add(page + 2048, 9), Added::Joined);
-        assert!(counts.one_short(page + 3072, 9, 4, 0));
-        assert!(!counts.one_short(page + 3072, 8, 4, 0));
+        assert!(!counts.whole(page + 3072, 9, 4, 0));
+        assert_eq!(counts.add(page + 3072, 9), Added::Joined);
+        assert!(counts.whole(page, 9, 4, 0));
+        assert!(!counts.whole(page, 8, 4, 0));
         counts.remove(page);
-        assert!(!counts.one_short(page + 3072, 9, 4, 0));
+        assert!(!counts.whole(page, 9, 4, 0));
     }
 
     #[test]
@@ -517,11 +518,11 @@ mod tests {
         let mut counts = Counts::new();
         let page = 2 * PAGE;
         assert_eq!(counts.add(page + 1376, 12), Added::Began);
-        assert!(!counts.one_short(page + 16, 12, 2, 16));
+        assert!(!counts.whole(page + 16, 12, 1, 16));
         assert_eq!(counts.front(page, 12), Fronting::Marked);
-        assert!(counts.one_short(page + 16, 12, 2, 16));
+        assert!(counts.whole(page + 16, 12, 1, 16));
         counts.clear(page);
-        assert!(!counts.one_short(page + 16, 12, 1, 16));
+        assert!(!counts.whole(page + 16, 12, 1, 16));
     }
 
     #[test]
@@ -534,7 +535,8 @@ mod tests {
         assert_eq!(counts.add(page, 5), Added::Began);
         counts.wipe(5);
         assert_eq!(counts.add(page, 5), Added::Began);
-        assert!(!counts.one_short(page, 5, 2, 16));
+        assert!(!counts.whole(page, 5, 2, 16));
+        assert!(counts.whole(page, 5, 1, 0));
     }
 
     #[test]
@@ -543,6 +545,6 @@ mod tests {
         let far = (1 << 32) * PAGE;
         assert_eq!(counts.add(far, 1), Added::Untracked);
         assert_eq!(counts.front(far, 1), Fronting::Untracked);
-        assert!(!counts.one_short(far, 1, 1, 0));
+        assert!(!counts.whole(far, 1, 1, 0));
     }
 }
