@@ -31,7 +31,7 @@ pub(in crate::bucket) open spec fn rises<M>(store: &Store<M>, head: Head) -> boo
 
 /// `mid` is `before` with the page or extent of the directory at `d`, which `before` held none
 /// of, taken for the graph and written: every byte `before` holds is as it was.
-pub(super) open spec fn fresh_dir<M>(mid: &Store<M>, before: &Store<M>, d: int) -> bool {
+pub(in crate::bucket) open spec fn fresh_dir<M>(mid: &Store<M>, before: &Store<M>, d: int) -> bool {
     &&& page_ok(mid, d) || extent_ok(mid, d)
     &&& forall|a: nat| #[trigger] mid.owned().contains_key(a) ==> before.owned().contains_key(a) || page_start(d) <= a < page_end(d)
     &&& forall|a: nat| page_start(d) <= a < page_end(d) ==> !#[trigger] before.owned().contains_key(a)
@@ -48,6 +48,11 @@ pub(in crate::bucket) open spec fn risen<M>(after: &Store<M>, before: &Store<M>,
         ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) ==> now.contains(a)
     &&& forall|a: nat| #[trigger] now.contains(a) ==> was.contains(a) || !before.owned().contains_key(a)
+}
+
+/// The bytes a directory at `d` leaves when it moves: none for a nook, else its page or extent.
+pub(in crate::bucket) open spec fn vacated(d: int) -> Set<nat> {
+    if d % PAGE as int == BODY { Set::empty() } else { range(page_start(d) as nat, (page_end(d) - page_start(d)) as nat) }
 }
 
 /// A path to a leaf of a right hub whose directory or top is not a page of its own leads
@@ -72,6 +77,46 @@ pub(super) proof fn lemma_small_path<M>(store: &Store<M>, hub: (int, int, int), 
         assert(dirs(store, top) =~= seq![top]);
         assert(r == 0);
     }
+}
+
+/// A hub [`risen`] from the one under `tops.1` to the one under `tops.0` changed only the bytes
+/// of the pages it had or has, none of them a head's at `place`, and has only bytes of its own or
+/// ones `before` did not hold.
+pub(in crate::bucket) proof fn lemma_risen_place<M>(after: &Store<M>, before: &Store<M>, tops: (int, int), place: Place)
+    requires
+        risen(after, before, tops),
+        place_held(before, place),
+        forall|x: nat| #[trigger] pages_set(hub_pages(before, tops.1)).contains(x) ==> !in_place(place, x as int),
+    ensures
+        kept_but(after, before, pages_set(hub_pages(before, tops.1)) + pages_set(hub_pages(after, tops.0)), place),
+        place_held(after, place),
+        forall|x: nat| #[trigger] pages_set(hub_pages(after, tops.0)).contains(x) ==> !in_place(place, x as int),
+        forall|x: nat| #[trigger] pages_set(hub_pages(after, tops.0)).contains(x)
+            ==> pages_set(hub_pages(before, tops.1)).contains(x) || !before.owned().contains_key(x),
+{
+    let was = pages_set(hub_pages(before, tops.1));
+    let now = pages_set(hub_pages(after, tops.0));
+    if !(place is Record) {
+        let (at, len) = span_of(place);
+        assert forall|i: nat| at <= i < at + len implies #[trigger] after.owned().dom().contains(i) by {
+            assert(before.owned().dom().contains(i));
+            assert(before.owned().contains_key(i));
+            assert(!was.contains(i));
+            assert(after.owned().contains_key(i));
+        }
+    }
+    assert forall|x: nat| #[trigger] now.contains(x) implies !in_place(place, x as int) by {
+        if !was.contains(x) && !(place is Record) {
+            let (at, len) = span_of(place);
+            if at <= x < at + len {
+                assert(before.owned().dom().contains(x));
+            }
+        }
+    }
+    assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !(was + now).contains(a) && !in_place(place, a as int)
+        implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {}
+    assert forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a)
+        implies (was + now).contains(a) by {}
 }
 
 /// A hub that did not move is [`risen`] to itself.
@@ -407,10 +452,10 @@ verus! {
 proof fn lemma_risen_leaf<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), to: int, gone: Set<nat>, i: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
-        hub.0 % PAGE as int != 0,
+        level_of(word_of(before, hub.0)) == 0,
         1 <= i < hub_pages(before, hub.0).len(),
         fresh_dir(copied, before, to),
-        gone == if hub.0 % PAGE as int == BODY { Set::<nat>::empty() } else { range(page_start(hub.0) as nat, extent_len(hub.0 % 16) as nat) },
+        gone == vacated(hub.0),
         after.owned() == copied.owned().remove_keys(gone),
     ensures
         page_kept(after, before, hub_pages(before, hub.0)[i], Set::empty()),
@@ -438,9 +483,14 @@ proof fn lemma_risen_leaf<M>(after: &Store<M>, copied: &Store<M>, before: &Store
     }
     assert forall|a: nat| page_start(pages[i]) <= a < page_end(pages[i]) implies !#[trigger] gone.contains(a) by {
         if extent && gone.contains(a) {
-            let l = (i - 1) as int;
-            assert(hub_leaves(before, top)[l].leaf == pages[i]);
-            assert(off_page(top - top % 16, page_end(top), hub_leaves(before, top)[l].leaf as int));
+            if top % PAGE as int == 0 {
+                lemma_page_apart(pages[i], top, a as int);
+                assert(pages[i] != pages[0]);
+            } else {
+                let l = (i - 1) as int;
+                assert(hub_leaves(before, top)[l].leaf == pages[i]);
+                assert(off_page(top - top % 16, page_end(top), hub_leaves(before, top)[l].leaf as int));
+            }
         }
     }
     assert forall|a: nat| page_start(pages[i]) <= a < page_end(pages[i]) && before.owned().contains_key(a)
@@ -468,13 +518,13 @@ proof fn lemma_risen_leaf<M>(after: &Store<M>, copied: &Store<M>, before: &Store
 pub(super) proof fn lemma_risen<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), to: int, gone: Set<nat>)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
-        hub.0 % PAGE as int != 0,
+        level_of(word_of(before, hub.0)) == 0,
         fresh_dir(copied, before, to),
         table(copied, to) == table(before, hub.0),
         level_of(word_of(copied, to)) == 0,
         count_of(word_of(before, hub.0)) < dir_max(to),
         in_extent(to) ==> dir_max(to) < DIRECTORY_MAX,
-        gone == if hub.0 % PAGE as int == BODY { Set::<nat>::empty() } else { range(page_start(hub.0) as nat, extent_len(hub.0 % 16) as nat) },
+        gone == vacated(hub.0),
         after.owned() == copied.owned().remove_keys(gone),
     ensures
         hub_ok(after, to, hub.1, hub.2),
@@ -493,11 +543,9 @@ pub(super) proof fn lemma_risen<M>(after: &Store<M>, copied: &Store<M>, before: 
     lemma_pages_placed(before, top);
     lemma_hub_page_owns(before, top);
     lemma_hub_page_owns(copied, to);
-    let extent = top % PAGE as int != BODY;
-    if extent {
+    if top % PAGE as int != BODY && top % PAGE as int != 0 {
         assert(in_extent(top));
     }
-    assert(level_of(word_of(before, top)) == 0);
     // What `gone` holds the old directory's page or extent held, and `before` held it all.
     assert forall|a: nat| #[trigger] gone.contains(a) implies page_start(top) <= a < page_end(top) && before.owned().contains_key(a) by {
         assert(before.owned().dom().contains(a));
@@ -582,6 +630,93 @@ pub(super) proof fn lemma_risen<M>(after: &Store<M>, copied: &Store<M>, before: 
 
 } // verus!
 
+/// The tag of the smallest extent smaller than the directory at `top` (one of a smaller extent,
+/// any for a page) that lists twice `n` entries and fewer than a page.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r matches Some(t) ==> {
+            &&& 1 <= t <= 5
+            &&& (extent_len(t as int) - t - 4) / 12 < DIRECTORY_MAX
+            &&& 2 * n <= (extent_len(t as int) - t - 4) / 12
+        },
+))]
+#[expect(
+    clippy::manual_is_multiple_of,
+    reason = "Verus has no specification of `is_multiple_of`"
+)]
+pub(in crate::bucket) fn smaller(top: u64, n: u32) -> Option<u64> {
+    let below = if top % PAGE == 0 { 0 } else { top % 16 };
+    let mut tag = 5;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            tag <= 5,
+        decreases tag,
+    ))]
+    while tag > below {
+        let room = extent_room(tag);
+        if room < DIRECTORY_MAX && 2 * u64::from(n) <= u64::from(room) {
+            return Some(tag);
+        }
+        tag -= 1;
+    }
+    None
+}
+
+/// Takes an extent of `tag` bytes into (`extent_len`) for a directory, when it lies where a head
+/// can name it, and returns the directory's address; gives it back otherwise.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        old(store).wf(),
+        old(store).spare() >= 1,
+        1 <= tag <= 5,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() + 1 >= old(store).spare(),
+        records_kept(final(store), old(store)),
+        r matches Some(d) ==> {
+            &&& fresh_dir(final(store), old(store), d as int)
+            &&& hub_fits(d)
+            &&& in_extent(d as int)
+            &&& d % 16 == tag
+            &&& d + PAGE <= u64::MAX
+        },
+        r is None ==> final(store).owned() == old(store).owned(),
+))]
+#[expect(
+    clippy::manual_is_multiple_of,
+    clippy::checked_conversions,
+    reason = "Verus has no specification of `is_multiple_of` or `u32::try_from(u64)`"
+)]
+pub(in crate::bucket) fn take_extent<M: Memory>(store: &mut Store<M>, tag: u64) -> Option<u64> {
+    let class = extent_class(tag);
+    let size = extent_size(tag);
+    let at = store.take(class);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        store.lemma_bounded(at as int, size as int);
+    }
+    if at % size == 0 && at / size <= u64::from(u32::MAX) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_extent_at(at as int, tag as int);
+            let d = at + tag;
+            lemma_extent_apart(d as int);
+            assert(page_start(d as int) == at && page_end(d as int) == at + size);
+            assert(d % PAGE as int != 0);
+        }
+        return Some(at + tag);
+    }
+    store.give(class, at);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(store.owned() =~= old(store).owned());
+    }
+    None
+}
+
 /// Takes the place a directory goes to next: an extent `tag` bytes into (`extent_len`), or a
 /// page when `tag` is 0 or the extent taken does not lie where a head can name it; returns the
 /// directory's address.
@@ -601,36 +736,16 @@ pub(super) proof fn lemma_risen<M>(after: &Store<M>, copied: &Store<M>, before: 
         r % PAGE == 0 || (in_extent(r as int) && r % 16 == tag),
         r + PAGE <= u64::MAX,
 ))]
-#[expect(
-    clippy::manual_is_multiple_of,
-    clippy::checked_conversions,
-    reason = "Verus has no specification of `is_multiple_of` or `u32::try_from(u64)`"
-)]
 fn take_room<M: Memory>(store: &mut Store<M>, tag: u64) -> u64 {
     if tag != 0 {
-        let class = extent_class(tag);
-        let size = extent_size(tag);
-        let at = store.take(class);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            store.lemma_bounded(at as int, size as int);
+        let taken = take_extent(store, tag);
+        if let Some(d) = taken {
+            return d;
         }
-        if at % size == 0 && at / size <= u64::from(u32::MAX) {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_extent_at(at as int, tag as int);
-                let d = at + tag;
-                lemma_extent_apart(d as int);
-                assert(page_start(d as int) == at && page_end(d as int) == at + size);
-                assert(d % PAGE as int != 0);
-            }
-            return at + tag;
-        }
-        store.give(class, at);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(store.owned() =~= old(store).owned());
-        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mid = *store;
     }
     let page = store.take(Class::page());
     #[cfg(verus_keep_ghost)]
@@ -639,6 +754,7 @@ fn take_room<M: Memory>(store: &mut Store<M>, tag: u64) -> u64 {
         lemma_not_extent(page as int);
         assert(page / PAGE <= u32::MAX as u64) by (nonlinear_arith)
             requires page + PAGE < 0x1000_0000_0000;
+        assert(mid.owned() == old(store).owned());
     }
     page
 }
@@ -769,8 +885,9 @@ pub(super) fn rise<M: Memory>(store: &mut Store<M>, scratch: &mut Scratch, top: 
         lemma_directory(store, t, count, width, 0);
         lemma_hub_page_owns(store, t);
         assert(store.owns(t, 4));
+        assert(level_of(word_of(store, t)) == 0);
+        let ghost n = count_of(word_of(store, t));
     }
-    let (n, _) = header(store, top);
     let nook = top % PAGE == BODY;
     let next = if nook { 5 } else { top % 16 - 1 };
     let tag = if next != 0 && extent_room(next) >= DIRECTORY_MAX {
@@ -787,12 +904,9 @@ pub(super) fn rise<M: Memory>(store: &mut Store<M>, scratch: &mut Scratch, top: 
     }
     let to = take_room(store, tag);
     #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost taken = *store;
-        lemma_hub_page_owns(store, to as int);
-        lemma_fresh_dir_apart(&before, t, to as int);
-        assert(bodies_apart(t, to as int));
+    proof! {
         // The next place lists more than this one.
+        lemma_fresh_dir_apart(&before, t, to as int);
         if to % PAGE == 0 {
             lemma_not_extent(to as int);
             assert(dir_max(to as int) == DIRECTORY_MAX);
@@ -802,9 +916,69 @@ pub(super) fn rise<M: Memory>(store: &mut Store<M>, scratch: &mut Scratch, top: 
             assert(dir_max(to as int) == (extent_len(tag as int) - tag - 4) / 12);
         }
         assert(n < dir_max(to as int));
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(before), Ghost(count), Ghost(width));
+    relist(store, scratch, (top, to));
+    to
+}
+
+/// Lists the directory of a hub at `dirs.0`, a lone one at level 0, again in the fresh page or
+/// extent at `dirs.1`, and gives back the page or extent it leaves (a nook stays in its leaf's
+/// page).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(before): Ghost<Store<M>>, Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+    requires
+        old(store).wf(),
+        old(scratch).ready(),
+        old(store).id() == before.id(),
+        records_kept(old(store), &before),
+        hub_ok(&before, dirs.0 as int, count, width),
+        level_of(word_of(&before, dirs.0 as int)) == 0,
+        fresh_dir(old(store), &before, dirs.1 as int),
+        hub_fits(dirs.1),
+        dirs.1 % PAGE == 0 || in_extent(dirs.1 as int),
+        count_of(word_of(&before, dirs.0 as int)) < dir_max(dirs.1 as int),
+        in_extent(dirs.1 as int) ==> dir_max(dirs.1 as int) < DIRECTORY_MAX,
+    ensures
+        final(store).wf(),
+        final(store).id() == old(store).id(),
+        final(store).spare() >= old(store).spare(),
+        records_kept(final(store), &before),
+        final(scratch).ready(),
+        hub_ok(final(store), dirs.1 as int, count, width),
+        level_of(word_of(final(store), dirs.1 as int)) == 0,
+        count_of(word_of(final(store), dirs.1 as int)) == count_of(word_of(&before, dirs.0 as int)),
+        hub_leaves(final(store), dirs.1 as int) == hub_leaves(&before, dirs.0 as int),
+        hub_edges(final(store), dirs.1 as int, width) == hub_edges(&before, dirs.0 as int, width),
+        hub_fences(final(store), dirs.1 as int) == hub_fences(&before, dirs.0 as int),
+        risen(final(store), &before, (dirs.1 as int, dirs.0 as int)),
+))]
+pub(in crate::bucket) fn relist<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    dirs: (u64, u64),
+) {
+    let (top, to) = dirs;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost taken = *store;
+        let ghost t = top as int;
+        lemma_tables(&before, t, count, width);
+        lemma_directory(&before, t, count, width, 0);
+        lemma_hub_page_owns(&before, t);
+        lemma_hub_page_owns(store, to as int);
+        lemma_fresh_dir_apart(&before, t, to as int);
+        assert(bodies_apart(t, to as int));
+        if to % PAGE == 0 {
+            lemma_not_extent(to as int);
+        } else {
+            lemma_extent_apart(to as int);
+        }
         lemma_fresh_dir_kept(store, &before, to as int, t);
         lemma_directory_kept(store, &before, t);
     }
+    let (n, _) = header(store, top);
     set_header(store, to, 0, 0);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -825,12 +999,21 @@ pub(super) fn rise<M: Memory>(store: &mut Store<M>, scratch: &mut Scratch, top: 
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost copied = *store;
+        lemma_hub_page_owns(store, t);
     }
-    if !nook {
+    if top % PAGE == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_not_extent(t);
+            assert(store.owns(t, PAGE as int));
+        }
+        store.give(Class::page(), top);
+    } else if top % PAGE != BODY {
         let tag = top % 16;
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_hub_page_owns(store, t);
+            assert(in_extent(t));
+            lemma_extent_apart(t);
             assert(store.owns(t - tag, extent_len(tag as int)));
             lemma_extent_at(t - tag, tag as int);
         }
@@ -838,12 +1021,15 @@ pub(super) fn rise<M: Memory>(store: &mut Store<M>, scratch: &mut Scratch, top: 
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        let gone = if nook { Set::<nat>::empty() } else { range(page_start(t) as nat, extent_len(t % 16) as nat) };
-        if nook {
+        let gone = vacated(t);
+        if t % PAGE as int == BODY {
+            assert(store.owned() =~= copied.owned().remove_keys(gone));
+        } else if t % PAGE as int == 0 {
+            assert(store.owned() =~= copied.owned().remove_keys(gone));
+        } else {
             assert(store.owned() =~= copied.owned().remove_keys(gone));
         }
         lemma_risen(store, &copied, &before, (t, count, width), to as int, gone);
         assert(table(&copied, to as int).len() == n);
     }
-    to
 }

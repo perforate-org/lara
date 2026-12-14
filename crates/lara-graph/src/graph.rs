@@ -1246,6 +1246,7 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::add_edge_with`].
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),

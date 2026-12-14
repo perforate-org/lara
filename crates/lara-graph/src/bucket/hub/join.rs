@@ -257,6 +257,16 @@ const fn joinable(a: u32, b: u32, half: u32) -> bool {
     a + b <= half || a == 0 || b == 0
 }
 
+/// Whether [`Bucket::shrink_hub`] joined two leaves, so that a directory lists one fewer.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+pub(in crate::bucket) enum Joined {
+    /// Two leaves became one.
+    Leaves,
+    /// Nothing moved.
+    Kept,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
     /// Joins the leaf of a hub bucket where the edge `hint.1` was removed, once removals left it
@@ -284,10 +294,10 @@ impl Bucket {
         store: &mut Store<M>,
         scratch: &mut Scratch,
         hint: (Width, Removed),
-    ) {
+    ) -> Joined {
         let (width, removed) = hint;
         let Tier::Hub { directory: top, .. } = self.head.tier else {
-            return;
+            return Joined::Kept;
         };
         let w = width.len();
         #[cfg(verus_keep_ghost)]
@@ -314,7 +324,7 @@ impl Bucket {
                 }
                 (directory, entry)
             }
-            Removed::At(Spot::Index(_)) => return,
+            Removed::At(Spot::Index(_)) => return Joined::Kept,
             Removed::To(target) => {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(count as int), Ghost(wi));
@@ -338,11 +348,11 @@ impl Bucket {
         let (here, fence) = (entry.len(), entry.fence);
         let cap = leaf_cap(w);
         if here > cap / 4 {
-            return;
+            return Joined::Kept;
         }
         let (leaves, half) = (header(store, directory).0, cap / 2);
         if leaves < 2 {
-            return;
+            return Joined::Kept;
         }
         if l + 1 < leaves {
             #[cfg(verus_keep_ghost)]
@@ -359,9 +369,10 @@ impl Bucket {
                 proof! {
                     self.lemma_hub_joined(store, old(store), node, width);
                 }
-                return;
+                return Joined::Leaves;
             }
         }
+        let mut joined = Joined::Kept;
         if l > 0 {
             #[cfg(verus_keep_ghost)]
             proof_decl! {
@@ -378,8 +389,10 @@ impl Bucket {
                 proof! {
                     self.lemma_hub_joined(store, old(store), node, width);
                 }
+                joined = Joined::Leaves;
             }
         }
+        joined
     }
 }
 
@@ -390,7 +403,7 @@ broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
 impl Bucket {
     /// A hub bucket left as it was took no edges, and its hub is right.
-    pub(super) proof fn lemma_hub_kept<M>(self, store: &Store<M>, node: int, width: Width)
+    pub(in crate::bucket) proof fn lemma_hub_kept<M>(self, store: &Store<M>, node: int, width: Width)
         requires
             store.wf(),
             bucket_ok(store, node, self, width),

@@ -32,6 +32,7 @@ impl Bucket {
             final(store).spare() >= old(store).spare(),
             took_run(final(store), old(store), node, (*final(self), *old(self)), width, Seq::empty()),
             forall|x: nat| #[trigger] final(store).owned().contains_key(x) ==> old(store).owned().contains_key(x),
+            final(self).head_of().tier is Hub,
     ))]
     pub(in crate::bucket) fn lower<M: Memory>(&mut self, store: &mut Store<M>) {
         let Tier::Hub {
@@ -322,8 +323,9 @@ proof fn lemma_lower_place<M>(mid: &Store<M>, before: &Store<M>, node: int, bs: 
     }
 }
 
-/// The bucket a lowered hub's head was saved for took no edges.
-proof fn lemma_lower_took<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width)
+/// The bucket a lowered or sunk hub's head was saved for took no edges: its pages are its old
+/// ones or ones the store did not hold.
+pub(in crate::bucket) proof fn lemma_lower_took<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width)
     requires
         bucket_ok(before, node, bs.1, width),
         bs.0.place_of() == bs.1.place_of(),
@@ -337,7 +339,8 @@ proof fn lemma_lower_took<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>
         },
         hub_edges_of(after, bs.0.head_of(), width.size() as int) == hub_edges_of(before, bs.1.head_of(), width.size() as int),
         forall|x: nat| #[trigger] hub_set(mid, bs.0.head_of()).contains(x) ==> !in_place(bs.0.place_of(), x as int),
-        forall|x: nat| #[trigger] hub_set(mid, bs.0.head_of()).contains(x) ==> hub_set(before, bs.1.head_of()).contains(x),
+        forall|x: nat| #[trigger] hub_set(mid, bs.0.head_of()).contains(x)
+            ==> hub_set(before, bs.1.head_of()).contains(x) || !before.owned().contains_key(x),
         changed(after, before, node, bs.0, bucket_set(before, bs.1) + bucket_set(after, bs.0)),
         sits(after, node, bs.0.place_of()),
         bs.0.place_of() matches Place::Record { .. } ==> after.record_bytes(node).len() == NODE_RECORD,

@@ -11,6 +11,8 @@
 //! Checked by Verus (`just verus`): [`Bucket::shrink`] leaves the bucket holding the edges
 //! it held, as `took_run` says for no edges added.
 
+mod sink;
+
 use super::ARRAY_MAX;
 #[cfg(verus_keep_ghost)]
 use super::array::{array_edges, arrays_of, lemma_arrays};
@@ -166,27 +168,10 @@ impl Bucket {
                 if !matches!(stature, Stature::Lone) {
                     #[cfg(verus_keep_ghost)]
                     proof_with!(Ghost(node));
-                    self.shrink_hub(store, scratch, hint);
-                    if matches!(stature, Stature::Flat) {
-                        #[cfg(verus_keep_ghost)]
-                        proof! {
-                            self.lemma_took_all(store, old(store), node, *self, width, Seq::empty());
-                        }
-                        return;
-                    }
-                    #[cfg(verus_keep_ghost)]
-                    proof_decl! {
-                        let ghost mid = *store;
-                        let ghost was = *self;
-                        lemma_hub_owned(&mid, was.head_of(), width.size() as int);
-                    }
-                    #[cfg(verus_keep_ghost)]
-                    proof_with!(Ghost(node), Ghost(width));
-                    self.lower(store);
+                    self.settle_hub(store, scratch, hint, stature);
                     #[cfg(verus_keep_ghost)]
                     proof! {
-                        lemma_took_then(store, &mid, old(store), node, (*self, was), width);
-                        self.lemma_took_all(store, old(store), node, was, width, Seq::empty());
+                        self.lemma_took_all(store, old(store), node, *old(self), width, Seq::empty());
                     }
                     return;
                 }
@@ -658,27 +643,29 @@ spec fn kept_but_set<M>(after: &Store<M>, before: &Store<M>, was: Bucket) -> boo
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) ==> before.owned().contains_key(a)
 }
 
-/// A bucket that took no edges since `mid`, which took none since `before` and held no byte
-/// `before` did not, took none since `before`.
-proof fn lemma_took_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width)
+/// A bucket `bs.0` that took no edges since it was `bs.1` in `mid`, which took none since it was
+/// `bs.2` in `before` and held no byte `before` did not, took none since `before`.
+proof fn lemma_took_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket, Bucket), width: Width)
     requires
-        took_run(after, mid, node, bs, width, Seq::empty()),
-        took_run(mid, before, node, (bs.1, bs.1), width, Seq::empty()),
+        took_run(after, mid, node, (bs.0, bs.1), width, Seq::empty()),
+        took_run(mid, before, node, (bs.1, bs.2), width, Seq::empty()),
         forall|x: nat| #[trigger] mid.owned().contains_key(x) ==> before.owned().contains_key(x),
         forall|x: nat| #[trigger] bucket_set(mid, bs.1).contains(x) ==> mid.owned().contains_key(x),
-        records_kept(mid, before),
     ensures
-        took_run(after, before, node, bs, width, Seq::empty()),
+        took_run(after, before, node, (bs.0, bs.2), width, Seq::empty()),
 {
     broadcast use vstd::seq_lib::group_to_multiset_ensures;
-    let (b, was) = bs;
-    let rs0 = bucket_set(before, was) + bucket_set(mid, was);
-    let rs1 = bucket_set(mid, was) + bucket_set(after, b);
+    let (b, m, was) = bs;
     let r = bucket_set(before, was) + bucket_set(after, b);
-    lemma_changed_then(after, mid, before, node, b, (rs0, rs1));
+    if let Place::Record { from, slot, .. } = b.place_of() {
+        assert forall|k: int| 0 <= k < before.record_bytes(node).len() && !(from <= k < from + slot.size())
+            implies #[trigger] after.record_bytes(node)[k] == before.record_bytes(node)[k] by {
+            assert(mid.record_bytes(node)[k] == before.record_bytes(node)[k]);
+        }
+    }
     assert forall|a: nat| #[trigger] before.owned().contains_key(a) && !r.contains(a) && !in_place(b.place_of(), a as int)
         implies after.owned().contains_key(a) && after.owned()[a] == before.owned()[a] by {
-        if bucket_set(mid, was).contains(a) {
+        if bucket_set(mid, m).contains(a) {
             assert(bucket_set(before, was).contains(a) || !before.owned().contains_key(a));
         }
     }
@@ -697,8 +684,8 @@ proof fn lemma_took_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>,
             assert(in_place(b.place_of(), x as int));
         }
     }
-    let m = bucket_edges(before, was, width).to_multiset();
-    assert(m.add(Seq::<(u32, Seq<u8>)>::empty().to_multiset()) =~= m);
+    let e = bucket_edges(before, was, width).to_multiset();
+    assert(e.add(Seq::<(u32, Seq<u8>)>::empty().to_multiset()) =~= e);
 }
 
 /// A store that gave back the extent of array bucket `was` kept the rest.
