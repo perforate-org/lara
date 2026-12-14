@@ -1218,7 +1218,9 @@ pub(super) fn splice_in<const D: usize, const P: usize, const Q: usize, M: Memor
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(wext));
     let (sizes, hints) = small_sizes::<D, P, Q>(&buf, &list, entry, change)?;
-    let mut front = [0; D];
+    let next = if count > HINTS { *buf.get(count)? } else { 0 };
+    // The old front is read: its buffer takes the new one.
+    let mut front = buf;
     span(&mut front, 0, sizes.get(0..P)?)?;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -1290,7 +1292,6 @@ pub(super) fn splice_in<const D: usize, const P: usize, const Q: usize, M: Memor
     if base != list.base {
         store.give(list.class, list.base);
     }
-    let next = if count > HINTS { *buf.get(count)? } else { 0 };
     let kept = kept_hints(&list, entry.index, change, next);
     let next = List {
         count: n8,
