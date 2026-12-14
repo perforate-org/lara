@@ -217,6 +217,33 @@ proof fn lemma_carve_step(at: int, len: int, size: int)
     vstd::arithmetic::div_mod::lemma_mod_sub_multiples_vanish(len, size);
 }
 
+
+/// Where a class carves is a multiple of 16: the rest of its page ends at a page's end and
+/// holds whole extents, whose size is a multiple of 16.
+proof fn lemma_carve_unit(at: int, len: int, size: int)
+    requires
+        0 <= at,
+        0 <= len,
+        0 < size,
+        size % 16 == 0,
+        len % size == 0,
+        (at + len) % (PAGE as int) == 0,
+    ensures
+        at % 16 == 0,
+{
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(len, size);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(size, 16);
+    vstd::arithmetic::div_mod::lemma_fundamental_div_mod(at + len, PAGE as int);
+    let (a, b, q) = (len / size, size / 16, (at + len) / (PAGE as int));
+    assert(at == 16 * (256 * q - b * a)) by (nonlinear_arith)
+        requires
+            len == size * a,
+            size == 16 * b,
+            at + len == 4096 * q,
+    ;
+    vstd::arithmetic::div_mod::lemma_mod_multiples_basic(256 * q - b * a, 16);
+}
+
 /// A list of distinct extents with one more in front, not among them, has none twice.
 proof fn lemma_prepended(list: Seq<u64>, o: u64)
     requires
@@ -244,6 +271,68 @@ pub(crate) open spec fn link(span: Span) -> u64 {
     u64_of(span.bytes().take(8))
 }
 
+/// The offset a free extent's second eight bytes name: the entry before it on its free list,
+/// for every entry but the first, whose bytes there mean nothing.
+pub(crate) open spec fn back(span: Span) -> u64 {
+    u64_of(span.bytes().subrange(8, 16))
+}
+
+/// Every entry of `list`, class `c`'s free list, but the first links back to the one before it.
+#[verifier::opaque]
+pub(crate) closed spec fn backs(list: Seq<u64>, free: Map<(int, u64), Span>, c: int) -> bool {
+    forall|i: int| #![trigger list[i]] 0 < i < list.len() ==> back(free[(c, list[i])]) == list[i - 1]
+}
+
+/// A list links back under tokens that are the same for its entries but perhaps the first.
+proof fn lemma_backs_same(list: Seq<u64>, a: Map<(int, u64), Span>, b: Map<(int, u64), Span>, c: int)
+    requires
+        backs(list, a, c),
+        forall|i: int| #![trigger list[i]] 0 < i < list.len() ==> b[(c, list[i])] == a[(c, list[i])],
+    ensures
+        backs(list, b, c),
+{
+    reveal(backs);
+}
+
+/// A list without its first entry links back, with or without that entry's token.
+proof fn lemma_backs_dropped(list: Seq<u64>, free: Map<(int, u64), Span>, c: int)
+    requires
+        backs(list, free, c),
+        list.no_duplicates(),
+        list.len() > 0,
+    ensures
+        backs(list.drop_first(), free.remove((c, list[0])), c),
+{
+    reveal(backs);
+    let l = list.drop_first();
+    assert forall|i: int| #![trigger l[i]] 0 < i < l.len() implies back(free.remove((c, list[0]))[(c, l[i])]) == l[i - 1] by {
+        assert(l[i] == list[i + 1]);
+        assert(l[i - 1] == list[i]);
+        assert(list[i + 1] != list[0]);
+    }
+}
+
+/// A list with `o`, which was not in it, put first links back, once its old first entry
+/// links back to `o`.
+proof fn lemma_backs_prepended(list: Seq<u64>, free: Map<(int, u64), Span>, c: int, o: u64, span: Span)
+    requires
+        backs(list, free, c),
+        !list.contains(o),
+        list.len() > 0 ==> back(free[(c, list[0])]) == o,
+    ensures
+        backs(seq![o] + list, free.insert((c, o), span), c),
+{
+    reveal(backs);
+    let l = seq![o] + list;
+    assert forall|i: int| #![trigger l[i]] 0 < i < l.len() implies back(free.insert((c, o), span)[(c, l[i])]) == l[i - 1] by {
+        assert(l[i] == list[i - 1]);
+        assert(list.contains(list[i - 1]));
+        if i > 1 {
+            assert(l[i - 1] == list[i - 2]);
+        }
+    }
+}
+
 /// Entry `j` of class `c`'s free list read so far: an extent taken in `claims`, whose token is
 /// in `free`, of authority `id`, linked to the next entry.
 spec fn walked_at(list: Seq<u64>, free: Map<(int, u64), Span>, claims: Claims, id: Loc, c: int, j: int) -> bool {
@@ -261,6 +350,7 @@ spec fn walked_at(list: Seq<u64>, free: Map<(int, u64), Span>, claims: Claims, i
 spec fn walked(list: Seq<u64>, free: Map<(int, u64), Span>, claims: Claims, id: Loc, c: int) -> bool {
     &&& list.no_duplicates()
     &&& forall|j: int| #![trigger list[j]] 0 <= j < list.len() ==> walked_at(list, free, claims, id, c, j)
+    &&& backs(list, free, c)
 }
 
 /// Reading the extent at `o`, which the last extent links to, whose first unit `claims` took
@@ -282,6 +372,7 @@ proof fn lemma_walk(
         !before.taken(o as int / 16),
         claims.taken(o as int / 16),
         list.len() > 0 ==> link(free[(c, list.last())]) == o,
+        list.len() > 0 ==> back(span) == list.last(),
         extent_of(span, o, c, id),
     ensures
         walked(list.push(o), free.insert((c, o), span), claims, id, c),
@@ -299,6 +390,16 @@ proof fn lemma_walk(
             assert(l[j] == list[j]);
             assert(list[j] != o);
             assert(before.taken(list[j] as int / 16));
+        }
+    }
+    assert(backs(l, f, c)) by {
+        reveal(backs);
+        assert forall|i: int| #![trigger l[i]] 0 < i < l.len() implies back(f[(c, l[i])]) == l[i - 1] by {
+            assert(l[i - 1] == list[i - 1]);
+            if i < list.len() {
+                assert(l[i] == list[i]);
+                assert(list[i] != o);
+            }
         }
     }
 }
@@ -531,6 +632,7 @@ impl Slabs {
         &&& list.no_duplicates()
         &&& self.heads[c] == (if list.len() > 0 { list[0] } else { 0 })
         &&& forall|i: int| #![trigger list[i]] 0 <= i < list.len() ==> self.entry_wf(header.id(), c, list, i)
+        &&& backs(list, self.free@, c)
     }
 
     /// Entry `i` of `list`, class `c`'s free list, is a free extent of the class that links to
@@ -609,6 +711,11 @@ impl Slabs {
                 assert(other.entry_wf(header.id(), k, l, i));
                 assert(self.free@.contains_key((k, l[i])) == other.free@.contains_key((k, l[i])));
             }
+            assert forall|i: int| #![trigger l[i]] 0 < i < l.len() implies self.free@[(k, l[i])] == other.free@[(k, l[i])] by {
+                assert(other.entry_wf(header.id(), k, l, i));
+                assert(self.free@.contains_key((k, l[i])) == other.free@.contains_key((k, l[i])));
+            }
+            lemma_backs_same(l, other.free@, self.free@, k);
         }
     }
 
@@ -672,6 +779,7 @@ impl Slabs {
             assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(header.id(), k, l, i) by {
                 assert(l[i] == before.lists@[k][i]);
             }
+            lemma_backs_same(l, before.free@, self.free@, k);
         }
         self.lemma_popped_own(before, mid, header, c);
         assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
@@ -706,8 +814,48 @@ impl Slabs {
             assert(list[i + 1] == l[i]);
             assert(l[i] != list[0]);
         }
+        lemma_backs_dropped(list, before.free@, c);
         assert(self.heads[c] == (if l.len() > 0 { l[0] } else { 0 })) by {
             assert(link(before.free@[(c, list[0])]) == next_of(list, 0));
+        }
+    }
+
+    /// Slabs that differ from well formed ones in the token of the first entry of class `c`'s free
+    /// list alone, which is the same extent with the same link, are well formed: what that entry
+    /// links back to means nothing.
+    proof fn lemma_rebacked(&self, before: &Slabs, header: &Header, c: int)
+        requires
+            0 <= c < SLAB_CLASSES,
+            before.wf(header),
+            before.lists@[c].len() > 0,
+            self.lists@ == before.lists@,
+            self.heads == before.heads,
+            self.bumps == before.bumps,
+            self.carved@ == before.carved@,
+            self.fronts == before.fronts,
+            ({
+                let o = before.lists@[c][0];
+                let token = self.free@[(c, o)];
+                &&& self.free@ == before.free@.insert((c, o), token)
+                &&& extent_of(token, o, c, header.id())
+                &&& link(token) == link(before.free@[(c, o)])
+            }),
+        ensures
+            self.wf(header),
+    {
+        let o = before.lists@[c][0];
+        assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
+            assert(before.class_wf(header, k));
+            let l = self.lists@[k];
+            assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(header.id(), k, l, i) by {
+                assert(before.entry_wf(header.id(), k, l, i));
+            }
+            assert forall|i: int| #![trigger l[i]] 0 < i < l.len() implies self.free@[(k, l[i])] == before.free@[(k, l[i])] by {
+                if k == c {
+                    assert(l[i] != l[0]);
+                }
+            }
+            lemma_backs_same(l, before.free@, self.free@, k);
         }
     }
 
@@ -732,6 +880,7 @@ impl Slabs {
             self.free@[(c, offset)].start() == offset,
             self.free@[(c, offset)].bytes().len() == size_of(c),
             link(self.free@[(c, offset)]) == before.heads[c],
+            before.lists@[c].len() > 0 ==> back(before.free@[(c, before.lists@[c][0])]) == offset,
             self.fronts == before.fronts,
         ensures
             self.wf(header),
@@ -745,6 +894,7 @@ impl Slabs {
             assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(header.id(), k, l, i) by {
                 assert(l[i] == before.lists@[k][i]);
             }
+            lemma_backs_same(l, before.free@, self.free@, k);
         }
         self.lemma_pushed_own(before, mid, header, c, offset);
         assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
@@ -775,6 +925,7 @@ impl Slabs {
             self.free@[(c, offset)].start() == offset,
             self.free@[(c, offset)].bytes().len() == size_of(c),
             link(self.free@[(c, offset)]) == before.heads[c],
+            before.lists@[c].len() > 0 ==> back(before.free@[(c, before.lists@[c][0])]) == offset,
         ensures
             self.class_wf(header, c),
     {
@@ -797,6 +948,7 @@ impl Slabs {
             }
         }
         lemma_prepended(old_list, offset);
+        lemma_backs_prepended(old_list, before.free@, c, offset, self.free@[(c, offset)]);
     }
 
     /// After class `c` carves, with its bump and carved page alone changed and the header changed
@@ -852,6 +1004,9 @@ impl Slabs {
                 assert(header.value(field::SLAB_HEADS + c) == 0);
                 assert(header.value(field::SLAB_BUMPS + c) == 0);
                 assert(!slabs.carved@.contains_key(c));
+                assert(backs(slabs.lists@[c], slabs.free@, c)) by {
+                    reveal(backs);
+                }
             }
         }
         slabs
@@ -1143,6 +1298,9 @@ impl Slabs {
             let ghost len = rest.bytes().len();
             lemma_carve_step(at as int, len as int, size as int);
             let tracked (extent, left) = rest.split(size as nat);
+            lemma_sizes_rise(c as int);
+            lemma_carve_unit(at as int, len as int, size as int);
+            assert(extent_of(extent, at, c as int, header.id()));
         }
         #[expect(
             clippy::manual_is_multiple_of,
@@ -1285,6 +1443,36 @@ impl Slabs {
             lemma_written_inside(was, 0, data);
             assert(extent.bytes().take(8) =~= extent.bytes().subrange(0, 8));
             assert(link(extent) == self.heads[c as int]);
+            lemma_sizes_rise(c as int);
+        }
+        let head = self.heads[c];
+        if head != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost start = *self;
+                assert(list.len() > 0 && list[0] == head);
+                assert(self.entry_wf(header.id(), c as int, list, 0));
+                let tracked mut first = self.free.borrow_mut().tracked_remove((c as int, head));
+                let ghost first_was = first.bytes();
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&mut first));
+            bytes.write_u64(head + 8, offset);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let data = u64_bytes(offset);
+                assert(data.len() == 8);
+                lemma_written_inside(first_was, 8, data);
+                assert(first.bytes().take(8) =~= first_was.take(8));
+                assert(back(first) == offset);
+                self.free.borrow_mut().tracked_insert((c as int, head), first);
+                assert(self.free@ =~= start.free@.insert((c as int, head), first));
+                self.lemma_rebacked(&start, header, c as int);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost linked = *self;
             self.free.borrow_mut().tracked_insert((c as int, offset), extent);
             self.lists@ = lists.update(c as int, seq![offset] + list);
         }
@@ -1301,7 +1489,7 @@ impl Slabs {
         header.set(bytes, field::SLAB_HEADS + u64::from(class.0), offset);
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_pushed(old(self), &before, header, c as int, offset);
+            self.lemma_pushed(&linked, &before, header, c as int, offset);
         }
     }
 }
@@ -1541,6 +1729,7 @@ impl Slabs {
                 &&& l.no_duplicates()
                 &&& head == (if l.len() > 0 { l[0] } else { 0 })
                 &&& forall|i: int| #![trigger l[i]] 0 <= i < l.len() ==> final(self).entry_wf(header.id(), class.id(), l, i)
+                &&& backs(l, final(self).free@, class.id())
             },
     ))]
     #[cfg_attr(
@@ -1570,8 +1759,12 @@ impl Slabs {
             let ghost ci = class.0 as int;
             let ghost mut list: Seq<u64> = Seq::empty();
             reveal(walked);
+            assert(backs(list, self.free@, ci)) by {
+                reveal(backs);
+            }
         }
         let mut next = head;
+        let mut prior: u64 = 0;
         let mut steps: u64 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
@@ -1597,6 +1790,7 @@ impl Slabs {
                 steps == 0 ==> next == head,
                 steps > 0 ==> list[0] == head,
                 steps > 0 ==> link(self.free@[(ci, list[steps - 1])]) == next,
+                steps > 0 ==> list[steps - 1] == prior,
                 walked(list, self.free@, *claims, header.id(), ci),
             decreases limit - steps,
         ))]
@@ -1619,6 +1813,17 @@ impl Slabs {
             let after = bytes.read_u64(next);
             #[cfg(verus_keep_ghost)]
             proof! {
+                lemma_sizes_rise(ci);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(&span));
+            let behind = bytes.read_u64(next + 8);
+            if steps > 0 && behind != prior {
+                return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(span.at(next as int + 8, 8) =~= span.bytes().subrange(8, 16));
                 assert(span.at(next as int, 8) =~= span.bytes().take(8));
                 assert(next / 16 < (next + size) / 16);
                 assert(claims.taken(next as int / 16) && !before.taken(next as int / 16));
@@ -1626,6 +1831,7 @@ impl Slabs {
                 list = list.push(next);
                 self.free.borrow_mut().tracked_insert((ci, next), span);
             }
+            prior = next;
             next = after;
             steps += 1;
         }
