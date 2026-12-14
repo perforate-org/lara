@@ -17,9 +17,8 @@ end:
 
 Every edge is kept at both ends, so a node's in-edges read as fast as its out-edges. Edges are
 directed or undirected, carry an `EdgeLabel` and, if the label has a value type, a fixed-width
-value.
-Parallel edges are a multiset. Nodes carry any set of `NodeLabel`s, each label lists its nodes,
-and a `Column` keeps a fixed-width value per node.
+value. Parallel edges are a multiset. Nodes carry any set of `NodeLabel`s, each label lists
+its nodes, and a `Property` keeps a value of up to 8 bytes per node, read by node or by range.
 
 The store, the buckets and the graph's operations are checked by Verus (`just verus`): every
 node's buckets stay well formed and apart, the out-buckets hold the same multiset of edges as the
@@ -47,6 +46,24 @@ assert_eq!(graph.edge_value(alice, bob, ROAD)?, Some(120));
 assert_eq!(graph.remove_edges_between(alice, bob, FOLLOWS), 1);
 ```
 
+Nodes carry labels and properties of a type:
+
+```rust
+use lara_graph::{Graph, NodeLabel, Property};
+
+const PERSON: NodeLabel = NodeLabel::new(0);
+const AGE: Property<u32> = Property::new(0);
+
+let mut graph = Graph::new();
+let alice = graph.add_node()?;
+graph.add_node_label(alice, PERSON)?;
+graph.set_property(alice, AGE, 31)?;
+
+assert_eq!(graph.nodes_with_label(PERSON).collect::<Vec<_>>(), [alice]);
+assert_eq!(graph.property(alice, AGE)?, Some(31));
+assert_eq!(graph.nodes_in_range(AGE, 20..=40).collect::<Vec<_>>(), [(alice, 31)]);
+```
+
 Edges are named as petgraph names them: `add_edge(a, b, label)`, `contains_edge(a, b, label)`,
 `neighbors_directed(a, label, direction)`. `sorted_neighbors`, `common_neighbors` and
 `contains_edge` answer by searching the sorted buckets. With the `petgraph` feature, a label's
@@ -58,8 +75,8 @@ The crate root is the graph. Two modules hold the rest:
   `MmapMemory`);
 - `raw`: the store's own calls, reached by `graph.raw()` and `graph.raw_mut()`: closures over
   each neighbour without collecting them (`visit`, `visit_ascending` to page through a hub from
-  any node on, `neighbors_each` for many nodes in one call), edges as bytes, batches with values,
-  and deleting a node step by step.
+  any node on, `neighbors_each` for many nodes in one call), edge and property values as bytes,
+  batches with values, and deleting a node step by step.
 
 With the `std` feature (on by default), `save` writes a heap graph to a file as a snapshot that
 a crash leaves old or new, never torn, and `load` reads it back. `open_file` instead reads and

@@ -1925,10 +1925,12 @@ mod single;
 mod tests;
 // Unverified, like a caller: the proofs neither cover nor rely on it.
 #[cfg(not(verus_keep_ghost))]
+mod properties;
+#[cfg(not(verus_keep_ghost))]
 mod surface;
 #[cfg(not(verus_keep_ghost))]
 mod valued;
 #[cfg(not(verus_keep_ghost))]
 pub(crate) use valued::decoded;
 #[cfg(not(verus_keep_ghost))]
-pub use valued::{EdgeLabel, Value};
+pub use valued::{EdgeLabel, Property, Value};

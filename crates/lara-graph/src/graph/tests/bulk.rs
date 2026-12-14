@@ -179,7 +179,7 @@ fn check_blank(g: &mut Graph, first: NodeId, count: u32) {
     for i in 0..count {
         let v = node(first.id() + i);
         assert_eq!(g.node_state(v), Ok(NodeState::Live));
-        g.node_labels(v, &mut labels).unwrap();
+        g.node_labels_into(v, &mut labels).unwrap();
         assert_eq!(labels, Vec::new());
         for d in [Direction::Outgoing, Direction::Incoming] {
             g.sorted_neighbors_inner(v, label(0), d, &mut out);

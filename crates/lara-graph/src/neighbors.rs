@@ -426,7 +426,20 @@ impl Iterator for Iter<'_> {
             }
         }
     }
+
+    #[cfg(not(verus_keep_ghost))]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.rest.len() / 4;
+        (left, Some(left))
+    }
 }
+
+/// The size of a walk of [`Neighbors`]: the nodes left, exactly.
+#[cfg(not(verus_keep_ghost))]
+impl ExactSizeIterator for Iter<'_> {}
+
+#[cfg(not(verus_keep_ghost))]
+impl core::iter::FusedIterator for Iter<'_> {}
 
 impl<'a> IntoIterator for &'a Neighbors {
     type Item = NodeId;
@@ -499,7 +512,19 @@ impl Iterator for IntoIter {
         }
         next
     }
+
+    #[cfg(not(verus_keep_ghost))]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.of.len().saturating_sub(self.walked);
+        (left, Some(left))
+    }
 }
+
+#[cfg(not(verus_keep_ghost))]
+impl ExactSizeIterator for IntoIter {}
+
+#[cfg(not(verus_keep_ghost))]
+impl core::iter::FusedIterator for IntoIter {}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl IntoIterator for Neighbors {
