@@ -186,7 +186,7 @@ impl<M: Memory> Graph<M> {
         let quick = if let Need::Targets = need {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(heads[n]));
-            record.probe_two(&self.store, key)
+            record.probe_quick(&self.store, key)
         } else {
             Probe::Slow
         };
