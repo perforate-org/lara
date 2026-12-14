@@ -6,7 +6,8 @@ use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use core::ops::ControlFlow;
 use lara_graph::memory::Memory;
-use lara_graph::raw::RawExt;
+use lara_graph::raw::Raw;
+use lara_graph::raw::RawMut;
 use lara_graph::{Direction, Graph, NodeId, NodeLabel};
 
 /// `n` nodes, each labelled with `per_node` labels from a pool of 16, the one checked among them
@@ -18,7 +19,7 @@ fn labelled<M: Memory>(g: &mut Graph<M>, n: u32, per_node: u16) -> Vec<NodeId> {
         let labels: Vec<NodeLabel> = (0..per_node)
             .map(|k| NodeLabel::new(first + 2 * k))
             .collect();
-        g.raw_mut()
+        RawMut::new(g)
             .set_node_labels(x, &labels)
             .unwrap_or_else(|e| panic!("labels: {e}"));
     }
@@ -65,7 +66,7 @@ fn expand_label_filter_1024() -> BenchResult {
     }
     bench_fn(|| {
         let mut kept = 0u32;
-        g.raw().visit(hub, LABEL, Direction::Outgoing, |b| {
+        Raw::new(&g).visit(hub, LABEL, Direction::Outgoing, |b| {
             if g.has_node_label(b, NodeLabel::new(0))
                 .unwrap_or_else(|err| panic!("label: {err}"))
             {
@@ -83,7 +84,7 @@ fn set_node_labels_1024() -> BenchResult {
     let all = nodes(&mut g, 1024);
     bench_fn(|| {
         for &x in &all {
-            g.raw_mut()
+            RawMut::new(&mut g)
                 .set_node_labels(x, &[NodeLabel::new(3)])
                 .unwrap_or_else(|e| panic!("labels: {e}"));
         }
@@ -98,7 +99,7 @@ fn set_node_labels_spilled_1024() -> BenchResult {
     let labels: Vec<NodeLabel> = (0..8).map(NodeLabel::new).collect();
     bench_fn(|| {
         for &x in &all {
-            g.raw_mut()
+            RawMut::new(&mut g)
                 .set_node_labels(x, &labels)
                 .unwrap_or_else(|e| panic!("labels: {e}"));
         }
@@ -110,7 +111,7 @@ fn set_node_labels_spilled_1024() -> BenchResult {
 fn scan_fixture<M: Memory>(g: &mut Graph<M>, rare: u32) {
     for (i, x) in (0..).zip(nodes(g, 10_000)) {
         let label = NodeLabel::new(u16::from(i < rare));
-        g.raw_mut()
+        RawMut::new(g)
             .set_node_labels(x, &[label])
             .unwrap_or_else(|e| panic!("labels: {e}"));
     }
@@ -118,7 +119,7 @@ fn scan_fixture<M: Memory>(g: &mut Graph<M>, rare: u32) {
 
 fn scan(g: &Graph<impl Memory>, label: NodeLabel) -> u32 {
     let mut n = 0;
-    black_box(g.raw().visit_nodes_with_label(label, None, |_| {
+    black_box(Raw::new(g).visit_nodes_with_label(label, None, |_| {
         n += 1;
         ControlFlow::<()>::Continue(())
     }));
