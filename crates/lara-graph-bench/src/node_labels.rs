@@ -6,6 +6,7 @@ use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use core::ops::ControlFlow;
 use lara_graph::low_level::LowLevel;
+use lara_graph::low_level::LowLevelMut;
 use lara_graph::memory::Memory;
 use lara_graph::{Direction, Graph, NodeId, NodeLabel};
 
@@ -18,7 +19,8 @@ fn labelled<M: Memory>(g: &mut Graph<M>, n: u32, per_node: u16) -> Vec<NodeId> {
         let labels: Vec<NodeLabel> = (0..per_node)
             .map(|k| NodeLabel::new(first + 2 * k))
             .collect();
-        g.set_node_labels(x, &labels)
+        LowLevelMut::new(g)
+            .set_node_labels(x, &labels)
             .unwrap_or_else(|e| panic!("labels: {e}"));
     }
     all
@@ -82,7 +84,8 @@ fn set_node_labels_1024() -> BenchResult {
     let all = nodes(&mut g, 1024);
     bench_fn(|| {
         for &x in &all {
-            g.set_node_labels(x, &[NodeLabel::new(3)])
+            LowLevelMut::new(&mut g)
+                .set_node_labels(x, &[NodeLabel::new(3)])
                 .unwrap_or_else(|e| panic!("labels: {e}"));
         }
     })
@@ -96,7 +99,8 @@ fn set_node_labels_spilled_1024() -> BenchResult {
     let labels: Vec<NodeLabel> = (0..8).map(NodeLabel::new).collect();
     bench_fn(|| {
         for &x in &all {
-            g.set_node_labels(x, &labels)
+            LowLevelMut::new(&mut g)
+                .set_node_labels(x, &labels)
                 .unwrap_or_else(|e| panic!("labels: {e}"));
         }
     })
@@ -107,14 +111,15 @@ fn set_node_labels_spilled_1024() -> BenchResult {
 fn scan_fixture<M: Memory>(g: &mut Graph<M>, rare: u32) {
     for (i, x) in (0..).zip(nodes(g, 10_000)) {
         let label = NodeLabel::new(u16::from(i < rare));
-        g.set_node_labels(x, &[label])
+        LowLevelMut::new(g)
+            .set_node_labels(x, &[label])
             .unwrap_or_else(|e| panic!("labels: {e}"));
     }
 }
 
 fn scan(g: &Graph<impl Memory>, label: NodeLabel) -> u32 {
     let mut n = 0;
-    black_box(g.visit_nodes_with_label(label, None, |_| {
+    black_box(LowLevel::new(g).visit_nodes_with_label(label, None, |_| {
         n += 1;
         ControlFlow::<()>::Continue(())
     }));

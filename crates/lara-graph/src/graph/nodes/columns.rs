@@ -140,7 +140,7 @@ impl<M: Memory> Graph<M> {
             r is Err ==> final(self).column_width_of(column) == old(self).column_width_of(column),
             width == 0 || width > MAX_COLUMN_WIDTH ==> r == Err::<(), Error>(Error::WrongWidth),
     ))]
-    pub fn declare_column(&mut self, column: Column, width: u8) -> Result<(), Error> {
+    pub(crate) fn declare_column(&mut self, column: Column, width: u8) -> Result<(), Error> {
         if width == 0 || width > MAX_COLUMN_WIDTH {
             return Err(Error::WrongWidth);
         }
@@ -187,7 +187,7 @@ impl<M: Memory> Graph<M> {
             r is None ==> self.column_width_of(column) == 0,
     ))]
     #[must_use]
-    pub fn column_width(&self, column: Column) -> Option<u8> {
+    pub(crate) fn column_width(&self, column: Column) -> Option<u8> {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_columns_held();
@@ -224,7 +224,12 @@ impl<M: Memory> Graph<M> {
         clippy::as_conversions,
         reason = "a slice's length; Verus has no `u64::try_from`"
     )]
-    pub fn node_value(&self, v: NodeId, column: Column, out: &mut [u8]) -> Result<bool, Error> {
+    pub(crate) fn node_value(
+        &self,
+        v: NodeId,
+        column: Column,
+        out: &mut [u8],
+    ) -> Result<bool, Error> {
         let n = self.known(v)?;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -262,7 +267,12 @@ impl<M: Memory> Graph<M> {
         clippy::as_conversions,
         reason = "a slice's length; Verus has no `u64::try_from`"
     )]
-    pub fn set_node_value(&mut self, v: NodeId, column: Column, value: &[u8]) -> Result<(), Error> {
+    pub(crate) fn set_node_value(
+        &mut self,
+        v: NodeId,
+        column: Column,
+        value: &[u8],
+    ) -> Result<(), Error> {
         let n = self.known(v)?;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -310,7 +320,7 @@ impl<M: Memory> Graph<M> {
             r matches Ok(had) ==> had == old(self).value_of(v, column) is Some,
             v.number() >= old(self).nodes() ==> r == Err::<bool, Error>(Error::UnknownNode),
     ))]
-    pub fn clear_node_value(&mut self, v: NodeId, column: Column) -> Result<bool, Error> {
+    pub(crate) fn clear_node_value(&mut self, v: NodeId, column: Column) -> Result<bool, Error> {
         let n = self.known(v)?;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -353,7 +363,7 @@ impl<M: Memory> Graph<M> {
                 ==> #[trigger] self.value_of(NodeId::numbered(final(log)@[i]), column) == Some(final(values)@[i]),
             r is Err <==> self.column_width_of(column) == 0,
     ))]
-    pub fn visit_node_values<B>(
+    pub(crate) fn visit_node_values<B>(
         &self,
         column: Column,
         after: Option<NodeId>,
@@ -413,7 +423,7 @@ impl<M: Memory> Graph<M> {
     /// [`Error::UndeclaredColumn`], or [`Error::WrongWidth`] when a bound is not as wide as the
     /// column.
     #[cfg_attr(verus_keep_ghost, verifier::external)]
-    pub fn visit_node_values_in<B>(
+    pub(crate) fn visit_node_values_in<B>(
         &self,
         column: Column,
         after: Option<NodeId>,

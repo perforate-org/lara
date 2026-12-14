@@ -48,7 +48,7 @@ impl<M: Memory> Graph<M> {
             visited(final(log)@, |n: int| n < self.nodes() && self.carries(n, label.number()),
                 match after { Some(v) => v.number() + 1, None => 0 }, self.nodes() as int, r is Some),
     ))]
-    pub fn visit_nodes_with_label<B>(
+    pub(crate) fn visit_nodes_with_label<B>(
         &self,
         label: NodeLabel,
         after: Option<NodeId>,

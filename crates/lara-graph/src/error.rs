@@ -37,9 +37,9 @@ pub enum Error {
     Corrupt,
     /// A node already has edges of a label and direction the load would write.
     NotEmpty,
-    /// A column named was not declared ([`crate::Graph::declare_column`]).
+    /// A property was not declared ([`crate::low_level::LowLevelMut::declare_column`]).
     UndeclaredColumn,
-    /// A column is declared with another width.
+    /// A property is declared with another width.
     ColumnWidthConflict,
     /// A bulk load names more edges than it numbers: `u32::MAX` or more.
     TooManyEdges,
@@ -137,6 +137,20 @@ impl fmt::Display for OpenError {
 
 impl core::error::Error for OpenError {}
 
+#[cfg(not(verus_keep_ghost))]
+impl fmt::Display for BatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "edge {} of the batch failed: {}", self.index, self.error)
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl core::error::Error for BatchError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
 /// Why [`crate::Graph::load`] or [`crate::Graph::read_from`] gave no graph.
 #[cfg(feature = "std")]
 #[derive(Debug)]
@@ -155,6 +169,20 @@ impl fmt::Display for LoadError {
             Self::Io(error) => write!(f, "the graph could not be read: {error}"),
             Self::Open(error) => write!(f, "the bytes read are no graph: {error}"),
         }
+    }
+}
+
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+impl From<std::io::Error> for LoadError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[cfg(all(feature = "std", not(verus_keep_ghost)))]
+impl From<OpenError> for LoadError {
+    fn from(error: OpenError) -> Self {
+        Self::Open(error)
     }
 }
 

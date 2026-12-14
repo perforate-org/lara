@@ -6,14 +6,16 @@ use crate::{Bench, graph, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use core::ops::ControlFlow;
-use lara_graph::{Column, NodeId};
+use lara_graph::low_level::{LowLevel, LowLevelMut};
+use lara_graph::{NodeId, Property};
 
-const COLUMN: Column = Column::new(0);
+const COLUMN: Property<[u8; 8]> = Property::new(0);
 
 /// A graph of `n` nodes with an 8-byte column declared.
 fn columned(n: u32) -> (Bench, Vec<NodeId>) {
     let mut g = graph();
-    g.declare_column(COLUMN, 8)
+    LowLevelMut::new(&mut g)
+        .declare_column(COLUMN, 8)
         .unwrap_or_else(|e| panic!("declare: {e}"));
     let ids = nodes(&mut g, n);
     (g, ids)
@@ -38,7 +40,8 @@ fn scattered(ids: &[NodeId]) -> Vec<NodeId> {
 
 fn set_all(g: &mut Bench, ids: &[NodeId]) {
     for &v in ids {
-        g.set_node_value(v, COLUMN, &stamp(v))
+        LowLevelMut::new(g)
+            .set_node_value(v, COLUMN, &stamp(v))
             .unwrap_or_else(|e| panic!("set: {e}"));
     }
 }
@@ -73,7 +76,8 @@ fn column_overwrite_4096() -> BenchResult {
     bench_fn(|| {
         for &v in &order {
             let n = u64::from_be_bytes(stamp(v)) + 1;
-            g.set_node_value(v, COLUMN, &n.to_be_bytes())
+            LowLevelMut::new(&mut g)
+                .set_node_value(v, COLUMN, &n.to_be_bytes())
                 .unwrap_or_else(|e| panic!("set: {e}"));
         }
     })
@@ -88,7 +92,8 @@ fn column_read_4096() -> BenchResult {
         let mut out = [0u8; 8];
         for &v in &order {
             black_box(
-                g.node_value(v, COLUMN, &mut out)
+                LowLevel::new(&g)
+                    .node_value(v, COLUMN, &mut out)
                     .unwrap_or_else(|e| panic!("{e}")),
             );
         }
@@ -101,11 +106,12 @@ fn column_visit_65536() -> BenchResult {
     let (g, _) = filled(65_536);
     bench_fn(|| {
         let mut sum = 0u64;
-        g.visit_node_values(COLUMN, None, |_, value| {
-            sum = sum.wrapping_add(u64::from(value.first().copied().unwrap_or(0)));
-            ControlFlow::<()>::Continue(())
-        })
-        .unwrap_or_else(|e| panic!("visit: {e}"));
+        LowLevel::new(&g)
+            .visit_node_values(COLUMN, None, |_, value| {
+                sum = sum.wrapping_add(u64::from(value.first().copied().unwrap_or(0)));
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap_or_else(|e| panic!("visit: {e}"));
         black_box(sum);
     })
 }
@@ -119,11 +125,12 @@ fn column_visit_range_65536() -> BenchResult {
     let high = stamp(NodeId::new(30_654));
     bench_fn(|| {
         let mut count = 0u32;
-        g.visit_node_values_in(COLUMN, None, (&low, &high), |_, _| {
-            count += 1;
-            ControlFlow::<()>::Continue(())
-        })
-        .unwrap_or_else(|e| panic!("visit: {e}"));
+        LowLevel::new(&g)
+            .visit_node_values_in(COLUMN, None, (&low, &high), |_, _| {
+                count += 1;
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap_or_else(|e| panic!("visit: {e}"));
         assert_eq!(black_box(count), 655);
     })
 }

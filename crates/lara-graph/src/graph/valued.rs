@@ -1,5 +1,6 @@
 //! Labels of a type: an [`EdgeLabel`] names a label whose edges carry values of one [`Value`]
-//! type, and the graph reads and writes them as that type.
+//! type, and a [`Property`] a value of one type that nodes carry; the graph reads and writes
+//! them as that type.
 //!
 //! This is a thin layer over the byte-level methods, which the proofs cover; it adds no state and
 //! nothing the proofs rely on. A label's width is its type's, so a value of the wrong width cannot
@@ -7,6 +8,7 @@
 
 use crate::edge::{Label, Width};
 use crate::error::Error;
+use crate::node::columns::Column;
 use core::fmt;
 use core::marker::PhantomData;
 
@@ -24,11 +26,27 @@ pub trait Value: Sized {
 
     /// The value `bytes` keep.
     fn from_bytes(bytes: &Self::Bytes) -> Self;
+
+    /// The value as a node's [`Property`] keeps it: bytes that compare, byte by byte, in the
+    /// order of the values, so that [`Graph::nodes_in_range`](crate::Graph::nodes_in_range)
+    /// reads a range of values. The numbers are big-endian, with the sign flipped (and, for
+    /// floats, the other bits of a negative number), so that they sort as numbers; floats in
+    /// the order of `total_cmp`. By default, [`Value::to_bytes`].
+    fn to_sortable_bytes(&self) -> Self::Bytes {
+        self.to_bytes()
+    }
+
+    /// The value that [`Value::to_sortable_bytes`] gave as `bytes`. By default,
+    /// [`Value::from_bytes`].
+    fn from_sortable_bytes(bytes: &Self::Bytes) -> Self {
+        Self::from_bytes(bytes)
+    }
 }
 
-/// Implements [`Value`] for numbers through their little-endian bytes.
+/// Implements [`Value`] for numbers through their little-endian bytes; `$sortable` and
+/// `$unsortable` turn the big-endian bytes into the sortable ones and back.
 macro_rules! numbers {
-    ($($t:ty),*) => {$(
+    ($sortable:expr, $unsortable:expr; $($t:ty),*) => {$(
         impl Value for $t {
             type Bytes = [u8; core::mem::size_of::<$t>()];
 
@@ -39,11 +57,61 @@ macro_rules! numbers {
             fn from_bytes(bytes: &Self::Bytes) -> Self {
                 Self::from_le_bytes(*bytes)
             }
+
+            fn to_sortable_bytes(&self) -> Self::Bytes {
+                let mut bytes = self.to_be_bytes();
+                $sortable(&mut bytes);
+                bytes
+            }
+
+            fn from_sortable_bytes(bytes: &Self::Bytes) -> Self {
+                let mut bytes = *bytes;
+                $unsortable(&mut bytes);
+                Self::from_be_bytes(bytes)
+            }
         }
     )*};
 }
 
-numbers!(u8, u16, u32, u64, u128, i8, i16, i32, i64, i128, f32, f64);
+/// Unsigned numbers sort as their big-endian bytes.
+fn unsigned(_: &mut [u8]) {}
+
+/// Signed numbers sort as their big-endian bytes with the sign bit flipped.
+fn signed(bytes: &mut [u8]) {
+    if let Some(first) = bytes.first_mut() {
+        *first ^= 0x80;
+    }
+}
+
+/// A float's big-endian bytes, made to sort as `total_cmp` orders the floats: a positive float
+/// gets its sign bit set, a negative one all its bits flipped.
+fn float(bytes: &mut [u8]) {
+    if bytes.first().is_some_and(|first| first & 0x80 != 0) {
+        invert(bytes);
+    } else {
+        signed(bytes);
+    }
+}
+
+/// A float back from [`float`]'s bytes: the sign bit set means a positive float.
+fn unfloat(bytes: &mut [u8]) {
+    if bytes.first().is_some_and(|first| first & 0x80 != 0) {
+        signed(bytes);
+    } else {
+        invert(bytes);
+    }
+}
+
+/// Flips every bit of `bytes`.
+fn invert(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        *byte = !*byte;
+    }
+}
+
+numbers!(unsigned, unsigned; u8, u16, u32, u64, u128);
+numbers!(signed, signed; i8, i16, i32, i64, i128);
+numbers!(float, unfloat; f32, f64);
 
 impl Value for bool {
     type Bytes = [u8; 1];
@@ -196,7 +264,94 @@ pub(super) fn read_into<V: Value>(
     Ok(found.then(|| V::from_bytes(&bytes)))
 }
 
+/// A node property: one of 65,536, numbered by a `u16`, under which a node keeps at most one
+/// value of type `V`, as [`Graph::property`](crate::Graph::property) reads it. A property's
+/// values are at most 8 bytes wide.
+///
+/// Properties are named as constants. A property has its values' width fixed by the first value
+/// written under it, and keeps it in the graph; a property read before any value is written
+/// under it has no values to read.
+///
+/// ```
+/// use lara_graph::{Graph, Property};
+///
+/// const AGE: Property<u32> = Property::new(0);
+///
+/// let mut graph = Graph::new();
+/// let alice = graph.add_node()?;
+/// graph.set_property(alice, AGE, 31)?;
+/// assert_eq!(graph.property(alice, AGE)?, Some(31));
+/// # Ok::<(), lara_graph::Error>(())
+/// ```
+pub struct Property<V> {
+    column: Column,
+    value: PhantomData<fn() -> V>,
+}
+
+impl<V> Clone for Property<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for Property<V> {}
+
+impl<V> PartialEq for Property<V> {
+    fn eq(&self, other: &Self) -> bool {
+        self.column == other.column
+    }
+}
+
+impl<V> Eq for Property<V> {}
+
+impl<V> PartialOrd for Property<V> {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<V> Ord for Property<V> {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.column.cmp(&other.column)
+    }
+}
+
+impl<V> core::hash::Hash for Property<V> {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.column.hash(state);
+    }
+}
+
+impl<V> fmt::Debug for Property<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Property").field(&self.column.id()).finish()
+    }
+}
+
+impl<V> Property<V> {
+    /// The property numbered `id`.
+    #[must_use]
+    pub const fn new(id: u16) -> Self {
+        Self {
+            column: Column::new(id),
+            value: PhantomData,
+        }
+    }
+
+    /// The property's number.
+    #[must_use]
+    pub const fn id(self) -> u16 {
+        self.column.id()
+    }
+
+    /// The property as the store names it.
+    pub(crate) const fn column(self) -> Column {
+        self.column
+    }
+}
+
 pub mod low_level;
 #[cfg(feature = "petgraph")]
 pub mod petgraph;
+mod properties;
 mod surface;

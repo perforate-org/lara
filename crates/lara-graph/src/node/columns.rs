@@ -45,13 +45,25 @@ use vstd::prelude::*;
 use vstd::resource::Loc;
 
 numbered!(
-    /// A column of node values: one value of a fixed width for some of the nodes.
+    /// A column of node values: one value of a fixed width for some of the nodes. The public
+    /// name of a column is [`crate::Property`], which adds its values' type.
     Column,
-    "column"
+    "column",
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unreachable_pub, reason = "exported to the proofs only; callers name Property")
+    )]
 );
 
 /// The widest value a column holds, in bytes.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(
+        unreachable_pub,
+        reason = "exported to the proofs only; a property's type sets it"
+    )
+)]
 pub const MAX_COLUMN_WIDTH: u8 = 8;
 
 /// Columns per directory page.

@@ -7,13 +7,16 @@
 //! and a traversal that reads millions of buckets reuses one buffer.
 //!
 //! A value here is the bytes its label's [`Width`] says, which [`LowLevelMut::declare_width`]
-//! fixes; [`Graph`]'s typed methods fix it from the label's type at the first value written.
+//! fixes; [`Graph`]'s typed methods fix it from the label's type at the first value written. A
+//! node's property is likewise as wide as [`LowLevelMut::declare_column`] says, and kept as the
+//! bytes [`Value::to_sortable_bytes`] gives when written through [`Graph::set_property`].
 
-use super::{EdgeLabel, Value, decoded};
+use super::{EdgeLabel, Property, Value, decoded};
 use crate::edge::{Direction, NodeId};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::neighbors::Neighbors;
+use crate::node::label::NodeLabel;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
@@ -284,6 +287,84 @@ impl<'g, M: Memory> LowLevel<'g, M> {
     pub fn node_state(self, v: NodeId) -> Result<NodeState, Error> {
         self.graph.node_state(v)
     }
+
+    /// The width of `property`'s values in bytes, 1 to 8, or `None` while it is not declared.
+    #[must_use]
+    pub fn column_width<V>(self, property: Property<V>) -> Option<u8> {
+        self.graph.column_width(property.column())
+    }
+
+    /// Fills `out` with `v`'s value of `property`, as bytes; whether it has one. `out` is
+    /// unchanged when it has none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownNode`], [`Error::UndeclaredColumn`], or [`Error::WrongWidth`] when `out`
+    /// is not as wide as the property.
+    pub fn node_value<V>(
+        self,
+        v: NodeId,
+        property: Property<V>,
+        out: &mut [u8],
+    ) -> Result<bool, Error> {
+        self.graph.node_value(v, property.column(), out)
+    }
+
+    /// Calls `f` with each node that has a value of `property`, and the value as bytes,
+    /// ascending, after `after` (from the first node for `None`), until it breaks; returns the
+    /// break value.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UndeclaredColumn`].
+    pub fn visit_node_values<V, B>(
+        self,
+        property: Property<V>,
+        after: Option<NodeId>,
+        f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Result<Option<B>, Error> {
+        self.graph.visit_node_values(property.column(), after, f)
+    }
+
+    /// As [`Self::visit_node_values`], for the values from `low` to `high`, both kept, compared
+    /// byte by byte.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UndeclaredColumn`], or [`Error::WrongWidth`] when a bound is not as wide as the
+    /// property.
+    pub fn visit_node_values_in<V, B>(
+        self,
+        property: Property<V>,
+        after: Option<NodeId>,
+        bounds: (&[u8], &[u8]),
+        f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Result<Option<B>, Error> {
+        self.graph
+            .visit_node_values_in(property.column(), after, bounds, f)
+    }
+
+    /// Calls `f` with each node that has `label`, ascending, after `after` (from the first node
+    /// for `None`), until it breaks; returns the break value. A node keeps its labels while it
+    /// is being deleted and loses them once deleted.
+    pub fn visit_nodes_with_label<B>(
+        self,
+        label: NodeLabel,
+        after: Option<NodeId>,
+        f: impl FnMut(NodeId) -> ControlFlow<B>,
+    ) -> Option<B> {
+        self.graph.visit_nodes_with_label(label, after, f)
+    }
+
+    /// `v`'s labels into `out`, cleared first, ascending, so that a loop of reads allocates
+    /// once.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownNode`].
+    pub fn node_labels_into(self, v: NodeId, out: &mut Vec<NodeLabel>) -> Result<(), Error> {
+        self.graph.node_labels_into(v, out)
+    }
 }
 
 impl<'g, M: Memory> LowLevelMut<'g, M> {
@@ -516,6 +597,51 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
     /// [`Self::begin_delete`] started deleting it.
     pub fn delete_step(&mut self, v: NodeId, budget: u32) -> Result<Progress, Error> {
         self.graph.delete_step(v, budget)
+    }
+
+    /// Declares `property` with values `width` bytes wide, 1 to 8 (none until declared);
+    /// declaring it again with the same width does nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] for a width of 0 or past 8, [`Error::ColumnWidthConflict`] when it
+    /// is declared with another width, [`Error::OutOfMemory`] when its page cannot be held.
+    pub fn declare_column<V>(&mut self, property: Property<V>, width: u8) -> Result<(), Error> {
+        self.graph.declare_column(property.column(), width)
+    }
+
+    /// Gives `v` the value `value` of `property`, as bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownNode`], [`Error::UndeclaredColumn`], [`Error::WrongWidth`] when `value` is
+    /// not as wide as the property, [`Error::OutOfMemory`], or [`Error::AddressSpaceExhausted`]
+    /// when there is no room for it. Nothing changes then.
+    pub fn set_node_value<V>(
+        &mut self,
+        v: NodeId,
+        property: Property<V>,
+        value: &[u8],
+    ) -> Result<(), Error> {
+        self.graph.set_node_value(v, property.column(), value)
+    }
+
+    /// Takes away `v`'s value of `property`; whether it had one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownNode`], [`Error::UndeclaredColumn`].
+    pub fn clear_node_value<V>(&mut self, v: NodeId, property: Property<V>) -> Result<bool, Error> {
+        self.graph.clear_node_value(v, property.column())
+    }
+
+    /// Gives `v` exactly the labels in `labels`, in any order, repeats counted once.
+    ///
+    /// # Errors
+    ///
+    /// [`Graph::add_node_label`]'s errors. Nothing changes then.
+    pub fn set_node_labels(&mut self, v: NodeId, labels: &[NodeLabel]) -> Result<(), Error> {
+        self.graph.set_node_labels(v, labels)
     }
 }
 

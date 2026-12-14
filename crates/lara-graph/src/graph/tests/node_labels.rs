@@ -11,7 +11,7 @@ fn check(g: &Graph, sets: &Sets) {
     let mut out = Vec::new();
     for (v, set) in sets.iter().enumerate() {
         let v = node(u32::try_from(v).unwrap());
-        g.node_labels(v, &mut out).unwrap();
+        g.node_labels_into(v, &mut out).unwrap();
         let got: Vec<u16> = out.iter().map(|l| l.id()).collect();
         assert_eq!(got, set.iter().copied().collect::<Vec<_>>());
         for &l in set {
@@ -99,7 +99,10 @@ fn edges_and_deletion_keep_labels() {
         g.add_node_label(far, NodeLabel::new(1)),
         Err(Error::UnknownNode)
     );
-    assert_eq!(g.node_labels(far, &mut Vec::new()), Err(Error::UnknownNode));
+    assert_eq!(
+        g.node_labels_into(far, &mut Vec::new()),
+        Err(Error::UnknownNode)
+    );
 }
 
 #[test]
