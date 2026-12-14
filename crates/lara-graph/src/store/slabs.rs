@@ -48,9 +48,10 @@ mod counts;
 mod fronts;
 mod tally;
 mod unlink;
+mod walk;
 mod whole;
 
-use counts::{Counts, Fronting, Seen};
+use counts::{Counts, Fronting, Mark, Seen};
 #[cfg(verus_keep_ghost)]
 use counts::{page_of, tracked};
 use fronts::Fronts;
@@ -64,9 +65,9 @@ use tally::{
     lemma_tally_whole, per_of, slot, slot_at, tallied, with, without,
 };
 
-/// How many extents are freed to a class the counts do not count in full, as after the store
-/// is opened, before its free list is counted: the count reads the whole list, which a store
-/// that frees little need not pay for.
+/// How many extents are freed to a class the counts no longer count in full, because a page
+/// could not count more or was taken by another class, before they count it again from
+/// nothing.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const ADOPT_AFTER: u8 = 63;
 
@@ -304,6 +305,20 @@ proof fn lemma_prepended(list: Seq<u64>, o: u64)
 /// The extent that follows the `i`-th of free list `list`, or 0 after the last.
 pub(crate) open spec fn next_of(list: Seq<u64>, i: int) -> u64 {
     if i + 1 < list.len() { list[i + 1] } else { 0 }
+}
+
+/// Mark `m` of class `c` is not begun, past the last page, or at one of the class's pages with
+/// front bytes.
+pub(crate) open spec fn marking(fronts: Fronts, c: int, m: Mark) -> bool {
+    match m {
+        Mark::Unbegun => true,
+        Mark::At(p) => p == 0 || fronts.holds(c, p),
+    }
+}
+
+/// The first of `list`, or 0 when it is empty.
+pub(crate) open spec fn first_of(list: Seq<u64>) -> u64 {
+    if list.len() > 0 { list[0] } else { 0 }
 }
 
 /// The offset a free extent's first bytes name.
@@ -560,6 +575,14 @@ pub(crate) struct Slabs {
     seen: [Seen; 14],
     /// How many extents were freed to each class not counted in full since it last was.
     owed: [u8; 14],
+    /// Where the count of each class's free list has got to: the first extent on it that the
+    /// counts do not count yet, or 0 when they count all of it ([`Self::advance`]).
+    walks: [u64; 14],
+    /// The next of each class's pages with front bytes to mark on the counts as such, or 0.
+    marks: [Mark; 14],
+    /// How many of each class's free extents, from the head of its list, the counts count.
+    #[cfg(verus_keep_ghost)]
+    done: Ghost<Seq<int>>,
     /// Each class's free list, in order.
     #[cfg(verus_keep_ghost)]
     lists: Ghost<Seq<Seq<u64>>>,
@@ -681,12 +704,31 @@ impl Slabs {
     pub(crate) closed spec fn wf(&self, header: &Header) -> bool {
         &&& self.laid(header)
         &&& self.counts.wf()
-        &&& tallied(self.lists@, self.seen@, self.counts, self.fronts)
+        &&& tallied(self.counted(), self.seen@, self.counts, self.fronts)
+        &&& self.walk_wf()
+    }
+
+    /// The part of each class's free list that the counts count: its first extents, as many as
+    /// the count has got through.
+    pub(crate) closed spec fn counted(&self) -> Seq<Seq<u64>> {
+        Seq::new(SLAB_CLASSES as nat, |c: int| self.lists@[c].take(self.done@[c]))
+    }
+
+    /// The count of each class's list has got as far as it says, and each class's next page to
+    /// mark is one of its pages with front bytes.
+    pub(crate) closed spec fn walk_wf(&self) -> bool {
+        &&& self.done@.len() == SLAB_CLASSES
+        &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> 0 <= #[trigger] self.done@[c] <= self.lists@[c].len()
+        &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] self.walks[c] == first_of(self.lists@[c].skip(self.done@[c]))
+        &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> marking(self.fronts, c, #[trigger] self.marks[c])
     }
 
     /// What the counts are tied to is as in `other`: the lists, the classes counted in full,
     /// the counts and the pages with front bytes.
     pub(crate) closed spec fn tally_as(&self, other: &Slabs) -> bool {
+        &&& self.walks == other.walks
+        &&& self.marks == other.marks
+        &&& self.done == other.done
         &&& self.lists@ == other.lists@
         &&& self.seen == other.seen
         &&& self.counts == other.counts
@@ -696,6 +738,9 @@ impl Slabs {
     /// The slabs are `before` but for the counts, the classes counted in full and what is
     /// owed them.
     closed spec fn same_but_counts(&self, before: &Slabs) -> bool {
+        &&& self.walks == before.walks
+        &&& self.marks == before.marks
+        &&& self.done == before.done
         &&& self.heads == before.heads
         &&& self.bumps == before.bumps
         &&& self.lists@ == before.lists@
@@ -1042,6 +1087,9 @@ impl Slabs {
         &&& self.fronts == before.fronts
         &&& self.seen == before.seen
         &&& self.counts == before.counts
+        &&& self.walks == before.walks
+        &&& self.marks == before.marks
+        &&& self.done == before.done
         &&& forall|key: (int, u64)| key.0 != c ==> {
             &&& #[trigger] self.free@.contains_key(key) == before.free@.contains_key(key)
             &&& self.free@[key] == before.free@[key]
@@ -1105,7 +1153,11 @@ impl Slabs {
                     reveal(backs);
                 }
             }
-            lemma_tally_empty(slabs.lists@, slabs.seen@, slabs.counts, slabs.fronts);
+            slabs.lemma_counted_empty();
+            lemma_tally_empty(slabs.counted(), slabs.seen@, slabs.counts, slabs.fronts);
+            assert forall|c: int| 0 <= c < SLAB_CLASSES implies #[trigger] slabs.walks[c] == first_of(slabs.lists@[c].skip(slabs.done@[c])) by {
+                assert(slabs.lists@[c].skip(0) =~= Seq::<u64>::empty());
+            }
         }
         slabs
     }
@@ -1122,13 +1174,17 @@ impl Slabs {
             r.seen@ == Seq::new(SLAB_CLASSES as nat, |_c: int| seen),
             r.counts.wf(),
             forall|p: int| #[trigger] r.counts.entry(p) == 0,
+            r.done@ == Seq::new(SLAB_CLASSES as nat, |_c: int| 0int),
+            forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] r.walks[c] == 0,
+            forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] r.marks[c] == Mark::Unbegun,
     ))]
     fn empty(fronts: Fronts, seen: Seen) -> Self {
         #[cfg(verus_keep_ghost_body)]
         proof_with! {
             lists: Ghost(Seq::new(SLAB_CLASSES as nat, |_c: int| Seq::empty())),
             free: Tracked(Map::tracked_empty()),
-            carved: Tracked(Map::tracked_empty())
+            carved: Tracked(Map::tracked_empty()),
+            done: Ghost(Seq::new(SLAB_CLASSES as nat, |_c: int| 0int))
         }
         Self {
             heads: [0; 14],
@@ -1136,6 +1192,10 @@ impl Slabs {
             counts: Counts::new(),
             seen: [seen; 14],
             owed: [0; 14],
+            walks: [0; 14],
+            marks: [Mark::Unbegun; 14],
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            done: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             lists: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -1189,6 +1249,9 @@ impl Slabs {
             final(self).carved@ == old(self).carved@,
             final(self).fronts == old(self).fronts,
             final(self).counts == old(self).counts,
+            final(self).walks == old(self).walks,
+            final(self).marks == old(self).marks,
+            final(self).done == old(self).done,
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     fn uncount(&mut self, class: u8) {
@@ -1245,13 +1308,28 @@ impl Slabs {
                 }
                 assert(without(self.lists@, old(self).lists@, c, at));
             }
-            if self.counts_it(class, at) {
-                self.counts.remove(at);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                self.lemma_recounted(&popped, header);
-                lemma_tally_taken(old(self).lists@, self.lists@, self.seen@, old(self).counts, self.counts, self.fronts, c, at);
+            if self.walks[usize::from(class.0)] == at {
+                // The count of the class's list had not begun: it begins at the new first.
+                self.walks[usize::from(class.0)] = self.heads[usize::from(class.0)];
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_recounted(&popped, header);
+                    self.lemma_took_uncounted(old(self), header, c);
+                }
+            } else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.done@ = self.done@.update(c, self.done@[c] - 1);
+                    self.lemma_took_counted(old(self), c);
+                }
+                if self.counts_it(class, at) {
+                    self.counts.remove(at);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_recounted(&popped, header);
+                    lemma_tally_taken(old(self).counted(), self.counted(), self.seen@, old(self).counts, self.counts, self.fronts, c, at);
+                }
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(|= Tracked(span));
@@ -1276,6 +1354,7 @@ impl Slabs {
             r == old(self).heads[class.id()],
             final(self).same_but_list(old(self), class.id()),
             forall|o: u64| #[trigger] final(self).listed(class.id(), o) == (old(self).listed(class.id(), o) && o != r),
+            final(self).lists@[class.id()] == old(self).lists@[class.id()].drop_first(),
     ))]
     #[expect(
         clippy::indexing_slicing,
@@ -1447,15 +1526,17 @@ impl Slabs {
             #[cfg(verus_keep_ghost)]
             proof! {
                 self.lemma_recounted(&linked, header);
+                assert(self.counted() == old(self).counted());
                 if let Fronting::Displaced(other) = fronting {
                     if other < SLAB_CLASSES {
-                        lemma_tally_less(old(self).lists@, old(self).seen@, old(self).counts, old(self).fronts, other as int);
+                        lemma_tally_less(old(self).counted(), old(self).seen@, old(self).counts, old(self).fronts, other as int);
                     }
                 }
                 lemma_tally_fronted(
-                    self.lists@, self.seen@, old(self).counts, self.counts, old(self).fronts, self.fronts, c as int,
+                    self.counted(), self.seen@, old(self).counts, self.counts, old(self).fronts, self.fronts, c as int,
                     base, fronting,
                 );
+                self.lemma_marks_kept(old(self));
             }
         }
     }
@@ -1570,20 +1651,29 @@ impl Slabs {
             #[cfg(verus_keep_ghost)]
             proof! {
                 pages.lemma_keeps(old(header), header, old(bytes), bytes);
+                let ghost pushed = *self;
+                self.done@ = self.done@.update(class.id(), self.done@[class.id()] + 1);
+                self.lemma_recounted(&pushed, header);
+                self.lemma_gave_counted(old(self), class.id(), offset);
             }
             if self.counts_it(class, offset) {
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(old(self).lists@));
+                proof_with!(Ghost(old(self).counted()));
                 self.count(bytes, header, pages, class, offset);
             } else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     lemma_tally_uncounted(
-                        old(self).lists@, self.lists@, self.seen@, self.counts, self.fronts, class.id(), offset,
+                        old(self).counted(), self.counted(), self.seen@, self.counts, self.fronts, class.id(), offset,
                     );
                 }
-                self.owe(bytes, header, pages, class);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    pages.lemma_keeps(old(header), header, old(bytes), bytes);
+                }
+                self.owe(header, class);
             }
+            self.advance(bytes, header, pages, class);
         }
     }
 
@@ -1604,7 +1694,11 @@ impl Slabs {
             final(self).fronts == old(self).fronts,
             final(self).seen == old(self).seen,
             final(self).counts == old(self).counts,
+            final(self).walks == old(self).walks,
+            final(self).marks == old(self).marks,
+            final(self).done == old(self).done,
             with(final(self).lists@, old(self).lists@, class.id(), offset),
+            final(self).lists@[class.id()] == seq![offset] + old(self).lists@[class.id()],
     ))]
     #[expect(
         clippy::indexing_slicing,

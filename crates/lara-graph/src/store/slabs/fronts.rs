@@ -793,7 +793,7 @@ impl Fronts {
         after
     }
 
-    /// Class `class`'s pages, first to last.
+    /// Class `class`'s first page with front bytes, or 0 when it has none.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.wf(header),
@@ -801,82 +801,76 @@ impl Fronts {
             bytes.serves(header.id()),
             class.slab(),
         ensures
-            forall|p: u64| r@.contains(p) ==> #[trigger] self.holds(class.id(), p),
+            r == 0 || self.holds(class.id(), r),
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),
         expect(
             clippy::unused_self,
-            reason = "the lists and their tokens are ghost: only the proofs read them"
+            reason = "the lists are ghost: only the proofs read them"
         )
     )]
-    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-    #[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
-    pub(crate) fn walk<M: Memory>(
+    pub(crate) fn first<M: Memory>(&self, bytes: &Bytes<M>, header: &Header, class: Class) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.class_wf(header, class.id()));
+            if self.lists@[class.id()].len() > 0 {
+                assert(self.lists@[class.id()].contains(self.lists@[class.id()][0]));
+            }
+        }
+        header.get(bytes, field::SLAB_PAGES + u64::from(class.0))
+    }
+
+    /// The page after `page` on class `class`'s list of pages with front bytes, or 0 after the
+    /// last.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(header),
+            bytes.serves(header.id()),
+            class.slab(),
+            self.holds(class.id(), page),
+        ensures
+            r == 0 || self.holds(class.id(), r),
+            r != page,
+    ))]
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Verus proves the front's second word lies within the page"
+    )]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            clippy::unused_self,
+            unused_variables,
+            reason = "the tokens are ghost: only the proofs read them, the header and the class"
+        )
+    )]
+    pub(crate) fn after<M: Memory>(
         &self,
         bytes: &Bytes<M>,
         header: &Header,
         class: Class,
-    ) -> alloc::vec::Vec<u64> {
-        let mut pages = alloc::vec::Vec::new();
-        let mut at = header.get(bytes, field::SLAB_PAGES + u64::from(class.0));
+        page: u64,
+    ) -> u64 {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost c = class.id();
             let ghost list = self.lists@[c];
-            assert(self.class_wf(header, c));
-            let ghost mut i: int = 0;
-        }
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant
-                self.wf(header),
-                header.wf(),
-                bytes.serves(header.id()),
-                c == class.id(),
-                0 <= c < SLAB_CLASSES,
-                list == self.lists@[c],
-                0 <= i <= list.len(),
-                pages@ == list.take(i),
-                at == (if i < list.len() { list[i] } else { 0 }),
-            decreases list.len() - i,
-        ))]
-        while at != 0 {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                assert(self.class_wf(header, c));
-                assert(i < list.len());
-                assert(self.entry_wf(header.id(), c, list, i));
-                let tracked t = self.tokens.borrow().tracked_borrow((c, at));
-            }
-            pages.push(at);
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(t));
-            #[expect(
-                clippy::arithmetic_side_effects,
-                reason = "Verus proves the front's second word lies within the page"
-            )]
-            let next = bytes.read_u64(at + 8);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(t.at(at + 8, 8) =~= t.bytes().subrange(8, 16));
-                assert(list.take(i + 1) =~= list.take(i).push(list[i]));
-                i = i + 1;
-                if i < list.len() {
-                    assert(list[i] != 0) by {
-                        assert(self.entry_wf(header.id(), c, list, i));
-                    }
-                }
-            }
-            at = next;
+            let ghost i = self.lemma_at(header, c, page);
+            let tracked t = self.tokens.borrow().tracked_borrow((c, page));
+            lemma_front(c);
         }
         #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(t));
+        let next = bytes.read_u64(page + 8);
+        #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|p: u64| pages@.contains(p) implies #[trigger] self.holds(c, p) by {
-                let j = choose|j: int| 0 <= j < pages@.len() && pages@[j] == p;
-                assert(list[j] == p);
+            assert(t.at(page + 8, 8) =~= t.bytes().subrange(8, 16));
+            if i + 1 < list.len() {
+                assert(list.contains(list[i + 1]));
             }
         }
-        pages
+        next
     }
 }
 

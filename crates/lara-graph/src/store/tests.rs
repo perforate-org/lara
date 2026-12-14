@@ -166,10 +166,9 @@ fn freed_extents_are_taken_again_before_new_ones() {
     assert_ne!(a, b);
 }
 
-/// Takes 17 pages' worth of `size`-byte extents, or more for at least 66 of them (a store
-/// opened counts a class's free extents once 64 were freed), passing the store through `reopen`
-/// once they are taken, gives back all but one, and checks that the freed pages serve page
-/// takes without the memory growing, and survive a checked reopen.
+/// Takes 17 pages' worth of `size`-byte extents, or more for at least 66 of them, passing the
+/// store through `reopen` once they are taken, gives back all but one, and checks that the
+/// freed pages serve page takes without the memory growing, and survive a checked reopen.
 fn frees_whole_pages(size: u64, reopen: fn(Store<HeapMemory>) -> Store<HeapMemory>) {
     let mut store = Store::format(HeapMemory::new()).unwrap();
     let class = Class::fitting(size).unwrap();
@@ -258,6 +257,53 @@ fn pages_of_a_class_with_front_bytes_go_back_too() {
 fn a_checked_open_finds_the_pages_of_classes_with_front_bytes() {
     for size in [16, 400, 1360] {
         frees_whole_pages(size, checked);
+    }
+}
+
+/// Takes 17 pages' worth of `size`-byte extents, gives back every other one, opens the store
+/// again the way its user does, gives back the rest but one, and checks that the freed pages
+/// serve page takes without the memory growing: the extents freed before the store was opened
+/// are counted as later ones are freed.
+fn frees_whole_pages_across_a_reopen(size: u64) {
+    let mut store = Store::format(HeapMemory::new()).unwrap();
+    let class = Class::fitting(size).unwrap();
+    let per = usize::try_from(PAGE / size).unwrap();
+    let mut taken = Vec::new();
+    for _ in 0..17 * per {
+        store.ensure(1).unwrap();
+        taken.push(store.take(class));
+    }
+    let (early, mut late): (Vec<_>, Vec<_>) =
+        taken.iter().enumerate().partition(|(i, _)| i % 2 == 0);
+    for (_, offset) in early {
+        store.give(class, *offset);
+    }
+    let mut store = trusted(store);
+    let page = Class::fitting(PAGE).unwrap();
+    while store.has_spare() {
+        store.take(page);
+    }
+    let len = store.bytes.len();
+    let (_, kept) = late.swap_remove(5 * per / 2);
+    for (_, offset) in late {
+        store.give(class, *offset);
+    }
+    for _ in 0..16 {
+        store.ensure(1).unwrap();
+        let p = store.take(page);
+        assert_ne!(p / PAGE, kept / PAGE);
+    }
+    assert_eq!(
+        store.bytes.len(),
+        len,
+        "the freed pages served without growing"
+    );
+}
+
+#[test]
+fn extents_freed_before_a_reopen_are_counted_after_it() {
+    for size in [16, 48, 400, 1360] {
+        frees_whole_pages_across_a_reopen(size);
     }
 }
 

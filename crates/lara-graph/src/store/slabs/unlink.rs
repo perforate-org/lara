@@ -1,6 +1,7 @@
 //! Taking a free extent out of its class's list from anywhere on it: what the links back are
 //! for. The first extent leaves as any extent taken does; another has the one before it link to
-//! the one after, and that one back.
+//! the one after, and that one back. An extent the counts count leaves the part of the list
+//! they count ([`Slabs::unlink_counted`]).
 
 use super::super::bytes::Bytes;
 use super::super::header::Header;
@@ -159,6 +160,98 @@ impl Slabs {
     }
 }
 
+
+/// Taking entry `i`, counted, out of `list` keeps what is not counted, with one fewer counted.
+pub(super) proof fn lemma_take_removed(list: Seq<u64>, done: int, i: int)
+    requires
+        list.no_duplicates(),
+        0 <= i < done <= list.len(),
+    ensures
+        list.remove(i).skip(done - 1) == list.skip(done),
+        forall|o: u64| #[trigger] list.remove(i).take(done - 1).contains(o) == (list.take(done).contains(o) && o != list[i]),
+{
+    let l = list.remove(i);
+    assert(l.skip(done - 1) =~= list.skip(done));
+    let (a, t) = (list.take(done), l.take(done - 1));
+    assert forall|j: int| 0 <= j < t.len() implies t[j] == a[if j < i { j } else { j + 1 }] by {}
+    assert forall|o: u64| #[trigger] t.contains(o) == (a.contains(o) && o != list[i]) by {
+        if t.contains(o) {
+            let j = choose|j: int| 0 <= j < t.len() && t[j] == o;
+            let j0 = if j < i { j } else { j + 1 };
+            assert(a[j0] == o);
+            assert(list[j0] != list[i]);
+        }
+        if a.contains(o) && o != list[i] {
+            let j = choose|j: int| 0 <= j < a.len() && a[j] == o;
+            assert(j != i);
+            assert(t[if j < i { j } else { j - 1 }] == o);
+        }
+    }
+}
+
+/// An entry among the first `done` of `list`, which names nothing twice, is on it before
+/// `done` wherever it is.
+pub(super) proof fn lemma_take_place(list: Seq<u64>, done: int, x: u64)
+    requires
+        list.no_duplicates(),
+        0 <= done <= list.len(),
+        list.take(done).contains(x),
+    ensures
+        list.contains(x),
+        forall|i: int| 0 <= i < list.len() && list[i] == x ==> i < done,
+{
+    let j = choose|j: int| 0 <= j < done && list.take(done)[j] == x;
+    assert(list[j] == x);
+    assert forall|i: int| 0 <= i < list.len() && list[i] == x implies i < done by {
+        assert(i == j);
+    }
+}
+
+impl Slabs {
+    /// What the slabs count of their lists is what `before` counts but for class `c`.
+    pub(super) proof fn lemma_counted_but(&self, before: &Slabs, c: int)
+        requires
+            self.lists@.len() == SLAB_CLASSES,
+            before.lists@.len() == SLAB_CLASSES,
+            self.done@.len() == SLAB_CLASSES,
+            before.done@.len() == SLAB_CLASSES,
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.lists@[k] == before.lists@[k],
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.done@[k] == before.done@[k],
+        ensures
+            self.counted().len() == before.counted().len(),
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.counted()[k] == before.counted()[k],
+            0 <= c < SLAB_CLASSES ==> self.counted()[c] == self.lists@[c].take(self.done@[c]),
+    {
+    }
+
+    /// The walks stay well formed, and the slabs count what `before` does without `x`, after
+    /// `x`, counted, leaves class `c`'s list, which names nothing twice, from place `i`, with one
+    /// fewer counted.
+    pub(super) proof fn lemma_unlinked_counted(&self, before: &Slabs, c: int, i: int)
+        requires
+            0 <= c < SLAB_CLASSES,
+            before.walk_wf(),
+            before.lists@.len() == SLAB_CLASSES,
+            before.lists@[c].no_duplicates(),
+            0 <= i < before.done@[c],
+            self.lists@.len() == SLAB_CLASSES,
+            self.lists@[c] == before.lists@[c].remove(i),
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.lists@[k] == before.lists@[k],
+            self.walks == before.walks,
+            self.done@ == before.done@.update(c, before.done@[c] - 1),
+            self.marks == before.marks,
+            self.fronts == before.fronts,
+        ensures
+            self.walk_wf(),
+            forall|o: u64| #[trigger] self.counted()[c].contains(o) == (before.counted()[c].contains(o) && o != before.lists@[c][i]),
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.counted()[k] == before.counted()[k],
+            self.counted().len() == SLAB_CLASSES,
+    {
+        lemma_take_removed(before.lists@[c], before.done@[c], i);
+        self.lemma_counted_but(before, c);
+    }
+}
+
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -176,6 +269,7 @@ impl Slabs {
             extent_of(extent@, at, class.id(), old(header).id()),
             final(self).same_but_list(old(self), class.id()),
             forall|o: u64| #[trigger] final(self).listed(class.id(), o) == (old(self).listed(class.id(), o) && o != at),
+            final(self).lists@[class.id()] == old(self).lists@[class.id()].remove(old(self).place(class.id(), at)),
     ))]
     #[expect(
         clippy::indexing_slicing,
@@ -197,6 +291,15 @@ impl Slabs {
         if at == self.heads[usize::from(class.0)] {
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
             let head = self.pop(bytes, header, class);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let ci = class.id();
+                let list = old(self).lists@[ci];
+                assert(list[old(self).place(ci, at)] == at);
+                assert(list[0] == at);
+                assert(old(self).place(ci, at) == 0);
+                assert(list.drop_first() =~= list.remove(0));
+            }
             #[cfg(verus_keep_ghost)]
             proof_with!(|= Tracked(span));
             head
@@ -223,6 +326,7 @@ impl Slabs {
             extent_of(extent@, at, class.id(), old(header).id()),
             final(self).same_but_list(old(self), class.id()),
             forall|o: u64| #[trigger] final(self).listed(class.id(), o) == (old(self).listed(class.id(), o) && o != at),
+            final(self).lists@[class.id()] == old(self).lists@[class.id()].remove(old(self).place(class.id(), at)),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     #[expect(
@@ -331,5 +435,54 @@ impl Slabs {
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(t));
         at
+    }
+
+    /// Takes the extent at `at`, which the counts count, out of `class`'s free list, wherever on
+    /// it it is: one fewer of the list is counted, and what is not counted stays.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> extent: Tracked<Span>
+        requires
+            old(self).serves(old(header), old(bytes), class),
+            old(self).walk_wf(),
+            old(self).counted()[class.id()].contains(at),
+        ensures
+            r == at,
+            final(bytes).kept(old(bytes)),
+            final(self).moved(final(header), old(header), field::SLAB_HEADS + class.id()),
+            extent_of(extent@, at, class.id(), old(header).id()),
+            final(self).seen == old(self).seen,
+            final(self).counts == old(self).counts,
+            final(self).fronts == old(self).fronts,
+            final(self).walk_wf(),
+            final(self).counted().len() == SLAB_CLASSES,
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != class.id() ==> #[trigger] final(self).counted()[k] == old(self).counted()[k],
+            forall|o: u64| #[trigger] final(self).counted()[class.id()].contains(o)
+                == (old(self).counted()[class.id()].contains(o) && o != at),
+    ))]
+    pub(super) fn unlink_counted<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+        class: Class,
+        at: u64,
+    ) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c = class.id();
+            assert(self.class_wf(old(header), c));
+            lemma_take_place(self.lists@[c], self.done@[c], at);
+            let ghost i = self.place(c, at);
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+        let it = self.unlink(bytes, header, class, at);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let ghost unlinked = *self;
+            self.done@ = self.done@.update(c, self.done@[c] - 1);
+            self.lemma_recounted(&unlinked, header);
+            self.lemma_unlinked_counted(old(self), c, i);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(span));
+        it
     }
 }

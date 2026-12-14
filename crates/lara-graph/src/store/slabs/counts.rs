@@ -38,6 +38,31 @@ pub(crate) enum Seen {
     All,
 }
 
+/// Where marking a class's pages with front bytes has got to.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// Not begun: it begins at the class's first page.
+    Unbegun,
+    /// At the page to mark next, or past the last at 0.
+    At(u64),
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Mark {
+    /// Whether the marking is at `page`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (self == Mark::At(page)),
+    ))]
+    pub(crate) const fn is_at(self, page: u64) -> bool {
+        match self {
+            Self::At(next) => next == page,
+            Self::Unbegun => false,
+        }
+    }
+}
+
 /// What counting a freed extent did to its page's entry.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
