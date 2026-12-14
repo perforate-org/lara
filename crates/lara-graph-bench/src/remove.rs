@@ -5,8 +5,8 @@ use crate::{Bench, LABEL, directed, graph, nodes, seed_hub, seed_parallel};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use lara_graph::NodeId;
-use lara_graph::raw::Edge;
-use lara_graph::raw::RawMut;
+use lara_graph::low_level::Edge;
+use lara_graph::low_level::LowLevelMut;
 
 /// Removes the edge from `hub` to each of `targets`, one call each.
 fn remove_each(g: &mut Bench, hub: NodeId, targets: &[NodeId]) {
@@ -97,7 +97,7 @@ fn refill_hub_batched(degree: u32, to: Refill) -> BenchResult {
         .map(|&leaf| Edge::new(hub, leaf, LABEL))
         .collect();
     bench_fn(|| {
-        RawMut::new(&mut g)
+        LowLevelMut::new(&mut g)
             .add_edges(&refill)
             .unwrap_or_else(|e| panic!("batch: {e:?}"));
     })

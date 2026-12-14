@@ -9,9 +9,9 @@ use alloc::collections::{BinaryHeap, VecDeque};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::cmp::Reverse;
 use core::hint::black_box;
+use lara_graph::low_level::Width;
+use lara_graph::low_level::{LowLevel, LowLevelMut};
 use lara_graph::memory::Memory;
-use lara_graph::raw::Width;
-use lara_graph::raw::{Raw, RawMut};
 use lara_graph::{Direction, Graph, NodeId};
 
 const SIDE: u32 = 32;
@@ -19,7 +19,7 @@ const SIDE: u32 = 32;
 /// A `SIDE` × `SIDE` grid with an edge each way between neighbours, weighted 1..=100 by a fixed
 /// sequence; returns the nodes in row-major order.
 fn grid<M: Memory>(g: &mut Graph<M>) -> Vec<NodeId> {
-    RawMut::new(g)
+    LowLevelMut::new(g)
         .declare_width(LABEL, Width::new(8).unwrap_or_else(|| panic!("width")))
         .unwrap_or_else(|e| panic!("width: {e}"));
     let all = nodes(g, SIDE * SIDE);
@@ -49,7 +49,7 @@ fn grid<M: Memory>(g: &mut Graph<M>) -> Vec<NodeId> {
         .collect();
     for (from, to) in links {
         let w = weight().to_le_bytes();
-        RawMut::new(g)
+        LowLevelMut::new(g)
             .add_edge_with(from, to, LABEL, &w)
             .unwrap_or_else(|e| panic!("insert: {e}"));
     }
@@ -76,7 +76,7 @@ fn dijkstra<M: Memory>(g: &Graph<M>, all: &[NodeId], source: NodeId) -> u64 {
         if dist.get(slot(v)).is_some_and(|&best| d > best) {
             continue;
         }
-        Raw::new(g).visit_values(v, LABEL, Direction::Outgoing, |to, value| {
+        LowLevel::new(g).visit_values(v, LABEL, Direction::Outgoing, |to, value| {
             let w = value
                 .first_chunk::<8>()
                 .map_or(u64::MAX, |bytes| u64::from_le_bytes(*bytes));
@@ -102,7 +102,7 @@ fn bfs<M: Memory>(g: &Graph<M>, all: &[NodeId], source: NodeId) -> u32 {
     let mut reached = 0;
     while let Some(v) = queue.pop_front() {
         reached += 1;
-        Raw::new(g).visit(v, LABEL, Direction::Outgoing, |to| {
+        LowLevel::new(g).visit(v, LABEL, Direction::Outgoing, |to| {
             if let Some(s) = seen.get_mut(slot(to))
                 && !*s
             {

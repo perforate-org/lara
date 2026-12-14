@@ -6,8 +6,9 @@
 //!
 //! The crate root holds the graph as most callers use it: nodes, edges given as `(a, b, label)`
 //! the way `petgraph` gives them, and values of a type ([`EdgeLabel`]). Two modules hold the
-//! rest: [`memory`], for those who keep a graph in a memory of their own, and [`raw`], for values
-//! as bytes, the fast paths that reuse buffers or take closures, and deleting a node in steps.
+//! rest: [`memory`], for those who keep a graph in a memory of their own, and [`low_level`], for
+//! values as bytes, the fast paths that reuse buffers or take closures, and deleting a node in
+//! steps.
 //!
 //! With the `std` feature, on by default, a graph on the heap is kept in a file as a snapshot:
 //! `Graph::save` replaces the file whole, so a crash leaves the old snapshot or the new one, and
@@ -126,7 +127,7 @@ mod store;
 #[cfg(verus_keep_ghost)]
 pub use bucket::{kept, numbers, ordered, rising_from, targets};
 pub use edge::{Direction, MAX_WIDTH, NodeId};
-/// The edge types the proofs name; callers reach them through [`raw`] and [`EdgeLabel`].
+/// The edge types the proofs name; callers reach them through [`low_level`] and [`EdgeLabel`].
 #[cfg(verus_keep_ghost)]
 pub use edge::{Edge, Label, Width};
 /// The memory error the proofs name; callers reach it through [`memory`].
@@ -136,7 +137,7 @@ pub use error::GrowFailed;
 pub use error::LoadError;
 pub use error::{BatchError, Error, OpenError};
 pub use graph::Graph;
-/// The edges of a label, for the proofs; callers reach them through [`raw`].
+/// The edges of a label, for the proofs; callers reach them through [`low_level`].
 #[cfg(verus_keep_ghost)]
 pub use graph::LabelEdges;
 /// The specification of common neighbours.
@@ -144,10 +145,10 @@ pub use graph::LabelEdges;
 pub use graph::ascending;
 #[cfg(verus_keep_ghost)]
 pub use graph::labels_of;
+#[cfg(not(verus_keep_ghost))]
+pub use graph::low_level;
 #[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
 pub use graph::petgraph;
-#[cfg(not(verus_keep_ghost))]
-pub use graph::raw;
 #[cfg(not(verus_keep_ghost))]
 pub use graph::{EdgeLabel, Value};
 /// What a graph saves of itself to be opened again, for the proofs.
@@ -165,7 +166,7 @@ pub use node::label::{label_numbers, rising};
 /// The specification of visiting a label's nodes.
 #[cfg(verus_keep_ghost)]
 pub use node::postings::visited;
-/// The node states the proofs name; callers reach them through [`raw`].
+/// The node states the proofs name; callers reach them through [`low_level`].
 #[cfg(verus_keep_ghost)]
 pub use node::{NodeState, Progress};
 /// The memories the proofs name; callers reach them through [`memory`].

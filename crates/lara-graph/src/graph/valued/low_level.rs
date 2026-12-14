@@ -1,13 +1,13 @@
 //! The graph's lower layer: values as bytes, the fast paths that reuse buffers or take
 //! closures, batches of [`Edge`]s, and deleting a node in steps.
 //!
-//! [`Raw::new`] lends a graph to read through and [`RawMut::new`] to write through. Everything
-//! here is also reachable through the typed methods on [`Graph`] but for its speed or its control:
-//! a canister that must stay under the IC's instruction limit deletes a node in steps, and a
-//! traversal that reads millions of buckets reuses one buffer.
+//! [`LowLevel::new`] lends a graph to read through and [`LowLevelMut::new`] to write through.
+//! Everything here is also reachable through the typed methods on [`Graph`] but for its speed or
+//! its control: a canister that must stay under the IC's instruction limit deletes a node in steps,
+//! and a traversal that reads millions of buckets reuses one buffer.
 //!
-//! A value here is the bytes its label's [`Width`] says, which [`RawMut::declare_width`] fixes;
-//! [`Graph`]'s typed methods fix it from the label's type at the first value written.
+//! A value here is the bytes its label's [`Width`] says, which [`LowLevelMut::declare_width`]
+//! fixes; [`Graph`]'s typed methods fix it from the label's type at the first value written.
 
 use super::{EdgeLabel, Value, decoded};
 use crate::edge::{Direction, NodeId};
@@ -22,9 +22,9 @@ pub use crate::edge::{Edge, Width};
 pub use crate::graph::LabelEdges;
 pub use crate::node::{NodeState, Progress};
 
-/// Writes `RawMut::add_edge_among` and `RawMut::add_undirected_edge_among`, which call the core
-/// method of their own name and are the same otherwise: written out twice, the pair reads as a
-/// copy to the gate's duplication check.
+/// Writes `LowLevelMut::add_edge_among` and `LowLevelMut::add_undirected_edge_among`, which call
+/// the core method of their own name and are the same otherwise: written out twice, the pair
+/// reads as a copy to the gate's duplication check.
 macro_rules! among {
     ($($(#[$doc:meta])* $name:ident;)*) => {$(
         $(#[$doc])*
@@ -41,27 +41,27 @@ macro_rules! among {
     )*};
 }
 
-/// A graph lent to read through its lower layer ([`Raw::new`]).
+/// A graph lent to read through its lower layer ([`LowLevel::new`]).
 #[derive(Debug)]
-pub struct Raw<'g, M: Memory> {
+pub struct LowLevel<'g, M: Memory> {
     graph: &'g Graph<M>,
 }
 
-/// A graph lent to write through its lower layer ([`RawMut::new`]).
+/// A graph lent to write through its lower layer ([`LowLevelMut::new`]).
 #[derive(Debug)]
-pub struct RawMut<'g, M: Memory> {
+pub struct LowLevelMut<'g, M: Memory> {
     graph: &'g mut Graph<M>,
 }
 
-impl<M: Memory> Clone for Raw<'_, M> {
+impl<M: Memory> Clone for LowLevel<'_, M> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<M: Memory> Copy for Raw<'_, M> {}
+impl<M: Memory> Copy for LowLevel<'_, M> {}
 
-impl<'g, M: Memory> Raw<'g, M> {
+impl<'g, M: Memory> LowLevel<'g, M> {
     /// Lends `graph` to read through its lower layer: values as bytes, reads into reused
     /// buffers, reads by closure.
     #[must_use]
@@ -76,7 +76,7 @@ impl<'g, M: Memory> Raw<'g, M> {
     }
 
     /// The width of `label`'s values: none until a value is written under it or
-    /// [`RawMut::declare_width`] declares one.
+    /// [`LowLevelMut::declare_width`] declares one.
     #[must_use]
     pub fn width<V>(self, label: EdgeLabel<V>) -> Width {
         self.graph.width(label.label())
@@ -286,7 +286,7 @@ impl<'g, M: Memory> Raw<'g, M> {
     }
 }
 
-impl<'g, M: Memory> RawMut<'g, M> {
+impl<'g, M: Memory> LowLevelMut<'g, M> {
     /// Lends `graph` to write through its lower layer: values as bytes, batches, deleting in
     /// steps.
     #[must_use]
@@ -354,7 +354,7 @@ impl<'g, M: Memory> RawMut<'g, M> {
     among! {
         /// Adds an edge from `a` to `b` carrying `value`, as [`Self::add_edge_with`] does, and
         /// appends the values of the edges of `label` from `a` to `b` there were before to
-        /// `out`, returning how many: [`Raw::edges_between`] and the add in one step, which
+        /// `out`, returning how many: [`LowLevel::edges_between`] and the add in one step, which
         /// finds both ends once. `out` is as it was when it fails.
         ///
         /// # Errors

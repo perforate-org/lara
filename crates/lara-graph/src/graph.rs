@@ -530,7 +530,7 @@ impl Graph {
 impl Graph {
     /// Saves the graph to the file at `path`, replacing it at once: a crash leaves the old
     /// snapshot or the new one. The edge counts are written back first
-    /// ([`crate::raw::RawMut::sync`]), so the loaded graph knows them.
+    /// ([`crate::low_level::LowLevelMut::sync`]), so the loaded graph knows them.
     ///
     /// # Errors
     ///
@@ -590,8 +590,8 @@ impl Graph<FileMemory> {
 /// A graph in a file ([`FileMemory`], or `MmapMemory` with the `mmap` feature).
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 impl<M: Durable> Graph<M> {
-    /// Writes the edge counts back ([`crate::raw::RawMut::sync`]) and syncs the file to its
-    /// device.
+    /// Writes the edge counts back ([`crate::low_level::LowLevelMut::sync`]) and syncs the file to
+    /// its device.
     ///
     /// # Errors
     ///
@@ -1924,9 +1924,9 @@ mod tests;
 // Unverified, like a caller: the proofs neither cover nor rely on it.
 #[cfg(not(verus_keep_ghost))]
 mod valued;
+#[cfg(not(verus_keep_ghost))]
+pub use valued::low_level;
 #[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
 pub use valued::petgraph;
-#[cfg(not(verus_keep_ghost))]
-pub use valued::raw;
 #[cfg(not(verus_keep_ghost))]
 pub use valued::{EdgeLabel, Value};

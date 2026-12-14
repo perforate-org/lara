@@ -21,7 +21,7 @@ pub enum Error {
     Deleting,
     /// A node named is deleted.
     Deleted,
-    /// A node was not being deleted ([`crate::raw::RawMut::begin_delete`]).
+    /// A node was not being deleted ([`crate::low_level::LowLevelMut::begin_delete`]).
     NotDeleting,
     /// A value is not as wide as its label declares.
     WrongWidth,
