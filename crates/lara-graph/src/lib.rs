@@ -150,7 +150,7 @@ pub use graph::low_level;
 #[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
 pub use graph::petgraph;
 #[cfg(not(verus_keep_ghost))]
-pub use graph::{EdgeLabel, Value};
+pub use graph::{EdgeLabel, Property, Value};
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]
 pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};
@@ -158,6 +158,8 @@ pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};
 #[cfg(verus_keep_ghost)]
 pub use graph::{looped, loops, pairs};
 pub use neighbors::Neighbors;
+/// The column types the proofs name; callers name [`Property`].
+#[cfg(verus_keep_ghost)]
 pub use node::columns::{Column, MAX_COLUMN_WIDTH};
 pub use node::label::NodeLabel;
 /// The specifications of a node's labels.

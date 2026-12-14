@@ -79,7 +79,11 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> v.number() < self.nodes() && label_numbers(final(out)@) == self.labels_of(v),
             r is Err ==> v.number() >= self.nodes() && r == Err::<(), Error>(Error::UnknownNode),
     ))]
-    pub fn node_labels(&self, v: NodeId, out: &mut Vec<NodeLabel>) -> Result<(), Error> {
+    pub(crate) fn node_labels_into(
+        &self,
+        v: NodeId,
+        out: &mut Vec<NodeLabel>,
+    ) -> Result<(), Error> {
         let tail = self.tail(v)?;
         out.clear();
         #[cfg(verus_keep_ghost)]
@@ -137,7 +141,7 @@ impl<M: Memory> Graph<M> {
             v.number() < old(self).nodes() && old(self).state(v) == NodeState::Deleted
                 ==> r == Err::<(), Error>(Error::Deleted),
     ))]
-    pub fn set_node_labels(&mut self, v: NodeId, labels: &[NodeLabel]) -> Result<(), Error> {
+    pub(crate) fn set_node_labels(&mut self, v: NodeId, labels: &[NodeLabel]) -> Result<(), Error> {
         let tail = self.labelable(v)?;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(v));

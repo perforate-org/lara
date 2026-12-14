@@ -1929,4 +1929,4 @@ pub use valued::low_level;
 #[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
 pub use valued::petgraph;
 #[cfg(not(verus_keep_ghost))]
-pub use valued::{EdgeLabel, Value};
+pub use valued::{EdgeLabel, Property, Value};

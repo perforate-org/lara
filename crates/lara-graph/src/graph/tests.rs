@@ -371,7 +371,7 @@ fn saved_with_pages() -> (HeapMemory, u64) {
     g.add_nodes_inner(300).unwrap();
     g.declare_width(label(5000), Width::new(4).unwrap())
         .unwrap();
-    let column = crate::Column::new(0);
+    let column = crate::node::columns::Column::new(0);
     g.declare_column(column, 8).unwrap();
     g.set_node_value(NodeId::new(7), column, &[1; 8]).unwrap();
     let memory = g.into_memory();
