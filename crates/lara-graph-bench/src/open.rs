@@ -4,8 +4,8 @@
 use crate::{Bench, graph, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use lara_graph::raw::RawMut;
-use lara_graph::raw::Width;
+use lara_graph::low_level::LowLevelMut;
+use lara_graph::low_level::Width;
 use lara_graph::{EdgeLabel, Graph};
 
 /// A graph of 1024 nodes with `labels` given 8-byte values, opened again.
@@ -14,7 +14,7 @@ fn open_with_widths(labels: &[EdgeLabel]) -> BenchResult {
     nodes(&mut g, 1024);
     let width = Width::new(8).unwrap_or_else(|| panic!("width"));
     for &label in labels {
-        RawMut::new(&mut g)
+        LowLevelMut::new(&mut g)
             .declare_width(label, width)
             .unwrap_or_else(|e| panic!("width: {e}"));
     }

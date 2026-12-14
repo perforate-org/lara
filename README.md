@@ -73,10 +73,11 @@ The crate root is the graph. Two modules hold the rest:
 
 - `memory`: the `Memory` trait and the memories a graph runs on (`HeapMemory`, `FileMemory`,
   `MmapMemory`);
-- `raw`: the store's own calls, reached by `Raw::new(&graph)` and `RawMut::new(&mut graph)`:
-  closures over each neighbour without collecting them (`visit`, `visit_ascending` to page
-  through a hub from any node on, `neighbors_each` for many nodes in one call), edge and
-  property values as bytes, batches with values, and deleting a node step by step.
+- `low_level`: the store's own calls, reached by `LowLevel::new(&graph)` and
+  `LowLevelMut::new(&mut graph)`: closures over each neighbour without collecting them (`visit`,
+  `visit_ascending` to page through a hub from any node on, `neighbors_each` for many nodes in
+  one call), edge and property values as bytes, batches with values, and deleting a node step by
+  step.
 
 With the `std` feature (on by default), `save` writes a heap graph to a file as a snapshot that
 a crash leaves old or new, never torn, and `load` reads it back. `open_file` instead reads and
@@ -88,7 +89,7 @@ writes a file in place, which is not crash-safe; the `mmap` feature adds
 Enable the `ic-stable-structures` feature and open the graph with `init` on a memory from a
 `MemoryManager`. `init` formats an empty memory and reopens a graph written before an upgrade,
 so one call serves `#[init]` and `#[post_upgrade]`; a memory that holds something else is refused,
-not overwritten. Call `RawMut::new(&mut graph).sync()` in `#[pre_upgrade]` so that the next
+not overwritten. Call `LowLevelMut::new(&mut graph).sync()` in `#[pre_upgrade]` so that the next
 `edge_count` need not count.
 
 ```rust,ignore
@@ -118,13 +119,13 @@ inlined: costs then move by a few percent with unrelated code, or with where the
 Single operations return `Result<_, Error>` and change nothing when they fail.
 `extend_with_edges` takes `(a, b, label)` tuples and returns `Result<_, BatchError>`, whose error
 carries the failing index. `Graph::from_edges` builds a new graph's buckets in one pass, much
-faster than adding the same edges one by one. Batches of edges with values are in `raw`.
+faster than adding the same edges one by one. Batches of edges with values are in `low_level`.
 
 ## Deleting nodes
 
 `remove_node` deletes a node and its edges. For a node too large to delete in one call,
-`RawMut::begin_delete` marks it (it takes no new edges) and `RawMut::delete_step` removes a
-bounded number of its edges per call until it is deleted.
+`LowLevelMut::begin_delete` marks it (it takes no new edges) and `LowLevelMut::delete_step`
+removes a bounded number of its edges per call until it is deleted.
 
 ## Where things are written down
 

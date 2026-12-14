@@ -21,7 +21,7 @@ pub enum Error {
     Deleting,
     /// A node named is deleted.
     Deleted,
-    /// A node was not being deleted ([`crate::raw::RawMut::begin_delete`]).
+    /// A node was not being deleted ([`crate::low_level::LowLevelMut::begin_delete`]).
     NotDeleting,
     /// A value is not as wide as its label declares.
     WrongWidth,
@@ -37,7 +37,7 @@ pub enum Error {
     Corrupt,
     /// A node already has edges of a label and direction the load would write.
     NotEmpty,
-    /// A property was not declared ([`crate::raw::RawMut::declare_column`]).
+    /// A property was not declared ([`crate::low_level::LowLevelMut::declare_column`]).
     UndeclaredColumn,
     /// A property is declared with another width.
     ColumnWidthConflict,

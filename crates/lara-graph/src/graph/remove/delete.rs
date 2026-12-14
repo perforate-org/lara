@@ -139,10 +139,11 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Deletes `v` and every edge at it in one call: [`crate::raw::RawMut::begin_delete`], then
-    /// [`crate::raw::RawMut::delete_step`] until it is done. Deleting a node of many edges in
-    /// steps, as on the IC, where a message has an instruction limit, takes those two calls
-    /// instead.
+    /// Deletes `v` and every edge at it in one call:
+    /// [`crate::low_level::LowLevelMut::begin_delete`], then
+    /// [`crate::low_level::LowLevelMut::delete_step`] until it is done. Deleting a node of many
+    /// edges in steps, as on the IC, where a message has an instruction limit, takes those two
+    /// calls instead.
     ///
     /// The proofs show that when it returns, `v` is deleted; that it returns rests on each step
     /// removing edges, which they do not yet show.

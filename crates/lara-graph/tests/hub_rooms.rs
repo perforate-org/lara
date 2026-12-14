@@ -10,8 +10,8 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
-use lara_graph::raw::RawMut;
-use lara_graph::raw::Width;
+use lara_graph::low_level::LowLevelMut;
+use lara_graph::low_level::Width;
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
 
 /// A small deterministic generator (xorshift).
@@ -73,7 +73,7 @@ fn a_hub_directory_rises_through_every_extent_and_back() {
     const NODES: u32 = 30_000;
     const EDGES: u32 = 40_000;
     let mut graph = Graph::new();
-    RawMut::new(&mut graph)
+    LowLevelMut::new(&mut graph)
         .declare_width(LABEL, Width::new(16).unwrap())
         .unwrap();
     graph.add_nodes(NODES).unwrap();

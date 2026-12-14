@@ -5,15 +5,15 @@ use crate::{Bench, directed, graph, node, nodes, seed_hub, seed_parallel};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use lara_graph::NodeId;
-use lara_graph::raw::Progress;
-use lara_graph::raw::RawMut;
+use lara_graph::low_level::LowLevelMut;
+use lara_graph::low_level::Progress;
 
 /// Deletes `v`, removing its edges in steps of `step` until it is gone.
 fn delete(g: &mut Bench, v: NodeId, step: u32) {
-    RawMut::new(g)
+    LowLevelMut::new(g)
         .begin_delete(v)
         .unwrap_or_else(|e| panic!("delete: {e}"));
-    while RawMut::new(g)
+    while LowLevelMut::new(g)
         .delete_step(v, step)
         .unwrap_or_else(|e| panic!("step: {e}"))
         == Progress::Remaining

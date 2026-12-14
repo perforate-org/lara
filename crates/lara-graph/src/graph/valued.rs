@@ -350,8 +350,8 @@ impl<V> Property<V> {
     }
 }
 
+pub mod low_level;
 #[cfg(feature = "petgraph")]
 pub mod petgraph;
 mod properties;
-pub mod raw;
 mod surface;

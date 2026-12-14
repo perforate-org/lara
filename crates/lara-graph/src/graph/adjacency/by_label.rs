@@ -26,8 +26,8 @@ use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// A node's edges of one label in one direction, as [`crate::raw::Raw::label_edges`] found them:
-/// reading them looks nothing up again.
+/// A node's edges of one label in one direction, as
+/// [`crate::low_level::LowLevel::label_edges`] found them: reading them looks nothing up again.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(M))]
 pub struct LabelEdges<'g, M: Memory> {
@@ -123,7 +123,7 @@ impl<M: Memory> LabelEdges<'_, M> {
     }
 
     /// Calls `f` with each node at the other end of the edges, in storage order, as
-    /// [`crate::raw::Raw::visit`] does. The proofs note each node in `log`.
+    /// [`crate::low_level::LowLevel::visit`] does. The proofs note each node in `log`.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
         requires
             self.wf(),
@@ -155,8 +155,8 @@ impl<M: Memory> LabelEdges<'_, M> {
 
     /// Calls `f` with each node at the other end of the edges from `from` on and the edge's
     /// value, in ascending order of node, until it breaks; returns the break value, as
-    /// [`crate::raw::Raw::visit_ascending`] does, and as slow on large buckets. The proofs note
-    /// each in `log`.
+    /// [`crate::low_level::LowLevel::visit_ascending`] does, and as slow on large buckets. The
+    /// proofs note each in `log`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
         requires
             self.wf(),

@@ -10,8 +10,8 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use core::ops::ControlFlow;
-use lara_graph::raw::Width;
-use lara_graph::raw::{Raw, RawMut};
+use lara_graph::low_level::Width;
+use lara_graph::low_level::{LowLevel, LowLevelMut};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
 
 /// A small deterministic generator (xorshift).
@@ -82,7 +82,7 @@ fn read(
     most: Option<usize>,
 ) -> (Vec<(u32, Vec<u8>)>, Option<()>) {
     let mut seen = Vec::new();
-    let stop = Raw::new(graph).visit_ascending(
+    let stop = LowLevel::new(graph).visit_ascending(
         NodeId::new(node),
         EdgeLabel::<()>::new(label),
         direction,
@@ -133,7 +133,7 @@ fn check(graph: &Graph, model: &Model, nodes: u32, rng: &mut Rng) {
 fn run(seed: u64, nodes: u32, steps: u32) {
     let mut graph = Graph::new();
     for (l, width) in (0..).zip(WIDTHS) {
-        RawMut::new(&mut graph)
+        LowLevelMut::new(&mut graph)
             .declare_width(EdgeLabel::<()>::new(l), Width::new(width).unwrap())
             .unwrap();
     }
@@ -161,7 +161,7 @@ fn run(seed: u64, nodes: u32, steps: u32) {
             rebuild(&graph, &mut model, (source, label, target));
         } else {
             let v = value(&mut rng, label);
-            RawMut::new(&mut graph)
+            LowLevelMut::new(&mut graph)
                 .add_edge_with(
                     NodeId::new(source),
                     NodeId::new(target),
@@ -184,7 +184,7 @@ fn rebuild(graph: &Graph, model: &mut Model, ends: (u32, u16, u32)) {
     model.retain(|k, _| (k.0, k.1, k.2) != ends);
     let width = usize::from(WIDTHS[usize::from(label)]);
     let mut values = Vec::new();
-    let count = Raw::new(graph).edges_between(
+    let count = LowLevel::new(graph).edges_between(
         NodeId::new(source),
         NodeId::new(target),
         EdgeLabel::<()>::new(label),
