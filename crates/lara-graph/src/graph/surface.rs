@@ -185,28 +185,32 @@ impl<M: Memory> Graph<M> {
         self.add_edges(&edges)
     }
 
-    /// The edges of `edges`, after adding the nodes they name that the graph lacks.
+    /// The edges of `edges`, after adding the nodes they name that the graph lacks. When those
+    /// nodes cannot be added, the error names the first edge that names the highest of them.
     fn edges_with_nodes<I>(&mut self, edges: I) -> Result<Vec<Edge<'static>>, BatchError>
     where
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
     {
-        let mut top: Option<u32> = None;
+        let mut top: Option<(u32, usize)> = None;
         let edges: Vec<Edge<'static>> = edges
             .into_iter()
-            .map(|(a, b, label)| {
+            .enumerate()
+            .map(|(index, (a, b, label))| {
                 let high = a.id().max(b.id());
-                top = Some(top.map_or(high, |t| t.max(high)));
+                if top.is_none_or(|(t, _)| high > t) {
+                    top = Some((high, index));
+                }
                 Edge::new(a, b, label)
             })
             .collect();
-        if let Some(top) = top {
+        if let Some((top, index)) = top {
             let have = self.node_count_inner();
             let need = u64::from(top).saturating_add(1);
             if need > have {
                 let more = u32::try_from(need.saturating_sub(have))
-                    .map_err(|_| BatchError::new(edges.len(), Error::NodeIdsExhausted))?;
+                    .map_err(|_| BatchError::new(index, Error::NodeIdsExhausted))?;
                 self.add_nodes_inner(more)
-                    .map_err(|e| BatchError::new(edges.len(), e))?;
+                    .map_err(|e| BatchError::new(index, e))?;
             }
         }
         Ok(edges)
