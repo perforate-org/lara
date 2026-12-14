@@ -6,6 +6,7 @@
 use crate::{Bench, LABEL, directed, graph, node, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
+use lara_graph::raw::Raw;
 use lara_graph::{Direction, Neighbors, NodeId};
 
 /// A xorshift generator, so every build is the same.
@@ -47,8 +48,7 @@ fn unsorted(degree: u32) -> BenchResult {
     let (g, v) = one(degree);
     let mut out = Neighbors::new();
     bench_fn(|| {
-        g.raw()
-            .neighbors_into(v, LABEL, Direction::Outgoing, &mut out);
+        Raw::new(&g).neighbors_into(v, LABEL, Direction::Outgoing, &mut out);
         black_box(out.len());
     })
 }
@@ -57,8 +57,7 @@ fn sorted(degree: u32) -> BenchResult {
     let (g, v) = one(degree);
     let mut out = Vec::new();
     bench_fn(|| {
-        g.raw()
-            .sorted_neighbors_into(v, LABEL, Direction::Outgoing, &mut out);
+        Raw::new(&g).sorted_neighbors_into(v, LABEL, Direction::Outgoing, &mut out);
         black_box(out.len());
     })
 }
@@ -73,8 +72,13 @@ fn common(first: u32, second: u32) -> BenchResult {
     let other_end = spread(&mut g, second, &pool, &mut rng);
     let mut out = Vec::new();
     bench_fn(|| {
-        g.raw()
-            .common_neighbors_into(one_end, other_end, LABEL, Direction::Outgoing, &mut out);
+        Raw::new(&g).common_neighbors_into(
+            one_end,
+            other_end,
+            LABEL,
+            Direction::Outgoing,
+            &mut out,
+        );
         black_box(out.len());
     })
 }
@@ -204,11 +208,9 @@ fn triangles(nodes_n: u32, degree: u32) -> BenchResult {
     bench_fn(|| {
         let mut found = 0usize;
         for &u in &pool {
-            g.raw()
-                .sorted_neighbors_into(u, LABEL, Direction::Outgoing, &mut targets);
+            Raw::new(&g).sorted_neighbors_into(u, LABEL, Direction::Outgoing, &mut targets);
             for &w in &targets {
-                g.raw()
-                    .common_neighbors_into(u, w, LABEL, Direction::Outgoing, &mut out);
+                Raw::new(&g).common_neighbors_into(u, w, LABEL, Direction::Outgoing, &mut out);
                 found += out.len();
             }
         }
@@ -241,8 +243,7 @@ fn common_1024_x64_pairs() -> BenchResult {
     bench_fn(|| {
         let mut found = 0usize;
         for &w in &small {
-            g.raw()
-                .common_neighbors_into(big, w, LABEL, Direction::Outgoing, &mut out);
+            Raw::new(&g).common_neighbors_into(big, w, LABEL, Direction::Outgoing, &mut out);
             found += out.len();
         }
         black_box(found);

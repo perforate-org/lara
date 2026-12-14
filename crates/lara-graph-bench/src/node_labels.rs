@@ -6,6 +6,7 @@ use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use core::ops::ControlFlow;
 use lara_graph::memory::Memory;
+use lara_graph::raw::Raw;
 use lara_graph::{Direction, Graph, NodeId, NodeLabel};
 
 /// `n` nodes, each labelled with `per_node` labels from a pool of 16, the one checked among them
@@ -63,7 +64,7 @@ fn expand_label_filter_1024() -> BenchResult {
     }
     bench_fn(|| {
         let mut kept = 0u32;
-        g.raw().visit(hub, LABEL, Direction::Outgoing, |b| {
+        Raw::new(&g).visit(hub, LABEL, Direction::Outgoing, |b| {
             if g.has_node_label(b, NodeLabel::new(0))
                 .unwrap_or_else(|err| panic!("label: {err}"))
             {

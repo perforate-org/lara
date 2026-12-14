@@ -8,6 +8,7 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use core::ops::ControlFlow;
+use lara_graph::raw::{Raw, RawMut};
 use lara_graph::{Column, Error, Graph, NodeId};
 
 /// A small deterministic generator (xorshift).
@@ -224,9 +225,9 @@ fn a_graph_kept_in_place_opens_with_its_columns() {
     let column = Column::new(7);
     graph.declare_column(column, 2).unwrap();
     graph.set_node_value(v, column, &[4, 2]).unwrap();
-    graph.raw_mut().sync();
+    RawMut::new(&mut graph).sync();
     // As a canister reopens the memory it kept, without giving it back first.
-    let reopened: Graph = Graph::open(graph.raw().memory().clone()).unwrap();
+    let reopened: Graph = Graph::open(Raw::new(&graph).memory().clone()).unwrap();
     assert_eq!(reopened.column_width(column), Some(2));
     assert_eq!(
         visited(&reopened, 7, None),

@@ -6,6 +6,7 @@ use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use lara_graph::memory::Memory;
 use lara_graph::raw::Edge;
+use lara_graph::raw::RawMut;
 use lara_graph::{Graph, NodeId};
 
 /// 1024 nodes added one at a time.
@@ -48,7 +49,7 @@ fn hub_edges<M: Memory>(g: &mut Graph<M>, degree: u32) -> Vec<Edge<'static>> {
 fn bulk_hub<M: Memory>(mut g: Graph<M>, degree: u32) -> BenchResult {
     let edges = hub_edges(&mut g, degree);
     bench_fn(|| {
-        g.raw_mut()
+        RawMut::new(&mut g)
             .bulk_load(&edges)
             .unwrap_or_else(|e| panic!("bulk: {e:?}"));
     })
@@ -100,7 +101,7 @@ fn hub_insert_scattered_65536() -> BenchResult {
 /// Adds `edges` through one `add_edges`.
 fn batched<M: Memory>(mut g: Graph<M>, edges: &[Edge<'_>]) -> BenchResult {
     bench_fn(|| {
-        g.raw_mut()
+        RawMut::new(&mut g)
             .add_edges(edges)
             .unwrap_or_else(|e| panic!("batch: {e:?}"));
     })
