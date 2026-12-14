@@ -9,9 +9,10 @@
 //! A value here is the bytes its label's [`Width`] says, which [`RawMut::declare_width`] fixes;
 //! [`Graph`]'s typed methods fix it from the label's type at the first value written.
 
+use super::{EdgeLabel, Value, decoded};
 use crate::edge::{Direction, NodeId};
 use crate::error::{BatchError, Error};
-use crate::graph::{EdgeLabel, Graph, Value, decoded};
+use crate::graph::Graph;
 use crate::neighbors::Neighbors;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;

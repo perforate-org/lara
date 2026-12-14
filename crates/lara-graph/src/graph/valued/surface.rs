@@ -6,10 +6,10 @@
 //! label's width is its values' type's, registered at the first value written under it, so a
 //! value of the wrong width cannot be written through it.
 
-use super::Graph;
-use super::valued::{EdgeLabel, Value, decoded, read_into, width_of};
+use super::{EdgeLabel, Value, decoded, read_into, width_of};
 use crate::edge::{Direction, Edge, NodeId, Width};
 use crate::error::{BatchError, Error};
+use crate::graph::Graph;
 use crate::neighbors::Neighbors;
 use crate::store::memory::{HeapMemory, Memory};
 use alloc::vec;
@@ -200,7 +200,7 @@ impl<M: Memory> Graph<M> {
                 if top.is_none_or(|(t, _)| high > t) {
                     top = Some((high, index));
                 }
-                Edge::new(a, b, label)
+                Edge::new_inner(a, label.label(), b)
             })
             .collect();
         if let Some((top, index)) = top {

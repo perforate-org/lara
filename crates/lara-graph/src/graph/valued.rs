@@ -195,3 +195,8 @@ pub(super) fn read_into<V: Value>(
     let found = read(bytes.as_mut())?;
     Ok(found.then(|| V::from_bytes(&bytes)))
 }
+
+#[cfg(feature = "petgraph")]
+pub mod petgraph;
+pub mod raw;
+mod surface;
