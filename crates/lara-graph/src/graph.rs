@@ -634,7 +634,8 @@ impl<M: Memory> Graph<M> {
     /// That is the precondition: the proofs take back what the graph saved of itself. Unproved
     /// callers, such as a canister reopening its stable memory after an upgrade, take it on
     /// trust; the header is still checked, cheaply, so that a memory holding something else is
-    /// refused.
+    /// refused. Opening counts the free extents of the slabs, in time linear in their pages, so
+    /// that no later free stops to count them.
     ///
     /// # Errors
     ///
