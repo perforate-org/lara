@@ -10,7 +10,7 @@ use super::Half;
 use super::*;
 use crate::record::rank;
 use alloc::vec::Vec;
-use spread::{Digit, Field, Part, same, spread, top_of};
+use spread::{Digit, Field, Part, fixed_top, sort_pass, spread, top_of};
 
 /// The most values a pass counts by: 11 bits.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -28,9 +28,8 @@ const WIDE: usize = 1 << 22;
     ensures
         r matches Some(s) ==> s@.to_multiset() == halves@.to_multiset() && in_order(seen_all(s@)),
 ))]
-pub(super) fn sorted_halves(halves: Vec<Half<'_>>) -> Option<Vec<Half<'_>>> {
-    let bounds = runs_of(&halves);
-    if bounds.len() <= 2 {
+pub(super) fn sorted_halves(halves: Vec<Half>) -> Option<Vec<Half>> {
+    if in_order_all(&halves) {
         return Some(halves);
     }
     let node = Digit {
@@ -56,7 +55,7 @@ pub(super) fn sorted_halves(halves: Vec<Half<'_>>) -> Option<Vec<Half<'_>>> {
     let ends = spread(&halves, coarse, groups, &mut grouped);
     let mut a = halves;
     let mut b = Vec::new();
-    sort_groups(&mut grouped, &ends, &mut a, &mut b)?;
+    sort_groups(&mut grouped, (&ends, shift), &mut a, &mut b)?;
     if in_order_all(&grouped) {
         Some(grouped)
     } else {
@@ -64,8 +63,8 @@ pub(super) fn sorted_halves(halves: Vec<Half<'_>>) -> Option<Vec<Half<'_>>> {
     }
 }
 
-/// `halves` with each group of them, which ends at the next of `ends`, sorted in place, `a` and
-/// `b` buffers.
+/// `halves` with each group of them, which ends at the next of `groups.0` and whose nodes agree
+/// from bit `groups.1` up, sorted in place, `a` and `b` buffers.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
@@ -75,12 +74,13 @@ pub(super) fn sorted_halves(halves: Vec<Half<'_>>) -> Option<Vec<Half<'_>>> {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn sort_groups<'a>(
-    halves: &mut Vec<Half<'a>>,
-    ends: &[usize],
-    a: &mut Vec<Half<'a>>,
-    b: &mut Vec<Half<'a>>,
+fn sort_groups(
+    halves: &mut [Half],
+    groups: (&[usize], u32),
+    a: &mut Vec<Half>,
+    b: &mut Vec<Half>,
 ) -> Option<()> {
+    let (ends, shift) = groups;
     let mut lo: usize = 0;
     let mut g: usize = 0;
     #[cfg(verus_keep_ghost)]
@@ -101,7 +101,7 @@ fn sort_groups<'a>(
         }
         if hi - lo > 1 {
             take(halves, (lo, hi), a);
-            sort_group(a, b)?;
+            sort_group(a, b, shift)?;
             put(halves, (lo, hi), a);
         }
         lo = hi;
@@ -110,16 +110,43 @@ fn sort_groups<'a>(
     Some(())
 }
 
-/// `a` sorted stably by the node, the key's rank and the other end, `b` a buffer.
+/// `a` sorted stably by the node, the key's rank and the other end, `b` a buffer; its nodes agree
+/// from bit `shift` up, so only the bits below it order them.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r is Some ==> final(a)@.to_multiset() == old(a)@.to_multiset(),
 ))]
-fn sort_group<'a>(a: &mut Vec<Half<'a>>, b: &mut Vec<Half<'a>>) -> Option<()> {
+fn sort_group(a: &mut Vec<Half>, b: &mut Vec<Half>, shift: u32) -> Option<()> {
     sort_by(a, b, Field::Other)?;
     sort_by(a, b, Field::Rank)?;
-    sort_by(a, b, Field::Node)
+    if shift <= 11 {
+        pass(
+            a,
+            b,
+            Digit {
+                field: Field::Node,
+                part: Part::Under(shift),
+            },
+        )
+    } else {
+        pass(
+            a,
+            b,
+            Digit {
+                field: Field::Node,
+                part: Part::Low,
+            },
+        )?;
+        pass(
+            a,
+            b,
+            Digit {
+                field: Field::Node,
+                part: Part::Middle,
+            },
+        )
+    }
 }
 
 /// Sets `to` to the halves of `from` from `run.0` up to `run.1`.
@@ -134,7 +161,7 @@ fn sort_group<'a>(a: &mut Vec<Half<'a>>, b: &mut Vec<Half<'a>>) -> Option<()> {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn take<'a>(from: &[Half<'a>], run: (usize, usize), to: &mut Vec<Half<'a>>) {
+fn take(from: &[Half], run: (usize, usize), to: &mut Vec<Half>) {
     let (lo, hi) = run;
     to.clear();
     let mut i = lo;
@@ -169,7 +196,7 @@ fn take<'a>(from: &[Half<'a>], run: (usize, usize), to: &mut Vec<Half<'a>>) {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn put<'a>(halves: &mut [Half<'a>], run: (usize, usize), group: &[Half<'a>]) {
+fn put(halves: &mut [Half], run: (usize, usize), group: &[Half]) {
     let lo = run.0;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -215,7 +242,7 @@ fn put<'a>(halves: &mut [Half<'a>], run: (usize, usize), group: &[Half<'a>]) {
     ensures
         r is Some ==> final(from)@.to_multiset() == old(from)@.to_multiset(),
 ))]
-fn sort_by<'a>(from: &mut Vec<Half<'a>>, to: &mut Vec<Half<'a>>, field: Field) -> Option<()> {
+fn sort_by(from: &mut Vec<Half>, to: &mut Vec<Half>, field: Field) -> Option<()> {
     let whole = Digit {
         field,
         part: Part::Whole,
@@ -261,97 +288,20 @@ fn sort_by<'a>(from: &mut Vec<Half<'a>>, to: &mut Vec<Half<'a>>, field: Field) -
     ensures
         r is Some ==> final(from)@.to_multiset() == old(from)@.to_multiset(),
 ))]
-fn pass<'a>(from: &mut Vec<Half<'a>>, to: &mut Vec<Half<'a>>, digit: Digit) -> Option<()> {
-    if same(from, digit) {
-        return Some(());
-    }
-    let top = top_of(from, digit)?;
-    let _ends = spread(from, digit, top, to);
-    core::mem::swap(from, to);
+fn pass(from: &mut Vec<Half>, to: &mut Vec<Half>, digit: Digit) -> Option<()> {
+    let top = match fixed_top(digit) {
+        Some(top) => top,
+        None => top_of(from, digit)?,
+    };
+    sort_pass(from, to, digit, top);
     Some(())
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// `b` cuts `0..n` into runs: it rises strictly from 0 to `n`.
-spec fn bounded(b: Seq<usize>, n: int) -> bool {
-    &&& b.len() >= 1
-    &&& b[0] == 0
-    &&& b.last() == n
-    &&& forall|i: int, j: int| 0 <= i < j < b.len() ==> #[trigger] b[i] < #[trigger] b[j]
-}
-
-} // verus!
-
-/// Where the runs of `halves` already in order start, and their end.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures
-        bounded(r@, halves@.len() as int),
-        r@.len() <= 2 ==> in_order(seen_all(halves@)),
-))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "Verus proves the indices in bounds"
-)]
-fn runs_of(halves: &[Half<'_>]) -> Vec<usize> {
-    let mut bounds = Vec::new();
-    bounds.push(0);
-    let mut i: usize = 1;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        if halves@.len() > 0 {
-            assert(seen_all(halves@.take(1)).len() == 1);
-        }
-    }
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            1 <= i,
-            i <= halves@.len() || halves@.len() == 0 && i == 1 && bounds@.len() == 1,
-            bounds@.len() >= 1,
-            bounds@[0] == 0,
-            bounds@.last() < i,
-            forall|a: int, b: int| 0 <= a < b < bounds@.len() ==> #[trigger] bounds@[a] < #[trigger] bounds@[b],
-            bounds@.len() == 1 && halves@.len() > 0 ==> in_order(seen_all(halves@.take(i as int))),
-        decreases halves@.len() - i,
-    ))]
-    while i < halves.len() {
-        if in_turn(&halves[i - 1], &halves[i]) {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                if bounds@.len() == 1 {
-                    lemma_in_order_push(halves@, i as int);
-                }
-            }
-        } else {
-            bounds.push(i);
-        }
-        i += 1;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        if halves@.len() > 0 {
-            assert(halves@.take(halves@.len() as int) =~= halves@);
-        } else {
-            assert(seen_all(halves@).len() == 0);
-        }
-    }
-    if !halves.is_empty() {
-        bounds.push(halves.len());
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(bounds@.last() == halves@.len());
-    }
-    bounds
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-
 /// Halves in order up to `k`, and half `k` after half `k - 1`, are in order up to `k + 1`.
-proof fn lemma_in_order_push<'a>(halves: Seq<Half<'a>>, k: int)
+proof fn lemma_in_order_push(halves: Seq<Half>, k: int)
     requires
         1 <= k < halves.len(),
         in_order(seen_all(halves.take(k))),
@@ -383,7 +333,7 @@ proof fn lemma_in_order_push<'a>(halves: Seq<Half<'a>>, k: int)
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn in_order_all(halves: &[Half<'_>]) -> bool {
+fn in_order_all(halves: &[Half]) -> bool {
     let mut k: usize = 1;
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -425,7 +375,7 @@ fn in_order_all(halves: &[Half<'_>]) -> bool {
     ensures
         r == sorts_before(a.seen(), b.seen()),
 ))]
-fn in_turn(a: &Half<'_>, b: &Half<'_>) -> bool {
+fn in_turn(a: &Half, b: &Half) -> bool {
     let (ra, rb) = (rank(a.key), rank(b.key));
     if a.node != b.node {
         a.node < b.node

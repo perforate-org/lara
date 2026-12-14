@@ -49,41 +49,135 @@ use order::*;
 #[cfg(verus_keep_ghost)]
 use total::*;
 
-/// One end's half of an edge to load: kept at `node` in its bucket of `key`, naming `other`,
-/// the edge's other end, and carrying `value`; `edge` is the edge's index.
+/// One end's half of an edge to load: kept at `node` in its bucket of `key`, naming `other`;
+/// `edge` is the edge's index, which also finds the value it carries. Sixteen bytes, so that
+/// sorting the halves moves little.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
-struct Half<'a> {
+struct Half {
     node: u32,
     key: Key,
     other: u32,
-    value: &'a [u8],
-    edge: usize,
+    edge: u32,
+    /// The value the half carries.
+    #[cfg(verus_keep_ghost)]
+    value: Ghost<Seq<u8>>,
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl<'a> Half<'a> {
+impl Half {
     /// The half kept at `node` in its bucket of `key`, naming `other` and carrying `value`, of
     /// the edge at `edge`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(value): Ghost<Seq<u8>>
         ensures
-            r.node == node && r.key == key && r.other == other && r.value == value && r.edge == edge,
+            r.node == node && r.key == key && r.other == other && r.value@ == value && r.edge == edge,
     ))]
-    const fn new(node: u32, key: Key, other: u32, value: &'a [u8], edge: usize) -> Self {
+    fn new(node: u32, key: Key, other: u32, edge: u32) -> Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {value: Ghost(value)}
         Self {
             node,
             key,
             other,
-            value,
             edge,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            value: erased!(Ghost),
         }
+    }
+
+    /// The label of the edge the half is of.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.key.label_of(),
+    ))]
+    const fn label(&self) -> Label {
+        self.key.label()
+    }
+
+    /// The index of the edge the half is of.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.edge,
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "Verus has no specification of `usize::try_from(u32)`; usize has at least 32 bits"
+    )]
+    const fn index(&self) -> usize {
+        self.edge as usize
+    }
+}
+
+/// Where the values of the halves are: the edges loaded, and zeros for an edge that carries
+/// none.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    edges: &'a [Edge<'a>],
+    zeros: &'a [u8; 16],
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<'a> Source<'a> {
+    /// The value half `h` carries, `width` bytes: its edge's own, or zeros. Always some: none
+    /// only when the half's edge or the width is out of range, which it is not.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.zeroed(),
+            self.carries(*h),
+            h.value@.len() == width,
+            width <= 16,
+        ensures
+            r is Some,
+            r matches Some(v) ==> v@ == h.value@,
+    ))]
+    fn value(&self, h: &Half, width: usize) -> Option<&'a [u8]> {
+        if width != 0 {
+            let edge = self.edges.get(h.index())?;
+            if let Some(own) = edge.value() {
+                return Some(own);
+            }
+        }
+        let zeros = self.zeros.get(..width)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(zeros@ =~= h.value@);
+        }
+        Some(zeros)
     }
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
 
-impl Half<'_> {
+impl<'a> Source<'a> {
+    /// Half `h` names an edge loaded and carries its value: its own, or else zeros.
+    spec fn carries(self, h: Half) -> bool {
+        &&& h.edge < self.edges@.len()
+        &&& match self.edges@[h.edge as int].value_of() {
+            Some(v) => h.value@ == v,
+            None => forall|i: int| 0 <= i < h.value@.len() ==> h.value@[i] == 0u8,
+        }
+    }
+
+    /// The zeros are zeros.
+    spec fn zeroed(self) -> bool {
+        forall|i: int| 0 <= i < 16 ==> self.zeros@[i] == 0u8
+    }
+
+    /// The zeros are zeros, and every half of `hs` carries its value.
+    spec fn holds(self, hs: Seq<Half>) -> bool {
+        &&& self.zeroed()
+        &&& forall|k: int| 0 <= k < hs.len() ==> #[trigger] self.carries(hs[k])
+    }
+}
+
+} // verus!
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Half {
     /// The half, for the proofs.
     spec fn seen(self) -> Seen {
         (self.node, self.key, self.other, self.value@)
@@ -91,12 +185,12 @@ impl Half<'_> {
 }
 
 /// The halves, for the proofs.
-spec fn seen_all<'a>(hs: Seq<Half<'a>>) -> Seq<Seen> {
+spec fn seen_all(hs: Seq<Half>) -> Seq<Seen> {
     Seq::new(hs.len(), |k: int| hs[k].seen())
 }
 
 /// Halves the same but for their order are seen the same but for their order.
-proof fn lemma_seen_perm<'a>(a: Seq<Half<'a>>, b: Seq<Half<'a>>)
+proof fn lemma_seen_perm(a: Seq<Half>, b: Seq<Half>)
     requires
         a.to_multiset() == b.to_multiset(),
     ensures
@@ -126,7 +220,7 @@ proof fn lemma_seen_perm<'a>(a: Seq<Half<'a>>, b: Seq<Half<'a>>)
 }
 
 /// A half of `a` is one of `b`, which holds the same halves: the one at `j`.
-proof fn lemma_in_perm<'a>(a: Seq<Half<'a>>, b: Seq<Half<'a>>, k: int) -> (j: int)
+proof fn lemma_in_perm(a: Seq<Half>, b: Seq<Half>, k: int) -> (j: int)
     requires
         a.to_multiset() == b.to_multiset(),
         0 <= k < a.len(),
@@ -144,13 +238,30 @@ proof fn lemma_in_perm<'a>(a: Seq<Half<'a>>, b: Seq<Half<'a>>, k: int) -> (j: in
 }
 
 /// The halves of two sequences, one after the other, are those of each.
-proof fn lemma_seen_split<'a>(a: Seq<Half<'a>>, b: Seq<Half<'a>>)
+proof fn lemma_seen_split(a: Seq<Half>, b: Seq<Half>)
     ensures
         seen_all(a + b) == seen_all(a) + seen_all(b),
         seen_all(a + b).to_multiset() == seen_all(a).to_multiset().add(seen_all(b).to_multiset()),
 {
     assert(seen_all(a + b) =~= seen_all(a) + seen_all(b));
     vstd::seq_lib::lemma_multiset_commutative(seen_all(a), seen_all(b));
+}
+
+/// Halves that carried their values, with more that do, carry their values.
+proof fn lemma_holds_more(origin: Source<'_>, was: Seq<Half>, now: Seq<Half>)
+    requires
+        origin.holds(was),
+        was.len() <= now.len(),
+        forall|k: int| 0 <= k < was.len() ==> #[trigger] now[k] == was[k],
+        forall|k: int| was.len() <= k < now.len() ==> #[trigger] origin.carries(now[k]),
+    ensures
+        origin.holds(now),
+{
+    assert forall|k: int| 0 <= k < now.len() implies #[trigger] origin.carries(now[k]) by {
+        if k < was.len() {
+            assert(now[k] == was[k]);
+        }
+    }
 }
 
 /// The undirected edges of `m` are there as often as their mirrors.
@@ -328,7 +439,7 @@ impl<M: Memory> Graph<M> {
 
     /// The halves `now`, those of `was`, right in `before`, then more right in the graph, are
     /// right in the graph: it has the nodes and label widths `before` had, and more labels placed.
-    proof fn lemma_ok_kept<'a>(&self, before: &Self, was: Seq<Half<'a>>, now: Seq<Half<'a>>, n: int)
+    proof fn lemma_ok_kept(&self, before: &Self, was: Seq<Half>, now: Seq<Half>, n: int)
         requires
             forall|k: int| 0 <= k < was.len() ==> #[trigger] before.half_ok(was[k].seen()),
             forall|k: int| 0 <= k < was.len() ==> #[trigger] was[k].edge < n,
@@ -357,7 +468,7 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Halves right in the graph, one after the other, are right in it.
-    proof fn lemma_ok_append<'a>(&self, a: Seq<Half<'a>>, b: Seq<Half<'a>>, n: int)
+    proof fn lemma_ok_append(&self, a: Seq<Half>, b: Seq<Half>, n: int)
         requires
             forall|k: int| 0 <= k < a.len() ==> #[trigger] self.half_ok(a[k].seen()),
             forall|k: int| 0 <= k < a.len() ==> #[trigger] a[k].edge < n,
@@ -379,7 +490,7 @@ impl<M: Memory> Graph<M> {
 
     /// The halves of the first `i` edges of `es`, in front and back, with those of the edge at
     /// `i`, `f` in front and `bs` at the back, are those of the first `i + 1`.
-    proof fn lemma_more_halves<'a>(&self, es: Seq<Edge<'a>>, i: int, front: (Seq<Half<'a>>, Half<'a>), back: (Seq<Half<'a>>, Seq<Half<'a>>))
+    proof fn lemma_more_halves<'a>(&self, es: Seq<Edge<'a>>, i: int, front: (Seq<Half>, Half), back: (Seq<Half>, Seq<Half>))
         requires
             0 <= i < es.len(),
             seen_all(front.0 + back.0).to_multiset() == self.halves_of(es.take(i)).to_multiset(),
@@ -444,6 +555,7 @@ impl<M: Memory> Graph<M> {
     /// As [`Self::add_edges`], for the edge at the error's index, and [`Error::NotEmpty`] when a
     /// node already has a bucket an edge goes to: one of its label in its direction. An error of
     /// the load as a whole, such as the memory failing to grow, has the index `edges.len()`.
+    /// [`Error::TooManyEdges`], at index `u32::MAX`, when there are that many edges or more.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -472,12 +584,17 @@ impl<M: Memory> Graph<M> {
         let tally = self.tally;
         let added = self.added_counts(edges);
         let zeros = [0; 16];
-        let halves = self.halves(edges, &zeros)?;
+        let origin = Source {
+            edges,
+            zeros: &zeros,
+        };
+        let halves = self.halves(origin)?;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost hs = halves@;
             let ghost g1 = *self;
             assert(forall|k: int| 0 <= k < hs.len() ==> #[trigger] g1.half_ok(hs[k].seen()) && hs[k].edge < edges@.len());
+            assert(origin.holds(hs));
         }
         let sorted = sorted_halves(halves);
         let Some(sorted) = sorted else {
@@ -495,6 +612,10 @@ impl<M: Memory> Graph<M> {
             assert forall|k: int| 0 <= k < sorted@.len() implies #[trigger] sorted@[k].edge < edges@.len() by {
                 assert(self.half_ok(sorted@[k].seen()));
             }
+            assert forall|k: int| 0 <= k < sorted@.len() implies #[trigger] origin.carries(sorted@[k]) by {
+                let j = lemma_in_perm(sorted@, hs, k);
+                assert(origin.carries(hs[j]));
+            }
         }
         self.plan(&sorted)?;
         #[cfg(verus_keep_ghost)]
@@ -508,7 +629,7 @@ impl<M: Memory> Graph<M> {
                 assert(s[k] == sorted@[k].seen());
             }
         }
-        let loaded = self.load_runs(&sorted);
+        let loaded = self.load_runs(&sorted, origin);
         if let Err(error) = loaded {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -587,12 +708,12 @@ impl<M: Memory> Graph<M> {
         Ok(())
     }
 
-    /// The halves of `edges`, each edge checked as adding it would: its ends live nodes, its
-    /// value as wide as its label's, and a place in the label table for its label.
+    /// The halves of the edges of `origin`, each edge checked as adding it would: its ends live
+    /// nodes, its value as wide as its label's, and a place in the label table for its label.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
-            forall|i: int| 0 <= i < 16 ==> zeros@[i] == 0u8,
+            origin.zeroed(),
         ensures
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
@@ -602,31 +723,77 @@ impl<M: Memory> Graph<M> {
             final(self).undirected() == old(self).undirected(),
             marks_kept(&final(self).store, &old(self).store),
             match r {
-                Ok(hs) => seen_all(hs@).to_multiset() == old(self).halves_of(edges@).to_multiset()
+                Ok(hs) => seen_all(hs@).to_multiset() == old(self).halves_of(origin.edges@).to_multiset()
                     && (forall|k: int| 0 <= k < hs@.len() ==> #[trigger] final(self).half_ok(hs@[k].seen()))
-                    && forall|k: int| 0 <= k < hs@.len() ==> #[trigger] hs@[k].edge < edges@.len(),
-                Err(e) => e.spec_index() < edges@.len(),
+                    && forall|k: int| 0 <= k < hs@.len() ==> #[trigger] hs@[k].edge < origin.edges@.len()
+                    && origin.holds(hs@),
+                Err(e) => e.spec_index() < origin.edges@.len(),
+            },
+    ))]
+    fn halves(&mut self, origin: Source<'_>) -> Result<Vec<Half>, BatchError> {
+        let (mut halves, mut backs) = self.halves_apart(origin)?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost fronts = halves@;
+            let ghost rest = backs@;
+            lemma_seen_split(fronts, rest);
+        }
+        halves.append(&mut backs);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(halves@ =~= fronts + rest);
+            assert forall|k: int| 0 <= k < halves@.len() implies #[trigger] origin.carries(halves@[k]) by {
+                if k < fronts.len() {
+                    assert(halves@[k] == fronts[k]);
+                } else {
+                    assert(halves@[k] == rest[k - fronts.len()]);
+                }
+            }
+            self.lemma_ok_append(fronts, rest, origin.edges@.len() as int);
+        }
+        Ok(halves)
+    }
+
+    /// The halves of the edges of `origin`, each edge checked as adding it would: those kept at
+    /// each edge's source, then those kept at its target.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+            origin.zeroed(),
+        ensures
+            final(self).steady(old(self)),
+            match r {
+                Ok((hs, bs)) => seen_all(hs@ + bs@).to_multiset() == old(self).halves_of(origin.edges@).to_multiset()
+                    && (forall|k: int| 0 <= k < hs@.len() ==> #[trigger] final(self).half_ok(hs@[k].seen()))
+                    && (forall|k: int| 0 <= k < bs@.len() ==> #[trigger] final(self).half_ok(bs@[k].seen()))
+                    && (forall|k: int| 0 <= k < hs@.len() ==> #[trigger] hs@[k].edge < origin.edges@.len())
+                    && (forall|k: int| 0 <= k < bs@.len() ==> #[trigger] bs@[k].edge < origin.edges@.len())
+                    && origin.holds(hs@) && origin.holds(bs@),
+                Err(e) => e.spec_index() < origin.edges@.len(),
             },
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-    fn halves<'a>(
-        &mut self,
-        edges: &[Edge<'a>],
-        zeros: &'a [u8; 16],
-    ) -> Result<Vec<Half<'a>>, BatchError> {
-        let mut halves: Vec<Half<'a>> = Vec::with_capacity(edges.len().saturating_mul(2));
-        let mut backs: Vec<Half<'a>> = Vec::with_capacity(edges.len());
+    fn halves_apart(&mut self, origin: Source<'_>) -> Result<(Vec<Half>, Vec<Half>), BatchError> {
+        let (edges, zeros) = (origin.edges, origin.zeros);
+        let mut halves: Vec<Half> = Vec::with_capacity(edges.len().saturating_mul(2));
+        let mut backs: Vec<Half> = Vec::with_capacity(edges.len());
         let mut reached: Option<u16> = None;
         let mut i: usize = 0;
+        let mut number: u32 = 0;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(edges@.take(0) =~= Seq::<Edge<'a>>::empty());
+            assert(edges@.take(0).len() == 0);
             assert(seen_all(halves@ + backs@) =~= Seq::<Seen>::empty());
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 0 <= i <= edges@.len(),
-                forall|j: int| 0 <= j < 16 ==> zeros@[j] == 0u8,
+                number == i,
+                origin.zeroed(),
+                edges == origin.edges,
+                zeros == origin.zeros,
+                origin.holds(halves@),
+                origin.holds(backs@),
                 self.steady(old(self)),
                 reached matches Some(id) ==> forall|l: Label| #[trigger] l.number() == id ==> self.labels.ready(l),
                 seen_all(halves@ + backs@).to_multiset() == old(self).halves_of(edges@.take(i as int)).to_multiset(),
@@ -638,13 +805,16 @@ impl<M: Memory> Graph<M> {
         ))]
         while i < edges.len() {
             let edge = &edges[i];
+            if number == u32::MAX {
+                return Err(BatchError::new(i, Error::TooManyEdges));
+            }
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost before = *self;
                 let ghost was = halves@;
                 let ghost bwas = backs@;
             }
-            let value = match self.check_edge(edge, zeros) {
+            let _value = match self.check_edge(edge, zeros) {
                 Ok(v) => v,
                 Err(error) => return Err(BatchError::new(i, error)),
             };
@@ -661,30 +831,30 @@ impl<M: Memory> Graph<M> {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(self.labels.ready(label));
-                assert forall|d: Direction| #[trigger] self.half_ok((source, Key::of(label, d), target, value@))
-                    && self.half_ok((target, Key::of(label, d), source, value@)) by {
+                assert forall|d: Direction| #[trigger] self.half_ok((source, Key::of(label, d), target, _value@))
+                    && self.half_ok((target, Key::of(label, d), source, _value@)) by {
                     Key::lemma_of(label, d);
                 }
             }
-            if matches!(edge.kind(), Direction::Undirected) {
-                let key = Key::new(label, Direction::Undirected);
-                halves.push(Half::new(source, key, target, value, i));
-                if source != target {
-                    backs.push(Half::new(target, key, source, value, i));
-                }
-            } else {
-                let (out, into) = (
-                    Key::new(label, Direction::Out),
-                    Key::new(label, Direction::In),
-                );
-                halves.push(Half::new(source, out, target, value, i));
-                backs.push(Half::new(target, into, source, value, i));
+            let (front, back) = sides(edge.kind());
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(_value@));
+            let at_source = Half::new(source, Key::new(label, front), target, number);
+            halves.push(at_source);
+            if source != target || !matches!(front, Direction::Undirected) {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(_value@));
+                let at_target = Half::new(target, Key::new(label, back), source, number);
+                backs.push(at_target);
             }
             #[cfg(verus_keep_ghost)]
             proof! {
                 before.lemma_edge_from_same(old(self), *edge);
                 let bs = backs@.subrange(bwas.len() as int, backs@.len() as int);
                 let f = halves@.last();
+                before.lemma_edge_value(*edge);
+                lemma_holds_more(origin, was, halves@);
+                lemma_holds_more(origin, bwas, backs@);
                 assert(halves@ =~= was + seq![f]);
                 assert(backs@ =~= bwas + bs);
                 assert(old(self).halves_for(edges@[i as int]) =~= seq![f.seen()] + seen_all(bs));
@@ -693,20 +863,13 @@ impl<M: Memory> Graph<M> {
                 self.lemma_ok_kept(&before, bwas, backs@, edges@.len() as int);
             }
             i += 1;
+            number += 1;
         }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            assert(edges@.take(edges@.len() as int) =~= edges@);
-            let ghost fronts = halves@;
-            let ghost rest = backs@;
-        }
-        halves.append(&mut backs);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(halves@ =~= fronts + rest);
-            self.lemma_ok_append(fronts, rest, edges@.len() as int);
+            assert(edges@.take(edges@.len() as int) =~= edges@);
         }
-        Ok(halves)
+        Ok((halves, backs))
     }
 
     /// The value `edge` carries, having checked that it can be added: its ends are nodes and its
@@ -809,17 +972,17 @@ impl<M: Memory> Graph<M> {
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     fn check_run(
         &self,
-        sorted: &[Half<'_>],
+        sorted: &[Half],
         run: (usize, usize),
         count: usize,
     ) -> Result<u64, BatchError> {
         let first = sorted[run.0];
         if let Err(error) = self.node_takes(first.node, first.key, count) {
-            return Err(BatchError::new(first.edge, error));
+            return Err(BatchError::new(first.index(), error));
         }
-        let width = self.labels.width(first.key.label()).len();
+        let width = self.labels.width(first.label()).len();
         let Some(fill) = fill_for(run.1 - run.0, width) else {
-            return Err(BatchError::new(first.edge, Error::BucketFull));
+            return Err(BatchError::new(first.index(), Error::BucketFull));
         };
         Ok(fill)
     }
@@ -848,7 +1011,7 @@ impl<M: Memory> Graph<M> {
         clippy::indexing_slicing,
         reason = "Verus proves the indices in bounds"
     )]
-    fn plan(&self, sorted: &[Half<'_>]) -> Result<u64, BatchError> {
+    fn plan(&self, sorted: &[Half]) -> Result<u64, BatchError> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = seen_all(sorted@);
@@ -887,10 +1050,10 @@ impl<M: Memory> Graph<M> {
             count = if after_same { count + 1 } else { 1 };
             let fill = self.check_run(sorted, (at, end), count)?;
             let Some(more) = pages.checked_add(fill) else {
-                return Err(BatchError::new(first.edge, Error::AddressSpaceExhausted));
+                return Err(BatchError::new(first.index(), Error::AddressSpaceExhausted));
             };
             let Some(next) = more.checked_add(3) else {
-                return Err(BatchError::new(first.edge, Error::AddressSpaceExhausted));
+                return Err(BatchError::new(first.index(), Error::AddressSpaceExhausted));
             };
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -944,6 +1107,23 @@ impl<M: Memory> Graph<M> {
     }
 }
 
+/// The directions of the buckets an edge of `kind` goes in: its source's, then its target's.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == if kind == Direction::Undirected {
+            (Direction::Undirected, Direction::Undirected)
+        } else {
+            (Direction::Out, Direction::In)
+        },
+))]
+const fn sides(kind: Direction) -> (Direction, Direction) {
+    match kind {
+        Direction::Undirected => (Direction::Undirected, Direction::Undirected),
+        Direction::Out | Direction::In => (Direction::Out, Direction::In),
+    }
+}
+
 /// The pages filling a bucket at once with `count` edges of `width` bytes takes, if a bucket
 /// filled at once holds them and their bytes fit in memory.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -976,7 +1156,7 @@ fn fill_for(count: usize, width: usize) -> Option<u64> {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn run_end(sorted: &[Half<'_>], at: usize) -> usize {
+fn run_end(sorted: &[Half], at: usize) -> usize {
     let node = sorted[at].node;
     let key = rank(sorted[at].key);
     let mut end = at + 1;
@@ -1085,6 +1265,7 @@ impl<M: Memory> Graph<M> {
     /// out again and the halves are as they were.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
+            origin.holds(sorted@),
             old(self).kept_from(old(self)),
             in_order(seen_all(sorted@)),
             forall|k: int| 0 <= k < sorted@.len() ==> #[trigger] old(self).half_ok(sorted@[k].seen()),
@@ -1096,7 +1277,7 @@ impl<M: Memory> Graph<M> {
             r is Err ==> forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
                 == half(&old(self).store, &old(self).labels, old(self).heads@, d),
     ))]
-    fn load_runs(&mut self, sorted: &[Half<'_>]) -> Result<(), Error> {
+    fn load_runs(&mut self, sorted: &[Half], origin: Source<'_>) -> Result<(), Error> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = seen_all(sorted@);
@@ -1109,6 +1290,7 @@ impl<M: Memory> Graph<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 s == seen_all(sorted@),
+                origin.holds(sorted@),
                 len == sorted@.len(),
                 in_order(s),
                 g0.kept_from(&g0),
@@ -1134,7 +1316,7 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(g0));
-            let grown = self.grow_or_undo(sorted, (at, end));
+            let grown = self.grow_or_undo(sorted, (at, end), origin);
             grown?;
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -1163,7 +1345,7 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(g0));
-            self.fill_run(sorted, at, end, (&mut targets, &mut values));
+            self.fill_run(sorted, (at, end), (&mut targets, &mut values), origin);
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert forall|d: Direction| #[trigger] half(&self.store, &self.labels, self.heads@, d)

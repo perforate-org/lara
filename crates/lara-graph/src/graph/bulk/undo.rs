@@ -8,10 +8,10 @@ use super::super::model::unmade::lemma_unmade;
 #[cfg(verus_keep_ghost)]
 use super::super::model::*;
 use super::super::{Change, Graph};
-use super::Half;
 #[cfg(verus_keep_ghost)]
 use super::batch::lemma_grown;
 use super::fill_for;
+use super::{Half, Source};
 #[cfg(verus_keep_ghost)]
 use super::{Seen, alike, gain, seen_all, span, starts, total};
 #[cfg(verus_keep_ghost)]
@@ -55,8 +55,8 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> final(self).store.spare() >= g0.cost_at(seen_all(sorted@), run.0 as int),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-    fn grow_for(&mut self, sorted: &[Half<'_>], run: (usize, usize)) -> Result<(), Error> {
-        let width = self.labels.width(sorted[run.0].key.label()).len();
+    fn grow_for(&mut self, sorted: &[Half], run: (usize, usize)) -> Result<(), Error> {
+        let width = self.labels.width(sorted[run.0].label()).len();
         let Some(fill) = fill_for(run.1 - run.0, width) else {
             return Err(Error::BucketFull);
         };
@@ -92,6 +92,7 @@ impl<M: Memory> Graph<M> {
     /// As [`Self::grow_for`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(g0): Ghost<Self>
         requires
+            origin.holds(sorted@),
             old(self).kept_from(&g0),
             run.0 < run.1 <= sorted@.len(),
             span(seen_all(sorted@), run.0 as int) == run.1 - run.0,
@@ -111,8 +112,9 @@ impl<M: Memory> Graph<M> {
     ))]
     pub(super) fn grow_or_undo(
         &mut self,
-        sorted: &[Half<'_>],
+        sorted: &[Half],
         run: (usize, usize),
+        origin: Source<'_>,
     ) -> Result<(), Error> {
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -124,7 +126,7 @@ impl<M: Memory> Graph<M> {
         if grown.is_err() {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(g0));
-            self.unload(sorted, run.0);
+            self.unload(sorted, run.0, origin);
         }
         grown
     }
@@ -133,6 +135,7 @@ impl<M: Memory> Graph<M> {
     /// time from the last.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(g0): Ghost<Self>
         requires
+            origin.holds(sorted@),
             old(self).kept_from(&g0),
             upto <= sorted@.len(),
             forall|k: int| 0 <= k < sorted@.len() ==> #[trigger] g0.half_ok(sorted@[k].seen()),
@@ -144,7 +147,7 @@ impl<M: Memory> Graph<M> {
                 == half(&g0.store, &g0.labels, g0.heads@, d),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-    fn unload(&mut self, sorted: &[Half<'_>], upto: usize) {
+    fn unload(&mut self, sorted: &[Half], upto: usize, origin: Source<'_>) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = seen_all(sorted@);
@@ -153,6 +156,7 @@ impl<M: Memory> Graph<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 s == seen_all(sorted@),
+                origin.holds(sorted@),
                 k <= upto <= sorted@.len(),
                 forall|q: int| 0 <= q < sorted@.len() ==> #[trigger] g0.half_ok(sorted@[q].seen()),
                 self.kept_from(&g0),
@@ -177,7 +181,10 @@ impl<M: Memory> Graph<M> {
                 assert(half(&self.store, &self.labels, self.heads@, key.direction_of()).count(x) > 0);
                 lemma_half_count(&self.store, &self.labels, self.heads@, n, key, e);
             }
-            let width = self.labels.width(h.key.label());
+            let width = self.labels.width(h.label());
+            let Some(value) = origin.value(&h, width.len()) else {
+                return;
+            };
             let Some(bucket) = self.bucket(NodeId::new(h.node), h.key) else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -192,14 +199,14 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(w));
-            let Some(spot) = bucket.find(&self.store, h.other, Want::Edge(h.value)) else {
+            let Some(spot) = bucket.find(&self.store, h.other, Want::Edge(value)) else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     broadcast use vstd::seq_lib::group_to_multiset_ensures;
                     let es = bucket.edges_in(&self.store, w);
                     assert(es.to_multiset().count(e) > 0);
                     let j = choose|j: int| 0 <= j < es.len() && es[j] == e;
-                    assert(!Want::Edge(h.value).admits(es[j], h.other));
+                    assert(!Want::Edge(value).admits(es[j], h.other));
                 }
                 return;
             };
