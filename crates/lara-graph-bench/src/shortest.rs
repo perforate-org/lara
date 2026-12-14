@@ -9,14 +9,18 @@ use alloc::collections::{BinaryHeap, VecDeque};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::cmp::Reverse;
 use core::hint::black_box;
-use lara_graph::{Direction, Graph, Memory, NodeId, Width};
+use lara_graph::low_level::Width;
+use lara_graph::low_level::{LowLevel, LowLevelMut};
+use lara_graph::memory::Memory;
+use lara_graph::{Direction, Graph, NodeId};
 
 const SIDE: u32 = 32;
 
 /// A `SIDE` × `SIDE` grid with an edge each way between neighbours, weighted 1..=100 by a fixed
 /// sequence; returns the nodes in row-major order.
 fn grid<M: Memory>(g: &mut Graph<M>) -> Vec<NodeId> {
-    g.declare_width(LABEL, Width::new(8).unwrap_or_else(|| panic!("width")))
+    LowLevelMut::new(g)
+        .declare_width(LABEL, Width::new(8).unwrap_or_else(|| panic!("width")))
         .unwrap_or_else(|e| panic!("width: {e}"));
     let all = nodes(g, SIDE * SIDE);
     let mut seed = 0x2545_f491_u64;
@@ -45,7 +49,8 @@ fn grid<M: Memory>(g: &mut Graph<M>) -> Vec<NodeId> {
         .collect();
     for (from, to) in links {
         let w = weight().to_le_bytes();
-        g.add_edge_with(from, LABEL, to, &w)
+        LowLevelMut::new(g)
+            .add_edge_with(from, to, LABEL, &w)
             .unwrap_or_else(|e| panic!("insert: {e}"));
     }
     all
@@ -53,7 +58,7 @@ fn grid<M: Memory>(g: &mut Graph<M>) -> Vec<NodeId> {
 
 /// The index of `v` in the distance table.
 fn slot(v: NodeId) -> usize {
-    usize::try_from(v.index()).unwrap_or(usize::MAX)
+    v.index()
 }
 
 /// Dijkstra from `source`: the sum of every reachable node's distance.
@@ -65,13 +70,13 @@ fn dijkstra<M: Memory>(g: &Graph<M>, all: &[NodeId], source: NodeId) -> u64 {
     }
     queue.push(Reverse((0u64, source.index())));
     while let Some(Reverse((d, index))) = queue.pop() {
-        let Some(&v) = all.get(usize::try_from(index).unwrap_or(usize::MAX)) else {
+        let Some(&v) = all.get(index) else {
             continue;
         };
         if dist.get(slot(v)).is_some_and(|&best| d > best) {
             continue;
         }
-        g.visit_values(v, LABEL, Direction::Out, |to, value| {
+        LowLevel::new(g).visit_values(v, LABEL, Direction::Outgoing, |to, value| {
             let w = value
                 .first_chunk::<8>()
                 .map_or(u64::MAX, |bytes| u64::from_le_bytes(*bytes));
@@ -97,7 +102,7 @@ fn bfs<M: Memory>(g: &Graph<M>, all: &[NodeId], source: NodeId) -> u32 {
     let mut reached = 0;
     while let Some(v) = queue.pop_front() {
         reached += 1;
-        g.visit(v, LABEL, Direction::Out, |to| {
+        LowLevel::new(g).visit(v, LABEL, Direction::Outgoing, |to| {
             if let Some(s) = seen.get_mut(slot(to))
                 && !*s
             {

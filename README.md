@@ -16,7 +16,8 @@ end:
   short unsorted tail, so that an insert touches one leaf.
 
 Every edge is kept at both ends, so a node's in-edges read as fast as its out-edges. Edges are
-directed or undirected, carry a `Label` and, if the label declares a width, a fixed-width value.
+directed or undirected, carry an `EdgeLabel` and, if the label has a value type, a fixed-width
+value.
 Parallel edges are a multiset. Nodes carry any set of `NodeLabel`s, each label lists its nodes,
 and a `Column` keeps a fixed-width value per node.
 
@@ -28,36 +29,50 @@ node's edges of a label. The proofs trust only the memory to keep the `Memory` t
 ## Use
 
 ```rust
-use lara_graph::{Direction, Graph, Label};
+use lara_graph::{Direction, EdgeLabel, Graph};
 
-const FOLLOWS: Label = Label::new(0);
+const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
+const ROAD: EdgeLabel<u32> = EdgeLabel::new(1);
 
 let mut graph = Graph::new();
 let alice = graph.add_node()?;
 let bob = graph.add_node()?;
-graph.add_edge(alice, FOLLOWS, bob)?;
+graph.add_edge(alice, bob, FOLLOWS)?;
+graph.add_edge_with_value(alice, bob, ROAD, 120)?;
 
-assert_eq!(graph.neighbors(alice, FOLLOWS, Direction::Out).iter().collect::<Vec<_>>(), [bob]);
-assert_eq!(graph.neighbors(bob, FOLLOWS, Direction::In).iter().collect::<Vec<_>>(), [alice]);
-assert_eq!(graph.remove_edges_between(alice, FOLLOWS, bob), 1);
+assert_eq!(graph.neighbors(alice, FOLLOWS).iter().collect::<Vec<_>>(), [bob]);
+let incoming = graph.neighbors_directed(bob, FOLLOWS, Direction::Incoming);
+assert_eq!(incoming.iter().collect::<Vec<_>>(), [alice]);
+assert_eq!(graph.edge_value(alice, bob, ROAD)?, Some(120));
+assert_eq!(graph.remove_edges_between(alice, bob, FOLLOWS), 1);
 ```
 
-`visit` calls a closure with each neighbour in storage order without collecting them,
-`visit_ascending` hands them out in ascending order from any node on (to page through a hub),
-`neighbors_each` reads many nodes' neighbours in one call, and `sorted_neighbors`,
-`common_neighbors`, `edges_between` and `contains_edge` answer by searching the sorted buckets.
-With the `petgraph` feature, a label's edges are a petgraph graph for its algorithms.
+Edges are named as petgraph names them: `add_edge(a, b, label)`, `contains_edge(a, b, label)`,
+`neighbors_directed(a, label, direction)`. `sorted_neighbors`, `common_neighbors` and
+`contains_edge` answer by searching the sorted buckets. With the `petgraph` feature, a label's
+edges are a petgraph graph for its algorithms.
+
+The crate root is the graph. Two modules hold the rest:
+
+- `memory`: the `Memory` trait and the memories a graph runs on (`HeapMemory`, `FileMemory`,
+  `MmapMemory`);
+- `low_level`: the store's own calls, reached by `LowLevel::new(&graph)` and
+  `LowLevelMut::new(&mut graph)`: closures over each neighbour without collecting them (`visit`,
+  `visit_ascending` to page through a hub from any node on, `neighbors_each` for many nodes in
+  one call), edges as bytes, batches with values, and deleting a node step by step.
 
 With the `std` feature (on by default), `save` writes a heap graph to a file as a snapshot that
 a crash leaves old or new, never torn, and `load` reads it back. `open_file` instead reads and
-writes a file in place, which is not crash-safe; the `mmap` feature adds `MmapMemory`.
+writes a file in place, which is not crash-safe; the `mmap` feature adds
+`memory::MmapMemory`.
 
 ## Use in a canister
 
 Enable the `ic-stable-structures` feature and open the graph with `init` on a memory from a
 `MemoryManager`. `init` formats an empty memory and reopens a graph written before an upgrade,
 so one call serves `#[init]` and `#[post_upgrade]`; a memory that holds something else is refused,
-not overwritten. Call `sync` in `#[pre_upgrade]` so that the next `edge_count` need not count.
+not overwritten. Call `LowLevelMut::new(&mut graph).sync()` in `#[pre_upgrade]` so that the next
+`edge_count` need not count.
 
 ```rust,ignore
 use std::cell::RefCell;
@@ -83,16 +98,16 @@ inlined: costs then move by a few percent with unrelated code, or with where the
 
 ## Writes in bulk
 
-Single operations return `Result<_, Error>` and change nothing when they fail. `add_edges` takes
-a slice and returns `Result<_, BatchError>`, whose error carries the failing index. For an empty
-graph, `bulk_load` builds every bucket in one pass, much faster than adding the same edges one
-by one.
+Single operations return `Result<_, Error>` and change nothing when they fail.
+`extend_with_edges` takes `(a, b, label)` tuples and returns `Result<_, BatchError>`, whose error
+carries the failing index. `Graph::from_edges` builds a new graph's buckets in one pass, much
+faster than adding the same edges one by one. Batches of edges with values are in `low_level`.
 
 ## Deleting nodes
 
 `remove_node` deletes a node and its edges. For a node too large to delete in one call,
-`begin_delete` marks it (it takes no new edges) and `delete_step` removes a bounded number of its
-edges per call until it is deleted.
+`LowLevelMut::begin_delete` marks it (it takes no new edges) and `LowLevelMut::delete_step`
+removes a bounded number of its edges per call until it is deleted.
 
 ## Where things are written down
 

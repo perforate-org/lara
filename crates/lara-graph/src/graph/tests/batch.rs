@@ -6,7 +6,7 @@ use crate::error::BatchError;
 
 /// An edge of the model as the batch takes it, with its value.
 fn edge_of(u: u32, l: u16, v: u32, value: &[u8]) -> Edge<'_> {
-    Edge::with(node(u), label(l), node(v), value)
+    Edge::with_inner(node(u), label(l), node(v), value)
 }
 
 /// A batch of random runs: each run is from one source by one label, to targets that are
@@ -76,7 +76,7 @@ fn batches_match_the_model() {
 #[test]
 fn a_hub_to_few_targets_in_one_batch() {
     let mut g = graph();
-    let nodes: Vec<u32> = (0..20).map(|_| g.add_node().unwrap().index()).collect();
+    let nodes: Vec<u32> = (0..20).map(|_| g.add_node().unwrap().id()).collect();
     let batch: Vec<(u32, u16, u32)> = (0..5000_u32)
         .map(|i| (nodes[0], 1, nodes[usize::try_from(i % 19).unwrap() + 1]))
         .collect();
@@ -151,19 +151,19 @@ fn edges_without_values_carry_zeros() {
     let a = g.add_node().unwrap();
     let b = g.add_node().unwrap();
     let edges = [
-        Edge::new(a, label(1), b),
-        Edge::new(a, label(1), a),
-        Edge::new(a, label(2), b),
+        Edge::new_inner(a, label(1), b),
+        Edge::new_inner(a, label(1), a),
+        Edge::new_inner(a, label(2), b),
     ];
     g.add_edges(&edges).unwrap();
     let mut pairs = Vec::new();
-    g.visit_values(a, label(1), Direction::Out, |t, val| {
+    g.visit_values(a, label(1), Direction::Outgoing, |t, val| {
         pairs.push((t, val.to_vec()));
     });
     pairs.sort();
     assert_eq!(pairs, vec![(a, vec![0; 8]), (b, vec![0; 8])]);
     let mut pairs = Vec::new();
-    g.visit_values(b, label(2), Direction::In, |t, val| {
+    g.visit_values(b, label(2), Direction::Incoming, |t, val| {
         pairs.push((t, val.to_vec()));
     });
     assert_eq!(pairs, vec![(a, vec![0; 3])]);

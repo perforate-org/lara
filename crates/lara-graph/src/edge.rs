@@ -4,10 +4,6 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// How many labels a graph can name: every `u16`. The label table has a byte for each.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-pub const LABELS: u32 = 1 << 16;
-
 /// The widest value an edge can carry, in bytes. Wider properties belong in the key-value store
 /// beside the graph.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -36,22 +32,27 @@ impl NodeId {
             r == self.number(),
     ))]
     #[must_use]
-    pub const fn index(self) -> u32 {
+    pub(crate) const fn id(self) -> u32 {
         self.0
     }
 }
 
 numbered!(
-    /// An edge label, one of [`LABELS`].
+    /// An edge label, one of the 65,536 a `u16` numbers: the label table has a byte for each.
+    /// The public name of a label is [`crate::EdgeLabel`], which adds its values' type.
     Label,
-    "label"
+    "label",
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unreachable_pub, reason = "exported to the proofs only; callers name EdgeLabel")
+    )]
 );
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Label {
     /// Label 0: the one to use when a graph needs no other.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
-    pub const DEFAULT: Self = Self(0);
+    #[cfg(test)]
+    pub(crate) const DEFAULT: Self = Self(0);
 
     /// The label's place in the label table.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -72,7 +73,8 @@ pub struct Edge<'a> {
     label: Label,
     target: NodeId,
     value: Option<&'a [u8]>,
-    /// [`Direction::Out`] for a directed edge, [`Direction::Undirected`] for an undirected one.
+    /// [`Direction::Outgoing`] for a directed edge, [`Direction::Undirected`] for an undirected
+    /// one.
     direction: Direction,
 }
 
@@ -85,16 +87,16 @@ impl<'a> Edge<'a> {
             r.label_of() == label,
             r.target_of() == target,
             r.value_of() is None,
-            r.direction_of() == Direction::Out,
+            r.direction_of() == Direction::Outgoing,
     ))]
     #[must_use]
-    pub const fn new(source: NodeId, label: Label, target: NodeId) -> Self {
+    pub(crate) const fn new_inner(source: NodeId, label: Label, target: NodeId) -> Self {
         Self {
             source,
             label,
             target,
             value: None,
-            direction: Direction::Out,
+            direction: Direction::Outgoing,
         }
     }
 
@@ -105,16 +107,21 @@ impl<'a> Edge<'a> {
             r.label_of() == label,
             r.target_of() == target,
             r.value_of() == Some(value@),
-            r.direction_of() == Direction::Out,
+            r.direction_of() == Direction::Outgoing,
     ))]
     #[must_use]
-    pub const fn with(source: NodeId, label: Label, target: NodeId, value: &'a [u8]) -> Self {
+    pub(crate) const fn with_inner(
+        source: NodeId,
+        label: Label,
+        target: NodeId,
+        value: &'a [u8],
+    ) -> Self {
         Self {
             source,
             label,
             target,
             value: Some(value),
-            direction: Direction::Out,
+            direction: Direction::Outgoing,
         }
     }
 
@@ -128,7 +135,7 @@ impl<'a> Edge<'a> {
             r.direction_of() == Direction::Undirected,
     ))]
     #[must_use]
-    pub const fn undirected(a: NodeId, label: Label, b: NodeId) -> Self {
+    pub(crate) const fn undirected_inner(a: NodeId, label: Label, b: NodeId) -> Self {
         Self {
             source: a,
             label,
@@ -148,7 +155,12 @@ impl<'a> Edge<'a> {
             r.direction_of() == Direction::Undirected,
     ))]
     #[must_use]
-    pub const fn undirected_with(a: NodeId, label: Label, b: NodeId, value: &'a [u8]) -> Self {
+    pub(crate) const fn undirected_with_inner(
+        a: NodeId,
+        label: Label,
+        b: NodeId,
+        value: &'a [u8],
+    ) -> Self {
         Self {
             source: a,
             label,
@@ -158,15 +170,15 @@ impl<'a> Edge<'a> {
         }
     }
 
-    /// [`Direction::Undirected`] for an undirected edge, else [`Direction::Out`].
+    /// [`Direction::Undirected`] for an undirected edge, else [`Direction::Outgoing`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
-            r == if self.direction_of() == Direction::Undirected { Direction::Undirected } else { Direction::Out },
+            r == if self.direction_of() == Direction::Undirected { Direction::Undirected } else { Direction::Outgoing },
     ))]
     pub(crate) const fn kind(&self) -> Direction {
         match self.direction {
             Direction::Undirected => Direction::Undirected,
-            Direction::Out | Direction::In => Direction::Out,
+            Direction::Outgoing | Direction::Incoming => Direction::Outgoing,
         }
     }
 
@@ -214,9 +226,9 @@ impl<'a> Edge<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Direction {
     /// Edges leaving the node.
-    Out,
+    Outgoing,
     /// Edges entering the node.
-    In,
+    Incoming,
     /// Undirected edges at the node.
     Undirected,
 }
@@ -230,8 +242,8 @@ impl Direction {
     ))]
     pub(crate) const fn bit(self) -> u8 {
         match self {
-            Self::Out => 0,
-            Self::In => 1,
+            Self::Outgoing => 0,
+            Self::Incoming => 1,
             Self::Undirected => 2,
         }
     }
@@ -248,8 +260,8 @@ impl Direction {
             assert(flags & 3 <= 3) by (bit_vector);
         }
         match flags & 3 {
-            0 => Some(Self::Out),
-            1 => Some(Self::In),
+            0 => Some(Self::Outgoing),
+            1 => Some(Self::Incoming),
             2 => Some(Self::Undirected),
             _ => None,
         }
@@ -262,8 +274,8 @@ impl Direction {
     ))]
     pub(crate) const fn opposite(self) -> Self {
         match self {
-            Self::Out => Self::In,
-            Self::In => Self::Out,
+            Self::Outgoing => Self::Incoming,
+            Self::Incoming => Self::Outgoing,
             Self::Undirected => Self::Undirected,
         }
     }
@@ -407,7 +419,7 @@ impl<'a> Edge<'a> {
         }
     }
 
-    /// [`Direction::Undirected`] for an undirected edge, else [`Direction::Out`].
+    /// [`Direction::Undirected`] for an undirected edge, else [`Direction::Outgoing`].
     pub closed spec fn direction_of(self) -> Direction {
         self.direction
     }
@@ -478,8 +490,8 @@ impl Direction {
     /// The bits a bucket's head records.
     pub(crate) open spec fn bit_of(self) -> u8 {
         match self {
-            Direction::Out => 0,
-            Direction::In => 1,
+            Direction::Outgoing => 0,
+            Direction::Incoming => 1,
             Direction::Undirected => 2,
         }
     }
@@ -487,8 +499,8 @@ impl Direction {
     /// The direction the other half of an edge is in.
     pub(crate) open spec fn opposite_of(self) -> Direction {
         match self {
-            Direction::Out => Direction::In,
-            Direction::In => Direction::Out,
+            Direction::Outgoing => Direction::Incoming,
+            Direction::Incoming => Direction::Outgoing,
             Direction::Undirected => Direction::Undirected,
         }
     }

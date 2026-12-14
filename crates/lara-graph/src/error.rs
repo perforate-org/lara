@@ -21,13 +21,13 @@ pub enum Error {
     Deleting,
     /// A node named is deleted.
     Deleted,
-    /// A node was not being deleted ([`crate::Graph::begin_delete`]).
+    /// A node was not being deleted ([`crate::low_level::LowLevelMut::begin_delete`]).
     NotDeleting,
     /// A value is not as wide as its label declares.
     WrongWidth,
-    /// A node has buckets of as many keys (label and direction) as it can.
+    /// A node has edges of as many labels and directions as it can hold.
     TooManyKeys,
-    /// A bucket can grow no more: it holds `u32::MAX` edges, or its hub's top over roots is full.
+    /// A node has as many edges of one label and direction as it can hold.
     BucketFull,
     /// A node would have more labels than it keeps: 2047.
     TooManyLabels,
@@ -35,7 +35,7 @@ pub enum Error {
     LabelInUse,
     /// The graph's bytes are not what it wrote.
     Corrupt,
-    /// A node already has a bucket the load would fill: a bucket of the label in the direction.
+    /// A node already has edges of a label and direction the load would write.
     NotEmpty,
     /// A column named was not declared ([`crate::Graph::declare_column`]).
     UndeclaredColumn,
@@ -45,8 +45,8 @@ pub enum Error {
     TooManyEdges,
 }
 
-/// Why [`crate::Graph::add_edges`] stopped: the edge at `index` failed with `error`, and the
-/// edges before it were added.
+/// Why [`crate::Graph::extend_with_edges`] stopped: the edge at `index` failed with `error`, and
+/// the edges before it were added.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatchError {
@@ -179,8 +179,12 @@ impl fmt::Display for Error {
             Self::Deleted => f.write_str("a node is deleted"),
             Self::NotDeleting => f.write_str("a node is not being deleted"),
             Self::WrongWidth => f.write_str("a value is not as wide as its label declares"),
-            Self::TooManyKeys => f.write_str("a node has as many buckets as it can"),
-            Self::BucketFull => f.write_str("a bucket can grow no more"),
+            Self::TooManyKeys => {
+                f.write_str("a node has edges of as many labels and directions as it can hold")
+            }
+            Self::BucketFull => {
+                f.write_str("a node has as many edges of one label and direction as it can hold")
+            }
             Self::TooManyLabels => f.write_str("a node would have more than 2047 labels"),
             Self::LabelInUse => f.write_str("edges of the label were added with another width"),
             Self::Corrupt => f.write_str("the graph's bytes are not what it wrote"),

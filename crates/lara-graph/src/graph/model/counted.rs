@@ -168,7 +168,7 @@ pub(in crate::graph) proof fn lemma_half_count<M>(store: &Store<M>, labels: &Lab
 pub(in crate::graph) proof fn lemma_key_count<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
     requires
         whole(store, labels, heads),
-        d != Direction::In,
+        d != Direction::Incoming,
     ensures
         half(store, labels, heads, d).count(x)
             == half(store, labels, heads, Key::of(x.1, d).direction_of()).count(edge_of(x.0 as int, Key::of(x.1, d), (x.2, x.3))),
@@ -183,7 +183,7 @@ pub(in crate::graph) proof fn lemma_key_count<M>(store: &Store<M>, labels: &Labe
         assert(edge_of(x.2 as int, Key::of(x.1, d), (x.0, x.3)) == mirror(x));
         assert(half(store, labels, heads, d).count(x) == half(store, labels, heads, d).count(mirror(x)));
     } else {
-        assert(edge_of(x.2 as int, Key::of(x.1, Direction::In), (x.0, x.3)) == x);
+        assert(edge_of(x.2 as int, Key::of(x.1, Direction::Incoming), (x.0, x.3)) == x);
     }
 }
 

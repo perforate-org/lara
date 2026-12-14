@@ -21,8 +21,8 @@ proof fn lemma_gain_of(v: Seen, d: Direction, x: Edge)
     ensures
         v.1.direction_of() == d,
         x.1 == v.1.label_of(),
-        d == Direction::In ==> x.2 == v.0 && x.0 == v.2,
-        d != Direction::In ==> x.0 == v.0 && x.2 == v.2,
+        d == Direction::Incoming ==> x.2 == v.0 && x.0 == v.2,
+        d != Direction::Incoming ==> x.0 == v.0 && x.2 == v.2,
 {
     broadcast use vstd::multiset::group_multiset_axioms;
 }
@@ -44,7 +44,7 @@ impl<M: Memory> Graph<M> {
         ensures
             x.0 < grown.store.nodes(),
             x.2 < grown.store.nodes(),
-            !gone(&self.store, if d == Direction::In { x.2 as int } else { x.0 as int }),
+            !gone(&self.store, if d == Direction::Incoming { x.2 as int } else { x.0 as int }),
     {
         lemma_total_has(s, |v: Seen| gain(v, d), x);
         let k = choose|k: int| 0 <= k < s.len() && #[trigger] gain(s[k], d).count(x) > 0;
@@ -165,7 +165,7 @@ impl<M: Memory> Graph<M> {
             self.undirected() == g0.undirected().add(g0.added_undirected(es)),
     {
         broadcast use vstd::multiset::group_multiset_axioms;
-        let (o, i, u) = (Direction::Out, Direction::In, Direction::Undirected);
+        let (o, i, u) = (Direction::Outgoing, Direction::Incoming, Direction::Undirected);
         g0.lemma_totals(s, es, o);
         g0.lemma_totals(s, es, i);
         g0.lemma_totals(s, es, u);

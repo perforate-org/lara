@@ -1,7 +1,8 @@
-//! Values of a type through a relation: written, read, set and visited as that type.
+//! Values of a type through a typed label: written, read, set and visited as that type.
 
 use super::*;
-use crate::{Relation, Value};
+use crate::low_level::LowLevel;
+use crate::{EdgeLabel, Value};
 
 /// A graph of `n` nodes with nothing declared.
 fn bare(n: u32) -> (Graph, Vec<NodeId>) {
@@ -12,10 +13,10 @@ fn bare(n: u32) -> (Graph, Vec<NodeId>) {
 
 fn round_trip<V: Value + PartialEq + core::fmt::Debug + Copy>(value: V) {
     let (mut g, n) = bare(2);
-    let r: Relation<V> = g.relation(label(3)).unwrap();
-    g.add_edge_valued(n[0], r, n[1], &value).unwrap();
-    assert_eq!(g.value(n[0], r, n[1]).unwrap(), Some(value));
-    assert_eq!(g.value(n[1], r, n[0]).unwrap(), None);
+    let r: EdgeLabel<V> = EdgeLabel::new(3);
+    g.add_edge_with_value(n[0], n[1], r, value).unwrap();
+    assert_eq!(g.edge_value(n[0], n[1], r).unwrap(), Some(value));
+    assert_eq!(g.edge_value(n[1], n[0], r).unwrap(), None);
 }
 
 #[test]
@@ -35,32 +36,68 @@ fn every_kind_of_value_comes_back_as_written() {
 #[test]
 fn values_are_set_and_visited_as_their_type() {
     let (mut g, n) = bare(4);
-    let weight = g.relation::<f64>(label(1)).unwrap();
-    g.add_edge_valued(n[0], weight, n[1], &1.5).unwrap();
-    g.add_edge_valued(n[0], weight, n[2], &2.5).unwrap();
-    g.add_undirected_edge_valued(n[2], weight, n[3], &4.0)
+    let weight = EdgeLabel::<f64>::new(1);
+    g.add_edge_with_value(n[0], n[1], weight, 1.5).unwrap();
+    g.add_edge_with_value(n[0], n[2], weight, 2.5).unwrap();
+    g.add_undirected_edge_with_value(n[2], n[3], weight, 4.0)
         .unwrap();
-    assert!(g.set_value(n[0], weight, n[1], &3.0).unwrap());
-    assert!(!g.set_value(n[1], weight, n[0], &3.0).unwrap());
-    let mut out = g.valued_neighbors(n[0], weight, Direction::Out);
-    out.sort_by_key(|&(t, _)| t.index());
+    assert!(g.set_edge_value(n[0], n[1], weight, 3.0).unwrap());
+    assert!(!g.set_edge_value(n[1], n[0], weight, 3.0).unwrap());
+    let mut out: Vec<_> = g
+        .edges_directed(n[0], weight, Direction::Outgoing)
+        .collect();
+    out.sort_by_key(|&(t, _)| t.id());
     assert_eq!(out, vec![(n[1], 3.0), (n[2], 2.5)]);
-    assert!(g.set_undirected_value(n[3], weight, n[2], &5.0).unwrap());
-    assert_eq!(g.undirected_value(n[2], weight, n[3]).unwrap(), Some(5.0));
+    assert!(
+        g.set_undirected_edge_value(n[3], n[2], weight, 5.0)
+            .unwrap()
+    );
+    assert_eq!(
+        g.undirected_edge_value(n[2], n[3], weight).unwrap(),
+        Some(5.0)
+    );
     let mut sum = 0.0;
-    g.visit_valued(n[3], weight, Direction::Undirected, |_, w| sum += w);
+    LowLevel::new(&g).visit_valued(n[3], weight, Direction::Undirected, |_, w| sum += w);
     assert!((sum - 5.0).abs() < f64::EPSILON);
 }
 
 #[test]
 fn a_label_keeps_one_width() {
     let (mut g, n) = bare(2);
-    let a = g.relation::<u32>(label(1)).unwrap();
-    g.add_edge_valued(n[0], a, n[1], &9).unwrap();
+    let a = EdgeLabel::<u32>::new(1);
+    g.add_edge_with_value(n[0], n[1], a, 9).unwrap();
     // Another type of the same width names the same values.
-    let b = g.relation::<[u8; 4]>(label(1)).unwrap();
-    assert_eq!(b.label(), a.label());
-    assert_eq!(g.value(n[0], b, n[1]).unwrap(), Some(9_u32.to_le_bytes()));
-    assert_eq!(g.relation::<u64>(label(1)), Err(Error::LabelInUse));
-    assert_eq!(g.relation::<[u8; 17]>(label(2)), Err(Error::WrongWidth));
+    let b = EdgeLabel::<[u8; 4]>::new(1);
+    assert_eq!(b.id(), a.id());
+    assert_eq!(
+        g.edge_value(n[0], n[1], b).unwrap(),
+        Some(9_u32.to_le_bytes())
+    );
+    let c = EdgeLabel::<u64>::new(1);
+    assert_eq!(
+        g.add_edge_with_value(n[0], n[1], c, 1),
+        Err(Error::WrongWidth)
+    );
+    assert_eq!(g.edge_value(n[0], n[1], c), Err(Error::WrongWidth));
+    let wide = EdgeLabel::<[u8; 17]>::new(2);
+    assert_eq!(
+        g.add_edge_with_value(n[0], n[1], wide, [0; 17]),
+        Err(Error::WrongWidth)
+    );
+}
+
+#[test]
+fn a_label_without_values_reads_as_none_until_an_edge_is_there() {
+    let (mut g, n) = bare(2);
+    let plain = EdgeLabel::new(4);
+    let typed = EdgeLabel::<u16>::new(4);
+    assert_eq!(g.edge_value(n[0], n[1], typed), Ok(None));
+    g.add_edge(n[0], n[1], plain).unwrap();
+    // The edge is there but carries no value to read as a `u16`.
+    assert_eq!(g.edge_value(n[0], n[1], typed), Err(Error::WrongWidth));
+    // Its label's width is fixed by the edge without a value.
+    assert_eq!(
+        g.add_edge_with_value(n[1], n[0], typed, 1),
+        Err(Error::LabelInUse)
+    );
 }

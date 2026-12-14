@@ -18,7 +18,7 @@ mod mapped;
 #[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
 pub use mapped::MmapMemory;
 
-/// A memory whose bytes live in a file, which [`Self::sync`] makes durable:
+/// A memory whose bytes live in a file, which [`Self::flush`] makes durable:
 /// [`crate::Graph::flush`] calls it.
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 pub trait Durable: Memory {
@@ -28,7 +28,7 @@ pub trait Durable: Memory {
     ///
     /// The first read or write that failed since the file was opened, after which the memory
     /// does not hold what was written, and the errors of syncing.
-    fn sync(&self) -> std::io::Result<()>;
+    fn flush(&self) -> std::io::Result<()>;
 }
 
 /// Bytes per page; [`Memory::grow`] counts in pages.

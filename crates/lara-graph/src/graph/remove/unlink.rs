@@ -64,13 +64,13 @@ impl<M: Memory> Graph<M> {
             } else {
                 half_of(before, d).remove(x).remove(mirror(x))
             }
-            &&& half_of(self, Direction::Out) == half_of(before, Direction::Out)
-            &&& half_of(self, Direction::In) == half_of(before, Direction::In)
+            &&& half_of(self, Direction::Outgoing) == half_of(before, Direction::Outgoing)
+            &&& half_of(self, Direction::Incoming) == half_of(before, Direction::Incoming)
             &&& x.0 == v.number()
         } else {
-            &&& half_of(before, Direction::Out).count(x) > 0
-            &&& half_of(self, Direction::Out) == half_of(before, Direction::Out).remove(x)
-            &&& half_of(self, Direction::In) == half_of(before, Direction::In).remove(x)
+            &&& half_of(before, Direction::Outgoing).count(x) > 0
+            &&& half_of(self, Direction::Outgoing) == half_of(before, Direction::Outgoing).remove(x)
+            &&& half_of(self, Direction::Incoming) == half_of(before, Direction::Incoming).remove(x)
             &&& half_of(self, Direction::Undirected) == half_of(before, Direction::Undirected)
             &&& (x.0 == v.number() || x.2 == v.number())
         }
@@ -129,9 +129,9 @@ impl<M: Memory> Graph<M> {
             sound(&self.store, &self.labels, self.heads@),
             self.scratch.ready(),
             labeled(&self.labels, self.heads@),
-            half(&before.store, &before.labels, before.heads@, Direction::Out).count(x) > 0,
-            half(&self.store, &self.labels, self.heads@, Direction::Out) == half(&before.store, &before.labels, before.heads@, Direction::Out).remove(x),
-            half(&self.store, &self.labels, self.heads@, Direction::In) == half(&before.store, &before.labels, before.heads@, Direction::In).remove(x),
+            half(&before.store, &before.labels, before.heads@, Direction::Outgoing).count(x) > 0,
+            half(&self.store, &self.labels, self.heads@, Direction::Outgoing) == half(&before.store, &before.labels, before.heads@, Direction::Outgoing).remove(x),
+            half(&self.store, &self.labels, self.heads@, Direction::Incoming) == half(&before.store, &before.labels, before.heads@, Direction::Incoming).remove(x),
             half(&self.store, &self.labels, self.heads@, Direction::Undirected) == half(&before.store, &before.labels, before.heads@, Direction::Undirected),
             marks_kept(&self.store, mid),
             marks_kept(mid, &before.store),
@@ -147,7 +147,7 @@ impl<M: Memory> Graph<M> {
             self.nodes() == before.nodes(),
     {
         let (s0, h0) = (before.store, before.heads@);
-        assert(half(&s0, &self.labels, h0, Direction::Out) == half(&s0, &self.labels, h0, Direction::In));
+        assert(half(&s0, &self.labels, h0, Direction::Outgoing) == half(&s0, &self.labels, h0, Direction::Incoming));
         assert(self.edges() == before.edges().remove(x));
         assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {
             assert(mark_of(mid, m) == mark_of(&s0, m) && tail_of(mid, m) == tail_of(&s0, m));
@@ -230,8 +230,8 @@ impl<M: Memory> Graph<M> {
             } else {
                 half(&before.store, &before.labels, before.heads@, Direction::Undirected).remove(x).remove(mirror(x))
             },
-            half(&self.store, &self.labels, self.heads@, Direction::Out) == half(&before.store, &before.labels, before.heads@, Direction::Out),
-            half(&self.store, &self.labels, self.heads@, Direction::In) == half(&before.store, &before.labels, before.heads@, Direction::In),
+            half(&self.store, &self.labels, self.heads@, Direction::Outgoing) == half(&before.store, &before.labels, before.heads@, Direction::Outgoing),
+            half(&self.store, &self.labels, self.heads@, Direction::Incoming) == half(&before.store, &before.labels, before.heads@, Direction::Incoming),
             marks_kept(&self.store, mid),
             marks_kept(mid, &before.store),
             mid.nodes() == before.store.nodes(),
@@ -263,7 +263,7 @@ impl<M: Memory> Graph<M> {
             assert(mark_of(&self.store, z.0 as int) == mark_of(&s0, z.0 as int));
             assert(mark_of(&self.store, z.2 as int) == mark_of(&s0, z.2 as int));
         }
-        lemma_ends_same(half(&s0, &self.labels, h0, Direction::Out));
+        lemma_ends_same(half(&s0, &self.labels, h0, Direction::Outgoing));
         lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
         lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
         assert forall|n: NodeId| n.number() < before.nodes() implies #[trigger] self.state(n) == before.state(n) by {
@@ -331,7 +331,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(w));
-        let Some((near, spot)) = self.locate((v, key), spots.0, (u.index(), Want::Target)) else {
+        let Some((near, spot)) = self.locate((v, key), spots.0, (u.id(), Want::Target)) else {
             return (false, (None, spots.1));
         };
         let mut room = [0; 16];
@@ -363,7 +363,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(key), Ghost(keep));
         let near = self.apply(near, spot, remove);
-        if matches!(key.direction(), Direction::Undirected) && u.index() == v.index() {
+        if matches!(key.direction(), Direction::Undirected) && u.id() == v.id() {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(x.0 == x.2);
@@ -387,7 +387,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(w));
-        let Some((far, far_spot)) = self.locate((u, far_key), kept, (v.index(), want)) else {
+        let Some((far, far_spot)) = self.locate((u, far_key), kept, (v.id(), want)) else {
             return (true, (None, None));
         };
         #[cfg(verus_keep_ghost)]
@@ -573,7 +573,7 @@ fn far_ahead(node: NodeId, bucket: Bucket, spot: Spot) -> Far {
 #[inline]
 fn kept_for(far: Far, node: NodeId) -> Near {
     match far {
-        Some(p) if p.0.index() == node.index() => {
+        Some(p) if p.0.id() == node.id() => {
             #[cfg(verus_keep_ghost)]
             proof! {
                 NodeId::lemma_numbered(p.0, node);

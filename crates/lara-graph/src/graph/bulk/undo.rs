@@ -268,7 +268,7 @@ impl<M: Memory> Graph<M> {
                 == half(&old(self).store, &old(self).labels, old(self).heads@, d),
     ))]
     fn drop_bare(&mut self, node: NodeId, key: Key) {
-        let Some(record) = Record::read(&self.store, node.index()) else {
+        let Some(record) = Record::read(&self.store, node.id()) else {
             return;
         };
         let Some(bucket) = self.find_key(&record, key) else {

@@ -10,7 +10,9 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use core::ops::ControlFlow;
-use lara_graph::{Direction, Graph, Label, NodeId, Width};
+use lara_graph::low_level::Width;
+use lara_graph::low_level::{LowLevel, LowLevelMut};
+use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
 
 /// A small deterministic generator (xorshift).
 struct Rng(u64);
@@ -58,9 +60,9 @@ fn expected(
             continue;
         }
         let other = match direction {
-            Direction::Out if *s == node => *t,
-            Direction::In if *t == node => *s,
-            Direction::Out | Direction::In | Direction::Undirected => continue,
+            Direction::Outgoing if *s == node => *t,
+            Direction::Incoming if *t == node => *s,
+            Direction::Outgoing | Direction::Incoming | Direction::Undirected => continue,
         };
         if other >= from {
             for _ in 0..count {
@@ -80,13 +82,13 @@ fn read(
     most: Option<usize>,
 ) -> (Vec<(u32, Vec<u8>)>, Option<()>) {
     let mut seen = Vec::new();
-    let stop = graph.visit_ascending(
+    let stop = LowLevel::new(graph).visit_ascending(
         NodeId::new(node),
-        Label::new(label),
+        EdgeLabel::<()>::new(label),
         direction,
         NodeId::new(from),
         |other, v| {
-            seen.push((other.index(), v.to_vec()));
+            seen.push((u32::try_from(other.index()).unwrap(), v.to_vec()));
             if most.is_some_and(|m| seen.len() >= m) {
                 ControlFlow::Break(())
             } else {
@@ -119,7 +121,7 @@ fn check_one(graph: &Graph, model: &Model, at: (u32, u16, Direction), from: u32,
 fn check(graph: &Graph, model: &Model, nodes: u32, rng: &mut Rng) {
     for node in (0..nodes).step_by(7).chain([0]) {
         for label in 0..3 {
-            for direction in [Direction::Out, Direction::In] {
+            for direction in [Direction::Outgoing, Direction::Incoming] {
                 for from in [0, rng.node(nodes), rng.node(nodes), nodes] {
                     check_one(graph, model, (node, label, direction), from, rng);
                 }
@@ -131,8 +133,8 @@ fn check(graph: &Graph, model: &Model, nodes: u32, rng: &mut Rng) {
 fn run(seed: u64, nodes: u32, steps: u32) {
     let mut graph = Graph::new();
     for (l, width) in (0..).zip(WIDTHS) {
-        graph
-            .declare_width(Label::new(l), Width::new(width).unwrap())
+        LowLevelMut::new(&mut graph)
+            .declare_width(EdgeLabel::<()>::new(l), Width::new(width).unwrap())
             .unwrap();
     }
     for _ in 0..nodes {
@@ -150,16 +152,20 @@ fn run(seed: u64, nodes: u32, steps: u32) {
         let target = rng.node(nodes);
         let label = u16::try_from(rng.below(3)).unwrap();
         if rng.below(8) == 0 {
-            graph.remove_edge(NodeId::new(source), Label::new(label), NodeId::new(target));
+            graph.remove_edge(
+                NodeId::new(source),
+                NodeId::new(target),
+                EdgeLabel::<()>::new(label),
+            );
             // Which parallel edge went is the graph's choice: read them back from the graph.
             rebuild(&graph, &mut model, (source, label, target));
         } else {
             let v = value(&mut rng, label);
-            graph
+            LowLevelMut::new(&mut graph)
                 .add_edge_with(
                     NodeId::new(source),
-                    Label::new(label),
                     NodeId::new(target),
+                    EdgeLabel::<()>::new(label),
                     &v,
                 )
                 .unwrap();
@@ -178,11 +184,11 @@ fn rebuild(graph: &Graph, model: &mut Model, ends: (u32, u16, u32)) {
     model.retain(|k, _| (k.0, k.1, k.2) != ends);
     let width = usize::from(WIDTHS[usize::from(label)]);
     let mut values = Vec::new();
-    let count = graph.edges_between(
+    let count = LowLevel::new(graph).edges_between(
         NodeId::new(source),
-        Label::new(label),
-        Direction::Out,
         NodeId::new(target),
+        EdgeLabel::<()>::new(label),
+        Direction::Outgoing,
         &mut values,
     );
     for i in 0..count {

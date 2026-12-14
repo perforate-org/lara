@@ -4,7 +4,10 @@
 use crate::{LABEL, directed, graph, node, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use lara_graph::{Edge, Graph, Memory, NodeId};
+use lara_graph::low_level::Edge;
+use lara_graph::low_level::LowLevelMut;
+use lara_graph::memory::Memory;
+use lara_graph::{Graph, NodeId};
 
 /// 1024 nodes added one at a time.
 #[bench(raw)]
@@ -39,14 +42,15 @@ fn hub_edges<M: Memory>(g: &mut Graph<M>, degree: u32) -> Vec<Edge<'static>> {
     let hub = node(g);
     nodes(g, degree)
         .into_iter()
-        .map(|leaf| Edge::new(hub, LABEL, leaf))
+        .map(|leaf| Edge::new(hub, leaf, LABEL))
         .collect()
 }
 
 fn bulk_hub<M: Memory>(mut g: Graph<M>, degree: u32) -> BenchResult {
     let edges = hub_edges(&mut g, degree);
     bench_fn(|| {
-        g.bulk_load(&edges)
+        LowLevelMut::new(&mut g)
+            .bulk_load(&edges)
             .unwrap_or_else(|e| panic!("bulk: {e:?}"));
     })
 }
@@ -97,7 +101,8 @@ fn hub_insert_scattered_65536() -> BenchResult {
 /// Adds `edges` through one `add_edges`.
 fn batched<M: Memory>(mut g: Graph<M>, edges: &[Edge<'_>]) -> BenchResult {
     bench_fn(|| {
-        g.add_edges(edges)
+        LowLevelMut::new(&mut g)
+            .add_edges(edges)
             .unwrap_or_else(|e| panic!("batch: {e:?}"));
     })
 }
@@ -120,8 +125,8 @@ fn looped<M: Memory>(
     bench_fn(|| {
         for (i, &target) in targets.iter().enumerate() {
             match kind(i) {
-                Kind::Directed => g.add_edge(hub, LABEL, black_box(target)),
-                Kind::Undirected => g.add_undirected_edge(hub, LABEL, black_box(target)),
+                Kind::Directed => g.add_edge(hub, black_box(target), LABEL),
+                Kind::Undirected => g.add_undirected_edge(hub, black_box(target), LABEL),
             }
             .unwrap_or_else(|e| panic!("insert: {e}"));
         }
@@ -149,7 +154,7 @@ fn undirected_edges<M: Memory>(g: &mut Graph<M>, degree: u32) -> Vec<Edge<'stati
     let hub = node(g);
     nodes(g, degree)
         .into_iter()
-        .map(|leaf| Edge::undirected(hub, LABEL, leaf))
+        .map(|leaf| Edge::undirected(hub, leaf, LABEL))
         .collect()
 }
 
@@ -177,7 +182,7 @@ fn parallel_edges<M: Memory>(g: &mut Graph<M>) -> Vec<Edge<'static>> {
         .iter()
         .cycle()
         .take(4096)
-        .map(|&target| Edge::new(hub, LABEL, target))
+        .map(|&target| Edge::new(hub, target, LABEL))
         .collect()
 }
 
@@ -203,8 +208,8 @@ fn mixed_edges<M: Memory>(g: &mut Graph<M>, degree: u32) -> Vec<Edge<'static>> {
         .into_iter()
         .enumerate()
         .map(|(i, leaf)| match mixed(i) {
-            Kind::Directed => Edge::new(hub, LABEL, leaf),
-            Kind::Undirected => Edge::undirected(hub, LABEL, leaf),
+            Kind::Directed => Edge::new(hub, leaf, LABEL),
+            Kind::Undirected => Edge::undirected(hub, leaf, LABEL),
         })
         .collect()
 }

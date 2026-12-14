@@ -1,0 +1,513 @@
+//! The graph's top layer: nodes and edges as a caller names them, with edges given as
+//! `(a, b, label)` the way `petgraph` gives them and values of a type rather than bytes.
+//!
+//! A thin layer over the methods the proofs cover, which keep their own order of arguments
+//! (source, label, target) and their bytes; it adds no state and nothing the proofs rely on. A
+//! label's width is its values' type's, registered at the first value written under it, so a
+//! value of the wrong width cannot be written through it.
+
+use super::{EdgeLabel, Value, decoded, read_into, width_of};
+use crate::edge::{Direction, Edge, Label, NodeId, Width};
+use crate::error::{BatchError, Error};
+use crate::graph::Graph;
+use crate::neighbors::Neighbors;
+use crate::store::memory::{HeapMemory, Memory};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::fmt;
+use core::ops::Range;
+
+/// A core method that writes an edge's value: `(a, label, b, value)`, in the proofs' order.
+type Write<G, R> = fn(&mut G, NodeId, Label, NodeId, &[u8]) -> Result<R, Error>;
+
+/// A core method that reads an edge's value into a buffer: `(a, label, b, out)`.
+type Read<G> = fn(&G, NodeId, Label, NodeId, &mut [u8]) -> Result<bool, Error>;
+
+/// A top-layer method that says whether an edge is there: `(a, b, label)`.
+type Exists<G, V> = fn(&G, NodeId, NodeId, EdgeLabel<V>) -> bool;
+
+impl NodeId {
+    /// The node's number, as an index: nodes are numbered from 0 in the order they were added.
+    #[must_use]
+    pub fn index(self) -> usize {
+        usize::try_from(self.id()).unwrap_or(usize::MAX)
+    }
+}
+
+impl From<u32> for NodeId {
+    fn from(index: u32) -> Self {
+        Self::new(index)
+    }
+}
+
+impl<M: Memory> fmt::Debug for Graph<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Graph")
+            .field("node_count", &self.node_count())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A count the graph keeps as a `u64`, as a `usize`: `usize::MAX` where it does not fit.
+fn length(count: u64) -> usize {
+    usize::try_from(count).unwrap_or(usize::MAX)
+}
+
+impl<M: Memory> Graph<M> {
+    /// An empty graph in `memory`, which it overwrites: the IC's stable memory, say, or a file's.
+    /// [`Graph::init`] opens the graph a memory already holds instead.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfMemory`] when the memory cannot grow to hold the graph's first pages.
+    pub fn new_in(memory: M) -> Result<Self, Error> {
+        Self::create_in(memory)
+    }
+
+    /// How many nodes there are, deleted ones too: node ids are never reused.
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        length(self.node_count_inner())
+    }
+
+    /// Adds `count` nodes, returning their ids: from the range's start up to, not including, its
+    /// end.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NodeIdsExhausted`] when there are not `count` ids left, [`Error::OutOfMemory`]
+    /// when the memory cannot grow to hold them. No node is added when it fails.
+    pub fn add_nodes(&mut self, count: u32) -> Result<Range<NodeId>, Error> {
+        let first = self.add_nodes_inner(count)?;
+        let end = first.id().saturating_add(count);
+        Ok(first..NodeId::new(end))
+    }
+
+    /// Adds an edge from `a` to `b`. Edges are a multiset: adding one that exists adds another.
+    ///
+    /// ```
+    /// use lara_graph::{EdgeLabel, Graph};
+    ///
+    /// const KNOWS: EdgeLabel = EdgeLabel::new(0);
+    ///
+    /// let mut graph = Graph::new();
+    /// let a = graph.add_node()?;
+    /// let b = graph.add_node()?;
+    /// graph.add_edge(a, b, KNOWS)?;
+    /// assert!(graph.contains_edge(a, b, KNOWS));
+    /// assert_eq!(graph.neighbors(a, KNOWS).get(0), Some(b));
+    /// # Ok::<(), lara_graph::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownNode`] when an end is not a node, [`Error::Deleted`] or
+    /// [`Error::Deleting`] when an end is deleted or being deleted, [`Error::TooManyKeys`] or
+    /// [`Error::BucketFull`] when a node holds as many edges as it can, [`Error::OutOfMemory`]
+    /// when the memory cannot grow. The edges are as they were when it fails.
+    pub fn add_edge(&mut self, a: NodeId, b: NodeId, label: EdgeLabel) -> Result<(), Error> {
+        self.add_edge_inner(a, label.label(), b)
+    }
+
+    /// Adds an undirected edge between `a` and `b`, seen from each end (once when `a` is `b`).
+    /// Undirected and directed edges of one label are kept apart.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge`].
+    pub fn add_undirected_edge(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel,
+    ) -> Result<(), Error> {
+        self.add_undirected_edge_inner(a, label.label(), b)
+    }
+
+    /// Adds an edge from `a` to `b` carrying `value`.
+    ///
+    /// ```
+    /// use lara_graph::{EdgeLabel, Graph};
+    ///
+    /// const WEIGHT: EdgeLabel<f32> = EdgeLabel::new(1);
+    ///
+    /// let mut graph = Graph::new();
+    /// let a = graph.add_node()?;
+    /// let b = graph.add_node()?;
+    /// graph.add_edge_with_value(a, b, WEIGHT, 0.5)?;
+    /// assert_eq!(graph.edge_value(a, b, WEIGHT)?, Some(0.5));
+    /// # Ok::<(), lara_graph::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] when `label`'s values were written as another type, or `V` is wider
+    /// than [`crate::MAX_WIDTH`]; [`Error::LabelInUse`] when edges of `label` were added without
+    /// values; and [`Self::add_edge`]'s errors.
+    pub fn add_edge_with_value<V: Value>(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        value: V,
+    ) -> Result<(), Error> {
+        self.write(a, b, label, value, Self::add_edge_with)
+    }
+
+    /// Adds an undirected edge between `a` and `b` carrying `value`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge_with_value`].
+    pub fn add_undirected_edge_with_value<V: Value>(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        value: V,
+    ) -> Result<(), Error> {
+        self.write(a, b, label, value, Self::add_undirected_edge_with)
+    }
+
+    /// Adds each `(a, b, label)` edge in order, adding nodes first as `petgraph` does: as many as
+    /// it takes for the largest id named to be a node.
+    ///
+    /// # Errors
+    ///
+    /// The index of the edge that failed and why, as [`Self::add_edge`] fails; the edges before
+    /// it were added. An error adding the nodes has the index of the edges' count.
+    pub fn extend_with_edges<I>(&mut self, edges: I) -> Result<(), BatchError>
+    where
+        I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
+    {
+        let edges = self.edges_with_nodes(edges)?;
+        self.add_edges(&edges)
+    }
+
+    /// The edges of `edges`, after adding the nodes they name that the graph lacks. When those
+    /// nodes cannot be added, the error names the first edge that names the highest of them.
+    fn edges_with_nodes<I>(&mut self, edges: I) -> Result<Vec<Edge<'static>>, BatchError>
+    where
+        I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
+    {
+        let mut top: Option<(u32, usize)> = None;
+        let edges: Vec<Edge<'static>> = edges
+            .into_iter()
+            .enumerate()
+            .map(|(index, (a, b, label))| {
+                let high = a.id().max(b.id());
+                if top.is_none_or(|(t, _)| high > t) {
+                    top = Some((high, index));
+                }
+                Edge::new_inner(a, label.label(), b)
+            })
+            .collect();
+        if let Some((top, index)) = top {
+            let have = self.node_count_inner();
+            let need = u64::from(top).saturating_add(1);
+            if need > have {
+                let more = u32::try_from(need.saturating_sub(have))
+                    .map_err(|_| BatchError::new(index, Error::NodeIdsExhausted))?;
+                self.add_nodes_inner(more)
+                    .map_err(|e| BatchError::new(index, e))?;
+            }
+        }
+        Ok(edges)
+    }
+
+    /// Removes one edge from `a` to `b`, returning whether there was one.
+    pub fn remove_edge<V>(&mut self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
+        self.remove_edge_inner(a, label.label(), b)
+    }
+
+    /// Removes one undirected edge between `a` and `b`, returning whether there was one.
+    pub fn remove_undirected_edge<V>(&mut self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
+        self.remove_undirected_edge_inner(a, label.label(), b)
+    }
+
+    /// Removes every edge of `label` from `a` to `b`, returning how many there were.
+    pub fn remove_edges_between<V>(&mut self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> u32 {
+        self.remove_edges_between_inner(a, label.label(), b)
+    }
+
+    /// Removes every undirected edge of `label` between `a` and `b`, returning how many there
+    /// were.
+    pub fn remove_undirected_edges_between<V>(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+    ) -> u32 {
+        self.remove_undirected_edges_between_inner(a, label.label(), b)
+    }
+
+    /// Whether there is an edge of `label` from `a` to `b`.
+    #[must_use]
+    pub fn contains_edge<V>(&self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
+        self.contains_edge_inner(a, label.label(), b)
+    }
+
+    /// Whether there is an undirected edge of `label` between `a` and `b`.
+    #[must_use]
+    pub fn contains_undirected_edge<V>(&self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
+        self.contains_undirected_edge_inner(a, label.label(), b)
+    }
+
+    /// How many edges there are, each undirected edge once.
+    #[must_use]
+    pub fn edge_count(&self) -> usize {
+        length(self.edge_count_inner())
+    }
+
+    /// The nodes `a`'s edges of `label` lead to: [`Self::neighbors_directed`] outgoing.
+    #[must_use]
+    pub fn neighbors<V>(&self, a: NodeId, label: EdgeLabel<V>) -> Neighbors {
+        self.neighbors_inner(a, label.label(), Direction::Outgoing)
+    }
+
+    /// The nodes at the other end of `a`'s edges of `label` in `direction`, once for each edge,
+    /// in storage order: ascending, except within nodes with many edges, where recent edges
+    /// follow. [`Self::sorted_neighbors`] sorts them.
+    #[must_use]
+    pub fn neighbors_directed<V>(
+        &self,
+        a: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Neighbors {
+        self.neighbors_inner(a, label.label(), direction)
+    }
+
+    /// How many edges of `label` `a` has in `direction`.
+    #[must_use]
+    pub fn degree<V>(&self, a: NodeId, label: EdgeLabel<V>, direction: Direction) -> u32 {
+        self.degree_inner(a, label.label(), direction)
+    }
+
+    /// Whether `a` has edges of `label` in `direction`.
+    #[must_use]
+    pub fn has_edges<V>(&self, a: NodeId, label: EdgeLabel<V>, direction: Direction) -> bool {
+        self.has_edges_inner(a, label.label(), direction)
+    }
+
+    /// [`Self::neighbors_directed`] in ascending order.
+    #[must_use]
+    pub fn sorted_neighbors<V>(
+        &self,
+        a: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        self.sorted_neighbors_inner(a, label.label(), direction, &mut out);
+        out
+    }
+
+    /// The nodes that both `a` and `b` have edges of `label` to in `direction`, each once, in
+    /// ascending order.
+    #[must_use]
+    pub fn common_neighbors<V>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        self.common_neighbors_inner(a, b, label.label(), direction, &mut out);
+        out
+    }
+
+    /// The labels of `a`'s edges in `direction`, each once, in no set order.
+    #[must_use]
+    pub fn edge_labels(&self, a: NodeId, direction: Direction) -> Vec<EdgeLabel> {
+        self.edge_labels_inner(a, direction)
+            .into_iter()
+            .map(EdgeLabel::of)
+            .collect()
+    }
+
+    /// The value of an edge from `a` to `b`, if there is one; of the first found, where there
+    /// are several.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] when `label`'s values were written as another type.
+    pub fn edge_value<V: Value>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+    ) -> Result<Option<V>, Error> {
+        self.read(a, b, label, Self::contains_edge, Self::edge_value_inner)
+    }
+
+    /// The value of an undirected edge between `a` and `b`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::edge_value`].
+    pub fn undirected_edge_value<V: Value>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+    ) -> Result<Option<V>, Error> {
+        self.read(
+            a,
+            b,
+            label,
+            Self::contains_undirected_edge,
+            Self::undirected_edge_value_inner,
+        )
+    }
+
+    /// Sets the value of an edge from `a` to `b` (the first found, where there are several), at
+    /// both ends, returning whether there is such an edge.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::add_edge_with_value`] for a value of the wrong type.
+    pub fn set_edge_value<V: Value>(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        value: V,
+    ) -> Result<bool, Error> {
+        self.write(a, b, label, value, Self::set_edge_value_inner)
+    }
+
+    /// Sets the value of an undirected edge between `a` and `b`, at both of its ends, returning
+    /// whether there is such an edge.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::set_edge_value`].
+    pub fn set_undirected_edge_value<V: Value>(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        value: V,
+    ) -> Result<bool, Error> {
+        self.write(a, b, label, value, Self::set_undirected_edge_value_inner)
+    }
+
+    /// The nodes at the other end of `a`'s edges of `label` in `direction`, each with its edge's
+    /// value, in storage order. Nothing when `label`'s values were written as another type.
+    pub fn edges_directed<V: Value>(
+        &self,
+        a: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> vec::IntoIter<(NodeId, V)> {
+        let mut found = Vec::new();
+        self.visit_values(a, label.label(), direction, |other, bytes| {
+            if let Some(value) = decoded(bytes) {
+                found.push((other, value));
+            }
+        });
+        found.into_iter()
+    }
+
+    /// Writes `value` through `core` once `label`'s values are `V`'s width: what
+    /// [`Self::add_edge_with_value`], [`Self::set_edge_value`] and their undirected twins share.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a value is taken as petgraph takes a weight"
+    )]
+    fn write<V: Value, R>(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        value: V,
+        core: Write<Self, R>,
+    ) -> Result<R, Error> {
+        self.typed(label)?;
+        core(self, a, label.label(), b, value.to_bytes().as_ref())
+    }
+
+    /// Reads the value of the edge between `a` and `b` that `exists` and `core` find: what
+    /// [`Self::edge_value`] and [`Self::undirected_edge_value`] share.
+    fn read<V: Value>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        exists: Exists<Self, V>,
+        core: Read<Self>,
+    ) -> Result<Option<V>, Error> {
+        if self.unwritten(label, || exists(self, a, b, label))? {
+            return Ok(None);
+        }
+        read_into(|out| core(self, a, label.label(), b, out))
+    }
+
+    /// Makes `label`'s values `V`'s width: declares it at the first value written, and fails
+    /// when it is another width.
+    fn typed<V: Value>(&mut self, label: EdgeLabel<V>) -> Result<(), Error> {
+        let want = width_of::<V>().ok_or(Error::WrongWidth)?;
+        let have = self.width(label.label());
+        if have == want {
+            Ok(())
+        } else if have == Width::none() {
+            self.declare_width(label.label(), want)
+        } else {
+            Err(Error::WrongWidth)
+        }
+    }
+
+    /// Whether a read of `label`'s values as `V` finds none for want of a first value: no value
+    /// was written under `label` and the edge read is not there (`exists`). An edge there
+    /// without a value cannot be read as `V`.
+    fn unwritten<V: Value>(
+        &self,
+        label: EdgeLabel<V>,
+        exists: impl FnOnce() -> bool,
+    ) -> Result<bool, Error> {
+        let want = width_of::<V>().ok_or(Error::WrongWidth)?;
+        let have = self.width(label.label());
+        if have == want || have != Width::none() {
+            Ok(false)
+        } else if exists() {
+            Err(Error::WrongWidth)
+        } else {
+            Ok(true)
+        }
+    }
+}
+
+impl Graph<HeapMemory> {
+    /// A graph on the heap with the `(a, b, label)` edges of `edges` and the nodes they name,
+    /// as `petgraph`'s `Graph::from_edges` makes one: all at once, each node's edges of a label
+    /// written sorted rather than edge by edge.
+    ///
+    /// ```
+    /// use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
+    ///
+    /// const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
+    ///
+    /// let (a, b, c) = (NodeId::new(0), NodeId::new(1), NodeId::new(2));
+    /// let graph = Graph::from_edges([(a, b, FOLLOWS), (a, c, FOLLOWS)])?;
+    /// assert_eq!(graph.node_count(), 3);
+    /// assert_eq!(graph.degree(a, FOLLOWS, Direction::Outgoing), 2);
+    /// # Ok::<(), lara_graph::BatchError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The index of the edge that failed and why: [`Error::TooManyKeys`] or
+    /// [`Error::BucketFull`] when a node would hold more edges than it can, or an error of the
+    /// whole, such as the memory failing to grow, at the index of the edges' count.
+    pub fn from_edges<I>(edges: I) -> Result<Self, BatchError>
+    where
+        I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
+    {
+        let mut graph = Self::new();
+        let edges = graph.edges_with_nodes(edges)?;
+        graph.bulk_load(&edges)?;
+        Ok(graph)
+    }
+}

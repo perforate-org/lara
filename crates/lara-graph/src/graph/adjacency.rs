@@ -142,7 +142,7 @@ impl<M: Memory> Graph<M> {
             need is Bucket ==> !(r is Array),
     ))]
     fn look_probed(&self, node: NodeId, key: Key, need: Need) -> Look {
-        let Some(record) = Record::read(&self.store, node.index()) else {
+        let Some(record) = Record::read(&self.store, node.id()) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let n = node.number() as int;
@@ -300,7 +300,7 @@ impl<M: Memory> Graph<M> {
             self.glanced(node, key, r),
     ))]
     fn glance(&self, node: NodeId, key: Key) -> Glance {
-        let Some(record) = Record::read(&self.store, node.index()) else {
+        let Some(record) = Record::read(&self.store, node.id()) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let n = node.number() as int;
@@ -358,7 +358,7 @@ impl<M: Memory> Graph<M> {
         ensures
             final(log)@ == old(log)@ + targets(self.adjacent(node, label, direction)),
     ))]
-    pub fn visit(
+    pub(crate) fn visit(
         &self,
         node: NodeId,
         label: Label,
@@ -463,7 +463,12 @@ impl<M: Memory> Graph<M> {
             r@ == targets(self.adjacent(node, label, direction)),
     ))]
     #[must_use]
-    pub fn neighbors(&self, node: NodeId, label: Label, direction: Direction) -> Neighbors {
+    pub(crate) fn neighbors_inner(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+    ) -> Neighbors {
         let mut out = Neighbors::new();
         self.neighbors_into(node, label, direction, &mut out);
         out
@@ -476,7 +481,7 @@ impl<M: Memory> Graph<M> {
         ensures
             final(out)@ == targets(self.adjacent(node, label, direction)),
     ))]
-    pub fn neighbors_into(
+    pub(crate) fn neighbors_into(
         &self,
         node: NodeId,
         label: Label,
@@ -589,7 +594,7 @@ impl<M: Memory> Graph<M> {
             ordered(numbers(final(out)@)),
             numbers(final(out)@).to_multiset() == targets(self.adjacent(node, label, direction)).to_multiset(),
     ))]
-    pub fn sorted_neighbors(
+    pub(crate) fn sorted_neighbors_inner(
         &self,
         node: NodeId,
         label: Label,
@@ -665,7 +670,7 @@ impl<M: Memory> Graph<M> {
         ensures
             final(log)@ == old(log)@ + self.adjacent(node, label, direction),
     ))]
-    pub fn visit_values(
+    pub(crate) fn visit_values(
         &self,
         node: NodeId,
         label: Label,
@@ -764,7 +769,7 @@ impl<M: Memory> Graph<M> {
         ensures
             rising_from(final(log)@, self.adjacent(node, label, direction), from.number() as int, r is Some),
     ))]
-    pub fn visit_ascending<B>(
+    pub(crate) fn visit_ascending<B>(
         &self,
         node: NodeId,
         label: Label,
@@ -789,7 +794,7 @@ impl<M: Memory> Graph<M> {
                     &self.store,
                     &bytes,
                     (size, count),
-                    (width, from.index()),
+                    (width, from.id()),
                     &mut f,
                 );
                 return r;
@@ -808,7 +813,7 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(model), Tracked(log));
-            let quick = ascend::visit_inline(&bucket, &self.store, (width, from.index()), &mut f);
+            let quick = ascend::visit_inline(&bucket, &self.store, (width, from.id()), &mut f);
             if let ascend::Quick::Read(r) = quick {
                 return r;
             }
@@ -819,7 +824,7 @@ impl<M: Memory> Graph<M> {
                 &bucket,
                 &self.store,
                 &mut buffer,
-                (width, from.index()),
+                (width, from.id()),
                 &mut f,
             );
             self.buffer.put(buffer);
@@ -842,7 +847,7 @@ impl<M: Memory> Graph<M> {
             r == self.adjacent(node, label, direction).len(),
     ))]
     #[must_use]
-    pub fn degree(&self, node: NodeId, label: Label, direction: Direction) -> u32 {
+    pub(crate) fn degree_inner(&self, node: NodeId, label: Label, direction: Direction) -> u32 {
         let key = Key::new(label, direction);
         let found = match self.look(node, key, Need::Targets) {
             #[cfg_attr(
@@ -901,8 +906,8 @@ impl<M: Memory> Graph<M> {
             r == (self.adjacent(node, label, direction).len() > 0),
     ))]
     #[must_use]
-    pub fn has_edges(&self, node: NodeId, label: Label, direction: Direction) -> bool {
-        self.degree(node, label, direction) > 0
+    pub(crate) fn has_edges_inner(&self, node: NodeId, label: Label, direction: Direction) -> bool {
+        self.degree_inner(node, label, direction) > 0
     }
 }
 

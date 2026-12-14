@@ -65,16 +65,16 @@ fn check_all(g: &Graph, models: &Models, n: u32) {
             let want = joints_at(&models.joints, u, l);
             let ids: Vec<NodeId> = want.iter().map(|&(t, _)| node(t)).collect();
             let mut got = Vec::new();
-            g.sorted_neighbors(node(u), label(l), Direction::Undirected, &mut got);
+            g.sorted_neighbors_inner(node(u), label(l), Direction::Undirected, &mut got);
             assert_eq!(got, ids, "sorted {u} {l}");
             let mut pairs = Vec::new();
             g.visit_values(node(u), label(l), Direction::Undirected, |t, v| {
-                pairs.push((t.index(), v.to_vec()));
+                pairs.push((t.id(), v.to_vec()));
             });
             pairs.sort();
             assert_eq!(pairs, want, "values {u} {l}");
             assert_eq!(
-                usize::try_from(g.degree(node(u), label(l), Direction::Undirected)).unwrap(),
+                usize::try_from(g.degree_inner(node(u), label(l), Direction::Undirected)).unwrap(),
                 want.len()
             );
         }
@@ -89,14 +89,14 @@ fn probe_joint(g: &Graph, models: &Models, rng: &mut Rng, n: u32) {
     let there = models.joints.contains_key(&(a.min(b), l, a.max(b)));
     for (x, y) in [(a, b), (b, a)] {
         assert_eq!(
-            g.contains_undirected_edge(node(x), label(l), node(y)),
+            g.contains_undirected_edge_inner(node(x), label(l), node(y)),
             there,
             "{x} {l} {y}"
         );
         let want = joint_value(l, a, b);
         let mut out = vec![0; want.len()];
         assert_eq!(
-            g.undirected_edge_value(node(x), label(l), node(y), &mut out),
+            g.undirected_edge_value_inner(node(x), label(l), node(y), &mut out),
             Ok(there)
         );
         if there {
@@ -104,7 +104,7 @@ fn probe_joint(g: &Graph, models: &Models, rng: &mut Rng, n: u32) {
         }
     }
     assert_eq!(
-        g.contains_edge(node(a), label(l), node(b)),
+        g.contains_edge_inner(node(a), label(l), node(b)),
         models.directed.contains_key(&(a, l, b))
     );
 }
@@ -119,14 +119,14 @@ fn unjoin_one(g: &mut Graph, models: &mut Models, rng: &mut Rng) {
         (e.2, e.0)
     };
     assert!(
-        g.remove_undirected_edge(node(x), label(e.1), node(y)),
+        g.remove_undirected_edge_inner(node(x), label(e.1), node(y)),
         "{e:?}"
     );
     let c = models.joints.get_mut(&e).unwrap();
     *c -= 1;
     if *c == 0 {
         models.joints.remove(&e);
-        assert!(!g.contains_undirected_edge(node(e.2), label(e.1), node(e.0)));
+        assert!(!g.contains_undirected_edge_inner(node(e.2), label(e.1), node(e.0)));
     }
 }
 
@@ -142,13 +142,13 @@ fn unjoin_all(g: &mut Graph, models: &mut Models, rng: &mut Rng) {
     };
     let count = models.joints.remove(&e).unwrap();
     assert_eq!(
-        g.remove_undirected_edges_between(node(x), label(e.1), node(y)),
+        g.remove_undirected_edges_between_inner(node(x), label(e.1), node(y)),
         count,
         "{e:?}"
     );
-    assert!(!g.contains_undirected_edge(node(y), label(e.1), node(x)));
+    assert!(!g.contains_undirected_edge_inner(node(y), label(e.1), node(x)));
     assert_eq!(
-        g.remove_undirected_edges_between(node(y), label(e.1), node(x)),
+        g.remove_undirected_edges_between_inner(node(y), label(e.1), node(x)),
         0
     );
 }
@@ -172,9 +172,9 @@ fn add_mixed(g: &mut Graph, models: &mut Models, rng: &mut Rng, n: u32) {
         .iter()
         .map(|&((u, l, v), joint, ref value)| {
             if joint {
-                Edge::undirected_with(node(u), label(l), node(v), value)
+                Edge::undirected_with_inner(node(u), label(l), node(v), value)
             } else {
-                Edge::with(node(u), label(l), node(v), value)
+                Edge::with_inner(node(u), label(l), node(v), value)
             }
         })
         .collect();
@@ -242,19 +242,19 @@ fn a_self_loop_is_held_once() {
     let mut g = graph();
     let a = g.add_node().unwrap();
     let b = g.add_node().unwrap();
-    g.add_undirected_edge(a, label(0), a).unwrap();
-    g.add_undirected_edge(a, label(0), b).unwrap();
+    g.add_undirected_edge_inner(a, label(0), a).unwrap();
+    g.add_undirected_edge_inner(a, label(0), b).unwrap();
     let mut got = Vec::new();
-    g.sorted_neighbors(a, label(0), Direction::Undirected, &mut got);
+    g.sorted_neighbors_inner(a, label(0), Direction::Undirected, &mut got);
     assert_eq!(got, [a, b]);
-    g.sorted_neighbors(b, label(0), Direction::Undirected, &mut got);
+    g.sorted_neighbors_inner(b, label(0), Direction::Undirected, &mut got);
     assert_eq!(got, [a]);
-    assert_eq!(g.degree(a, label(0), Direction::Out), 0);
-    assert!(g.remove_undirected_edge(a, label(0), a));
-    assert!(!g.remove_undirected_edge(a, label(0), a));
-    assert!(g.remove_undirected_edge(b, label(0), a));
-    assert_eq!(g.degree(a, label(0), Direction::Undirected), 0);
-    assert_eq!(g.degree(b, label(0), Direction::Undirected), 0);
+    assert_eq!(g.degree_inner(a, label(0), Direction::Outgoing), 0);
+    assert!(g.remove_undirected_edge_inner(a, label(0), a));
+    assert!(!g.remove_undirected_edge_inner(a, label(0), a));
+    assert!(g.remove_undirected_edge_inner(b, label(0), a));
+    assert_eq!(g.degree_inner(a, label(0), Direction::Undirected), 0);
+    assert_eq!(g.degree_inner(b, label(0), Direction::Undirected), 0);
 }
 
 #[test]
@@ -263,17 +263,17 @@ fn undirected_edges_removed_between_two_nodes_at_once() {
     let a = g.add_node().unwrap();
     let b = g.add_node().unwrap();
     for _ in 0..3 {
-        g.add_undirected_edge(a, label(0), a).unwrap();
-        g.add_undirected_edge(b, label(0), a).unwrap();
+        g.add_undirected_edge_inner(a, label(0), a).unwrap();
+        g.add_undirected_edge_inner(b, label(0), a).unwrap();
     }
-    g.add_edge(a, label(0), b).unwrap();
-    assert_eq!(g.remove_undirected_edges_between(a, label(0), a), 3);
-    assert_eq!(g.degree(a, label(0), Direction::Undirected), 3);
-    assert_eq!(g.remove_undirected_edges_between(a, label(0), b), 3);
-    assert_eq!(g.remove_undirected_edges_between(b, label(0), a), 0);
-    assert_eq!(g.degree(a, label(0), Direction::Undirected), 0);
-    assert_eq!(g.degree(b, label(0), Direction::Undirected), 0);
-    assert!(g.contains_edge(a, label(0), b));
+    g.add_edge_inner(a, label(0), b).unwrap();
+    assert_eq!(g.remove_undirected_edges_between_inner(a, label(0), a), 3);
+    assert_eq!(g.degree_inner(a, label(0), Direction::Undirected), 3);
+    assert_eq!(g.remove_undirected_edges_between_inner(a, label(0), b), 3);
+    assert_eq!(g.remove_undirected_edges_between_inner(b, label(0), a), 0);
+    assert_eq!(g.degree_inner(a, label(0), Direction::Undirected), 0);
+    assert_eq!(g.degree_inner(b, label(0), Direction::Undirected), 0);
+    assert!(g.contains_edge_inner(a, label(0), b));
 }
 
 #[test]
@@ -286,24 +286,30 @@ fn values_set_at_both_ends() {
     g.add_undirected_edge_with(a, label(2), a, &[4, 5, 6])
         .unwrap();
     assert_eq!(
-        g.set_undirected_edge_value(b, label(2), a, &[7, 8, 9]),
+        g.set_undirected_edge_value_inner(b, label(2), a, &[7, 8, 9]),
         Ok(true)
     );
     assert_eq!(
-        g.set_undirected_edge_value(a, label(2), a, &[0, 0, 1]),
+        g.set_undirected_edge_value_inner(a, label(2), a, &[0, 0, 1]),
         Ok(true)
     );
     assert_eq!(
-        g.set_undirected_edge_value(a, label(2), b, &[1]),
+        g.set_undirected_edge_value_inner(a, label(2), b, &[1]),
         Err(Error::WrongWidth)
     );
     let mut out = [0; 3];
     for (x, y, want) in [(a, b, [7, 8, 9]), (b, a, [7, 8, 9]), (a, a, [0, 0, 1])] {
-        assert_eq!(g.undirected_edge_value(x, label(2), y, &mut out), Ok(true));
+        assert_eq!(
+            g.undirected_edge_value_inner(x, label(2), y, &mut out),
+            Ok(true)
+        );
         assert_eq!(out, want);
     }
-    assert!(!g.contains_edge(a, label(2), b));
-    assert_eq!(g.set_edge_value(a, label(2), b, &[1, 1, 1]), Ok(false));
+    assert!(!g.contains_edge_inner(a, label(2), b));
+    assert_eq!(
+        g.set_edge_value_inner(a, label(2), b, &[1, 1, 1]),
+        Ok(false)
+    );
 }
 
 #[test]
@@ -334,7 +340,7 @@ fn deleting_a_node_drops_its_undirected_edges_at_both_ends() {
         check_all(&g, &models, n);
     }
     assert_eq!(
-        g.add_undirected_edge(node(0), label(0), node(2)),
+        g.add_undirected_edge_inner(node(0), label(0), node(2)),
         Err(Error::Deleted)
     );
 }

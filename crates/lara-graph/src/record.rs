@@ -70,7 +70,7 @@ use tree::{LEAVES, dir_bytes, dir_ok, in_tree, leaf_rank, start, tree_places};
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const RECORD: usize = 24;
 
-/// The byte of a node's record holding its mark ([`crate::NodeState`]): the first past the
+/// The byte of a node's record holding its mark ([`crate::node::NodeState`]): the first past the
 /// edge part.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const MARK: usize = RECORD;

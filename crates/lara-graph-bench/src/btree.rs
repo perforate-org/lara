@@ -28,6 +28,7 @@ use ic_stable_structures::{
 };
 use lara_graph::NodeId;
 
+use crate::number;
 use crate::two_hop::{FANOUT, SATELLITES};
 
 /// The label the hub benches use, as in the rest of this crate.
@@ -106,15 +107,15 @@ impl<M: ic_stable_structures::Memory> BTreeGraph<M> {
 
     fn add_edge(&mut self, from: NodeId, to: NodeId) {
         self.edges
-            .insert(EdgeKey::new(from.index(), to.index(), OUT), ());
+            .insert(EdgeKey::new(number(from), number(to), OUT), ());
         self.edges
-            .insert(EdgeKey::new(to.index(), from.index(), IN), ());
+            .insert(EdgeKey::new(number(to), number(from), IN), ());
     }
 
     /// Visits `node`'s `direction` half, in target order.
     fn scan(&self, node: NodeId, direction: u8, mut visit: impl FnMut(NodeId)) {
-        let start = EdgeKey::new(node.index(), 0, direction);
-        let end = EdgeKey::new(node.index(), u32::MAX, direction);
+        let start = EdgeKey::new(number(node), 0, direction);
+        let end = EdgeKey::new(number(node), u32::MAX, direction);
         for key in self.edges.keys_range(start..=end) {
             visit(NodeId::new(key.target()));
         }

@@ -10,7 +10,7 @@ use core::ops::ControlFlow;
 fn visited(g: &Graph, l: u16, after: Option<u32>) -> Vec<u32> {
     let mut got = Vec::new();
     let done: Option<()> = g.visit_nodes_with_label(NodeLabel::new(l), after.map(node), |v| {
-        got.push(v.index());
+        got.push(v.id());
         ControlFlow::Continue(())
     });
     assert_eq!(done, None);
@@ -105,9 +105,9 @@ fn visits_start_after_and_stop_on_break() {
     assert_eq!(visited(&g, 3, Some(70_000)), Vec::<u32>::new());
     let mut seen = Vec::new();
     let found = g.visit_nodes_with_label(l, None, |v| {
-        seen.push(v.index());
-        if v.index() >= 3000 {
-            ControlFlow::Break(v.index())
+        seen.push(v.id());
+        if v.id() >= 3000 {
+            ControlFlow::Break(v.id())
         } else {
             ControlFlow::Continue(())
         }
@@ -127,7 +127,7 @@ fn deleted_nodes_leave_the_postings() {
             g.add_node_label(node(v), NodeLabel::new(l)).unwrap();
         }
     }
-    g.add_edge(node(1), label(0), node(2)).unwrap();
+    g.add_edge_inner(node(1), label(0), node(2)).unwrap();
     g.begin_delete(node(1)).unwrap();
     // Labels stay while the node is being deleted.
     assert_eq!(visited(&g, 8, None), [0, 1, 2]);

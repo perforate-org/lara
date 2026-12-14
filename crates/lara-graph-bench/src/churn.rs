@@ -65,7 +65,7 @@ impl Window {
     fn update(&mut self) {
         self.add();
         if let Some((from, to)) = self.live.pop_front() {
-            black_box(self.graph.remove_edge(from, LABEL, to));
+            black_box(self.graph.remove_edge(from, to, LABEL));
         }
     }
 }

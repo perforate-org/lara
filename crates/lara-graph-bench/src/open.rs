@@ -4,15 +4,18 @@
 use crate::{Bench, graph, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use lara_graph::{Graph, Label, Width};
+use lara_graph::low_level::LowLevelMut;
+use lara_graph::low_level::Width;
+use lara_graph::{EdgeLabel, Graph};
 
 /// A graph of 1024 nodes with `labels` given 8-byte values, opened again.
-fn open_with_widths(labels: &[Label]) -> BenchResult {
+fn open_with_widths(labels: &[EdgeLabel]) -> BenchResult {
     let mut g: Bench = graph();
     nodes(&mut g, 1024);
     let width = Width::new(8).unwrap_or_else(|| panic!("width"));
     for &label in labels {
-        g.declare_width(label, width)
+        LowLevelMut::new(&mut g)
+            .declare_width(label, width)
             .unwrap_or_else(|e| panic!("width: {e}"));
     }
     let memory = g.into_memory();
@@ -28,11 +31,11 @@ fn open_1024() -> BenchResult {
 /// One low label has a width.
 #[bench(raw)]
 fn open_width_low_label_1024() -> BenchResult {
-    open_with_widths(&[Label::new(2)])
+    open_with_widths(&[EdgeLabel::new(2)])
 }
 
 /// A low and a high label have widths.
 #[bench(raw)]
 fn open_width_high_label_1024() -> BenchResult {
-    open_with_widths(&[Label::new(2), Label::new(60_000)])
+    open_with_widths(&[EdgeLabel::new(2), EdgeLabel::new(60_000)])
 }

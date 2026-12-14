@@ -4,12 +4,14 @@
 use crate::{Bench, LABEL, directed, graph, nodes, seed_hub, seed_parallel};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use lara_graph::{Edge, NodeId};
+use lara_graph::NodeId;
+use lara_graph::low_level::Edge;
+use lara_graph::low_level::LowLevelMut;
 
 /// Removes the edge from `hub` to each of `targets`, one call each.
 fn remove_each(g: &mut Bench, hub: NodeId, targets: &[NodeId]) {
     for &t in targets {
-        black_box(g.remove_edge(hub, LABEL, black_box(t)));
+        black_box(g.remove_edge(hub, black_box(t), LABEL));
     }
 }
 
@@ -33,7 +35,7 @@ fn hub_remove_edges_parallel_4096_loop() -> BenchResult {
 fn hub_remove_edges_parallel_4096_between() -> BenchResult {
     let mut g = graph();
     let (hub, target) = seed_parallel(&mut g, 4096);
-    bench_fn(|| black_box(g.remove_edges_between(hub, LABEL, target)))
+    bench_fn(|| black_box(g.remove_edges_between(hub, target, LABEL)))
 }
 
 /// Removes every other edge of a hub of `degree` edges.
@@ -68,7 +70,7 @@ fn halved_hub(degree: u32, to: Refill) -> (Bench, NodeId, Vec<NodeId>) {
     let mut g = graph();
     let (hub, leaves) = seed_hub(&mut g, degree);
     for &leaf in leaves.iter().step_by(2) {
-        black_box(g.remove_edge(hub, LABEL, leaf));
+        black_box(g.remove_edge(hub, leaf, LABEL));
     }
     let targets: Vec<NodeId> = match to {
         Refill::Fresh => nodes(&mut g, degree / 2),
@@ -92,10 +94,11 @@ fn refill_hub_batched(degree: u32, to: Refill) -> BenchResult {
     let (mut g, hub, targets) = halved_hub(degree, to);
     let refill: Vec<Edge<'_>> = targets
         .iter()
-        .map(|&leaf| Edge::new(hub, LABEL, leaf))
+        .map(|&leaf| Edge::new(hub, leaf, LABEL))
         .collect();
     bench_fn(|| {
-        g.add_edges(&refill)
+        LowLevelMut::new(&mut g)
+            .add_edges(&refill)
             .unwrap_or_else(|e| panic!("batch: {e:?}"));
     })
 }
@@ -131,5 +134,5 @@ fn hub_remove_one_65536() -> BenchResult {
     let mut g = graph();
     let (hub, leaves) = seed_hub(&mut g, 65536);
     let middle = leaves.get(30_000).copied().unwrap_or(hub);
-    bench_fn(|| black_box(g.remove_edge(hub, LABEL, middle)))
+    bench_fn(|| black_box(g.remove_edge(hub, middle, LABEL)))
 }

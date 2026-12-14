@@ -13,9 +13,9 @@ use std::path::Path;
 /// A memory that maps a file into the address space.
 ///
 /// Reads and writes copy to and from the mapping, with no system call, and the system writes
-/// changed pages back to the file; [`Durable::sync`] waits for that. Growing the memory unmaps
+/// changed pages back to the file; [`Durable::flush`] waits for that. Growing the memory unmaps
 /// the file, extends it and maps it again. A failure to map it again is kept, as
-/// [`super::FileMemory`] keeps a failed write: reads then give zeros and [`Durable::sync`] reports
+/// [`super::FileMemory`] keeps a failed write: reads then give zeros and [`Durable::flush`] reports
 /// it.
 ///
 /// Not crash-safe: the system writes pages back in no order, so a crash can leave part of a
@@ -87,7 +87,7 @@ fn map(file: &File, len: u64) -> io::Result<Option<MmapMut>> {
 }
 
 impl Durable for MmapMemory {
-    fn sync(&self) -> io::Result<()> {
+    fn flush(&self) -> io::Result<()> {
         if let Some(failure) = self.failure.get() {
             return Err(copied(failure));
         }

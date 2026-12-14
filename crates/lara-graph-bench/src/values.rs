@@ -4,23 +4,27 @@
 use crate::{Bench, LABEL, graph, node, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use lara_graph::{Direction, Edge, NodeId, Width};
+use lara_graph::low_level::{Edge, Width};
+use lara_graph::low_level::{LowLevel, LowLevelMut};
+use lara_graph::{Direction, NodeId};
 
 /// Declares `LABEL`'s values 8 bytes wide.
 fn declare_width(g: &mut Bench) {
-    g.declare_width(LABEL, Width::new(8).unwrap_or_else(|| panic!("width")))
+    LowLevelMut::new(g)
+        .declare_width(LABEL, Width::new(8).unwrap_or_else(|| panic!("width")))
         .unwrap_or_else(|e| panic!("width: {e}"));
 }
 
 /// Inserts `from -[LABEL]-> to` carrying `value`.
 fn valued(g: &mut Bench, from: NodeId, to: NodeId, value: &[u8]) {
-    g.add_edge_with(from, LABEL, to, value)
+    LowLevelMut::new(g)
+        .add_edge_with(from, to, LABEL, value)
         .unwrap_or_else(|e| panic!("insert: {e}"));
 }
 
 /// The value the seeds give the edge to `leaf`.
 fn value_of(leaf: NodeId) -> [u8; 8] {
-    u64::from(leaf.index()).to_le_bytes()
+    u64::from(crate::number(leaf)).to_le_bytes()
 }
 
 /// A hub whose label carries 8-byte values, each edge given one; returns the hub and leaves.
@@ -71,7 +75,7 @@ fn visit_values_hub(degree: u32) -> BenchResult {
     bench_fn(|| {
         for _ in 0..51 {
             let mut sum = 0u64;
-            g.visit_values(hub, LABEL, Direction::Out, |_, v| {
+            LowLevel::new(&g).visit_values(hub, LABEL, Direction::Outgoing, |_, v| {
                 sum = sum.wrapping_add(u64::from(v.first().copied().unwrap_or(0)));
             });
             black_box(sum);
@@ -96,7 +100,7 @@ fn visit_values_many_1024_loop() -> BenchResult {
     bench_fn(|| {
         let mut count = 0u32;
         for &source in &sources {
-            g.visit_values(source, LABEL, Direction::Out, |_, _| count += 1);
+            LowLevel::new(&g).visit_values(source, LABEL, Direction::Outgoing, |_, _| count += 1);
         }
         black_box(count)
     })
@@ -108,7 +112,7 @@ fn set_value_4096() -> BenchResult {
     let mut g = graph();
     let (hub, leaves) = seed_valued_hub(&mut g, 4096);
     let leaf = leaves.get(4000).copied().unwrap_or(hub);
-    bench_fn(|| black_box(g.set_edge_value(hub, LABEL, leaf, &[7; 8])))
+    bench_fn(|| black_box(LowLevelMut::new(&mut g).set_edge_bytes(hub, leaf, LABEL, &[7; 8])))
 }
 
 /// A valued hub of 65536 edges and its first 1024 leaves.
@@ -128,7 +132,8 @@ fn edge_value_1024_loop() -> BenchResult {
         let mut found = 0u64;
         for &leaf in &leaves {
             found += u64::from(
-                g.edge_value(hub, LABEL, leaf, &mut value)
+                LowLevel::new(&g)
+                    .edge_bytes(hub, leaf, LABEL, &mut value)
                     .unwrap_or_else(|err| panic!("value: {err}")),
             );
         }
@@ -144,7 +149,8 @@ fn set_edge_value_1024_loop() -> BenchResult {
     bench_fn(|| {
         for &leaf in &leaves {
             black_box(
-                g.set_edge_value(hub, LABEL, leaf, &value)
+                LowLevelMut::new(&mut g)
+                    .set_edge_bytes(hub, leaf, LABEL, &value)
                     .unwrap_or_else(|err| panic!("value: {err}")),
             );
         }
@@ -162,10 +168,11 @@ fn bulk_valued_hub_65536() -> BenchResult {
     let edges: Vec<Edge<'_>> = leaves
         .iter()
         .zip(&values)
-        .map(|(&leaf, value)| Edge::with(hub, LABEL, leaf, value))
+        .map(|(&leaf, value)| Edge::with(hub, leaf, LABEL, value))
         .collect();
     bench_fn(|| {
-        g.bulk_load(&edges)
+        LowLevelMut::new(&mut g)
+            .bulk_load(&edges)
             .unwrap_or_else(|e| panic!("bulk: {e:?}"));
     })
 }

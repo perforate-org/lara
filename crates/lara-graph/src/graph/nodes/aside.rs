@@ -143,7 +143,7 @@ impl<M: Memory> Graph<M> {
             r is Err ==> v.number() >= self.nodes() && r == Err::<Tail, Error>(Error::UnknownNode),
     ))]
     pub(super) fn tail(&self, v: NodeId) -> Result<Tail, Error> {
-        let id = u64::from(v.index());
+        let id = u64::from(v.id());
         if id >= self.store.node_count() {
             return Err(Error::UnknownNode);
         }

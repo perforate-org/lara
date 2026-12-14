@@ -15,7 +15,7 @@ use std::path::Path;
 ///
 /// The [`Memory`] trait's reads and writes cannot fail, but a file's can. The first failure is
 /// kept: a read that fails gives zeros, a write that fails is lost, and from then on the graph's
-/// contents are not what it wrote. [`Durable::sync`] reports that failure, and so does
+/// contents are not what it wrote. [`Durable::flush`] reports that failure, and so does
 /// [`crate::Graph::flush`]; a graph whose file failed is to be dropped, not trusted.
 ///
 /// Not crash-safe: writes reach the file as the graph makes them, so a crash in the middle of a
@@ -74,7 +74,7 @@ impl FileMemory {
 }
 
 impl Durable for FileMemory {
-    fn sync(&self) -> io::Result<()> {
+    fn flush(&self) -> io::Result<()> {
         if let Some(failure) = self.failure.get() {
             return Err(copied(failure));
         }

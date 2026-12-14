@@ -518,7 +518,7 @@ impl<M: Memory> Graph<M> {
             }
             self.lemma_as_whole(n, joined(a, b, 0, 0));
         }
-        let index = u64::from(v.index());
+        let index = u64::from(v.id());
         let gained = self.gain(index, was, ls);
         #[cfg(verus_keep_ghost)]
         proof! {

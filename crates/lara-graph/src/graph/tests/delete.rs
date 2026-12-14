@@ -17,7 +17,7 @@ fn reread(g: &Graph, model: &mut Model, d: u32) -> u32 {
             return true;
         }
         let mut out = Vec::new();
-        g.sorted_neighbors(node(a), label(lab), Direction::Out, &mut out);
+        g.sorted_neighbors_inner(node(a), label(lab), Direction::Outgoing, &mut out);
         let have = u32::try_from(out.iter().filter(|&&t| t == node(b)).count()).unwrap();
         *c = have;
         left += have;
@@ -170,38 +170,47 @@ fn a_hub_deleted_in_steps() {
     let hub = g.add_node().unwrap();
     let others: Vec<NodeId> = (0..5000).map(|_| g.add_node().unwrap()).collect();
     for (i, &t) in others.iter().enumerate() {
-        g.add_edge(hub, label(1), t).unwrap();
+        g.add_edge_inner(hub, label(1), t).unwrap();
         if i % 3 == 0 {
-            g.add_edge(t, label(2), hub).unwrap();
+            g.add_edge_inner(t, label(2), hub).unwrap();
         }
         if i % 7 == 0 {
-            g.add_edge(t, label(1), others[0]).unwrap();
+            g.add_edge_inner(t, label(1), others[0]).unwrap();
         }
     }
-    g.add_edge(hub, label(0), hub).unwrap();
+    g.add_edge_inner(hub, label(0), hub).unwrap();
     assert_eq!(g.delete_step(hub, 10), Err(Error::NotDeleting));
     g.begin_delete(hub).unwrap();
-    assert_eq!(g.add_edge(hub, label(0), others[1]), Err(Error::Deleting));
-    assert_eq!(g.add_edge(others[1], label(0), hub), Err(Error::Deleting));
+    assert_eq!(
+        g.add_edge_inner(hub, label(0), others[1]),
+        Err(Error::Deleting)
+    );
+    assert_eq!(
+        g.add_edge_inner(others[1], label(0), hub),
+        Err(Error::Deleting)
+    );
     let mut steps = 0;
     while g.delete_step(hub, 100).unwrap() == Progress::Remaining {
         steps += 1;
     }
     assert!((66..=67).contains(&steps), "{steps}");
     for l in 0..3 {
-        for d in [Direction::Out, Direction::In] {
-            assert_eq!(g.degree(hub, label(l), d), 0);
+        for d in [Direction::Outgoing, Direction::Incoming] {
+            assert_eq!(g.degree_inner(hub, label(l), d), 0);
         }
     }
     for &t in &others {
         assert_eq!(
-            g.degree(t, label(1), Direction::In),
+            g.degree_inner(t, label(1), Direction::Incoming),
             u32::from(t == others[0]) * 715
         );
-        assert_eq!(g.degree(t, label(2), Direction::Out), 0);
+        assert_eq!(g.degree_inner(t, label(2), Direction::Outgoing), 0);
     }
     assert_eq!(g.begin_delete(hub), Err(Error::Deleted));
-    assert_eq!(g.add_edge(hub, label(0), others[1]), Err(Error::Deleted));
+    assert_eq!(
+        g.add_edge_inner(hub, label(0), others[1]),
+        Err(Error::Deleted)
+    );
     assert_eq!(g.node_state(node(9999)), Err(Error::UnknownNode));
 }
 
@@ -225,7 +234,7 @@ fn parallel_runs_of_a_hub_deleted_in_steps() {
         let budget = u32::try_from(rng.below(700)).unwrap() + 1;
         let done = g.delete_step(s, budget).unwrap() == Progress::Done;
         left = left.saturating_sub(budget);
-        assert_eq!(g.degree(s, label(1), Direction::Out), left);
+        assert_eq!(g.degree_inner(s, label(1), Direction::Outgoing), left);
         let [out, into] = both_halves(&g, s, &ts);
         assert_eq!(out, into);
         if done {

@@ -74,8 +74,8 @@ impl<M: Memory> Graph<M> {
     /// How often `ends.0` has an edge of `ends.1` in direction `d` to `ends.2` carrying `v`.
     pub open spec fn times_between(&self, ends: (NodeId, Label, NodeId), d: Direction, v: Seq<u8>) -> nat {
         match d {
-            Direction::Out => self.edges().count((ends.0.number(), ends.1, ends.2.number(), v)),
-            Direction::In => self.edges().count((ends.2.number(), ends.1, ends.0.number(), v)),
+            Direction::Outgoing => self.edges().count((ends.0.number(), ends.1, ends.2.number(), v)),
+            Direction::Incoming => self.edges().count((ends.2.number(), ends.1, ends.0.number(), v)),
             Direction::Undirected => self.undirected().count((ends.0.number(), ends.1, ends.2.number(), v)),
         }
     }
@@ -132,12 +132,12 @@ impl<M: Memory> Graph<M> {
             change.after(x) matches Some(e) ==> e.0 == x.0 && e.1 == x.1 && e.2 == x.2,
             d == Direction::Undirected ==> {
                 &&& half(&self.store, &self.labels, self.heads@, d) == reswapped(half(&before.store, &before.labels, before.heads@, d), x, change.after(x))
-                &&& half(&self.store, &self.labels, self.heads@, Direction::Out) == half(&before.store, &before.labels, before.heads@, Direction::Out)
-                &&& half(&self.store, &self.labels, self.heads@, Direction::In) == half(&before.store, &before.labels, before.heads@, Direction::In)
+                &&& half(&self.store, &self.labels, self.heads@, Direction::Outgoing) == half(&before.store, &before.labels, before.heads@, Direction::Outgoing)
+                &&& half(&self.store, &self.labels, self.heads@, Direction::Incoming) == half(&before.store, &before.labels, before.heads@, Direction::Incoming)
             },
             d != Direction::Undirected ==> {
-                &&& half(&self.store, &self.labels, self.heads@, Direction::Out) == swapped(half(&before.store, &before.labels, before.heads@, Direction::Out), x, change.after(x))
-                &&& half(&self.store, &self.labels, self.heads@, Direction::In) == swapped(half(&before.store, &before.labels, before.heads@, Direction::In), x, change.after(x))
+                &&& half(&self.store, &self.labels, self.heads@, Direction::Outgoing) == swapped(half(&before.store, &before.labels, before.heads@, Direction::Outgoing), x, change.after(x))
+                &&& half(&self.store, &self.labels, self.heads@, Direction::Incoming) == swapped(half(&before.store, &before.labels, before.heads@, Direction::Incoming), x, change.after(x))
                 &&& half(&self.store, &self.labels, self.heads@, Direction::Undirected) == half(&before.store, &before.labels, before.heads@, Direction::Undirected)
             },
         ensures
@@ -209,7 +209,7 @@ impl<M: Memory> Graph<M> {
     proof fn lemma_side_count(&self, ends: (NodeId, Label, NodeId), d: Direction, side: (Bucket, NodeId), v: Seq<u8>)
         requires
             self.inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
             on_side(&self.store, self.heads@, (ends.0.number() as int, ends.2.number() as int),
                 (Key::of(ends.1, d), Key::of(ends.1, d.opposite_of())), side.0, side.1.number() as int),
         ensures
@@ -234,7 +234,7 @@ impl<M: Memory> Graph<M> {
     proof fn lemma_lacking(&self, ends: (NodeId, Label, NodeId), d: Direction, v: Seq<u8>)
         requires
             self.inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
             !has_key(self.heads@, ends.0.number() as int, Key::of(ends.1, d))
                 || !has_key(self.heads@, ends.2.number() as int, Key::of(ends.1, d.opposite_of())),
         ensures
@@ -296,7 +296,7 @@ impl<M: Memory> Graph<M> {
     proof fn lemma_linked(&self, ends: (NodeId, Label, NodeId), v: Seq<u8>, d: Direction)
         requires
             self.inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
         ensures
             self.half_in(d).count((ends.0.number(), ends.1, ends.2.number(), v)) > 0 <==> holds_at(&self.store, &self.labels, self.heads@,
                 ends.0.number() as int, Key::of(ends.1, d), (ends.2.number(), v)),
@@ -319,8 +319,8 @@ impl<M: Memory> Graph<M> {
             r == self.linked(source, label, target),
     ))]
     #[must_use]
-    pub fn contains_edge(&self, source: NodeId, label: Label, target: NodeId) -> bool {
-        self.contains_in(source, label, target, Direction::Out)
+    pub(crate) fn contains_edge_inner(&self, source: NodeId, label: Label, target: NodeId) -> bool {
+        self.contains_in(source, label, target, Direction::Outgoing)
     }
 
     /// Whether there is an undirected edge between `a` and `b`.
@@ -331,7 +331,12 @@ impl<M: Memory> Graph<M> {
             r == self.joins(a, label, b),
     ))]
     #[must_use]
-    pub fn contains_undirected_edge(&self, a: NodeId, label: Label, b: NodeId) -> bool {
+    pub(crate) fn contains_undirected_edge_inner(
+        &self,
+        a: NodeId,
+        label: Label,
+        b: NodeId,
+    ) -> bool {
         self.contains_in(a, label, b, Direction::Undirected)
     }
 
@@ -350,7 +355,7 @@ impl<M: Memory> Graph<M> {
                 &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v) == self.times_between((node, label, other), direction, v)
             },
     ))]
-    pub fn edges_between(
+    pub(crate) fn edges_between(
         &self,
         node: NodeId,
         label: Label,
@@ -359,8 +364,8 @@ impl<M: Memory> Graph<M> {
         out: &mut Vec<u8>,
     ) -> usize {
         match direction {
-            Direction::In => self.between_in((other, label, node), Direction::Out, out),
-            Direction::Out => self.between_in((node, label, other), Direction::Out, out),
+            Direction::Incoming => self.between_in((other, label, node), Direction::Outgoing, out),
+            Direction::Outgoing => self.between_in((node, label, other), Direction::Outgoing, out),
             Direction::Undirected => {
                 self.between_in((node, label, other), Direction::Undirected, out)
             }
@@ -394,10 +399,10 @@ impl<M: Memory> Graph<M> {
                 &&& final(out)@ == old(out)@ + vs.flatten()
                 &&& forall|k: int| 0 <= k < vs.len() ==> (#[trigger] vs[k]).len() == old(self).width_of(label).size()
                 &&& forall|v: Seq<u8>| #[trigger] vs.to_multiset().count(v)
-                    == old(self).times_between((source, label, target), Direction::Out, v)
+                    == old(self).times_between((source, label, target), Direction::Outgoing, v)
             },
     ))]
-    pub fn add_edge_among(
+    pub(crate) fn add_edge_among(
         &mut self,
         source: NodeId,
         label: Label,
@@ -405,7 +410,7 @@ impl<M: Memory> Graph<M> {
         value: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<usize, Error> {
-        self.link_among((source, label, target), value, Direction::Out, out)
+        self.link_among((source, label, target), value, Direction::Outgoing, out)
     }
 
     /// Adds an undirected edge between `a` and `b` carrying `value`, as
@@ -442,7 +447,7 @@ impl<M: Memory> Graph<M> {
                     == old(self).times_between((a, label, b), Direction::Undirected, v)
             },
     ))]
-    pub fn add_undirected_edge_among(
+    pub(crate) fn add_undirected_edge_among(
         &mut self,
         a: NodeId,
         label: Label,
@@ -459,12 +464,12 @@ impl<M: Memory> Graph<M> {
 
     /// Adds an edge of direction `direction` between `ends.0` and `ends.2` carrying `value`, and
     /// appends the values of the parallel edges there were before to `out`, returning how many:
-    /// [`Self::add_edge_among`] for `Direction::Out`, [`Self::add_undirected_edge_among`] for
+    /// [`Self::add_edge_among`] for `Direction::Outgoing`, [`Self::add_undirected_edge_among`] for
     /// `Direction::Undirected`. `out` is as it was when it fails.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
-            direction != Direction::In,
+            direction != Direction::Incoming,
         ensures
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
@@ -521,7 +526,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(direction): Ghost<Direction>
         requires
             self.inv(),
-            direction != Direction::In,
+            direction != Direction::Incoming,
             self.found_ok(ends.0.number() as int, Key::of(ends.1, direction), found.0),
             self.found_ok(ends.2.number() as int, Key::of(ends.1, direction.opposite_of()), found.1),
         ensures
@@ -572,7 +577,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
         ensures
             exists|vs: Seq<Seq<u8>>| #![trigger vs.flatten()] {
                 &&& r == vs.len()
@@ -595,7 +600,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(ends): Ghost<(NodeId, Label, NodeId)>, Ghost(d): Ghost<Direction>
         requires
             self.inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
             ends.1 == label,
             self.sided(ends, d, side),
         ensures
@@ -641,13 +646,7 @@ impl<M: Memory> Graph<M> {
         let mut buffer = self.buffer.take();
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(model));
-        let count = pick::values_to(
-            &bucket,
-            &self.store,
-            &mut buffer,
-            (other.index(), width),
-            out,
-        );
+        let count = pick::values_to(&bucket, &self.store, &mut buffer, (other.id(), width), out);
         self.buffer.put(buffer);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -666,7 +665,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
         ensures
             r == self.linked_in(source, label, target, d),
     ))]
@@ -688,7 +687,7 @@ impl<M: Memory> Graph<M> {
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(n), Ghost(width));
-                let found = bucket.contains(&self.store, other.index());
+                let found = bucket.contains(&self.store, other.id());
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     let es = bucket.edges_in(&self.store, width);
@@ -735,14 +734,14 @@ impl<M: Memory> Graph<M> {
             r == Ok::<bool, Error>(true) ==> self.edges().count((source.number(), label, target.number(), final(out)@)) > 0,
             r != Ok::<bool, Error>(true) ==> final(out)@ == old(out)@,
     ))]
-    pub fn edge_value(
+    pub(crate) fn edge_value_inner(
         &self,
         source: NodeId,
         label: Label,
         target: NodeId,
         out: &mut [u8],
     ) -> Result<bool, Error> {
-        self.value_in((source, label, target), out, Direction::Out)
+        self.value_in((source, label, target), out, Direction::Outgoing)
     }
 
     /// Reads the value of an undirected edge between `a` and `b` into `out`, returning whether
@@ -760,7 +759,7 @@ impl<M: Memory> Graph<M> {
             r == Ok::<bool, Error>(true) ==> self.undirected().count((a.number(), label, b.number(), final(out)@)) > 0,
             r != Ok::<bool, Error>(true) ==> final(out)@ == old(out)@,
     ))]
-    pub fn undirected_edge_value(
+    pub(crate) fn undirected_edge_value_inner(
         &self,
         a: NodeId,
         label: Label,
@@ -775,7 +774,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
         ensures
             old(out)@.len() != self.width_of(ends.1).size() ==> r == Err::<bool, Error>(Error::WrongWidth) && final(out)@ == old(out)@,
             old(out)@.len() == self.width_of(ends.1).size() ==> r == Ok::<bool, Error>(self.linked_in(ends.0, ends.1, ends.2, d)),
@@ -818,7 +817,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(width));
-        let found = bucket.value(&self.store, other.index(), out);
+        let found = bucket.value(&self.store, other.id(), out);
         #[cfg(verus_keep_ghost)]
         proof! {
             let es = bucket.edges_in(&self.store, width);
@@ -852,7 +851,12 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn remove_edge(&mut self, source: NodeId, label: Label, target: NodeId) -> bool {
+    pub(crate) fn remove_edge_inner(
+        &mut self,
+        source: NodeId,
+        label: Label,
+        target: NodeId,
+    ) -> bool {
         self.stain();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -866,18 +870,18 @@ impl<M: Memory> Graph<M> {
         let change = Change::Remove(width);
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_sought_target((source, label, target), Direction::Out);
+            self.lemma_sought_target((source, label, target), Direction::Outgoing);
         }
         let r = self.change_edge(
             (source, label, target),
             (was, change, Want::Target),
-            Direction::Out,
+            Direction::Outgoing,
         );
         #[cfg(verus_keep_ghost)]
         proof! {
             if r {
-                let v = choose|v: Seq<u8>| #[trigger] g0.half_in(Direction::Out).count((source.number(), label, target.number(), v)) > 0
-                    && self.edited(&g0, (source.number(), label, target.number(), v), change, Direction::Out);
+                let v = choose|v: Seq<u8>| #[trigger] g0.half_in(Direction::Outgoing).count((source.number(), label, target.number(), v)) > 0
+                    && self.edited(&g0, (source.number(), label, target.number(), v), change, Direction::Outgoing);
                 assert(g0.edges().count((source.number(), label, target.number(), v)) > 0);
             }
         }
@@ -904,7 +908,12 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn remove_undirected_edge(&mut self, a: NodeId, label: Label, b: NodeId) -> bool {
+    pub(crate) fn remove_undirected_edge_inner(
+        &mut self,
+        a: NodeId,
+        label: Label,
+        b: NodeId,
+    ) -> bool {
         self.stain();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -959,7 +968,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn set_edge_value(
+    pub(crate) fn set_edge_value_inner(
         &mut self,
         source: NodeId,
         label: Label,
@@ -977,18 +986,18 @@ impl<M: Memory> Graph<M> {
         let change = Change::Set(value);
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_sought_target((source, label, target), Direction::Out);
+            self.lemma_sought_target((source, label, target), Direction::Outgoing);
         }
         let r = self.change_edge(
             (source, label, target),
             (was, change, Want::Target),
-            Direction::Out,
+            Direction::Outgoing,
         );
         #[cfg(verus_keep_ghost)]
         proof! {
             if r {
-                let v = choose|v: Seq<u8>| #[trigger] old(self).half_in(Direction::Out).count((source.number(), label, target.number(), v)) > 0
-                    && self.edited(old(self), (source.number(), label, target.number(), v), change, Direction::Out);
+                let v = choose|v: Seq<u8>| #[trigger] old(self).half_in(Direction::Outgoing).count((source.number(), label, target.number(), v)) > 0
+                    && self.edited(old(self), (source.number(), label, target.number(), v), change, Direction::Outgoing);
                 assert(old(self).edges().count((source.number(), label, target.number(), v)) > 0);
             }
         }
@@ -1021,7 +1030,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn set_undirected_edge_value(
+    pub(crate) fn set_undirected_edge_value_inner(
         &mut self,
         a: NodeId,
         label: Label,
@@ -1079,7 +1088,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn remove_edge_carrying(
+    pub(crate) fn remove_edge_carrying(
         &mut self,
         source: NodeId,
         label: Label,
@@ -1089,7 +1098,7 @@ impl<M: Memory> Graph<M> {
         let width = self.labels.width(label);
         self.change_carrying(
             (source, label, target),
-            Direction::Out,
+            Direction::Outgoing,
             value,
             Change::Remove(width),
         )
@@ -1120,7 +1129,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn remove_undirected_edge_carrying(
+    pub(crate) fn remove_undirected_edge_carrying(
         &mut self,
         a: NodeId,
         label: Label,
@@ -1163,7 +1172,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn replace_edge_value(
+    pub(crate) fn replace_edge_value(
         &mut self,
         source: NodeId,
         label: Label,
@@ -1175,7 +1184,7 @@ impl<M: Memory> Graph<M> {
         }
         self.change_carrying(
             (source, label, target),
-            Direction::Out,
+            Direction::Outgoing,
             values.0,
             Change::Set(values.1),
         )
@@ -1208,7 +1217,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn replace_undirected_edge_value(
+    pub(crate) fn replace_undirected_edge_value(
         &mut self,
         a: NodeId,
         label: Label,
@@ -1235,7 +1244,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
             change.fits(old(self).width_of(ends.1)),
         ensures
             final(self).inv(),
@@ -1288,7 +1297,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
             old(edit.0)@.len() == old(self).width_of(ends.1).size(),
             edit.1.fits(old(self).width_of(ends.1)),
             edit.2.wide(old(self).width_of(ends.1).size() as int),
@@ -1358,7 +1367,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
         let out_left = self.settle_removed(out, (change, spot));
-        if matches!(d, Direction::Undirected) && source.index() == target.index() {
+        if matches!(d, Direction::Undirected) && source.id() == target.id() {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
@@ -1387,7 +1396,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(width));
-        let Some(spot) = into.find(&self.store, source.index(), Want::Edge(was)) else {
+        let Some(spot) = into.find(&self.store, source.id(), Want::Edge(was)) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let es = into.edges_in(&self.store, width);
@@ -1474,7 +1483,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
-            d != Direction::In,
+            d != Direction::Incoming,
             want.wide(self.labels.width_of(ends.1).size() as int),
         ensures
             match r {
@@ -1521,7 +1530,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(s), Ghost(width));
-        let found = out.find(&self.store, target.index(), want);
+        let found = out.find(&self.store, target.id(), want);
         let Some(spot) = found else {
             #[cfg(verus_keep_ghost)]
             proof! {

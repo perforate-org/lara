@@ -25,7 +25,7 @@ impl<M: Memory> Graph<M> {
                 targets(self.adjacent(a, label, direction)).contains(t)
                 && targets(self.adjacent(b, label, direction)).contains(t),
     ))]
-    pub fn common_neighbors(
+    pub(crate) fn common_neighbors_inner(
         &self,
         a: NodeId,
         b: NodeId,
@@ -274,7 +274,7 @@ fn intersect_bucket<M: Memory>(
         let met = fresh && {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(node), Ghost(width));
-            bucket.contains(store, x.index())
+            bucket.contains(store, x.id())
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -357,7 +357,7 @@ fn first_from(ys: &[NodeId], mut j: usize, x: NodeId) -> usize {
         let Some(&y) = ys.get(j) else {
             break;
         };
-        if y.index() >= x.index() {
+        if y.id() >= x.id() {
             break;
         }
         j += 1;
@@ -373,7 +373,7 @@ fn first_from(ys: &[NodeId], mut j: usize, x: NodeId) -> usize {
 ))]
 fn holds(nodes: &[NodeId], j: usize, x: NodeId) -> bool {
     match nodes.get(j) {
-        Some(&y) => y.index() == x.index(),
+        Some(&y) => y.id() == x.id(),
         None => false,
     }
 }

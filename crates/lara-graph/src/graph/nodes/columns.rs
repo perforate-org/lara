@@ -367,7 +367,7 @@ impl<M: Memory> Graph<M> {
             return Err(Error::UndeclaredColumn);
         }
         let from = match after {
-            Some(v) => u64::from(v.index()) + 1,
+            Some(v) => u64::from(v.id()) + 1,
             None => 0,
         };
         #[cfg(verus_keep_ghost)]
@@ -425,7 +425,7 @@ impl<M: Memory> Graph<M> {
             return Err(Error::WrongWidth);
         }
         let from = match after {
-            Some(v) => u64::from(v.index()) + 1,
+            Some(v) => u64::from(v.id()) + 1,
             None => 0,
         };
         let bounds = (number(low), number(high));
@@ -443,8 +443,8 @@ impl<M: Memory> Graph<M> {
             r is Err ==> v.number() >= self.nodes() && r == Err::<u64, Error>(Error::UnknownNode),
     ))]
     fn known(&self, v: NodeId) -> Result<u64, Error> {
-        let n = u64::from(v.index());
-        if n < self.node_count() {
+        let n = u64::from(v.id());
+        if n < self.node_count_inner() {
             Ok(n)
         } else {
             Err(Error::UnknownNode)

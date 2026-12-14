@@ -76,10 +76,10 @@ fn edges_and_deletion_keep_labels() {
     }
     assert_eq!(g.add_node_label(b, NodeLabel::new(5)), Ok(true));
     for i in 0..300 {
-        g.add_edge(a, label(0), b).unwrap();
+        g.add_edge_inner(a, label(0), b).unwrap();
         g.add_edge_with(b, label(1), a, &value_of(1, i, 0)).unwrap();
     }
-    g.remove_edge(a, label(0), b);
+    g.remove_edge_inner(a, label(0), b);
     g.begin_delete(b).unwrap();
     while g.delete_step(b, 64).unwrap() == Progress::Remaining {}
     // Deleted nodes lose their labels.

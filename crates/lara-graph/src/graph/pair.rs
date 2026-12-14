@@ -86,7 +86,7 @@ impl<M: Memory> Graph<M> {
         {
             return;
         }
-        let Some(record) = Record::read(&self.store, node.index()) else {
+        let Some(record) = Record::read(&self.store, node.id()) else {
             return;
         };
         #[cfg(verus_keep_ghost)]

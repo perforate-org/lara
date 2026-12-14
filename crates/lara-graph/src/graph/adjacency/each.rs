@@ -72,7 +72,7 @@ impl<M: Memory> Graph<M> {
             forall|i: int| 0 <= i < nodes@.len() ==> #[trigger] final(ends)@[i]
                 == self.adjacent_each(nodes@.take(i + 1), label, direction).len(),
     ))]
-    pub fn neighbors_each(
+    pub(crate) fn neighbors_each(
         &self,
         nodes: &[NodeId],
         label: Label,
@@ -210,7 +210,7 @@ impl<M: Memory> Graph<M> {
         ))]
         while j < end {
             if let Some(&node) = nodes.get(j) {
-                let id = u64::from(node.index());
+                let id = u64::from(node.id());
                 if id < self.store.node_count() {
                     hint = self.store.prefetch(self.store.record_at(id));
                 }

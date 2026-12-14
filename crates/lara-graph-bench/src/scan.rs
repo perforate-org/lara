@@ -5,6 +5,7 @@ use crate::{LABEL, graph, seed_hub};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use core::ops::ControlFlow;
+use lara_graph::low_level::LowLevel;
 use lara_graph::{Direction, Neighbors};
 
 /// 51 full scans of a hub's bucket, collected (ic-stable-lara `bench_l_s2_h_scn_d_1024`).
@@ -14,7 +15,7 @@ fn scan_hub(degree: u32) -> BenchResult {
     let mut out = Neighbors::new();
     bench_fn(|| {
         for _ in 0..51 {
-            g.neighbors_into(hub, LABEL, Direction::Out, &mut out);
+            LowLevel::new(&g).neighbors_into(hub, LABEL, Direction::Outgoing, &mut out);
             black_box(out.len());
         }
     })
@@ -27,7 +28,7 @@ fn visit_hub(degree: u32) -> BenchResult {
     bench_fn(|| {
         for _ in 0..51 {
             let mut count = 0u32;
-            g.visit(hub, LABEL, Direction::Out, |_| count += 1);
+            LowLevel::new(&g).visit(hub, LABEL, Direction::Outgoing, |_| count += 1);
             black_box(count);
         }
     })
@@ -41,10 +42,16 @@ fn ascend_hub(degree: u32) -> BenchResult {
     bench_fn(|| {
         for _ in 0..51 {
             let mut count = 0u32;
-            black_box(g.visit_ascending(hub, LABEL, Direction::Out, from, |_, _| {
-                count += 1;
-                ControlFlow::<()>::Continue(())
-            }));
+            black_box(LowLevel::new(&g).visit_ascending(
+                hub,
+                LABEL,
+                Direction::Outgoing,
+                from,
+                |_, _| {
+                    count += 1;
+                    ControlFlow::<()>::Continue(())
+                },
+            ));
             black_box(count);
         }
     })
@@ -89,10 +96,16 @@ fn ascending_from_60000_of_hub_65536() -> BenchResult {
     let from = leaves.get(60_000).copied().unwrap_or(hub);
     bench_fn(|| {
         let mut count = 0u32;
-        black_box(g.visit_ascending(hub, LABEL, Direction::Out, from, |_, _| {
-            count += 1;
-            ControlFlow::<()>::Continue(())
-        }));
+        black_box(LowLevel::new(&g).visit_ascending(
+            hub,
+            LABEL,
+            Direction::Outgoing,
+            from,
+            |_, _| {
+                count += 1;
+                ControlFlow::<()>::Continue(())
+            },
+        ));
         black_box(count)
     })
 }
