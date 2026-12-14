@@ -7,7 +7,7 @@
 //! value of the wrong width cannot be written through it.
 
 use super::{EdgeLabel, Value, decoded, read_into, width_of};
-use crate::edge::{Direction, Edge, NodeId, Width};
+use crate::edge::{Direction, Edge, Label, NodeId, Width};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::neighbors::Neighbors;
@@ -16,6 +16,15 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
+
+/// A core method that writes an edge's value: `(a, label, b, value)`, in the proofs' order.
+type Write<M, R> = fn(&mut Graph<M>, NodeId, Label, NodeId, &[u8]) -> Result<R, Error>;
+
+/// A core method that reads an edge's value into a buffer: `(a, label, b, out)`.
+type Read<M> = fn(&Graph<M>, NodeId, Label, NodeId, &mut [u8]) -> Result<bool, Error>;
+
+/// A top-layer method that says whether an edge is there: `(a, b, label)`.
+type Exists<M, V> = fn(&Graph<M>, NodeId, NodeId, EdgeLabel<V>) -> bool;
 
 impl NodeId {
     /// The node's number, as an index: nodes are numbered from 0 in the order they were added.
@@ -135,10 +144,6 @@ impl<M: Memory> Graph<M> {
     /// [`Error::WrongWidth`] when `label`'s values were written as another type, or `V` is wider
     /// than [`crate::MAX_WIDTH`]; [`Error::LabelInUse`] when edges of `label` were added without
     /// values; and [`Self::add_edge`]'s errors.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "a value is taken as petgraph takes a weight"
-    )]
     pub fn add_edge_with_value<V: Value>(
         &mut self,
         a: NodeId,
@@ -146,8 +151,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<(), Error> {
-        self.typed(label)?;
-        self.add_edge_with(a, label.label(), b, value.to_bytes().as_ref())
+        self.write(a, b, label, value, Self::add_edge_with)
     }
 
     /// Adds an undirected edge between `a` and `b` carrying `value`.
@@ -155,10 +159,6 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::add_edge_with_value`].
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "a value is taken as petgraph takes a weight"
-    )]
     pub fn add_undirected_edge_with_value<V: Value>(
         &mut self,
         a: NodeId,
@@ -166,8 +166,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<(), Error> {
-        self.typed(label)?;
-        self.add_undirected_edge_with(a, label.label(), b, value.to_bytes().as_ref())
+        self.write(a, b, label, value, Self::add_undirected_edge_with)
     }
 
     /// Adds each `(a, b, label)` edge in order, adding nodes first as `petgraph` does: as many as
@@ -340,10 +339,7 @@ impl<M: Memory> Graph<M> {
         b: NodeId,
         label: EdgeLabel<V>,
     ) -> Result<Option<V>, Error> {
-        if self.unwritten(label, || self.contains_edge(a, b, label))? {
-            return Ok(None);
-        }
-        read_into(|out| self.edge_value_inner(a, label.label(), b, out))
+        self.read(a, b, label, Self::contains_edge, Self::edge_value_inner)
     }
 
     /// The value of an undirected edge between `a` and `b`, if there is one.
@@ -357,10 +353,13 @@ impl<M: Memory> Graph<M> {
         b: NodeId,
         label: EdgeLabel<V>,
     ) -> Result<Option<V>, Error> {
-        if self.unwritten(label, || self.contains_undirected_edge(a, b, label))? {
-            return Ok(None);
-        }
-        read_into(|out| self.undirected_edge_value_inner(a, label.label(), b, out))
+        self.read(
+            a,
+            b,
+            label,
+            Self::contains_undirected_edge,
+            Self::undirected_edge_value_inner,
+        )
     }
 
     /// Sets the value of an edge from `a` to `b` (the first found, where there are several), at
@@ -369,10 +368,6 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::add_edge_with_value`] for a value of the wrong type.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "a value is taken as petgraph takes a weight"
-    )]
     pub fn set_edge_value<V: Value>(
         &mut self,
         a: NodeId,
@@ -380,8 +375,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<bool, Error> {
-        self.typed(label)?;
-        self.set_edge_value_inner(a, label.label(), b, value.to_bytes().as_ref())
+        self.write(a, b, label, value, Self::set_edge_value_inner)
     }
 
     /// Sets the value of an undirected edge between `a` and `b`, at both of its ends, returning
@@ -390,10 +384,6 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::set_edge_value`].
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "a value is taken as petgraph takes a weight"
-    )]
     pub fn set_undirected_edge_value<V: Value>(
         &mut self,
         a: NodeId,
@@ -401,8 +391,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<bool, Error> {
-        self.typed(label)?;
-        self.set_undirected_edge_value_inner(a, label.label(), b, value.to_bytes().as_ref())
+        self.write(a, b, label, value, Self::set_undirected_edge_value_inner)
     }
 
     /// The nodes at the other end of `a`'s edges of `label` in `direction`, each with its edge's
@@ -420,6 +409,40 @@ impl<M: Memory> Graph<M> {
             }
         });
         found.into_iter()
+    }
+
+    /// Writes `value` through `core` once `label`'s values are `V`'s width: what
+    /// [`Self::add_edge_with_value`], [`Self::set_edge_value`] and their undirected twins share.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a value is taken as petgraph takes a weight"
+    )]
+    fn write<V: Value, R>(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        value: V,
+        core: Write<M, R>,
+    ) -> Result<R, Error> {
+        self.typed(label)?;
+        core(self, a, label.label(), b, value.to_bytes().as_ref())
+    }
+
+    /// Reads the value of the edge between `a` and `b` that `exists` and `core` find: what
+    /// [`Self::edge_value`] and [`Self::undirected_edge_value`] share.
+    fn read<V: Value>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        exists: Exists<M, V>,
+        core: Read<M>,
+    ) -> Result<Option<V>, Error> {
+        if self.unwritten(label, || exists(self, a, b, label))? {
+            return Ok(None);
+        }
+        read_into(|out| core(self, a, label.label(), b, out))
     }
 
     /// Makes `label`'s values `V`'s width: declares it at the first value written, and fails

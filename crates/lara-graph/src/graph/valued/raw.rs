@@ -2,8 +2,9 @@
 //! closures, batches of [`Edge`]s, and deleting a node in steps.
 //!
 //! [`Raw::new`] lends a graph to read through and [`RawMut::new`] to write through. Everything
-//! here is also reachable through the typed methods on [`Graph`] but for its speed or its control: a canister that must stay under the IC's instruction limit deletes a
-//! node in steps, and a traversal that reads millions of buckets reuses one buffer.
+//! here is also reachable through the typed methods on [`Graph`] but for its speed or its control:
+//! a canister that must stay under the IC's instruction limit deletes a node in steps, and a
+//! traversal that reads millions of buckets reuses one buffer.
 //!
 //! A value here is the bytes its label's [`Width`] says, which [`RawMut::declare_width`] fixes;
 //! [`Graph`]'s typed methods fix it from the label's type at the first value written.
@@ -20,6 +21,25 @@ use core::ops::ControlFlow;
 pub use crate::edge::{Edge, Width};
 pub use crate::graph::LabelEdges;
 pub use crate::node::{NodeState, Progress};
+
+/// Writes `RawMut::add_edge_among` and `RawMut::add_undirected_edge_among`, which call the core
+/// method of their own name and are the same otherwise: written out twice, the pair reads as a
+/// copy to the gate's duplication check.
+macro_rules! among {
+    ($($(#[$doc:meta])* $name:ident;)*) => {$(
+        $(#[$doc])*
+        pub fn $name<V>(
+            &mut self,
+            a: NodeId,
+            b: NodeId,
+            label: EdgeLabel<V>,
+            value: &[u8],
+            out: &mut Vec<u8>,
+        ) -> Result<usize, Error> {
+            self.graph.$name(a, label.label(), b, value, out)
+        }
+    )*};
+}
 
 /// A graph lent to read through its lower layer ([`Raw::new`]).
 #[derive(Debug)]
@@ -331,43 +351,25 @@ impl<'g, M: Memory> RawMut<'g, M> {
             .add_undirected_edge_with(a, label.label(), b, value)
     }
 
-    /// Adds an edge from `a` to `b` carrying `value`, as [`Self::add_edge_with`] does, and
-    /// appends the values of the edges of `label` from `a` to `b` there were before to `out`,
-    /// returning how many: [`Raw::edges_between`] and the add in one step, which finds both
-    /// ends once. `out` is as it was when it fails.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_edge_with`].
-    pub fn add_edge_among<V>(
-        &mut self,
-        a: NodeId,
-        b: NodeId,
-        label: EdgeLabel<V>,
-        value: &[u8],
-        out: &mut Vec<u8>,
-    ) -> Result<usize, Error> {
-        self.graph.add_edge_among(a, label.label(), b, value, out)
-    }
-
-    /// Adds an undirected edge between `a` and `b` carrying `value`, as
-    /// [`Self::add_undirected_edge_with`] does, and appends the values of the undirected edges of
-    /// `label` between them there were before to `out`, returning how many, as
-    /// [`Self::add_edge_among`] does for a directed edge.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_edge_with`].
-    pub fn add_undirected_edge_among<V>(
-        &mut self,
-        a: NodeId,
-        b: NodeId,
-        label: EdgeLabel<V>,
-        value: &[u8],
-        out: &mut Vec<u8>,
-    ) -> Result<usize, Error> {
-        self.graph
-            .add_undirected_edge_among(a, label.label(), b, value, out)
+    among! {
+        /// Adds an edge from `a` to `b` carrying `value`, as [`Self::add_edge_with`] does, and
+        /// appends the values of the edges of `label` from `a` to `b` there were before to
+        /// `out`, returning how many: [`Raw::edges_between`] and the add in one step, which
+        /// finds both ends once. `out` is as it was when it fails.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::add_edge_with`].
+        add_edge_among;
+        /// Adds an undirected edge between `a` and `b` carrying `value`, as
+        /// [`Self::add_undirected_edge_with`] does, and appends the values of the undirected
+        /// edges of `label` between them there were before to `out`, returning how many, as
+        /// [`Self::add_edge_among`] does for a directed edge.
+        ///
+        /// # Errors
+        ///
+        /// As [`Self::add_edge_with`].
+        add_undirected_edge_among;
     }
 
     /// Adds `edges` in order, each as [`Self::add_edge_with`] adds one, or with a value of zeros
