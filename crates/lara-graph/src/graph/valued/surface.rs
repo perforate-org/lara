@@ -18,13 +18,13 @@ use core::fmt;
 use core::ops::Range;
 
 /// A core method that writes an edge's value: `(a, label, b, value)`, in the proofs' order.
-type Write<M, R> = fn(&mut Graph<M>, NodeId, Label, NodeId, &[u8]) -> Result<R, Error>;
+type Write<G, R> = fn(&mut G, NodeId, Label, NodeId, &[u8]) -> Result<R, Error>;
 
 /// A core method that reads an edge's value into a buffer: `(a, label, b, out)`.
-type Read<M> = fn(&Graph<M>, NodeId, Label, NodeId, &mut [u8]) -> Result<bool, Error>;
+type Read<G> = fn(&G, NodeId, Label, NodeId, &mut [u8]) -> Result<bool, Error>;
 
 /// A top-layer method that says whether an edge is there: `(a, b, label)`.
-type Exists<M, V> = fn(&Graph<M>, NodeId, NodeId, EdgeLabel<V>) -> bool;
+type Exists<G, V> = fn(&G, NodeId, NodeId, EdgeLabel<V>) -> bool;
 
 impl NodeId {
     /// The node's number, as an index: nodes are numbered from 0 in the order they were added.
@@ -423,7 +423,7 @@ impl<M: Memory> Graph<M> {
         b: NodeId,
         label: EdgeLabel<V>,
         value: V,
-        core: Write<M, R>,
+        core: Write<Self, R>,
     ) -> Result<R, Error> {
         self.typed(label)?;
         core(self, a, label.label(), b, value.to_bytes().as_ref())
@@ -436,8 +436,8 @@ impl<M: Memory> Graph<M> {
         a: NodeId,
         b: NodeId,
         label: EdgeLabel<V>,
-        exists: Exists<M, V>,
-        core: Read<M>,
+        exists: Exists<Self, V>,
+        core: Read<Self>,
     ) -> Result<Option<V>, Error> {
         if self.unwritten(label, || exists(self, a, b, label))? {
             return Ok(None);
