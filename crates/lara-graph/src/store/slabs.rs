@@ -42,7 +42,7 @@ mod sweep;
 mod whole;
 
 use fronts::Fronts;
-use whole::{Change, Whole};
+use whole::{Change, Seen, Whole};
 
 /// How many extents the slabs free before they look at their classes for a sweep again: the
 /// look costs a few instructions a class, and the memory may be about to grow at each write.
@@ -445,6 +445,9 @@ pub(crate) struct Slabs {
     whole_pages: [u32; 14],
     /// The free extents on each page.
     whole: Whole,
+    /// How many of each class's free extents `whole` has counted. It only decides how much of
+    /// a free list a sweep orders.
+    seen: [Seen; 14],
     /// How many extents were freed since the classes were last looked at for a sweep.
     freed: u32,
     /// Each class's free list, in order.
@@ -877,6 +880,7 @@ impl Slabs {
             frees: [0; 14],
             whole_pages: [0; 14],
             whole: Whole::new(),
+            seen: [Seen::All; 14],
             freed: 0,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             lists: erased!(Ghost),
@@ -1764,6 +1768,7 @@ impl Slabs {
             frees: [0; 14],
             whole_pages: [0; 14],
             whole: Whole::new(),
+            seen: [Seen::Some; 14],
             freed: 0,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             lists: erased!(Ghost),

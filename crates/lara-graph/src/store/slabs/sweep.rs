@@ -2,13 +2,19 @@
 //! a class no longer needs serve others.
 //!
 //! A class's free list does not say which page an extent is on, so a sweep takes the whole list,
-//! orders it by offset ([`sort`]), and gives back each page whose extents then follow one
-//! another from the first; the rest go back on the list. A sweep costs time in the length of the
-//! list, so the slabs sweep only before the memory would grow, and only a class whose pages with
-//! all their extents free, as counted in memory ([`super::whole`]), hold at least a [`SHARE`]th
-//! of its free extents: every extent a sweep reads then pays for itself in bytes given back. A
-//! class whose free extents are scattered over pages that are all partly in use, as after many
-//! extents moved to larger classes, is never swept, rather than read and sorted in vain at
+//! orders extents of it by offset ([`sort_first`]), and gives back each page whose extents then
+//! follow one another from the first; the rest go back on the list. It orders only the extents
+//! on the pages the counts in memory ([`super::whole`]) show whole, which it moves to the front
+//! of what it takes as it takes them: ordering costs more than taking and putting back, and the
+//! other extents are on no page a sweep gives back. Until the counts have seen all of a class's
+//! free extents ([`Seen`]), a page may be whole without its count showing it, and a sweep orders
+//! all it takes.
+//!
+//! A sweep costs time in the length of the list, so the slabs sweep only before the memory would
+//! grow, and only a class whose pages with all their extents free, as counted, hold at least a
+//! [`SHARE`]th of its free extents: every extent a sweep reads then pays for itself in bytes
+//! given back. A class whose free extents are scattered over pages that are all partly in use,
+//! as after many extents moved to larger classes, is never swept, rather than read in vain at
 //! each doubling of its list.
 //!
 //! A class whose extents do not tile a page gives a page back with the bytes at its front, and
@@ -20,11 +26,12 @@ use super::super::bytes::Bytes;
 use super::super::header::{FIELDS, field};
 use super::super::header::{Header, PAGE};
 use super::super::pages::{PageId, Pages};
-use super::super::sort::sort;
+use super::super::sort::{sort, sort_first, swap};
 #[cfg(verus_keep_ghost)]
 use super::super::span::Span;
 #[cfg(verus_keep_ghost)]
 use super::fronts::front_of;
+use super::whole::Seen;
 use super::{Class, SLAB_CLASSES, Slabs};
 #[cfg(verus_keep_ghost)]
 use super::{extent_of, lemma_page_divides, lemma_sizes_rise, size_of};
@@ -180,8 +187,10 @@ impl Slabs {
         }
     }
 
-    /// Gives back to `pages` every page of `class` all of whose extents are free: takes the
-    /// class's whole free list, orders it, and puts back the extents of the other pages.
+    /// Gives back to `pages` every page of `class` all of whose extents are free that the
+    /// counts show so, or every one while they have not seen all of the class's free extents:
+    /// takes the class's whole free list, orders the extents on those pages, and puts back the
+    /// extents of the other pages.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).wf(old(header)),
@@ -194,6 +203,10 @@ impl Slabs {
             swept_but(final(header), old(header), class.id()),
             final(pages).spare() >= old(pages).spare(),
     ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
     fn sweep<M: Memory>(
         &mut self,
         bytes: &mut Bytes<M>,
@@ -202,13 +215,16 @@ impl Slabs {
         class: Class,
     ) {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(held)))]
-        let mut taken = self.take_all(bytes, header, pages, class);
+        let (mut taken, whole) = self.take_all(bytes, header, pages, class);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost listed = taken@;
             let ghost mid = *header;
         }
-        sort(&mut taken);
+        match self.seen[usize::from(class.0)] {
+            Seen::All => sort_first(&mut taken, whole),
+            Seen::Some => sort(&mut taken),
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
             reveal(holds_from);
@@ -222,6 +238,8 @@ impl Slabs {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(held));
         self.put_back(bytes, header, pages, class, &taken);
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(*header)))]
+        self.end_sweep(class, &taken, whole);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|f: int| 3 <= f < FIELDS && f != field::SLAB_HEADS + class.id() && f != field::SLAB_PAGES + class.id()
@@ -231,7 +249,49 @@ impl Slabs {
         }
     }
 
-    /// Takes every extent on `class`'s free list, handing out their tokens by offset.
+    /// Takes the marks of a sweep of `class` off the pages of the first `whole` extents of
+    /// `taken`, the ones it marked, and has the counts as having seen all of the class's free
+    /// extents: the sweep took each one, and freed the ones it kept.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(header): Ghost<Header>
+        requires
+            old(self).wf(&header),
+            class.slab(),
+        ensures
+            final(self).wf(&header),
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    fn end_sweep(&mut self, class: Class, taken: &[u64], whole: usize) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = *self;
+        }
+        let mut i: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.heads == was.heads,
+                self.bumps == was.bumps,
+                self.lists@ == was.lists@,
+                self.free@ == was.free@,
+                self.carved@ == was.carved@,
+                self.fronts == was.fronts,
+            decreases taken@.len() - i,
+        ))]
+        while i < whole && i < taken.len() {
+            self.whole.unmark(taken[i]);
+            i += 1;
+        }
+        self.seen[usize::from(class.0)] = Seen::All;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_counted(&was, &header);
+        }
+    }
+
+    /// Takes every extent on `class`'s free list, handing out their tokens by offset: the ones
+    /// on pages the counts show whole first, and how many those are.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> held: Tracked<Map<u64, Span>>
         requires
             old(self).wf(old(header)),
@@ -243,9 +303,10 @@ impl Slabs {
             final(pages).wf(final(header), final(bytes)),
             swept_but(final(header), old(header), class.id()),
             final(pages).spare() == old(pages).spare(),
-            r@.no_duplicates(),
-            forall|i: int| 0 <= i < r@.len() ==> #[trigger] held@.contains_key(r@[i])
-                && extent_of(held@[r@[i]], r@[i], class.id(), old(header).id()),
+            r.0@.no_duplicates(),
+            forall|i: int| 0 <= i < r.0@.len() ==> #[trigger] held@.contains_key(r.0@[i])
+                && extent_of(held@[r.0@[i]], r.0@[i], class.id(), old(header).id()),
+            r.1 <= r.0@.len(),
     ))]
     #[expect(
         clippy::indexing_slicing,
@@ -261,9 +322,11 @@ impl Slabs {
         header: &mut Header,
         pages: &mut Pages,
         class: Class,
-    ) -> Vec<u64> {
+    ) -> (Vec<u64>, usize) {
         let c = usize::from(class.0);
+        let size = class.bytes();
         let mut taken: Vec<u64> = Vec::new();
+        let mut whole: usize = 0;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost h0 = *header;
@@ -284,6 +347,8 @@ impl Slabs {
                 taken@.no_duplicates(),
                 forall|i: int| 0 <= i < taken@.len() ==> #[trigger] held.contains_key(taken@[i])
                     && extent_of(held[taken@[i]], taken@[i], c as int, h0.id()),
+                size == size_of(c as int),
+                whole <= taken@.len(),
             decreases self.lists@[c as int].len(),
         ))]
         while self.heads[c] != 0 {
@@ -291,6 +356,12 @@ impl Slabs {
             proof_decl! {
                 let ghost mid = *header;
                 let ghost mid_bytes = *bytes;
+                let ghost was = *self;
+            }
+            let seen = self.whole.swept(self.heads[c], size);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_counted(&was, header);
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(extent)))]
             let at = self.pop(bytes, header, class);
@@ -329,10 +400,28 @@ impl Slabs {
                     }
                 }
             }
+            if seen {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost pushed = taken@;
+                }
+                let last = taken.len() - 1;
+                swap(&mut taken, whole, last);
+                whole += 1;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|i: int| 0 <= i < taken@.len() implies #[trigger] held.contains_key(taken@[i])
+                        && extent_of(held[taken@[i]], taken@[i], c as int, h0.id()) by {
+                        assert(pushed.contains(taken@[i]));
+                        let j = choose|j: int| 0 <= j < pushed.len() && pushed[j] == taken@[i];
+                        assert(held.contains_key(pushed[j]));
+                    }
+                }
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(held));
-        taken
+        (taken, whole)
     }
 
     /// Gives `pages` each page whose extents of `class` follow one another in `taken`, all of
