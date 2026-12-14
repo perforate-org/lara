@@ -5,6 +5,7 @@
 use crate::{Bench, graph, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
+use lara_graph::raw::Raw;
 use lara_graph::{Direction, EdgeLabel, NodeId};
 
 const NODES: u32 = 1024;
@@ -32,7 +33,7 @@ fn by_labels(labels: u16) -> BenchResult {
         let mut count = 0u32;
         for &v in &all {
             for label in g.edge_labels(v, Direction::Outgoing) {
-                g.raw().visit(v, label, Direction::Outgoing, |_| count += 1);
+                Raw::new(&g).visit(v, label, Direction::Outgoing, |_| count += 1);
             }
         }
         black_box(count);
@@ -46,7 +47,7 @@ fn by_walk(labels: u16) -> BenchResult {
         let mut count = 0u32;
         let mut found = Vec::new();
         for &v in &all {
-            g.raw().label_edges(v, Direction::Outgoing, &mut found);
+            Raw::new(&g).label_edges(v, Direction::Outgoing, &mut found);
             for edges in &found {
                 edges.visit(|_| count += 1);
             }

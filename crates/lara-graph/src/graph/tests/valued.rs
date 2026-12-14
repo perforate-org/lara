@@ -1,6 +1,7 @@
 //! Values of a type through a typed label: written, read, set and visited as that type.
 
 use super::*;
+use crate::raw::Raw;
 use crate::{EdgeLabel, Value};
 
 /// A graph of `n` nodes with nothing declared.
@@ -56,8 +57,7 @@ fn values_are_set_and_visited_as_their_type() {
         Some(5.0)
     );
     let mut sum = 0.0;
-    g.raw()
-        .visit_valued(n[3], weight, Direction::Undirected, |_, w| sum += w);
+    Raw::new(&g).visit_valued(n[3], weight, Direction::Undirected, |_, w| sum += w);
     assert!((sum - 5.0).abs() < f64::EPSILON);
 }
 

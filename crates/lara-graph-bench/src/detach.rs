@@ -6,14 +6,14 @@ use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use lara_graph::NodeId;
 use lara_graph::raw::Progress;
+use lara_graph::raw::RawMut;
 
 /// Deletes `v`, removing its edges in steps of `step` until it is gone.
 fn delete(g: &mut Bench, v: NodeId, step: u32) {
-    g.raw_mut()
+    RawMut::new(g)
         .begin_delete(v)
         .unwrap_or_else(|e| panic!("delete: {e}"));
-    while g
-        .raw_mut()
+    while RawMut::new(g)
         .delete_step(v, step)
         .unwrap_or_else(|e| panic!("step: {e}"))
         == Progress::Remaining

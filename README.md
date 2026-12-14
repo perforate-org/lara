@@ -73,7 +73,7 @@ The crate root is the graph. Two modules hold the rest:
 
 - `memory`: the `Memory` trait and the memories a graph runs on (`HeapMemory`, `FileMemory`,
   `MmapMemory`);
-- `raw`: the store's own calls, reached by `graph.raw()` and `graph.raw_mut()`: closures over
+- `raw`: the store's own calls, reached by `Raw::new(&graph)` and `RawMut::new(&mut graph)`: closures over
   each neighbour without collecting them (`visit`, `visit_ascending` to page through a hub from
   any node on, `neighbors_each` for many nodes in one call), edge and property values as bytes,
   batches with values, and deleting a node step by step.
@@ -88,7 +88,7 @@ writes a file in place, which is not crash-safe; the `mmap` feature adds
 Enable the `ic-stable-structures` feature and open the graph with `init` on a memory from a
 `MemoryManager`. `init` formats an empty memory and reopens a graph written before an upgrade,
 so one call serves `#[init]` and `#[post_upgrade]`; a memory that holds something else is refused,
-not overwritten. Call `graph.raw_mut().sync()` in `#[pre_upgrade]` so that the next
+not overwritten. Call `RawMut::new(&mut graph).sync()` in `#[pre_upgrade]` so that the next
 `edge_count` need not count.
 
 ```rust,ignore
@@ -123,7 +123,7 @@ faster than adding the same edges one by one. Batches of edges with values are i
 ## Deleting nodes
 
 `remove_node` deletes a node and its edges. For a node too large to delete in one call,
-`raw_mut().begin_delete` marks it (it takes no new edges) and `raw_mut().delete_step` removes a
+`RawMut::begin_delete` marks it (it takes no new edges) and `RawMut::delete_step` removes a
 bounded number of its edges per call until it is deleted.
 
 ## Where things are written down

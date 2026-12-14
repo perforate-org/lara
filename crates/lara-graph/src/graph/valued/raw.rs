@@ -1,9 +1,8 @@
 //! The graph's lower layer: values as bytes, the fast paths that reuse buffers or take
 //! closures, batches of [`Edge`]s, and deleting a node in steps.
 //!
-//! [`Graph::raw`] lends a [`Raw`] to read through and [`Graph::raw_mut`] a [`RawMut`] to write
-//! through. Everything here is also reachable through the typed methods on [`Graph`] but for its
-//! speed or its control: a canister that must stay under the IC's instruction limit deletes a
+//! [`Raw::new`] lends a graph to read through and [`RawMut::new`] to write through. Everything
+//! here is also reachable through the typed methods on [`Graph`] but for its speed or its control: a canister that must stay under the IC's instruction limit deletes a
 //! node in steps, and a traversal that reads millions of buckets reuses one buffer.
 //!
 //! A value here is the bytes its label's [`Width`] says, which [`RawMut::declare_width`] fixes;
@@ -25,13 +24,13 @@ pub use crate::edge::{Edge, Width};
 pub use crate::graph::LabelEdges;
 pub use crate::node::{NodeState, Progress};
 
-/// A graph lent to read through its lower layer ([`Graph::raw`]).
+/// A graph lent to read through its lower layer ([`Raw::new`]).
 #[derive(Debug)]
 pub struct Raw<'g, M: Memory> {
     graph: &'g Graph<M>,
 }
 
-/// A graph lent to write through its lower layer ([`Graph::raw_mut`]).
+/// A graph lent to write through its lower layer ([`RawMut::new`]).
 #[derive(Debug)]
 pub struct RawMut<'g, M: Memory> {
     graph: &'g mut Graph<M>,
@@ -45,22 +44,14 @@ impl<M: Memory> Clone for Raw<'_, M> {
 
 impl<M: Memory> Copy for Raw<'_, M> {}
 
-impl<M: Memory> Graph<M> {
-    /// The graph's lower layer, to read: values as bytes, reads into reused buffers, reads by
-    /// closure.
-    #[must_use]
-    pub const fn raw(&self) -> Raw<'_, M> {
-        Raw { graph: self }
-    }
-
-    /// The graph's lower layer, to write: values as bytes, batches, deleting in steps.
-    #[must_use]
-    pub const fn raw_mut(&mut self) -> RawMut<'_, M> {
-        RawMut { graph: self }
-    }
-}
-
 impl<'g, M: Memory> Raw<'g, M> {
+    /// Lends `graph` to read through its lower layer: values as bytes, reads into reused
+    /// buffers, reads by closure.
+    #[must_use]
+    pub const fn new(graph: &'g Graph<M>) -> Self {
+        Self { graph }
+    }
+
     /// The memory the graph lives in, to read: its size, say.
     #[must_use]
     pub const fn memory(self) -> &'g M {
@@ -356,7 +347,14 @@ impl<'g, M: Memory> Raw<'g, M> {
     }
 }
 
-impl<M: Memory> RawMut<'_, M> {
+impl<'g, M: Memory> RawMut<'g, M> {
+    /// Lends `graph` to write through its lower layer: values as bytes, batches, deleting in
+    /// steps.
+    #[must_use]
+    pub const fn new(graph: &'g mut Graph<M>) -> Self {
+        Self { graph }
+    }
+
     /// Writes the count of the edges back to the memory, so that a graph opened from it knows
     /// the count without walking every node. [`Graph::into_memory`] and [`Graph::save`] do so
     /// too; a graph kept in a memory it does not give back, such as a canister's stable memory,
