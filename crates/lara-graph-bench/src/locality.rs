@@ -13,7 +13,7 @@ use core::hint::black_box;
 use ic_stable_structures::DefaultMemoryImpl;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager};
 use lara_graph::memory::Memory;
-use lara_graph::raw::Raw;
+use lara_graph::raw::RawExt;
 use lara_graph::{Direction, EdgeLabel, NodeId};
 
 /// Two hops from the hub, in `layout`.
@@ -88,7 +88,7 @@ fn read_8_bytes_1024_other_bucket() -> BenchResult {
 /// Reads each satellite's node record.
 #[bench(raw)]
 fn node_state_1024() -> BenchResult {
-    per_satellite(|g, s| Raw::new(g).node_state(s).unwrap_or_else(|e| panic!("{e}")))
+    per_satellite(|g, s| g.raw().node_state(s).unwrap_or_else(|e| panic!("{e}")))
 }
 
 /// Reads each satellite's record and its out bucket's count (no targets).
