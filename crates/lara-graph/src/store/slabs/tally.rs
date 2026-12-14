@@ -550,7 +550,7 @@ pub(crate) proof fn lemma_tally_gone(
         now.same_but(&counts, p),
         now.count(p) == 0,
         !now.fronted(p),
-        forall|k: int, q: u64| fronts.holds(k, q) && !(k == c && q == p * PAGE) ==> #[trigger] left.holds(k, q),
+        forall|k: int, q: u64| 0 <= k < SLAB_CLASSES && fronts.holds(k, q) && !(k == c && q == p * PAGE) ==> #[trigger] left.holds(k, q),
     ensures
         tallied(after, seen, now, left),
 {
@@ -597,6 +597,53 @@ pub(crate) proof fn lemma_tally_gone(
                 PAGE == 4096,
         ;
         assert(fronts.holds(counts.class(q), (q * PAGE) as u64));
+    }
+}
+
+/// Entries that count nothing agree with lists that hold nothing.
+pub(crate) proof fn lemma_tally_empty(lists: Seq<Seq<u64>>, seen: Seq<Seen>, counts: Counts, fronts: Fronts)
+    requires
+        counts.wf(),
+        forall|p: int| #[trigger] counts.entry(p) == 0,
+        forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] lists[c] == Seq::<u64>::empty(),
+    ensures
+        tallied(lists, seen, counts, fronts),
+{
+    reveal(tallied);
+    broadcast use vstd::set::group_set_lemmas;
+    assert forall|p: int| #![trigger counts.entry(p)] 0 <= p < 0x1_0000_0000 && all(seen, counts.class(p))
+        implies held_on(lists[counts.class(p)], counts.class(p), p).len() == counts.count(p) by {
+        let list = lists[counts.class(p)];
+        list.to_set_ensures();
+        assert(held_on(list, counts.class(p), p) =~= Set::<u64>::empty());
+    }
+}
+
+/// Entries that say what others do agree with what those agree with.
+pub(crate) proof fn lemma_tally_same(lists: Seq<Seq<u64>>, seen: Seq<Seen>, counts: Counts, now: Counts, fronts: Fronts)
+    requires
+        tallied(lists, seen, counts, fronts),
+        now.wf(),
+        forall|p: int| #[trigger] now.entry(p) == counts.entry(p),
+    ensures
+        tallied(lists, seen, now, fronts),
+{
+    reveal(tallied);
+    assert forall|p: int| #![trigger now.entry(p)] 0 <= p < 0x1_0000_0000 && all(seen, now.class(p)) implies held_on(
+        lists[now.class(p)],
+        now.class(p),
+        p,
+    ).len() == now.count(p) by {
+        assert(now.entry(p) == counts.entry(p));
+    }
+    assert forall|c: int, o: u64|
+        #![trigger lists[c].contains(o)]
+        all(seen, c) && lists[c].contains(o) && slot(c, o) && tracked(o) implies now.class(page_of(o)) == c by {
+        assert(now.entry(page_of(o)) == counts.entry(page_of(o)));
+    }
+    assert forall|p: int| #![trigger now.entry(p)] 0 <= p < 0x1_0000_0000 && now.fronted(p) implies 0 <= now.class(p)
+        < SLAB_CLASSES && fronts.holds(now.class(p), (p * PAGE) as u64) by {
+        assert(now.entry(p) == counts.entry(p));
     }
 }
 
