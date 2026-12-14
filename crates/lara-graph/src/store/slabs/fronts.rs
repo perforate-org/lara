@@ -3,9 +3,9 @@
 //! Such a class carves its extents after the first `PAGE % size` bytes of a page, at least 16,
 //! and those bytes link the class's pages into a list: the first eight hold the page before (its
 //! offset, 0 for none) and the next eight the page after, and header field `SLAB_PAGES + c` the
-//! first. A page joins the list when the class takes it and leaves when a sweep gives it back,
-//! with its front bytes: what a sweep needs to join the page's token again, and a checked open
-//! finds them by the list.
+//! first. A page joins the list when the class takes it and leaves when the slabs give it back,
+//! all its extents free, with its front bytes: what they need to join the page's token again, and
+//! a checked open finds them by the list.
 
 use super::super::bytes::Bytes;
 use super::super::claims::Claims;
@@ -16,7 +16,7 @@ use super::super::le::{lemma_u64, u64_bytes, u64_of};
 use super::super::span::{Span, lemma_written_inside, lemma_written_outside};
 use super::{Class, SLAB_CLASSES};
 #[cfg(verus_keep_ghost)]
-use super::{checking, lemma_page_divides, link, next_of, size_of};
+use super::{checking, lemma_page_divides, lemma_prepended_has, link, next_of, size_of};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -102,6 +102,22 @@ impl Fronts {
         self.lists@[c].contains(page)
     }
 
+    /// Whether the classes other than `c` have the pages they have in `before`.
+    #[verifier::opaque]
+    pub(crate) closed spec fn others(&self, before: &Fronts, c: int) -> bool {
+        forall|k: int, q: u64| k != c ==> #[trigger] self.holds(k, q) == before.holds(k, q)
+    }
+
+    /// What [`Self::others`] says.
+    pub(crate) proof fn lemma_others_hold(&self, before: &Fronts, c: int)
+        requires
+            self.others(before, c),
+        ensures
+            forall|k: int, q: u64| k != c ==> #[trigger] self.holds(k, q) == before.holds(k, q),
+    {
+        reveal(Fronts::others);
+    }
+
     /// The fronts stay well formed under a header whose pages' fields are the same.
     pub(crate) proof fn lemma_keeps(&self, a: &Header, b: &Header)
         requires
@@ -135,6 +151,115 @@ impl Fronts {
         assert(self.entry_wf(header.id(), c, list, i));
     }
 
+    /// Where `page` is on class `c`'s list: its entry and those beside it are well formed and
+    /// are other pages, and the header names the first of the list.
+    #[verifier::spinoff_prover]
+    proof fn lemma_at(&self, header: &Header, c: int, page: u64) -> (i: int)
+        requires
+            self.wf(header),
+            0 <= c < SLAB_CLASSES,
+            self.holds(c, page),
+        ensures
+            0 <= i < self.lists@[c].len(),
+            self.lists@[c][i] == page,
+            self.entry_wf(header.id(), c, self.lists@[c], i),
+            i > 0 ==> self.entry_wf(header.id(), c, self.lists@[c], i - 1) && self.lists@[c][i - 1] != page,
+            i + 1 < self.lists@[c].len() ==> {
+                &&& self.entry_wf(header.id(), c, self.lists@[c], i + 1)
+                &&& self.lists@[c][i + 1] != page
+                &&& i > 0 ==> self.lists@[c][i + 1] != self.lists@[c][i - 1]
+            },
+            header.value(field::SLAB_PAGES + c) == self.lists@[c][0],
+            front_of(c) > 0,
+    {
+        assert(self.class_wf(header, c));
+        let list = self.lists@[c];
+        let i = choose|i: int| 0 <= i < list.len() && list[i] == page;
+        assert(self.entry_wf(header.id(), c, list, i));
+        if i > 0 {
+            assert(self.entry_wf(header.id(), c, list, i - 1));
+        }
+        if i + 1 < list.len() {
+            assert(self.entry_wf(header.id(), c, list, i + 1));
+        }
+        i
+    }
+
+    /// After entry `i` of class `c`'s list left it, as [`Self::lemma_unlinked`] has it, with
+    /// the header naming the list's first page and nothing else changed, the fronts are well
+    /// formed, the class has the pages it had but that one, and the others theirs.
+    #[verifier::spinoff_prover]
+    proof fn lemma_left(&self, before: &Fronts, mid: &Header, header: &Header, c: int, i: int)
+        requires
+            before.wf(mid),
+            0 <= c < SLAB_CLASSES,
+            0 <= i < before.lists@[c].len(),
+            header.id() == mid.id(),
+            self.lists@ == before.lists@.update(c, before.lists@[c].remove(i)),
+            forall|key: (int, u64)|
+                key.0 != c || (key.1 != before.lists@[c][i] && key.1 != back_of(before.lists@[c], i) && key.1 != next_of(
+                    before.lists@[c],
+                    i,
+                )) ==> {
+                    &&& #[trigger] self.tokens@.contains_key(key) == before.tokens@.contains_key(key)
+                    &&& self.tokens@.contains_key(key) ==> self.tokens@[key] == before.tokens@[key]
+                },
+            i > 0 ==> {
+                let p = before.lists@[c][i - 1];
+                &&& self.tokens@.contains_key((c, p))
+                &&& self.tokens@[(c, p)].id() == before.tokens@[(c, p)].id()
+                &&& self.tokens@[(c, p)].start() == before.tokens@[(c, p)].start()
+                &&& self.tokens@[(c, p)].bytes().len() == before.tokens@[(c, p)].bytes().len()
+                &&& link(self.tokens@[(c, p)]) == link(before.tokens@[(c, p)])
+                &&& on(self.tokens@[(c, p)]) == next_of(before.lists@[c], i)
+            },
+            i + 1 < before.lists@[c].len() ==> {
+                let p = before.lists@[c][i + 1];
+                &&& self.tokens@.contains_key((c, p))
+                &&& self.tokens@[(c, p)].id() == before.tokens@[(c, p)].id()
+                &&& self.tokens@[(c, p)].start() == before.tokens@[(c, p)].start()
+                &&& self.tokens@[(c, p)].bytes().len() == before.tokens@[(c, p)].bytes().len()
+                &&& link(self.tokens@[(c, p)]) == back_of(before.lists@[c], i)
+                &&& on(self.tokens@[(c, p)]) == on(before.tokens@[(c, p)])
+            },
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c
+                ==> #[trigger] header.value(field::SLAB_PAGES + k) == mid.value(field::SLAB_PAGES + k),
+            header.value(field::SLAB_PAGES + c) == (if i == 0 {
+                next_of(before.lists@[c], i)
+            } else {
+                mid.value(field::SLAB_PAGES + c)
+            }),
+        ensures
+            self.wf(header),
+            forall|p: u64| #[trigger] self.holds(c, p) == (before.holds(c, p) && p != before.lists@[c][i]),
+            self.others(before, c),
+    {
+        let list = before.lists@[c];
+        let l = list.remove(i);
+        assert(before.class_wf(mid, c));
+        assert(self.lists@[c] == l);
+        assert forall|p: u64| p != list[i] && p != back_of(list, i) && p != next_of(list, i) implies {
+            &&& #[trigger] self.tokens@.contains_key((c, p)) == before.tokens@.contains_key((c, p))
+            &&& self.tokens@.contains_key((c, p)) ==> self.tokens@[(c, p)] == before.tokens@[(c, p)]
+        } by {}
+        self.lemma_unlinked(before, mid.id(), c, i);
+        Self::lemma_removed(list, i);
+        assert forall|p: u64| #[trigger] self.holds(c, p) == (before.holds(c, p) && p != list[i]) by {
+            Self::lemma_removed_holds(list, i, p);
+        }
+        assert(header.value(field::SLAB_PAGES + c) == (if l.len() > 0 { l[0] } else { 0 })) by {
+            if i == 0 && l.len() > 0 {
+                assert(l[0] == list[1]);
+            } else if l.len() > 0 {
+                assert(l[0] == list[0]);
+            }
+        }
+        assert(front_of(c) == 0 ==> l.len() == 0);
+        assert(self.class_wf(header, c));
+        assert forall|k: int| k != c implies #[trigger] self.lists@[k] == before.lists@[k] by {}
+        self.lemma_others(before, mid, header, c);
+    }
+
     /// Classes other than `c` stay well formed when their lists, tokens and fields do.
     #[verifier::spinoff_prover]
     proof fn lemma_others(&self, before: &Fronts, mid: &Header, header: &Header, c: int)
@@ -152,7 +277,14 @@ impl Fronts {
             self.class_wf(header, c),
         ensures
             self.wf(header),
+            self.others(before, c),
     {
+        assert(self.others(before, c)) by {
+            reveal(Fronts::others);
+            assert forall|k: int, q: u64| k != c implies #[trigger] self.holds(k, q) == before.holds(k, q) by {
+                assert(self.lists@[k] == before.lists@[k]);
+            }
+        }
         assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
             if k != c {
                 assert(before.class_wf(mid, k));
@@ -389,10 +521,16 @@ impl Fronts {
             final(header).wf(),
             final(self).wf(final(header)),
             final(header).same_but(old(header), field::SLAB_PAGES + class.id()),
+            forall|k: int, q: u64| #[trigger] final(self).holds(k, q)
+                == (old(self).holds(k, q) || (k == class.id() && q == page)),
     ))]
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "Verus proves the front's second word lies within the page"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the lists hold the page and nothing else new"
     )]
     #[cfg_attr(
         not(verus_keep_ghost),
@@ -507,6 +645,12 @@ impl Fronts {
                     }
                 }
             }
+            assert forall|k: int, q: u64| #[trigger] self.holds(k, q) == (old(self).holds(k, q) || (k == c && q == page)) by {
+                if k == c {
+                    lemma_prepended_has(list, page);
+                    assert(self.lists@[c] == l);
+                }
+            }
         }
     }
 
@@ -525,6 +669,7 @@ impl Fronts {
             final(self).wf(final(header)),
             final(header).same_but(old(header), field::SLAB_PAGES + class.id()),
             forall|p: u64| #[trigger] final(self).holds(class.id(), p) == (old(self).holds(class.id(), p) && p != page),
+            final(self).others(old(self), class.id()),
             front@.id() == old(header).id(),
             front@.start() == page,
             front@.bytes().len() == front_of(class.id()),
@@ -558,16 +703,8 @@ impl Fronts {
             let ghost c = class.id();
             let ghost list = self.lists@[c];
             let ghost before = *header;
-            assert(self.class_wf(header, c));
-            let ghost i = choose|i: int| 0 <= i < list.len() && list[i] == page;
-            assert(self.entry_wf(header.id(), c, list, i));
+            let ghost i = self.lemma_at(header, c, page);
             lemma_front(c);
-            if i > 0 {
-                assert(self.entry_wf(header.id(), c, list, i - 1));
-            }
-            if i + 1 < list.len() {
-                assert(self.entry_wf(header.id(), c, list, i + 1));
-            }
             let tracked t = self.tokens.borrow_mut().tracked_remove((c, page));
         }
         #[cfg(verus_keep_ghost)]
@@ -631,17 +768,25 @@ impl Fronts {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            let l = list.remove(i);
-            self.lists@ = self.lists@.update(c, l);
-            assert(self.lists@[c] == l);
-            self.lemma_unlinked(old(self), before.id(), c, i);
-            Self::lemma_removed(list, i);
-            assert forall|p: u64| #[trigger] self.holds(c, p) == (old(self).holds(c, p) && p != page) by {
-                Self::lemma_removed_holds(list, i, p);
+            self.lists@ = self.lists@.update(c, list.remove(i));
+            let (was, now) = (old(self).tokens@, self.tokens@);
+            assert forall|key: (int, u64)| key.0 != c || (key.1 != list[i] && key.1 != back_of(list, i) && key.1 != next_of(list, i)) implies {
+                &&& #[trigger] now.contains_key(key) == was.contains_key(key)
+                &&& now.contains_key(key) ==> now[key] == was[key]
+            } by {}
+            if i > 0 {
+                let t = now[(c, list[i - 1])];
+                assert(back == list[i - 1]);
+                assert(now.contains_key((c, back)));
+                assert(on(t) == after && link(t) == link(was[(c, back)]));
             }
-            assert(header.value(field::SLAB_PAGES + c) == (if l.len() > 0 { l[0] } else { 0 }));
-            assert(self.class_wf(header, c));
-            self.lemma_others(old(self), &before, header, c);
+            if i + 1 < list.len() {
+                let t = now[(c, list[i + 1])];
+                assert(after == list[i + 1]);
+                assert(now.contains_key((c, after)));
+                assert(link(t) == back && on(t) == on(was[(c, after)]));
+            }
+            self.lemma_left(old(self), &before, header, c, i);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(t));

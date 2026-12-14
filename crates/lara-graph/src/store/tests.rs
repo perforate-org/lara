@@ -166,11 +166,11 @@ fn freed_extents_are_taken_again_before_new_ones() {
     assert_ne!(a, b);
 }
 
-/// Takes 17 pages' worth of `size`-byte extents, or more for at least 66 of them (the slabs
-/// sweep after 64 frees), reopening the store with `reopen` once they are
-/// taken, gives back all but one, and checks that the freed pages serve page takes without the
-/// memory growing, and survive a checked reopen.
-fn frees_whole_pages(size: u64, reopen: fn(HeapMemory) -> Store<HeapMemory>) {
+/// Takes 17 pages' worth of `size`-byte extents, or more for at least 66 of them (a store
+/// opened counts a class's free extents once 64 were freed), passing the store through `reopen`
+/// once they are taken, gives back all but one, and checks that the freed pages serve page
+/// takes without the memory growing, and survive a checked reopen.
+fn frees_whole_pages(size: u64, reopen: fn(Store<HeapMemory>) -> Store<HeapMemory>) {
     let mut store = Store::format(HeapMemory::new()).unwrap();
     let class = Class::fitting(size).unwrap();
     let per = usize::try_from(PAGE / size).unwrap();
@@ -180,18 +180,18 @@ fn frees_whole_pages(size: u64, reopen: fn(HeapMemory) -> Store<HeapMemory>) {
         store.ensure(1).unwrap();
         taken.push(store.take(class));
     }
-    let mut store = reopen(store.into_memory());
-    // Kept: one extent pins its page, which stays with the class.
-    let kept = taken.swap_remove(5 * per + 1);
-    for offset in taken {
-        store.give(class, offset);
-    }
+    let mut store = reopen(store);
     let page = Class::fitting(PAGE).unwrap();
     // The pages the memory has spare already, none of them the class's.
     while store.has_spare() {
         store.take(page);
     }
     let len = store.bytes.len();
+    // Kept: one extent pins its page, which stays with the class.
+    let kept = taken.swap_remove(5 * per + 1);
+    for offset in taken {
+        store.give(class, offset);
+    }
     for _ in 0..16 {
         store.ensure(1).unwrap();
         let p = store.take(page);
@@ -207,14 +207,39 @@ fn frees_whole_pages(size: u64, reopen: fn(HeapMemory) -> Store<HeapMemory>) {
     assert_ne!(store.take(class), kept);
 }
 
-/// Opens a store the way its user does, trusting what it saved.
-fn trusted(memory: HeapMemory) -> Store<HeapMemory> {
-    Store::open(memory).unwrap()
+/// The store as it is, not opened again.
+fn kept_open(store: Store<HeapMemory>) -> Store<HeapMemory> {
+    store
 }
 
-/// Opens a store checking all it reads.
-fn checked(memory: HeapMemory) -> Store<HeapMemory> {
-    Store::open_checked(memory).unwrap()
+/// Opens the store again the way its user does, trusting what it saved.
+fn trusted(store: Store<HeapMemory>) -> Store<HeapMemory> {
+    Store::open(store.into_memory()).unwrap()
+}
+
+/// Opens the store again checking all it reads.
+fn checked(store: Store<HeapMemory>) -> Store<HeapMemory> {
+    Store::open_checked(store.into_memory()).unwrap()
+}
+
+#[test]
+fn a_page_goes_back_the_moment_its_last_extent_is_freed() {
+    for size in [16, 48, 400, 1360, 2048] {
+        frees_whole_pages(size, kept_open);
+    }
+    let mut store = Store::format(HeapMemory::new()).unwrap();
+    let class = Class::fitting(2048).unwrap();
+    store.ensure(2).unwrap();
+    let (a, b) = (store.take(class), store.take(class));
+    assert_eq!(a / PAGE, b / PAGE);
+    while store.has_spare() {
+        store.take(Class::fitting(PAGE).unwrap());
+    }
+    store.give(class, a);
+    assert!(!store.has_spare());
+    store.give(class, b);
+    assert!(store.has_spare());
+    assert_eq!(store.take(Class::fitting(PAGE).unwrap()) / PAGE, a / PAGE);
 }
 
 #[test]
