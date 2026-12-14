@@ -32,7 +32,7 @@ fn visited(graph: &Graph, column: u16, after: Option<NodeId>) -> Vec<(u32, Vec<u
     let mut seen = Vec::new();
     graph
         .visit_node_values(Column::new(column), after, |n, value| {
-            seen.push((n.index(), value.to_vec()));
+            seen.push((u32::try_from(n.index()).unwrap(), value.to_vec()));
             ControlFlow::<()>::Continue(())
         })
         .unwrap();
@@ -44,7 +44,7 @@ fn visited_in(graph: &Graph, column: u16, (low, high): (&[u8], &[u8])) -> Vec<(u
     let mut seen = Vec::new();
     graph
         .visit_node_values_in(Column::new(column), None, (low, high), |n, value| {
-            seen.push((n.index(), value.to_vec()));
+            seen.push((u32::try_from(n.index()).unwrap(), value.to_vec()));
             ControlFlow::<()>::Continue(())
         })
         .unwrap();
@@ -224,11 +224,14 @@ fn a_graph_kept_in_place_opens_with_its_columns() {
     let column = Column::new(7);
     graph.declare_column(column, 2).unwrap();
     graph.set_node_value(v, column, &[4, 2]).unwrap();
-    graph.sync();
+    graph.raw_mut().sync();
     // As a canister reopens the memory it kept, without giving it back first.
-    let reopened: Graph = Graph::open(graph.memory().clone()).unwrap();
+    let reopened: Graph = Graph::open(graph.raw().memory().clone()).unwrap();
     assert_eq!(reopened.column_width(column), Some(2));
-    assert_eq!(visited(&reopened, 7, None), vec![(v.index(), vec![4, 2])]);
+    assert_eq!(
+        visited(&reopened, 7, None),
+        vec![(u32::try_from(v.index()).unwrap(), vec![4, 2])]
+    );
 }
 
 #[test]

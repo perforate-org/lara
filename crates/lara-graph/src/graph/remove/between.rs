@@ -96,8 +96,8 @@ proof fn lemma_unjoined<M>(after: &Store<M>, before: &Store<M>, now: Multiset<Ed
 /// for an in key.
 spec fn sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, NodeId)) -> bool {
     &&& at.1.label_of() == ends.1
-    &&& at.1.direction_of() != Direction::In ==> at.0 == ends.0 && other == ends.2
-    &&& at.1.direction_of() == Direction::In ==> at.0 == ends.2 && other == ends.0
+    &&& at.1.direction_of() != Direction::Incoming ==> at.0 == ends.0 && other == ends.2
+    &&& at.1.direction_of() == Direction::Incoming ==> at.0 == ends.2 && other == ends.0
 }
 
 /// The edges between the ends are those the bucket at `at` holds with `other` at the end.
@@ -166,7 +166,12 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn remove_edges_between(&mut self, source: NodeId, label: Label, target: NodeId) -> u32 {
+    pub(crate) fn remove_edges_between_inner(
+        &mut self,
+        source: NodeId,
+        label: Label,
+        target: NodeId,
+    ) -> u32 {
         self.stain();
         let tally = self.tally;
         #[cfg(verus_keep_ghost)]
@@ -181,7 +186,7 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(ends));
-        let removed = self.drain((source, Key::new(label, Direction::Out)), target);
+        let removed = self.drain((source, Key::new(label, Direction::Outgoing)), target);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s1 = self.store;
@@ -189,18 +194,18 @@ impl<M: Memory> Graph<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(ends));
-        self.drain((target, Key::new(label, Direction::In)), source);
+        self.drain((target, Key::new(label, Direction::Incoming)), source);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(g0.counts()));
         let shrunk = tally.shrunk(Counts::new(u64::from(removed), 0, 0));
         self.tally = shrunk;
         #[cfg(verus_keep_ghost)]
         proof! {
-            let was = half(&s0, &self.labels, h0, Direction::Out);
+            let was = half(&s0, &self.labels, h0, Direction::Outgoing);
             assert(g0.store == s0 && g0.heads@ == h0 && g0.labels == self.labels);
-            assert(was == half(&s0, &self.labels, h0, Direction::In));
-            assert(half(&self.store, &self.labels, self.heads@, Direction::Out)
-                =~= half(&self.store, &self.labels, self.heads@, Direction::In));
+            assert(was == half(&s0, &self.labels, h0, Direction::Incoming));
+            assert(half(&self.store, &self.labels, self.heads@, Direction::Outgoing)
+                =~= half(&self.store, &self.labels, self.heads@, Direction::Incoming));
             assert(without(self.edges(), g0.edges(), ends));
             assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
                 implies was.count((x.0, x.1, x.2, x.3)) > 0 by {}
@@ -220,8 +225,8 @@ impl<M: Memory> Graph<M> {
             }
         }
         if removed > 0 {
-            self.settle(source, Key::new(label, Direction::Out), target.index());
-            self.settle(target, Key::new(label, Direction::In), source.index());
+            self.settle(source, Key::new(label, Direction::Outgoing), target.id());
+            self.settle(target, Key::new(label, Direction::Incoming), source.id());
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -247,7 +252,12 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
-    pub fn remove_undirected_edges_between(&mut self, a: NodeId, label: Label, b: NodeId) -> u32 {
+    pub(crate) fn remove_undirected_edges_between_inner(
+        &mut self,
+        a: NodeId,
+        label: Label,
+        b: NodeId,
+    ) -> u32 {
         self.stain();
         let tally = self.tally;
         #[cfg(verus_keep_ghost)]
@@ -271,7 +281,7 @@ impl<M: Memory> Graph<M> {
             let ghost s1 = self.store;
             let ghost h1 = self.heads@;
         }
-        let (ends_gone, loops_gone) = if a.index() == b.index() {
+        let (ends_gone, loops_gone) = if a.id() == b.id() {
             (u64::from(removed), u64::from(removed))
         } else {
             #[cfg(verus_keep_ghost)]
@@ -288,8 +298,8 @@ impl<M: Memory> Graph<M> {
             let was = half(&s0, &self.labels, h0, u);
             assert(g0.store == s0 && g0.heads@ == h0 && g0.labels == self.labels);
             assert(unjoined(self.undirected(), g0.undirected(), ends));
-            assert(half(&self.store, &self.labels, self.heads@, Direction::Out) == half(&s0, &self.labels, h0, Direction::Out));
-            assert(half(&self.store, &self.labels, self.heads@, Direction::In) == half(&s0, &self.labels, h0, Direction::In));
+            assert(half(&self.store, &self.labels, self.heads@, Direction::Outgoing) == half(&s0, &self.labels, h0, Direction::Outgoing));
+            assert(half(&self.store, &self.labels, self.heads@, Direction::Incoming) == half(&s0, &self.labels, h0, Direction::Incoming));
             assert forall|x: Edge| #[trigger] self.edges().count(x) > 0
                 implies g0.edges().count((x.0, x.1, x.2, x.3)) > 0 by {}
             lemma_alive(&self.store, &s0, &self.labels, h0, self.edges());
@@ -308,8 +318,8 @@ impl<M: Memory> Graph<M> {
             }
         }
         if removed > 0 {
-            self.settle(a, key, b.index());
-            self.settle(b, key, a.index());
+            self.settle(a, key, b.id());
+            self.settle(b, key, a.id());
         }
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -419,7 +429,7 @@ impl<M: Memory> Graph<M> {
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(w));
-            let found = bucket.find_from(&self.store, hint, (other.index(), Want::Target));
+            let found = bucket.find_from(&self.store, hint, (other.id(), Want::Target));
             let Some(spot) = found else {
                 #[cfg(verus_keep_ghost)]
                 proof! {

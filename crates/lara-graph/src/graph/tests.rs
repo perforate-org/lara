@@ -80,13 +80,13 @@ fn check(g: &Graph, model: &Model, n: u32) {
     let top = kinds(&outs).max(kinds(&ins));
     for u in 0..n {
         for l in 0..top {
-            for (direction, m) in [(Direction::Out, &outs), (Direction::In, &ins)] {
+            for (direction, m) in [(Direction::Outgoing, &outs), (Direction::Incoming, &ins)] {
                 let mut want = m.get(&(u, l)).cloned().unwrap_or_default();
                 want.sort_unstable();
                 adjacency::check_bucket(g, (u, l, direction), &want);
             }
         }
-        for (direction, m) in [(Direction::Out, &outs), (Direction::In, &ins)] {
+        for (direction, m) in [(Direction::Outgoing, &outs), (Direction::Incoming, &ins)] {
             adjacency::check_labels(g, m, u, direction);
             adjacency::check_common(g, m, (u, (u + 1) % n), direction);
         }
@@ -119,14 +119,14 @@ fn remove_one(g: &mut Graph, model: &mut Model, rng: &mut Rng) {
     let k = usize::try_from(rng.below(u64::try_from(model.len()).unwrap())).unwrap();
     let e = *model.keys().nth(k).unwrap();
     assert!(
-        g.remove_edge(node(e.0), label(e.1), node(e.2)),
+        g.remove_edge_inner(node(e.0), label(e.1), node(e.2)),
         "remove {e:?}"
     );
     let c = model.get_mut(&e).unwrap();
     *c -= 1;
     if *c == 0 {
         model.remove(&e);
-        assert!(!g.contains_edge(node(e.0), label(e.1), node(e.2)));
+        assert!(!g.contains_edge_inner(node(e.0), label(e.1), node(e.2)));
     }
 }
 
@@ -138,7 +138,7 @@ fn probe(g: &Graph, model: &Model, rng: &mut Rng, (n, kinds): (u32, u64)) {
         u32::try_from(rng.below(u64::from(n))).unwrap(),
     );
     assert_eq!(
-        g.contains_edge(node(e.0), label(e.1), node(e.2)),
+        g.contains_edge_inner(node(e.0), label(e.1), node(e.2)),
         model.contains_key(&e),
         "{e:?}"
     );
@@ -146,7 +146,7 @@ fn probe(g: &Graph, model: &Model, rng: &mut Rng, (n, kinds): (u32, u64)) {
         let want = value_of(e.1, e.0, e.2);
         let mut out = vec![0; want.len()];
         assert!(
-            g.edge_value(node(e.0), label(e.1), node(e.2), &mut out)
+            g.edge_value_inner(node(e.0), label(e.1), node(e.2), &mut out)
                 .unwrap()
         );
         assert_eq!(out, want);
@@ -190,7 +190,7 @@ fn run_with(seed: u64, (n, kinds): (u32, u64), steps: u32) {
 
 /// The graph counts `want` edges, as it keeps them and as a walk of its buckets finds them.
 fn check_count(g: &Graph, want: u64) {
-    assert_eq!(g.edge_count(), want);
+    assert_eq!(g.edge_count_inner(), want);
     assert_eq!(g.walked_count(), want);
 }
 
@@ -225,25 +225,25 @@ fn values_set_at_both_ends() {
     let mut g = graph();
     let nodes: Vec<NodeId> = (0..600).map(|_| g.add_node().unwrap()).collect();
     for &v in &nodes[1..] {
-        g.add_edge(nodes[0], label(1), v).unwrap();
+        g.add_edge_inner(nodes[0], label(1), v).unwrap();
     }
     for &v in &nodes[1..] {
         assert!(
-            g.set_edge_value(nodes[0], label(1), v, &u64::from(v.index()).to_le_bytes())
+            g.set_edge_value_inner(nodes[0], label(1), v, &u64::from(v.id()).to_le_bytes())
                 .unwrap()
         );
     }
     for &v in &nodes[1..] {
         let mut out = [0; 8];
-        assert!(g.edge_value(nodes[0], label(1), v, &mut out).unwrap());
-        assert_eq!(u64::from_le_bytes(out), u64::from(v.index()));
+        assert!(g.edge_value_inner(nodes[0], label(1), v, &mut out).unwrap());
+        assert_eq!(u64::from_le_bytes(out), u64::from(v.id()));
         let mut seen = None;
-        g.visit_values(v, label(1), Direction::In, |t, val| {
+        g.visit_values(v, label(1), Direction::Incoming, |t, val| {
             seen = Some((t, val.to_vec()));
         });
         assert_eq!(
             seen,
-            Some((nodes[0], u64::from(v.index()).to_le_bytes().to_vec()))
+            Some((nodes[0], u64::from(v.id()).to_le_bytes().to_vec()))
         );
     }
 }
@@ -251,13 +251,13 @@ fn values_set_at_both_ends() {
 /// The edges out of `s` and into each of `ts`, with values, each sorted.
 fn both_halves(g: &Graph, s: NodeId, ts: &[NodeId]) -> [Vec<(u32, Vec<u8>)>; 2] {
     let mut out = Vec::new();
-    g.visit_values(s, label(1), Direction::Out, |t, v| {
-        out.push((t.index(), v.to_vec()));
+    g.visit_values(s, label(1), Direction::Outgoing, |t, v| {
+        out.push((t.id(), v.to_vec()));
     });
     let mut into = Vec::new();
     for &t in ts {
-        g.visit_values(t, label(1), Direction::In, |_, v| {
-            into.push((t.index(), v.to_vec()));
+        g.visit_values(t, label(1), Direction::Incoming, |_, v| {
+            into.push((t.id(), v.to_vec()));
         });
     }
     out.sort();
@@ -289,19 +289,19 @@ fn a_new_graph_lives_on_the_heap_and_moves_between_threads() {
     send(&g);
     assert_eq!(g.memory().size(), 1);
     let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
-    g.add_edge(a, label(1), b).unwrap();
+    g.add_edge_inner(a, label(1), b).unwrap();
     let copy = Graph::open(g.memory().clone()).unwrap();
-    assert_eq!(copy.degree(a, label(1), Direction::Out), 1);
-    assert_eq!(Graph::default().node_count(), 0);
+    assert_eq!(copy.degree_inner(a, label(1), Direction::Outgoing), 1);
+    assert_eq!(Graph::default().node_count_inner(), 0);
 }
 
 #[test]
 fn init_formats_an_empty_memory_and_opens_a_graph() {
     let mut g = Graph::init(HeapMemory::new()).unwrap();
     let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
-    g.add_edge(a, label(1), b).unwrap();
+    g.add_edge_inner(a, label(1), b).unwrap();
     let g = Graph::init(g.into_memory()).unwrap();
-    assert_eq!(g.degree(a, label(1), Direction::Out), 1);
+    assert_eq!(g.degree_inner(a, label(1), Direction::Outgoing), 1);
     let mut other = HeapMemory::new();
     other.grow(1).unwrap();
     other.write(0, b"BTR\x01");
@@ -317,11 +317,11 @@ fn init_serves_a_canister_on_install_and_upgrade() {
     let manager = MemoryManager::init(stable.clone());
     let mut g = Graph::init(manager.get(MemoryId::new(0))).unwrap();
     let a = g.add_node().unwrap();
-    g.add_edge(a, label(1), a).unwrap();
+    g.add_edge_inner(a, label(1), a).unwrap();
     drop(g);
     let manager = MemoryManager::init(stable);
     let g = Graph::init(manager.get(MemoryId::new(0))).unwrap();
-    assert_eq!(g.degree(a, label(1), Direction::Out), 1);
+    assert_eq!(g.degree_inner(a, label(1), Direction::Outgoing), 1);
 }
 
 #[test]
@@ -330,15 +330,16 @@ fn neighbors_are_walked_by_a_for_loop() {
     let hub = g.add_node().unwrap();
     let others: Vec<NodeId> = (0..5).map(|_| g.add_node().unwrap()).collect();
     for &t in others.iter().rev() {
-        g.add_edge(hub, Label::DEFAULT, t).unwrap();
+        g.add_edge_inner(hub, Label::DEFAULT, t).unwrap();
     }
     let mut seen = Vec::new();
-    for n in g.neighbors(hub, Label::DEFAULT, Direction::Out) {
+    for n in g.neighbors_inner(hub, Label::DEFAULT, Direction::Outgoing) {
         seen.push(n);
     }
     assert_eq!(seen, others);
     assert_eq!(
-        g.neighbors(others[0], Label::DEFAULT, Direction::In).len(),
+        g.neighbors_inner(others[0], Label::DEFAULT, Direction::Incoming)
+            .len(),
         1
     );
 }
@@ -351,14 +352,14 @@ fn remove_node_deletes_a_node_and_its_edges_in_one_call() {
         g.add_node().unwrap(),
         g.add_node().unwrap(),
     );
-    g.add_edge(a, Label::DEFAULT, b).unwrap();
-    g.add_edge(c, Label::DEFAULT, a).unwrap();
-    g.add_undirected_edge(a, label(2), c).unwrap();
+    g.add_edge_inner(a, Label::DEFAULT, b).unwrap();
+    g.add_edge_inner(c, Label::DEFAULT, a).unwrap();
+    g.add_undirected_edge_inner(a, label(2), c).unwrap();
     g.remove_node(a).unwrap();
     assert_eq!(g.node_state(a), Ok(NodeState::Deleted));
-    assert_eq!(g.degree(b, Label::DEFAULT, Direction::In), 0);
-    assert_eq!(g.degree(c, Label::DEFAULT, Direction::Out), 0);
-    assert_eq!(g.degree(c, label(2), Direction::Undirected), 0);
+    assert_eq!(g.degree_inner(b, Label::DEFAULT, Direction::Incoming), 0);
+    assert_eq!(g.degree_inner(c, Label::DEFAULT, Direction::Outgoing), 0);
+    assert_eq!(g.degree_inner(c, label(2), Direction::Undirected), 0);
     assert_eq!(g.remove_node(a), Err(Error::Deleted));
     assert_eq!(g.remove_node(NodeId::new(9)), Err(Error::UnknownNode));
 }
@@ -367,7 +368,7 @@ fn remove_node_deletes_a_node_and_its_edges_in_one_call() {
 /// past every page it made.
 fn saved_with_pages() -> (HeapMemory, u64) {
     let mut g = Graph::new();
-    g.add_nodes(300).unwrap();
+    g.add_nodes_inner(300).unwrap();
     g.declare_width(label(5000), Width::new(4).unwrap())
         .unwrap();
     let column = crate::Column::new(0);
@@ -388,7 +389,7 @@ fn refused_as_corrupt(memory: HeapMemory) {
 fn open_accepts_the_page_lists_it_saved() {
     let (memory, _) = saved_with_pages();
     let g = Graph::open(memory).unwrap();
-    assert_eq!(g.node_count(), 300);
+    assert_eq!(g.node_count_inner(), 300);
 }
 
 #[test]

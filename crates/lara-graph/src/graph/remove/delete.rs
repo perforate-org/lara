@@ -84,8 +84,8 @@ impl<M: Memory> Graph<M> {
             r matches Ok(s) ==> v.number() < self.nodes() && s == self.state(v),
             r is Err ==> v.number() >= self.nodes() && r == Err::<NodeState, Error>(Error::UnknownNode),
     ))]
-    pub fn node_state(&self, v: NodeId) -> Result<NodeState, Error> {
-        let Some(record) = Record::read(&self.store, v.index()) else {
+    pub(crate) fn node_state(&self, v: NodeId) -> Result<NodeState, Error> {
+        let Some(record) = Record::read(&self.store, v.id()) else {
             return Err(Error::UnknownNode);
         };
         #[cfg(verus_keep_ghost)]
@@ -121,8 +121,8 @@ impl<M: Memory> Graph<M> {
             v.number() < old(self).nodes() && old(self).state(v) == NodeState::Deleted
                 ==> r == Err::<(), Error>(Error::Deleted),
     ))]
-    pub fn begin_delete(&mut self, v: NodeId) -> Result<(), Error> {
-        let Some(record) = Record::read(&self.store, v.index()) else {
+    pub(crate) fn begin_delete(&mut self, v: NodeId) -> Result<(), Error> {
+        let Some(record) = Record::read(&self.store, v.id()) else {
             return Err(Error::UnknownNode);
         };
         #[cfg(verus_keep_ghost)]
@@ -139,9 +139,10 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Deletes `v` and every edge at it in one call: [`Self::begin_delete`], then
-    /// [`Self::delete_step`] until it is done. Deleting a node of many edges in steps, as on the
-    /// IC, where a message has an instruction limit, takes those two calls instead.
+    /// Deletes `v` and every edge at it in one call: [`crate::raw::RawMut::begin_delete`], then
+    /// [`crate::raw::RawMut::delete_step`] until it is done. Deleting a node of many edges in
+    /// steps, as on the IC, where a message has an instruction limit, takes those two calls
+    /// instead.
     ///
     /// The proofs show that when it returns, `v` is deleted; that it returns rests on each step
     /// removing edges, which they do not yet show.
@@ -227,8 +228,8 @@ impl<M: Memory> Graph<M> {
             v.number() < old(self).nodes() && old(self).state(v) != NodeState::Deleting
                 ==> r == Err::<Progress, Error>(Error::NotDeleting),
     ))]
-    pub fn delete_step(&mut self, v: NodeId, budget: u32) -> Result<Progress, Error> {
-        let Some(record) = Record::read(&self.store, v.index()) else {
+    pub(crate) fn delete_step(&mut self, v: NodeId, budget: u32) -> Result<Progress, Error> {
+        let Some(record) = Record::read(&self.store, v.id()) else {
             return Err(Error::UnknownNode);
         };
         #[cfg(verus_keep_ghost)]
@@ -423,7 +424,7 @@ impl<M: Memory> Graph<M> {
             forall|n: NodeId| n.number() < old(self).nodes() ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
     ))]
     fn mark(&mut self, v: NodeId, state: NodeState) {
-        let id = u64::from(v.index());
+        let id = u64::from(v.id());
         let at = self.store.record_at(id);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -447,7 +448,7 @@ impl<M: Memory> Graph<M> {
             lemma_store_kept(&self.store, &s0, &self.labels, heads);
             assert(mark_of(&self.store, n) == mark);
             assert(gone(&self.store, n) ==> state == NodeState::Deleted);
-            assert(old(self).edges() == half(&s0, &self.labels, heads, Direction::Out));
+            assert(old(self).edges() == half(&s0, &self.labels, heads, Direction::Outgoing));
             lemma_alive_marked(&self.store, &s0, &self.labels, heads, n);
             assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] word_of(&self.store, m) == word_of(&s0, m) by {
                 if m == n {
@@ -480,7 +481,7 @@ impl<M: Memory> Graph<M> {
             let ghost n = v.number() as int;
             let ghost heads = self.heads@;
         }
-        let Some(record) = Record::read(&self.store, v.index()) else {
+        let Some(record) = Record::read(&self.store, v.id()) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(false);
@@ -594,7 +595,7 @@ impl<M: Memory> Graph<M> {
 #[inline]
 fn apart(far: Far, nodes: (NodeId, NodeId)) -> Option<(NodeId, Bucket, Spot)> {
     match far {
-        Some((n, b, s)) if n.index() != nodes.0.index() && n.index() != nodes.1.index() => {
+        Some((n, b, s)) if n.id() != nodes.0.id() && n.id() != nodes.1.id() => {
             #[cfg(verus_keep_ghost)]
             proof! {
                 NodeId::lemma_numbered(n, nodes.0);

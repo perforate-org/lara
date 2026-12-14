@@ -363,7 +363,7 @@ impl<M: Memory> Graph<M> {
             r == if self.edge_total() <= u64::MAX { self.edge_total() } else { u64::MAX as nat },
     ))]
     #[must_use]
-    pub fn edge_count(&self) -> u64 {
+    pub(crate) fn edge_count_inner(&self) -> u64 {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(self.counts()));
         let known = self.tally.total();
@@ -387,7 +387,7 @@ impl<M: Memory> Graph<M> {
         clippy::let_and_return,
         reason = "`proof_with!` gives the counts only to a `let`"
     )]
-    pub fn recount(&mut self) {
+    pub(crate) fn recount(&mut self) {
         let (directed, ends, looped) = self.walk_counts();
         let tally = match (narrow(directed), narrow(ends), narrow(looped)) {
             (Some(d), Some(e), Some(l)) => {
@@ -431,13 +431,13 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost heads = self.heads@;
-            let ghost fo = terms(&self.store, &self.labels, heads, Direction::Out);
+            let ghost fo = terms(&self.store, &self.labels, heads, Direction::Outgoing);
             let ghost fu = terms(&self.store, &self.labels, heads, Direction::Undirected);
             let ghost lens = widths(heads);
             self.store.lemma_most_nodes();
             lemma_rows_none(fo, lens, 0);
             lemma_rows_none(fu, lens, 0);
-            lemma_half_rows(&self.store, &self.labels, heads, Direction::Out);
+            lemma_half_rows(&self.store, &self.labels, heads, Direction::Outgoing);
             lemma_half_rows(&self.store, &self.labels, heads, Direction::Undirected);
         }
         let nodes = self.store.node_count();
@@ -448,7 +448,7 @@ impl<M: Memory> Graph<M> {
         invariant
             self.inv(),
             heads == self.heads@,
-            fo == terms(&self.store, &self.labels, heads, Direction::Out),
+            fo == terms(&self.store, &self.labels, heads, Direction::Outgoing),
             fu == terms(&self.store, &self.labels, heads, Direction::Undirected),
             lens == widths(heads),
             nodes == self.nodes(),
@@ -516,7 +516,7 @@ impl<M: Memory> Graph<M> {
             v < self.heads@.len(),
             record.count() == self.heads@[v as int].len(),
         ensures
-            r.0 == row(terms(&self.store, &self.labels, self.heads@, Direction::Out), v as int, record.count() as int).len(),
+            r.0 == row(terms(&self.store, &self.labels, self.heads@, Direction::Outgoing), v as int, record.count() as int).len(),
             r.1 == row(terms(&self.store, &self.labels, self.heads@, Direction::Undirected), v as int, record.count() as int).len(),
             r.2 == loops(row(terms(&self.store, &self.labels, self.heads@, Direction::Undirected), v as int, record.count() as int)),
             r.0 <= record.count() * 0x1_0000_0000,
@@ -528,7 +528,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost heads = self.heads@;
-            let ghost fo = terms(&self.store, &self.labels, heads, Direction::Out);
+            let ghost fo = terms(&self.store, &self.labels, heads, Direction::Outgoing);
             let ghost fu = terms(&self.store, &self.labels, heads, Direction::Undirected);
             let ghost n = v as int;
             self.store.lemma_most_nodes();
@@ -549,7 +549,7 @@ impl<M: Memory> Graph<M> {
             n == v,
             v < heads.len(),
             heads == self.heads@,
-            fo == terms(&self.store, &self.labels, heads, Direction::Out),
+            fo == terms(&self.store, &self.labels, heads, Direction::Outgoing),
             fu == terms(&self.store, &self.labels, heads, Direction::Undirected),
             heads.len() <= 0xFFFF_FFFF,
             len == heads[n].len(),
@@ -593,10 +593,10 @@ impl<M: Memory> Graph<M> {
                 lemma_row_step(fu, n, j);
                 lemma_no_loops(Multiset::<Edge>::empty());
                 assert(b.head_of() == heads[n][j]);
-                assert(fo(n, j) == half_at(&self.store, &self.labels, heads, Direction::Out, n, j));
+                assert(fo(n, j) == half_at(&self.store, &self.labels, heads, Direction::Outgoing, n, j));
                 assert(bucket_at(&self.store, heads, n, j).edges_in(&self.store, width_at(&self.labels, heads, n, j)) == es);
-                assert(half_at(&self.store, &self.labels, heads, Direction::Out, n, j) == if key.direction_of() == Direction::Out { edges_from(n, key, es) } else { Multiset::empty() });
-                assert(fo(n, j) == if key.direction_of() == Direction::Out { edges_from(n, key, es) } else { Multiset::empty() });
+                assert(half_at(&self.store, &self.labels, heads, Direction::Outgoing, n, j) == if key.direction_of() == Direction::Outgoing { edges_from(n, key, es) } else { Multiset::empty() });
+                assert(fo(n, j) == if key.direction_of() == Direction::Outgoing { edges_from(n, key, es) } else { Multiset::empty() });
                 assert(fu(n, j) == if key.direction_of() == Direction::Undirected { edges_from(n, key, es) } else { Multiset::empty() });
                 assert(Multiset::<Edge>::empty().len() == 0) by {
                     broadcast use vstd::multiset::group_multiset_axioms;
@@ -604,7 +604,7 @@ impl<M: Memory> Graph<M> {
             }
             let count = u128::from(b.count());
             match b.key().direction() {
-                Direction::Out => directed += count,
+                Direction::Outgoing => directed += count,
                 Direction::Undirected => {
                     ends += count;
                     seen.clear();
@@ -619,7 +619,7 @@ impl<M: Memory> Graph<M> {
                     }
                     looped += u128::from(seen.count_of(v));
                 }
-                Direction::In => {}
+                Direction::Incoming => {}
             }
             i += 1;
         }
@@ -778,7 +778,7 @@ impl<M: Memory> Graph<M> {
             final(self).inv(),
             final(self).same_as(old(self)),
     ))]
-    pub fn sync(&mut self) {
+    pub(crate) fn sync(&mut self) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
@@ -868,7 +868,7 @@ const fn joined(directed: u128, ends: u128, looped: u128) -> u128 {
         r.loops_of() == if direction == Direction::Undirected && source.number() == target.number() { 1nat } else { 0nat },
 ))]
 pub(super) fn link_counts(direction: Direction, source: NodeId, target: NodeId) -> Counts {
-    match (direction, source.index() == target.index()) {
+    match (direction, source.id() == target.id()) {
         (Direction::Undirected, true) => Counts::new(0, 1, 1),
         (Direction::Undirected, false) => Counts::new(0, 2, 0),
         _ => Counts::new(1, 0, 0),

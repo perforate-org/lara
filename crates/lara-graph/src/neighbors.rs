@@ -107,7 +107,7 @@ pub struct Neighbors {
 /// Walks [`Neighbors`] in order.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Debug)]
-pub struct NeighborsIter<'a> {
+pub struct Iter<'a> {
     /// The bytes of the nodes not yet walked.
     rest: &'a [u8],
 }
@@ -209,12 +209,12 @@ impl Neighbors {
             r.remaining().map_values(|n: NodeId| n.number()) == self@,
     ))]
     #[must_use]
-    pub fn iter(&self) -> NeighborsIter<'_> {
+    pub fn iter(&self) -> Iter<'_> {
         #[cfg(verus_keep_ghost)]
         proof! {
             use_type_invariant(self);
         }
-        let r = NeighborsIter {
+        let r = Iter {
             rest: self.bytes.as_slice(),
         };
         #[cfg(verus_keep_ghost)]
@@ -247,7 +247,7 @@ impl Neighbors {
                 assert(self@.take(k as int + 1).drop_last() =~= self@.take(k as int));
             }
             match self.get(k) {
-                Some(m) if u64::from(m.index()) == node => count += 1,
+                Some(m) if u64::from(m.id()) == node => count += 1,
                 _ => {}
             }
             k += 1;
@@ -359,7 +359,7 @@ impl Default for Neighbors {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-impl<'a> NeighborsIter<'a> {
+impl<'a> Iter<'a> {
     /// The bytes left hold whole nodes.
     #[verifier::type_invariant]
     closed spec fn whole(self) -> bool {
@@ -381,10 +381,10 @@ impl<'a> NeighborsIter<'a> {
 } // verus!
 
 #[cfg(verus_keep_ghost)]
-walks_ahead!(NeighborsIter<'a>, 'a);
+walks_ahead!(Iter<'a>, 'a);
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Iterator for NeighborsIter<'_> {
+impl Iterator for Iter<'_> {
     type Item = NodeId;
 
     #[inline]
@@ -430,9 +430,9 @@ impl Iterator for NeighborsIter<'_> {
 
 impl<'a> IntoIterator for &'a Neighbors {
     type Item = NodeId;
-    type IntoIter = NeighborsIter<'a>;
+    type IntoIter = Iter<'a>;
 
-    fn into_iter(self) -> NeighborsIter<'a> {
+    fn into_iter(self) -> Iter<'a> {
         self.iter()
     }
 }
@@ -440,7 +440,7 @@ impl<'a> IntoIterator for &'a Neighbors {
 /// Walks [`Neighbors`] in order, owning them: what `for n in g.neighbors(..)` walks.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Debug)]
-pub struct IntoNeighbors {
+pub struct IntoIter {
     /// The nodes.
     of: Neighbors,
     /// How many have been walked.
@@ -450,7 +450,7 @@ pub struct IntoNeighbors {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-impl IntoNeighbors {
+impl IntoIter {
     /// No more nodes walked than there are.
     #[verifier::type_invariant]
     closed spec fn within(self) -> bool {
@@ -467,10 +467,10 @@ impl IntoNeighbors {
 } // verus!
 
 #[cfg(verus_keep_ghost)]
-walks_ahead!(IntoNeighbors);
+walks_ahead!(IntoIter);
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Iterator for IntoNeighbors {
+impl Iterator for IntoIter {
     type Item = NodeId;
 
     fn next(&mut self) -> Option<NodeId> {
@@ -504,10 +504,10 @@ impl Iterator for IntoNeighbors {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl IntoIterator for Neighbors {
     type Item = NodeId;
-    type IntoIter = IntoNeighbors;
+    type IntoIter = IntoIter;
 
-    fn into_iter(self) -> IntoNeighbors {
-        IntoNeighbors {
+    fn into_iter(self) -> IntoIter {
+        IntoIter {
             of: self,
             walked: 0,
         }

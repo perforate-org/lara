@@ -221,16 +221,16 @@ pub(super) proof fn lemma_rows_found(f: spec_fn(int, int) -> Multiset<Edge>, len
 /// The edge a bucket of `key` at node `n` holds as `e`.
 pub(super) open spec fn edge_of(n: int, key: Key, e: (u32, Seq<u8>)) -> Edge {
     match key.direction_of() {
-        Direction::Out | Direction::Undirected => (n as u32, key.label_of(), e.0, e.1),
-        Direction::In => (e.0, key.label_of(), n as u32, e.1),
+        Direction::Outgoing | Direction::Undirected => (n as u32, key.label_of(), e.0, e.1),
+        Direction::Incoming => (e.0, key.label_of(), n as u32, e.1),
     }
 }
 
 /// What a bucket of `key` holds of edge `x`: its other end and value.
 pub(super) open spec fn back(key: Key, x: Edge) -> (u32, Seq<u8>) {
     match key.direction_of() {
-        Direction::Out | Direction::Undirected => (x.2, x.3),
-        Direction::In => (x.0, x.3),
+        Direction::Outgoing | Direction::Undirected => (x.2, x.3),
+        Direction::Incoming => (x.0, x.3),
     }
 }
 
@@ -381,10 +381,10 @@ pub(super) open spec fn labeled(labels: &Labels, heads: Seq<Seq<Head>>) -> bool 
 /// in-buckets do, and the undirected buckets hold each edge from both ends.
 pub(super) open spec fn whole<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
     &&& sound(store, labels, heads)
-    &&& half(store, labels, heads, Direction::Out) == half(store, labels, heads, Direction::In)
+    &&& half(store, labels, heads, Direction::Outgoing) == half(store, labels, heads, Direction::Incoming)
     &&& labels.wf()
     &&& labeled(labels, heads)
-    &&& alive(store, half(store, labels, heads, Direction::Out))
+    &&& alive(store, half(store, labels, heads, Direction::Outgoing))
     &&& undirected_ok(store, half(store, labels, heads, Direction::Undirected))
 }
 
@@ -533,7 +533,7 @@ pub(super) proof fn lemma_room<M>(after: &Store<M>, before: &Store<M>, labels: &
         forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i),
     ensures
         whole(after, labels, heads),
-        half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
+        half(after, labels, heads, Direction::Outgoing) == half(before, labels, heads, Direction::Outgoing),
         half(after, labels, heads, Direction::Undirected) == half(before, labels, heads, Direction::Undirected),
         forall|m: int| 0 <= m < before.nodes() ==> #[trigger] mark_of(after, m) == mark_of(before, m)
             && word_of(after, m) == word_of(before, m),
@@ -604,15 +604,15 @@ pub(super) open spec fn ends_from(now: Multiset<Edge>, was: Multiset<Edge>) -> b
 pub(super) proof fn lemma_ends<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
     requires
         sound(store, labels, heads),
-        half(store, labels, heads, Direction::Out) == half(store, labels, heads, Direction::In),
-        half(store, labels, heads, Direction::Out).count(x) > 0,
+        half(store, labels, heads, Direction::Outgoing) == half(store, labels, heads, Direction::Incoming),
+        half(store, labels, heads, Direction::Outgoing).count(x) > 0,
     ensures
         x.0 < heads.len(),
         x.2 < heads.len(),
 {
     lemma_edge(store, labels, heads, x);
-    let j = key_at(heads, x.0 as int, Key::of(x.1, Direction::Out));
-    let k = key_at(heads, x.2 as int, Key::of(x.1, Direction::In));
+    let j = key_at(heads, x.0 as int, Key::of(x.1, Direction::Outgoing));
+    let k = key_at(heads, x.2 as int, Key::of(x.1, Direction::Incoming));
     assert(is_at(heads, x.0 as int, j));
     assert(is_at(heads, x.2 as int, k));
 }
@@ -622,11 +622,11 @@ pub(super) proof fn lemma_alive<M>(after: &Store<M>, before: &Store<M>, labels: 
     requires
         whole(before, labels, heads),
         marks_kept(after, before),
-        ends_from(now, half(before, labels, heads, Direction::Out)),
+        ends_from(now, half(before, labels, heads, Direction::Outgoing)),
     ensures
         alive(after, now),
 {
-    let was = half(before, labels, heads, Direction::Out);
+    let was = half(before, labels, heads, Direction::Outgoing);
     assert forall|x: Edge| #[trigger] now.count(x) > 0 implies !gone(after, x.0 as int) && !gone(after, x.2 as int) by {
         let v = choose|v: Seq<u8>| #[trigger] was.count((x.0, x.1, x.2, v)) > 0;
         lemma_ends(before, labels, heads, (x.0, x.1, x.2, v));
@@ -664,15 +664,15 @@ pub(super) proof fn lemma_alive_same<M>(after: (&Store<M>, &Labels, Seq<Seq<Head
     requires
         whole(before.0, before.1, before.2),
         marks_kept(after.0, before.0),
-        half(after.0, after.1, after.2, Direction::Out) == half(before.0, before.1, before.2, Direction::Out),
+        half(after.0, after.1, after.2, Direction::Outgoing) == half(before.0, before.1, before.2, Direction::Outgoing),
         half(after.0, after.1, after.2, Direction::Undirected) == half(before.0, before.1, before.2, Direction::Undirected),
         after.0.nodes() >= before.0.nodes(),
     ensures
-        alive(after.0, half(after.0, after.1, after.2, Direction::Out)),
+        alive(after.0, half(after.0, after.1, after.2, Direction::Outgoing)),
         undirected_ok(after.0, half(after.0, after.1, after.2, Direction::Undirected)),
 {
-    lemma_ends_same(half(before.0, before.1, before.2, Direction::Out));
-    lemma_alive(after.0, before.0, before.1, before.2, half(after.0, after.1, after.2, Direction::Out));
+    lemma_ends_same(half(before.0, before.1, before.2, Direction::Outgoing));
+    lemma_alive(after.0, before.0, before.1, before.2, half(after.0, after.1, after.2, Direction::Outgoing));
     lemma_undirected_kept(after.0, before.0, half(before.0, before.1, before.2, Direction::Undirected));
 }
 
@@ -697,16 +697,16 @@ pub(super) proof fn lemma_link_added<M>(after: &Store<M>, before: &Store<M>, lab
         !gone(before, x.0 as int),
         !gone(before, x.2 as int),
     ensures
-        d != Direction::Undirected ==> alive(after, half(before, labels, heads, Direction::Out).insert(x))
+        d != Direction::Undirected ==> alive(after, half(before, labels, heads, Direction::Outgoing).insert(x))
             && undirected_ok(after, half(before, labels, heads, Direction::Undirected)),
-        d == Direction::Undirected ==> alive(after, half(before, labels, heads, Direction::Out))
+        d == Direction::Undirected ==> alive(after, half(before, labels, heads, Direction::Outgoing))
             && undirected_ok(after, paired(half(before, labels, heads, Direction::Undirected), x)),
 {
     let u = half(before, labels, heads, Direction::Undirected);
     lemma_undirected_kept(after, before, u);
     if d == Direction::Undirected {
-        lemma_ends_same(half(before, labels, heads, Direction::Out));
-        lemma_alive(after, before, labels, heads, half(before, labels, heads, Direction::Out));
+        lemma_ends_same(half(before, labels, heads, Direction::Outgoing));
+        lemma_alive(after, before, labels, heads, half(before, labels, heads, Direction::Outgoing));
         let now = paired(u, x);
         assert(mark_of(after, x.0 as int) == mark_of(before, x.0 as int));
         assert(mark_of(after, x.2 as int) == mark_of(before, x.2 as int));
@@ -739,9 +739,9 @@ pub(super) proof fn lemma_alive_added<M>(after: &Store<M>, before: &Store<M>, la
         !gone(before, x.0 as int),
         !gone(before, x.2 as int),
     ensures
-        alive(after, half(before, labels, heads, Direction::Out).insert(x)),
+        alive(after, half(before, labels, heads, Direction::Outgoing).insert(x)),
 {
-    let was = half(before, labels, heads, Direction::Out);
+    let was = half(before, labels, heads, Direction::Outgoing);
     let now = was.insert(x);
     assert forall|z: Edge| #[trigger] now.count(z) > 0 implies !gone(after, z.0 as int) && !gone(after, z.2 as int) by {
         if z != x {
@@ -775,23 +775,23 @@ pub(super) proof fn lemma_held_at<M>(store: &Store<M>, labels: &Labels, heads: S
 pub(super) proof fn lemma_bare<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, x: Edge)
     requires
         sound(store, labels, heads),
-        half(store, labels, heads, Direction::Out) == half(store, labels, heads, Direction::In),
+        half(store, labels, heads, Direction::Outgoing) == half(store, labels, heads, Direction::Incoming),
         0 <= n < heads.len(),
         forall|j: int| 0 <= j < heads[n].len()
             ==> #[trigger] bucket_at(store, heads, n, j).edges_in(store, width_at(labels, heads, n, j)).len() == 0,
-        half(store, labels, heads, Direction::Out).count(x) > 0,
+        half(store, labels, heads, Direction::Outgoing).count(x) > 0,
     ensures
         x.0 != n,
         x.2 != n,
 {
     lemma_edge(store, labels, heads, x);
     if x.0 == n {
-        let j = key_at(heads, n, Key::of(x.1, Direction::Out));
+        let j = key_at(heads, n, Key::of(x.1, Direction::Outgoing));
         assert(is_at(heads, n, j));
         assert(bucket_at(store, heads, n, j).edges_in(store, width_at(labels, heads, n, j)).contains((x.2, x.3)));
     }
     if x.2 == n {
-        let j = key_at(heads, n, Key::of(x.1, Direction::In));
+        let j = key_at(heads, n, Key::of(x.1, Direction::Incoming));
         assert(is_at(heads, n, j));
         assert(bucket_at(store, heads, n, j).edges_in(store, width_at(labels, heads, n, j)).contains((x.0, x.3)));
     }
@@ -835,16 +835,16 @@ pub(super) proof fn lemma_bare_undirected<M>(store: &Store<M>, labels: &Labels, 
 pub(super) proof fn lemma_alive_marked<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, v: int)
     requires
         whole(before, labels, heads),
-        half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out),
+        half(after, labels, heads, Direction::Outgoing) == half(before, labels, heads, Direction::Outgoing),
         forall|n: int| 0 <= n < before.nodes() && n != v ==> #[trigger] mark_of(after, n) == mark_of(before, n),
-        gone(after, v) ==> forall|x: Edge| #[trigger] half(before, labels, heads, Direction::Out).count(x) > 0
+        gone(after, v) ==> forall|x: Edge| #[trigger] half(before, labels, heads, Direction::Outgoing).count(x) > 0
             ==> x.0 != v && x.2 != v,
         half(after, labels, heads, Direction::Undirected) == half(before, labels, heads, Direction::Undirected),
         after.nodes() == before.nodes(),
         gone(after, v) ==> forall|x: Edge| #[trigger] half(before, labels, heads, Direction::Undirected).count(x) > 0
             ==> x.0 != v && x.2 != v,
     ensures
-        alive(after, half(after, labels, heads, Direction::Out)),
+        alive(after, half(after, labels, heads, Direction::Outgoing)),
         undirected_ok(after, half(after, labels, heads, Direction::Undirected)),
 {
     let und = half(before, labels, heads, Direction::Undirected);
@@ -856,7 +856,7 @@ pub(super) proof fn lemma_alive_marked<M>(after: &Store<M>, before: &Store<M>, l
             assert(mark_of(after, x.2 as int) == mark_of(before, x.2 as int));
         }
     }
-    let was = half(before, labels, heads, Direction::Out);
+    let was = half(before, labels, heads, Direction::Outgoing);
     assert forall|x: Edge| #[trigger] was.count(x) > 0 implies !gone(after, x.0 as int) && !gone(after, x.2 as int) by {
         lemma_ends(before, labels, heads, x);
         if x.0 != v {
@@ -1598,7 +1598,7 @@ pub(super) proof fn lemma_half_has<M>(store: &Store<M>, labels: &Labels, heads: 
 pub(super) proof fn lemma_edge_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
     requires
         whole(store, labels, heads),
-        d != Direction::In,
+        d != Direction::Incoming,
     ensures
         half(store, labels, heads, d).count(x) > 0
             <==> holds_at(store, labels, heads, x.0 as int, Key::of(x.1, d), (x.2, x.3)),
@@ -1623,19 +1623,19 @@ pub(super) proof fn lemma_edge_in<M>(store: &Store<M>, labels: &Labels, heads: S
 pub(super) proof fn lemma_edge<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
     requires
         sound(store, labels, heads),
-        half(store, labels, heads, Direction::Out) == half(store, labels, heads, Direction::In),
+        half(store, labels, heads, Direction::Outgoing) == half(store, labels, heads, Direction::Incoming),
     ensures
-        half(store, labels, heads, Direction::Out).count(x) > 0
-            <==> holds_at(store, labels, heads, x.0 as int, Key::of(x.1, Direction::Out), (x.2, x.3)),
-        half(store, labels, heads, Direction::Out).count(x) > 0
-            <==> holds_at(store, labels, heads, x.2 as int, Key::of(x.1, Direction::In), (x.0, x.3)),
+        half(store, labels, heads, Direction::Outgoing).count(x) > 0
+            <==> holds_at(store, labels, heads, x.0 as int, Key::of(x.1, Direction::Outgoing), (x.2, x.3)),
+        half(store, labels, heads, Direction::Outgoing).count(x) > 0
+            <==> holds_at(store, labels, heads, x.2 as int, Key::of(x.1, Direction::Incoming), (x.0, x.3)),
 {
-    Key::lemma_of(x.1, Direction::Out);
-    Key::lemma_of(x.1, Direction::In);
-    assert(edge_of(x.0 as int, Key::of(x.1, Direction::Out), (x.2, x.3)) == x);
-    assert(edge_of(x.2 as int, Key::of(x.1, Direction::In), (x.0, x.3)) == x);
-    lemma_half_has(store, labels, heads, x.0 as int, Key::of(x.1, Direction::Out), (x.2, x.3));
-    lemma_half_has(store, labels, heads, x.2 as int, Key::of(x.1, Direction::In), (x.0, x.3));
+    Key::lemma_of(x.1, Direction::Outgoing);
+    Key::lemma_of(x.1, Direction::Incoming);
+    assert(edge_of(x.0 as int, Key::of(x.1, Direction::Outgoing), (x.2, x.3)) == x);
+    assert(edge_of(x.2 as int, Key::of(x.1, Direction::Incoming), (x.0, x.3)) == x);
+    lemma_half_has(store, labels, heads, x.0 as int, Key::of(x.1, Direction::Outgoing), (x.2, x.3));
+    lemma_half_has(store, labels, heads, x.2 as int, Key::of(x.1, Direction::Incoming), (x.0, x.3));
 }
 
 /// `b` is the bucket where an edge from `s` to `t` of a label would be, and `other` the node to
@@ -1654,8 +1654,8 @@ pub(super) open spec fn rest_kept<M>(after: &Store<M>, before: &Store<M>, labels
 /// The other direction.
 pub(super) open spec fn flip(d: Direction) -> Direction {
     match d {
-        Direction::Out => Direction::In,
-        Direction::In => Direction::Out,
+        Direction::Outgoing => Direction::Incoming,
+        Direction::Incoming => Direction::Outgoing,
         Direction::Undirected => Direction::Undirected,
     }
 }
@@ -2399,8 +2399,8 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
         }
         lemma_rows_same(f, g, lens, heads.len() as int);
     }
-    assert(half(after, labels, heads, Direction::Out) == half(before, labels, heads, Direction::Out));
-    assert(half(after, labels, heads, Direction::In) == half(before, labels, heads, Direction::In));
+    assert(half(after, labels, heads, Direction::Outgoing) == half(before, labels, heads, Direction::Outgoing));
+    assert(half(after, labels, heads, Direction::Incoming) == half(before, labels, heads, Direction::Incoming));
 }
 
 /// After a label is marked used, the buckets are as they were and their labels still used.
@@ -2458,8 +2458,8 @@ pub(super) proof fn lemma_labels_kept<M>(store: &Store<M>, after: &Labels, befor
         }
         lemma_rows_same(f, g, lens, heads.len() as int);
     }
-    assert(half(store, after, heads, Direction::Out) == half(store, before, heads, Direction::Out));
-    assert(half(store, after, heads, Direction::In) == half(store, before, heads, Direction::In));
+    assert(half(store, after, heads, Direction::Outgoing) == half(store, before, heads, Direction::Outgoing));
+    assert(half(store, after, heads, Direction::Incoming) == half(store, before, heads, Direction::Incoming));
 }
 
 /// A whole graph stays whole, with the same edges, over a store with only its label area written
@@ -2505,7 +2505,7 @@ pub(super) proof fn lemma_store_unchanged<M>(after: &Store<M>, before: &Store<M>
     ensures
         sound(after, labels, heads),
         forall|d: Direction| #[trigger] half(after, labels, heads, d) == half(before, labels, heads, d),
-        alive(after, half(after, labels, heads, Direction::Out)),
+        alive(after, half(after, labels, heads, Direction::Outgoing)),
         undirected_ok(after, half(after, labels, heads, Direction::Undirected)),
         labels_rise(after, spills),
         indexed(before, spills, postings) ==> indexed(after, spills, postings),

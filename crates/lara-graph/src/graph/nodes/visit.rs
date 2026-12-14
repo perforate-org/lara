@@ -54,9 +54,9 @@ impl<M: Memory> Graph<M> {
         after: Option<NodeId>,
         mut f: impl FnMut(NodeId) -> ControlFlow<B>,
     ) -> Option<B> {
-        let upto = self.node_count();
+        let upto = self.node_count_inner();
         let from = match after {
-            Some(v) => u64::from(v.index()) + 1,
+            Some(v) => u64::from(v.id()) + 1,
             None => 0,
         };
         if from >= upto {

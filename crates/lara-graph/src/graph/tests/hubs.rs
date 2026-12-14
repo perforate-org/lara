@@ -34,17 +34,17 @@ fn fill_hub(width: u8, order: Order) {
         g.add_edge_with(hub, label(2), node(t), &value(t)).unwrap();
     }
     let mut out = Vec::new();
-    g.sorted_neighbors(hub, label(2), Direction::Out, &mut out);
+    g.sorted_neighbors_inner(hub, label(2), Direction::Outgoing, &mut out);
     assert_eq!(out, (1..=n).map(node).collect::<Vec<_>>());
     for t in (1..=n).step_by(97) {
-        assert!(g.contains_edge(hub, label(2), node(t)));
+        assert!(g.contains_edge_inner(hub, label(2), node(t)));
         let mut v = vec![0; usize::from(width)];
-        assert!(g.edge_value(hub, label(2), node(t), &mut v).unwrap());
+        assert!(g.edge_value_inner(hub, label(2), node(t), &mut v).unwrap());
         assert_eq!(v, value(t));
-        assert!(g.remove_edge(hub, label(2), node(t)));
-        assert!(!g.contains_edge(hub, label(2), node(t)));
+        assert!(g.remove_edge_inner(hub, label(2), node(t)));
+        assert!(!g.contains_edge_inner(hub, label(2), node(t)));
     }
-    g.sorted_neighbors(hub, label(2), Direction::Out, &mut out);
+    g.sorted_neighbors_inner(hub, label(2), Direction::Outgoing, &mut out);
     assert_eq!(
         out,
         (1..=n)
@@ -70,9 +70,12 @@ fn a_wrong_width_or_unknown_node_changes_nothing() {
         g.add_edge_with(a, label(1), a, &[1, 2]),
         Err(Error::WrongWidth)
     );
-    assert_eq!(g.add_edge(a, label(0), node(9)), Err(Error::UnknownNode));
-    assert_eq!(g.degree(a, label(0), Direction::Out), 0);
-    g.add_edge(a, label(1), a).unwrap();
+    assert_eq!(
+        g.add_edge_inner(a, label(0), node(9)),
+        Err(Error::UnknownNode)
+    );
+    assert_eq!(g.degree_inner(a, label(0), Direction::Outgoing), 0);
+    g.add_edge_inner(a, label(1), a).unwrap();
     assert_eq!(
         g.declare_width(label(1), Width::new(4).unwrap()),
         Err(Error::LabelInUse)
@@ -91,13 +94,13 @@ fn parallel_edges_span_leaves_and_directories() {
     let mut model: BTreeMap<u32, u32> = BTreeMap::new();
     for _ in 0..targets.len() * usize::try_from(copies).unwrap() {
         let t = targets[usize::try_from(rng.below(300)).unwrap()];
-        g.add_edge(hub, label(3), t).unwrap();
-        *model.entry(t.index()).or_default() += 1;
+        g.add_edge_inner(hub, label(3), t).unwrap();
+        *model.entry(t.id()).or_default() += 1;
     }
     let total: u32 = model.values().sum();
-    assert_eq!(g.degree(hub, label(3), Direction::Out), total);
+    assert_eq!(g.degree_inner(hub, label(3), Direction::Outgoing), total);
     let mut out = Vec::new();
-    g.sorted_neighbors(hub, label(3), Direction::Out, &mut out);
+    g.sorted_neighbors_inner(hub, label(3), Direction::Outgoing, &mut out);
     let want: Vec<NodeId> = model
         .iter()
         .flat_map(|(&t, &k)| (0..k).map(move |_| node(t)))
@@ -105,12 +108,12 @@ fn parallel_edges_span_leaves_and_directories() {
     assert_eq!(out, want);
     for (&t, &k) in &model {
         for left in (0..k).rev() {
-            assert!(g.remove_edge(hub, label(3), node(t)), "{t} {left}");
-            assert_eq!(g.contains_edge(hub, label(3), node(t)), left > 0);
-            assert_eq!(g.degree(node(t), label(3), Direction::In), left);
+            assert!(g.remove_edge_inner(hub, label(3), node(t)), "{t} {left}");
+            assert_eq!(g.contains_edge_inner(hub, label(3), node(t)), left > 0);
+            assert_eq!(g.degree_inner(node(t), label(3), Direction::Incoming), left);
         }
     }
-    assert_eq!(g.degree(hub, label(3), Direction::Out), 0);
+    assert_eq!(g.degree_inner(hub, label(3), Direction::Outgoing), 0);
 }
 
 /// Parallel edges of differing values: removing or rewriting one changes the same edge at both
@@ -129,10 +132,10 @@ fn parallel_edges_of_differing_values_stay_paired() {
                 .add_edge_with(s, label(1), t, &round.to_le_bytes())
                 .unwrap(),
             2 => {
-                g.remove_edge(s, label(1), t);
+                g.remove_edge_inner(s, label(1), t);
             }
             _ => {
-                g.set_edge_value(s, label(1), t, &(round << 20).to_le_bytes())
+                g.set_edge_value_inner(s, label(1), t, &(round << 20).to_le_bytes())
                     .unwrap();
             }
         }

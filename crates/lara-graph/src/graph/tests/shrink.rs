@@ -23,12 +23,13 @@ fn rounds(fan: u32, remove: impl Fn(&mut Graph, NodeId, NodeId)) -> (u64, u64) {
     let mut first = 0;
     for r in 0..ROUNDS {
         for t in 0..fan {
-            g.add_edge(node(r), label(1), node(ROUNDS + t)).unwrap();
+            g.add_edge_inner(node(r), label(1), node(ROUNDS + t))
+                .unwrap();
         }
         for t in 0..fan {
             remove(&mut g, node(r), node(ROUNDS + t));
         }
-        assert_eq!(g.degree(node(r), label(1), Direction::Out), 0);
+        assert_eq!(g.degree_inner(node(r), label(1), Direction::Outgoing), 0);
         if r == 0 {
             first = g.memory().size();
         }
@@ -38,14 +39,14 @@ fn rounds(fan: u32, remove: impl Fn(&mut Graph, NodeId, NodeId)) -> (u64, u64) {
 
 #[test]
 fn removed_edges_give_their_arrays_back() {
-    let (first, last) = rounds(100, |g, u, v| assert!(g.remove_edge(u, label(1), v)));
+    let (first, last) = rounds(100, |g, u, v| assert!(g.remove_edge_inner(u, label(1), v)));
     assert_eq!(first, last);
 }
 
 #[test]
 fn removing_all_between_gives_arrays_back() {
     let (first, last) = rounds(100, |g, u, v| {
-        assert_eq!(g.remove_edges_between(u, label(1), v), 1);
+        assert_eq!(g.remove_edges_between_inner(u, label(1), v), 1);
     });
     assert_eq!(first, last);
 }
@@ -55,16 +56,16 @@ fn deleting_a_node_gives_arrays_back_at_both_ends() {
     const ROUNDS: u32 = 256;
     let mut g = watched();
     // Every node up front: the records' pages are not what the test watches.
-    let base = g.add_nodes(2 * ROUNDS).unwrap().index();
+    let base = g.add_nodes_inner(2 * ROUNDS).unwrap().id();
     let mut first = 0;
     for r in 0..ROUNDS {
         let (doomed, kept) = (NodeId::new(base + 2 * r), NodeId::new(base + 2 * r + 1));
         for _ in 0..100 {
-            g.add_edge(doomed, label(1), kept).unwrap();
+            g.add_edge_inner(doomed, label(1), kept).unwrap();
         }
         g.begin_delete(doomed).unwrap();
         while g.delete_step(doomed, 16).unwrap() != Progress::Done {}
-        assert_eq!(g.degree(kept, label(1), Direction::In), 0);
+        assert_eq!(g.degree_inner(kept, label(1), Direction::Incoming), 0);
         if r == 0 {
             first = g.memory().size();
         }
@@ -82,7 +83,7 @@ fn hub_turns(remove: impl Fn(&mut Graph, NodeId, NodeId)) -> (u64, u64) {
     let mut sizes = [0; 2];
     for (turn, source) in [a, b].into_iter().enumerate() {
         for &t in &targets {
-            g.add_edge(source, label(1), t).unwrap();
+            g.add_edge_inner(source, label(1), t).unwrap();
         }
         if let Some(size) = sizes.get_mut(turn) {
             *size = g.memory().size();
@@ -90,14 +91,14 @@ fn hub_turns(remove: impl Fn(&mut Graph, NodeId, NodeId)) -> (u64, u64) {
         for &t in &targets {
             remove(&mut g, source, t);
         }
-        assert_eq!(g.degree(source, label(1), Direction::Out), 0);
+        assert_eq!(g.degree_inner(source, label(1), Direction::Outgoing), 0);
     }
     (sizes[0], sizes[1])
 }
 
 #[test]
 fn emptied_hub_leaves_are_taken_again() {
-    let (first, second) = hub_turns(|g, u, v| assert!(g.remove_edge(u, label(1), v)));
+    let (first, second) = hub_turns(|g, u, v| assert!(g.remove_edge_inner(u, label(1), v)));
     // The second hub takes the leaves the first gave back: memory does not grow.
     assert!(second <= first, "{first} then {second}");
 }
@@ -105,21 +106,21 @@ fn emptied_hub_leaves_are_taken_again() {
 #[test]
 fn emptied_hub_leaves_are_taken_again_in_reverse() {
     let (first, second) = hub_turns(|g, u, v| {
-        assert_eq!(g.remove_edges_between(u, label(1), v), 1);
+        assert_eq!(g.remove_edges_between_inner(u, label(1), v), 1);
     });
     assert!(second <= first, "{first} then {second}");
 }
 
 #[test]
 fn emptied_hubs_move_back_and_give_their_pages() {
-    let (first, last) = rounds(300, |g, u, v| assert!(g.remove_edge(u, label(1), v)));
+    let (first, last) = rounds(300, |g, u, v| assert!(g.remove_edge_inner(u, label(1), v)));
     assert_eq!(first, last);
 }
 
 #[test]
 fn hubs_emptied_between_move_back_and_give_their_pages() {
     let (first, last) = rounds(300, |g, u, v| {
-        assert_eq!(g.remove_edges_between(u, label(1), v), 1);
+        assert_eq!(g.remove_edges_between_inner(u, label(1), v), 1);
     });
     assert_eq!(first, last);
 }
@@ -135,12 +136,12 @@ fn tall_rounds(fan: u32, remove: impl Fn(&mut Graph, NodeId, NodeId)) -> (u64, u
     let mut second = 0;
     for (r, &source) in sources.iter().enumerate() {
         for &t in &targets {
-            g.add_edge(source, label(1), t).unwrap();
+            g.add_edge_inner(source, label(1), t).unwrap();
         }
         for &t in &targets {
             remove(&mut g, source, t);
         }
-        assert_eq!(g.degree(source, label(1), Direction::Out), 0);
+        assert_eq!(g.degree_inner(source, label(1), Direction::Outgoing), 0);
         if r == 1 {
             second = g.memory().size();
         }
@@ -151,14 +152,14 @@ fn tall_rounds(fan: u32, remove: impl Fn(&mut Graph, NodeId, NodeId)) -> (u64, u
 #[test]
 fn emptied_hubs_over_directories_give_their_pages() {
     // With directories of 16 leaves in tests, 8000 edges make a hub over directories.
-    let (second, last) = tall_rounds(8000, |g, u, v| assert!(g.remove_edge(u, label(1), v)));
+    let (second, last) = tall_rounds(8000, |g, u, v| assert!(g.remove_edge_inner(u, label(1), v)));
     assert_eq!(second, last);
 }
 
 #[test]
 fn hubs_over_directories_emptied_in_reverse_give_their_pages() {
     let (second, last) = tall_rounds(8000, |g, u, v| {
-        assert_eq!(g.remove_edges_between(u, label(1), v), 1);
+        assert_eq!(g.remove_edges_between_inner(u, label(1), v), 1);
     });
     assert_eq!(second, last);
 }
@@ -170,25 +171,25 @@ fn emptied_buckets_leave_the_record() {
     let mut g = watched();
     let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
     let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
-    g.add_edge(a, label(5000), b).unwrap();
+    g.add_edge_inner(a, label(5000), b).unwrap();
     let cycle = |g: &mut Graph, (a, b): (NodeId, NodeId)| {
         for l in 2..2000 {
-            g.add_edge(a, label(l), b).unwrap();
-            assert!(g.remove_edge(a, label(l), b));
+            g.add_edge_inner(a, label(l), b).unwrap();
+            assert!(g.remove_edge_inner(a, label(l), b));
         }
     };
     // The label table grows with the labels the first round uses.
     cycle(&mut g, (c, d));
     let before = g.memory().size();
     cycle(&mut g, (a, b));
-    g.add_undirected_edge(a, label(2), b).unwrap();
-    assert!(g.remove_undirected_edge(a, label(2), b));
+    g.add_undirected_edge_inner(a, label(2), b).unwrap();
+    assert!(g.remove_undirected_edge_inner(a, label(2), b));
     assert_eq!(g.memory().size(), before);
-    assert!(g.contains_edge(a, label(5000), b));
-    assert!(g.remove_edge(a, label(5000), b));
-    g.add_edge(b, label(3), a).unwrap();
-    assert!(g.contains_edge(b, label(3), a));
-    assert!(!g.contains_edge(a, label(5000), b));
+    assert!(g.contains_edge_inner(a, label(5000), b));
+    assert!(g.remove_edge_inner(a, label(5000), b));
+    g.add_edge_inner(b, label(3), a).unwrap();
+    assert!(g.contains_edge_inner(b, label(3), a));
+    assert!(!g.contains_edge_inner(a, label(5000), b));
 }
 
 /// A node whose list of heads holds a valued bucket keeps no head for the labels whose edges
@@ -200,12 +201,12 @@ fn emptied_buckets_leave_the_list() {
     let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
     for (s, t) in [(a, b), (c, d)] {
         g.add_edge_with(s, label(1), t, &[1; 8]).unwrap();
-        g.add_edge(s, label(5000), t).unwrap();
+        g.add_edge_inner(s, label(5000), t).unwrap();
     }
     let cycle = |g: &mut Graph, (a, b): (NodeId, NodeId)| {
         for l in 2..2000 {
-            g.add_edge(a, label(l), b).unwrap();
-            assert!(g.remove_edge(a, label(l), b));
+            g.add_edge_inner(a, label(l), b).unwrap();
+            assert!(g.remove_edge_inner(a, label(l), b));
         }
     };
     // The label table grows with the labels the first round uses.
@@ -213,9 +214,9 @@ fn emptied_buckets_leave_the_list() {
     let before = g.memory().size();
     cycle(&mut g, (a, b));
     assert_eq!(g.memory().size(), before);
-    assert!(g.contains_edge(a, label(1), b));
-    assert!(g.contains_edge(a, label(5000), b));
-    assert_eq!(g.degree(a, label(1999), Direction::Out), 0);
+    assert!(g.contains_edge_inner(a, label(1), b));
+    assert!(g.contains_edge_inner(a, label(5000), b));
+    assert_eq!(g.degree_inner(a, label(1999), Direction::Outgoing), 0);
 }
 
 /// Nodes with one valued bucket, whose second makes a list, go back to their records and give
@@ -239,14 +240,14 @@ fn lists_of_one_go_back_to_the_record() {
     let before = g.memory().size();
     for i in 0..PAIRS {
         let (a, b) = (node(2 * i), node(2 * i + 1));
-        g.add_edge(a, label(2), b).unwrap();
-        assert!(g.remove_edge(a, label(2), b));
+        g.add_edge_inner(a, label(2), b).unwrap();
+        assert!(g.remove_edge_inner(a, label(2), b));
     }
     assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let mut value = [0; 8];
         assert!(
-            g.edge_value(node(2 * i), label(1), node(2 * i + 1), &mut value)
+            g.edge_value_inner(node(2 * i), label(1), node(2 * i + 1), &mut value)
                 .unwrap()
         );
         assert_eq!(value.get(..4), Some(&i.to_le_bytes()[..]));
@@ -263,31 +264,34 @@ fn emptied_buckets_leave_the_tree() {
     let (c, d) = (g.add_node().unwrap(), g.add_node().unwrap());
     // The label table grows with the labels the rounds use.
     for l in 2..3800 {
-        g.add_edge(c, label(l), d).unwrap();
-        assert!(g.remove_edge(c, label(l), d));
+        g.add_edge_inner(c, label(l), d).unwrap();
+        assert!(g.remove_edge_inner(c, label(l), d));
     }
     for l in (3000..3800).step_by(2) {
-        g.add_edge(a, label(l), b).unwrap();
+        g.add_edge_inner(a, label(l), b).unwrap();
     }
     // The full leaves split.
     for l in (3001..3800).step_by(2) {
-        g.add_edge(a, label(l), b).unwrap();
-        assert!(g.remove_edge(a, label(l), b));
+        g.add_edge_inner(a, label(l), b).unwrap();
+        assert!(g.remove_edge_inner(a, label(l), b));
     }
     let before = g.memory().size();
     for round in 0..4 {
         for l in 2 + 700 * round..2 + 700 * (round + 1) {
-            g.add_edge(a, label(l), b).unwrap();
-            assert!(g.remove_edge(a, label(l), b));
+            g.add_edge_inner(a, label(l), b).unwrap();
+            assert!(g.remove_edge_inner(a, label(l), b));
         }
         for l in (3000..3800).step_by(6) {
-            assert!(g.remove_edge(a, label(l), b));
-            g.add_edge(a, label(l), b).unwrap();
+            assert!(g.remove_edge_inner(a, label(l), b));
+            g.add_edge_inner(a, label(l), b).unwrap();
         }
     }
     assert_eq!(g.memory().size(), before);
     for l in 2..3800 {
-        assert_eq!(g.contains_edge(a, label(l), b), l >= 3000 && l % 2 == 0);
+        assert_eq!(
+            g.contains_edge_inner(a, label(l), b),
+            l >= 3000 && l % 2 == 0
+        );
     }
 }
 
@@ -303,20 +307,21 @@ fn leaves_of_one_give_their_pages_back() {
     // Two full leaves each.
     for i in 0..=PAIRS {
         for l in 2..330 {
-            g.add_edge(node(2 * i), label(l), node(2 * i + 1)).unwrap();
+            g.add_edge_inner(node(2 * i), label(l), node(2 * i + 1))
+                .unwrap();
         }
     }
     // The label table grows, and a page is set free, before the rounds.
     let (c, d) = (node(2 * PAIRS), node(2 * PAIRS + 1));
-    g.add_edge(c, label(400), d).unwrap();
-    assert!(g.remove_edge(c, label(400), d));
+    g.add_edge_inner(c, label(400), d).unwrap();
+    assert!(g.remove_edge_inner(c, label(400), d));
     let before = g.memory().size();
     for i in 0..PAIRS {
         let (a, b) = (node(2 * i), node(2 * i + 1));
-        g.add_edge(a, label(400), b).unwrap();
-        assert!(g.remove_edge(a, label(400), b));
-        assert!(g.contains_edge(a, label(329), b));
-        assert!(!g.contains_edge(a, label(400), b));
+        g.add_edge_inner(a, label(400), b).unwrap();
+        assert!(g.remove_edge_inner(a, label(400), b));
+        assert!(g.contains_edge_inner(a, label(329), b));
+        assert!(!g.contains_edge_inner(a, label(400), b));
     }
     assert_eq!(g.memory().size(), before);
 }
@@ -335,16 +340,16 @@ fn small_trees_go_back_to_lists() {
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
         for l in 2..168 {
-            g.add_edge(a, label(l), b).unwrap();
+            g.add_edge_inner(a, label(l), b).unwrap();
             if l < 166 {
-                g.add_edge(c, label(l), d).unwrap();
+                g.add_edge_inner(c, label(l), d).unwrap();
             }
         }
     }
     for i in 0..PAIRS {
         let (a, b) = pair(i);
         for l in (84..168).rev() {
-            assert!(g.remove_edge(a, label(l), b));
+            assert!(g.remove_edge_inner(a, label(l), b));
         }
     }
     let before = g.memory().size();
@@ -352,15 +357,15 @@ fn small_trees_go_back_to_lists() {
     let grown = PAIRS - PAIRS / 10;
     for i in 0..grown {
         let (c, d) = pair(PAIRS + i);
-        g.add_edge(c, label(167), d).unwrap();
-        g.add_edge(c, label(166), d).unwrap();
+        g.add_edge_inner(c, label(167), d).unwrap();
+        g.add_edge_inner(c, label(166), d).unwrap();
     }
     assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
         for l in 2..168 {
-            assert_eq!(g.contains_edge(a, label(l), b), l < 84);
-            assert_eq!(g.contains_edge(c, label(l), d), l < 166 || i < grown);
+            assert_eq!(g.contains_edge_inner(a, label(l), b), l < 84);
+            assert_eq!(g.contains_edge_inner(c, label(l), d), l < 166 || i < grown);
         }
     }
 }
@@ -378,16 +383,16 @@ fn shrinking_lists_move_to_smaller_extents() {
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
         for l in 2..166 {
-            g.add_edge(a, label(l), b).unwrap();
+            g.add_edge_inner(a, label(l), b).unwrap();
         }
         for l in 2..12 {
-            g.add_edge(c, label(l), d).unwrap();
+            g.add_edge_inner(c, label(l), d).unwrap();
         }
     }
     for i in 0..PAIRS {
         let (a, b) = pair(i);
         for l in 12..166 {
-            assert!(g.remove_edge(a, label(l), b));
+            assert!(g.remove_edge_inner(a, label(l), b));
         }
     }
     let before = g.memory().size();
@@ -397,15 +402,15 @@ fn shrinking_lists_move_to_smaller_extents() {
     for i in 0..PAIRS {
         let (c, d) = pair(PAIRS + i);
         for l in 12..166 {
-            g.add_edge(c, label(l), d).unwrap();
+            g.add_edge_inner(c, label(l), d).unwrap();
         }
     }
     assert!(g.memory().size() <= before + 1);
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
         for l in 2..166 {
-            assert_eq!(g.contains_edge(a, label(l), b), l < 12);
-            assert!(g.contains_edge(c, label(l), d));
+            assert_eq!(g.contains_edge_inner(a, label(l), b), l < 12);
+            assert!(g.contains_edge_inner(c, label(l), d));
         }
     }
 }
@@ -424,10 +429,10 @@ fn sparse_leaves_merge() {
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
         for l in 2..658 {
-            g.add_edge(a, label(l), b).unwrap();
+            g.add_edge_inner(a, label(l), b).unwrap();
         }
         for l in 2..166 {
-            g.add_edge(c, label(l), d).unwrap();
+            g.add_edge_inner(c, label(l), d).unwrap();
         }
     }
     // Every leaf keeps a sixth.
@@ -435,7 +440,7 @@ fn sparse_leaves_merge() {
         let (a, b) = pair(i);
         for l in 2..658 {
             if l % 6 != 0 {
-                assert!(g.remove_edge(a, label(l), b));
+                assert!(g.remove_edge_inner(a, label(l), b));
             }
         }
     }
@@ -445,16 +450,16 @@ fn sparse_leaves_merge() {
     for i in 0..grown {
         let (c, d) = pair(PAIRS + i);
         for l in 166..300 {
-            g.add_edge(c, label(l), d).unwrap();
+            g.add_edge_inner(c, label(l), d).unwrap();
         }
     }
     assert_eq!(g.memory().size(), before);
     for i in 0..PAIRS {
         let ((a, b), (c, d)) = (pair(i), pair(PAIRS + i));
         for l in 2..658 {
-            assert_eq!(g.contains_edge(a, label(l), b), l % 6 == 0);
+            assert_eq!(g.contains_edge_inner(a, label(l), b), l % 6 == 0);
             assert_eq!(
-                g.contains_edge(c, label(l), d),
+                g.contains_edge_inner(c, label(l), d),
                 l < 166 || (l < 300 && i < grown)
             );
         }
@@ -480,18 +485,18 @@ fn a_small_hub_moves_its_directory_out_and_back() {
             g.add_edge_with(hub, label(2), t, &value).unwrap();
             want.push(t);
             if i % 97 == 0 {
-                g.sorted_neighbors(hub, label(2), Direction::Out, &mut out);
+                g.sorted_neighbors_inner(hub, label(2), Direction::Outgoing, &mut out);
                 assert_eq!(out, want);
             }
         }
         for (i, &t) in targets.iter().enumerate().rev() {
-            assert!(g.remove_edge(hub, label(2), t));
+            assert!(g.remove_edge_inner(hub, label(2), t));
             want.pop();
             if i % 89 == 0 {
-                g.sorted_neighbors(hub, label(2), Direction::Out, &mut out);
+                g.sorted_neighbors_inner(hub, label(2), Direction::Outgoing, &mut out);
                 assert_eq!(out, want);
             }
         }
-        assert_eq!(g.degree(hub, label(2), Direction::Out), 0);
+        assert_eq!(g.degree_inner(hub, label(2), Direction::Outgoing), 0);
     }
 }

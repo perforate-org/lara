@@ -16,10 +16,7 @@ fn listed(
 ) -> Vec<(u64, u32)> {
     let mut out = Vec::new();
     let _: Option<()> = columns.visit(store, column, 0, bounds, &mut |n: NodeId, v: &[u8]| {
-        out.push((
-            u64::from(n.index()),
-            u32::from_be_bytes(v.try_into().unwrap()),
-        ));
+        out.push((u64::from(n.id()), u32::from_be_bytes(v.try_into().unwrap())));
         ControlFlow::Continue(())
     });
     out

@@ -23,9 +23,9 @@ impl<M: Memory> Graph<M> {
             forall|l: Label| #[trigger] r@.contains(l) <==> self.adjacent(node, l, direction).len() > 0,
     ))]
     #[must_use]
-    pub fn edge_labels(&self, node: NodeId, direction: Direction) -> Vec<Label> {
+    pub(crate) fn edge_labels_inner(&self, node: NodeId, direction: Direction) -> Vec<Label> {
         let mut out = Vec::new();
-        let Some(record) = Record::read(&self.store, node.index()) else {
+        let Some(record) = Record::read(&self.store, node.id()) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 self.lemma_beyond(node);
@@ -231,9 +231,9 @@ impl<M: Memory> Graph<M> {
                 exists|c: u32| #[trigger] r@.contains((l, d, c)),
     ))]
     #[must_use]
-    pub fn edge_degrees(&self, node: NodeId) -> Vec<(Label, Direction, u32)> {
+    pub(crate) fn edge_degrees(&self, node: NodeId) -> Vec<(Label, Direction, u32)> {
         let mut out = Vec::new();
-        let Some(record) = Record::read(&self.store, node.index()) else {
+        let Some(record) = Record::read(&self.store, node.id()) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 self.lemma_beyond(node);
@@ -423,8 +423,8 @@ impl<M: Memory> Graph<M> {
 pub(super) const fn along(a: Direction, b: Direction) -> bool {
     matches!(
         (a, b),
-        (Direction::Out, Direction::Out)
-            | (Direction::In, Direction::In)
+        (Direction::Outgoing, Direction::Outgoing)
+            | (Direction::Incoming, Direction::Incoming)
             | (Direction::Undirected, Direction::Undirected)
     )
 }

@@ -121,7 +121,7 @@ impl Change<'_> {
         match (self, d) {
             (Change::Set(_), _) => Counts::new(0, 0, 0),
             (Change::Remove(_), Direction::Undirected) => {
-                if ends.0.index() == ends.1.index() {
+                if ends.0.id() == ends.1.id() {
                     Counts::new(0, 1, 1)
                 } else {
                     Counts::new(0, 2, 0)
@@ -135,7 +135,7 @@ impl Change<'_> {
 impl<M: Memory> Graph<M> {
     /// The width of `label`'s values.
     #[must_use]
-    pub fn width(&self, label: Label) -> Width {
+    pub(crate) fn width(&self, label: Label) -> Width {
         self.labels.width(label)
     }
 }
@@ -178,7 +178,7 @@ impl<M> Kept<M> {
         &&& self.columns.held(self.store.id())
         &&& self.store.tally_fields().3 == 0 ==> {
             let u = half(&self.store, &self.labels, self.heads, Direction::Undirected);
-            &&& self.store.tally_fields().0 == half(&self.store, &self.labels, self.heads, Direction::Out).len()
+            &&& self.store.tally_fields().0 == half(&self.store, &self.labels, self.heads, Direction::Outgoing).len()
             &&& self.store.tally_fields().1 == u.len()
             &&& self.store.tally_fields().2 == loops(u)
         }
@@ -191,7 +191,7 @@ impl<M> Kept<M> {
 
     /// The graph's edges.
     pub closed spec fn edges(self) -> Multiset<(u32, Label, u32, Seq<u8>)> {
-        half(&self.store, &self.labels, self.heads, Direction::Out)
+        half(&self.store, &self.labels, self.heads, Direction::Outgoing)
     }
 
     /// The graph's undirected edges, as [`Graph::undirected`] has them.
@@ -281,7 +281,7 @@ impl<M: Memory> Graph<M> {
 
     /// The edges, as often as each was added and not removed: source, label, target and value.
     pub closed spec fn edges(&self) -> Multiset<(u32, Label, u32, Seq<u8>)> {
-        half(&self.store, &self.labels, self.heads@, Direction::Out)
+        half(&self.store, &self.labels, self.heads@, Direction::Outgoing)
     }
 
     /// The undirected edges, each seen from both of its ends: an edge between `a` and `b` is
@@ -390,9 +390,9 @@ impl<M: Memory> Graph<M> {
             x.0 < was.0.nodes(),
             x.2 < was.0.nodes(),
         ensures
-            d != Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Out).insert(x))
+            d != Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Outgoing).insert(x))
                 && undirected_ok(&self.store, half(was.0, was.1, was.2, Direction::Undirected)),
-            d == Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Out))
+            d == Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Outgoing))
                 && undirected_ok(&self.store, paired(half(was.0, was.1, was.2, Direction::Undirected), x)),
             labels_rise(&self.store, self.spills@),
             indexed(was.0, self.spills@, &self.postings) ==> indexed(&self.store, self.spills@, &self.postings),
@@ -529,8 +529,8 @@ impl Graph {
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 impl Graph {
     /// Saves the graph to the file at `path`, replacing it at once: a crash leaves the old
-    /// snapshot or the new one ([`HeapMemory::save`]). The edge counts are written back first
-    /// ([`Self::sync`]), so the loaded graph knows them.
+    /// snapshot or the new one. The edge counts are written back first
+    /// ([`crate::raw::RawMut::sync`]), so the loaded graph knows them.
     ///
     /// # Errors
     ///
@@ -590,7 +590,8 @@ impl Graph<FileMemory> {
 /// A graph in a file ([`FileMemory`], or `MmapMemory` with the `mmap` feature).
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 impl<M: Durable> Graph<M> {
-    /// Writes the edge counts back ([`Self::sync`]) and syncs the file to its device.
+    /// Writes the edge counts back ([`crate::raw::RawMut::sync`]) and syncs the file to its
+    /// device.
     ///
     /// # Errors
     ///
@@ -598,7 +599,7 @@ impl<M: Durable> Graph<M> {
     /// graph is not to be trusted, and the errors of syncing.
     pub fn flush(&mut self) -> std::io::Result<()> {
         self.sync();
-        self.memory().sync()
+        self.memory().flush()
     }
 }
 
@@ -699,7 +700,7 @@ impl<M: Memory> Graph<M> {
         let fields = store.read_tally();
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost((
-            half(&store, &labels, heads, Direction::Out).len(),
+            half(&store, &labels, heads, Direction::Outgoing).len(),
             half(&store, &labels, heads, Direction::Undirected).len(),
             loops(half(&store, &labels, heads, Direction::Undirected)),
         )));
@@ -824,7 +825,7 @@ impl<M: Memory> Graph<M> {
             labels.lemma_stored(&store, &s2);
             let ghost snapshot = store;
             let ghost table = labels;
-            assert(half(&snapshot, &labels, heads@, Direction::Out) == half(&s0, &labels, heads@, Direction::Out));
+            assert(half(&snapshot, &labels, heads@, Direction::Outgoing) == half(&s0, &labels, heads@, Direction::Outgoing));
             assert(half(&snapshot, &labels, heads@, Direction::Undirected) == half(&s0, &labels, heads@, Direction::Undirected));
             assert(snapshot.tally_fields() == fields);
             let ghost index_view = postings;
@@ -860,7 +861,7 @@ impl<M: Memory> Graph<M> {
         ensures
             r matches Ok(g) ==> g.inv() && g.nodes() == 0 && g.edges() == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
     ))]
-    pub fn create_in(memory: M) -> Result<Self, Error> {
+    pub(crate) fn create_in(memory: M) -> Result<Self, Error> {
         let store = Store::format(memory)?;
         let graph = Self::formatted(store);
         Ok(graph)
@@ -891,7 +892,7 @@ impl<M: Memory> Graph<M> {
         proof! {
             assert(half(&store, &labels, Seq::empty(), Direction::Undirected) =~= Multiset::empty());
             lemma_no_loops(half(&store, &labels, Seq::empty(), Direction::Undirected));
-            assert(half(&store, &labels, Seq::empty(), Direction::Out) =~= Multiset::empty());
+            assert(half(&store, &labels, Seq::empty(), Direction::Outgoing) =~= Multiset::empty());
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(Seq::empty()), Tracked(Map::tracked_empty()));
@@ -905,7 +906,7 @@ impl<M: Memory> Graph<M> {
 
     /// The memory the graph lives in, to read: its size, say.
     #[must_use]
-    pub const fn memory(&self) -> &M {
+    pub(crate) const fn memory(&self) -> &M {
         self.store.memory()
     }
 
@@ -915,7 +916,7 @@ impl<M: Memory> Graph<M> {
             r == self.nodes(),
     ))]
     #[must_use]
-    pub const fn node_count(&self) -> u64 {
+    pub(crate) const fn node_count_inner(&self) -> u64 {
         self.store.node_count()
     }
 
@@ -1002,7 +1003,7 @@ impl<M: Memory> Graph<M> {
             r is Err ==> final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
     ))]
-    pub fn add_nodes(&mut self, count: u32) -> Result<NodeId, Error> {
+    pub(crate) fn add_nodes_inner(&mut self, count: u32) -> Result<NodeId, Error> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s0 = self.store;
@@ -1073,7 +1074,12 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
     ))]
-    pub fn add_edge(&mut self, source: NodeId, label: Label, target: NodeId) -> Result<(), Error> {
+    pub(crate) fn add_edge_inner(
+        &mut self,
+        source: NodeId,
+        label: Label,
+        target: NodeId,
+    ) -> Result<(), Error> {
         let room = [0; 16];
         let value = self.zeros(label, &room)?;
         self.add_edge_with(source, label, target, value)
@@ -1103,7 +1109,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
     ))]
-    pub fn add_edge_with(
+    pub(crate) fn add_edge_with(
         &mut self,
         source: NodeId,
         label: Label,
@@ -1116,13 +1122,13 @@ impl<M: Memory> Graph<M> {
         let linked = self.add_link(
             (source, label, target),
             value,
-            Direction::Out,
+            Direction::Outgoing,
             &mut none,
             Parallel::Skip,
         );
         match linked {
             Ok(_) => {
-                self.count_on(tally, link_counts(Direction::Out, source, target));
+                self.count_on(tally, link_counts(Direction::Outgoing, source, target));
                 Ok(())
             }
             Err(e) => Err(e),
@@ -1154,7 +1160,12 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
     ))]
-    pub fn add_undirected_edge(&mut self, a: NodeId, label: Label, b: NodeId) -> Result<(), Error> {
+    pub(crate) fn add_undirected_edge_inner(
+        &mut self,
+        a: NodeId,
+        label: Label,
+        b: NodeId,
+    ) -> Result<(), Error> {
         let room = [0; 16];
         let value = self.zeros(label, &room)?;
         self.add_undirected_edge_with(a, label, b, value)
@@ -1185,7 +1196,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
     ))]
-    pub fn add_undirected_edge_with(
+    pub(crate) fn add_undirected_edge_with(
         &mut self,
         a: NodeId,
         label: Label,
@@ -1240,7 +1251,7 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Adds an edge between `source` and `target` carrying `value`: a directed one for
-    /// `Direction::Out`, an undirected one for `Direction::Undirected`. Its edges are as they
+    /// `Direction::Outgoing`, an undirected one for `Direction::Undirected`. Its edges are as they
     /// were when it fails.
     ///
     /// # Errors
@@ -1250,7 +1261,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
-            direction != Direction::In,
+            direction != Direction::Incoming,
         ensures
             final(self).fit(),
             final(self).tally == old(self).tally,
@@ -1301,10 +1312,10 @@ impl<M: Memory> Graph<M> {
             NodeId::lemma_numbered(source, target);
             let ghost x = (source.number(), label, target.number(), value@);
         }
-        let Some(from) = Record::read(&self.store, source.index()) else {
+        let Some(from) = Record::read(&self.store, source.id()) else {
             return Err(Error::UnknownNode);
         };
-        let Some(to) = Record::read(&self.store, target.index()) else {
+        let Some(to) = Record::read(&self.store, target.id()) else {
             return Err(Error::UnknownNode);
         };
         if from.mark() != 0 || to.mark() != 0 {
@@ -1355,7 +1366,7 @@ impl<M: Memory> Graph<M> {
                 lemma_next_half(&self.store, &sb, &self.labels, (self.heads@, h0), sn, (out, into), tn);
             }
         }
-        if source.index() != target.index() {
+        if source.id() != target.id() {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(places(&self.store, tn) == places(&sb, tn));
@@ -1363,7 +1374,7 @@ impl<M: Memory> Graph<M> {
             }
             self.insert_half((target, to), found_in, into, source, value);
         } else if !matches!(direction, Direction::Undirected) {
-            let Some(again) = Record::read(&self.store, target.index()) else {
+            let Some(again) = Record::read(&self.store, target.id()) else {
                 return Err(Error::Corrupt);
             };
             let found = self.find_key(&again, into);
@@ -1490,7 +1501,7 @@ impl<M: Memory> Graph<M> {
             forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
     ))]
-    pub fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
+    pub(crate) fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s0 = self.store;
@@ -1567,7 +1578,7 @@ impl<M: Memory> Graph<M> {
             r is None ==> !has_key(self.heads@, node.number() as int, key),
     ))]
     fn bucket(&self, node: NodeId, key: Key) -> Option<Bucket> {
-        let Some(record) = Record::read(&self.store, node.index()) else {
+        let Some(record) = Record::read(&self.store, node.id()) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 if has_key(self.heads@, node.number() as int, key) {
@@ -1711,7 +1722,7 @@ impl<M: Memory> Graph<M> {
             records.1.lemma_node(&self.store);
             NodeId::lemma_numbered(ends.0, ends.1);
         }
-        let loop_edge = ends.0.index() == ends.1.index();
+        let loop_edge = ends.0.id() == ends.1.id();
         let found_out = self.find_key(records.0, out);
         let found_in = if loop_edge {
             self.find_key(records.0, into)
@@ -1864,7 +1875,7 @@ impl<M: Memory> Graph<M> {
         let edges_were = bucket.edges_at();
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(width));
-        bucket.insert(&mut self.store, &mut self.scratch, other.index(), value);
+        bucket.insert(&mut self.store, &mut self.scratch, other.id(), value);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_took(&self.store, &s1, &self.labels, h1, (n, i), bucket, (other.number(), value@));
@@ -1914,6 +1925,10 @@ mod single;
 mod tests;
 // Unverified, like a caller: the proofs neither cover nor rely on it.
 #[cfg(not(verus_keep_ghost))]
+mod surface;
+#[cfg(not(verus_keep_ghost))]
 mod valued;
 #[cfg(not(verus_keep_ghost))]
-pub use valued::{Relation, Value};
+pub(crate) use valued::decoded;
+#[cfg(not(verus_keep_ghost))]
+pub use valued::{EdgeLabel, Value};

@@ -14,7 +14,8 @@ fn scan_hub(degree: u32) -> BenchResult {
     let mut out = Neighbors::new();
     bench_fn(|| {
         for _ in 0..51 {
-            g.neighbors_into(hub, LABEL, Direction::Out, &mut out);
+            g.raw()
+                .neighbors_into(hub, LABEL, Direction::Outgoing, &mut out);
             black_box(out.len());
         }
     })
@@ -27,7 +28,8 @@ fn visit_hub(degree: u32) -> BenchResult {
     bench_fn(|| {
         for _ in 0..51 {
             let mut count = 0u32;
-            g.visit(hub, LABEL, Direction::Out, |_| count += 1);
+            g.raw()
+                .visit(hub, LABEL, Direction::Outgoing, |_| count += 1);
             black_box(count);
         }
     })
@@ -41,10 +43,13 @@ fn ascend_hub(degree: u32) -> BenchResult {
     bench_fn(|| {
         for _ in 0..51 {
             let mut count = 0u32;
-            black_box(g.visit_ascending(hub, LABEL, Direction::Out, from, |_, _| {
-                count += 1;
-                ControlFlow::<()>::Continue(())
-            }));
+            black_box(
+                g.raw()
+                    .visit_ascending(hub, LABEL, Direction::Outgoing, from, |_, _| {
+                        count += 1;
+                        ControlFlow::<()>::Continue(())
+                    }),
+            );
             black_box(count);
         }
     })
@@ -89,10 +94,13 @@ fn ascending_from_60000_of_hub_65536() -> BenchResult {
     let from = leaves.get(60_000).copied().unwrap_or(hub);
     bench_fn(|| {
         let mut count = 0u32;
-        black_box(g.visit_ascending(hub, LABEL, Direction::Out, from, |_, _| {
-            count += 1;
-            ControlFlow::<()>::Continue(())
-        }));
+        black_box(
+            g.raw()
+                .visit_ascending(hub, LABEL, Direction::Outgoing, from, |_, _| {
+                    count += 1;
+                    ControlFlow::<()>::Continue(())
+                }),
+        );
         black_box(count)
     })
 }

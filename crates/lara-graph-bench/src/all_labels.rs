@@ -5,7 +5,7 @@
 use crate::{Bench, graph, nodes};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
-use lara_graph::{Direction, Label, NodeId};
+use lara_graph::{Direction, EdgeLabel, NodeId};
 
 const NODES: u32 = 1024;
 const EDGES_PER_NODE: u32 = 32;
@@ -18,8 +18,8 @@ fn build(labels: u16) -> (Bench, Vec<NodeId>) {
         for k in 0..EDGES_PER_NODE {
             let at = (i + usize::try_from(k).unwrap_or(0) * 31 + 1) % all.len();
             let to = all.get(at).copied().unwrap_or(from);
-            let label = Label::new(u16::try_from(k % u32::from(labels)).unwrap_or(0));
-            g.add_edge(from, label, to)
+            let label = EdgeLabel::new(u16::try_from(k % u32::from(labels)).unwrap_or(0));
+            g.add_edge(from, to, label)
                 .unwrap_or_else(|e| panic!("insert: {e}"));
         }
     }
@@ -31,8 +31,8 @@ fn by_labels(labels: u16) -> BenchResult {
     bench_fn(|| {
         let mut count = 0u32;
         for &v in &all {
-            for label in g.edge_labels(v, Direction::Out) {
-                g.visit(v, label, Direction::Out, |_| count += 1);
+            for label in g.edge_labels(v, Direction::Outgoing) {
+                g.raw().visit(v, label, Direction::Outgoing, |_| count += 1);
             }
         }
         black_box(count);
@@ -46,7 +46,7 @@ fn by_walk(labels: u16) -> BenchResult {
         let mut count = 0u32;
         let mut found = Vec::new();
         for &v in &all {
-            g.label_edges(v, Direction::Out, &mut found);
+            g.raw().label_edges(v, Direction::Outgoing, &mut found);
             for edges in &found {
                 edges.visit(|_| count += 1);
             }

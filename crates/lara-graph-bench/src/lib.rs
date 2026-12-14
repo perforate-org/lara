@@ -9,7 +9,8 @@ extern crate alloc;
 use core::hint::black_box;
 use ic_stable_structures::DefaultMemoryImpl;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
-use lara_graph::{Graph, Label, Memory, NodeId};
+use lara_graph::memory::Memory;
+use lara_graph::{EdgeLabel, Graph, NodeId};
 
 mod all_labels;
 mod between;
@@ -28,7 +29,7 @@ mod sorted;
 mod two_hop;
 mod values;
 
-const LABEL: Label = Label::new(2);
+const LABEL: EdgeLabel = EdgeLabel::new(2);
 
 /// The memory a canister gives a graph.
 type BenchMemory = VirtualMemory<DefaultMemoryImpl>;
@@ -42,6 +43,11 @@ fn graph() -> Bench {
     Graph::init(manager.get(MemoryId::new(0))).unwrap_or_else(|e| panic!("init: {e}"))
 }
 
+/// A node's number: its index, which a graph keeps as a `u32`.
+fn number(v: NodeId) -> u32 {
+    u32::try_from(v.index()).unwrap_or(u32::MAX)
+}
+
 fn node<M: Memory>(g: &mut Graph<M>) -> NodeId {
     g.add_node().unwrap_or_else(|e| panic!("node: {e}"))
 }
@@ -51,7 +57,7 @@ fn nodes<M: Memory>(g: &mut Graph<M>, n: u32) -> Vec<NodeId> {
 }
 
 fn directed<M: Memory>(g: &mut Graph<M>, from: NodeId, to: NodeId) {
-    g.add_edge(from, LABEL, to)
+    g.add_edge(from, to, LABEL)
         .unwrap_or_else(|e| panic!("insert: {e}"));
 }
 

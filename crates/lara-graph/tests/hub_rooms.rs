@@ -10,7 +10,8 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
-use lara_graph::{Direction, Graph, Label, NodeId, Width};
+use lara_graph::raw::Width;
+use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
 
 /// A small deterministic generator (xorshift).
 struct Rng(u64);
@@ -32,7 +33,7 @@ const HUB: u32 = 0;
 
 /// The label of the hub's edges, whose 16-byte values make leaves of about 200 edges, so that a
 /// few tens of thousands of edges take the directory past every extent.
-const LABEL: Label = Label::new(0);
+const LABEL: EdgeLabel<[u8; 16]> = EdgeLabel::new(0);
 
 /// The value of the edge to `target`.
 fn value_of(target: u32) -> [u8; 16] {
@@ -45,21 +46,24 @@ fn value_of(target: u32) -> [u8; 16] {
 fn check(graph: &Graph, model: &Model) {
     let total: u32 = model.values().sum();
     let hub = NodeId::new(HUB);
-    assert_eq!(graph.degree(hub, LABEL, Direction::Out), total);
-    let mut targets = Vec::new();
-    graph.sorted_neighbors(hub, LABEL, Direction::Out, &mut targets);
+    assert_eq!(graph.degree(hub, LABEL, Direction::Outgoing), total);
+    let targets = graph.sorted_neighbors(hub, LABEL, Direction::Outgoing);
     let expected: Vec<u32> = model
         .iter()
         .flat_map(|(&t, &n)| core::iter::repeat_n(t, usize::try_from(n).unwrap()))
         .collect();
-    let got: Vec<u32> = targets.iter().map(|n| n.index()).collect();
+    let got: Vec<u32> = targets
+        .iter()
+        .map(|n| u32::try_from(n.index()).unwrap())
+        .collect();
     assert_eq!(got, expected);
     for &t in model.keys().step_by(97) {
         let target = NodeId::new(t);
-        let mut value = [0; 16];
-        assert!(graph.edge_value(hub, LABEL, target, &mut value).unwrap());
-        assert_eq!(value, value_of(t));
-        assert_eq!(graph.degree(target, LABEL, Direction::In), model[&t]);
+        assert_eq!(
+            graph.edge_value(hub, target, LABEL).unwrap(),
+            Some(value_of(t))
+        );
+        assert_eq!(graph.degree(target, LABEL, Direction::Incoming), model[&t]);
     }
 }
 
@@ -68,7 +72,10 @@ fn a_hub_directory_rises_through_every_extent_and_back() {
     const NODES: u32 = 30_000;
     const EDGES: u32 = 40_000;
     let mut graph = Graph::new();
-    graph.declare_width(LABEL, Width::new(16).unwrap()).unwrap();
+    graph
+        .raw_mut()
+        .declare_width(LABEL, Width::new(16).unwrap())
+        .unwrap();
     graph.add_nodes(NODES).unwrap();
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut model = Model::new();
@@ -79,7 +86,7 @@ fn a_hub_directory_rises_through_every_extent_and_back() {
     for k in 1..=EDGES {
         let t = 1 + u32::try_from(rng.below(u64::from(NODES - 1))).unwrap();
         graph
-            .add_edge_with(NodeId::new(HUB), LABEL, NodeId::new(t), &value_of(t))
+            .add_edge_with_value(NodeId::new(HUB), NodeId::new(t), LABEL, value_of(t))
             .unwrap();
         *model.entry(t).or_insert(0) += 1;
         added.push(t);
@@ -97,7 +104,7 @@ fn a_hub_directory_rises_through_every_extent_and_back() {
         added.swap(i, j);
     }
     for (k, &t) in added.iter().enumerate() {
-        assert!(graph.remove_edge(NodeId::new(HUB), LABEL, NodeId::new(t)));
+        assert!(graph.remove_edge(NodeId::new(HUB), NodeId::new(t), LABEL));
         let n = model.get_mut(&t).unwrap();
         *n -= 1;
         if *n == 0 {

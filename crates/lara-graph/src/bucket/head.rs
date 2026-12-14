@@ -1839,14 +1839,14 @@ mod tests {
     fn every_tier_round_trips_in_both_slots() {
         let heads = [
             Head {
-                key: key(7, Direction::In),
+                key: key(7, Direction::Incoming),
                 tier: Tier::Inline {
                     count: 2,
                     data: [3; 20],
                 },
             },
             Head {
-                key: key(2047, Direction::Out),
+                key: key(2047, Direction::Outgoing),
                 tier: Tier::Array {
                     count: 256,
                     class: Class::page(),
@@ -1854,35 +1854,35 @@ mod tests {
                 },
             },
             Head {
-                key: key(0, Direction::In),
+                key: key(0, Direction::Incoming),
                 tier: Tier::Hub {
                     count: u32::MAX,
                     directory: 0xFFFF_FFFF * PAGE,
                 },
             },
             Head {
-                key: key(1, Direction::Out),
+                key: key(1, Direction::Outgoing),
                 tier: Tier::Hub {
                     count: 4,
                     directory: 0xFFFF_FFFF * PAGE + BODY,
                 },
             },
             Head {
-                key: key(1, Direction::Out),
+                key: key(1, Direction::Outgoing),
                 tier: Tier::Hub {
                     count: 9,
                     directory: 0xFFFF_FFFF * 128 + 5,
                 },
             },
             Head {
-                key: key(1, Direction::In),
+                key: key(1, Direction::Incoming),
                 tier: Tier::Hub {
                     count: 100,
                     directory: 0xFFFF_FFFF * 2048 + 1,
                 },
             },
             Head {
-                key: key(1, Direction::In),
+                key: key(1, Direction::Incoming),
                 tier: Tier::Hub {
                     count: 30,
                     directory: 3 * PAGE + 512 + 3,

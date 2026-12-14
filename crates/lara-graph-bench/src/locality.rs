@@ -12,7 +12,8 @@ use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use ic_stable_structures::DefaultMemoryImpl;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager};
-use lara_graph::{Direction, Label, Memory, NodeId};
+use lara_graph::memory::Memory;
+use lara_graph::{Direction, EdgeLabel, NodeId};
 
 /// Two hops from the hub, in `layout`.
 fn two_hop(layout: Layout) -> BenchResult {
@@ -86,34 +87,34 @@ fn read_8_bytes_1024_other_bucket() -> BenchResult {
 /// Reads each satellite's node record.
 #[bench(raw)]
 fn node_state_1024() -> BenchResult {
-    per_satellite(|g, s| g.node_state(s).unwrap_or_else(|e| panic!("{e}")))
+    per_satellite(|g, s| g.raw().node_state(s).unwrap_or_else(|e| panic!("{e}")))
 }
 
 /// Reads each satellite's record and its out bucket's count (no targets).
 #[bench(raw)]
 fn degree_1024() -> BenchResult {
-    per_satellite(|g, s| g.degree(s, LABEL, Direction::Out))
+    per_satellite(|g, s| g.degree(s, LABEL, Direction::Outgoing))
 }
 
 /// A label no satellite has edges under: lookups of it miss.
-const ABSENT: Label = Label::new(9);
+const ABSENT: EdgeLabel = EdgeLabel::new(9);
 
 /// Asks each satellite for its degree under a label it has no bucket for.
 #[bench(raw)]
 fn degree_absent_label_1024() -> BenchResult {
-    per_satellite(|g, s| g.degree(s, ABSENT, Direction::Out))
+    per_satellite(|g, s| g.degree(s, ABSENT, Direction::Outgoing))
 }
 
 /// Visits each satellite's in bucket: one edge, held in its record.
 #[bench(raw)]
 fn visit_inline_1024() -> BenchResult {
-    per_satellite(|g, s| two_hop::visit_one(g, s, Direction::In))
+    per_satellite(|g, s| two_hop::visit_one(g, s, Direction::Incoming))
 }
 
 /// Visits each satellite's out bucket: eight edges.
 #[bench(raw)]
 fn visit_run_1024() -> BenchResult {
-    per_satellite(|g, s| two_hop::visit_one(g, s, Direction::Out))
+    per_satellite(|g, s| two_hop::visit_one(g, s, Direction::Outgoing))
 }
 
 /// Reads the `direction` neighbours of every satellite in `layout` through one `neighbors_each`.
@@ -125,35 +126,35 @@ fn visit_many(layout: Layout, direction: Direction) -> BenchResult {
 /// The out-bucket reads through one `neighbors_each`.
 #[bench(raw)]
 fn visit_run_1024_batched() -> BenchResult {
-    visit_many(Layout::Ordered, Direction::Out)
+    visit_many(Layout::Ordered, Direction::Outgoing)
 }
 
 /// The in-bucket reads through one `neighbors_each`.
 #[bench(raw)]
 fn visit_inline_1024_batched() -> BenchResult {
-    visit_many(Layout::Ordered, Direction::In)
+    visit_many(Layout::Ordered, Direction::Incoming)
 }
 
 /// The out-bucket reads in the shuffled layout, where ids are dense but buckets are not.
 #[bench(raw)]
 fn visit_run_1024_batched_shuffled() -> BenchResult {
-    visit_many(Layout::Shuffled, Direction::Out)
+    visit_many(Layout::Shuffled, Direction::Outgoing)
 }
 
 /// The out-bucket reads in the scattered layout, where consecutive ids do not share a line.
 #[bench(raw)]
 fn visit_run_1024_batched_scattered() -> BenchResult {
-    visit_many(Layout::Scattered, Direction::Out)
+    visit_many(Layout::Scattered, Direction::Outgoing)
 }
 
 /// Each satellite's out labels.
 #[bench(raw)]
 fn labels_1024() -> BenchResult {
-    per_satellite(|g, s| g.edge_labels(s, Direction::Out).len())
+    per_satellite(|g, s| g.edge_labels(s, Direction::Outgoing).len())
 }
 
 /// Whether each satellite has out edges of the bench label.
 #[bench(raw)]
 fn has_edges_1024() -> BenchResult {
-    per_satellite(|g, s| g.has_edges(s, LABEL, Direction::Out))
+    per_satellite(|g, s| g.has_edges(s, LABEL, Direction::Outgoing))
 }

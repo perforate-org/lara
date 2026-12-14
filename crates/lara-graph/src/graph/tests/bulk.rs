@@ -10,10 +10,14 @@ fn contents<M: Memory>(g: &Graph<M>, n: u32) -> Vec<Vec<(u32, Vec<u8>)>> {
     let mut all = Vec::new();
     for u in 0..n {
         for l in 0..3_u16 {
-            for direction in [Direction::Out, Direction::In, Direction::Undirected] {
+            for direction in [
+                Direction::Outgoing,
+                Direction::Incoming,
+                Direction::Undirected,
+            ] {
                 let mut pairs = Vec::new();
                 g.visit_values(node(u), label(l), direction, |t, val| {
-                    pairs.push((t.index(), val.to_vec()));
+                    pairs.push((t.id(), val.to_vec()));
                 });
                 pairs.sort();
                 all.push(pairs);
@@ -45,9 +49,9 @@ fn edges_of<'a>(batch: &[(u32, u16, u32, bool)], values: &'a [Vec<u8>]) -> Vec<E
         .zip(values)
         .map(|(&(u, l, v, undirected), value)| {
             if undirected {
-                Edge::undirected_with(node(u), label(l), node(v), value)
+                Edge::undirected_with_inner(node(u), label(l), node(v), value)
             } else {
-                Edge::with(node(u), label(l), node(v), value)
+                Edge::with_inner(node(u), label(l), node(v), value)
             }
         })
         .collect()
@@ -114,8 +118,8 @@ fn a_load_fills_hubs() {
         for l in 0..2 {
             let mut a = Vec::new();
             let mut b = Vec::new();
-            loaded.sorted_neighbors(node(u), label(l), Direction::In, &mut a);
-            added.sorted_neighbors(node(u), label(l), Direction::In, &mut b);
+            loaded.sorted_neighbors_inner(node(u), label(l), Direction::Incoming, &mut a);
+            added.sorted_neighbors_inner(node(u), label(l), Direction::Incoming, &mut b);
             assert_eq!(a, b);
         }
     }
@@ -124,35 +128,35 @@ fn a_load_fills_hubs() {
 #[test]
 fn a_load_that_fails_changes_nothing() {
     let (mut g, _) = nodes(4);
-    g.add_edge(node(0), label(0), node(1)).unwrap();
+    g.add_edge_inner(node(0), label(0), node(1)).unwrap();
     let before = contents(&g, 4);
     let wide = [0_u8; 8];
     let cases: [(Vec<Edge<'_>>, usize, Error); 4] = [
         (
             vec![
-                Edge::new(node(2), label(0), node(3)),
-                Edge::new(node(2), label(0), node(1)),
+                Edge::new_inner(node(2), label(0), node(3)),
+                Edge::new_inner(node(2), label(0), node(1)),
             ],
             1,
             Error::NotEmpty,
         ),
         (
             vec![
-                Edge::new(node(2), label(0), node(3)),
-                Edge::new(node(2), label(0), node(9)),
+                Edge::new_inner(node(2), label(0), node(3)),
+                Edge::new_inner(node(2), label(0), node(9)),
             ],
             1,
             Error::UnknownNode,
         ),
         (
-            vec![Edge::with(node(2), label(2), node(3), &wide)],
+            vec![Edge::with_inner(node(2), label(2), node(3), &wide)],
             0,
             Error::WrongWidth,
         ),
         (
             vec![
-                Edge::new(node(3), label(1), node(2)),
-                Edge::new(node(0), label(0), node(3)),
+                Edge::new_inner(node(3), label(1), node(2)),
+                Edge::new_inner(node(0), label(0), node(3)),
             ],
             1,
             Error::NotEmpty,
@@ -163,9 +167,9 @@ fn a_load_that_fails_changes_nothing() {
         assert_eq!((failed.index(), failed.error()), (index, error));
         assert_eq!(contents(&g, 4), before);
     }
-    g.bulk_load(&[Edge::new(node(2), label(0), node(3))])
+    g.bulk_load(&[Edge::new_inner(node(2), label(0), node(3))])
         .unwrap();
-    assert!(g.contains_edge(node(2), label(0), node(3)));
+    assert!(g.contains_edge_inner(node(2), label(0), node(3)));
 }
 
 /// Checks that the `count` nodes from `first` are live, without labels or edges, and take edges.
@@ -173,18 +177,18 @@ fn check_blank(g: &mut Graph, first: NodeId, count: u32) {
     let mut out = Vec::new();
     let mut labels = Vec::new();
     for i in 0..count {
-        let v = node(first.index() + i);
+        let v = node(first.id() + i);
         assert_eq!(g.node_state(v), Ok(NodeState::Live));
         g.node_labels(v, &mut labels).unwrap();
         assert_eq!(labels, Vec::new());
-        for d in [Direction::Out, Direction::In] {
-            g.sorted_neighbors(v, label(0), d, &mut out);
+        for d in [Direction::Outgoing, Direction::Incoming] {
+            g.sorted_neighbors_inner(v, label(0), d, &mut out);
             assert_eq!(out, Vec::new());
         }
     }
-    let last = node(first.index() + count - 1);
-    g.add_edge(first, label(0), last).unwrap();
-    g.sorted_neighbors(first, label(0), Direction::Out, &mut out);
+    let last = node(first.id() + count - 1);
+    g.add_edge_inner(first, label(0), last).unwrap();
+    g.sorted_neighbors_inner(first, label(0), Direction::Outgoing, &mut out);
     assert_eq!(out, vec![last]);
 }
 
@@ -200,8 +204,8 @@ fn add_nodes_matches_add_node() {
         for _ in 0..count {
             one.add_node().unwrap();
         }
-        assert_eq!(all.add_nodes(count), Ok(node(1)));
-        assert_eq!(all.node_count(), u64::from(count) + 1);
+        assert_eq!(all.add_nodes_inner(count), Ok(node(1)));
+        assert_eq!(all.node_count_inner(), u64::from(count) + 1);
         let (a, b) = (one.memory().as_bytes(), all.memory().as_bytes());
         let (front, rest) = b.split_at(a.len());
         assert!(front == a, "count {count}");
@@ -214,29 +218,29 @@ fn add_nodes_matches_add_node() {
 fn add_no_nodes() {
     let mut g = Graph::new();
     g.add_node().unwrap();
-    assert_eq!(g.add_nodes(0), Ok(node(1)));
-    assert_eq!(g.node_count(), 1);
+    assert_eq!(g.add_nodes_inner(0), Ok(node(1)));
+    assert_eq!(g.node_count_inner(), 1);
 }
 
 /// Node pages taken from those freed, or from a memory reopened, hold no leftovers.
 #[test]
 fn reused_and_reopened_pages_are_blank() {
     let mut g = Graph::new();
-    let first = g.add_nodes(4).unwrap();
+    let first = g.add_nodes_inner(4).unwrap();
     g.add_node_label(first, NodeLabel::new(3)).unwrap();
     for i in 0..3000_u32 {
         let l = label(u16::try_from(i % 3).unwrap());
-        g.add_edge(first, l, node(1 + i % 3)).unwrap();
+        g.add_edge_inner(first, l, node(1 + i % 3)).unwrap();
     }
     for i in 0..3000_u32 {
         let l = label(u16::try_from(i % 3).unwrap());
-        assert!(g.remove_edge(first, l, node(1 + i % 3)));
+        assert!(g.remove_edge_inner(first, l, node(1 + i % 3)));
     }
-    let more = g.add_nodes(400).unwrap();
+    let more = g.add_nodes_inner(400).unwrap();
     assert_eq!(more, node(4));
     check_blank(&mut g, more, 400);
     let mut g = Graph::open(g.into_memory()).unwrap();
-    let again = g.add_nodes(300).unwrap();
+    let again = g.add_nodes_inner(300).unwrap();
     assert_eq!(again, node(404));
     check_blank(&mut g, again, 300);
     for _ in 0..200 {
@@ -259,14 +263,14 @@ fn a_load_the_memory_refuses_changes_nothing() {
         } else {
             u32::try_from(rng.below(300)).unwrap()
         };
-        edges.push(Edge::new(
+        edges.push(Edge::new_inner(
             node(u),
             label(u16::try_from(rng.below(3)).unwrap()),
             node(v),
         ));
     }
     let mut reference = Graph::new();
-    reference.add_nodes(300).unwrap();
+    reference.add_nodes_inner(300).unwrap();
     reference.add_edges(&edges).unwrap();
     let want = contents(&reference, 300);
     let mut failed = 0;
@@ -275,7 +279,7 @@ fn a_load_the_memory_refuses_changes_nothing() {
         let Ok(mut g) = Graph::create_in(memory.clone()) else {
             continue;
         };
-        if g.add_nodes(300).is_err() {
+        if g.add_nodes_inner(300).is_err() {
             continue;
         }
         let before = contents(&g, 300);

@@ -9,16 +9,18 @@ extern crate alloc;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use lara_graph::petgraph::View;
-use lara_graph::{Graph, Label, NodeId, Relation};
+use lara_graph::{EdgeLabel, Graph, NodeId};
 use petgraph::algo::{connected_components, dijkstra, kosaraju_scc, toposort};
 use petgraph::graph::{DiGraph, NodeIndex, UnGraph};
 use petgraph::visit::{Bfs, EdgeRef, IntoEdgeReferences, IntoEdgesDirected, NodeIndexable};
 use petgraph::{Incoming, Outgoing};
 
 /// The label the views see.
-const SEEN: Label = Label::new(3);
+const SEEN: EdgeLabel<u32> = EdgeLabel::new(3);
+/// The label of the chains, whose edges carry no values.
+const CHAIN: EdgeLabel = EdgeLabel::new(5);
 /// A label the views do not see.
-const OTHER: Label = Label::new(4);
+const OTHER: EdgeLabel = EdgeLabel::new(4);
 /// How many nodes each graph has.
 const NODES: u32 = 40;
 
@@ -56,43 +58,47 @@ fn id(n: u32) -> NodeId {
 }
 
 fn index(n: NodeId) -> NodeIndex {
-    NodeIndex::new(usize::try_from(n.index()).unwrap())
+    NodeIndex::new(n.index())
 }
 
 /// The same directed edges in lara-graph (also some of another label) and in petgraph.
-fn directed(seed: u64) -> (Graph, Relation<u32>, DiGraph<(), u32>) {
+fn directed(seed: u64) -> (Graph, EdgeLabel<u32>, DiGraph<(), u32>) {
     let mut graph = nodes();
-    let relation = graph.relation::<u32>(SEEN).unwrap();
+    let relation = SEEN;
     let mut expected = DiGraph::new();
     for _ in 0..NODES {
         expected.add_node(());
     }
     for (a, b, w) in random_edges(seed, 90) {
-        graph.add_edge_valued(id(a), relation, id(b), &w).unwrap();
+        graph
+            .add_edge_with_value(id(a), id(b), relation, w)
+            .unwrap();
         expected.add_edge(index(id(a)), index(id(b)), w);
     }
     for (a, b, _) in random_edges(seed ^ 0xFF, 60) {
-        graph.add_edge(id(a), OTHER, id(b)).unwrap();
+        graph.add_edge(id(a), id(b), OTHER).unwrap();
     }
     (graph, relation, expected)
 }
 
 /// The same undirected edges in lara-graph (also some directed ones) and in petgraph.
-fn undirected(seed: u64) -> (Graph, Relation<u32>, UnGraph<(), u32>) {
+fn undirected(seed: u64) -> (Graph, EdgeLabel<u32>, UnGraph<(), u32>) {
     let mut graph = nodes();
-    let relation = graph.relation::<u32>(SEEN).unwrap();
+    let relation = SEEN;
     let mut expected = UnGraph::new_undirected();
     for _ in 0..NODES {
         expected.add_node(());
     }
     for (a, b, w) in random_edges(seed, 35) {
         graph
-            .add_undirected_edge_valued(id(a), relation, id(b), &w)
+            .add_undirected_edge_with_value(id(a), id(b), relation, w)
             .unwrap();
         expected.add_edge(index(id(a)), index(id(b)), w);
     }
     for (a, b, w) in random_edges(seed ^ 0xFF, 30) {
-        graph.add_edge_valued(id(a), relation, id(b), &w).unwrap();
+        graph
+            .add_edge_with_value(id(a), id(b), relation, w)
+            .unwrap();
     }
     (graph, relation, expected)
 }
@@ -119,6 +125,11 @@ where
     seen
 }
 
+/// A node's number.
+fn number(n: NodeId) -> u32 {
+    u32::try_from(n.index()).unwrap()
+}
+
 fn of_index(n: NodeIndex) -> u32 {
     u32::try_from(n.index()).unwrap()
 }
@@ -131,9 +142,9 @@ fn directed_views_agree() {
         for start in [0, 7, 21] {
             let ours = dijkstra(view, id(start), None, |e| *e.weight());
             let theirs = dijkstra(&expected, index(id(start)), None, |e| *e.weight());
-            assert_eq!(distances(ours, NodeId::index), distances(theirs, of_index));
+            assert_eq!(distances(ours, number), distances(theirs, of_index));
             assert_eq!(
-                reached(View::directed(&graph, SEEN), id(start), NodeId::index),
+                reached(View::directed(&graph, SEEN), id(start), number),
                 reached(&expected, index(id(start)), of_index)
             );
         }
@@ -142,7 +153,7 @@ fn directed_views_agree() {
         assert_eq!(view.edge_references().count(), expected.edge_count());
         let ours: BTreeSet<_> = view
             .edges_directed(id(5), Incoming)
-            .map(|e| (e.source().index(), e.target().index(), *e.weight()))
+            .map(|e| (number(e.source()), number(e.target()), *e.weight()))
             .collect();
         let theirs: BTreeSet<_> = expected
             .edges_directed(index(id(5)), Incoming)
@@ -165,12 +176,12 @@ fn undirected_views_agree() {
         for start in [0, 13] {
             let ours = dijkstra(view, id(start), None, |e| *e.weight());
             let theirs = dijkstra(&expected, index(id(start)), None, |e| *e.weight());
-            assert_eq!(distances(ours, NodeId::index), distances(theirs, of_index));
+            assert_eq!(distances(ours, number), distances(theirs, of_index));
         }
         assert_eq!(view.edge_references().count(), expected.edge_count());
         let ours: BTreeSet<_> = view
             .edges_directed(id(9), Incoming)
-            .map(|e| (e.source().index(), e.target().index()))
+            .map(|e| (number(e.source()), number(e.target())))
             .collect();
         let theirs: BTreeSet<_> = expected
             .edges_directed(index(id(9)), Outgoing)
@@ -184,21 +195,21 @@ fn undirected_views_agree() {
 fn a_chain_sorts_and_a_removed_node_stands_alone() {
     let mut graph = nodes();
     for n in 1..NODES {
-        graph.add_edge(id(n), SEEN, id(n - 1)).unwrap();
+        graph.add_edge(id(n), id(n - 1), CHAIN).unwrap();
     }
-    let order: Vec<u32> = toposort(View::directed(&graph, SEEN), None)
+    let order: Vec<u32> = toposort(View::directed(&graph, CHAIN), None)
         .unwrap()
         .into_iter()
-        .map(NodeId::index)
+        .map(number)
         .collect();
     assert_eq!(order, (0..NODES).rev().collect::<Vec<_>>());
-    graph.add_edge(id(0), SEEN, id(NODES - 1)).unwrap();
-    assert!(toposort(View::directed(&graph, SEEN), None).is_err());
+    graph.add_edge(id(0), id(NODES - 1), CHAIN).unwrap();
+    assert!(toposort(View::directed(&graph, CHAIN), None).is_err());
     let mut graph = nodes();
     for n in 1..NODES {
-        graph.add_undirected_edge(id(n), SEEN, id(n - 1)).unwrap();
+        graph.add_undirected_edge(id(n), id(n - 1), CHAIN).unwrap();
     }
-    assert_eq!(connected_components(View::undirected(&graph, SEEN)), 1);
+    assert_eq!(connected_components(View::undirected(&graph, CHAIN)), 1);
     graph.remove_node(id(20)).unwrap();
-    assert_eq!(connected_components(View::undirected(&graph, SEEN)), 3);
+    assert_eq!(connected_components(View::undirected(&graph, CHAIN)), 3);
 }

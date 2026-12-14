@@ -284,7 +284,7 @@ impl<M: Memory> Graph<M> {
                 seq![(s, Key::of(l, Direction::Undirected), t, v), (t, Key::of(l, Direction::Undirected), s, v)]
             }
         } else {
-            seq![(s, Key::of(l, Direction::Out), t, v), (t, Key::of(l, Direction::In), s, v)]
+            seq![(s, Key::of(l, Direction::Outgoing), t, v), (t, Key::of(l, Direction::Incoming), s, v)]
         }
     }
 
@@ -359,8 +359,8 @@ impl<M: Memory> Graph<M> {
             lemma_total_append(self.halves_of(es.drop_last()), self.halves_for(e), |v: Seen| gain(v, d));
             let hs = self.halves_for(e);
             let l = e.label_of();
-            Key::lemma_of(l, Direction::Out);
-            Key::lemma_of(l, Direction::In);
+            Key::lemma_of(l, Direction::Outgoing);
+            Key::lemma_of(l, Direction::Incoming);
             Key::lemma_of(l, Direction::Undirected);
             assert(hs.drop_last().drop_last() =~= Seq::<Seen>::empty() || hs.drop_last() =~= Seq::<Seen>::empty());
             let f = |v: Seen| gain(v, d);
@@ -575,7 +575,7 @@ impl<M: Memory> Graph<M> {
         clippy::let_and_return,
         reason = "`proof_with!` gives the counts only to a `let`"
     )]
-    pub fn bulk_load(&mut self, edges: &[Edge<'_>]) -> Result<(), BatchError> {
+    pub(crate) fn bulk_load(&mut self, edges: &[Edge<'_>]) -> Result<(), BatchError> {
         self.stain();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -825,8 +825,8 @@ impl<M: Memory> Graph<M> {
             proof! {
                 self.lemma_steady_trans(&before, old(self));
             }
-            let source = edge.source().index();
-            let target = edge.target().index();
+            let source = edge.source().id();
+            let target = edge.target().id();
             let label = edge.label();
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -892,7 +892,7 @@ impl<M: Memory> Graph<M> {
             return Err(Error::WrongWidth);
         }
         let nodes = self.store.node_count();
-        if u64::from(edge.source().index()) >= nodes || u64::from(edge.target().index()) >= nodes {
+        if u64::from(edge.source().id()) >= nodes || u64::from(edge.target().id()) >= nodes {
             return Err(Error::UnknownNode);
         }
         Ok(value)
@@ -1114,13 +1114,13 @@ impl<M: Memory> Graph<M> {
         r == if kind == Direction::Undirected {
             (Direction::Undirected, Direction::Undirected)
         } else {
-            (Direction::Out, Direction::In)
+            (Direction::Outgoing, Direction::Incoming)
         },
 ))]
 const fn sides(kind: Direction) -> (Direction, Direction) {
     match kind {
         Direction::Undirected => (Direction::Undirected, Direction::Undirected),
-        Direction::Out | Direction::In => (Direction::Out, Direction::In),
+        Direction::Outgoing | Direction::Incoming => (Direction::Outgoing, Direction::Incoming),
     }
 }
 

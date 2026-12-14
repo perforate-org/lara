@@ -163,7 +163,7 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             let ghost g1 = *self;
         }
-        let Some(record) = Record::read(&self.store, node.index()) else {
+        let Some(record) = Record::read(&self.store, node.id()) else {
             return;
         };
         let Some(bucket) = self.find_key(&record, key) else {
@@ -214,7 +214,7 @@ impl<M: Memory> Graph<M> {
             final(self).tidied(old(self)),
     ))]
     fn drop_empty(&mut self, node: NodeId, key: Key) {
-        let Some(record) = Record::read(&self.store, node.index()) else {
+        let Some(record) = Record::read(&self.store, node.id()) else {
             return;
         };
         let Some(bucket) = self.find_key(&record, key) else {
@@ -370,10 +370,10 @@ impl<M: Memory> Graph<M> {
     {
         let s0 = before.store;
         let h0 = before.heads@;
-        assert(half(&self.store, &self.labels, self.heads@, Direction::Out)
-            == half(&s0, &self.labels, h0, Direction::Out));
-        assert(half(&self.store, &self.labels, self.heads@, Direction::In)
-            == half(&s0, &self.labels, h0, Direction::In));
+        assert(half(&self.store, &self.labels, self.heads@, Direction::Outgoing)
+            == half(&s0, &self.labels, h0, Direction::Outgoing));
+        assert(half(&self.store, &self.labels, self.heads@, Direction::Incoming)
+            == half(&s0, &self.labels, h0, Direction::Incoming));
         assert(half(&self.store, &self.labels, self.heads@, Direction::Undirected)
             == half(&s0, &self.labels, h0, Direction::Undirected));
         lemma_alive_same((&self.store, &self.labels, self.heads@), (&s0, &before.labels, h0));

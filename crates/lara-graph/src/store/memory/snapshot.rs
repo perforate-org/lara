@@ -29,7 +29,7 @@ impl HeapMemory {
     /// # Errors
     ///
     /// The errors of writing to `out`.
-    pub fn write_to(&self, mut out: impl Write) -> io::Result<()> {
+    pub(crate) fn write_to(&self, mut out: impl Write) -> io::Result<()> {
         out.write_all(&self.bytes)?;
         out.flush()
     }
@@ -40,7 +40,7 @@ impl HeapMemory {
     ///
     /// The errors of reading `input`, and [`io::ErrorKind::InvalidData`] when it does not hold
     /// whole pages.
-    pub fn read_from(mut input: impl Read) -> io::Result<Self> {
+    pub(crate) fn read_from(mut input: impl Read) -> io::Result<Self> {
         let mut bytes = Vec::new();
         input.read_to_end(&mut bytes)?;
         Self::from_bytes(bytes).ok_or_else(|| {
@@ -57,7 +57,7 @@ impl HeapMemory {
     /// # Errors
     ///
     /// The errors of writing, syncing and renaming the temporary file beside `path`.
-    pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
+    pub(crate) fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
         let temporary = beside(path);
         let mut file = File::create(&temporary)?;
@@ -73,7 +73,7 @@ impl HeapMemory {
     /// # Errors
     ///
     /// As [`Self::read_from`], and the errors of opening the file.
-    pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
+    pub(crate) fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         Self::read_from(File::open(path)?)
     }
 }

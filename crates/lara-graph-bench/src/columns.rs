@@ -21,7 +21,7 @@ fn columned(n: u32) -> (Bench, Vec<NodeId>) {
 
 /// Node `v`'s value: a timestamp-like number a few seconds after the one before.
 fn stamp(v: NodeId) -> [u8; 8] {
-    (1_700_000_000_000_000u64 + u64::from(v.index()) * 3_000).to_be_bytes()
+    (1_700_000_000_000_000u64 + u64::from(crate::number(v)) * 3_000).to_be_bytes()
 }
 
 /// `ids` in a scattered order: a stride coprime to their count.

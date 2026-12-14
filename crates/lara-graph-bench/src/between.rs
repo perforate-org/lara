@@ -29,7 +29,7 @@ fn ring_lookups(ahead: usize) -> BenchResult {
         .collect();
     bench_fn(|| {
         for &(u, v) in &pairs {
-            black_box(g.contains_edge(u, LABEL, v));
+            black_box(g.contains_edge(u, v, LABEL));
         }
     })
 }
@@ -57,7 +57,7 @@ fn contains_edge_hub_to_satellite_1024() -> BenchResult {
     }
     bench_fn(|| {
         for &s in &satellites {
-            black_box(g.contains_edge(hub, LABEL, s));
+            black_box(g.contains_edge(hub, s, LABEL));
         }
     })
 }
@@ -65,7 +65,8 @@ fn contains_edge_hub_to_satellite_1024() -> BenchResult {
 /// The edges from `u` to `v`, counted.
 fn count_between(g: &Bench, u: NodeId, v: NodeId) -> usize {
     let mut values = Vec::new();
-    g.edges_between(u, LABEL, Direction::Out, v, &mut values)
+    g.raw()
+        .edges_between(u, v, LABEL, Direction::Outgoing, &mut values)
 }
 
 /// All 1024 parallel edges from a hub of 65536 (to 64 targets in turn) to one target.

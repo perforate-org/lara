@@ -9,26 +9,28 @@
 //!
 //! ```
 //! use lara_graph::petgraph::View;
-//! use lara_graph::{Graph, Label};
+//! use lara_graph::{EdgeLabel, Graph};
 //! use petgraph::algo::dijkstra;
 //! use petgraph::visit::EdgeRef;
 //!
+//! const ROAD: EdgeLabel<u32> = EdgeLabel::new(0);
+//!
 //! let mut graph = Graph::new();
 //! let (a, b, c) = (graph.add_node()?, graph.add_node()?, graph.add_node()?);
-//! let road = graph.relation::<u32>(Label::DEFAULT)?;
-//! graph.add_edge_valued(a, road, b, &4)?;
-//! graph.add_edge_valued(b, road, c, &3)?;
-//! graph.add_edge_valued(a, road, c, &9)?;
-//! let far = dijkstra(View::valued(&graph, road), a, Some(c), |e| *e.weight());
+//! graph.add_edge_with_value(a, b, ROAD, 4)?;
+//! graph.add_edge_with_value(b, c, ROAD, 3)?;
+//! graph.add_edge_with_value(a, c, ROAD, 9)?;
+//! let far = dijkstra(View::valued(&graph, ROAD), a, Some(c), |e| *e.weight());
 //! assert_eq!(far.get(&c), Some(&7));
 //! # Ok::<(), lara_graph::Error>(())
 //! ```
 
 use super::Graph;
-use super::valued::{Relation, Value};
+use super::valued::{EdgeLabel, Value, decoded};
 use crate::edge::{Direction, Label, NodeId};
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
+use core::fmt;
 use core::marker::PhantomData;
 use petgraph::visit::{
     Data, EdgeRef, GraphBase, GraphProp, GraphRef, IntoEdgeReferences, IntoEdges,
@@ -37,8 +39,19 @@ use petgraph::visit::{
 };
 use petgraph::{EdgeType, Incoming, Outgoing};
 
-/// The edges a view sees: the directed ones of its label, or the undirected ones.
-pub trait Sides: EdgeType {
+/// Keeps [`Sides`] to the two kinds of edges a view can see.
+mod sealed {
+    /// A kind of edges a view can see.
+    pub trait Sealed {}
+
+    impl Sealed for petgraph::Directed {}
+
+    impl Sealed for petgraph::Undirected {}
+}
+
+/// The edges a view sees: the directed ones of its label ([`petgraph::Directed`]), or the
+/// undirected ones ([`petgraph::Undirected`]). Sealed: only those two are sides.
+pub trait Sides: sealed::Sealed + EdgeType {
     /// The direction of a node's edges that leave it.
     const OUT: Direction;
     /// The direction of a node's edges that come to it.
@@ -46,8 +59,8 @@ pub trait Sides: EdgeType {
 }
 
 impl Sides for petgraph::Directed {
-    const OUT: Direction = Direction::Out;
-    const IN: Direction = Direction::In;
+    const OUT: Direction = Direction::Outgoing;
+    const IN: Direction = Direction::Incoming;
 }
 
 impl Sides for petgraph::Undirected {
@@ -75,35 +88,44 @@ impl<M: Memory, W, S> Clone for View<'_, M, W, S> {
 
 impl<M: Memory, W, S> Copy for View<'_, M, W, S> {}
 
+impl<M: Memory, W, S: Sides> fmt::Debug for View<'_, M, W, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("View")
+            .field("label", &EdgeLabel::<W>::of(self.label))
+            .field("directed", &S::is_directed())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'g, M: Memory> View<'g, M, (), petgraph::Directed> {
     /// The directed edges of `label` in `graph`, unweighted.
     #[must_use]
-    pub const fn directed(graph: &'g Graph<M>, label: Label) -> Self {
-        Self::listed(graph, label, unweighted)
+    pub const fn directed<V>(graph: &'g Graph<M>, label: EdgeLabel<V>) -> Self {
+        Self::listed(graph, label.label(), unweighted)
     }
 }
 
 impl<'g, M: Memory> View<'g, M, (), petgraph::Undirected> {
     /// The undirected edges of `label` in `graph`, unweighted.
     #[must_use]
-    pub const fn undirected(graph: &'g Graph<M>, label: Label) -> Self {
-        Self::listed(graph, label, unweighted)
+    pub const fn undirected<V>(graph: &'g Graph<M>, label: EdgeLabel<V>) -> Self {
+        Self::listed(graph, label.label(), unweighted)
     }
 }
 
 impl<'g, M: Memory, V: Value + Copy> View<'g, M, V, petgraph::Directed> {
-    /// The directed edges of `relation` in `graph`, weighted by their values.
+    /// The directed edges of `label` in `graph`, weighted by their values.
     #[must_use]
-    pub const fn valued(graph: &'g Graph<M>, relation: Relation<V>) -> Self {
-        Self::listed(graph, relation.label(), weighted)
+    pub const fn valued(graph: &'g Graph<M>, label: EdgeLabel<V>) -> Self {
+        Self::listed(graph, label.label(), weighted)
     }
 }
 
 impl<'g, M: Memory, V: Value + Copy> View<'g, M, V, petgraph::Undirected> {
-    /// The undirected edges of `relation` in `graph`, weighted by their values.
+    /// The undirected edges of `label` in `graph`, weighted by their values.
     #[must_use]
-    pub const fn undirected_valued(graph: &'g Graph<M>, relation: Relation<V>) -> Self {
-        Self::listed(graph, relation.label(), weighted)
+    pub const fn undirected_valued(graph: &'g Graph<M>, label: EdgeLabel<V>) -> Self {
+        Self::listed(graph, label.label(), weighted)
     }
 }
 
@@ -126,9 +148,10 @@ fn weighted<M: Memory, V: Value>(
     direction: Direction,
     out: &mut Vec<(NodeId, V)>,
 ) {
-    let relation = Relation::of(label);
-    graph.visit_valued(node, relation, direction, |other, value| {
-        out.push((other, value));
+    graph.visit_values(node, label, direction, |other, bytes| {
+        if let Some(value) = decoded(bytes) {
+            out.push((other, value));
+        }
     });
 }
 
@@ -177,30 +200,34 @@ impl<M: Memory, W, S: Sides> GraphProp for View<'_, M, W, S> {
 }
 
 impl<M: Memory, W, S: Sides> IntoNeighbors for View<'_, M, W, S> {
-    type Neighbors = crate::neighbors::IntoNeighbors;
+    type Neighbors = crate::neighbors::IntoIter;
 
     fn neighbors(self, a: NodeId) -> Self::Neighbors {
-        self.graph.neighbors(a, self.label, S::OUT).into_iter()
+        self.graph
+            .neighbors_inner(a, self.label, S::OUT)
+            .into_iter()
     }
 }
 
 impl<M: Memory, W, S: Sides> IntoNeighborsDirected for View<'_, M, W, S> {
-    type NeighborsDirected = crate::neighbors::IntoNeighbors;
+    type NeighborsDirected = crate::neighbors::IntoIter;
 
     fn neighbors_directed(self, n: NodeId, d: petgraph::Direction) -> Self::NeighborsDirected {
         let direction = match d {
             Outgoing => S::OUT,
             Incoming => S::IN,
         };
-        self.graph.neighbors(n, self.label, direction).into_iter()
+        self.graph
+            .neighbors_inner(n, self.label, direction)
+            .into_iter()
     }
 }
 
 impl<'g, M: Memory, W, S: Sides> IntoNodeIdentifiers for View<'g, M, W, S> {
-    type NodeIdentifiers = Nodes<'g, M, W, S>;
+    type NodeIdentifiers = NodeIdentifiers<'g, M, W, S>;
 
     fn node_identifiers(self) -> Self::NodeIdentifiers {
-        Nodes {
+        NodeIdentifiers {
             view: self,
             next: 0,
         }
@@ -209,7 +236,7 @@ impl<'g, M: Memory, W, S: Sides> IntoNodeIdentifiers for View<'g, M, W, S> {
 
 impl<M: Memory, W, S> NodeCount for View<'_, M, W, S> {
     fn node_count(&self) -> usize {
-        usize::try_from(self.graph.node_count()).unwrap_or(usize::MAX)
+        self.graph.node_count()
     }
 }
 
@@ -219,7 +246,7 @@ impl<M: Memory, W, S> NodeIndexable for View<'_, M, W, S> {
     }
 
     fn to_index(&self, a: NodeId) -> usize {
-        usize::try_from(a.index()).unwrap_or(usize::MAX)
+        usize::try_from(a.id()).unwrap_or(usize::MAX)
     }
 
     fn from_index(&self, i: usize) -> NodeId {
@@ -259,11 +286,11 @@ impl<M: Memory, W: Copy, S: Sides> IntoEdgesDirected for View<'_, M, W, S> {
 }
 
 impl<'g, M: Memory, W: Copy, S: Sides> IntoEdgeReferences for View<'g, M, W, S> {
-    type EdgeRef = Edge<W>;
-    type EdgeReferences = AllEdges<'g, M, W, S>;
+    type EdgeRef = EdgeReference<W>;
+    type EdgeReferences = EdgeReferences<'g, M, W, S>;
 
     fn edge_references(self) -> Self::EdgeReferences {
-        AllEdges {
+        EdgeReferences {
             nodes: self.node_identifiers(),
             edges: None,
         }
@@ -272,13 +299,13 @@ impl<'g, M: Memory, W: Copy, S: Sides> IntoEdgeReferences for View<'g, M, W, S> 
 
 /// An edge as a view sees it: its ends and its weight.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Edge<W> {
+pub struct EdgeReference<W> {
     source: NodeId,
     target: NodeId,
     weight: W,
 }
 
-impl<W: Copy> EdgeRef for Edge<W> {
+impl<W: Copy> EdgeRef for EdgeReference<W> {
     type NodeId = NodeId;
     type EdgeId = (NodeId, NodeId);
     type Weight = W;
@@ -301,6 +328,7 @@ impl<W: Copy> EdgeRef for Edge<W> {
 }
 
 /// A node's edges in one direction.
+#[derive(Debug)]
 pub struct Edges<W> {
     node: NodeId,
     facing: petgraph::Direction,
@@ -308,15 +336,15 @@ pub struct Edges<W> {
 }
 
 impl<W> Iterator for Edges<W> {
-    type Item = Edge<W>;
+    type Item = EdgeReference<W>;
 
-    fn next(&mut self) -> Option<Edge<W>> {
+    fn next(&mut self) -> Option<EdgeReference<W>> {
         let (other, weight) = self.found.next()?;
         let (source, target) = match self.facing {
             Outgoing => (self.node, other),
             Incoming => (other, self.node),
         };
-        Some(Edge {
+        Some(EdgeReference {
             source,
             target,
             weight,
@@ -325,16 +353,16 @@ impl<W> Iterator for Edges<W> {
 }
 
 /// A view's nodes, ascending.
-pub struct Nodes<'g, M: Memory, W, S> {
+pub struct NodeIdentifiers<'g, M: Memory, W, S> {
     view: View<'g, M, W, S>,
     next: u32,
 }
 
-impl<M: Memory, W, S: Sides> Iterator for Nodes<'_, M, W, S> {
+impl<M: Memory, W, S: Sides> Iterator for NodeIdentifiers<'_, M, W, S> {
     type Item = NodeId;
 
     fn next(&mut self) -> Option<NodeId> {
-        if u64::from(self.next) >= self.view.graph.node_count() {
+        if u64::from(self.next) >= self.view.graph.node_count_inner() {
             return None;
         }
         let node = NodeId::new(self.next);
@@ -344,24 +372,42 @@ impl<M: Memory, W, S: Sides> Iterator for Nodes<'_, M, W, S> {
 }
 
 /// Every edge a view sees, node by node: an undirected edge once, from its lower end.
-pub struct AllEdges<'g, M: Memory, W, S> {
-    nodes: Nodes<'g, M, W, S>,
+pub struct EdgeReferences<'g, M: Memory, W, S> {
+    nodes: NodeIdentifiers<'g, M, W, S>,
     edges: Option<Edges<W>>,
 }
 
-impl<M: Memory, W: Copy, S: Sides> Iterator for AllEdges<'_, M, W, S> {
-    type Item = Edge<W>;
+impl<M: Memory, W: Copy, S: Sides> Iterator for EdgeReferences<'_, M, W, S> {
+    type Item = EdgeReference<W>;
 
-    fn next(&mut self) -> Option<Edge<W>> {
+    fn next(&mut self) -> Option<EdgeReference<W>> {
         loop {
             if let Some(edge) = self.edges.as_mut().and_then(|edges| {
-                edges.find(|e| S::is_directed() || e.source.index() <= e.target.index())
+                edges.find(|e| S::is_directed() || e.source.id() <= e.target.id())
             }) {
                 return Some(edge);
             }
             let node = self.nodes.next()?;
             self.edges = Some(self.nodes.view.edges_of(node, Outgoing));
         }
+    }
+}
+
+impl<M: Memory, W, S: Sides> fmt::Debug for NodeIdentifiers<'_, M, W, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeIdentifiers")
+            .field("view", &self.view)
+            .field("next", &self.next)
+            .finish()
+    }
+}
+
+impl<M: Memory, W: fmt::Debug, S: Sides> fmt::Debug for EdgeReferences<'_, M, W, S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EdgeReferences")
+            .field("nodes", &self.nodes)
+            .field("edges", &self.edges)
+            .finish()
     }
 }
 
@@ -397,7 +443,7 @@ impl Visited {
 
 /// Where `node`'s bit is: its word and the bit in it.
 fn place(node: NodeId) -> (usize, u64) {
-    let n = node.index();
+    let n = node.id();
     (
         usize::try_from(n / 64).unwrap_or(usize::MAX),
         1_u64 << (n % 64),

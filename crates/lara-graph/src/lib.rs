@@ -1,10 +1,13 @@
 //! LARA: a labeled multigraph store on paged memory whose buckets stay sorted by target.
 //!
-//! The design: <https://claude.ai/artifact/3NY1A3NfXuE1WbwrquZJ2C>.
+//! A graph lives in a [`memory::Memory`]. [`Graph::new`] puts it on the heap, in a
+//! [`memory::HeapMemory`]; [`Graph::new_in`] and [`Graph::open`] take any other memory, such as
+//! the IC's stable memory with the `ic-stable-structures` feature.
 //!
-//! A graph lives in a [`Memory`]. [`Graph::new`] puts it on the heap, in a [`HeapMemory`];
-//! [`Graph::create_in`] and [`Graph::open`] take any other memory, such as the IC's stable memory
-//! with the `ic-stable-structures` feature.
+//! The crate root holds the graph as most callers use it: nodes, edges given as `(a, b, label)`
+//! the way `petgraph` gives them, and values of a type ([`EdgeLabel`]). Two modules hold the
+//! rest: [`memory`], for those who keep a graph in a memory of their own, and [`raw`], for values
+//! as bytes, the fast paths that reuse buffers or take closures, and deleting a node in steps.
 //!
 //! With the `std` feature, on by default, a graph on the heap is kept in a file as a snapshot:
 //! `Graph::save` replaces the file whole, so a crash leaves the old snapshot or the new one, and
@@ -38,16 +41,21 @@ macro_rules! erased {
 }
 
 /// A newtype over a `u16` number: `new` and `id`, and for the proofs the closed `number`.
+///
+/// `$hide`, if given, goes on the type and its methods: an attribute for a type that the crate
+/// exports only to the proofs.
 macro_rules! numbered {
-    ($(#[$doc:meta])* $name:ident, $what:literal) => {
+    ($(#[$doc:meta])* $name:ident, $what:literal $(, #[$hide:meta])?) => {
         $(#[$doc])*
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        $(#[$hide])?
         pub struct $name(u16);
 
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         impl $name {
             #[doc = concat!("The ", $what, " numbered `id`.")]
+            $(#[$hide])?
             #[cfg_attr(verus_keep_ghost, verus_spec(r =>
                 ensures
                     r.number() == id,
@@ -63,6 +71,7 @@ macro_rules! numbered {
                     r == self.number(),
             ))]
             #[must_use]
+            $(#[$hide])?
             pub const fn id(self) -> u16 {
                 self.0
             }
@@ -87,18 +96,32 @@ mod edge;
 mod error;
 mod graph;
 mod labels;
-mod neighbors;
+#[cfg(not(verus_keep_ghost))]
+pub mod memory;
+pub mod neighbors;
 mod node;
+#[cfg(not(verus_keep_ghost))]
+pub mod raw;
 mod record;
 mod store;
 
 /// The specifications of the graph's reads.
 #[cfg(verus_keep_ghost)]
 pub use bucket::{kept, numbers, ordered, rising_from, targets};
-pub use edge::{Direction, Edge, LABELS, Label, MAX_WIDTH, NodeId, Width};
+pub use edge::{Direction, MAX_WIDTH, NodeId};
+/// The edge types the proofs name; callers reach them through [`raw`] and [`EdgeLabel`].
+#[cfg(verus_keep_ghost)]
+pub use edge::{Edge, Label, Width};
+/// The memory error the proofs name; callers reach it through [`memory`].
+#[cfg(verus_keep_ghost)]
+pub use error::GrowFailed;
 #[cfg(feature = "std")]
 pub use error::LoadError;
-pub use error::{BatchError, Error, GrowFailed, OpenError};
+pub use error::{BatchError, Error, OpenError};
+pub use graph::Graph;
+/// The edges of a label, for the proofs; callers reach them through [`raw`].
+#[cfg(verus_keep_ghost)]
+pub use graph::LabelEdges;
 /// The specification of common neighbours.
 #[cfg(verus_keep_ghost)]
 pub use graph::ascending;
@@ -106,16 +129,15 @@ pub use graph::ascending;
 pub use graph::labels_of;
 #[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
 pub use graph::petgraph;
-pub use graph::{Graph, LabelEdges};
+#[cfg(not(verus_keep_ghost))]
+pub use graph::{EdgeLabel, Value};
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]
 pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};
-#[cfg(not(verus_keep_ghost))]
-pub use graph::{Relation, Value};
 /// The specification of counting edges.
 #[cfg(verus_keep_ghost)]
 pub use graph::{looped, loops, pairs};
-pub use neighbors::{IntoNeighbors, Neighbors, NeighborsIter};
+pub use neighbors::Neighbors;
 pub use node::columns::{Column, MAX_COLUMN_WIDTH};
 pub use node::label::NodeLabel;
 /// The specifications of a node's labels.
@@ -124,11 +146,9 @@ pub use node::label::{label_numbers, rising};
 /// The specification of visiting a label's nodes.
 #[cfg(verus_keep_ghost)]
 pub use node::postings::visited;
+/// The node states the proofs name; callers reach them through [`raw`].
+#[cfg(verus_keep_ghost)]
 pub use node::{NodeState, Progress};
-#[cfg(all(feature = "std", not(verus_keep_ghost)))]
-pub use store::memory::Durable;
-#[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
-pub use store::memory::FileMemory;
-#[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
-pub use store::memory::MmapMemory;
+/// The memories the proofs name; callers reach them through [`memory`].
+#[cfg(verus_keep_ghost)]
 pub use store::memory::{HeapMemory, Memory, PAGE_SIZE, Prefetch};

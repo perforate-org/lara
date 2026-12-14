@@ -19,7 +19,7 @@ fn listed(postings: &Postings, store: &Store<HeapMemory>, label: u16) -> Vec<u64
         upto: 0x1_0000_0000,
     };
     let _: Option<()> = postings.visit(store, &among, &mut buffer, &mut |n: NodeId| {
-        out.push(u64::from(n.index()));
+        out.push(u64::from(n.id()));
         ControlFlow::Continue(())
     });
     out

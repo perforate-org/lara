@@ -6,7 +6,7 @@ use core::ops::ControlFlow;
 
 /// The labels of `u`'s edges in `direction` are those the model's ends `m` hold for it.
 pub(super) fn check_labels(g: &Graph, m: &Ends, u: u32, direction: Direction) {
-    let mut got = g.edge_labels(node(u), direction);
+    let mut got = g.edge_labels_inner(node(u), direction);
     got.sort_unstable();
     let want: Vec<Label> = (0..kinds(m))
         .filter(|&l| m.get(&(u, l)).is_some_and(|ends| !ends.is_empty()))
@@ -31,7 +31,7 @@ pub(super) fn check_labels(g: &Graph, m: &Ends, u: u32, direction: Direction) {
     check_label_edges(g, u, direction, &want);
     for l in 0..kinds(m) {
         assert_eq!(
-            g.has_edges(node(u), label(l), direction),
+            g.has_edges_inner(node(u), label(l), direction),
             want.contains(&label(l))
         );
     }
@@ -42,11 +42,11 @@ pub(super) fn check_labels(g: &Graph, m: &Ends, u: u32, direction: Direction) {
 fn check_label_edges(g: &Graph, u: u32, direction: Direction, want: &[Label]) {
     let mut found = Vec::new();
     g.label_edges(node(u), direction, &mut found);
-    let labels: Vec<Label> = found.iter().map(LabelEdges::label).collect();
+    let labels: Vec<Label> = found.iter().map(LabelEdges::label_inner).collect();
     assert_eq!(labels, want, "label edges {u} {direction:?}");
     for edges in &found {
-        let l = edges.label();
-        assert_eq!(edges.count(), g.degree(node(u), l, direction));
+        let l = edges.label_inner();
+        assert_eq!(edges.count(), g.degree_inner(node(u), l, direction));
         let (mut got, mut alone) = (Vec::new(), Vec::new());
         edges.visit(|t| got.push(t));
         g.visit(node(u), l, direction, |t| alone.push(t));
@@ -79,7 +79,7 @@ pub(super) fn check_common(g: &Graph, m: &Ends, (u, v): (u32, u32), direction: D
             .collect();
         want.sort_unstable();
         want.dedup();
-        g.common_neighbors(node(u), node(v), label(l), direction, &mut out);
+        g.common_neighbors_inner(node(u), node(v), label(l), direction, &mut out);
         assert_eq!(out, want, "common {u} {v} {l} {direction:?}");
     }
 }
@@ -88,7 +88,7 @@ pub(super) fn check_common(g: &Graph, m: &Ends, (u, v): (u32, u32), direction: D
 /// some, lists for each what a read of that node alone does.
 pub(super) fn check_each(g: &Graph, n: u32, l: Label) {
     let nodes: Vec<NodeId> = (0..=n).rev().chain(0..n.min(40)).map(node).collect();
-    for direction in [Direction::Out, Direction::In] {
+    for direction in [Direction::Outgoing, Direction::Incoming] {
         let mut out = Neighbors::new();
         let mut ends = vec![7];
         g.neighbors_each(&nodes, l, direction, &mut out, &mut ends);
@@ -110,7 +110,7 @@ pub(super) fn check_each(g: &Graph, n: u32, l: Label) {
 pub(super) fn check_bucket(g: &Graph, (u, l, direction): (u32, u16, Direction), want: &[u32]) {
     let want_ids: Vec<NodeId> = want.iter().map(|&t| node(t)).collect();
     let mut got = Vec::new();
-    g.sorted_neighbors(node(u), label(l), direction, &mut got);
+    g.sorted_neighbors_inner(node(u), label(l), direction, &mut got);
     assert_eq!(got, want_ids, "sorted {u} {l} {direction:?}");
     let mut found = Neighbors::new();
     g.neighbors_into(node(u), label(l), direction, &mut found);
@@ -126,18 +126,18 @@ pub(super) fn check_bucket(g: &Graph, (u, l, direction): (u32, u16, Direction), 
     assert_eq!(visited, want_ids, "visit {u} {l} {direction:?}");
     let mut pairs = Vec::new();
     g.visit_values(node(u), label(l), direction, |t, val| {
-        pairs.push((t.index(), val.to_vec()));
+        pairs.push((t.id(), val.to_vec()));
     });
     pairs.sort();
     let value = |t: u32| match direction {
-        Direction::Out | Direction::Undirected => value_of(l, u, t),
-        Direction::In => value_of(l, t, u),
+        Direction::Outgoing | Direction::Undirected => value_of(l, u, t),
+        Direction::Incoming => value_of(l, t, u),
     };
     let mut wanted: Vec<(u32, Vec<u8>)> = want.iter().map(|&t| (t, value(t))).collect();
     wanted.sort();
     assert_eq!(pairs, wanted, "values {u} {l} {direction:?}");
     assert_eq!(
-        usize::try_from(g.degree(node(u), label(l), direction)).unwrap(),
+        usize::try_from(g.degree_inner(node(u), label(l), direction)).unwrap(),
         want.len()
     );
 }
@@ -152,7 +152,7 @@ fn threads_read_one_graph() {
     }
     for t in 1..64 {
         for _ in 0..t {
-            g.add_edge(node(0), label(0), node(t)).unwrap();
+            g.add_edge_inner(node(0), label(0), node(t)).unwrap();
         }
     }
     let g = &g;
@@ -161,9 +161,9 @@ fn threads_read_one_graph() {
             scope.spawn(move || {
                 for t in 1..64_u32 {
                     let mut out = Vec::new();
-                    g.sorted_neighbors(node(0), label(0), Direction::Out, &mut out);
+                    g.sorted_neighbors_inner(node(0), label(0), Direction::Outgoing, &mut out);
                     assert_eq!(out.len(), 63 * 64 / 2);
-                    assert_eq!(g.degree(node(t), label(0), Direction::In), t);
+                    assert_eq!(g.degree_inner(node(t), label(0), Direction::Incoming), t);
                 }
             });
         }
@@ -181,7 +181,7 @@ fn common_neighbors_of_a_hub_and_small_nodes() {
     }
     let mut model = Model::new();
     let mut add = |g: &mut Graph, u: u32, v: u32| {
-        g.add_edge(node(u), label(0), node(v)).unwrap();
+        g.add_edge_inner(node(u), label(0), node(v)).unwrap();
         *model.entry((u, 0, v)).or_default() += 1;
     };
     for v in (10..3010).rev() {
@@ -198,8 +198,8 @@ fn common_neighbors_of_a_hub_and_small_nodes() {
     }
     let (outs, ins) = ends(&model);
     for (u, v) in [(0, 1), (1, 0), (0, 2), (2, 0), (0, 3), (3, 1), (1, 1)] {
-        check_common(&g, &outs, (u, v), Direction::Out);
-        check_common(&g, &ins, (u, v), Direction::In);
+        check_common(&g, &outs, (u, v), Direction::Outgoing);
+        check_common(&g, &ins, (u, v), Direction::Incoming);
     }
 }
 
@@ -228,15 +228,15 @@ fn heads_of_a_list_of_two_move_into_the_record() {
     }
     let check = |g: &Graph, model: &Model| {
         let (outs, ins) = ends(model);
-        for (m, direction) in [(&outs, Direction::Out), (&ins, Direction::In)] {
+        for (m, direction) in [(&outs, Direction::Outgoing), (&ins, Direction::Incoming)] {
             let mut want = m.get(&(0, 1)).cloned().unwrap_or_default();
             want.sort_unstable();
             let mut got = Vec::new();
-            g.sorted_neighbors(node(0), label(1), direction, &mut got);
-            let got: Vec<u32> = got.iter().map(|t| t.index()).collect();
+            g.sorted_neighbors_inner(node(0), label(1), direction, &mut got);
+            let got: Vec<u32> = got.iter().map(|t| t.id()).collect();
             assert_eq!(got, want, "{direction:?}");
             let mut seen = Vec::new();
-            g.visit(node(0), label(1), direction, |t| seen.push(t.index()));
+            g.visit(node(0), label(1), direction, |t| seen.push(t.id()));
             seen.sort_unstable();
             assert_eq!(seen, want, "visit {direction:?}");
         }
@@ -246,7 +246,7 @@ fn heads_of_a_list_of_two_move_into_the_record() {
     add(&mut g, &mut model, 15, 0);
     check(&g, &model);
     for (u, v) in [(0, 3), (9, 0), (0, 1), (2, 0)] {
-        assert!(g.remove_edge(node(u), label(1), node(v)));
+        assert!(g.remove_edge_inner(node(u), label(1), node(v)));
         model.remove(&(u, 1, v));
     }
     check(&g, &model);

@@ -11,18 +11,21 @@ fn remove_all(g: &mut Graph, model: &mut Model, rng: &mut Rng) {
     let read = g.edges_between(
         node(e.0),
         label(e.1),
-        Direction::Out,
+        Direction::Outgoing,
         node(e.2),
         &mut values,
     );
     assert_eq!(read, usize::try_from(count).unwrap());
     assert_eq!(values, value_of(e.1, e.0, e.2).repeat(read));
     assert_eq!(
-        g.remove_edges_between(node(e.0), label(e.1), node(e.2)),
+        g.remove_edges_between_inner(node(e.0), label(e.1), node(e.2)),
         count
     );
-    assert!(!g.contains_edge(node(e.0), label(e.1), node(e.2)));
-    assert_eq!(g.remove_edges_between(node(e.0), label(e.1), node(e.2)), 0);
+    assert!(!g.contains_edge_inner(node(e.0), label(e.1), node(e.2)));
+    assert_eq!(
+        g.remove_edges_between_inner(node(e.0), label(e.1), node(e.2)),
+        0
+    );
 }
 
 /// Adds edges and removes them one at a time and all between two nodes at once.
@@ -72,14 +75,14 @@ fn parallel_runs_across_leaves_removed_at_once() {
         let t = ts[usize::try_from(rng.below(40)).unwrap()];
         g.add_edge_with(s, label(1), t, &round.to_le_bytes())
             .unwrap();
-        *model.entry(t.index()).or_default() += 1;
+        *model.entry(t.id()).or_default() += 1;
     }
     let mut left: u32 = model.values().sum();
     for (&t, &k) in &model {
-        assert_eq!(g.remove_edges_between(s, label(1), node(t)), k);
+        assert_eq!(g.remove_edges_between_inner(s, label(1), node(t)), k);
         left -= k;
-        assert_eq!(g.degree(node(t), label(1), Direction::In), 0);
-        assert_eq!(g.degree(s, label(1), Direction::Out), left);
+        assert_eq!(g.degree_inner(node(t), label(1), Direction::Incoming), 0);
+        assert_eq!(g.degree_inner(s, label(1), Direction::Outgoing), left);
         let [out, into] = both_halves(&g, s, &ts);
         assert_eq!(out, into, "{t}");
     }
@@ -113,21 +116,21 @@ fn parallel_edges_read_between_two_nodes() {
         let t = ts[usize::try_from(rng.below(40)).unwrap()];
         let value = (round % 7).to_le_bytes();
         g.add_edge_with(s, label(1), t, &value).unwrap();
-        model.entry(t.index()).or_default().push(value.to_vec());
+        model.entry(t.id()).or_default().push(value.to_vec());
     }
     let few = ts[0];
     g.add_edge_with(few, label(1), s, &[9; 8]).unwrap();
     for (&t, want) in &mut model {
         want.sort();
         let got = sorted_values(8, |out| {
-            g.edges_between(s, label(1), Direction::Out, node(t), out)
+            g.edges_between(s, label(1), Direction::Outgoing, node(t), out)
         });
         assert_eq!(&got, want, "{t}");
         let back = sorted_values(8, |out| {
-            g.edges_between(node(t), label(1), Direction::Out, s, out)
+            g.edges_between(node(t), label(1), Direction::Outgoing, s, out)
         });
         let into = sorted_values(8, |out| {
-            g.edges_between(node(t), label(1), Direction::In, s, out)
+            g.edges_between(node(t), label(1), Direction::Incoming, s, out)
         });
         assert_eq!(&into, want, "{t}");
         let expected = if node(t) == few {
@@ -141,7 +144,7 @@ fn parallel_edges_read_between_two_nodes() {
         sorted_values(8, |out| g.edges_between(
             s,
             label(2),
-            Direction::Out,
+            Direction::Outgoing,
             ts[1],
             out
         )),
@@ -164,7 +167,7 @@ fn edges_read_between_two_hubs() {
         g.add_edge_with(s, label(1), o, &round.to_le_bytes())
             .unwrap();
         model
-            .entry(o.index())
+            .entry(o.id())
             .or_default()
             .push(round.to_le_bytes().to_vec());
         for &k in &sinks {
@@ -178,18 +181,23 @@ fn edges_read_between_two_hubs() {
         let k = sinks[usize::try_from(rng.below(6)).unwrap()];
         let value = (round + 10_000).to_le_bytes();
         g.add_edge_with(s, label(1), k, &value).unwrap();
-        model.entry(k.index()).or_default().push(value.to_vec());
+        model.entry(k.id()).or_default().push(value.to_vec());
     }
     for &k in &sinks {
-        assert!(g.degree(k, label(1), Direction::In) > g.degree(s, label(1), Direction::Out));
-        let mut want = model.remove(&k.index()).unwrap_or_default();
+        assert!(
+            g.degree_inner(k, label(1), Direction::Incoming)
+                > g.degree_inner(s, label(1), Direction::Outgoing)
+        );
+        let mut want = model.remove(&k.id()).unwrap_or_default();
         want.sort();
         let got = sorted_values(8, |out| {
-            g.edges_between(s, label(1), Direction::Out, k, out)
+            g.edges_between(s, label(1), Direction::Outgoing, k, out)
         });
-        assert_eq!(got, want, "{}", k.index());
-        let into = sorted_values(8, |out| g.edges_between(k, label(1), Direction::In, s, out));
-        assert_eq!(into, want, "{}", k.index());
+        assert_eq!(got, want, "{}", k.id());
+        let into = sorted_values(8, |out| {
+            g.edges_between(k, label(1), Direction::Incoming, s, out)
+        });
+        assert_eq!(into, want, "{}", k.id());
     }
 }
 
@@ -204,8 +212,8 @@ fn parallel_edges_without_values_counted_between_two_hubs() {
     others.extend((0..300).map(|_| g.add_node().unwrap()));
     let mut third: usize = 0;
     for _ in 0..40 {
-        g.add_edge(s, label(0), below).unwrap();
-        g.add_edge(s, label(0), others[3]).unwrap();
+        g.add_edge_inner(s, label(0), below).unwrap();
+        g.add_edge_inner(s, label(0), others[3]).unwrap();
         third += 1;
     }
     let mut rng = Rng(13);
@@ -215,26 +223,30 @@ fn parallel_edges_without_values_counted_between_two_hubs() {
         let roll = rng.below(4);
         let o = others[usize::try_from(rng.below(600)).unwrap()];
         if roll == 0 {
-            g.add_edge(s, label(0), o).unwrap();
+            g.add_edge_inner(s, label(0), o).unwrap();
             third += usize::from(o == others[3]);
         } else if roll == 1 {
-            g.add_edge(o, label(0), t).unwrap();
+            g.add_edge_inner(o, label(0), t).unwrap();
         } else if roll == 2 {
-            g.add_edge(t, label(0), s).unwrap();
+            g.add_edge_inner(t, label(0), s).unwrap();
             back += 1;
         } else {
-            g.add_edge(s, label(0), t).unwrap();
+            g.add_edge_inner(s, label(0), t).unwrap();
             between += 1;
         }
     }
     let mut out = Vec::new();
-    for d in [Direction::Out, Direction::In] {
-        let (a, b) = if d == Direction::Out { (s, t) } else { (t, s) };
+    for d in [Direction::Outgoing, Direction::Incoming] {
+        let (a, b) = if d == Direction::Outgoing {
+            (s, t)
+        } else {
+            (t, s)
+        };
         assert_eq!(g.edges_between(a, label(0), d, b, &mut out), between);
         assert_eq!(g.edges_between(b, label(0), d, a, &mut out), back);
     }
     assert_eq!(
-        g.edges_between(s, label(0), Direction::Out, others[3], &mut out),
+        g.edges_between(s, label(0), Direction::Outgoing, others[3], &mut out),
         third
     );
     assert_eq!(out, Vec::<u8>::new());
@@ -246,13 +258,22 @@ fn edges_without_values_are_counted_between_two_nodes() {
     let mut g = Graph::new();
     let [a, b, c] = [(); 3].map(|()| g.add_node().unwrap());
     for _ in 0..5 {
-        g.add_edge(a, label(0), b).unwrap();
+        g.add_edge_inner(a, label(0), b).unwrap();
     }
-    g.add_edge(a, label(0), c).unwrap();
+    g.add_edge_inner(a, label(0), c).unwrap();
     let mut out = Vec::new();
-    assert_eq!(g.edges_between(a, label(0), Direction::Out, b, &mut out), 5);
-    assert_eq!(g.edges_between(a, label(0), Direction::Out, c, &mut out), 1);
-    assert_eq!(g.edges_between(b, label(0), Direction::Out, a, &mut out), 0);
+    assert_eq!(
+        g.edges_between(a, label(0), Direction::Outgoing, b, &mut out),
+        5
+    );
+    assert_eq!(
+        g.edges_between(a, label(0), Direction::Outgoing, c, &mut out),
+        1
+    );
+    assert_eq!(
+        g.edges_between(b, label(0), Direction::Outgoing, a, &mut out),
+        0
+    );
     assert_eq!(out, Vec::<u8>::new());
 }
 
@@ -303,7 +324,7 @@ fn undirected_edges_read_between_two_nodes() {
         sorted_values(3, |out| g.edges_between(
             a,
             label(2),
-            Direction::Out,
+            Direction::Outgoing,
             b,
             out
         )),
@@ -322,7 +343,7 @@ fn an_edge_between_two_nodes_is_named_by_its_value() {
     }
     let between = |g: &Graph| {
         sorted_values(3, |out| {
-            g.edges_between(a, label(2), Direction::Out, b, out)
+            g.edges_between(a, label(2), Direction::Outgoing, b, out)
         })
     };
     assert_eq!(g.remove_edge_carrying(a, label(2), b, &[2; 3]), Ok(true));
@@ -345,9 +366,11 @@ fn an_edge_between_two_nodes_is_named_by_its_value() {
         g.replace_edge_value(a, label(2), b, (&[1; 3], &[1; 4])),
         Err(Error::WrongWidth)
     );
-    assert_eq!(g.degree(b, label(2), Direction::In), 3);
+    assert_eq!(g.degree_inner(b, label(2), Direction::Incoming), 3);
     let mut into = Vec::new();
-    g.visit_values(b, label(2), Direction::In, |_, v| into.push(v.to_vec()));
+    g.visit_values(b, label(2), Direction::Incoming, |_, v| {
+        into.push(v.to_vec());
+    });
     into.sort();
     assert_eq!(into, between(&g));
 }
@@ -398,9 +421,9 @@ fn an_undirected_edge_is_named_by_its_value() {
         g.remove_undirected_edge_carrying(a, label(1), a, &[3; 8]),
         Ok(false)
     );
-    assert_eq!(g.degree(a, label(1), Direction::Undirected), 1);
-    assert_eq!(g.degree(b, label(1), Direction::Undirected), 1);
-    assert_eq!(g.edge_count(), 1);
+    assert_eq!(g.degree_inner(a, label(1), Direction::Undirected), 1);
+    assert_eq!(g.degree_inner(b, label(1), Direction::Undirected), 1);
+    assert_eq!(g.edge_count_inner(), 1);
 }
 
 /// Adding an edge among parallel ones hands back the values there were before it, as
@@ -422,7 +445,7 @@ fn an_edge_added_among_parallel_ones_gathers_them() {
         let d = if undirected {
             Direction::Undirected
         } else {
-            Direction::Out
+            Direction::Outgoing
         };
         let mut before = vec![9];
         let had = g.edges_between(a, label(l), d, b, &mut before);
