@@ -551,21 +551,18 @@ impl Slabs {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(was), Ghost(now));
                 let added = self.note(class, at);
-                match added {
-                    Added::Full => {
-                        #[cfg(verus_keep_ghost)]
-                        proof! {
-                            lemma_tally_relisted(now, old(self).lists@, self.seen@, self.counts, self.fronts, c);
-                            self.lemma_recounted(old(self), header);
-                        }
-                        return whole;
+                if matches!(added, Added::Full) {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        lemma_tally_relisted(now, old(self).lists@, self.seen@, self.counts, self.fronts, c);
+                        self.lemma_recounted(old(self), header);
                     }
-                    Added::Joined | Added::Began => {
-                        if self.counts.whole(at, class.0, PAGE / size, PAGE % size) {
-                            whole.push(at);
-                        }
-                    }
-                    Added::Displaced(_) | Added::Untracked => {}
+                    return whole;
+                }
+                if matches!(added, Added::Joined | Added::Began)
+                    && self.counts.whole(at, class.0, PAGE / size, PAGE % size)
+                {
+                    whole.push(at);
                 }
             } else {
                 #[cfg(verus_keep_ghost)]

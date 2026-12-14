@@ -16,7 +16,7 @@ use super::super::le::{lemma_u64, u64_bytes, u64_of};
 use super::super::span::{Span, lemma_written_inside, lemma_written_outside};
 use super::{Class, SLAB_CLASSES};
 #[cfg(verus_keep_ghost)]
-use super::{checking, lemma_page_divides, link, next_of, size_of};
+use super::{checking, lemma_page_divides, lemma_prepended_has, link, next_of, size_of};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -647,15 +647,8 @@ impl Fronts {
             }
             assert forall|k: int, q: u64| #[trigger] self.holds(k, q) == (old(self).holds(k, q) || (k == c && q == page)) by {
                 if k == c {
-                    if l.contains(q) && q != page {
-                        let j = choose|j: int| 0 <= j < l.len() && l[j] == q;
-                        assert(list[j - 1] == q);
-                    }
-                    if list.contains(q) {
-                        let j = choose|j: int| 0 <= j < list.len() && list[j] == q;
-                        assert(l[j + 1] == q);
-                    }
-                    assert(l[0] == page);
+                    lemma_prepended_has(list, page);
+                    assert(self.lists@[c] == l);
                 }
             }
         }

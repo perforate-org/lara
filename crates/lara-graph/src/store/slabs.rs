@@ -265,6 +265,25 @@ proof fn lemma_carve_unit(at: int, len: int, size: int)
     vstd::arithmetic::div_mod::lemma_mod_multiples_basic(256 * q - b * a, 16);
 }
 
+/// A list with one more in front has that one and what it had.
+pub(crate) proof fn lemma_prepended_has(list: Seq<u64>, o: u64)
+    ensures
+        forall|x: u64| #[trigger] (seq![o] + list).contains(x) == (list.contains(x) || x == o),
+{
+    let l = seq![o] + list;
+    assert forall|x: u64| #[trigger] l.contains(x) == (list.contains(x) || x == o) by {
+        if l.contains(x) && x != o {
+            let j = choose|j: int| 0 <= j < l.len() && l[j] == x;
+            assert(list[j - 1] == x);
+        }
+        if list.contains(x) {
+            let j = choose|j: int| 0 <= j < list.len() && list[j] == x;
+            assert(l[j + 1] == x);
+        }
+        assert(l[0] == o);
+    }
+}
+
 /// A list of distinct extents with one more in front, not among them, has none twice.
 proof fn lemma_prepended(list: Seq<u64>, o: u64)
     requires
@@ -780,6 +799,45 @@ impl Slabs {
         }
     }
 
+    /// The classes other than `c` stay well formed when only class `c`'s list, head and free
+    /// extents change.
+    proof fn lemma_others_kept(&self, before: &Slabs, mid: &Header, header: &Header, c: int)
+        requires
+            0 <= c < SLAB_CLASSES,
+            before.laid(mid),
+            header.wf(),
+            header.same_outside(mid, field::SLAB_HEADS + c, field::SLAB_HEADS + c + 1),
+            self.lists@.len() == SLAB_CLASSES,
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.lists@[k] == before.lists@[k],
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.heads[k] == before.heads[k],
+            self.bumps == before.bumps,
+            self.carved@ == before.carved@,
+            forall|key: (int, u64)|
+                key.0 != c ==> {
+                    &&& #[trigger] self.free@.contains_key(key) == before.free@.contains_key(key)
+                    &&& self.free@.contains_key(key) ==> self.free@[key] == before.free@[key]
+                },
+        ensures
+            forall|k: int| 0 <= k < SLAB_CLASSES && k != c ==> #[trigger] self.class_wf(header, k),
+    {
+        assert forall|k: int| 0 <= k < SLAB_CLASSES && k != c implies #[trigger] self.class_wf(header, k) by {
+            assert(before.class_wf(mid, k));
+            assert(header.value(field::SLAB_BUMPS + k) == mid.value(field::SLAB_BUMPS + k));
+            assert(header.value(field::SLAB_HEADS + k) == mid.value(field::SLAB_HEADS + k));
+            let l = self.lists@[k];
+            assert(l == before.lists@[k]);
+            assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(header.id(), k, l, i) by {
+                assert(before.entry_wf(mid.id(), k, l, i));
+                assert(self.free@.contains_key((k, l[i])) == before.free@.contains_key((k, l[i])));
+            }
+            assert forall|i: int| #![trigger l[i]] 0 < i < l.len() implies self.free@[(k, l[i])] == before.free@[(k, l[i])] by {
+                assert(before.entry_wf(mid.id(), k, l, i));
+                assert(self.free@.contains_key((k, l[i])) == before.free@.contains_key((k, l[i])));
+            }
+            lemma_backs_same(l, before.free@, self.free@, k);
+        }
+    }
+
     /// After class `c` pops the first extent of its free list, the slabs are well formed again.
     proof fn lemma_popped(&self, before: &Slabs, mid: &Header, header: &Header, c: int)
         requires
@@ -801,16 +859,7 @@ impl Slabs {
     {
         before.fronts.lemma_keeps(mid, header);
         let list = before.lists@[c];
-        assert forall|k: int| 0 <= k < SLAB_CLASSES && k != c implies #[trigger] self.class_wf(header, k) by {
-            assert(before.class_wf(mid, k));
-            assert(header.value(field::SLAB_BUMPS + k) == mid.value(field::SLAB_BUMPS + k));
-            assert(header.value(field::SLAB_HEADS + k) == mid.value(field::SLAB_HEADS + k));
-            let l = self.lists@[k];
-            assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(header.id(), k, l, i) by {
-                assert(l[i] == before.lists@[k][i]);
-            }
-            lemma_backs_same(l, before.free@, self.free@, k);
-        }
+        self.lemma_others_kept(before, mid, header, c);
         self.lemma_popped_own(before, mid, header, c);
         assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
             if k != c {
@@ -916,16 +965,7 @@ impl Slabs {
             self.laid(header),
     {
         before.fronts.lemma_keeps(mid, header);
-        assert forall|k: int| 0 <= k < SLAB_CLASSES && k != c implies #[trigger] self.class_wf(header, k) by {
-            assert(before.class_wf(mid, k));
-            assert(header.value(field::SLAB_BUMPS + k) == mid.value(field::SLAB_BUMPS + k));
-            assert(header.value(field::SLAB_HEADS + k) == mid.value(field::SLAB_HEADS + k));
-            let l = self.lists@[k];
-            assert forall|i: int| 0 <= i < l.len() implies #[trigger] self.entry_wf(header.id(), k, l, i) by {
-                assert(l[i] == before.lists@[k][i]);
-            }
-            lemma_backs_same(l, before.free@, self.free@, k);
-        }
+        self.lemma_others_kept(before, mid, header, c);
         self.lemma_pushed_own(before, mid, header, c, offset);
         assert forall|k: int| 0 <= k < SLAB_CLASSES implies #[trigger] self.class_wf(header, k) by {
             if k != c {
@@ -1644,18 +1684,7 @@ impl Slabs {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_pushed(&linked, &before, header, c as int, offset);
-            let l = self.lists@[c as int];
-            assert forall|o: u64| #[trigger] l.contains(o) == (list.contains(o) || o == offset) by {
-                if l.contains(o) && o != offset {
-                    let j = choose|j: int| 0 <= j < l.len() && l[j] == o;
-                    assert(list[j - 1] == o);
-                }
-                if list.contains(o) {
-                    let j = choose|j: int| 0 <= j < list.len() && list[j] == o;
-                    assert(l[j + 1] == o);
-                }
-                assert(l[0] == offset);
-            }
+            lemma_prepended_has(list, offset);
         }
     }
 }
