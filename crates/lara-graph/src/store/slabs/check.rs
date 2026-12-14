@@ -6,10 +6,8 @@ use super::super::claims::{Claims, UNIT};
 use super::super::header::{Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
 use super::super::span::Span;
-use super::counts::{Counts, Seen};
+use super::counts::{Counts, Mark, Seen};
 use super::fronts::Fronts;
-#[cfg(verus_keep_ghost)]
-use super::tally::lemma_tally_none;
 use super::{Class, SLAB_CLASSES, Slabs};
 #[cfg(verus_keep_ghost)]
 use super::{
@@ -130,6 +128,7 @@ impl Slabs {
                 slabs.counts.wf(),
                 forall|p: int| #[trigger] slabs.counts.entry(p) == 0,
                 slabs.seen@ == Seq::new(SLAB_CLASSES as nat, |_c: int| Seen::Some),
+                slabs.done@ == Seq::new(SLAB_CLASSES as nat, |_c: int| 0int),
                 forall|k: int| 0 <= k < c ==> #[trigger] slabs.class_wf(header, k),
                 forall|key: (int, u64)| #[trigger] slabs.free@.contains_key(key) ==> 0 <= key.0 < c,
                 forall|k: int| #[trigger] slabs.carved@.contains_key(k) ==> 0 <= k < c,
@@ -151,8 +150,8 @@ impl Slabs {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     slabs.lemma_same_classes(&was, header);
-                    lemma_tally_none(slabs.lists@, slabs.seen@, slabs.counts, slabs.fronts);
                 }
+                slabs.begin(header);
                 Some(slabs)
             }
             None => None,
@@ -174,6 +173,7 @@ impl Slabs {
             final(self).lists@.len() == SLAB_CLASSES,
             final(self).counts == old(self).counts,
             final(self).seen == old(self).seen,
+            final(self).done == old(self).done,
             r ==> forall|k: int| 0 <= k <= class.id() ==> #[trigger] final(self).class_wf(header, k),
             forall|key: (int, u64)| #[trigger] final(self).free@.contains_key(key) ==> 0 <= key.0 <= class.id(),
             forall|k: int| #[trigger] final(self).carved@.contains_key(k) ==> 0 <= k <= class.id(),
@@ -260,6 +260,7 @@ impl Slabs {
             final(claims).grew(old(claims)),
             final(self).counts == old(self).counts,
             final(self).seen == old(self).seen,
+            final(self).done == old(self).done,
             final(self).same_below(old(self), class.id()),
             final(self).heads == old(self).heads,
             final(self).bumps == old(self).bumps,
@@ -404,6 +405,7 @@ impl Slabs {
             final(self).bumps == old(self).bumps,
             final(self).lists == old(self).lists,
             final(self).free == old(self).free,
+            final(self).done == old(self).done,
             forall|k: int| k != class.id() ==> {
                 &&& #[trigger] final(self).carved@.contains_key(k) == old(self).carved@.contains_key(k)
                 &&& final(self).carved@.contains_key(k) ==> final(self).carved@[k] == old(self).carved@[k]
@@ -510,13 +512,22 @@ impl Slabs {
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(saved_fronts)))]
         let fronts = Fronts::reopen(header);
         #[cfg(verus_keep_ghost_body)]
-        proof_with! {lists: Ghost(lists), free: Tracked(free), carved: Tracked(carved)}
-        let r = Self {
+        proof_with! {
+            lists: Ghost(lists),
+            free: Tracked(free),
+            carved: Tracked(carved),
+            done: Ghost(Seq::new(SLAB_CLASSES as nat, |_c: int| 0int))
+        }
+        let mut r = Self {
             heads,
             bumps,
             counts: Counts::new(),
             seen: [Seen::Some; 14],
             owed: [0; 14],
+            walks: [0; 14],
+            marks: [Mark::Unbegun; 14],
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            done: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             lists: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -539,8 +550,8 @@ impl Slabs {
                     assert(s0.entry_wf(header.id(), k, l, i));
                 }
             }
-            lemma_tally_none(r.lists@, r.seen@, r.counts, r.fronts);
         }
+        r.begin(header);
         r
     }
 }
