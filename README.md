@@ -73,10 +73,10 @@ The crate root is the graph. Two modules hold the rest:
 
 - `memory`: the `Memory` trait and the memories a graph runs on (`HeapMemory`, `FileMemory`,
   `MmapMemory`);
-- `raw`: the store's own calls, reached by `Raw::new(&graph)` and `RawMut::new(&mut graph)`: closures over
-  each neighbour without collecting them (`visit`, `visit_ascending` to page through a hub from
-  any node on, `neighbors_each` for many nodes in one call), edge and property values as bytes,
-  batches with values, and deleting a node step by step.
+- `raw`: the store's own calls, reached by `Raw::new(&graph)` and `RawMut::new(&mut graph)`:
+  closures over each neighbour without collecting them (`visit`, `visit_ascending` to page
+  through a hub from any node on, `neighbors_each` for many nodes in one call), edge and
+  property values as bytes, batches with values, and deleting a node step by step.
 
 With the `std` feature (on by default), `save` writes a heap graph to a file as a snapshot that
 a crash leaves old or new, never torn, and `load` reads it back. `open_file` instead reads and
