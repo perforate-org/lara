@@ -40,6 +40,7 @@ use super::span::{Span, lemma_written_inside, lemma_written_outside, take};
 mod counts;
 mod fronts;
 mod sweep;
+mod tally;
 mod whole;
 
 use fronts::Fronts;
