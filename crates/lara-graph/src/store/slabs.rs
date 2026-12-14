@@ -498,6 +498,53 @@ impl Class {
     }
 }
 
+/// What a page of a class holds, without dividing: the allocator asks at every extent freed.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Class {
+    /// The bytes at the front of a page of the class that its extents leave.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.valid(),
+        ensures
+            r == front_of(self.id()),
+    ))]
+    const fn front(self) -> u64 {
+        match self.0 {
+            2 | 10 | 12 => 16,
+            4 | 6 => 64,
+            8 => 96,
+            _ => 0,
+        }
+    }
+
+    /// How many extents of the class a page holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.valid(),
+        ensures
+            r == per_of(self.id()),
+    ))]
+    const fn per(self) -> u64 {
+        match self.0 {
+            0 => 256,
+            1 => 128,
+            2 => 85,
+            3 => 64,
+            4 => 42,
+            5 => 32,
+            6 => 21,
+            7 => 16,
+            8 => 10,
+            9 => 8,
+            10 => 5,
+            11 => 4,
+            12 => 3,
+            13 => 2,
+            _ => 1,
+        }
+    }
+}
+
 /// Classes as the graph records them: one byte each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Class {
@@ -1284,7 +1331,7 @@ impl Slabs {
             lemma_page_divides(class.id());
         }
         let size = class.bytes();
-        let front = PAGE % size;
+        let front = class.front();
         let within = offset % PAGE;
         match self.seen[usize::from(class.0)] {
             Seen::All => within >= front && (within - front) % size == 0,
@@ -1914,9 +1961,10 @@ impl Slabs {
             self.lemma_recounted(&pushed, header);
             lemma_page_divides(c);
         }
-        let size = class.bytes();
         if matches!(added, Added::Joined | Added::Began)
-            && self.counts.whole(offset, class.0, PAGE / size, PAGE % size)
+            && self
+                .counts
+                .whole(offset, class.0, class.per(), class.front())
         {
             self.release(bytes, header, pages, class, offset);
         }
