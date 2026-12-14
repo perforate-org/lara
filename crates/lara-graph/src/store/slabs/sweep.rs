@@ -3,15 +3,19 @@
 //!
 //! A class's free list does not say which page an extent is on, so a sweep takes the whole list,
 //! orders it by offset ([`sort`]), and gives back each page whose extents then follow one
-//! another from the first; the rest go back on the list. The slabs sweep only before the memory
-//! would grow, and only a class that holds free as much as the memory would grow by and twice
-//! what it held free when last swept, so a sweep costs a bounded share of the frees before it.
+//! another from the first; the rest go back on the list. A sweep costs time in the length of the
+//! list, so the slabs sweep only before the memory would grow, and only a class whose pages with
+//! all their extents free, as counted in memory ([`super::whole`]), hold at least a [`SHARE`]th
+//! of its free extents: every extent a sweep reads then pays for itself in bytes given back. A
+//! class whose free extents are scattered over pages that are all partly in use, as after many
+//! extents moved to larger classes, is never swept, rather than read and sorted in vain at
+//! each doubling of its list.
 //!
 //! A class whose extents do not tile a page gives a page back with the bytes at its front, and
 //! takes the page out of the list those bytes link ([`super::fronts`]): the sweep reads the list
 //! first, so that it gives back only pages it finds on it.
 
-use super::super::bytes::{Bytes, MEMORY_PAGE};
+use super::super::bytes::Bytes;
 #[cfg(verus_keep_ghost)]
 use super::super::header::{FIELDS, field};
 use super::super::header::{Header, PAGE};
@@ -99,11 +103,15 @@ pub(crate) open spec fn swept_all(header: &Header, before: &Header) -> bool {
 
 } // verus!
 
+/// The share of a class's free extents that must lie on pages all of whose extents are free for
+/// the class to be swept: one in this many.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const SHARE: u64 = 8;
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Slabs {
-    /// Gives back to `pages` the pages all of whose extents are free, of the classes that hold
-    /// free as much as the memory grows by at once, and twice what they held free when last
-    /// swept.
+    /// Gives back to `pages` the pages all of whose extents are free, of the classes whose
+    /// pages seen whole ([`super::whole`]) hold at least a [`SHARE`]th of their free extents.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).wf(old(header)),
@@ -144,21 +152,22 @@ impl Slabs {
         while c < SLAB_CLASSES {
             let class = Class(c);
             let size = class.bytes();
-            let frees = self.frees[usize::from(c)];
-            if u64::from(frees) >= MEMORY_PAGE / size && frees / 2 >= self.swept[usize::from(c)] {
+            let frees = u64::from(self.frees[usize::from(c)]);
+            let whole = u64::from(self.whole_pages[usize::from(c)]);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_sizes_rise(c as int);
+                assert(PAGE / size <= 256) by (nonlinear_arith)
+                    requires size >= 16, PAGE == 4096;
+                assert(whole * (PAGE / size) <= 256 * 0xffff_ffff) by (nonlinear_arith)
+                    requires whole <= 0xffff_ffff, PAGE / size <= 256;
+            }
+            if whole > 0 && whole * (PAGE / size) * SHARE >= frees {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
                     let ghost before = *header;
                 }
-                #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(*header)))]
-                let fruitful = self.fruitful(bytes, class);
-                if fruitful {
-                    self.sweep(bytes, header, pages, class);
-                } else {
-                    #[cfg(verus_keep_ghost)]
-                    proof_with!(Ghost(*header));
-                    self.mark_swept(class);
-                }
+                self.sweep(bytes, header, pages, class);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert forall|f: int| 3 <= f < FIELDS && !first_field(f)
@@ -169,82 +178,6 @@ impl Slabs {
             }
             c += 1;
         }
-    }
-
-    /// Whether a sweep of `class` would give back a page: reads the class's free list, without
-    /// changing it, and orders it.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(header): Ghost<Header>
-        requires
-            self.wf(&header),
-            bytes.serves(header.id()),
-            class.slab(),
-    ))]
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "Verus proves every index in bounds"
-    )]
-    fn fruitful<M: Memory>(&self, bytes: &Bytes<M>, class: Class) -> bool {
-        let c = usize::from(class.0);
-        let size = class.bytes();
-        let mut listed: Vec<u64> = Vec::new();
-        let mut at = self.heads[c];
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost list = self.lists@[c as int];
-            let ghost mut i: int = 0;
-            assert(self.class_wf(&header, c as int));
-            lemma_sizes_rise(c as int);
-        }
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant
-                self.wf(&header),
-                bytes.serves(header.id()),
-                c == class.id(),
-                class.slab(),
-                list == self.lists@[c as int],
-                0 <= i <= list.len(),
-                at == (if i < list.len() { list[i] } else { 0 }),
-            decreases list.len() - i,
-        ))]
-        while at != 0 {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                assert(self.class_wf(&header, c as int));
-                assert(self.entry_wf(header.id(), c as int, list, i));
-                let tracked span = self.free.borrow().tracked_borrow((c as int, at));
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(span));
-            let next = bytes.read_u64(at);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(span.at(at as int, 8) =~= span.bytes().take(8));
-                if i + 1 < list.len() {
-                    assert(self.entry_wf(header.id(), c as int, list, i + 1));
-                }
-                i = i + 1;
-            }
-            listed.push(at);
-            at = next;
-        }
-        sort(&mut listed);
-        let front = PAGE % size;
-        let per = per_page(size);
-        let len = listed.len();
-        let mut j: usize = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant
-                j <= len,
-                len == listed@.len(),
-            decreases len - j,
-        ))]
-        while j < len {
-            if listed[j] % PAGE == front && whole(&listed, j, size, per) {
-                return true;
-            }
-            j += 1;
-        }
-        false
     }
 
     /// Gives back to `pages` every page of `class` all of whose extents are free: takes the
@@ -296,9 +229,6 @@ impl Slabs {
                 assert(header.value(f) == mid.value(f));
             }
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(*header));
-        self.mark_swept(class);
     }
 
     /// Takes every extent on `class`'s free list, handing out their tokens by offset.
