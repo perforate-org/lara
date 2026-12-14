@@ -17,13 +17,14 @@ use alloc::vec::Vec;
 #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
     requires
         store.wf(),
-        old(buffer)@.len() == BUFFER,
         store.owns(spot.at as int, 4 * spot.len),
         4 * spot.len <= PAGE,
         forall|t: NodeId| call_requires(*old(f), (t,)),
     ensures
-        final(buffer)@.len() == BUFFER,
-        final(buffer)@.subrange(0, TARGETS as int) == old(buffer)@.subrange(0, TARGETS as int),
+        old(buffer)@.len() == BUFFER ==> {
+            &&& final(buffer)@.len() == BUFFER
+            &&& final(buffer)@.subrange(0, TARGETS as int) == old(buffer)@.subrange(0, TARGETS as int)
+        },
         final(log)@ == old(log)@ + run_of(store, spot.at as int, spot.len as int),
         forall|t: NodeId| call_requires(*final(f), (t,)),
 ))]
@@ -49,6 +50,9 @@ pub(super) fn visit_spot<M: Memory>(
         visit_words(words, f);
         return;
     }
+    if buffer.len() != BUFFER {
+        ready(buffer);
+    }
     read_run(store, (spot.at, 0), spot.len, Values::Skip, buffer);
     let words = le::slice(buffer.as_slice(), TARGETS, spot.len * 4);
     #[cfg(verus_keep_ghost)]
@@ -58,6 +62,19 @@ pub(super) fn visit_spot<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Tracked(log));
     visit_words(words, f);
+}
+
+/// Sizes the read buffer to read into, out of the way of the readers that the memory lends
+/// their bytes, which never need it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures
+        final(buffer)@.len() == BUFFER,
+))]
+#[cold]
+#[inline(never)]
+fn ready(buffer: &mut Vec<u8>) {
+    buffer.resize(BUFFER, 0);
 }
 
 /// Calls `f` with each node that `words` spell, four bytes each, noting each in `log`.
@@ -118,12 +135,13 @@ fn visit_words(words: &[u8], f: &mut impl FnMut(NodeId)) {
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         store.wf(),
-        old(buffer)@.len() == BUFFER,
         store.owns(spot.at as int, 4 * spot.len),
         4 * spot.len <= PAGE,
     ensures
-        final(buffer)@.len() == BUFFER,
-        final(buffer)@.subrange(0, TARGETS as int) == old(buffer)@.subrange(0, TARGETS as int),
+        old(buffer)@.len() == BUFFER ==> {
+            &&& final(buffer)@.len() == BUFFER
+            &&& final(buffer)@.subrange(0, TARGETS as int) == old(buffer)@.subrange(0, TARGETS as int)
+        },
         final(out)@ == old(out)@ + run_of(store, spot.at as int, spot.len as int),
 ))]
 #[inline]
@@ -141,6 +159,9 @@ pub(super) fn append_spot<M: Memory>(
         }
         out.append(words);
         return;
+    }
+    if buffer.len() != BUFFER {
+        ready(buffer);
     }
     read_run(store, (spot.at, 0), spot.len, Values::Skip, buffer);
     let words = le::slice(buffer.as_slice(), TARGETS, spot.len * 4);
@@ -176,9 +197,6 @@ pub(crate) fn visit_array<M: Memory>(
     buffer: &mut Vec<u8>,
     f: &mut impl FnMut(NodeId),
 ) {
-    if buffer.len() != BUFFER {
-        buffer.resize(BUFFER, 0);
-    }
     #[cfg(verus_keep_ghost)]
     proof! {
         bucket.head_of().lemma_arrays(at, count);
@@ -216,9 +234,6 @@ pub(crate) fn append_array<M: Memory>(
     buffer: &mut Vec<u8>,
     out: &mut Neighbors,
 ) {
-    if buffer.len() != BUFFER {
-        buffer.resize(BUFFER, 0);
-    }
     #[cfg(verus_keep_ghost)]
     proof! {
         bucket.head_of().lemma_arrays(at, count);
@@ -235,17 +250,15 @@ pub(crate) fn append_array<M: Memory>(
     );
 }
 
-/// Where an array's targets lie, with the buffer ready to read them there; none for a bucket
-/// of another tier, the buffer left as it was.
+/// Where an array's targets lie; none for a bucket of another tier.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
     requires
         store.wf(),
         bucket.ok(store, node, width),
     ensures
-        r is None ==> !(bucket.head_of().tier is Array) && final(buffer)@ == old(buffer)@,
+        r is None ==> !(bucket.head_of().tier is Array),
         r matches Some(s) ==> {
-            &&& final(buffer)@.len() == BUFFER
             &&& store.owns(s.at as int, 4 * s.len)
             &&& 4 * s.len <= PAGE
             &&& targets(bucket.edges_in(store, width)) == run_of(store, s.at as int, s.len as int)
@@ -255,17 +268,10 @@ pub(crate) fn append_array<M: Memory>(
     not(verus_keep_ghost),
     expect(unused_variables, reason = "the store is the proof's")
 )]
-pub(super) fn array_spot<M: Memory>(
-    bucket: &Bucket,
-    store: &Store<M>,
-    buffer: &mut Vec<u8>,
-) -> Option<Spot> {
+pub(super) fn array_spot<M: Memory>(bucket: &Bucket, store: &Store<M>) -> Option<Spot> {
     let Tier::Array { count, at, .. } = bucket.head.tier else {
         return None;
     };
-    if buffer.len() != BUFFER {
-        buffer.resize(BUFFER, 0);
-    }
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_array_spot(store, node, *bucket, width);

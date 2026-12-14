@@ -90,8 +90,8 @@ pub enum Prefetch {
     Ignored,
 }
 
-/// Hints the cache line of `bytes` at `offset`, on x86-64; nothing elsewhere. An offset past the
-/// end is no error: a prefetch never faults.
+/// Hints the cache line of `bytes` at `offset`, on x86-64 and 64-bit Arm; nothing elsewhere.
+/// An offset past the end is no error: a prefetch never faults.
 #[cfg_attr(verus_keep_ghost, verifier::external_body)]
 fn prefetch_in(bytes: &[u8], offset: u64) -> Prefetch {
     #[cfg(target_arch = "x86_64")]
@@ -107,7 +107,23 @@ fn prefetch_in(bytes: &[u8], offset: u64) -> Prefetch {
         }
         Prefetch::Hinted
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    {
+        let at = usize::try_from(offset).unwrap_or(usize::MAX);
+        let line = bytes.as_ptr().wrapping_add(at);
+        #[expect(unsafe_code, reason = "a prefetch hint, which reads nothing")]
+        // SAFETY: `prfm` is a hint: it never faults and never reads into the program, so any
+        // address is sound; it writes no register and no memory, and leaves the flags alone.
+        unsafe {
+            core::arch::asm!(
+                "prfm pldl1keep, [{line}]",
+                line = in(reg) line,
+                options(nostack, readonly, preserves_flags),
+            );
+        }
+        Prefetch::Hinted
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         let _hint = (bytes, offset);
         Prefetch::Ignored
