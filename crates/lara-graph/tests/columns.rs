@@ -8,7 +8,7 @@ extern crate alloc;
 
 use alloc::collections::BTreeMap;
 use core::ops::ControlFlow;
-use lara_graph::raw::{Raw, RawMut};
+use lara_graph::raw::RawExt;
 use lara_graph::{Error, Graph, NodeId, Property};
 
 /// Property `c`, read and written as bytes.
@@ -36,7 +36,8 @@ type Model = BTreeMap<(u16, u32), Vec<u8>>;
 /// Every value of `column` the graph visits, after `after`.
 fn visited(graph: &Graph, column: u16, after: Option<NodeId>) -> Vec<(u32, Vec<u8>)> {
     let mut seen = Vec::new();
-    Raw::new(graph)
+    graph
+        .raw()
         .visit_node_values(bytes_of(column), after, |n, value| {
             seen.push((u32::try_from(n.index()).unwrap(), value.to_vec()));
             ControlFlow::<()>::Continue(())
@@ -48,7 +49,8 @@ fn visited(graph: &Graph, column: u16, after: Option<NodeId>) -> Vec<(u32, Vec<u
 /// The values of `column` from `low` to `high` the graph visits.
 fn visited_in(graph: &Graph, column: u16, (low, high): (&[u8], &[u8])) -> Vec<(u32, Vec<u8>)> {
     let mut seen = Vec::new();
-    Raw::new(graph)
+    graph
+        .raw()
         .visit_node_values_in(bytes_of(column), None, (low, high), |n, value| {
             seen.push((u32::try_from(n.index()).unwrap(), value.to_vec()));
             ControlFlow::<()>::Continue(())
@@ -90,7 +92,8 @@ fn check(graph: &Graph, model: &Model, nodes: u32) {
         }
         for n in (0..nodes).step_by(37) {
             let mut out = vec![0xAA; usize::from(width)];
-            let had = Raw::new(graph)
+            let had = graph
+                .raw()
                 .node_value(NodeId::new(n), bytes_of(c), &mut out)
                 .unwrap();
             match model.get(&(c, n)) {
@@ -111,9 +114,7 @@ fn columns_agree_with_a_model() {
             graph.add_node().unwrap();
         }
         for (c, width) in (0..).zip(WIDTHS) {
-            RawMut::new(&mut graph)
-                .declare_column(bytes_of(c), width)
-                .unwrap();
+            graph.raw_mut().declare_column(bytes_of(c), width).unwrap();
         }
         let mut model = Model::new();
         for step in 0..4000 {
@@ -122,7 +123,8 @@ fn columns_agree_with_a_model() {
             // Runs of nearby nodes, so that blocks fill and empty.
             let n = u32::try_from(rng.below(u64::from(nodes))).unwrap() / 7 * 7;
             if rng.below(3) == 0 {
-                let had = RawMut::new(&mut graph)
+                let had = graph
+                    .raw_mut()
                     .clear_node_value(NodeId::new(n), bytes_of(c))
                     .unwrap();
                 assert_eq!(had, model.remove(&(c, n)).is_some());
@@ -130,7 +132,8 @@ fn columns_agree_with_a_model() {
                 let value: Vec<u8> = (0..width)
                     .map(|_| u8::try_from(rng.below(256)).unwrap())
                     .collect();
-                RawMut::new(&mut graph)
+                graph
+                    .raw_mut()
                     .set_node_value(NodeId::new(n), bytes_of(c), &value)
                     .unwrap();
                 model.insert((c, n), value);
@@ -156,13 +159,12 @@ fn range_scans_pass_over_blocks_by_their_bounds() {
         graph.add_node().unwrap();
     }
     let column = 2;
-    RawMut::new(&mut graph)
-        .declare_column(bytes_of(column), 8)
-        .unwrap();
+    graph.raw_mut().declare_column(bytes_of(column), 8).unwrap();
     let mut model = Model::new();
     for n in 0..nodes {
         let value = (u64::from(n) * 3).to_be_bytes().to_vec();
-        RawMut::new(&mut graph)
+        graph
+            .raw_mut()
             .set_node_value(NodeId::new(n), bytes_of(column), &value)
             .unwrap();
         model.insert((column, n), value);
@@ -173,14 +175,16 @@ fn range_scans_pass_over_blocks_by_their_bounds() {
     }
     for n in (0..nodes).step_by(3) {
         assert!(
-            RawMut::new(&mut graph)
+            graph
+                .raw_mut()
                 .clear_node_value(NodeId::new(n), bytes_of(column))
                 .unwrap()
         );
         model.remove(&(column, n));
     }
     let value = bound(7);
-    RawMut::new(&mut graph)
+    graph
+        .raw_mut()
         .set_node_value(NodeId::new(1999), bytes_of(column), &value)
         .unwrap();
     model.insert((column, 1999), value.to_vec());
@@ -195,52 +199,43 @@ fn columns_refuse_what_they_do_not_hold() {
     let v = graph.add_node().unwrap();
     let c = bytes_of(9);
     assert_eq!(
-        RawMut::new(&mut graph).set_node_value(v, c, &[1]),
+        graph.raw_mut().set_node_value(v, c, &[1]),
         Err(Error::UndeclaredColumn)
     );
+    assert_eq!(graph.raw_mut().declare_column(c, 0), Err(Error::WrongWidth));
+    assert_eq!(graph.raw_mut().declare_column(c, 9), Err(Error::WrongWidth));
+    graph.raw_mut().declare_column(c, 2).unwrap();
+    graph.raw_mut().declare_column(c, 2).unwrap();
     assert_eq!(
-        RawMut::new(&mut graph).declare_column(c, 0),
-        Err(Error::WrongWidth)
-    );
-    assert_eq!(
-        RawMut::new(&mut graph).declare_column(c, 9),
-        Err(Error::WrongWidth)
-    );
-    RawMut::new(&mut graph).declare_column(c, 2).unwrap();
-    RawMut::new(&mut graph).declare_column(c, 2).unwrap();
-    assert_eq!(
-        RawMut::new(&mut graph).declare_column(c, 4),
+        graph.raw_mut().declare_column(c, 4),
         Err(Error::ColumnWidthConflict)
     );
-    assert_eq!(Raw::new(&graph).column_width(c), Some(2));
-    assert_eq!(Raw::new(&graph).column_width(bytes_of(10)), None);
+    assert_eq!(graph.raw().column_width(c), Some(2));
+    assert_eq!(graph.raw().column_width(bytes_of(10)), None);
     assert_eq!(
-        RawMut::new(&mut graph).set_node_value(v, c, &[1]),
+        graph.raw_mut().set_node_value(v, c, &[1]),
         Err(Error::WrongWidth)
     );
     assert_eq!(
-        RawMut::new(&mut graph).set_node_value(NodeId::new(5), c, &[1, 2]),
+        graph.raw_mut().set_node_value(NodeId::new(5), c, &[1, 2]),
         Err(Error::UnknownNode)
     );
-    RawMut::new(&mut graph)
-        .set_node_value(v, c, &[1, 2])
-        .unwrap();
-    RawMut::new(&mut graph)
-        .set_node_value(v, c, &[3, 4])
-        .unwrap();
+    graph.raw_mut().set_node_value(v, c, &[1, 2]).unwrap();
+    graph.raw_mut().set_node_value(v, c, &[3, 4]).unwrap();
     let mut out = [0; 2];
-    assert!(Raw::new(&graph).node_value(v, c, &mut out).unwrap());
+    assert!(graph.raw().node_value(v, c, &mut out).unwrap());
     assert_eq!(out, [3, 4]);
     let mut seen = Vec::new();
-    Raw::new(&graph)
+    graph
+        .raw()
         .visit_node_values_in(c, None, (&[3, 0], &[3, 9]), |n, value| {
             seen.push((n, value.to_vec()));
             ControlFlow::<()>::Continue(())
         })
         .unwrap();
     assert_eq!(seen, vec![(v, vec![3, 4])]);
-    assert!(RawMut::new(&mut graph).clear_node_value(v, c).unwrap());
-    assert!(!RawMut::new(&mut graph).clear_node_value(v, c).unwrap());
+    assert!(graph.raw_mut().clear_node_value(v, c).unwrap());
+    assert!(!graph.raw_mut().clear_node_value(v, c).unwrap());
 }
 
 #[test]
@@ -248,14 +243,12 @@ fn a_graph_kept_in_place_opens_with_its_columns() {
     let mut graph = Graph::new();
     let v = graph.add_node().unwrap();
     let column = bytes_of(7);
-    RawMut::new(&mut graph).declare_column(column, 2).unwrap();
-    RawMut::new(&mut graph)
-        .set_node_value(v, column, &[4, 2])
-        .unwrap();
-    RawMut::new(&mut graph).sync();
+    graph.raw_mut().declare_column(column, 2).unwrap();
+    graph.raw_mut().set_node_value(v, column, &[4, 2]).unwrap();
+    graph.raw_mut().sync();
     // As a canister reopens the memory it kept, without giving it back first.
-    let reopened: Graph = Graph::open(Raw::new(&graph).memory().clone()).unwrap();
-    assert_eq!(Raw::new(&reopened).column_width(column), Some(2));
+    let reopened: Graph = Graph::open(graph.raw().memory().clone()).unwrap();
+    assert_eq!(reopened.raw().column_width(column), Some(2));
     assert_eq!(
         visited(&reopened, 7, None),
         vec![(u32::try_from(v.index()).unwrap(), vec![4, 2])]
@@ -267,21 +260,19 @@ fn a_cleared_block_gives_its_body_back_and_takes_one_again() {
     let mut graph = Graph::new();
     let nodes: Vec<NodeId> = (0..300).map(|_| graph.add_node().unwrap()).collect();
     let column = bytes_of(0);
-    RawMut::new(&mut graph).declare_column(column, 8).unwrap();
+    graph.raw_mut().declare_column(column, 8).unwrap();
     for (i, n) in nodes.iter().enumerate() {
-        RawMut::new(&mut graph)
+        graph
+            .raw_mut()
             .set_node_value(*n, column, &u64::try_from(i).unwrap().to_be_bytes())
             .unwrap();
     }
     for n in &nodes {
-        assert!(
-            RawMut::new(&mut graph)
-                .clear_node_value(*n, column)
-                .unwrap()
-        );
+        assert!(graph.raw_mut().clear_node_value(*n, column).unwrap());
     }
     assert_eq!(visited(&graph, 0, None), Vec::new());
-    RawMut::new(&mut graph)
+    graph
+        .raw_mut()
         .set_node_value(nodes[299], column, &[9; 8])
         .unwrap();
     assert_eq!(visited(&graph, 0, None), vec![(299, vec![9; 8])]);

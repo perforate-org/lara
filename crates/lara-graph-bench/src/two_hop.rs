@@ -6,7 +6,7 @@
 
 use crate::{LABEL, Rng, directed, node};
 use lara_graph::memory::Memory;
-use lara_graph::raw::Raw;
+use lara_graph::raw::RawExt;
 use lara_graph::{Direction, Graph, Neighbors, NodeId};
 
 /// Satellites around the hub: the first hop.
@@ -60,8 +60,8 @@ pub(crate) fn build<M: Memory>(g: &mut Graph<M>, layout: Layout) -> NodeId {
 /// Visits the hub's neighbours and each neighbour's; returns the second hop's edge count.
 pub(crate) fn visit<M: Memory>(g: &Graph<M>, hub: NodeId) -> u64 {
     let mut seen = 0u64;
-    Raw::new(g).visit(hub, LABEL, Direction::Outgoing, |s| {
-        Raw::new(g).visit(s, LABEL, Direction::Outgoing, |_| seen += 1);
+    g.raw().visit(hub, LABEL, Direction::Outgoing, |s| {
+        g.raw().visit(s, LABEL, Direction::Outgoing, |_| seen += 1);
     });
     seen
 }
@@ -76,7 +76,7 @@ pub(crate) fn satellites<M: Memory>(g: &Graph<M>, hub: NodeId) -> Vec<NodeId> {
 /// Visits `v`'s edges in `direction`; returns how many it saw.
 pub(crate) fn visit_one<M: Memory>(g: &Graph<M>, v: NodeId, direction: Direction) -> u64 {
     let mut seen = 0u64;
-    Raw::new(g).visit(v, LABEL, direction, |_| seen += 1);
+    g.raw().visit(v, LABEL, direction, |_| seen += 1);
     seen
 }
 
@@ -84,6 +84,7 @@ pub(crate) fn visit_one<M: Memory>(g: &Graph<M>, v: NodeId, direction: Direction
 pub(crate) fn visit_many<M: Memory>(g: &Graph<M>, nodes: &[NodeId], direction: Direction) -> u64 {
     let mut out = Neighbors::new();
     let mut ends = Vec::new();
-    Raw::new(g).neighbors_each(nodes, LABEL, direction, &mut out, &mut ends);
+    g.raw()
+        .neighbors_each(nodes, LABEL, direction, &mut out, &mut ends);
     u64::try_from(out.len()).unwrap_or(u64::MAX)
 }
