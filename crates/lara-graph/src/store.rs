@@ -118,7 +118,7 @@ impl Saved {
 /// `after` is `before` as the graph sees it: the same bytes, records and graph area.
 pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.id() == before.id()
-    &&& after.spare() == before.spare()
+    &&& after.spare() >= before.spare()
     &&& after.nodes() == before.nodes()
     &&& after.owned() == before.owned()
     &&& after.area() == before.area()
@@ -410,7 +410,7 @@ impl<M: Memory> Store<M> {
         let nodes = Nodes::reopen(&bytes, &header);
         #[cfg(verus_keep_ghost_body)]
         proof_with! {graph: Tracked(graph)}
-        let store = Self {
+        let mut store = Self {
             bytes,
             header,
             pages,
@@ -424,6 +424,7 @@ impl<M: Memory> Store<M> {
             store.nodes.lemma_same_records_trans(&kept, &before.nodes);
             store.nodes.lemma_same_records(&before.nodes);
         }
+        store.settle();
         Ok(store)
     }
 
@@ -553,6 +554,31 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(saved));
         memory
+    }
+
+    /// Counts every slab class's free list in full, which a store opened again knows nothing of,
+    /// giving back the pages found whole: once, here, instead of in whichever free comes first.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            same_as(final(self), old(self)),
+    ))]
+    fn settle(&mut self) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.header;
+        }
+        self.slabs
+            .settle(&mut self.bytes, &mut self.header, &mut self.pages);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.header.value(field::NODES as int) == before.value(field::NODES as int));
+            assert forall|f: int| field::NODES <= f < field::NODE_ROOTS + nodes::ROOTS implies #[trigger] self.header.value(f)
+                == before.value(f) by {}
+            self.nodes.lemma_keeps(&before, &self.header);
+        }
     }
 
     /// Makes sure `count` pages can be taken without growing the memory.

@@ -4,9 +4,9 @@
 //! An extent freed is counted on its page ([`Slabs::count`]); when the count reaches what the
 //! page holds, the page's extents leave the class's free list, wherever on it they are, and the
 //! page goes back to [`Pages`] ([`Slabs::release`]). The counts live in memory, so a store
-//! opened again counts nothing at first: once enough extents were freed to a class
-//! ([`Slabs::owe`]), its whole free list is counted, once ([`Slabs::adopt`]), and the pages
-//! found whole then go back too.
+//! opened again counts every class in full as it opens ([`Slabs::settle`]), and the pages found
+//! whole then go back too. A class whose counts are lost later, when a page cannot count more,
+//! is counted in full again once enough extents were freed to it ([`Slabs::owe`]).
 
 use super::super::bytes::Bytes;
 #[cfg(verus_keep_ghost)]
@@ -26,9 +26,9 @@ use super::tally::{
     lemma_tally_given, lemma_tally_gone, lemma_tally_less, lemma_tally_relisted, lemma_tally_same,
     lemma_tally_uncounted, lemma_tally_whole, per_of, slot, slot_at, tallied, with,
 };
-use super::{ADOPT_AFTER, Class, Slabs};
+use super::{ADOPT_AFTER, Class, SLAB_CLASSES, Slabs};
 #[cfg(verus_keep_ghost)]
-use super::{SLAB_CLASSES, lemma_page_divides, lemma_sizes_rise, next_of, size_of};
+use super::{lemma_page_divides, lemma_sizes_rise, next_of, size_of};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -326,6 +326,72 @@ impl Slabs {
         }
     }
 
+    /// Counts every class in full that is not, as a store opened again must: done once, when it
+    /// opens, so that no free later stops to count a whole class ([`Self::adopt`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).wf(old(header)),
+            old(pages).wf(old(header), old(bytes)),
+            old(bytes).serves(old(header).id()),
+        ensures
+            final(bytes).kept(old(bytes)),
+            final(self).wf(final(header)),
+            final(pages).wf(final(header), final(bytes)),
+            final(header).wf(),
+            final(header).id() == old(header).id(),
+            final(header).area() == old(header).area(),
+            forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
+            forall|f: int| field::ASIDE_ROOT <= f < FIELDS ==> #[trigger] final(header).value(f) == old(header).value(f),
+            final(pages).spare() >= old(pages).spare(),
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        reason = "Verus proves the index in bounds and the class below its bound"
+    )]
+    pub(crate) fn settle<M: Memory>(
+        &mut self,
+        bytes: &mut Bytes<M>,
+        header: &mut Header,
+        pages: &mut Pages,
+    ) {
+        let mut c: u8 = 0;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            pages.lemma_keeps(old(header), old(header), old(bytes), old(bytes));
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                c <= SLAB_CLASSES,
+                self.wf(header),
+                pages.wf(header, bytes),
+                bytes.kept(old(bytes)),
+                bytes.serves(header.id()),
+                header.wf(),
+                header.id() == old(header).id(),
+                header.area() == old(header).area(),
+                forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] header.value(f) == old(header).value(f),
+                forall|f: int| field::ASIDE_ROOT <= f < FIELDS ==> #[trigger] header.value(f) == old(header).value(f),
+                pages.spare() >= old(pages).spare(),
+            decreases SLAB_CLASSES - c,
+        ))]
+        while c < SLAB_CLASSES {
+            if matches!(self.seen[usize::from(c)], Seen::Some) {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost was = *self;
+                }
+                self.owed[usize::from(c)] = 0;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_recounted(&was, header);
+                }
+                self.adopt(bytes, header, pages, Class(c));
+            }
+            c += 1;
+        }
+    }
+
     /// Counts `class`'s free list in full, from nothing: marks the class's pages with front
     /// bytes, counts every extent on the list, and gives `pages` the pages found whole.
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -342,6 +408,7 @@ impl Slabs {
             final(header).id() == old(header).id(),
             final(header).area() == old(header).area(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
+            forall|f: int| field::ASIDE_ROOT <= f < FIELDS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() >= old(pages).spare(),
     ))]
     #[expect(
@@ -387,6 +454,7 @@ impl Slabs {
                 header.id() == old(header).id(),
                 header.area() == old(header).area(),
                 forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] header.value(f) == old(header).value(f),
+                forall|f: int| field::ASIDE_ROOT <= f < FIELDS ==> #[trigger] header.value(f) == old(header).value(f),
                 pages.spare() >= old(pages).spare(),
                 size == size_of(class.id()),
             decreases whole@.len() - j,
@@ -606,6 +674,7 @@ impl Slabs {
             final(header).id() == old(header).id(),
             final(header).area() == old(header).area(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
+            forall|f: int| field::ASIDE_ROOT <= f < FIELDS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() >= old(pages).spare(),
     ))]
     #[expect(
@@ -771,6 +840,9 @@ impl Slabs {
                 start.lists@, self.lists@, self.seen@, start.counts, self.counts, start.fronts, self.fronts, c, p,
             );
             assert forall|f: int| field::NODES <= f < field::SLAB_HEADS implies #[trigger] header.value(f) == old(header).value(f) by {
+                assert(mid.value(f) == old(header).value(f));
+            }
+            assert forall|f: int| field::ASIDE_ROOT <= f < FIELDS implies #[trigger] header.value(f) == old(header).value(f) by {
                 assert(mid.value(f) == old(header).value(f));
             }
         }
