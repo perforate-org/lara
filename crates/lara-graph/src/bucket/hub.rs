@@ -116,29 +116,37 @@ use grow::{insert_in_hub, new_hub};
 use held::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use held::{
-    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_frame, lemma_hub_owned,
-    lemma_hub_wide, lemma_leads_kept, lemma_spot_in, lemma_spot_kept, spot_edge,
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_apart, lemma_hub_frame,
+    lemma_hub_owned, lemma_hub_wide, lemma_leads_kept, lemma_spot_in, lemma_spot_kept, pages_set,
+    spot_edge,
 };
+pub(super) use join::Joined;
 #[cfg(verus_keep_ghost)]
 use lift::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use lone::{lone_hub, lone_merged};
 #[cfg(verus_keep_ghost)]
+pub(super) use lower::lemma_lower_took;
+#[cfg(verus_keep_ghost)]
 use model::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use model::{
     count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_fences,
-    hub_leaves, hub_ok, hub_targets, leads_to, leaf_arrays, leaf_cap_of, leaf_edges, leaf_ok,
-    lemma_directory, lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays,
-    lemma_leaf_word, lemma_root, lemma_tables, lemma_upper, level_of, root_base, roots, tables,
+    hub_leaves, hub_ok, hub_pages, hub_targets, leads_to, leaf_arrays, leaf_cap_of, leaf_edges,
+    leaf_ok, lemma_directory, lemma_extent_apart, lemma_flat_prefix, lemma_flat_push,
+    lemma_hub_page_owns, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root, lemma_tables,
+    lemma_upper, level_of, root_base, roots, tables,
 };
 #[cfg(verus_keep_ghost)]
 use regroup::*;
+#[cfg(verus_keep_ghost)]
+pub(super) use rise::_VERUS_VERIFIED_relist;
 use rise::rise;
 #[cfg(verus_keep_ghost)]
-pub(super) use rise::rises;
-#[cfg(verus_keep_ghost)]
 use rise::*;
+#[cfg(verus_keep_ghost)]
+pub(super) use rise::{fresh_dir, lemma_risen_place, risen, rises};
+pub(super) use rise::{relist, smaller, take_extent};
 #[cfg(verus_keep_ghost)]
 use shape::*;
 #[cfg(verus_keep_ghost)]
