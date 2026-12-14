@@ -39,8 +39,10 @@ use super::span::{Span, lemma_written_inside, take};
 
 mod fronts;
 mod sweep;
+mod whole;
 
 use fronts::Fronts;
+use whole::{Change, Whole};
 
 /// How many extents the slabs free before they look at their classes for a sweep again: the
 /// look costs a few instructions a class, and the memory may be about to grow at each write.
@@ -438,8 +440,11 @@ pub(crate) struct Slabs {
     /// About how many extents each class holds free: counted since the slabs were made, so
     /// fewer after a reopen. It only decides when to sweep.
     frees: [u32; 14],
-    /// How many extents each class held free after it was last swept.
-    swept: [u32; 14],
+    /// How many pages of each class have all their extents free, as far as `whole` saw: never
+    /// more than there are. It only decides when to sweep.
+    whole_pages: [u32; 14],
+    /// The free extents on each page.
+    whole: Whole,
     /// How many extents were freed since the classes were last looked at for a sweep.
     freed: u32,
     /// Each class's free list, in order.
@@ -870,7 +875,8 @@ impl Slabs {
             heads: [0; 14],
             bumps: [0; 14],
             frees: [0; 14],
-            swept: [0; 14],
+            whole_pages: [0; 14],
+            whole: Whole::new(),
             freed: 0,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             lists: erased!(Ghost),
@@ -974,6 +980,13 @@ impl Slabs {
         self.heads[c] = next;
         if self.frees[c] > 0 {
             self.frees[c] -= 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_sizes_rise(c as int);
+        }
+        if self.whole.taken(head, class.bytes()) == Change::Turned {
+            self.whole_pages[c] = self.whole_pages[c].saturating_sub(1);
         }
         header.set(bytes, field::SLAB_HEADS + u64::from(class.0), next);
         #[cfg(verus_keep_ghost)]
@@ -1110,6 +1123,7 @@ impl Slabs {
         ensures
             final(self).gave(final(header), old(header), final(bytes), old(bytes), field::SLAB_BUMPS + class.id(), extent@, r, class.id()),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(100))]
     #[expect(
         clippy::indexing_slicing,
         reason = "Verus proves every index in bounds"
@@ -1273,6 +1287,13 @@ impl Slabs {
         self.heads[c] = offset;
         self.frees[c] = self.frees[c].saturating_add(1);
         self.freed = self.freed.saturating_add(1);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_sizes_rise(c as int);
+        }
+        if self.whole.freed(offset, class.bytes()) == Change::Turned {
+            self.whole_pages[c] = self.whole_pages[c].saturating_add(1);
+        }
         header.set(bytes, field::SLAB_HEADS + u64::from(class.0), offset);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -1283,32 +1304,6 @@ impl Slabs {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Slabs {
-    /// Notes that `class` was swept: what it holds free now is what its next sweep is measured
-    /// against.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(header): Ghost<Header>
-        requires
-            old(self).wf(&header),
-            class.slab(),
-        ensures
-            final(self).wf(&header),
-    ))]
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "Verus proves every index in bounds"
-    )]
-    fn mark_swept(&mut self, class: Class) {
-        let c = usize::from(class.0);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost was = *self;
-        }
-        self.swept[c] = self.frees[c];
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            self.lemma_counted(&was, &header);
-        }
-    }
-
     /// Whether enough extents were freed since the classes were last looked at for a sweep to
     /// look again; if so, counts afresh.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>
@@ -1767,7 +1762,8 @@ impl Slabs {
             heads,
             bumps,
             frees: [0; 14],
-            swept: [0; 14],
+            whole_pages: [0; 14],
+            whole: Whole::new(),
             freed: 0,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             lists: erased!(Ghost),
