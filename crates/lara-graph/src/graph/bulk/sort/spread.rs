@@ -42,6 +42,8 @@ pub(super) enum Part {
     High,
     /// The bits from this one up (none past 31).
     Above(u32),
+    /// The bits below this one (all of them from 32 up).
+    Under(u32),
 }
 
 /// What a pass spreads the halves by: a part of the value of a field.
@@ -58,7 +60,7 @@ pub(super) struct Digit {
 verus! {
 
 /// The value of `field` of half `h`.
-pub(super) open spec fn field_of(h: Half<'_>, field: Field) -> u32 {
+pub(super) open spec fn field_of(h: Half, field: Field) -> u32 {
     match field {
         Field::Other => h.other,
         Field::Rank => rank_of(h.key) as u32,
@@ -67,7 +69,7 @@ pub(super) open spec fn field_of(h: Half<'_>, field: Field) -> u32 {
 }
 
 /// The value of `digit` of half `h`.
-pub(super) open spec fn value_of(h: Half<'_>, digit: Digit) -> int {
+pub(super) open spec fn value_of(h: Half, digit: Digit) -> int {
     let v = field_of(h, digit.field);
     match digit.part {
         Part::Whole => v as int,
@@ -75,11 +77,12 @@ pub(super) open spec fn value_of(h: Half<'_>, digit: Digit) -> int {
         Part::Middle => ((v >> 11u32) & 0x7ff) as int,
         Part::High => (v >> 22u32) as int,
         Part::Above(shift) => if shift < 32 { (v >> shift) as int } else { 0 },
+        Part::Under(shift) => if shift < 32 { (v & sub(1u32 << shift, 1)) as int } else { v as int },
     }
 }
 
 /// How many of `s` have the value `v` of `digit`.
-pub(super) open spec fn count<'a>(s: Seq<Half<'a>>, digit: Digit, v: int) -> int
+pub(super) open spec fn count(s: Seq<Half>, digit: Digit, v: int) -> int
     decreases s.len(),
 {
     if s.len() == 0 {
@@ -90,7 +93,7 @@ pub(super) open spec fn count<'a>(s: Seq<Half<'a>>, digit: Digit, v: int) -> int
 }
 
 /// How many of `s` have a value of `digit` below `v`.
-pub(super) open spec fn below<'a>(s: Seq<Half<'a>>, digit: Digit, v: int) -> int
+pub(super) open spec fn below(s: Seq<Half>, digit: Digit, v: int) -> int
     decreases s.len(),
 {
     if s.len() == 0 {
@@ -101,7 +104,7 @@ pub(super) open spec fn below<'a>(s: Seq<Half<'a>>, digit: Digit, v: int) -> int
 }
 
 /// The halves of `to` in the runs `0..m`: run `k` from `start[k]` up to `pos[k]`.
-pub(super) open spec fn runs<'a>(to: Seq<Half<'a>>, start: Seq<usize>, pos: Seq<usize>, m: int) -> Multiset<Half<'a>>
+pub(super) open spec fn runs(to: Seq<Half>, start: Seq<usize>, pos: Seq<usize>, m: int) -> Multiset<Half>
     decreases m,
 {
     if m <= 0 {
@@ -112,7 +115,7 @@ pub(super) open spec fn runs<'a>(to: Seq<Half<'a>>, start: Seq<usize>, pos: Seq<
 }
 
 /// Counts are never negative, and those of a prefix are no more than those of the whole.
-proof fn lemma_count_prefix<'a>(s: Seq<Half<'a>>, digit: Digit, v: int, i: int)
+proof fn lemma_count_prefix(s: Seq<Half>, digit: Digit, v: int, i: int)
     requires
         0 <= i <= s.len(),
     ensures
@@ -130,7 +133,7 @@ proof fn lemma_count_prefix<'a>(s: Seq<Half<'a>>, digit: Digit, v: int, i: int)
 }
 
 /// Counts are never negative.
-proof fn lemma_count_nonneg<'a>(s: Seq<Half<'a>>, digit: Digit, v: int)
+proof fn lemma_count_nonneg(s: Seq<Half>, digit: Digit, v: int)
     ensures
         count(s, digit, v) >= 0,
         below(s, digit, v) >= 0,
@@ -142,7 +145,7 @@ proof fn lemma_count_nonneg<'a>(s: Seq<Half<'a>>, digit: Digit, v: int)
 }
 
 /// No more of `s` have a value than there are of `s`.
-proof fn lemma_count_len<'a>(s: Seq<Half<'a>>, digit: Digit, v: int)
+proof fn lemma_count_len(s: Seq<Half>, digit: Digit, v: int)
     ensures
         count(s, digit, v) <= s.len(),
         0 <= below(s, digit, v) <= s.len(),
@@ -154,7 +157,7 @@ proof fn lemma_count_len<'a>(s: Seq<Half<'a>>, digit: Digit, v: int)
 }
 
 /// Those below `v + 1` are those below `v` and those at `v`.
-proof fn lemma_below_step<'a>(s: Seq<Half<'a>>, digit: Digit, v: int)
+proof fn lemma_below_step(s: Seq<Half>, digit: Digit, v: int)
     ensures
         below(s, digit, v + 1) == below(s, digit, v) + count(s, digit, v),
         count(s, digit, v) >= 0,
@@ -167,7 +170,7 @@ proof fn lemma_below_step<'a>(s: Seq<Half<'a>>, digit: Digit, v: int)
 }
 
 /// None is below 0 when no value is negative, and all are below a value above all of them.
-proof fn lemma_below_ends<'a>(s: Seq<Half<'a>>, digit: Digit, top: int)
+proof fn lemma_below_ends(s: Seq<Half>, digit: Digit, top: int)
     requires
         forall|k: int| 0 <= k < s.len() ==> 0 <= #[trigger] value_of(s[k], digit) < top,
     ensures
@@ -187,7 +190,7 @@ proof fn lemma_below_ends<'a>(s: Seq<Half<'a>>, digit: Digit, top: int)
 
 /// Runs below `m` that miss position `q = pos[w]` keep their halves when `q` is written, and the
 /// run `w` ending at `q` gains the half written there when it grows over it.
-proof fn lemma_runs_write<'a>(to: Seq<Half<'a>>, start: Seq<usize>, pos: Seq<usize>, w: int, h: Half<'a>, m: int)
+proof fn lemma_runs_write(to: Seq<Half>, start: Seq<usize>, pos: Seq<usize>, w: int, h: Half, m: int)
     requires
         0 <= m <= start.len(),
         m <= pos.len(),
@@ -221,7 +224,7 @@ proof fn lemma_runs_write<'a>(to: Seq<Half<'a>>, start: Seq<usize>, pos: Seq<usi
 
 /// Runs below `m` that each end where the next starts, the first at 0, hold the halves of `to`
 /// up to where the last ends.
-proof fn lemma_runs_full<'a>(to: Seq<Half<'a>>, start: Seq<usize>, pos: Seq<usize>, m: int)
+proof fn lemma_runs_full(to: Seq<Half>, start: Seq<usize>, pos: Seq<usize>, m: int)
     requires
         0 <= m < start.len(),
         m <= pos.len(),
@@ -235,7 +238,7 @@ proof fn lemma_runs_full<'a>(to: Seq<Half<'a>>, start: Seq<usize>, pos: Seq<usiz
 {
     if m == 0 {
         broadcast use vstd::seq_lib::group_to_multiset_ensures;
-        assert(to.subrange(0, 0) =~= Seq::<Half<'a>>::empty());
+        assert(to.subrange(0, 0) =~= Seq::<Half>::empty());
     } else {
         assert(start[m - 1] <= start[m]);
         lemma_runs_full(to, start, pos, m - 1);
@@ -247,20 +250,20 @@ proof fn lemma_runs_full<'a>(to: Seq<Half<'a>>, start: Seq<usize>, pos: Seq<usiz
 }
 
 /// Runs below `m` that start where they end are empty.
-proof fn lemma_runs_empty<'a>(to: Seq<Half<'a>>, start: Seq<usize>, pos: Seq<usize>, m: int)
+proof fn lemma_runs_empty(to: Seq<Half>, start: Seq<usize>, pos: Seq<usize>, m: int)
     requires
         0 <= m <= start.len(),
         m <= pos.len(),
         forall|k: int| 0 <= k < m ==> #[trigger] start[k] == pos[k] && pos[k] <= to.len(),
     ensures
-        runs(to, start, pos, m) == Multiset::<Half<'a>>::empty(),
+        runs(to, start, pos, m) == Multiset::<Half>::empty(),
     decreases m,
 {
     broadcast use vstd::seq_lib::group_to_multiset_ensures;
     broadcast use vstd::multiset::group_multiset_axioms;
     if m > 0 {
         lemma_runs_empty(to, start, pos, m - 1);
-        assert(to.subrange(start[m - 1] as int, pos[m - 1] as int) =~= Seq::<Half<'a>>::empty());
+        assert(to.subrange(start[m - 1] as int, pos[m - 1] as int) =~= Seq::<Half>::empty());
     }
 }
 
@@ -305,7 +308,7 @@ proof fn lemma_starts_order(start: Seq<usize>, top: int, a: int, b: int)
     clippy::as_conversions,
     reason = "Verus has no specification of `usize::try_from(u32)`; usize has at least 32 bits"
 )]
-fn value(h: &Half<'_>, digit: Digit) -> usize {
+fn value(h: &Half, digit: Digit) -> usize {
     let v = match digit.field {
         Field::Other => h.other,
         Field::Rank => rank(h.key),
@@ -321,6 +324,19 @@ fn value(h: &Half<'_>, digit: Digit) -> usize {
                 v >> shift
             } else {
                 0
+            }
+        }
+        Part::Under(shift) => {
+            if shift < 32 {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(1u32 << shift >= 1) by (bit_vector)
+                        requires
+                            shift < 32;
+                }
+                v & ((1u32 << shift) - 1)
+            } else {
+                v
             }
         }
     };
@@ -339,7 +355,7 @@ fn value(h: &Half<'_>, digit: Digit) -> usize {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-pub(super) fn top_of(halves: &[Half<'_>], digit: Digit) -> Option<usize> {
+pub(super) fn top_of(halves: &[Half], digit: Digit) -> Option<usize> {
     let mut top: usize = 0;
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -370,12 +386,7 @@ pub(super) fn top_of(halves: &[Half<'_>], digit: Digit) -> Option<usize> {
         final(to)@.to_multiset() == from@.to_multiset(),
         final(to)@.len() == from@.len(),
 ))]
-pub(super) fn spread<'a>(
-    from: &[Half<'a>],
-    digit: Digit,
-    top: usize,
-    to: &mut Vec<Half<'a>>,
-) -> Vec<usize> {
+pub(super) fn spread(from: &[Half], digit: Digit, top: usize, to: &mut Vec<Half>) -> Vec<usize> {
     to.clear();
     let Some(&first) = from.first() else {
         #[cfg(verus_keep_ghost)]
@@ -390,32 +401,101 @@ pub(super) fn spread<'a>(
     start
 }
 
-/// Whether every half of `halves` has the same value of `digit`, so that a pass by it would
-/// change nothing.
+/// `from` spread stably by the value of `digit`, each below `top`, with `to` a buffer; left as
+/// it is when every half has the same value, so that spreading would change nothing.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        top < usize::MAX,
+        forall|k: int| 0 <= k < old(from)@.len() ==> 0 <= #[trigger] value_of(old(from)@[k], digit) < top,
+    ensures
+        final(from)@.to_multiset() == old(from)@.to_multiset(),
+))]
 #[expect(
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-pub(super) fn same(halves: &[Half<'_>], digit: Digit) -> bool {
-    let Some(first) = halves.first() else {
-        return true;
+pub(super) fn sort_pass(from: &mut Vec<Half>, to: &mut Vec<Half>, digit: Digit, top: usize) {
+    let Some(&first) = from.first() else {
+        return;
     };
-    let v = value(first, digit);
-    let mut i = 1;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            1 <= i,
-        decreases halves@.len() - i,
-    ))]
-    while i < halves.len() {
-        if value(&halves[i], digit) != v {
-            return false;
-        }
-        i += 1;
+    let mut start = starts(from, digit, top);
+    let v = value(&first, digit);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(value_of(from@[0], digit) == v);
+        lemma_below_step(from@, digit, v as int);
     }
-    true
+    if start[v + 1] - start[v] == from.len() {
+        return;
+    }
+    to.clear();
+    to.resize(from.len(), first);
+    scatter(from, digit, &mut start, to);
+    core::mem::swap(from, to);
 }
+
+/// The most values `digit` can take, when its part is at most 11 bits wide.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r matches Some(top) ==> top < usize::MAX
+            && forall|h: Half| 0 <= #[trigger] value_of(h, digit) < top,
+))]
+pub(super) fn fixed_top(digit: Digit) -> Option<usize> {
+    match digit.part {
+        Part::Low | Part::Middle => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|h: Half| 0 <= #[trigger] value_of(h, digit) < 2048 by {
+                    lemma_eleven(field_of(h, digit.field));
+                }
+            }
+            Some(2048)
+        }
+        Part::Under(shift) => {
+            if shift <= 11 {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|h: Half| 0 <= #[trigger] value_of(h, digit) < 2048 by {
+                        lemma_under(field_of(h, digit.field), shift);
+                    }
+                }
+                Some(2048)
+            } else {
+                None
+            }
+        }
+        Part::Whole | Part::High | Part::Above(_) => None,
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Eleven bits of a value are below 2048.
+proof fn lemma_eleven(v: u32)
+    ensures
+        (v & 0x7ff) < 2048,
+        ((v >> 11u32) & 0x7ff) < 2048,
+{
+    assert((v & 0x7ff) < 2048) by (bit_vector);
+    assert(((v >> 11u32) & 0x7ff) < 2048) by (bit_vector);
+}
+
+/// The bits of a value below bit `shift`, at most 11 of them, are below 2048.
+proof fn lemma_under(v: u32, shift: u32)
+    requires
+        shift <= 11,
+    ensures
+        (v & sub(1u32 << shift, 1)) < 2048,
+{
+    assert((v & sub(1u32 << shift, 1)) < 2048) by (bit_vector)
+        requires
+            shift <= 11;
+}
+
+} // verus!
 
 /// Where the run of each value of `digit` below `top` starts in `from` spread by it, and the end
 /// of the last.
@@ -432,13 +512,13 @@ pub(super) fn same(halves: &[Half<'_>], digit: Digit) -> bool {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn starts(from: &[Half<'_>], digit: Digit, top: usize) -> Vec<usize> {
+fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
     let n = from.len();
     let mut start: Vec<usize> = vec![0; top + 1];
     let mut i = 0;
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(from@.take(0) =~= Seq::<Half<'_>>::empty());
+        assert(from@.take(0) =~= Seq::<Half>::empty());
     }
     // How many halves have each value, one place on.
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -513,7 +593,7 @@ fn starts(from: &[Half<'_>], digit: Digit, top: usize) -> Vec<usize> {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
-fn scatter<'a>(from: &[Half<'a>], digit: Digit, start: &mut [usize], to: &mut [Half<'a>]) {
+fn scatter(from: &[Half], digit: Digit, start: &mut [usize], to: &mut [Half]) {
     let n = from.len();
     let mut i = 0;
     #[cfg(verus_keep_ghost)]
@@ -526,7 +606,7 @@ fn scatter<'a>(from: &[Half<'a>], digit: Digit, start: &mut [usize], to: &mut [H
             lemma_below_step(from@, digit, u);
         }
         lemma_starts_rise_all(begin, top);
-        assert(from@.take(0) =~= Seq::<Half<'a>>::empty());
+        assert(from@.take(0) =~= Seq::<Half>::empty());
         assert forall|u: int| 0 <= u < top implies #[trigger] start@[u] == begin[u] + count(from@.take(0), digit, u) && start@[u] <= to@.len() by {
             assert(begin[u] <= begin[top]);
         }
@@ -535,8 +615,8 @@ fn scatter<'a>(from: &[Half<'a>], digit: Digit, start: &mut [usize], to: &mut [H
         }
         assert(from@.take(0).to_multiset() =~= Multiset::empty()) by {
             broadcast use vstd::multiset::group_multiset_axioms;
-            Seq::<Half<'a>>::empty().to_multiset_ensures();
-            vstd::multiset::lemma_multiset_empty_len(Seq::<Half<'a>>::empty().to_multiset());
+            Seq::<Half>::empty().to_multiset_ensures();
+            vstd::multiset::lemma_multiset_empty_len(Seq::<Half>::empty().to_multiset());
         }
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(

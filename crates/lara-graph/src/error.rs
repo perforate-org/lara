@@ -41,6 +41,8 @@ pub enum Error {
     UndeclaredColumn,
     /// A column is declared with another width.
     ColumnWidthConflict,
+    /// A bulk load names more edges than it numbers: `u32::MAX` or more.
+    TooManyEdges,
 }
 
 /// Why [`crate::Graph::add_edges`] stopped: the edge at `index` failed with `error`, and the
@@ -185,6 +187,7 @@ impl fmt::Display for Error {
             Self::NotEmpty => f.write_str("a node already has edges of a label the load adds"),
             Self::UndeclaredColumn => f.write_str("a column is not declared"),
             Self::ColumnWidthConflict => f.write_str("a column is declared with another width"),
+            Self::TooManyEdges => f.write_str("a bulk load names u32::MAX edges or more"),
         }
     }
 }

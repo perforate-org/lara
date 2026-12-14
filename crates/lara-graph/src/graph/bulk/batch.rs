@@ -985,3 +985,20 @@ impl<M: Memory> Graph<M> {
         bucket
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<M: Memory> Graph<M> {
+    /// The value an edge adds is its own, or else zeros.
+    pub(super) proof fn lemma_edge_value<'a>(&self, e: Edge<'a>)
+        ensures
+            match e.value_of() {
+                Some(v) => self.edge_from(e).3 == v,
+                None => forall|i: int| 0 <= i < self.edge_from(e).3.len() ==> self.edge_from(e).3[i] == 0u8,
+            },
+    {
+    }
+}
+
+} // verus!

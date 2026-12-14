@@ -320,8 +320,13 @@ impl Width {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r == self.size(),
+            r <= MAX_WIDTH,
     ))]
     pub(crate) fn len(self) -> usize {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            use_type_invariant(&self);
+        }
         usize::from(self.0)
     }
 
