@@ -56,10 +56,10 @@ The crate root is the graph. Two modules hold the rest:
 
 - `memory`: the `Memory` trait and the memories a graph runs on (`HeapMemory`, `FileMemory`,
   `MmapMemory`);
-- `raw`: the store's own calls, reached by `graph.raw()` and `graph.raw_mut()` once
-  `use lara_graph::raw::RawExt;` brings them in: closures over each neighbour without collecting
-  them (`visit`, `visit_ascending` to page through a hub from any node on, `neighbors_each` for
-  many nodes in one call), edges as bytes, batches with values, and deleting a node step by step.
+- `raw`: the store's own calls, reached by `Raw::new(&graph)` and `RawMut::new(&mut graph)`:
+  closures over each neighbour without collecting them (`visit`, `visit_ascending` to page
+  through a hub from any node on, `neighbors_each` for many nodes in one call), edges as bytes,
+  batches with values, and deleting a node step by step.
 
 With the `std` feature (on by default), `save` writes a heap graph to a file as a snapshot that
 a crash leaves old or new, never torn, and `load` reads it back. `open_file` instead reads and
@@ -71,7 +71,7 @@ writes a file in place, which is not crash-safe; the `mmap` feature adds
 Enable the `ic-stable-structures` feature and open the graph with `init` on a memory from a
 `MemoryManager`. `init` formats an empty memory and reopens a graph written before an upgrade,
 so one call serves `#[init]` and `#[post_upgrade]`; a memory that holds something else is refused,
-not overwritten. Call `graph.raw_mut().sync()` in `#[pre_upgrade]` so that the next
+not overwritten. Call `RawMut::new(&mut graph).sync()` in `#[pre_upgrade]` so that the next
 `edge_count` need not count.
 
 ```rust,ignore
