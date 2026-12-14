@@ -660,21 +660,21 @@ benches:
   open_1024:
     total:
       calls: 1
-      instructions: 65546
+      instructions: 69104
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   open_width_high_label_1024:
     total:
       calls: 1
-      instructions: 145639
+      instructions: 149197
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   open_width_low_label_1024:
     total:
       calls: 1
-      instructions: 65546
+      instructions: 69104
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
