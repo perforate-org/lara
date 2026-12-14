@@ -83,7 +83,7 @@ impl<M: Memory> Graph<M> {
         out.clear();
         ends.clear();
         let key = Key::new(label, direction);
-        let mut looks: Vec<Look> = Vec::new();
+        let mut looks: Vec<Look> = Vec::with_capacity(STAGE);
         let mut i = 0;
         #[cfg(verus_keep_ghost)]
         proof! {

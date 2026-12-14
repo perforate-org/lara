@@ -749,7 +749,7 @@ pub(crate) fn visit<M: Memory>(
 ) {
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(width));
-    let array = array_spot(bucket, store, buffer);
+    let array = array_spot(bucket, store);
     if let Some(spot) = array {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(log));
@@ -900,7 +900,7 @@ pub(crate) fn neighbors<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(width));
-    let array = array_spot(bucket, store, buffer);
+    let array = array_spot(bucket, store);
     if let Some(spot) = array {
         append_spot(store, spot, buffer, out);
         return;

@@ -124,7 +124,7 @@ impl<M: Memory> Graph<M> {
             self.look_probed(node, key, need)
         } else {
             // Natively, memory waits count: hand the head over whole, deciding once it is here.
-            self.look_glanced(node, key)
+            self.look_glanced(node, key, need)
         }
     }
 
@@ -152,6 +152,29 @@ impl<M: Memory> Graph<M> {
             }
             return Look::Found(None);
         };
+        self.look_in(&record, node, key, need)
+    }
+
+    /// [`Self::look_probed`] once `node`'s record is read.
+    #[inline(always)]
+    #[expect(
+        clippy::inline_always,
+        reason = "as look_probed: a found head stays in registers"
+    )]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+            record.read_from(&self.store),
+            record.node_of() == node.number() as int,
+        ensures
+            self.looked(node, key, r),
+            need is Bucket ==> !(r is Array),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "only the proofs name the node")
+    )]
+    fn look_in(&self, record: &Record, node: NodeId, key: Key, need: Need) -> Look {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost (heads, n) = (self.heads@, node.number() as int);
@@ -167,10 +190,16 @@ impl<M: Memory> Graph<M> {
         } else {
             Probe::Slow
         };
+        // A full probe pays on the IC, where every byte read is a copy; natively the head list
+        // is in cache and the search for the key is the quicker way past it.
         let probe = if let Probe::Slow = quick {
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(heads[n]));
-            record.probe(&self.store, key, need)
+            if cfg!(target_family = "wasm") {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(heads[n]));
+                record.probe(&self.store, key, need)
+            } else {
+                Probe::Slow
+            }
         } else {
             quick
         };
@@ -216,7 +245,7 @@ impl<M: Memory> Graph<M> {
                 }
                 Look::Found(found)
             }
-            Probe::Slow => Look::Found(self.find_key(&record, key)),
+            Probe::Slow => Look::Found(self.find_key(record, key)),
         }
     }
 
@@ -227,9 +256,9 @@ impl<M: Memory> Graph<M> {
             self.inv(),
         ensures
             self.looked(node, key, r),
-            !(r is Array),
+            need is Bucket ==> !(r is Array),
     ))]
-    fn look_glanced(&self, node: NodeId, key: Key) -> Look {
+    fn look_glanced(&self, node: NodeId, key: Key, need: Need) -> Look {
         match self.glance(node, key) {
             Glance::Missing => Look::Found(None),
             Glance::Head(bytes, size, place) => {
@@ -257,7 +286,8 @@ impl<M: Memory> Graph<M> {
                     Look::Found(found)
                 }
             }
-            Glance::Slow(record) => Look::Found(self.find_key(&record, key)),
+            // A record holding one or two heads, or a listed one: probe it as the IC does.
+            Glance::Slow(record) => self.look_in(&record, node, key, need),
         }
     }
 
