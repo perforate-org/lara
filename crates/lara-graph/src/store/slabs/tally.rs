@@ -2,9 +2,9 @@
 //! free a whole page the moment the last of its extents is freed.
 //!
 //! A slot is where one of a class's extents lies on its page: past the front bytes, a whole
-//! number of extents in. A page whose entry counts all but one of its slots, the last of them
-//! about to be freed, has every other slot on the class's free list
-//! ([`lemma_all_held`]): the slots held are distinct, and there are no more slots than that.
+//! number of extents in. A page whose entry counts as many extents as it has slots has every
+//! slot on the class's free list ([`lemma_tally_whole`]): the slots held are distinct, and there
+//! are no more slots than that.
 
 #[cfg(verus_keep_ghost)]
 use super::super::header::PAGE;
@@ -182,43 +182,6 @@ proof fn lemma_slots(c: int, p: int, n: int)
                 let k = choose|k: int| 0 <= k < n - 1 && o == slot_at(c, p, k);
                 assert(0 <= k < n && o == slot_at(c, p, k));
             }
-        }
-    }
-}
-
-/// With all but one of the slots of class `c` on page `p` held by `list`, and `x` a slot of
-/// the page that `list` does not hold, every other slot of the page is held.
-pub(crate) proof fn lemma_all_held(list: Seq<u64>, c: int, p: int, x: u64)
-    requires
-        0 <= c < SLAB_CLASSES,
-        0 <= p < 0x1_0000_0000,
-        held_on(list, c, p).len() + 1 == per_of(c),
-        slot(c, x),
-        page_of(x) == p,
-        !list.contains(x),
-    ensures
-        forall|k: int| 0 <= k < per_of(c) ==> slot_at(c, p, k) == x || list.contains(#[trigger] slot_at(c, p, k) as u64),
-{
-    broadcast use vstd::set::group_set_lemmas;
-    list.to_set_ensures();
-    let held = held_on(list, c, p);
-    let (all, with) = (slots(c, p, per_of(c)), held.insert(x));
-    lemma_slots(c, p, per_of(c));
-    assert(!held.contains(x));
-    assert(with.subset_of(all)) by {
-        assert forall|o: u64| with.contains(o) implies all.contains(o) by {
-            let k = lemma_slot_index(c, o);
-            assert(all.contains(slot_at(c, p, k) as u64));
-        }
-    }
-    vstd::set_lib::lemma_subset_equality(with, all);
-    assert forall|k: int| 0 <= k < per_of(c) implies slot_at(c, p, k) == x || list.contains(#[trigger] slot_at(c, p, k) as u64) by {
-        let o = slot_at(c, p, k) as u64;
-        lemma_slot_at(c, p, k);
-        assert(all.contains(o));
-        assert(with.contains(o));
-        if o != x {
-            assert(held.contains(o));
         }
     }
 }

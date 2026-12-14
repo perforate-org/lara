@@ -1275,7 +1275,8 @@ impl Slabs {
     #[expect(
         clippy::indexing_slicing,
         clippy::arithmetic_side_effects,
-        reason = "Verus proves the index in bounds and the extent past the front bytes"
+        clippy::manual_is_multiple_of,
+        reason = "Verus proves the index in bounds and the extent past the front bytes, and has no specification of `is_multiple_of`"
     )]
     fn counts_it(&self, class: Class, offset: u64) -> bool {
         #[cfg(verus_keep_ghost)]
@@ -1507,8 +1508,9 @@ impl Slabs {
     #[cfg_attr(
         not(verus_keep_ghost),
         expect(
+            unused_variables,
             clippy::unused_self,
-            reason = "the list and its tokens are ghost: only the proofs read them"
+            reason = "the list and its tokens are ghost: only the proofs read them and the header"
         )
     )]
     fn unlink_inner<M: Memory>(
@@ -2199,6 +2201,10 @@ impl Slabs {
         clippy::indexing_slicing,
         reason = "Verus proves every index in bounds"
     )]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(unused_variables, reason = "only the proofs read the header")
+    )]
     fn recount<M: Memory>(
         &mut self,
         bytes: &Bytes<M>,
@@ -2318,6 +2324,10 @@ impl Slabs {
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "Verus proves the extents within their page"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the extents taken out are the page's"
     )]
     #[cold]
     #[inline(never)]

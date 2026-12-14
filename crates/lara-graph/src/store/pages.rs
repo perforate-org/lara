@@ -344,21 +344,6 @@ impl Pages {
         self.free_count > 0 || self.backed > u64::from(self.minted)
     }
 
-    /// Whether `count` pages can be taken without growing the memory.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>, Ghost(backed): Ghost<nat>
-        requires
-            self.inner_wf(&header, backed),
-        ensures
-            r == (self.spare() >= count),
-    ))]
-    pub(crate) fn covers(&self, count: u64) -> bool {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_list_bound(self.list@);
-        }
-        self.free_count + (self.backed - u64::from(self.minted)) >= count
-    }
-
     /// The allocator of a store being formatted: the header minted, the rest of the memory's
     /// pages fresh.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(fresh): Tracked<Span>

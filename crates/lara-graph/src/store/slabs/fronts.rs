@@ -3,9 +3,9 @@
 //! Such a class carves its extents after the first `PAGE % size` bytes of a page, at least 16,
 //! and those bytes link the class's pages into a list: the first eight hold the page before (its
 //! offset, 0 for none) and the next eight the page after, and header field `SLAB_PAGES + c` the
-//! first. A page joins the list when the class takes it and leaves when a sweep gives it back,
-//! with its front bytes: what a sweep needs to join the page's token again, and a checked open
-//! finds them by the list.
+//! first. A page joins the list when the class takes it and leaves when the slabs give it back,
+//! all its extents free, with its front bytes: what they need to join the page's token again, and
+//! a checked open finds them by the list.
 
 use super::super::bytes::Bytes;
 use super::super::claims::Claims;
@@ -527,6 +527,10 @@ impl Fronts {
     #[expect(
         clippy::arithmetic_side_effects,
         reason = "Verus proves the front's second word lies within the page"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the lists hold the page and nothing else new"
     )]
     #[cfg_attr(
         not(verus_keep_ghost),

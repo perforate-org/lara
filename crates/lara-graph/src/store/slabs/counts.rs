@@ -4,7 +4,7 @@
 //! An entry is one `u16` a page: the count, at most 256, plus 512 times the class, plus 8192
 //! when the page is fronted. The entries live in memory only and say nothing by themselves:
 //! [`super::Slabs`] ties them to its free lists, and proves from that tie that a page whose
-//! count is one short of its extents becomes whole with the next of them freed.
+//! count is the number of its extents has every one of them free.
 
 use super::super::header::PAGE;
 use alloc::vec::Vec;
@@ -322,6 +322,7 @@ impl Counts {
     #[expect(
         clippy::arithmetic_side_effects,
         clippy::as_conversions,
+        clippy::cast_possible_truncation,
         reason = "Verus proves every entry below 2^14 and its class below 16"
     )]
     pub(crate) fn add(&mut self, offset: u64, class: u8) -> Added {
@@ -331,16 +332,16 @@ impl Counts {
         self.grow(i);
         let raw = self.get(i);
         let (count, of) = (raw % CLASS, (raw / CLASS) % 16);
-        let mine = CLASS * (class as u16);
+        let mine = CLASS * u16::from(class);
         if count == 0 {
-            let mark = if of == class as u16 && raw >= FRONTED {
+            let mark = if of == u16::from(class) && raw >= FRONTED {
                 FRONTED
             } else {
                 0
             };
             self.set(i, mark + mine + 1);
             Added::Began
-        } else if of != class as u16 {
+        } else if of != u16::from(class) {
             self.set(i, mine + 1);
             Added::Displaced(of as u8)
         } else if count >= MOST {
@@ -360,7 +361,8 @@ impl Counts {
     ))]
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "Verus proves the count above 0"
+        clippy::manual_is_multiple_of,
+        reason = "Verus proves the count above 0, and has no specification of `is_multiple_of`"
     )]
     pub(crate) fn remove(&mut self, offset: u64) {
         let Some(i) = Self::page(offset) else {
@@ -390,10 +392,6 @@ impl Counts {
                 &&& front != 0 ==> self.fronted(p)
             },
     ))]
-    #[expect(
-        clippy::as_conversions,
-        reason = "a class is below 2^8 and a count below 2^9"
-    )]
     pub(crate) fn whole(&self, offset: u64, class: u8, per: u64, front: u64) -> bool {
         let Some(i) = Self::page(offset) else {
             return false;
@@ -402,8 +400,8 @@ impl Counts {
             return false;
         }
         let raw = self.get(i);
-        (raw / CLASS) % 16 == class as u16
-            && (raw % CLASS) as u64 == per
+        (raw / CLASS) % 16 == u16::from(class)
+            && u64::from(raw % CLASS) == per
             && (front == 0 || raw >= FRONTED)
     }
 
@@ -437,6 +435,7 @@ impl Counts {
     #[expect(
         clippy::arithmetic_side_effects,
         clippy::as_conversions,
+        clippy::cast_possible_truncation,
         reason = "Verus proves every entry below 2^14 and its class below 16"
     )]
     pub(crate) fn front(&mut self, offset: u64, class: u8) -> Fronting {
@@ -446,8 +445,8 @@ impl Counts {
         self.grow(i);
         let raw = self.get(i);
         let (count, of) = (raw % CLASS, (raw / CLASS) % 16);
-        let mine = FRONTED + CLASS * (class as u16);
-        if of == class as u16 {
+        let mine = FRONTED + CLASS * u16::from(class);
+        if of == u16::from(class) {
             self.set(i, mine + count);
             Fronting::Marked
         } else {
@@ -469,10 +468,6 @@ impl Counts {
             forall|p: int| #[trigger] final(self).entry(p)
                 == (if old(self).class(p) == class { 0 } else { old(self).entry(p) }),
     ))]
-    #[expect(
-        clippy::as_conversions,
-        reason = "a class is below 2^8 and a count below 2^9"
-    )]
     pub(crate) fn wipe(&mut self, class: u8) {
         let mut i: usize = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -486,7 +481,7 @@ impl Counts {
             decreases self.entries@.len() - i,
         ))]
         while i < self.entries.len() {
-            if (self.get(i) / CLASS) % 16 == class as u16 {
+            if (self.get(i) / CLASS) % 16 == u16::from(class) {
                 self.set(i, 0);
             }
             i += 1;
