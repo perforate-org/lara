@@ -71,10 +71,22 @@ proof fn lemma_swapped(v: Seq<u64>, i: int, j: int)
 ))]
 pub(crate) fn sort(items: &mut [u64]) {
     let len = items.len();
+    sort_first(items, len);
+}
+
+/// Orders the first `len` of `items`, least first, and leaves the rest where they are.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        len <= old(items)@.len(),
+    ensures
+        reordered(final(items)@, old(items)@),
+))]
+pub(crate) fn sort_first(items: &mut [u64], len: usize) {
     let mut start = len / 2;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            len == items@.len(),
+            len <= items@.len(),
             start <= len,
             reordered(items@, old(items)@),
         decreases start,
@@ -94,7 +106,7 @@ pub(crate) fn sort(items: &mut [u64]) {
     let mut end = len;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            len == items@.len(),
+            len <= items@.len(),
             end <= len,
             reordered(items@, old(items)@),
         decreases end,
@@ -174,7 +186,7 @@ fn sift(items: &mut [u64], root: usize, end: usize) {
     clippy::indexing_slicing,
     reason = "Verus proves every index in bounds"
 )]
-fn swap(items: &mut [u64], i: usize, j: usize) {
+pub(crate) fn swap(items: &mut [u64], i: usize, j: usize) {
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_swapped(items@, i as int, j as int);
@@ -187,7 +199,7 @@ fn swap(items: &mut [u64], i: usize, j: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::sort;
+    use super::{sort, sort_first};
     use alloc::vec;
     use alloc::vec::Vec;
 
@@ -203,5 +215,18 @@ mod tests {
         let mut same = vec![3, 3, 1, 3];
         sort(&mut same);
         assert_eq!(same, vec![1, 3, 3, 3]);
+    }
+
+    #[test]
+    fn orders_the_first_and_leaves_the_rest() {
+        for len in 0..40_u64 {
+            for first in 0..=usize::try_from(len).unwrap() {
+                let mut items: Vec<u64> = (0..len).map(|i| (i * 7919) % 41).collect();
+                let mut want = items.clone();
+                want[..first].sort_unstable();
+                sort_first(&mut items, first);
+                assert_eq!(items, want);
+            }
+        }
     }
 }

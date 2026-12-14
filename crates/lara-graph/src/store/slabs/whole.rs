@@ -2,10 +2,14 @@
 //! when a class has pages all of whose extents are free.
 //!
 //! The counts live in memory only and are never trusted: a sweep still finds the pages it gives
-//! back by ordering the free list ([`super::sweep`]). They only decide whether a sweep is worth
-//! its cost, which grows with the free list. A count is never more than the free extents on its
-//! page: it starts at 0, both for a store being formatted and for one being reopened (which
-//! only leaves pages unseen), rises with each extent freed and falls with each one taken.
+//! back by ordering extents of the free list ([`super::sweep`]). They decide whether a sweep is
+//! worth its cost, which grows with the free list, and which of the extents it takes it orders:
+//! those on the pages the counts show whole ([`Whole::swept`]). A count is never more than the
+//! free extents on its page: it starts at 0, both for a store being formatted and for one being
+//! reopened (which only leaves pages unseen), rises with each extent freed and falls with each
+//! one taken. A class's counts are all its free extents ([`Seen::All`]) once every one of them
+//! was freed under these counts: from the start in a store being formatted, and from its first
+//! sweep, which takes them all and frees the ones it keeps, in one reopened.
 
 use super::super::header::PAGE;
 use alloc::vec::Vec;
@@ -16,6 +20,22 @@ use vstd::prelude::*;
 /// unseen. 2^32 pages of 4 KiB span 16 TiB.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const TRACKED: u64 = 1 << 32;
+
+/// Added to the count of a page a sweep found whole, until the sweep ends ([`Whole::swept`]):
+/// more than any count, a page holding at most 256 extents.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const MARK: u16 = 1024;
+
+/// How many of a class's free extents the counts have seen.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    /// Those freed since the store was opened: a page may have more free extents than its
+    /// count.
+    Some,
+    /// All of them: a page all of whose extents are free has a count that says so.
+    All,
+}
 
 /// Whether an extent freed or taken changed whether its page is whole: all of the page's
 /// extents free.
@@ -80,11 +100,12 @@ impl Whole {
             }
         }
         let per = PAGE / size;
-        let count = self.counts[i];
+        let stored = self.counts[i];
+        let count = Self::count(stored);
         if u64::from(count) >= per {
             return Change::Kept;
         }
-        self.counts[i] = count + 1;
+        self.counts[i] = stored + 1;
         if u64::from(count) + 1 == per {
             Change::Turned
         } else {
@@ -108,15 +129,79 @@ impl Whole {
         if i >= self.counts.len() {
             return Change::Kept;
         }
-        let count = self.counts[i];
+        let stored = self.counts[i];
+        let count = Self::count(stored);
         if count == 0 {
             return Change::Kept;
         }
-        self.counts[i] = count - 1;
+        self.counts[i] = stored - 1;
         if u64::from(count) == PAGE / size {
             Change::Turned
         } else {
             Change::Kept
+        }
+    }
+
+    /// The count in what a page stores: without the mark of a sweep.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r <= stored,
+            stored < MARK ==> r == stored,
+            stored >= MARK ==> r + MARK == stored,
+    ))]
+    const fn count(stored: u16) -> u16 {
+        if stored >= MARK {
+            stored - MARK
+        } else {
+            stored
+        }
+    }
+
+    /// Whether the page of the extent of `size` bytes at `offset` had all its extents free when
+    /// a sweep first asked of it: the page is marked then, so that the answer stays as the sweep
+    /// takes its extents, until [`Self::unmark`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            size >= 16,
+    ))]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    pub(crate) fn swept(&mut self, offset: u64, size: u64) -> bool {
+        let Some(i) = Self::page(offset) else {
+            return false;
+        };
+        if i >= self.counts.len() {
+            return false;
+        }
+        let stored = self.counts[i];
+        if stored >= MARK {
+            return true;
+        }
+        if u64::from(stored) == PAGE / size {
+            self.counts[i] = stored + MARK;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Takes the mark of a sweep off the page holding `offset`.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Verus proves every index in bounds"
+    )]
+    pub(crate) fn unmark(&mut self, offset: u64) {
+        let Some(i) = Self::page(offset) else {
+            return;
+        };
+        if i >= self.counts.len() {
+            return;
+        }
+        let stored = self.counts[i];
+        if stored >= MARK {
+            self.counts[i] = stored - MARK;
         }
     }
 }
@@ -136,6 +221,28 @@ mod tests {
         assert_eq!(whole.freed(page + (per - 1) * 1024, 1024), Change::Turned);
         assert_eq!(whole.taken(page, 1024), Change::Turned);
         assert_eq!(whole.taken(page + 1024, 1024), Change::Kept);
+    }
+
+    #[test]
+    fn a_sweep_sees_a_whole_page_whole_until_it_ends() {
+        let mut whole = Whole::new();
+        let (page, other) = (3 * PAGE, 4 * PAGE);
+        for k in 0..4 {
+            assert_eq!(whole.freed(page + k * 1024, 1024) == Change::Turned, k == 3);
+        }
+        whole.freed(other, 1024);
+        assert!(!whole.swept(other, 1024));
+        // Each extent of the whole page is seen so, though the ones before it were taken.
+        for k in 0..4 {
+            assert!(whole.swept(page + k * 1024, 1024));
+            assert_eq!(whole.taken(page + k * 1024, 1024) == Change::Turned, k == 0);
+        }
+        whole.unmark(page);
+        assert!(!whole.swept(page, 1024));
+        // The counts go on as if no sweep had marked the page.
+        for k in 0..4 {
+            assert_eq!(whole.freed(page + k * 1024, 1024) == Change::Turned, k == 3);
+        }
     }
 
     #[test]
