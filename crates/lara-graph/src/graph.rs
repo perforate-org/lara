@@ -25,7 +25,7 @@ use crate::store::le::lemma_u64_zero;
 use crate::store::memory::Durable;
 #[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
 use crate::store::memory::FileMemory;
-use crate::store::memory::{HeapMemory, Memory};
+use crate::store::memory::{HeapMemory, Memory, Prefetch};
 #[cfg(verus_keep_ghost)]
 use crate::store::{Saved, Span, view};
 use crate::store::{Store, one_page};
@@ -1691,6 +1691,23 @@ impl<M: Memory> Graph<M> {
                 !room
             }
             None => false,
+        }
+    }
+
+    /// Hints the memory at `node`'s record. Changing an edge works on one end and then looks
+    /// for the other; hinted first, the other end's record is fetched meanwhile.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+    ))]
+    #[inline]
+    pub(super) fn hint_record(&self, node: NodeId) {
+        // Asked first, a memory that takes no hints has all of this compiled away.
+        if matches!(self.store.prefetch(0), Prefetch::Hinted) {
+            let id = u64::from(node.id());
+            if id < self.store.node_count() {
+                let _hinted = self.store.prefetch(self.store.record_at(id));
+            }
         }
     }
 
