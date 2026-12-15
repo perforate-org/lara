@@ -2,7 +2,7 @@
 //! block are taken aside and zeroed where none is yet, and a block's head and values when its
 //! first value comes; they go back when its last value goes.
 
-use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, Slot, TABLES, number};
+use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, Slot, TABLES, narrow, number};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, class_of, floor_at, index_key, table_key,
@@ -85,8 +85,15 @@ fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
         assert(low@ =~= was.subrange(f, f + w));
         assert(high@ =~= was.subrange(f + w, f + 2 * w));
     }
-    let v = number(value);
-    if v < number(low) {
+    // Up to 8 bytes are compared as `u64`s, so that the common widths pay for no wider arithmetic.
+    let (lower, higher) = if width <= 8 {
+        let v = narrow(value);
+        (v < narrow(low), v > narrow(high))
+    } else {
+        let v = number(value);
+        (v < number(low), v > number(high))
+    };
+    if lower {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut *span));
         store.write_aside(floor, value);
@@ -105,7 +112,7 @@ fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
     proof_decl! {
         let ghost lowered = span.bytes();
     }
-    if v > number(high) {
+    if higher {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut *span));
         store.write_aside(floor + width, value);

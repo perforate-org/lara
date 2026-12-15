@@ -607,6 +607,7 @@ impl Columns {
         r == be(bytes@),
 ))]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+#[inline]
 fn narrow(bytes: &[u8]) -> u64 {
     let mut n: u64 = 0;
     let mut i: usize = 0;
@@ -645,6 +646,7 @@ fn narrow(bytes: &[u8]) -> u64 {
     ensures
         r == be(bytes@),
 ))]
+#[inline]
 pub(crate) fn number(bytes: &[u8]) -> u128 {
     if bytes.len() <= 8 {
         return u128::from(narrow(bytes));

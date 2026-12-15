@@ -3,7 +3,7 @@
 //! block whose bounds lie outside them and a bitmap byte of no values. A block's bitmap and the
 //! entry of its values are read in one read, its values in another.
 
-use super::{Columns, ENTRIES, FLOOR, number};
+use super::{Columns, ENTRIES, FLOOR, narrow, number};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, floor_at, lemma_be_room, values_as, values_key,
@@ -235,15 +235,47 @@ impl Reach {
             !r ==> be(value@) < bounds.0 || be(value@) > bounds.1,
             r && !(self is Within) ==> bounds.0 <= be(value@) <= bounds.1,
     ))]
-    fn keeps(self, value: &[u8], bounds: (u128, u128)) -> bool {
+    #[inline]
+    fn keeps(self, value: &[u8], bounds: &(u128, u128)) -> bool {
         match self {
             Self::Within => true,
-            Self::Outside | Self::Partly => {
-                let v = number(value);
-                bounds.0 <= v && v <= bounds.1
-            }
+            Self::Outside | Self::Partly => within(value, bounds),
         }
     }
+}
+
+/// Whether `value`, as a number, is within `bounds`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        value@.len() <= 16,
+    ensures
+        r <==> bounds.0 <= be(value@) <= bounds.1,
+))]
+#[inline]
+fn within(value: &[u8], bounds: &(u128, u128)) -> bool {
+    if value.len() <= 8 {
+        let v = u128::from(narrow(value));
+        bounds.0 <= v && v <= bounds.1
+    } else {
+        within_wide(value, bounds)
+    }
+}
+
+/// As [`within`], for the values of more than 8 bytes: apart, so that a scan of narrower ones
+/// carries none of their arithmetic.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        value@.len() <= 16,
+    ensures
+        r <==> bounds.0 <= be(value@) <= bounds.1,
+))]
+#[cold]
+#[inline(never)]
+fn within_wide(value: &[u8], bounds: &(u128, u128)) -> bool {
+    let v = number(value);
+    bounds.0 <= v && v <= bounds.1
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -287,6 +319,8 @@ impl Columns {
         let mut b = from / 256;
         let mut lo = from % 256;
         let (mut at, mut table) = (0, 0);
+        // One room for the values of a block, however many blocks the visit reads.
+        let mut room = [0; 4096];
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf() && self.wf(store) && c == column as int,
@@ -358,7 +392,7 @@ impl Columns {
                 Tracked(&mut *values),
                 Ghost(from as int)
             );
-            let r = self.visit_block(store, &slot, &block, bounds, f);
+            let r = self.visit_block(store, &slot, &block, bounds, &mut room, f);
             if r.is_some() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -490,6 +524,7 @@ impl Columns {
         slot: &super::Slot,
         block: &Block,
         bounds: (u128, u128),
+        room: &mut [u8; 4096],
         f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
         #[cfg(verus_keep_ghost)]
@@ -504,8 +539,7 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(at == at_of(block.entry) && body_as(block.entry, w, bytes));
-            assert(lo * w <= hi * w <= 256 * w <= 4096 && (hi - lo) * w <= 4096
-                && lo * w + (hi - lo) * w == hi * w) by (nonlinear_arith)
+            assert(lo * w <= hi * w <= 256 * w <= 4096 && lo * w + (hi - lo) * w == hi * w) by (nonlinear_arith)
                 requires lo <= hi <= 256, 1 <= w <= 16;
         }
         let mut bitmap = [0; 32];
@@ -515,8 +549,7 @@ impl Columns {
         let v = self.head_at(store, at, first, bits);
         #[cfg(verus_keep_ghost)]
         proof_decl! { let ghost vkey = values_key(c, b); assert(values_as(v, w, self.vals(c, b))); }
-        let mut values_room = [0; 4096];
-        let (vals, _) = values_room.split_at_mut(((hi - lo) * width) as usize);
+        let (vals, _) = room.split_at_mut(((hi - lo) * width) as usize);
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.bodies.borrow().tracked_borrow(vkey)));
         store.read_aside(v - v % 16 + lo * width, vals);
@@ -568,7 +601,7 @@ impl Columns {
                     self.lemma_value_read(c, b, x as int, lo as int, vals@, value@);
                 }
             }
-            if (byte >> (x % 8)) & 1 == 1 && reach.keeps(value, bounds) {
+            if (byte >> (x % 8)) & 1 == 1 && reach.keeps(value, &bounds) {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(bit_in(bytes, x as int) && self.holds(c, b * 256 + x));
