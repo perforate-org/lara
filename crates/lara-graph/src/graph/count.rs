@@ -3,6 +3,10 @@
 //!
 //! A [`Tally`] knows the count, or knows that it does not: a graph reopened from a memory whose
 //! count was not written back after its last change has to walk its buckets once to learn it.
+//!
+//! How many nodes the graph is deleting and has deleted rides in the tally too, so that the
+//! nodes that are live are counted without reading their records: known together with the
+//! edges' counts, written back with them and counted again with them.
 
 use super::Graph;
 #[cfg(verus_keep_ghost)]
@@ -10,6 +14,7 @@ use super::*;
 use crate::bucket::read;
 use crate::edge::{Direction, NodeId};
 use crate::neighbors::Neighbors;
+use crate::node::NodeState;
 use crate::record::Record;
 use crate::store::memory::Memory;
 
@@ -161,8 +166,9 @@ pub(crate) enum Mark {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tally {
-    /// It holds as many as these say.
-    Known(Counts),
+    /// It holds as many edges as the first says, and is deleting and has deleted as many nodes
+    /// as the second.
+    Known(Counts, Census),
     /// It has to count them.
     Unknown,
 }
@@ -192,9 +198,28 @@ impl Tally {
     /// `ends` ends and `loops` self-loops: it says so, or it does not know.
     pub(crate) open spec fn holds(self, directed: nat, ends: nat, loops: nat) -> bool {
         match self {
-            Tally::Known(c) => c.directed_of() == directed && c.ends_of() == ends && c.loops_of() == loops,
+            Tally::Known(c, _) => c.directed_of() == directed && c.ends_of() == ends && c.loops_of() == loops,
             Tally::Unknown => true,
         }
+    }
+
+    /// The tally is right for a graph deleting `nodes.0` nodes that has deleted `nodes.1`: it
+    /// says so, or it does not know.
+    pub(crate) open spec fn counts(self, nodes: (nat, nat)) -> bool {
+        match self {
+            Tally::Known(_, n) => n.deleting_of() == nodes.0 && n.deleted_of() == nodes.1,
+            Tally::Unknown => true,
+        }
+    }
+
+    /// `after` says of the edges what the tally does, where `after` knows.
+    pub(crate) open spec fn edges_as(self, after: Self) -> bool {
+        forall|d: nat, e: nat, l: nat| self.holds(d, e, l) ==> #[trigger] after.holds(d, e, l)
+    }
+
+    /// `after` says of the nodes what the tally does, where `after` knows.
+    pub(crate) open spec fn nodes_as(self, after: Self) -> bool {
+        forall|n: (nat, nat)| self.counts(n) ==> #[trigger] after.counts(n)
     }
 }
 
@@ -251,9 +276,20 @@ impl Tally {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r.holds(0, 0, 0),
+            r.counts((0, 0)),
     ))]
     pub(crate) const fn empty() -> Self {
-        Self::Known(Counts::new(0, 0, 0))
+        Self::Known(Counts::new(0, 0, 0), Census::new(0, 0))
+    }
+
+    /// The tally of `counts`' edges and `nodes`' nodes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.holds(counts.directed_of(), counts.ends_of(), counts.loops_of()),
+            r.counts((nodes.deleting_of(), nodes.deleted_of())),
+    ))]
+    const fn known(counts: Counts, nodes: Census) -> Self {
+        Self::Known(counts, nodes)
     }
 
     /// The tally once edges of `by`'s counts are added; unknown should a count pass a `u64`.
@@ -262,9 +298,10 @@ impl Tally {
             self.holds(was.0, was.1, was.2),
         ensures
             r.holds(was.0 + by.directed_of(), was.1 + by.ends_of(), was.2 + by.loops_of()),
+            self.nodes_as(r),
     ))]
     pub(crate) fn grown(self, by: Counts) -> Self {
-        let Self::Known(c) = self else {
+        let Self::Known(c, nodes) = self else {
             return Self::Unknown;
         };
         let (Some(directed), Some(ends), Some(loops)) = (
@@ -274,7 +311,7 @@ impl Tally {
         ) else {
             return Self::Unknown;
         };
-        Self::Known(Counts::new(directed, ends, loops))
+        Self::Known(Counts::new(directed, ends, loops), nodes)
     }
 
     /// The tally once edges of `by`'s counts, of those it holds, are removed.
@@ -286,14 +323,18 @@ impl Tally {
             by.loops_of() <= was.2,
         ensures
             r.holds((was.0 - by.directed_of()) as nat, (was.1 - by.ends_of()) as nat, (was.2 - by.loops_of()) as nat),
+            self.nodes_as(r),
     ))]
     pub(crate) fn shrunk(self, by: Counts) -> Self {
         match self {
-            Self::Known(c) => Self::Known(Counts::new(
-                c.directed - by.directed,
-                c.ends - by.ends,
-                c.loops - by.loops,
-            )),
+            Self::Known(c, nodes) => Self::Known(
+                Counts::new(
+                    c.directed - by.directed,
+                    c.ends - by.ends,
+                    c.loops - by.loops,
+                ),
+                nodes,
+            ),
             Self::Unknown => Self::Unknown,
         }
     }
@@ -309,7 +350,7 @@ impl Tally {
     ))]
     pub(crate) fn total(self) -> Option<u128> {
         match self {
-            Self::Known(c) => Some(joined(
+            Self::Known(c, _) => Some(joined(
                 u128::from(c.directed),
                 u128::from(c.ends),
                 u128::from(c.loops),
@@ -318,37 +359,64 @@ impl Tally {
         }
     }
 
-    /// The tally as the memory's header keeps it: the counts and 0, or 1 when they are unknown.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(was): Ghost<(nat, nat, nat)>
+    /// The tally as the memory's header keeps it: the edges' counts and 0, or 1 when they are
+    /// unknown, and the nodes' counts.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(was): Ghost<(nat, nat, nat)>, Ghost(were): Ghost<(nat, nat)>
         requires
             self.holds(was.0, was.1, was.2),
+            self.counts(were),
         ensures
-            r.3 == 0 ==> r.0 == was.0 && r.1 == was.1 && r.2 == was.2,
-            r.3 == 0 <==> self is Known,
+            r.0.3 == 0 ==> r.0.0 == was.0 && r.0.1 == was.1 && r.0.2 == was.2,
+            r.0.3 == 0 ==> r.1.0 == were.0 && r.1.1 == were.1,
+            r.0.3 == 0 <==> self is Known,
     ))]
-    pub(crate) const fn stored(self) -> (u64, u64, u64, u64) {
+    pub(crate) const fn stored(self) -> ((u64, u64, u64, u64), (u64, u64)) {
         match self {
-            Self::Known(c) => (c.directed, c.ends, c.loops, 0),
-            Self::Unknown => (0, 0, 0, 1),
+            Self::Known(c, n) => ((c.directed, c.ends, c.loops, 0), n.stored()),
+            Self::Unknown => ((0, 0, 0, 1), (0, 0)),
         }
     }
 
-    /// The tally and mark of the counts a memory's header keeps, `fields` as
-    /// [`Self::stored`] gives them.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(was): Ghost<(nat, nat, nat)>
+    /// The tally and mark of the counts a memory's header keeps, `fields` and
+    /// `nodes` as [`Self::stored`] gives them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(was): Ghost<(nat, nat, nat)>, Ghost(were): Ghost<(nat, nat)>
         requires
             fields.3 == 0 ==> fields.0 == was.0 && fields.1 == was.1 && fields.2 == was.2,
+            fields.3 == 0 ==> nodes.0 == were.0 && nodes.1 == were.1,
         ensures
             r.0.holds(was.0, was.1, was.2),
+            r.0.counts(were),
     ))]
-    pub(crate) fn read(fields: (u64, u64, u64, u64)) -> (Self, Mark) {
+    pub(crate) fn read(fields: (u64, u64, u64, u64), nodes: (u64, u64)) -> (Self, Mark) {
         if fields.3 != 0 {
             return (Self::Unknown, Mark::Stale);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost((0nat, 0nat, 0nat)));
-        let tally = Self::empty().grown(Counts::new(fields.0, fields.1, fields.2));
+        let tally = Self::Known(
+            Counts::new(fields.0, fields.1, fields.2),
+            Census::new(nodes.0, nodes.1),
+        );
         (tally, Mark::Clean)
+    }
+
+    /// The tally once a node leaves state `from` for state `to`; unknown should a count pass a
+    /// `u64`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(were): Ghost<(nat, nat)>
+        requires
+            self.counts(were),
+            from == NodeState::Deleting ==> were.0 >= 1,
+            from == NodeState::Deleted ==> were.1 >= 1,
+        ensures
+            self.edges_as(r),
+            forall|n: (nat, nat)| (n.0 as int, n.1 as int) == Census::shifted(were, from, to) ==> #[trigger] r.counts(n),
+    ))]
+    pub(crate) fn moved(self, from: NodeState, to: NodeState) -> Self {
+        let Self::Known(c, nodes) = self else {
+            return Self::Unknown;
+        };
+        match nodes.moved(from, to) {
+            Some(nodes) => Self::Known(c, nodes),
+            None => Self::Unknown,
+        }
     }
 }
 
@@ -374,8 +442,8 @@ impl<M: Memory> Graph<M> {
         saturate(joined(directed, ends, looped))
     }
 
-    /// Counts the edges again by walking every bucket, so that [`Self::edge_count`] takes no
-    /// walk: for a graph opened from a memory whose count was not written back.
+    /// Counts the edges again by walking every bucket, and the nodes being deleted and deleted
+    /// by reading every record, so that [`Self::edge_count`] takes no walk: for a graph opened from a memory whose count was not written back.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).inv(),
@@ -383,19 +451,11 @@ impl<M: Memory> Graph<M> {
             final(self).inv(),
             final(self).same_as(old(self)),
     ))]
-    #[expect(
-        clippy::let_and_return,
-        reason = "`proof_with!` gives the counts only to a `let`"
-    )]
     pub(crate) fn recount(&mut self) {
         let (directed, ends, looped) = self.walk_counts();
+        let nodes = self.walk_states();
         let tally = match (narrow(directed), narrow(ends), narrow(looped)) {
-            (Some(d), Some(e), Some(l)) => {
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost((0nat, 0nat, 0nat)));
-                let tally = Tally::empty().grown(Counts::new(d, e, l));
-                tally
-            }
+            (Some(d), Some(e), Some(l)) => Tally::known(Counts::new(d, e, l), nodes),
             _ => Tally::Unknown,
         };
         self.retally(tally);
@@ -411,7 +471,7 @@ impl<M: Memory> Graph<M> {
     /// Whether the graph knows how many edges it has without a walk.
     #[cfg(test)]
     pub(crate) const fn counts_known(&self) -> bool {
-        matches!(self.tally, Tally::Known(_))
+        matches!(self.tally, Tally::Known(..))
     }
 
     /// The counts of the edges, walking every bucket: the directed edges, and the undirected
@@ -638,6 +698,7 @@ impl<M: Memory> Graph<M> {
                 (old(self).counts().1 - added.ends_of()) as nat,
                 (old(self).counts().2 - added.loops_of()) as nat,
             ),
+            tally.counts(old(self).census_of()),
         ensures
             final(self).inv(),
             final(self).store == old(self).store,
@@ -675,6 +736,7 @@ impl<M: Memory> Graph<M> {
                 old(self).counts().1 + gone.ends_of(),
                 old(self).counts().2 + gone.loops_of(),
             ),
+            tally.counts(old(self).census_of()),
         ensures
             final(self).inv(),
             final(self).store == old(self).store,
@@ -743,6 +805,7 @@ impl<M: Memory> Graph<M> {
             final(self).postings == old(self).postings,
             final(self).columns == old(self).columns,
             final(self).tally == old(self).tally,
+            final(self).census_of() == old(self).census_of(),
             final(self).edges() == old(self).edges(),
             final(self).undirected() == old(self).undirected(),
             final(self).nodes() == old(self).nodes(),
@@ -761,13 +824,14 @@ impl<M: Memory> Graph<M> {
             #[cfg(verus_keep_ghost)]
             proof! {
                 self.lemma_rewritten(&before);
+                lemma_states_kept(&self.store, &before.store);
             }
             self.mark = Mark::Stale;
         }
     }
 
-    /// Writes the count of the edges back to the memory, so that a graph opened from it knows
-    /// the count without walking its buckets. [`Self::into_memory`] does so too; a graph kept
+    /// Writes the counts of the edges and of the nodes being deleted and deleted back to the
+    /// memory, so that a graph opened from it knows them without walking its buckets. [`Self::into_memory`] does so too; a graph kept
     /// in a memory it does not give back, such as a canister's stable memory, calls this before
     /// it stops (`pre_upgrade`). Without it the graph still opens right, and counts its edges
     /// once, at the first [`Self::edge_count`] or [`Self::recount`].
@@ -784,9 +848,9 @@ impl<M: Memory> Graph<M> {
             let ghost before = *self;
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(self.counts()));
-        let fields = self.tally.stored();
-        self.store.write_tally(fields);
+        proof_with!(Ghost(self.counts()), Ghost(self.census_of()));
+        let (fields, nodes) = self.tally.stored();
+        self.store.write_tally(fields, nodes);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_rewritten(&before);
@@ -872,5 +936,360 @@ pub(super) fn link_counts(direction: Direction, source: NodeId, target: NodeId) 
         (Direction::Undirected, true) => Counts::new(0, 1, 1),
         (Direction::Undirected, false) => Counts::new(0, 2, 0),
         _ => Counts::new(1, 0, 0),
+    }
+}
+
+/// The nodes being deleted and the nodes deleted, as a [`Tally`] keeps them when it knows
+/// them.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Census {
+    deleting: u64,
+    deleted: u64,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Whether a node of mark `mark` is in `state`, as a count.
+pub(super) open spec fn one_in(mark: u8, state: NodeState) -> nat {
+    if NodeState::of_mark(mark) == state { 1 } else { 0 }
+}
+
+/// How many of the first `k` nodes of `store` are in `state`.
+pub(super) open spec fn in_state<M>(store: &Store<M>, k: nat, state: NodeState) -> nat
+    decreases k,
+{
+    if k == 0 {
+        0
+    } else {
+        in_state(store, (k - 1) as nat, state) + one_in(mark_of(store, k - 1), state)
+    }
+}
+
+/// At most `k` of the first `k` nodes are in a state.
+pub(super) proof fn lemma_in_state_most<M>(store: &Store<M>, k: nat, state: NodeState)
+    ensures
+        in_state(store, k, state) <= k,
+    decreases k,
+{
+    if k > 0 {
+        lemma_in_state_most(store, (k - 1) as nat, state);
+    }
+}
+
+/// A store that keeps its nodes' states, and whose new nodes are live, keeps its counts.
+pub(super) proof fn lemma_states_kept<M>(after: &Store<M>, before: &Store<M>)
+    requires
+        before.nodes() <= after.nodes(),
+        forall|m: int| 0 <= m < before.nodes() ==> NodeState::of_mark(#[trigger] mark_of(after, m)) == NodeState::of_mark(mark_of(before, m)),
+        forall|m: int| before.nodes() <= m < after.nodes() ==> #[trigger] mark_of(after, m) == 0,
+    ensures
+        in_state(after, after.nodes(), NodeState::Deleting) == in_state(before, before.nodes(), NodeState::Deleting),
+        in_state(after, after.nodes(), NodeState::Deleted) == in_state(before, before.nodes(), NodeState::Deleted),
+{
+    lemma_in_state_same(after, before, before.nodes(), NodeState::Deleting);
+    lemma_in_state_same(after, before, before.nodes(), NodeState::Deleted);
+    lemma_in_state_grown(after, before.nodes(), after.nodes(), NodeState::Deleting);
+    lemma_in_state_grown(after, before.nodes(), after.nodes(), NodeState::Deleted);
+}
+
+/// Stores whose first `k` nodes are in the same states have as many of them in `state`.
+pub(super) proof fn lemma_in_state_same<M>(after: &Store<M>, before: &Store<M>, k: nat, state: NodeState)
+    requires
+        forall|m: int| 0 <= m < k ==> NodeState::of_mark(#[trigger] mark_of(after, m)) == NodeState::of_mark(mark_of(before, m)),
+    ensures
+        in_state(after, k, state) == in_state(before, k, state),
+    decreases k,
+{
+    if k > 0 {
+        lemma_in_state_same(after, before, (k - 1) as nat, state);
+        assert(NodeState::of_mark(mark_of(after, k - 1)) == NodeState::of_mark(mark_of(before, k - 1)));
+    }
+}
+
+/// A store whose node `v` alone changed its state has one node fewer in the state it left and
+/// one more in the state it took.
+pub(super) proof fn lemma_in_state_moved<M>(after: &Store<M>, before: &Store<M>, k: nat, v: int, state: NodeState)
+    requires
+        forall|m: int| 0 <= m < k && m != v ==> NodeState::of_mark(#[trigger] mark_of(after, m)) == NodeState::of_mark(mark_of(before, m)),
+    ensures
+        0 <= v < k ==> in_state(after, k, state) + one_in(mark_of(before, v), state)
+            == in_state(before, k, state) + one_in(mark_of(after, v), state),
+        !(0 <= v < k) ==> in_state(after, k, state) == in_state(before, k, state),
+    decreases k,
+{
+    if k > 0 {
+        lemma_in_state_moved(after, before, (k - 1) as nat, v, state);
+        if v != k - 1 {
+            assert(NodeState::of_mark(mark_of(after, k - 1)) == NodeState::of_mark(mark_of(before, k - 1)));
+        }
+    }
+}
+
+/// A node among the first `k` in `state` is one of those counted.
+pub(super) proof fn lemma_in_state_has<M>(store: &Store<M>, k: nat, v: int, state: NodeState)
+    requires
+        0 <= v < k,
+        NodeState::of_mark(mark_of(store, v)) == state,
+    ensures
+        in_state(store, k, state) >= 1,
+    decreases k,
+{
+    if v < k - 1 {
+        lemma_in_state_has(store, (k - 1) as nat, v, state);
+    }
+}
+
+/// Nodes past the first `k`, all live, add none in another state.
+pub(super) proof fn lemma_in_state_grown<M>(store: &Store<M>, k: nat, to: nat, state: NodeState)
+    requires
+        k <= to,
+        state != NodeState::Live,
+        forall|m: int| k <= m < to ==> #[trigger] mark_of(store, m) == 0,
+    ensures
+        in_state(store, to, state) == in_state(store, k, state),
+    decreases to - k,
+{
+    if k < to {
+        lemma_in_state_grown(store, k, (to - 1) as nat, state);
+        assert(mark_of(store, to - 1) == 0);
+    }
+}
+
+impl Census {
+    /// The nodes being deleted.
+    pub(crate) closed spec fn deleting_of(self) -> nat {
+        self.deleting as nat
+    }
+
+    /// The nodes deleted.
+    pub(crate) closed spec fn deleted_of(self) -> nat {
+        self.deleted as nat
+    }
+
+    /// The counts `c` once a node leaves state `from` for state `to`.
+    pub(crate) open spec fn shifted(c: (nat, nat), from: NodeState, to: NodeState) -> (int, int) {
+        (
+            c.0 - one_in_state(from, NodeState::Deleting) + one_in_state(to, NodeState::Deleting),
+            c.1 - one_in_state(from, NodeState::Deleted) + one_in_state(to, NodeState::Deleted),
+        )
+    }
+}
+
+/// Whether `a` is `b`, as a count.
+pub(crate) open spec fn one_in_state(a: NodeState, b: NodeState) -> nat {
+    if a == b { 1 } else { 0 }
+}
+
+/// Of the first `k` nodes, those being deleted and those deleted are at most `k` together.
+pub(super) proof fn lemma_in_states_most<M>(store: &Store<M>, k: nat)
+    ensures
+        in_state(store, k, NodeState::Deleting) + in_state(store, k, NodeState::Deleted) <= k,
+    decreases k,
+{
+    if k > 0 {
+        lemma_in_states_most(store, (k - 1) as nat);
+    }
+}
+
+impl<M: Memory> Graph<M> {
+    /// `tally` is right for the graph's edges and nodes.
+    pub(super) open spec fn tallied(&self, tally: Tally) -> bool {
+        &&& tally.holds(self.edges().len(), self.undirected().len(), loops(self.undirected()))
+        &&& tally.counts(self.census_of())
+    }
+
+    /// How many nodes are being deleted, and how many are deleted.
+    pub(super) open spec fn census_of(&self) -> (nat, nat) {
+        (in_state(&self.store, self.store.nodes(), NodeState::Deleting), in_state(&self.store, self.store.nodes(), NodeState::Deleted))
+    }
+
+    /// How many nodes are live: neither deleted nor being deleted.
+    pub closed spec fn live_nodes(&self) -> nat {
+        (self.store.nodes() - self.census_of().0 - self.census_of().1) as nat
+    }
+
+    /// A graph that is `before` but for the state of node `v` counts it out of the state it
+    /// left and into the state it took.
+    pub(super) proof fn lemma_census_moved(&self, before: &Self, v: int)
+        requires
+            self.store.nodes() == before.store.nodes(),
+            0 <= v < before.store.nodes(),
+            forall|m: int| 0 <= m < before.store.nodes() && m != v ==> #[trigger] mark_of(&self.store, m) == mark_of(&before.store, m),
+        ensures
+            (self.census_of().0 as int, self.census_of().1 as int) == Census::shifted(
+                before.census_of(),
+                NodeState::of_mark(mark_of(&before.store, v)),
+                NodeState::of_mark(mark_of(&self.store, v)),
+            ),
+    {
+        lemma_in_state_moved(&self.store, &before.store, before.store.nodes(), v, NodeState::Deleting);
+        lemma_in_state_moved(&self.store, &before.store, before.store.nodes(), v, NodeState::Deleted);
+    }
+
+    /// Graphs of as many nodes, in the same states, are deleting and have deleted as many.
+    pub(super) proof fn lemma_census_same(&self, before: &Self)
+        requires
+            self.nodes() == before.nodes(),
+            before.inv(),
+            forall|n: NodeId| n.number() < before.nodes() ==> #[trigger] self.state(n) == before.state(n),
+        ensures
+            self.census_of() == before.census_of(),
+    {
+        assert forall|m: int| 0 <= m < self.store.nodes() implies NodeState::of_mark(#[trigger] mark_of(&self.store, m))
+            == NodeState::of_mark(mark_of(&before.store, m)) by {
+            before.store.lemma_most_nodes();
+            let n = NodeId::numbered(m as u32);
+            NodeId::lemma_number(m as u32);
+            assert(self.state(n) == before.state(n));
+        }
+        lemma_in_state_same(&self.store, &before.store, self.store.nodes(), NodeState::Deleting);
+        lemma_in_state_same(&self.store, &before.store, self.store.nodes(), NodeState::Deleted);
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Census {
+    /// A count of `deleting` nodes being deleted and `deleted` nodes deleted.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.deleting_of() == deleting,
+            r.deleted_of() == deleted,
+    ))]
+    const fn new(deleting: u64, deleted: u64) -> Self {
+        Self { deleting, deleted }
+    }
+
+    /// The counts as the memory's header keeps them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.0 == self.deleting_of(),
+            r.1 == self.deleted_of(),
+    ))]
+    const fn stored(self) -> (u64, u64) {
+        (self.deleting, self.deleted)
+    }
+
+    /// The counts once a node leaves state `from` for state `to`; none should one pass a `u64`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            from == NodeState::Deleting ==> self.deleting_of() >= 1,
+            from == NodeState::Deleted ==> self.deleted_of() >= 1,
+        ensures
+            r matches Some(c) ==> (c.deleting_of() as int, c.deleted_of() as int)
+                == Self::shifted((self.deleting_of(), self.deleted_of()), from, to),
+    ))]
+    fn moved(self, from: NodeState, to: NodeState) -> Option<Self> {
+        let (mut deleting, mut deleted) = (self.deleting, self.deleted);
+        match from {
+            NodeState::Live => {}
+            NodeState::Deleting => deleting -= 1,
+            NodeState::Deleted => deleted -= 1,
+        }
+        match to {
+            NodeState::Live => {}
+            NodeState::Deleting => deleting = deleting.checked_add(1)?,
+            NodeState::Deleted => deleted = deleted.checked_add(1)?,
+        }
+        Some(Self { deleting, deleted })
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> Graph<M> {
+    /// How many nodes there are.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.nodes(),
+    ))]
+    #[must_use]
+    pub(crate) const fn node_count_inner(&self) -> u64 {
+        self.store.node_count()
+    }
+
+    /// How many nodes are live, neither deleted nor being deleted: from the counts the graph
+    /// keeps, or else by reading every node's record.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r == self.live_nodes(),
+    ))]
+    #[must_use]
+    pub(crate) fn live_node_count_inner(&self) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.counts()), Ghost(self.census_of()));
+        let (fields, known) = self.tally.stored();
+        let (deleting, deleted) = if fields.3 == 0 {
+            known
+        } else {
+            self.walk_states().stored()
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_in_states_most(&self.store, self.store.nodes());
+        }
+        self.store.node_count() - deleting - deleted
+    }
+
+    /// The nodes being deleted and deleted, counted by reading every node's record.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r.deleting_of() == self.census_of().0,
+            r.deleted_of() == self.census_of().1,
+    ))]
+    pub(super) fn walk_states(&self) -> Census {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.store.lemma_most_nodes();
+        }
+        let nodes = self.store.node_count();
+        let (mut deleting, mut deleted) = (0_u64, 0_u64);
+        let mut v: u64 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            self.inv(),
+            nodes == self.store.nodes(),
+            nodes <= 0xFFFF_FFFF,
+            v <= nodes,
+            deleting == in_state(&self.store, v as nat, NodeState::Deleting),
+            deleted == in_state(&self.store, v as nat, NodeState::Deleted),
+        decreases nodes - v,
+        ))]
+        while v < nodes {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_in_state_most(&self.store, v as nat, NodeState::Deleting);
+                lemma_in_state_most(&self.store, v as nat, NodeState::Deleted);
+            }
+            #[expect(
+                clippy::as_conversions,
+                clippy::cast_possible_truncation,
+                reason = "the store's ids fit a u32 (proved); Verus has no `u32::try_from`"
+            )]
+            let Some(record) = Record::read(&self.store, v as u32) else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(false);
+                }
+                return Census::new(deleting, deleted);
+            };
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                record.lemma_mark(&self.store);
+            }
+            match NodeState::of(record.mark()) {
+                NodeState::Live => {}
+                NodeState::Deleting => deleting += 1,
+                NodeState::Deleted => deleted += 1,
+            }
+            v += 1;
+        }
+        Census::new(deleting, deleted)
     }
 }

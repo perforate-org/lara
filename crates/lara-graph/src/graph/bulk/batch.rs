@@ -6,6 +6,8 @@ use crate::bucket::Head;
 use crate::bucket::{Bucket, PAGES_PER_EDGE};
 use crate::edge::{Direction, Edge, Key, Label, NodeId};
 use crate::error::{BatchError, Error};
+#[cfg(verus_keep_ghost)]
+use crate::graph::count::lemma_states_kept;
 use crate::graph::count::{Counts, link_counts};
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_insert, lemma_no_loops, lemma_pair_added, loops};
@@ -282,6 +284,7 @@ impl<M: Memory> Graph<M> {
             ts.1[k] matches Some(x) ==> x.node == at.0 && x.round == h.round
                 && self.holds_bucket(at.0, Key::of(h.label, Direction::Incoming), x.bucket),
         ensures
+            self.census_of() == before.census_of(),
             self.fit(),
             self.nodes() == before.nodes(),
             forall|l: Label| #[trigger] self.width_of(l) == before.width_of(l),
@@ -324,6 +327,7 @@ impl<M: Memory> Graph<M> {
         assert forall|n: NodeId| n.number() < before.nodes() implies #[trigger] self.state(n) == before.state(n) by {
             assert(mark_of(&self.store, n.number() as int) == mark_of(&before.store, n.number() as int));
         }
+        lemma_states_kept(&self.store, &before.store);
         // The bucket out, after the in half.
         lemma_elsewhere(&self.store, &one.store, &self.labels, (self.heads@, one.heads@), (tn, into), sn, out);
         // The buckets at hand.
@@ -742,6 +746,7 @@ impl<M: Memory> Graph<M> {
         proof! {
             lemma_grown(&self.store, &s0, &self.labels, h0);
             lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
+            lemma_states_kept(&self.store, &before.store);
             if let Into::Read(to, _) = &side {
                 to.lemma_read_kept(&self.store, &s0);
             }

@@ -112,6 +112,7 @@ impl<M: Memory> Graph<M> {
             assert(mark_of(&self.store, n.number() as int) == mark_of(&before.store, n.number() as int));
         }
         assert forall|n: NodeId| n.number() < before.nodes() implies #[trigger] self.labels_of(n) == before.labels_of(n) by {}
+        self.lemma_census_same(before);
     }
 }
 

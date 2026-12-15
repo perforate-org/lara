@@ -411,16 +411,16 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         Self { graph }
     }
 
-    /// Writes the count of the edges back to the memory, so that a graph opened from it knows
-    /// the count without walking every node. [`Graph::into_memory`] and [`Graph::save`] do so
-    /// too; a graph kept in a memory it does not give back, such as a canister's stable memory,
-    /// calls this before it stops (`pre_upgrade`). Without it the graph still opens right, and
-    /// counts its edges once, at the first [`Graph::edge_count`].
+    /// Writes the counts of the edges and of the live nodes back to the memory, so that a graph
+    /// opened from it knows them without walking every node. [`Graph::into_memory`] and
+    /// [`Graph::save`] do so too; a graph kept in a memory it does not give back, such as a
+    /// canister's stable memory, calls this before it stops (`pre_upgrade`). Without it the
+    /// graph still opens right, and counts its edges once, at the first [`Graph::edge_count`].
     pub fn sync(&mut self) {
         self.graph.sync();
     }
 
-    /// Counts the edges again by walking every node, and keeps the count.
+    /// Counts the edges and the live nodes again by walking every node, and keeps the counts.
     pub fn recount(&mut self) {
         self.graph.recount();
     }

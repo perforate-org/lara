@@ -643,6 +643,7 @@ impl<M: Memory> Graph<M> {
                 assert(g0.halves_of(no) =~= none);
                 self.lemma_loaded(&grown, &g0, none, no);
                 g0.lemma_added_same(old(self), no);
+                self.lemma_census_same(&g0);
             }
             self.retally(tally);
             return Err(BatchError::new(edges.len(), error));
@@ -653,6 +654,7 @@ impl<M: Memory> Graph<M> {
             lemma_loops_add(g0.edges(), g0.added(edges@));
             lemma_loops_add(g0.undirected(), g0.added_undirected(edges@));
             g0.lemma_added_same(old(self), edges@);
+            self.lemma_census_same(&g0);
         }
         let grown = match added {
             Some(by) => {

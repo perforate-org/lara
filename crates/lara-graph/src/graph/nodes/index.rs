@@ -6,6 +6,8 @@ use crate::edge::NodeId;
 use crate::error::Error;
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
+use crate::graph::count::lemma_states_kept;
+#[cfg(verus_keep_ghost)]
 use crate::graph::model::indexed::*;
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
@@ -523,6 +525,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             if gained is Err {
+                lemma_states_kept(&self.store, &old(self).store);
                 self.lemma_back(&old(self), n, a, b);
             }
         }
@@ -547,6 +550,9 @@ impl<M: Memory> Graph<M> {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(node_labels(&g2.store, g2.spills@, n) == a);
+                lemma_states_kept(&g2.store, &g1.store);
+                lemma_states_kept(&g1.store, &old(self).store);
+                lemma_states_kept(&self.store, &g2.store);
                 self.lemma_back(&g2, n, a, b);
             }
             return Err(e);
@@ -567,6 +573,9 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(node_labels(&g3.store, g3.spills@, n) == b);
+            lemma_states_kept(&g1.store, &old(self).store);
+            lemma_states_kept(&g3.store, &g1.store);
+            lemma_states_kept(&self.store, &g3.store);
             self.lemma_back(&g3, n, b, a);
         }
         Ok(())

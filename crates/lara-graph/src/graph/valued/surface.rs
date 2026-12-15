@@ -80,6 +80,15 @@ impl<M: Memory> Graph<M> {
         length(self.node_count_inner())
     }
 
+    /// How many nodes are live: neither deleted nor being deleted. The graph keeps the count
+    /// as it keeps its edges', so this reads no node, but for a graph opened from a memory whose
+    /// counts were not written back ([`LowLevelMut::sync`](crate::low_level::LowLevelMut::sync)): that one reads every node's record
+    /// until [`LowLevelMut::recount`](crate::low_level::LowLevelMut::recount).
+    #[must_use]
+    pub fn live_node_count(&self) -> usize {
+        length(self.live_node_count_inner())
+    }
+
     /// Adds `count` nodes, returning their ids: from the range's start up to, not including, its
     /// end.
     ///

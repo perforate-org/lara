@@ -15,6 +15,8 @@ use crate::bucket::read::picked::{lemma_picked_count, picked};
 use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::error::Error;
+#[cfg(verus_keep_ghost)]
+use crate::graph::count::lemma_states_kept;
 use crate::graph::count::link_counts;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_remove, lemma_loops_swap, lemma_pair_removed, looped};
@@ -141,6 +143,7 @@ impl<M: Memory> Graph<M> {
                 &&& half(&self.store, &self.labels, self.heads@, Direction::Undirected) == half(&before.store, &before.labels, before.heads@, Direction::Undirected)
             },
         ensures
+            self.census_of() == before.census_of(),
             self.fit(),
             self.keeps_nodes(before),
             self.nodes() == before.nodes(),
@@ -150,6 +153,7 @@ impl<M: Memory> Graph<M> {
                 && self.undirected() == before.undirected(),
             self.recounted(before, x, change, d),
     {
+        lemma_states_kept(&self.store, &before.store);
         let s0 = before.store;
         let h0 = before.heads@;
         let u = Direction::Undirected;

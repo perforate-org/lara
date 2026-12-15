@@ -10,6 +10,8 @@ use crate::edge::Label;
 use crate::edge::Width;
 use crate::edge::{Direction, Key, NodeId};
 #[cfg(verus_keep_ghost)]
+use crate::graph::count::lemma_states_kept;
+#[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_remove, lemma_pair_removed, looped};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
@@ -97,6 +99,7 @@ impl<M: Memory> Graph<M> {
         ensures
             self.fit(),
             self.drained(before, v),
+            self.census_of() == before.census_of(),
             self.keeps_nodes(before),
             self.nodes() == before.nodes(),
             ({
@@ -106,6 +109,8 @@ impl<M: Memory> Graph<M> {
                 &&& d == Direction::Undirected && !looped(x) ==> c.0 == b.0 && c.1 + 2 == b.1 && c.2 == b.2
             }),
     {
+        lemma_states_kept(mid, &before.store);
+        lemma_states_kept(&self.store, mid);
         if d == Direction::Undirected {
             self.lemma_unpaired(before, mid, x, v);
             assert(before.undirected().count(x) == before.undirected().count(mirror(x)));

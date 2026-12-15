@@ -223,6 +223,7 @@ impl<M: Memory> Graph<M> {
             assert forall|n: NodeId| n.number() < g0.nodes() implies #[trigger] self.state(n) == g0.state(n) by {
                 assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
             }
+            self.lemma_census_same(&g0);
         }
         if removed > 0 {
             self.settle(source, Key::new(label, Direction::Outgoing), target.id());
@@ -316,6 +317,7 @@ impl<M: Memory> Graph<M> {
             assert forall|n: NodeId| n.number() < g0.nodes() implies #[trigger] self.state(n) == g0.state(n) by {
                 assert(mark_of(&self.store, n.number() as int) == mark_of(&s0, n.number() as int));
             }
+            self.lemma_census_same(&g0);
         }
         if removed > 0 {
             self.settle(a, key, b.id());
