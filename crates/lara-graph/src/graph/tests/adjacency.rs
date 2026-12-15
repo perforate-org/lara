@@ -251,3 +251,48 @@ fn heads_of_a_list_of_two_move_into_the_record() {
     }
     check(&g, &model);
 }
+
+/// A range read of a hub with roots over its directories begins in the leaf its lower bound
+/// belongs in, whichever directory and root that leaf is under: it finds the same edges as the
+/// whole read, cut to the range.
+#[test]
+fn a_range_read_lands_in_any_directory_of_a_hub_with_roots() {
+    const EDGES: u32 = 300_000;
+    let mut g = Graph::new();
+    let hub = g.add_node().unwrap();
+    g.add_nodes(2 * EDGES).unwrap();
+    let liked = EdgeLabel::new(1);
+    // Every other node, so that a bound can fall between two targets.
+    for i in 0..EDGES {
+        g.add_edge(hub, node(1 + 2 * i), liked).unwrap();
+    }
+    let all = g.sorted_neighbors(hub, liked, Direction::Outgoing);
+    assert_eq!(all.len(), usize::try_from(EDGES).unwrap());
+    let mut bytes = Vec::new();
+    let mut from = 0_u32;
+    while from <= 2 * EDGES + 2 {
+        let got = g.neighbors_in_range(hub, liked, Direction::Outgoing, node(from)..node(from + 9));
+        let want: Vec<NodeId> = all
+            .iter()
+            .copied()
+            .filter(|t| (from..from + 9).contains(&t.id()))
+            .take(9)
+            .collect();
+        assert_eq!(got, want, "from {from}");
+        // Counting the edges to one node comes down to its leaf the same way.
+        let there = usize::from(from % 2 == 1 && from < 2 * EDGES);
+        let counted = g.edges_between(
+            hub,
+            liked.label(),
+            Direction::Outgoing,
+            node(from),
+            &mut bytes,
+        );
+        assert_eq!(counted, there, "edges to {from}");
+        // Steps that are not a multiple of a leaf's size, to land in the middle of leaves, at
+        // their first targets and at their last.
+        from += 997;
+    }
+    let tail = g.neighbors_in_range(hub, liked, Direction::Outgoing, node(2 * EDGES - 5)..);
+    assert_eq!(tail, all[all.len() - 3..]);
+}

@@ -3,7 +3,7 @@
 
 use super::picked as pick;
 #[cfg(verus_keep_ghost)]
-use super::picked::{lemma_picked_add, lemma_picked_len, picked};
+use super::picked::{lemma_picked_add, lemma_picked_len, lemma_picked_none, picked};
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{Cursor, Values, read_run};
@@ -231,7 +231,11 @@ pub(super) fn count_to<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(model));
-    let mut cursor = Cursor::new(*bucket, store, buffer);
+    let mut cursor = Cursor::starting(*bucket, store, buffer, target);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_picked_none(cursor.done(store, model), target);
+    }
     let mut count: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant

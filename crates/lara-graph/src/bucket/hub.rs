@@ -258,6 +258,86 @@ fn set_header<M: Memory>(store: &mut Store<M>, directory: u64, count: u32, level
     }
 }
 
+/// Where a read of a hub from a target on begins: the leaf the target belongs in, by its index
+/// in its directory, with the directory's place among the hub's roots.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug)]
+pub(in crate::bucket) struct Landing {
+    /// The leaf's index in its directory.
+    pub(in crate::bucket) leaf: u32,
+    /// The directory listing the leaf.
+    pub(in crate::bucket) directory: u64,
+    /// The root listing the directory, for a hub with roots.
+    pub(in crate::bucket) page: u64,
+    /// The directory's index in its root, and how many the root lists (1 without roots).
+    pub(in crate::bucket) root: (u32, u32),
+    /// The root's index among the hub's, and how many the hub has (1 without roots).
+    pub(in crate::bucket) upper: (u32, u32),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// `l` is where `target` belongs in the hub under `top`.
+pub(in crate::bucket) open spec fn landed<M>(store: &Store<M>, top: int, l: Landing, target: u32) -> bool {
+    let ts = tables(store, top);
+    let at = root_base(store, top, l.upper.0 as int) + l.root.0;
+    &&& l.root.0 < l.root.1
+    &&& l.upper.0 < l.upper.1
+    &&& if level_of(word_of(store, top)) == 0 {
+        l.root.1 == 1 && l.upper.1 == 1
+    } else {
+        &&& l.upper.1 == roots(store, top).len()
+        &&& l.page == roots(store, top)[l.upper.0 as int]
+        &&& l.root.1 == count_of(word_of(store, l.page as int))
+    }
+    &&& 0 <= at < ts.len()
+    &&& l.directory == directory_of(store, top, at)
+    &&& l.leaf < ts[at].len()
+    &&& leaf_for(hub_fences(store, top), target, flat_at(ts, at) + l.leaf)
+}
+
+} // verus!
+
+/// Where `target` belongs in the hub under `top`, found from the top down by the fences: the
+/// leaf a read from `target` on begins in, whatever came before it left unread.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+    requires
+        store.wf(),
+        hub_ok(store, top as int, count, width),
+    ensures
+        landed(store, top as int, r, target),
+))]
+pub(in crate::bucket) fn land<M: Memory>(store: &Store<M>, top: u64, target: u32) -> Landing {
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(count), Ghost(width));
+    let path = Path::to(store, top, target);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_tables(store, top as int, count, width);
+        if level_of(word_of(store, top as int)) == 2 {
+            lemma_upper(store, top as int, count, width);
+        }
+        lemma_directory(store, top as int, count, width, path_r(store, top as int, path));
+    }
+    let (page, root) = match path.root {
+        Some(x) => (x.0, (x.1, x.2)),
+        None => (0, (0, 1)),
+    };
+    let upper = match path.upper {
+        Some(y) => (y.1, y.2),
+        None => (0, 1),
+    };
+    Landing {
+        leaf: path.leaf,
+        directory: path.directory,
+        page,
+        root,
+        upper,
+    }
+}
+
 /// Where a leaf's entry is: its directory, the root above that and the top above the root, if
 /// any, and its index.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

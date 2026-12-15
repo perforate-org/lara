@@ -135,7 +135,7 @@ proof fn lemma_picked_bare(a: Seq<(u32, Seq<u8>)>, c: Seq<(u32, Seq<u8>)>, t: u3
 }
 
 /// No values are picked from edges none of which goes to `t`.
-proof fn lemma_picked_none(es: Seq<(u32, Seq<u8>)>, t: u32)
+pub(super) proof fn lemma_picked_none(es: Seq<(u32, Seq<u8>)>, t: u32)
     requires
         forall|i: int| 0 <= i < es.len() ==> #[trigger] es[i].0 != t,
     ensures

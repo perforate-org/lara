@@ -562,7 +562,18 @@ pub(crate) fn visit_ascending<M: Memory, B>(
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(model));
-    let mut cursor = Cursor::new(*bucket, store, buffer);
+    let mut cursor = Cursor::starting(*bucket, store, buffer, sizes.1);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let done = cursor.done(store, model);
+        assert forall|e: (u32, Seq<u8>)| #[trigger] kept(done, sizes.1 as int, e) == 0 by {
+            if e.0 >= sizes.1 && done.to_multiset().count(e) > 0 {
+                assert(done.contains(e));
+                let j = choose|j: int| 0 <= j < done.len() && done[j] == e;
+                assert(done[j].0 < sizes.1);
+            }
+        }
+    }
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, model, buffer@),
