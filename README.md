@@ -140,12 +140,18 @@ The code is the one source of truth. Each module's documentation (`cargo doc
 --document-private-items`) draws its persistent layout and gives the reasons for its choices; the
 measured instruction counts of every operation are in
 [`crates/lara-graph-bench/canbench_results.yml`](crates/lara-graph-bench/canbench_results.yml).
+How it compares with other graph libraries and with dynamic graph structures from the literature,
+wins and losses both, is in [`docs/benchmarks.md`](docs/benchmarks.md), measured by the code in
+[`benches/`](benches/README.md).
 
 ## Repository
 
 ```text
 crates/lara-graph/        the crate
 crates/lara-graph-bench/  canbench instruction counts on the IC
+benches/compare/          against other Rust graph libraries
+benches/research/         against dynamic graph structures from the literature (C++)
+docs/benchmarks.md        the comparisons' latest results
 ```
 
 ## License
