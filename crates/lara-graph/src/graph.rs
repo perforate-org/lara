@@ -138,12 +138,6 @@ impl<M: Memory> Graph<M> {
     pub(crate) fn width(&self, label: Label) -> Width {
         self.labels.width(label)
     }
-
-    /// The kind of `label`'s values.
-    #[must_use]
-    pub(crate) fn kind(&self, label: Label) -> ValueKind {
-        self.labels.kind(label)
-    }
 }
 
 #[cfg(verus_keep_ghost)]
@@ -1511,34 +1505,14 @@ impl<M: Memory> Graph<M> {
         bucket
     }
 
-    /// Declares that `label`'s edges carry values of `width` bytes (none until declared).
+    /// Declares that `label`'s edges carry values of `width` bytes (none until declared) and of
+    /// `kind`. Raw bytes declared at the width the label has leave its kind as it is, and a
+    /// label edges were added under keeps its kind.
     ///
     /// # Errors
     ///
     /// [`Error::LabelInUse`] when edges of `label` were added with another width,
     /// [`Error::OutOfMemory`] when the label table needs a page the memory cannot hold.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            final(self).edges() == old(self).edges(),
-            r is Ok ==> final(self).width_of(label) == width,
-            r is Err ==> final(self).width_of(label) == old(self).width_of(label),
-            forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-    ))]
-    pub(crate) fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
-        self.declare_kind(label, width, ValueKind::RawBytes)
-    }
-
-    /// Declares that `label`'s edges carry values of `width` bytes and of `kind`. Raw bytes
-    /// declared at the width the label has leave its kind as it is, and a label edges were
-    /// added under keeps its kind.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::declare_width`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),

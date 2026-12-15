@@ -432,6 +432,17 @@ impl<M: Memory> Graph<M> {
         self.typed(label).map(|_| ())
     }
 
+    /// Declares that `label`'s edges carry values of `width` bytes (none until declared), as
+    /// raw bytes: [`Self::declare_kind`], which keeps the kind of a label already as wide.
+    pub(crate) fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
+        self.declare_kind(label, width, ValueKind::RawBytes)
+    }
+
+    /// The kind of `label`'s values.
+    pub(crate) fn kind(&self, label: Label) -> ValueKind {
+        self.labels.kind(label)
+    }
+
     /// Whether `label`'s values are read as `V`s: they are of `V`'s kind, or `V` is raw bytes,
     /// which any kind is read as.
     pub(crate) fn keeps<V: Value>(&self, label: EdgeLabel<V>) -> bool {
