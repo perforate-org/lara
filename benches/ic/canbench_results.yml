@@ -128,14 +128,14 @@ benches:
   bulk_labelled_2_of_1024:
     total:
       calls: 1
-      instructions: 25683761
+      instructions: 18310961
       heap_increase: 3
       stable_memory_increase: 0
     scopes: {}
   bulk_labelled_8_of_1024:
     total:
       calls: 1
-      instructions: 82302275
+      instructions: 74929475
       heap_increase: 18
       stable_memory_increase: 0
     scopes: {}
