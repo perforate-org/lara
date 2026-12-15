@@ -2,7 +2,9 @@
 target/
 Cargo.lock
 # The bench crate pins what canbench measures.
-!crates/lara-graph-bench/Cargo.lock
+!benches/ic/Cargo.lock
+# The comparison pins the libraries it measured.
+!benches/compare/Cargo.lock
 
 # OS
 .DS_Store

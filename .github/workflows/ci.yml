@@ -29,7 +29,7 @@ jobs:
           # The bench crate is a workspace of its own, linted by the gate too.
           workspaces: |
             . -> target
-            crates/lara-graph-bench -> target
+            benches/ic -> target
       - uses: taiki-e/install-action@v2
         with:
           tool: just
@@ -39,6 +39,22 @@ jobs:
           curl -fsSL https://qlty.sh | bash
           echo "$HOME/.qlty/bin" >> "$GITHUB_PATH"
       - run: just gate
+
+  compare:
+    name: Comparison bench builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: benches/compare -> target
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just compare-check
 
   kani:
     name: Kani proofs
@@ -72,7 +88,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: crates/lara-graph-bench
+        working-directory: benches/ic
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

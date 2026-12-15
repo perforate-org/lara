@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/lara-graph"]
-# The bench crate is a workspace of its own, with its own committed `Cargo.lock`.
-exclude = ["crates/lara-graph-bench"]
+# The bench crates are workspaces of their own, each with its own committed `Cargo.lock`.
+exclude = ["benches/ic", "benches/compare"]
 
 [workspace.package]
 version = "0.1.0"
