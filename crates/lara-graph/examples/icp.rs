@@ -1,8 +1,8 @@
 //! A canister that keeps a graph in stable memory across upgrades.
 //!
-//! The graph lives in one virtual memory of a `MemoryManager`. `Graph::init` formats that memory
-//! on the first install and reopens the graph a former version wrote on every upgrade, so
-//! `#[init]` and `#[post_upgrade]` only open it; `#[pre_upgrade]` writes the edge count back.
+//! The graph lives in one virtual memory of a `MemoryManager` and opens at its first use:
+//! `Graph::init` formats that memory on the first install and reopens the graph a former version
+//! wrote after an upgrade. `#[pre_upgrade]` writes the edge count back.
 //!
 //! Build the wasm with
 //! `cargo build --release --example icp --features ic-stable-structures --target wasm32-unknown-unknown`.
@@ -33,11 +33,6 @@ thread_local! {
     );
 }
 
-#[ic_cdk::init]
-fn init() {
-    GRAPH.with(|_| ());
-}
-
 #[ic_cdk::pre_upgrade]
 fn pre_upgrade() {
     // Everything else is in stable memory already; without this the next version counts the
@@ -45,6 +40,8 @@ fn pre_upgrade() {
     GRAPH.with_borrow_mut(|graph| LowLevelMut::new(graph).sync());
 }
 
+// The graph opens at its first use without this hook. Opening it here instead makes an upgrade
+// whose memory the graph refuses fail, and roll back, rather than trap on every call after it.
 #[ic_cdk::post_upgrade]
 fn post_upgrade() {
     GRAPH.with(|_| ());
