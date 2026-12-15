@@ -29,7 +29,7 @@ jobs:
           # The bench crate is a workspace of its own, linted by the gate too.
           workspaces: |
             . -> target
-            crates/lara-graph-bench -> target
+            benches/ic -> target
       - uses: taiki-e/install-action@v2
         with:
           tool: just
@@ -88,7 +88,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: crates/lara-graph-bench
+        working-directory: benches/ic
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

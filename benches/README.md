@@ -7,7 +7,7 @@ run it again. The latest results, with the machine and commit they were measured
 Neither comparison is part of the library's build: each is a workspace of its own, so the
 libraries compared never become lara-graph's dependencies. CI only checks that `compare`
 builds and is lint-clean (`just compare-check`). The instruction counts on the Internet Computer
-are a separate matter: `crates/lara-graph-bench` holds them and CI checks them on every push to
+are a separate matter: `benches/ic` holds them and CI checks them on every push to
 `main`.
 
 ## `compare`: Rust graph libraries

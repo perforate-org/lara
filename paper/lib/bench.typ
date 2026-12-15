@@ -5,7 +5,7 @@
 
 #import "@preview/lilaq:0.5.0" as lq
 
-#let results = yaml("/crates/lara-graph-bench/canbench_results.yml").benches
+#let results = yaml("/benches/ic/canbench_results.yml").benches
 
 // The `total` record of one bench; panics with the name when it is missing, so a renamed bench
 // breaks the build instead of silently printing a stale number.

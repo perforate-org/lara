@@ -116,7 +116,7 @@ thread_local! {
 }
 ```
 
-The costs in `crates/lara-graph-bench/canbench_results.yml` are measured with
+The costs in `benches/ic/canbench_results.yml` are measured with
 `codegen-units = 1` in the release profile, as a canister's wasm is often built. With the default
 of sixteen, how rustc splits the crate follows its symbol hashes, and the split decides what is
 inlined: costs then move by a few percent with unrelated code, or with where the build runs.
@@ -139,7 +139,7 @@ removes a bounded number of its edges per call until it is deleted.
 The code is the one source of truth. Each module's documentation (`cargo doc
 --document-private-items`) draws its persistent layout and gives the reasons for its choices; the
 measured instruction counts of every operation are in
-[`crates/lara-graph-bench/canbench_results.yml`](crates/lara-graph-bench/canbench_results.yml).
+[`benches/ic/canbench_results.yml`](benches/ic/canbench_results.yml).
 How it compares with other graph libraries and with dynamic graph structures from the literature,
 wins and losses both, is in [`docs/benchmarks.md`](docs/benchmarks.md), measured by the code in
 [`benches/`](benches/README.md).
@@ -148,7 +148,7 @@ wins and losses both, is in [`docs/benchmarks.md`](docs/benchmarks.md), measured
 
 ```text
 crates/lara-graph/        the crate
-crates/lara-graph-bench/  canbench instruction counts on the IC
+benches/ic/               canbench instruction counts on the IC
 benches/compare/          against other Rust graph libraries
 benches/research/         against dynamic graph structures from the literature (C++)
 docs/benchmarks.md        the comparisons' latest results

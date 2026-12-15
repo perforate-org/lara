@@ -41,7 +41,7 @@ changes the cost by #change("add_nodes_1024_loop", "add_nodes_1024_batched").
 )
 
 #figure(
-  item("/crates/lara-graph-bench/src/scan.rs", "fn hub_visit_65536"),
+  item("/benches/ic/src/scan.rs", "fn hub_visit_65536"),
   caption: [The benchmark behind the visit numbers.],
 )
 

@@ -2,7 +2,7 @@
 
 crate := "lara-graph"
 # The bench crate is a workspace of its own (see its Cargo.toml).
-bench := "--manifest-path crates/lara-graph-bench/Cargo.toml"
+bench := "--manifest-path benches/ic/Cargo.toml"
 # The comparison with other libraries is a workspace of its own too (benches/compare).
 compare := "--manifest-path benches/compare/Cargo.toml"
 
