@@ -44,7 +44,7 @@ benches:
   ascending_from_60000_of_hub_65536:
     total:
       calls: 1
-      instructions: 142368
+      instructions: 142370
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -681,7 +681,7 @@ benches:
   range_1024_of_hub_65536:
     total:
       calls: 1
-      instructions: 79123
+      instructions: 79125
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
