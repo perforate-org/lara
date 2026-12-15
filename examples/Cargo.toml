@@ -13,7 +13,7 @@ workspace = true
 [dependencies]
 ic-cdk = "0.20"
 ic-stable-structures = "0.7"
-lara-graph = { path = "../crates/lara-graph", features = ["petgraph", "ic-stable-structures"] }
+lara-graph = { path = "../crates/lara-graph", features = ["mmap", "petgraph", "ic-stable-structures"] }
 petgraph = "0.8"
 
 [[example]]
@@ -23,6 +23,18 @@ path = "people.rs"
 [[example]]
 name = "roads"
 path = "roads.rs"
+
+[[example]]
+name = "persist"
+path = "persist.rs"
+
+[[example]]
+name = "timeline"
+path = "timeline.rs"
+
+[[example]]
+name = "bulk"
+path = "bulk.rs"
 
 # A canister: a wasm library with no `main`.
 [[example]]
