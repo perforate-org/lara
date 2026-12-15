@@ -62,6 +62,7 @@ mod open;
 mod pages;
 mod slabs;
 mod span;
+pub(crate) mod spell;
 #[cfg(test)]
 pub(crate) mod tests;
 

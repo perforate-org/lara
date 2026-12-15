@@ -13,6 +13,7 @@ use crate::graph::Graph;
 use crate::node::NodeState;
 use crate::node::label::NodeLabel;
 use crate::store::memory::Memory;
+use crate::store::spell;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -229,24 +230,11 @@ fn filled<V: Value>(byte: u8) -> V::Bytes {
 }
 
 /// The bytes just after `bytes`, as big-endian numbers; none after the greatest.
-fn after<B: AsMut<[u8]>>(bytes: B) -> Option<B> {
-    step(bytes, u8::overflowing_add)
+fn after<B: AsMut<[u8]>>(mut bytes: B) -> Option<B> {
+    spell::step(bytes.as_mut(), spell::Way::Up).then_some(bytes)
 }
 
 /// The bytes just before `bytes`, as big-endian numbers; none before the least.
-fn before<B: AsMut<[u8]>>(bytes: B) -> Option<B> {
-    step(bytes, u8::overflowing_sub)
-}
-
-/// `bytes` moved by one through `by`, which carries or borrows from the last byte on; none when
-/// the first byte carries too.
-fn step<B: AsMut<[u8]>>(mut bytes: B, by: fn(u8, u8) -> (u8, bool)) -> Option<B> {
-    for byte in bytes.as_mut().iter_mut().rev() {
-        let (next, carried) = by(*byte, 1);
-        *byte = next;
-        if !carried {
-            return Some(bytes);
-        }
-    }
-    None
+fn before<B: AsMut<[u8]>>(mut bytes: B) -> Option<B> {
+    spell::step(bytes.as_mut(), spell::Way::Down).then_some(bytes)
 }
