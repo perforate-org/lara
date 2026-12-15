@@ -48,80 +48,95 @@ inline double now() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// Inserts every edge, timing one insert in 64; then 1-hop from a million random nodes, the degree
-// of every node, BFS from the node of highest degree and ten push iterations of PageRank.
-// `rss0` is the resident memory before the structure was made.
+// Inserts every edge, timing one insert in 64 into `lat`, which it sorts.
+template <class G>
+void insert_all(G& g, const Edges& E, std::vector<double>& lat) {
+  lat.reserve(E.m() / 64 + 1);
+  for (uint64_t i = 0; i < E.m(); i++) {
+    double a = (i & 63) == 0 ? now() : 0;
+    g.insert(E.e[2 * i], E.e[2 * i + 1]);
+    if ((i & 63) == 0) lat.push_back(now() - a);
+  }
+  std::sort(lat.begin(), lat.end());
+}
+
+// Every node's degree, counted by reading its neighbours.
+template <class G>
+std::vector<uint32_t> degrees(G& g, uint32_t n) {
+  std::vector<uint32_t> deg(n);
+  for (uint32_t u = 0; u < n; u++) g.neigh(u, [&](uint32_t) { deg[u]++; });
+  return deg;
+}
+
+// Breadth-first search from `src`; how many nodes it reaches.
+template <class G>
+uint64_t bfs(G& g, uint32_t n, uint32_t src) {
+  std::vector<int32_t> dist(n, -1);
+  std::vector<uint32_t> fr{src}, nx;
+  dist[src] = 0;
+  uint64_t seen = 1;
+  auto reach = [&](uint32_t u, uint32_t v) {
+    if (dist[v] >= 0) return;
+    dist[v] = dist[u] + 1;
+    nx.push_back(v);
+    seen++;
+  };
+  while (!fr.empty()) {
+    nx.clear();
+    for (uint32_t u : fr) g.neigh(u, [&](uint32_t v) { reach(u, v); });
+    fr.swap(nx);
+  }
+  return seen;
+}
+
+// Ten push iterations of PageRank.
+template <class G>
+void pagerank(G& g, const std::vector<uint32_t>& deg) {
+  size_t n = deg.size();
+  std::vector<double> pr(n, 1.0 / n), nxp(n);
+  for (int it = 0; it < 10; it++) {
+    std::fill(nxp.begin(), nxp.end(), 0.15 / n);
+    for (uint32_t u = 0; u < n; u++) {
+      double c = deg[u] ? 0.85 * pr[u] / deg[u] : 0;
+      if (deg[u]) g.neigh(u, [&](uint32_t v) { nxp[v] += c; });
+    }
+    pr.swap(nxp);
+  }
+}
+
+// Inserts every edge, then reads: 1-hop from a million random nodes, the degree of every node,
+// BFS from the node of highest degree and ten push iterations of PageRank. `rss0` is the
+// resident memory before the structure was made.
 template <class G>
 void run(const char* name, G& g, const Edges& E, long rss0) {
   uint64_t m = E.m();
   std::vector<double> lat;
-  lat.reserve(m / 64 + 1);
-  double t0 = now();
-  for (uint64_t i = 0; i < m; i++) {
-    if ((i & 63) == 0) {
-      double a = now();
-      g.insert(E.e[2 * i], E.e[2 * i + 1]);
-      lat.push_back(now() - a);
-    } else {
-      g.insert(E.e[2 * i], E.e[2 * i + 1]);
-    }
-  }
-  double tins = now() - t0;
+  double a = now();
+  insert_all(g, E, lat);
+  double tins = now() - a;
   long mem = rss_kb() - rss0;
   g.finish();
-  std::sort(lat.begin(), lat.end());
 
   uint32_t n = E.n;
   std::mt19937 r(7);
   std::vector<uint32_t> q(1000000);
   for (auto& x : q) x = r() % n;
-  double a = now();
+  a = now();
   uint64_t s = 0;
   for (uint32_t u : q) g.neigh(u, [&](uint32_t v) { s += v; });
   double t1 = now() - a;
 
-  std::vector<uint32_t> deg(n);
   a = now();
-  uint64_t tot = 0;
-  for (uint32_t u = 0; u < n; u++) {
-    uint32_t d = 0;
-    g.neigh(u, [&](uint32_t) { d++; });
-    deg[u] = d;
-    tot += d;
-  }
+  std::vector<uint32_t> deg = degrees(g, n);
   double tscan = now() - a;
-
+  uint64_t tot = 0;
+  for (uint32_t d : deg) tot += d;
   uint32_t src = std::max_element(deg.begin(), deg.end()) - deg.begin();
-  std::vector<int32_t> dist(n, -1);
-  std::vector<uint32_t> fr{src}, nx;
-  dist[src] = 0;
-  uint64_t seen = 1;
   a = now();
-  while (!fr.empty()) {
-    nx.clear();
-    for (uint32_t u : fr)
-      g.neigh(u, [&](uint32_t v) {
-        if (dist[v] < 0) {
-          dist[v] = dist[u] + 1;
-          nx.push_back(v);
-          seen++;
-        }
-      });
-    fr.swap(nx);
-  }
+  uint64_t seen = bfs(g, n, src);
   double tbfs = now() - a;
-
-  std::vector<double> pr(n, 1.0 / n), nxp(n);
   a = now();
-  for (int it = 0; it < 10; it++) {
-    std::fill(nxp.begin(), nxp.end(), 0.15 / n);
-    for (uint32_t u = 0; u < n; u++) {
-      if (!deg[u]) continue;
-      double c = 0.85 * pr[u] / deg[u];
-      g.neigh(u, [&](uint32_t v) { nxp[v] += c; });
-    }
-    pr.swap(nxp);
-  }
+  pagerank(g, deg);
   double tpr = now() - a;
 
   size_t k = lat.size();
