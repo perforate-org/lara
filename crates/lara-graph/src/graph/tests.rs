@@ -274,11 +274,10 @@ mod delete;
 #[cfg(all(feature = "std", any(unix, windows)))]
 mod file;
 mod hubs;
-mod labels;
+mod layout;
 mod node_labels;
 mod order;
 mod postings;
-mod reserved;
 mod shrink;
 mod undirected;
 mod valued;
