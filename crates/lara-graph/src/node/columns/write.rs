@@ -2,7 +2,7 @@
 //! block are taken aside and zeroed where none is yet, and a block's head and values when its
 //! first value comes; they go back when its last value goes.
 
-use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, Slot, TABLES, number};
+use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, Slot, TABLES, narrow, number};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, class_of, floor_at, index_key, table_key,
@@ -23,11 +23,12 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::resource::Loc;
 
-/// The bounds of a body of no values yet, `w` wide: the `2 w` bytes from `8 - w`, a floor of
+/// The bounds of a body of no values yet, `w` wide: the `2 w` bytes from `16 - w`, a floor of
 /// all ones and a ceiling of all zeros, which the first value lowers and raises to itself.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const EMPTY_BOUNDS: [u8; 16] = [
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0,
+const EMPTY_BOUNDS: [u8; 32] = [
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
 /// The highest offset a body may start at: past it, an entry would not hold it.
@@ -42,7 +43,7 @@ const FARTHEST: u64 = 0x10_0000_0000_0000;
         old(store).wf(),
         old(span).id() == old(store).id(),
         old(span).start() == at,
-        1 <= width <= 8,
+        1 <= width <= 16,
         value@.len() == width,
         40 + 2 * width <= old(span).bytes().len(),
         at < FARTHEST,
@@ -63,7 +64,7 @@ const FARTHEST: u64 = 0x10_0000_0000_0000;
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "a width of at most 8; Verus has no `usize::try_from`"
+    reason = "a width of at most 16; Verus has no `usize::try_from`"
 )]
 fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
     #[cfg(verus_keep_ghost)]
@@ -73,7 +74,7 @@ fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
         let ghost f = floor_at(w);
     }
     let floor = at + FLOOR;
-    let mut room = [0; 16];
+    let mut room = [0; 32];
     let (bounds, _) = room.split_at_mut((2 * width) as usize);
     #[cfg(verus_keep_ghost)]
     proof_with!(Tracked(&*span));
@@ -84,8 +85,15 @@ fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
         assert(low@ =~= was.subrange(f, f + w));
         assert(high@ =~= was.subrange(f + w, f + 2 * w));
     }
-    let v = number(value);
-    if v < number(low) {
+    // Up to 8 bytes are compared as `u64`s, so that the common widths pay for no wider arithmetic.
+    let (lower, higher) = if width <= 8 {
+        let v = narrow(value);
+        (v < narrow(low), v > narrow(high))
+    } else {
+        let v = number(value);
+        (v < number(low), v > number(high))
+    };
+    if lower {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut *span));
         store.write_aside(floor, value);
@@ -104,7 +112,7 @@ fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
     proof_decl! {
         let ghost lowered = span.bytes();
     }
-    if v > number(high) {
+    if higher {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut *span));
         store.write_aside(floor + width, value);
@@ -129,7 +137,7 @@ fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
         old(store).wf(),
         old(span).id() == old(store).id(),
         old(span).start() == at,
-        1 <= width <= 8,
+        1 <= width <= 16,
         40 + 2 * width <= old(span).bytes().len(),
         at < FARTHEST,
     ensures
@@ -144,10 +152,10 @@ fn widen<M: Memory>(store: &mut Store<M>, at: u64, width: u64, value: &[u8]) {
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "a width of at most 8; Verus has no `usize::try_from`"
+    reason = "a width of at most 16; Verus has no `usize::try_from`"
 )]
 fn start_head<M: Memory>(store: &mut Store<M>, at: u64, width: u64, v: u64) {
-    let (_, empty) = EMPTY_BOUNDS.split_at((8 - width) as usize);
+    let (_, empty) = EMPTY_BOUNDS.split_at((16 - width) as usize);
     let (empty, _) = empty.split_at((2 * width) as usize);
     let entry = le::u64_to(v);
     #[cfg(verus_keep_ghost)]
@@ -302,7 +310,7 @@ proof fn lemma_below_floor(now: Seq<u8>, was: Seq<u8>)
 /// A head that lost bits and whose other bytes stayed keeps its values between its bounds.
 proof fn lemma_bounded_kept(was: Seq<u8>, now: Seq<u8>, vals: Seq<u8>, w: int)
     requires
-        1 <= w <= 8,
+        1 <= w <= 16,
         40 + 2 * w <= was.len(),
         now.len() == was.len(),
         bounded(was, vals, w),
@@ -328,7 +336,7 @@ proof fn lemma_bounded_kept(was: Seq<u8>, now: Seq<u8>, vals: Seq<u8>, w: int)
 /// keeps each value its bitmap marks between them.
 proof fn lemma_bounded_set(was: Seq<u8>, now: Seq<u8>, old_vals: Seq<u8>, vals: Seq<u8>, w: int, x: int, v: Seq<u8>)
     requires
-        1 <= w <= 8,
+        1 <= w <= 16,
         0 <= x < 256,
         bounded(was, old_vals, w),
         forall|y: int| 0 <= y < 256 ==> #[trigger] bit_in(now, y) == (y == x || bit_in(was, y)),
@@ -709,7 +717,7 @@ impl Columns {
             old(self).wf(old(store)),
             old(store).spare() >= 2,
             old(self).width_of(column as int) == 0,
-            1 <= width <= 8,
+            1 <= width <= 16,
         ensures
             aside_kept(final(store), old(store)),
             final(store).spare() + 2 >= old(store).spare(),
@@ -778,7 +786,7 @@ impl Columns {
                 assert(self.cell(c, 2) == before.cell(c, 2));
             }
             assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.cell(c, 0) == before.cell(c, 0)
-                || (before.cell(c, 0) == 0 && self.cell(c, 0) <= 8) by {
+                || (before.cell(c, 0) == 0 && self.cell(c, 0) <= 16) by {
                 assert(self.cell(c, 0) == if c == column { width } else { before.cell(c, 0) });
             }
             self.lemma_above(&before, store.id());
@@ -1405,7 +1413,7 @@ impl Columns {
             assert(before.body_ok(store.id(), c0, b));
             lemma_keys_apart(c0, b, c0, b);
             assert(x * w + w <= 256 * w && x * w >= 0) by (nonlinear_arith)
-                requires 0 <= x < 256, 1 <= w <= 8;
+                requires 0 <= x < 256, 1 <= w <= 16;
         }
         let at = e - e % 16;
         #[cfg(verus_keep_ghost)]
@@ -1445,7 +1453,7 @@ impl Columns {
                 } else {
                     assert(x * w + w <= y * w) by (nonlinear_arith) requires x < y, w >= 1;
                 }
-                assert(y * w + w <= 256 * w) by (nonlinear_arith) requires 0 <= y < 256, 1 <= w <= 8;
+                assert(y * w + w <= 256 * w) by (nonlinear_arith) requires 0 <= y < 256, 1 <= w <= 16;
                 assert(y * w >= 0) by (nonlinear_arith) requires 0 <= y, w >= 1;
                 lemma_written_outside(old_vals, value_at(w, x), value@, value_at(w, y), w);
             }

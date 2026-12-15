@@ -315,7 +315,7 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         self.graph.node_state(v)
     }
 
-    /// The width of `property`'s values in bytes, 1 to 8, or `None` while it is not declared.
+    /// The width of `property`'s values in bytes, 1 to 16, or `None` while it is not declared.
     #[must_use]
     pub fn column_width<V>(self, property: Property<V>) -> Option<u8> {
         self.graph.column_width(property.column())
@@ -636,7 +636,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         self.graph.delete_step(v, budget)
     }
 
-    /// Declares `property` with values `width` bytes wide, 1 to 8 (none until declared), as raw
+    /// Declares `property` with values `width` bytes wide, 1 to 16 (none until declared), as raw
     /// bytes; declaring it again with the same width does nothing, and leaves its kind.
     ///
     /// # Errors

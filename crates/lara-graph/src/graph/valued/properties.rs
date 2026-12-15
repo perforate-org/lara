@@ -11,7 +11,7 @@ use crate::edge::{NodeId, ValueKind};
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::node::NodeState;
-use crate::node::columns::Column;
+use crate::node::columns::{Column, MAX_COLUMN_WIDTH};
 use crate::node::label::NodeLabel;
 use crate::store::memory::Memory;
 use crate::store::spell;
@@ -63,7 +63,7 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// [`Error::UnknownNode`] when `v` is not a node, [`Error::WrongWidth`] when `V` is wider
-    /// than 8 bytes or values of another width were written under `property`,
+    /// than 16 bytes or values of another width were written under `property`,
     /// [`Error::WrongKind`] when values as wide and of another kind were, [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
     #[expect(
         clippy::needless_pass_by_value,
@@ -200,7 +200,7 @@ impl<M: Memory> Graph<M> {
     ///
     /// # Errors
     ///
-    /// [`Error::WrongWidth`] when `V` is wider than 8 bytes or `property` is declared with
+    /// [`Error::WrongWidth`] when `V` is wider than 16 bytes or `property` is declared with
     /// another width, [`Error::WrongKind`] when it is declared as wide with another kind,
     /// [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
     pub fn declare_property<V: Value>(&mut self, property: Property<V>) -> Result<(), Error> {
@@ -247,11 +247,11 @@ impl<M: Memory> Graph<M> {
     }
 }
 
-/// The width of `V`'s bytes as a property keeps them, 1 to 8.
+/// The width of `V`'s bytes as a property keeps them, 1 to 16.
 fn sortable_width<V: Value>() -> Result<u8, Error> {
     u8::try_from(V::Bytes::default().as_ref().len())
         .ok()
-        .filter(|width| (1..=8).contains(width))
+        .filter(|width| (1..=MAX_COLUMN_WIDTH).contains(width))
         .ok_or(Error::WrongWidth)
 }
 

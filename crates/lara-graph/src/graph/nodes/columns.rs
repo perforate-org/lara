@@ -242,7 +242,7 @@ impl<M: Memory> Graph<M> {
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(w <= 8);
+                assert(w <= 16);
             }
             Some(w)
         }
@@ -432,12 +432,12 @@ impl<M: Memory> Graph<M> {
         proof_with!(Tracked(log), Tracked(values));
         let r = self
             .columns
-            .visit(&self.store, column.id(), from, (0, u64::MAX), &mut f);
+            .visit(&self.store, column.id(), from, (0, u128::MAX), &mut f);
         #[cfg(verus_keep_ghost)]
         proof! {
             let c = column.number() as int;
             self.columns.lemma_whole(&self.store, c);
-            let a = |n: int| self.columns.holds_in(c, n, 0, u64::MAX as int);
+            let a = |n: int| self.columns.holds_in(c, n, 0, u128::MAX as int);
             let b = |n: int| n < 0x1_0000_0000 && self.value_of(NodeId::numbered(n as u32), column) is Some;
             assert forall|n: int| from <= n < 0x1_0000_0000 implies #[trigger] a(n) == b(n) by {
                 NodeId::lemma_number(n as u32);

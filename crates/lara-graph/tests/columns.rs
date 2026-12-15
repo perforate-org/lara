@@ -203,7 +203,7 @@ fn columns_refuse_what_they_do_not_hold() {
         Err(Error::WrongWidth)
     );
     assert_eq!(
-        LowLevelMut::new(&mut graph).declare_column(c, 9),
+        LowLevelMut::new(&mut graph).declare_column(c, 17),
         Err(Error::WrongWidth)
     );
     LowLevelMut::new(&mut graph).declare_column(c, 2).unwrap();

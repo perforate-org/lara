@@ -12,7 +12,7 @@ the edges are sorted, a node's edges to a range of nodes are read as one range, 
 Every edge is kept at both ends, so a node's in-edges read as fast as its out-edges. Edges are
 directed or undirected, carry an `EdgeLabel` and, if the label has a value type, a fixed-width
 value; parallel edges are a multiset. Nodes carry any set of `NodeLabel`s, and a `Property`
-keeps a value of up to 8 bytes per node, read by node or by range of values.
+keeps a value of up to 16 bytes per node, read by node or by range of values.
 
 **Status**: 0.1, not yet on crates.io, and not yet used in production. The persistent layout is
 settled, but may still change before a release; see [Persistent layout](#persistent-layout).

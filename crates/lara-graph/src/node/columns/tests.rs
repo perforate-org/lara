@@ -12,7 +12,7 @@ fn listed(
     columns: &Columns,
     store: &Store<HeapMemory>,
     column: u16,
-    bounds: (u64, u64),
+    bounds: (u128, u128),
 ) -> Vec<(u64, u32)> {
     let mut out = Vec::new();
     let _: Option<()> = columns.visit(store, column, 0, bounds, &mut |n: NodeId, v: &[u8]| {
@@ -57,14 +57,17 @@ fn node_ids_up_to_2_pow_32_find_their_tables_through_the_top_page() {
     }
     assert!(!columns.read(&store, 3, first + 1, &mut out));
     let all: Vec<(u64, u32)> = nodes.iter().copied().zip(0..).collect();
-    assert_eq!(listed(&columns, &store, 3, (0, u64::MAX)), all);
+    assert_eq!(listed(&columns, &store, 3, (0, u128::MAX)), all);
     assert_eq!(listed(&columns, &store, 3, (2, 4)), all[2..5]);
-    assert_eq!(listed(&columns, &store, 4, (0, u64::MAX)), [(first + 1, 9)]);
+    assert_eq!(
+        listed(&columns, &store, 4, (0, u128::MAX)),
+        [(first + 1, 9)]
+    );
     assert!(columns.clear(&mut store, 3, first));
     assert!(columns.clear(&mut store, 3, 0x1_0000_0000 - 1));
     assert!(!columns.clear(&mut store, 3, 0x1_0000_0000 - 1));
     assert_eq!(
-        listed(&columns, &store, 3, (0, u64::MAX)),
+        listed(&columns, &store, 3, (0, u128::MAX)),
         [all[0], all[1], all[3], all[4]]
     );
 }
