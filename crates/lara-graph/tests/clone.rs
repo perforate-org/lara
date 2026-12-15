@@ -45,7 +45,12 @@ fn sample() -> (Graph, Vec<NodeId>) {
 /// What a caller reads of `graph`.
 fn seen(graph: &Graph, nodes: &[NodeId]) -> Vec<String> {
     let mut out = vec![
-        format!("{} nodes, {} edges", graph.node_count(), graph.edge_count()),
+        format!(
+            "{} nodes, {} live, {} edges",
+            graph.node_count(),
+            graph.live_node_count(),
+            graph.edge_count()
+        ),
         format!("{:?}", graph.nodes_with_label(PERSON).collect::<Vec<_>>()),
         format!(
             "{:?}",

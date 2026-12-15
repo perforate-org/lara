@@ -10,6 +10,8 @@ use crate::edge::{Direction, Label, NodeId};
 use crate::error::Error;
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
+use crate::graph::count::lemma_in_state_has;
+#[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
 use crate::neighbors::Neighbors;
 use crate::node::{NodeState, Progress};
@@ -133,7 +135,7 @@ impl<M: Memory> Graph<M> {
             NodeState::Deleted => Err(Error::Deleted),
             NodeState::Deleting => Ok(()),
             NodeState::Live => {
-                self.mark(v, NodeState::Deleting);
+                self.mark(v, NodeState::Live, NodeState::Deleting);
                 Ok(())
             }
         }
@@ -262,7 +264,7 @@ impl<M: Memory> Graph<M> {
         loop {
             let Some(bucket) = self.first_full(v) else {
                 self.unlabel(v);
-                self.mark(v, NodeState::Deleted);
+                self.mark(v, NodeState::Deleting, NodeState::Deleted);
                 return Ok(Progress::Done);
             };
             if left == 0 {
@@ -404,11 +406,12 @@ impl<M: Memory> Graph<M> {
         left
     }
 
-    /// Marks `v` as in `state`; deleted only once no edge has it at an end.
+    /// Marks `v`, in state `from`, as in `state`; deleted only once no edge has it at an end.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).inv(),
             v.number() < old(self).nodes(),
+            old(self).state(v) == from,
             state == NodeState::Deleted ==> old(self).bare(v),
         ensures
             final(self).spills == old(self).spills,
@@ -424,11 +427,14 @@ impl<M: Memory> Graph<M> {
             final(self).state(v) == state,
             forall|n: NodeId| n.number() < old(self).nodes() ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
     ))]
-    fn mark(&mut self, v: NodeId, state: NodeState) {
+    fn mark(&mut self, v: NodeId, from: NodeState, state: NodeState) {
+        self.stain();
         let id = u64::from(v.id());
         let at = self.store.record_at(id);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
+            let ghost were = self.census_of();
+            let ghost g0 = *self;
             let ghost s0 = self.store;
             let ghost n = v.number() as int;
             s0.lemma_record_len(n);
@@ -437,6 +443,17 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(id));
         self.store.write_record(at, MARK, &[mark]);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(g0.store == s0 && g0.state(v) == from);
+            if from != NodeState::Live {
+                lemma_in_state_has(&s0, s0.nodes(), n, from);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(were));
+        let moved = self.tally.moved(from, state);
+        self.tally = moved;
         #[cfg(verus_keep_ghost)]
         proof! {
             let heads = self.heads@;
@@ -449,7 +466,7 @@ impl<M: Memory> Graph<M> {
             lemma_store_kept(&self.store, &s0, &self.labels, heads);
             assert(mark_of(&self.store, n) == mark);
             assert(gone(&self.store, n) ==> state == NodeState::Deleted);
-            assert(old(self).edges() == half(&s0, &self.labels, heads, Direction::Outgoing));
+            assert(g0.edges() == half(&s0, &self.labels, heads, Direction::Outgoing));
             lemma_alive_marked(&self.store, &s0, &self.labels, heads, n);
             assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] word_of(&self.store, m) == word_of(&s0, m) by {
                 if m == n {
@@ -457,10 +474,15 @@ impl<M: Memory> Graph<M> {
                 }
             }
             lemma_rise_kept(&self.store, &s0, self.spills@, &self.postings);
-            assert(old(self).store == s0);
             assert forall|m: NodeId| m.number() < s0.nodes() implies #[trigger] self.labels_of(m) == old(self).labels_of(m) by {
                 assert(word_of(&self.store, m.number() as int) == word_of(&s0, m.number() as int));
+                assert(g0.labels_of(m) == old(self).labels_of(m));
             }
+            assert forall|m: NodeId| m.number() < s0.nodes() && m.number() != v.number() implies #[trigger] self.state(m) == old(self).state(m) by {
+                assert(mark_of(&self.store, m.number() as int) == mark_of(&s0, m.number() as int));
+                assert(g0.state(m) == old(self).state(m));
+            }
+            self.lemma_census_moved(&g0, n);
         }
     }
 

@@ -6,6 +6,8 @@ use crate::bucket::Head;
 use crate::bucket::{Bucket, PAGES_PER_EDGE};
 use crate::edge::{Direction, Edge, Key, Label, NodeId};
 use crate::error::{BatchError, Error};
+#[cfg(verus_keep_ghost)]
+use crate::graph::count::lemma_states_kept;
 use crate::graph::count::{Counts, link_counts};
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_insert, lemma_no_loops, lemma_pair_added, loops};
@@ -282,6 +284,7 @@ impl<M: Memory> Graph<M> {
             ts.1[k] matches Some(x) ==> x.node == at.0 && x.round == h.round
                 && self.holds_bucket(at.0, Key::of(h.label, Direction::Incoming), x.bucket),
         ensures
+            self.census_of() == before.census_of(),
             self.fit(),
             self.nodes() == before.nodes(),
             forall|l: Label| #[trigger] self.width_of(l) == before.width_of(l),
@@ -324,6 +327,7 @@ impl<M: Memory> Graph<M> {
         assert forall|n: NodeId| n.number() < before.nodes() implies #[trigger] self.state(n) == before.state(n) by {
             assert(mark_of(&self.store, n.number() as int) == mark_of(&before.store, n.number() as int));
         }
+        lemma_states_kept(&self.store, &before.store);
         // The bucket out, after the in half.
         lemma_elsewhere(&self.store, &one.store, &self.labels, (self.heads@, one.heads@), (tn, into), sn, out);
         // The buckets at hand.
@@ -577,7 +581,6 @@ impl<M: Memory> Graph<M> {
                 bucket: Some(bucket),
             });
         }
-        let tally = self.tally;
         let mut none = Vec::new();
         self.add_link(
             (source, label, target),
@@ -586,7 +589,7 @@ impl<M: Memory> Graph<M> {
             &mut none,
             Parallel::Skip,
         )?;
-        self.count_on(tally, link_counts(edge.kind(), source, target));
+        self.count_on(link_counts(edge.kind(), source, target));
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.state(source) == old(self).state(source));
@@ -702,7 +705,6 @@ impl<M: Memory> Graph<M> {
         let label = h.label;
         let into = Key::new(label, Direction::Incoming);
         let k = (target.id() % TARGETS) as usize;
-        let tally = self.tally;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost out_key = Key::of(label, Direction::Outgoing);
@@ -742,6 +744,7 @@ impl<M: Memory> Graph<M> {
         proof! {
             lemma_grown(&self.store, &s0, &self.labels, h0);
             lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
+            lemma_states_kept(&self.store, &before.store);
             if let Into::Read(to, _) = &side {
                 to.lemma_read_kept(&self.store, &s0);
             }
@@ -796,7 +799,7 @@ impl<M: Memory> Graph<M> {
             self.lemma_beside(&before, &mid, &one, h, (target, value@, bucket), (old(targets)@, targets@), k as int);
             lemma_loops_insert(before.edges(), (h.node.number(), h.label, target.number(), value@));
         }
-        self.count_on(tally, Counts::new(1, 0, 0));
+        self.count_on(Counts::new(1, 0, 0));
         Ok(bucket)
     }
 
@@ -881,6 +884,7 @@ impl<M: Memory> Graph<M> {
             value@.len() == old(self).labels.width_of(key.label_of()).size(),
             old(self).store.spare() >= 8,
         ensures
+            final(self).tally == old(self).tally,
             final(self).put_half(old(self), n, key, (ends.1.number(), value@)),
             final(self).store.spare() + 8 >= old(self).store.spare(),
             final(self).heads@[n].len() == old(self).heads@[n].len(),

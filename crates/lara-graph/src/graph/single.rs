@@ -15,6 +15,8 @@ use crate::bucket::read::picked::{lemma_picked_count, picked};
 use crate::bucket::{Bucket, Removed, Spot, Want};
 use crate::edge::{Direction, Key, Label, NodeId};
 use crate::error::Error;
+#[cfg(verus_keep_ghost)]
+use crate::graph::count::lemma_states_kept;
 use crate::graph::count::link_counts;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_remove, lemma_loops_swap, lemma_pair_removed, looped};
@@ -141,6 +143,7 @@ impl<M: Memory> Graph<M> {
                 &&& half(&self.store, &self.labels, self.heads@, Direction::Undirected) == half(&before.store, &before.labels, before.heads@, Direction::Undirected)
             },
         ensures
+            self.census_of() == before.census_of(),
             self.fit(),
             self.keeps_nodes(before),
             self.nodes() == before.nodes(),
@@ -150,6 +153,7 @@ impl<M: Memory> Graph<M> {
                 && self.undirected() == before.undirected(),
             self.recounted(before, x, change, d),
     {
+        lemma_states_kept(&self.store, &before.store);
         let s0 = before.store;
         let h0 = before.heads@;
         let u = Direction::Undirected;
@@ -501,12 +505,11 @@ impl<M: Memory> Graph<M> {
         proof! {
             NodeId::lemma_numbered(ends.0, ends.2);
         }
-        let tally = self.tally;
         let start = out.len();
         let linked = self.add_link(ends, value, direction, out, Parallel::Gather);
         match linked {
             Ok(c) => {
-                self.count_on(tally, link_counts(direction, ends.0, ends.2));
+                self.count_on(link_counts(direction, ends.0, ends.2));
                 Ok(c)
             }
             Err(e) => {
@@ -1329,7 +1332,6 @@ impl<M: Memory> Graph<M> {
         d: Direction,
     ) -> bool {
         let ((source, label, target), (was, change, want)) = (ends, edit);
-        let tally = self.tally;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = source.number() as int;
@@ -1373,7 +1375,7 @@ impl<M: Memory> Graph<M> {
                 assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
                 self.lemma_edited(old(self), x, change, d);
             }
-            self.count_off(tally, change.gone(d, (source, target)));
+            self.count_off(change.gone(d, (source, target)));
             self.tidy_end(source, Key::new(label, d), out_left);
             return true;
         }
@@ -1425,7 +1427,7 @@ impl<M: Memory> Graph<M> {
             }
             self.lemma_edited(old(self), x, change, d);
         }
-        self.count_off(tally, change.gone(d, (source, target)));
+        self.count_off(change.gone(d, (source, target)));
         self.drop_ends(ends, d, (out_left, into_left));
         true
     }
@@ -1442,6 +1444,7 @@ impl<M: Memory> Graph<M> {
             edit.0.fits(old(self).labels.width_of(key.label_of())),
             edit.0 is Remove ==> bucket.lists(&old(self).store, edit.1),
         ensures
+            final(self).tally == old(self).tally,
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
             final(self).columns == old(self).columns,

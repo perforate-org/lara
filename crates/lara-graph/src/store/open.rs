@@ -21,15 +21,15 @@ use alloc::vec;
 use vstd::prelude::*;
 
 /// The header's fields, as stored.
-type Fields = [u64; 84];
+type Fields = [u64; 86];
 
 /// [`FIELDS`] as a length.
-const FIELDS_LEN: usize = 84;
+const FIELDS_LEN: usize = 86;
 
 /// [`ROOTS`] as a length.
 const ROOTS_LEN: usize = 32;
 
-const _: () = assert!(FIELDS == 84 && ROOTS == 32);
+const _: () = assert!(FIELDS == 86 && ROOTS == 32);
 
 /// Field `field` of `fields`.
 fn get(fields: &Fields, field: u64) -> u64 {

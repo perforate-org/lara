@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::edge::Edge;
+use crate::node::Progress;
 
 /// A graph of `n` nodes, label 1 of 8-byte values.
 fn nodes(n: u32) -> Graph {
@@ -99,4 +100,68 @@ fn a_memory_changed_since_its_last_sync_is_counted_again() {
     check_count(&stale, 2);
     stale.add_edge_inner(node(2), label(0), node(0)).unwrap();
     check_count(&stale, 3);
+}
+
+/// Checks that the graph says `live` nodes are live, as reading every node's state does.
+fn check_live(g: &Graph, live: u64) {
+    assert_eq!(g.live_node_count_inner(), live);
+    let read = (0..g.node_count_inner())
+        .filter(|&n| {
+            let state = g.node_state(node(u32::try_from(n).unwrap())).unwrap();
+            state == NodeState::Live
+        })
+        .count();
+    assert_eq!(u64::try_from(read).unwrap(), live);
+}
+
+#[test]
+fn every_change_of_a_nodes_state_keeps_the_live_count() {
+    let mut g = nodes(5);
+    check_live(&g, 5);
+    g.add_edge_inner(node(0), label(0), node(1)).unwrap();
+    g.add_edge_inner(node(1), label(0), node(2)).unwrap();
+    g.begin_delete(node(1)).unwrap();
+    check_live(&g, 4);
+    g.begin_delete(node(1)).unwrap();
+    check_live(&g, 4);
+    while g.delete_step(node(1), 1).unwrap() != Progress::Done {
+        check_live(&g, 4);
+    }
+    check_live(&g, 4);
+    assert_eq!(g.node_state(node(1)).unwrap(), NodeState::Deleted);
+    g.remove_node(node(3)).unwrap();
+    g.remove_node(node(3)).unwrap_err();
+    check_live(&g, 3);
+    g.add_nodes_inner(3).unwrap();
+    g.add_node().unwrap();
+    check_live(&g, 7);
+    assert_eq!(g.node_count_inner(), 9);
+}
+
+#[test]
+fn the_live_count_goes_back_to_memory_and_is_read_again() {
+    let mut g = nodes(4);
+    g.add_edge_inner(node(0), label(0), node(1)).unwrap();
+    g.remove_node(node(2)).unwrap();
+    g.begin_delete(node(0)).unwrap();
+    let mut g = Graph::open(g.into_memory()).unwrap();
+    assert!(g.counts_known());
+    check_live(&g, 2);
+    g.sync();
+    let synced = Graph::open(g.memory().clone()).unwrap();
+    assert!(synced.counts_known());
+    check_live(&synced, 2);
+    g.remove_node(node(3)).unwrap();
+    let mut stale = Graph::open(g.memory().clone()).unwrap();
+    assert!(!stale.counts_known());
+    check_live(&stale, 1);
+    stale.recount();
+    assert!(stale.counts_known());
+    check_live(&stale, 1);
+    stale.remove_node(node(1)).unwrap();
+    check_live(&stale, 0);
+    stale.sync();
+    let last = Graph::open(stale.memory().clone()).unwrap();
+    assert!(last.counts_known());
+    check_live(&last, 0);
 }

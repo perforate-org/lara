@@ -62,7 +62,7 @@ pub(crate) const fn named(word: u64) -> Result<(), OpenError> {
 
 /// How many fields the header holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const FIELDS: u64 = 84;
+pub(crate) const FIELDS: u64 = 86;
 
 /// Bytes per page of the store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -128,12 +128,19 @@ pub(crate) mod field {
     /// The graph's undirected self-loops, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) const LOOPS: u64 = 81;
-    /// 0 when the three counts before hold, 1 once the graph changed since they were written.
+    /// 0 when the three counts before and the two of [`DELETING`] and [`DELETED`] hold, 1 once
+    /// the graph changed since they were written.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) const STALE: u64 = 82;
     /// The root page of the graph's columns, or 0 while none is declared.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) const COLUMN_ROOT: u64 = 83;
+    /// The nodes being deleted, when [`STALE`] is 0.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const DELETING: u64 = 84;
+    /// The nodes deleted, when [`STALE`] is 0.
+    #[cfg_attr(verus_keep_ghost, verus_verify)]
+    pub(crate) const DELETED: u64 = 85;
 }
 
 /// Where field `field` lies.

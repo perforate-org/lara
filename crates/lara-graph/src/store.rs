@@ -126,6 +126,7 @@ pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool 
     &&& after.aside_root() == before.aside_root()
     &&& after.column_root() == before.column_root()
     &&& after.tally_fields() == before.tally_fields()
+    &&& after.census_fields() == before.census_fields()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
@@ -160,6 +161,12 @@ impl<M> Store<M> {
             self.header.value(field::LOOPS as int),
             self.header.value(field::STALE as int),
         )
+    }
+
+    /// The graph's counts of its nodes being deleted and deleted, as the header holds them
+    /// beside the counts of its edges.
+    pub(crate) closed spec fn census_fields(&self) -> (u64, u64) {
+        (self.header.value(field::DELETING as int), self.header.value(field::DELETED as int))
     }
 
     /// Whether the graph owns the `len` bytes at `offset`.
@@ -905,6 +912,7 @@ impl<M: Memory> Store<M> {
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
             final(self).aside_root() == page,
             final(self).tally_fields() == old(self).tally_fields(),
+            final(self).census_fields() == old(self).census_fields(),
     ))]
     pub(crate) fn write_aside_root(&mut self, page: u64) {
         self.write_field(field::ASIDE_ROOT, page);
@@ -937,6 +945,7 @@ impl<M: Memory> Store<M> {
             final(self).column_root() == page,
             final(self).aside_root() == old(self).aside_root(),
             final(self).tally_fields() == old(self).tally_fields(),
+            final(self).census_fields() == old(self).census_fields(),
     ))]
     pub(crate) fn write_column_root(&mut self, page: u64) {
         self.write_field(field::COLUMN_ROOT, page);
@@ -958,7 +967,8 @@ impl<M: Memory> Store<M> {
         )
     }
 
-    /// Writes the graph's counts of its edges, `fields` as `tally_fields` has them.
+    /// Writes the graph's counts: `fields` of its edges as `tally_fields` has them, and `nodes`
+    /// of its nodes being deleted and deleted.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).wf(),
@@ -973,12 +983,29 @@ impl<M: Memory> Store<M> {
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
             final(self).aside_root() == old(self).aside_root(),
             final(self).tally_fields() == fields,
+            final(self).census_fields() == nodes,
     ))]
-    pub(crate) fn write_tally(&mut self, fields: (u64, u64, u64, u64)) {
+    pub(crate) fn write_tally(&mut self, fields: (u64, u64, u64, u64), nodes: (u64, u64)) {
         self.write_field(field::DIRECTED, fields.0);
         self.write_field(field::ENDS, fields.1);
         self.write_field(field::LOOPS, fields.2);
         self.write_field(field::STALE, fields.3);
+        self.write_field(field::DELETING, nodes.0);
+        self.write_field(field::DELETED, nodes.1);
+    }
+
+    /// The graph's counts of its nodes being deleted and deleted, as the header holds them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            r == self.census_fields(),
+    ))]
+    pub(crate) fn read_census(&self) -> (u64, u64) {
+        (
+            self.header.get(&self.bytes, field::DELETING),
+            self.header.get(&self.bytes, field::DELETED),
+        )
     }
 
     /// Marks the counts of the graph's edges the header holds as no longer holding.
@@ -996,6 +1023,7 @@ impl<M: Memory> Store<M> {
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
             final(self).aside_root() == old(self).aside_root(),
             final(self).tally_fields().3 == 1,
+            final(self).census_fields() == old(self).census_fields(),
     ))]
     pub(crate) fn mark_stale(&mut self) {
         self.write_field(field::STALE, 1);
