@@ -119,8 +119,8 @@ impl<M: Memory> Graph<M> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
-    /// Declares `column` with values `width` bytes wide, 1 to [`MAX_COLUMN_WIDTH`]; declaring it
-    /// again as wide changes nothing.
+    /// Declares `column` with values `width` bytes wide, 1 to [`MAX_COLUMN_WIDTH`], and of
+    /// `kind`. A column declared keeps its kind: declaring it again as wide changes nothing.
     ///
     /// # Errors
     ///
@@ -128,28 +128,6 @@ impl<M: Memory> Graph<M> {
     /// [`Error::ColumnWidthConflict`] when the column has another width,
     /// [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for its
     /// pages. Nothing changes then.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            final(self).same_but_columns(old(self)),
-            forall|c: Column, n: NodeId| #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
-            forall|c: Column| c != column ==> #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
-            r is Ok ==> final(self).column_width_of(column) == width,
-            r is Err ==> final(self).column_width_of(column) == old(self).column_width_of(column),
-            width == 0 || width > MAX_COLUMN_WIDTH ==> r == Err::<(), Error>(Error::WrongWidth),
-    ))]
-    pub(crate) fn declare_column(&mut self, column: Column, width: u8) -> Result<(), Error> {
-        self.declare_column_kind(column, width, ValueKind::RawBytes)
-    }
-
-    /// Declares `column` as [`Self::declare_column`] does, with values of `kind`. A column
-    /// declared keeps its kind: declaring it again as wide changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::declare_column`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),

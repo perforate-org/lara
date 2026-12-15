@@ -11,6 +11,7 @@ use crate::edge::{NodeId, ValueKind};
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::node::NodeState;
+use crate::node::columns::Column;
 use crate::node::label::NodeLabel;
 use crate::store::memory::Memory;
 use crate::store::spell;
@@ -208,6 +209,12 @@ impl<M: Memory> Graph<M> {
             Some(width) => self.declare_column_kind(property.column(), width, V::KIND),
             None => Ok(()),
         }
+    }
+
+    /// Declares `column` with values `width` bytes wide, as raw bytes:
+    /// [`Self::declare_column_kind`], which leaves the kind of a column already declared.
+    pub(crate) fn declare_column(&mut self, column: Column, width: u8) -> Result<(), Error> {
+        self.declare_column_kind(column, width, ValueKind::RawBytes)
     }
 
     /// Checks that `v` is a node and that `property` holds values of `V`'s width and kind:
