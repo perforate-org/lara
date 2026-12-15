@@ -22,10 +22,8 @@ out-edges. Edges are directed or undirected, carry an `EdgeLabel` and, if the la
 type, a fixed-width value. Parallel edges are a multiset. Nodes carry any set of `NodeLabel`s, each label lists
 its nodes, and a `Property` keeps a value of up to 8 bytes per node, read by node or by range.
 
-The store, the buckets and the graph's operations are checked by Verus (`just verus`): every
-node's buckets stay well formed and apart, the out-buckets hold the same multiset of edges as the
-in-buckets, every write changes that multiset as it says, and every read hands out exactly a
-node's edges of a label. The proofs trust only the memory to keep the `Memory` trait's contract.
+The store, the buckets and the graph's operations are checked by Verus; see
+[What is proved](#what-is-proved).
 
 ## Use
 
@@ -133,6 +131,33 @@ faster than adding the same edges one by one. Batches of edges with values are i
 `remove_node` deletes a node and its edges. For a node too large to delete in one call,
 `LowLevelMut::begin_delete` marks it (it takes no new edges) and `LowLevelMut::delete_step`
 removes a bounded number of its edges per call until it is deleted.
+
+## What is proved
+
+Verus (`just verus`) checks the following, trusting only that the memory keeps the `Memory`
+trait's contract:
+
+- the store and its allocator hand out each byte once, and every node's buckets, in each of
+  their forms, stay well formed and apart;
+- the out-buckets hold the same multiset of edges as the in-buckets, and every write changes that
+  multiset as it says;
+- every read hands out exactly a node's edges of a label, in order;
+- `bulk_load` puts its edges in order and keeps every one;
+- values are spelled into bytes that sort as the values do (integers, floats in `total_cmp`
+  order, `bool`).
+
+Kani (`just kani`) checks that decoding a bucket's head and checking a store's header are total.
+
+Outside the proofs, by design:
+
+- The memories themselves (heap, file, mapped file, stable memory), `save` and `load`: they keep
+  the contract on the word of the platform under them. Tests cover them.
+- What a memory holds when it is opened. `Graph::open`, `Graph::load` and `Graph::init` take a
+  memory this crate wrote and nothing has changed since; they check its header, cheaply, so
+  that a memory holding something else is refused, but not every structure in it. Do not open
+  bytes from an untrusted source.
+- Thin layers over the proved operations: the typed values and properties, the petgraph views,
+  read buffers and error messages. Types and tests cover them.
 
 ## Where things are written down
 
