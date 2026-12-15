@@ -176,6 +176,28 @@ fn a_load_lays_the_buckets_of_a_node_at_once() {
     }
 }
 
+/// A node's halves are sorted by insertion when few and by counting when more: a load holds
+/// what adding the edges gives with as many as the one takes, one more, and fewer or more.
+#[test]
+fn a_load_sorts_few_halves_and_many_alike() {
+    for count in [2_u32, 47, 95, 96, 97, 98, 200] {
+        let mut rng = Rng(u64::from(count));
+        let mut edges = Vec::new();
+        for _ in 0..count {
+            let to = 1 + u32::try_from(rng.below(250)).unwrap();
+            let l = u16::try_from(rng.below(3)).unwrap();
+            edges.push(Edge::new_inner(node(0), label(l), node(to)));
+        }
+        let mut loaded = Graph::new();
+        loaded.add_nodes_inner(300).unwrap();
+        let mut added = Graph::new();
+        added.add_nodes_inner(300).unwrap();
+        loaded.bulk_load(&edges).unwrap();
+        added.add_edges(&edges).unwrap();
+        assert_eq!(contents(&loaded, 300), contents(&added, 300), "{count}");
+    }
+}
+
 #[test]
 fn a_load_that_fails_changes_nothing() {
     let (mut g, _) = nodes(4);
