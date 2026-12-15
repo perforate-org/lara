@@ -21,6 +21,11 @@ use crate::bucket::merge::{
 };
 #[cfg(verus_keep_ghost)]
 use crate::bucket::model::lemma_values_wide;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::run::lemma_sorted_run;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::search::run_ascending;
+use crate::bucket::search::search;
 use crate::bucket::{Bucket, TAIL_ROOM, Tier, array, index};
 use crate::edge::NodeId;
 use crate::store::Store;
@@ -63,6 +68,61 @@ proof fn lemma_kept_add(a: Seq<(u32, Seq<u8>)>, b: Seq<(u32, Seq<u8>)>, from: in
 {
     broadcast use vstd::seq_lib::lemma_multiset_commutative;
     broadcast use vstd::multiset::group_multiset_axioms;
+}
+
+/// The run of `count` edges at `arrays` past its first `s` is the run of the rest at `rest`,
+/// `s` targets and values on.
+proof fn lemma_run_skip<M>(store: &Store<M>, arrays: (u64, u64), rest: (u64, u64), count: int, s: int, width: int)
+    requires
+        0 <= s <= count,
+        0 <= width,
+        rest.0 == arrays.0 + 4 * s,
+        s < count ==> rest.1 == arrays.1 + width * s,
+    ensures
+        run_edges(store, rest, count - s, width) == run_edges(store, arrays, count, width).skip(s),
+{
+    let all = run_edges(store, arrays, count, width);
+    let part = run_edges(store, rest, count - s, width);
+    assert forall|k: int| 0 <= k < count - s implies #[trigger] part[k] == all.skip(s)[k] by {
+        assert(rest.0 + 4 * k == arrays.0 + 4 * (s + k));
+        assert(rest.1 + width * k == arrays.1 + width * (s + k)) by (nonlinear_arith)
+            requires rest.1 == arrays.1 + width * s;
+    }
+    assert(part =~= all.skip(s));
+}
+
+/// Edges past the first `s` of sorted edges are sorted.
+proof fn lemma_sorted_skip(edges: Seq<(u32, Seq<u8>)>, s: int)
+    requires
+        sorted(edges),
+        0 <= s <= edges.len(),
+    ensures
+        sorted(edges.skip(s)),
+{
+    assert forall|a: int, b: int| 0 <= a <= b < edges.len() - s implies #[trigger] edges.skip(s)[a].0 <= #[trigger] edges.skip(s)[b].0 by {
+        assert(edges[s + a].0 <= edges[s + b].0);
+    }
+}
+
+/// When the first `s` edges all go below `from`, the edges past them keep as many to `from` or
+/// above as all of them do.
+proof fn lemma_kept_below(edges: Seq<(u32, Seq<u8>)>, s: int, from: int)
+    requires
+        0 <= s <= edges.len(),
+        forall|k: int| 0 <= k < s ==> #[trigger] edges[k].0 < from,
+    ensures
+        forall|e: (u32, Seq<u8>)| #[trigger] kept(edges.skip(s), from, e) == kept(edges, from, e),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    assert(edges =~= edges.take(s) + edges.skip(s));
+    lemma_kept_add(edges.take(s), edges.skip(s), from);
+    assert forall|e: (u32, Seq<u8>)| #[trigger] kept(edges.take(s), from, e) == 0 by {
+        if e.0 >= from && edges.take(s).to_multiset().count(e) > 0 {
+            assert(edges.take(s).contains(e));
+            let j = choose|j: int| 0 <= j < s && edges.take(s)[j] == e;
+            assert(edges[j].0 < from);
+        }
+    }
 }
 
 /// Taking more runs adds the edges of those runs, none below `low`: each edge as often or more
@@ -152,10 +212,6 @@ impl Cursor {
             final(self).done(store, width).take(old(self).done(store, width).len() as int)
                 == old(self).done(store, width),
     ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(unused_variables, reason = "only the proofs read the store")
-    )]
     pub(super) fn pass_below<M: Memory>(&mut self, store: &Store<M>, buffer: &[u8], from: u32) {
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -172,40 +228,18 @@ impl Cursor {
         proof! {
             self.lemma_hub(store, node, width, buffer@);
         }
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            self.wf(store, node, width, buffer@),
-            self.bucket == old(self).bucket,
-            self.bucket.head_of().tier is Hub,
-            0 <= self.left(store) <= old(self).left(store),
-            old(self).floor(store) <= self.floor(store),
-            forall|e: (u32, Seq<u8>)| #[trigger] kept(self.done(store, width), from as int, e)
-                == kept(old(self).done(store, width), from as int, e),
-            old(self).done(store, width).len() <= self.done(store, width).len(),
-            self.done(store, width).take(old(self).done(store, width).len() as int)
-                == old(self).done(store, width),
-        decreases self.leaves - self.leaf,
-        ))]
-        while self.leaf < self.leaves.saturating_sub(1) {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost prev = *self;
-                let ghost ahead = Cursor { leaf: (self.leaf + 1) as u32, ..*self };
-                self.lemma_hub(store, node, width, buffer@);
-                ahead.lemma_entry(store, node, width, buffer@);
-            }
-            let next = Entry::decode(le::slice(buffer, index(self.leaf + 1) * 12, 12));
-            if next.fence >= from {
-                break;
-            }
-            self.leaf += 1;
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                prev.lemma_passed(store, node, width, buffer@, from);
-                let ghost had = old(self).done(store, width).len() as int;
-                assert(self.done(store, width).take(had) =~= prev.done(store, width).take(had));
-            }
+        let last = self.leaves.saturating_sub(1);
+        if self.leaf >= last {
+            return;
         }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let lo = self.last_below(store, buffer, from);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_passed_to(store, node, width, buffer@, from, lo as int);
+        }
+        self.leaf = lo;
     }
 
     /// Moves a cursor through a hub past the leaves of its directory that hold edges to
@@ -370,6 +404,51 @@ impl Cursor {
     /// A cursor through a hub moved past a leaf of its directory that the next leaf's fence,
     /// below `from`, follows: still right, no further on, its floor that fence, and the edges it
     /// has handed out to `from` or above the same.
+    /// Passing every leaf from the cursor's up to leaf `to`, whose fence is below `from`, keeps
+    /// what [`Cursor::pass_below`] keeps.
+    proof fn lemma_passed_to<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, from: u32, to: int)
+        requires
+            self.wf(store, node, width, buf),
+            self.bucket.head_of().tier is Hub,
+            self.leaf <= to < self.leaves,
+            to == self.leaf || hub_fences(store, self.top())[self.pos(store) + (to - self.leaf)] < from,
+        ensures
+            ({
+                let next = Cursor { leaf: to as u32, ..self };
+                &&& next.wf(store, node, width, buf)
+                &&& 0 <= next.left(store) <= self.left(store)
+                &&& self.floor(store) <= next.floor(store)
+                &&& forall|e: (u32, Seq<u8>)| #[trigger] kept(next.done(store, width), from as int, e)
+                    == kept(self.done(store, width), from as int, e)
+                &&& self.done(store, width).len() <= next.done(store, width).len()
+                &&& next.done(store, width).take(self.done(store, width).len() as int)
+                    == self.done(store, width)
+            }),
+        decreases to - self.leaf,
+    {
+        let next = Cursor { leaf: to as u32, ..self };
+        let had = self.done(store, width).len() as int;
+        self.lemma_hub(store, node, width, buf);
+        if to == self.leaf {
+            assert(next == self);
+            assert(self.done(store, width).take(had) =~= self.done(store, width));
+        } else {
+            let pos = self.pos(store);
+            let fences = hub_fences(store, self.top());
+            let step = Cursor { leaf: (self.leaf + 1) as u32, ..self };
+            Cursor { leaf: to as u32, ..self }.lemma_entry(store, node, width, buf);
+            assert(fences[pos + 1] <= fences[pos + (to - self.leaf)]);
+            self.lemma_passed(store, node, width, buf, from);
+            assert(step.pos(store) == pos + 1);
+            assert(step.pos(store) + (to - step.leaf) == pos + (to - self.leaf));
+            step.lemma_passed_to(store, node, width, buf, from, to);
+            assert(Cursor { leaf: to as u32, ..step } == next);
+            let mid = step.done(store, width).len() as int;
+            assert(next.done(store, width).take(had) =~= next.done(store, width).take(mid).take(had));
+            assert(step.done(store, width).take(had) =~= self.done(store, width));
+        }
+    }
+
     proof fn lemma_passed<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, from: u32)
         requires
             self.wf(store, node, width, buf),
@@ -716,16 +795,70 @@ fn visit_array<M: Memory, B>(
         buffer.resize(BUFFER, 0);
     }
     let values_at = array::values_of(class, at, width);
-    read_run(store, (at, values_at), n, Values::Read(width), buffer);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost arrays = arrays_of(bucket.head_of(), w);
+        lemma_sorted_run(store, arrays, n as int, w);
+        assert(arrays == (at, values_at));
+    }
+    let skip = if sizes.1 == 0 {
+        0
+    } else {
+        search(store, at, u32::from(count), sizes.1 - 1)
+    };
+    let s = index(skip);
+    let left = n - s;
+    let values_from = if skip < u32::from(count) {
+        array::value_at(class, at, skip, width)
+    } else {
+        values_at
+    };
+    let rest = (at + u64::from(skip) * 4, values_from);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost part = edges.skip(s as int);
+        assert(edges == run_edges(store, arrays, n as int, w));
+        assert forall|k: int| 0 <= k < s implies #[trigger] edges[k].0 < sizes.1 by {
+            assert(edges[k].0 == word_of(store, at + 4 * k));
+        }
+        lemma_run_skip(store, arrays, rest, n as int, s as int, w);
+        assert(w * left <= w * n) by (nonlinear_arith)
+            requires 0 <= w, 0 <= left <= n;
+        assert(w * s + w * left == w * n) by (nonlinear_arith)
+            requires left == n - s;
+        assert(store.owns(rest.0 as int, 4 * left)) by {
+            assert forall|a: nat| rest.0 <= a < rest.0 + 4 * left implies #[trigger] store.owned().dom().contains(a) by {
+                assert(at <= a < at + 4 * n);
+            }
+        }
+        if w > 0 && left > 0 {
+            assert(store.owns(rest.1 as int, w * left)) by {
+                assert forall|a: nat| rest.1 <= a < rest.1 + w * left implies #[trigger] store.owned().dom().contains(a) by {
+                    assert(values_at <= a < values_at + w * n);
+                }
+            }
+        }
+    }
+    read_run(store, rest, left, Values::Read(width), buffer);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_run_read(store, buffer@, arrays_of(bucket.head_of(), w), values_at, n as int, w, Values::Read(width));
-        assert(VALUES + width * n <= BUFFER);
-        lemma_whole_chunk(buffer@, edges, Values::Read(width));
+        lemma_run_read(store, buffer@, rest, rest.1, left as int, w, Values::Read(width));
+        assert(VALUES + width * left <= BUFFER);
+        lemma_sorted_skip(edges, s as int);
+        lemma_whole_chunk(buffer@, part, Values::Read(width));
+        lemma_kept_below(edges, s as int, sizes.1 as int);
     }
     #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(edges), Ghost((0, u32::MAX as int)), Tracked(log));
-    let r = emit_chunk(buffer.as_slice(), Chunk { len: n, sorted: n }, sizes, f);
+    proof_with!(Ghost(part), Ghost((0, u32::MAX as int)), Tracked(log));
+    let r = emit_chunk(
+        buffer.as_slice(),
+        Chunk {
+            len: left,
+            sorted: left,
+        },
+        sizes,
+        f,
+    );
     #[cfg(verus_keep_ghost)]
     proof! {
         bucket.lemma_model(store, node, model);
@@ -1315,6 +1448,9 @@ fn merge_run<B>(
         assert(arranged(part, after) =~= done + these);
         assert(indices(0, i as int) + indices(i as int, end as int) =~= indices(0, end as int));
         assert(after.to_multiset() =~= indices(0, end as int).to_multiset().add(named(tail@, j as int).to_multiset()));
+        assert(key_of(words@, end - 1) == part[end - 1].0);
+        assert(key_of(words@, end - 1) <= bounds.1);
+        assert forall|p: int| 0 <= p < log@.len() implies sizes.1 <= #[trigger] log@[p].0 <= bounds.1 by {}
     }
     let r = if let Some(stop) = flow {
         #[cfg(verus_keep_ghost)]
