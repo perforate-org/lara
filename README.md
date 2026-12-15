@@ -94,6 +94,12 @@ The [examples](examples) run from the repository's top with `cargo run --example
 
 - [`people`](examples/people.rs): labels, properties and common neighbours;
 - [`roads`](examples/roads.rs): edge values and petgraph's shortest paths;
+- [`persist`](examples/persist.rs): keeping a graph in a file with `save`/`load`, `open_file` or
+  `MmapMemory`, and what each promises after a crash;
+- [`timeline`](examples/timeline.rs): nodes added in time order, so that `neighbors_in_range` and
+  `edges_in_range` read only the edges to a span of time;
+- [`bulk`](examples/bulk.rs): building a large graph with `Graph::from_edges` and reading many
+  nodes per call with `neighbors_each` (run it with `--release`);
 - [`icp`](examples/icp.rs): an Internet Computer canister that keeps a graph in stable memory
   across upgrades. It is built rather than run:
   `cargo build --example icp --target wasm32-unknown-unknown`.
