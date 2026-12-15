@@ -138,6 +138,10 @@ pub(in crate::bucket) enum Tier {
     Hub { count: u32, directory: u64 },
 }
 
+/// Bytes a prefetch brings in: a cache line of the common processors.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const LINE: u64 = 64;
+
 /// Buffers a write moves bytes through: a bucket's array or a leaf, targets and values.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Scratch {
@@ -214,6 +218,27 @@ pub(crate) struct Bucket {
     /// Where the head is.
     place: Place,
     head: Head,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Bucket {
+    /// Hints the memory at what an insert here reads first: the front of an array's targets and
+    /// their end, or a hub's directory. The two ends of an edge are apart in memory, and hinted
+    /// together they are fetched together, where reading one after the other waits for each.
+    #[inline]
+    pub(crate) fn hint<M: Memory>(&self, store: &Store<M>) {
+        match self.head.tier {
+            Tier::Array { at, count, .. } => {
+                let _front = store.prefetch(at);
+                let _next = store.prefetch(at.wrapping_add(LINE));
+                let _end = store.prefetch(at.wrapping_add(u64::from(count) * 4));
+            }
+            Tier::Hub { directory, .. } => {
+                let _top = store.prefetch(directory);
+            }
+            Tier::Inline { .. } => {}
+        }
+    }
 }
 
 /// Which edges a search finds: any to the target, or only one carrying a value too.
