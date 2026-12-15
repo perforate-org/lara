@@ -102,7 +102,6 @@ broadcast use crate::bucket::lemma_fitted;
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
-        final(store).area() == old(store).area(),
         final(store).spare() == old(store).spare(),
         final(store).nodes() == old(store).nodes(),
         forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
@@ -515,7 +514,6 @@ pub(super) fn lay_small<const S: usize, const D: usize, const P: usize, const Q:
             } else {
                 &&& final(store).wf()
                 &&& final(store).id() == old(store).id()
-                &&& final(store).area() == old(store).area()
                 &&& final(store).nodes() == old(store).nodes()
                 &&& final(store).spare() + 1 >= old(store).spare()
                 &&& forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i)
@@ -1072,7 +1070,6 @@ pub(super) fn read_lanes<M: Memory>(store: &Store<M>, at: u64, buf: &mut [u8], l
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
-        final(store).area() == old(store).area(),
         final(store).spare() == old(store).spare(),
         final(store).nodes() == old(store).nodes(),
         forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
@@ -1091,7 +1088,6 @@ pub(super) fn write_lanes<M: Memory>(store: &mut Store<M>, at: u64, buf: &[u8], 
             n == buf@.len(),
             store.wf(),
             store.id() == old(store).id(),
-            store.area() == old(store).area(),
             store.spare() == old(store).spare(),
             store.nodes() == old(store).nodes(),
             forall|i: int| #[trigger] store.spec_record_at(i) == old(store).spec_record_at(i),

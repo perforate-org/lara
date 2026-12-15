@@ -23,10 +23,9 @@ pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_
 use claims::Claims;
 #[cfg(verus_keep_ghost)]
 use header::FIELDS;
-use header::GRAPH_AREA;
 use header::Header;
-pub(crate) use header::PAGE;
 use header::field;
+pub(crate) use header::{GRAPH_AREA, PAGE};
 pub(crate) use header::{LABEL_LIST, LABEL_LIST_LEN};
 #[cfg(verus_keep_ghost)]
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
@@ -116,13 +115,20 @@ impl Saved {
     }
 }
 
-/// `after` is `before` as the graph sees it: the same bytes, records and graph area.
+/// `area` is the token of the graph's area of a store of authority `id`: the second half of
+/// page 0, which the graph's label table fills.
+pub(crate) open spec fn is_area(area: Span, id: Loc) -> bool {
+    &&& area.id() == id
+    &&& area.start() == GRAPH_AREA
+    &&& area.bytes().len() == PAGE - GRAPH_AREA
+}
+
+/// `after` is `before` as the graph sees it: the same bytes and records.
 pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.id() == before.id()
     &&& after.spare() >= before.spare()
     &&& after.nodes() == before.nodes()
     &&& after.owned() == before.owned()
-    &&& after.area() == before.area()
     &&& after.aside_root() == before.aside_root()
     &&& after.column_root() == before.column_root()
     &&& after.tally_fields() == before.tally_fields()
@@ -231,21 +237,6 @@ impl<M> Store<M> {
         self.nodes.lemma_most(&self.header);
     }
 
-    /// What the graph's area of the header page holds.
-    pub(crate) closed spec fn area(&self) -> Seq<u8> {
-        self.header.area()
-    }
-
-    /// The graph's area is the header page's second half.
-    pub(crate) proof fn lemma_area_len(&self)
-        requires
-            self.wf(),
-        ensures
-            self.area().len() == PAGE - GRAPH_AREA,
-    {
-        self.header.lemma_area_len();
-    }
-
     /// The authority of the store's memory: every token it hands out is a piece of it.
     pub(crate) closed spec fn id(&self) -> Loc {
         self.header.id()
@@ -268,54 +259,72 @@ impl<M: Memory> Store<M> {
     ///
     /// [`Error::OutOfMemory`] when an empty memory cannot grow, [`Error::AddressSpaceExhausted`]
     /// when the memory holds more bytes than page ids reach.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> area: Tracked<Span>
         ensures
-            r matches Ok(store) ==> store.wf() && store.nodes() == 0,
+            r matches Ok(store) ==> store.wf() && store.nodes() == 0 && is_area(area@, store.id()),
     ))]
     pub(crate) fn format(memory: M) -> Result<Self, Error> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
         let mut bytes = Bytes::new(memory);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked mut out = whole.empty();
+        }
         let mut contents = Contents::Unknown;
+        let mut refused = None;
         if bytes.len() == 0 {
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(more)))]
             let grown = bytes.grow(1);
             if let Err(failed) = grown {
-                return Err(Error::OutOfMemory(failed));
+                refused = Some(Error::OutOfMemory(failed));
+            } else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let tracked old = span::take(&mut whole);
+                    whole = old.join(more);
+                    assert(whole.bytes() =~= more.bytes());
+                }
+                contents = Contents::Zeros;
             }
+        }
+        if refused.is_none() && bytes.len() > MAX_PAGES * PAGE {
+            refused = Some(Error::AddressSpaceExhausted);
+        }
+        let made = if let Some(error) = refused {
+            Err(error)
+        } else {
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(whole) => Tracked(area)))]
+            let store = Self::lay(bytes, contents);
             #[cfg(verus_keep_ghost)]
             proof! {
-                let tracked old = span::take(&mut whole);
-                whole = old.join(more);
-                assert(whole.bytes() =~= more.bytes());
+                out = area;
             }
-            contents = Contents::Zeros;
-        }
-        if bytes.len() > MAX_PAGES * PAGE {
-            return Err(Error::AddressSpaceExhausted);
-        }
+            Ok(store)
+        };
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(whole));
-        let store = Self::lay(bytes, contents);
-        Ok(store)
+        proof_with!(|= Tracked(out));
+        made
     }
 
     /// Formats the one page of the memory `memory` holds as an empty store.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> area: Tracked<Span>
         requires
             view(&memory) == Seq::new(MEMORY_PAGE as nat, |_i: int| 0u8),
         ensures
-            r.wf() && r.nodes() == 0,
+            r.wf() && r.nodes() == 0 && is_area(area@, r.id()),
     ))]
     pub(crate) fn format_page(memory: M) -> Self {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
         let bytes = Bytes::new(memory);
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(whole) => Tracked(area)))]
+        let store = Self::lay(bytes, Contents::Zeros);
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(whole));
-        Self::lay(bytes, Contents::Zeros)
+        proof_with!(|= Tracked(area));
+        store
     }
 
     /// Lays an empty store over `bytes`, which `whole` covers.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(whole): Tracked<Span>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(whole): Tracked<Span> -> area: Tracked<Span>
         requires
             bytes.wf(),
             whole.id() == bytes.id(),
@@ -326,12 +335,8 @@ impl<M: Memory> Store<M> {
             bytes.backed() <= MAX_PAGES * PAGE,
             contents is Zeros ==> forall|k: int| 0 <= k < whole.bytes().len() ==> #[trigger] whole.bytes()[k] == 0,
         ensures
-            r.wf() && r.nodes() == 0,
+            r.wf() && r.nodes() == 0 && is_area(area@, r.id()),
     ))]
-    #[expect(
-        clippy::let_and_return,
-        reason = "`proof_with!` gives a struct's tracked fields only to a `let`"
-    )]
     fn lay(mut bytes: Bytes<M>, contents: Contents) -> Self {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -341,6 +346,7 @@ impl<M: Memory> Store<M> {
             assert forall|k: int| contents is Zeros && 0 <= k < rest.bytes().len() implies #[trigger] rest.bytes()[k] == 0 by {
                 assert(rest.bytes()[k] == whole.bytes()[k + PAGE]);
             }
+            let tracked (first, area) = first.split(GRAPH_AREA as nat);
             let tracked nothing = first.empty();
             let tracked (_, _, graph) = nothing.into_parts();
         }
@@ -369,6 +375,8 @@ impl<M: Memory> Store<M> {
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             graph: erased!(Tracked),
         };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(area));
         store
     }
 
@@ -471,6 +479,10 @@ impl<M: Memory> Store<M> {
         let claimed = claims.claim(0, PAGE);
         if !claimed {
             return Err(OpenError::NotAGraph);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked (first, _) = first.split(GRAPH_AREA as nat);
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let header = Header::adopt();
@@ -579,7 +591,6 @@ impl<M: Memory> Store<M> {
             final(self).id() == old(self).id(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
-            final(self).area() == old(self).area(),
             forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
     ))]
@@ -609,7 +620,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() + 1 >= old(self).spare(),
             r >= PAGE,
             r % 16 == 0,
@@ -657,7 +667,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() >= old(self).spare(),
             final(self).owned() == old(self).owned().remove_keys(range(offset as nat, size_of(class.id()))),
             final(self).nodes() == old(self).nodes(),
@@ -701,7 +710,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() + 1 >= old(self).spare(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
@@ -748,7 +756,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() >= old(self).spare(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
@@ -821,7 +828,6 @@ impl<M: Memory> Store<M> {
             final(self).spare() == old(self).spare(),
             final(self).nodes() == old(self).nodes(),
             final(self).owned() == old(self).owned(),
-            final(self).area() == old(self).area(),
             final(self).record_bytes(id as int) == written(old(self).record_bytes(id as int), from as int, data@),
             forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() && i != id ==> #[trigger] final(self).record_bytes(i)
@@ -831,59 +837,6 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(self.header), Ghost(id));
         self.nodes.write_record(&mut self.bytes, at, from, data);
-    }
-
-    /// Fills `buf` with the graph's area of the header page from byte `from` of it on.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires
-            self.wf(),
-            from + old(buf)@.len() <= PAGE - GRAPH_AREA,
-        ensures
-            final(buf)@ == self.area().subrange(from as int, from + old(buf)@.len()),
-    ))]
-    pub(crate) fn read_area(&self, from: u64, buf: &mut [u8]) {
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.header.page()));
-        self.bytes.read(GRAPH_AREA + from, buf);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(buf@ =~= self.area().subrange(from as int, from + buf@.len()));
-        }
-    }
-
-    /// Writes `data` into the graph's area of the header page from byte `from` of it on.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires
-            old(self).wf(),
-            from + data@.len() <= PAGE - GRAPH_AREA,
-        ensures
-            final(self).wf(),
-            final(self).id() == old(self).id(),
-            final(self).spare() == old(self).spare(),
-            final(self).nodes() == old(self).nodes(),
-            final(self).owned() == old(self).owned(),
-            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
-            forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
-            final(self).area() == written(old(self).area(), from as int, data@),
-    ))]
-    pub(crate) fn write_area(&mut self, from: u64, data: &[u8]) {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost before = self.header;
-            let ghost before_bytes = self.bytes;
-            let tracked mut page = self.header.lend();
-            let ghost was = page;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&mut page));
-        self.bytes.write(GRAPH_AREA + from, data);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            self.header.restore(before, was, page, from as int, data@);
-            self.pages.lemma_keeps(&before, &self.header, &before_bytes, &self.bytes);
-            self.nodes.lemma_keeps(&before, &self.header);
-            self.slabs.lemma_keeps(&before, &self.header);
-        }
     }
 
     /// The page the graph holds aside to find its others from, or 0 when none is.
@@ -904,7 +857,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() == old(self).spare(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
@@ -936,7 +888,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() == old(self).spare(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
@@ -975,7 +926,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() == old(self).spare(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
@@ -1015,7 +965,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() == old(self).spare(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
@@ -1038,7 +987,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() == old(self).spare(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
@@ -1074,7 +1022,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() + 1 == old(self).spare(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
@@ -1129,7 +1076,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() == old(self).spare(),
             final(self).owned() == old(self).owned(),
             final(self).nodes() == old(self).nodes(),
@@ -1198,7 +1144,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).spare() == old(self).spare(),
             final(self).owned() == placed_map(old(self).owned(), offset as int, data@),
             final(self).nodes() == old(self).nodes(),
@@ -1231,7 +1176,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).owned() == old(self).owned(),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
@@ -1277,7 +1221,6 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
-            final(self).area() == old(self).area(),
             final(self).owned() == old(self).owned(),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| 0 <= i < old(self).nodes() ==> #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
@@ -1310,7 +1253,6 @@ impl<M: Memory> Store<M> {
             invariant
                 self.wf(),
                 self.id() == old(self).id(),
-                self.area() == old(self).area(),
                 self.owned() == old(self).owned(),
                 first == old(self).nodes(),
                 left <= count,

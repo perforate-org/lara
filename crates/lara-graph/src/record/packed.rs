@@ -1082,7 +1082,6 @@ proof fn lemma_spliced_same(now: Seq<u8>, to: Seq<u8>, was: Seq<u8>, count: int,
 pub(super) open spec fn only_bytes<M>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
-    &&& after.area() == before.area()
     &&& after.spare() == before.spare()
     &&& after.nodes() == before.nodes()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)

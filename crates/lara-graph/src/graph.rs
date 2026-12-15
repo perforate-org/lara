@@ -27,7 +27,7 @@ use crate::store::memory::Durable;
 use crate::store::memory::FileMemory;
 use crate::store::memory::{HeapMemory, Memory, Prefetch};
 #[cfg(verus_keep_ghost)]
-use crate::store::{Saved, Span, view};
+use crate::store::{Saved, Span, is_area, view};
 use crate::store::{Store, one_page};
 use alloc::vec::Vec;
 use count::{Counts, Mark, Tally, link_counts};
@@ -169,7 +169,7 @@ impl<M> Kept<M> {
         &&& self.saved.holds(view(memory))
         &&& self.saved.was(&self.store)
         &&& whole(&self.store, &self.labels, self.heads)
-        &&& self.labels.stored_in(&self.store)
+        &&& self.labels.at(self.store.id())
         &&& self.tokens == self.labels.tokens()
         &&& labels_rise(&self.store, self.spills)
         &&& indexed(&self.store, self.spills, &self.postings)
@@ -520,7 +520,10 @@ impl Graph {
     ))]
     #[must_use]
     pub fn new() -> Self {
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(area)))]
         let store = Store::format_page(one_page());
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(area));
         Self::formatted(store)
     }
 }
@@ -683,10 +686,6 @@ impl<M: Memory> Graph<M> {
         proof_with!(Tracked(saved), Ghost(before));
         let store = Store::open(memory)?;
         #[cfg(verus_keep_ghost)]
-        proof! {
-            was.lemma_stored(&store, &before);
-        }
-        #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(tokens), Ghost(was));
         let labels = Labels::load(&store);
         #[cfg(verus_keep_ghost)]
@@ -819,12 +818,8 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             let ghost s0 = store;
         }
-        labels.save(&mut store);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            lemma_store_kept(&store, &s0, &labels, heads@);
-            lemma_alive_same((&store, &labels, heads@), (&s0, &labels, heads@));
-            lemma_rise_same(&store, &s0, spills@, &postings);
             let ghost st = store;
         }
         #[cfg(verus_keep_ghost)]
@@ -835,7 +830,6 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             lemma_room(&store, &st, &labels, heads@, spills@);
             lemma_rise_same(&store, &st, spills@, &postings);
-            labels.lemma_stored(&store, &st);
             let ghost s1 = store;
         }
         store.write_aside_root(postings.root());
@@ -843,7 +837,6 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             lemma_room(&store, &s1, &labels, heads@, spills@);
             lemma_rise_same(&store, &s1, spills@, &postings);
-            labels.lemma_stored(&store, &s1);
             let ghost s2 = store;
         }
         store.write_column_root(columns.root());
@@ -851,7 +844,6 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             lemma_room(&store, &s2, &labels, heads@, spills@);
             lemma_rise_same(&store, &s2, spills@, &postings);
-            labels.lemma_stored(&store, &s2);
             let ghost snapshot = store;
             let ghost table = labels;
             assert(half(&snapshot, &labels, heads@, Direction::Outgoing) == half(&s0, &labels, heads@, Direction::Outgoing));
@@ -892,20 +884,27 @@ impl<M: Memory> Graph<M> {
             r matches Ok(g) ==> g.inv() && g.nodes() == 0 && g.edges() == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
     ))]
     pub(crate) fn create_in(memory: M) -> Result<Self, Error> {
-        let store = Store::format(memory)?;
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(area)))]
+        let made = Store::format(memory);
+        let store = made?;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(area));
         let graph = Self::formatted(store);
         Ok(graph)
     }
 
     /// The empty graph of the empty `store`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>
         requires
             store.wf(),
             store.nodes() == 0,
+            is_area(area, store.id()),
         ensures
             r.inv() && r.nodes() == 0 && r.edges() == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
     ))]
     fn formatted(mut store: Store<M>) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(area));
         let labels = Labels::format(&mut store);
         let postings = Postings::new();
         let columns = Columns::new();

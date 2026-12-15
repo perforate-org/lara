@@ -520,7 +520,6 @@ impl<const N: usize> Laying<N> {
                 &&& forall|j: int| 0 <= j < heads.len() ==> #[trigger] list.ext(final(store))[j] == self.size_of_head(j)
                 &&& final(store).wf()
                 &&& final(store).id() == old(store).id()
-                &&& final(store).area() == old(store).area()
                 &&& final(store).nodes() == old(store).nodes()
                 &&& final(store).spare() + 1 >= old(store).spare()
                 &&& forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i)

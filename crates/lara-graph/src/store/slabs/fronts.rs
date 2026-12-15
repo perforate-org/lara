@@ -539,6 +539,7 @@ impl Fronts {
             reason = "the lists and their tokens are ghost: only the proofs read them"
         )
     )]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
     pub(crate) fn link<M: Memory>(
         &mut self,
         bytes: &mut Bytes<M>,

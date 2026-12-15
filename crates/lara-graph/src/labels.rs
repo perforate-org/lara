@@ -17,9 +17,9 @@ use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, placed, u32_bytes, u32_of, window};
 use crate::store::memory::Memory;
-use crate::store::{LABEL_LIST, LABEL_LIST_LEN, PAGE, PageId, Store};
+use crate::store::{GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, PAGE, PageId, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{Span, written};
+use crate::store::{Span, is_area, lemma_written_inside, lemma_written_outside, written};
 use alloc::vec;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -138,6 +138,10 @@ pub(crate) struct Labels {
     /// The token of each page taken.
     #[cfg(verus_keep_ghost)]
     spans: Tracked<Map<int, Span>>,
+    /// The token of the graph's area of the header page: the header's labels, then the list of
+    /// the pages.
+    #[cfg(verus_keep_ghost)]
+    area: Tracked<Span>,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -223,11 +227,24 @@ impl Labels {
         &&& self.pages@.len() == TABLE_PAGES
         &&& forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.pages@[k] != 0 ==> self.page_ok(k)
         &&& forall|n: int| HEAD <= n < len && self.pages@[page_of(n)] == 0 ==> #[trigger] self.bytes@[n] == 0
+        &&& !self.spans@.contains_key(-1)
+        &&& self.written()
+    }
+
+    /// The graph's area of the header page holds the header's labels and the list of the table's
+    /// pages: what a memory copied, saved or opened again finds the table by.
+    closed spec fn written(&self) -> bool {
+        &&& self.area@.start() == GRAPH_AREA
+        &&& self.area@.bytes().len() == HEAD + LIST
+        &&& self.area@.bytes().subrange(0, HEAD as int) == self.bytes@.subrange(0, HEAD as int)
+        &&& forall|k: int| 0 <= k < TABLE_PAGES
+            ==> #[trigger] u32_of(self.area@.bytes().subrange(HEAD + 4 * k, HEAD + 4 * k + 4)) == self.pages@[k]
     }
 
     /// The table's pages are of the memory whose authority is `id`.
     pub(crate) closed spec fn at(&self, id: Loc) -> bool {
-        forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.pages@[k] != 0 ==> self.spans@[k].id() == id
+        &&& self.area@.id() == id
+        &&& forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.pages@[k] != 0 ==> self.spans@[k].id() == id
     }
 
     /// Whether `label`'s byte has a place: in the header, or in a page taken.
@@ -236,20 +253,58 @@ impl Labels {
         n < HEAD || self.pages@[page_of(n)] != 0
     }
 
-    /// The store's graph area holds the header's labels and the list of the table's pages, whose
-    /// tokens are of the store's memory.
-    pub(crate) closed spec fn stored_in<M>(&self, store: &Store<M>) -> bool {
-        &&& self.at(store.id())
-        &&& HEAD + LIST <= store.area().len()
-        &&& HEAD <= self.bytes@.len()
-        &&& self.bytes@.subrange(0, HEAD as int) == store.area().subrange(0, HEAD as int)
-        &&& forall|k: int| 0 <= k < TABLE_PAGES
-            ==> #[trigger] u32_of(store.area().subrange(HEAD + 4 * k, HEAD + 4 * k + 4)) == self.pages@[k]
+    /// The tokens of the table's pages, and at -1 that of the graph's area.
+    pub(crate) closed spec fn tokens(&self) -> Map<int, Span> {
+        self.spans@.insert(-1, self.area@)
     }
 
-    /// The tokens of the table's pages.
-    pub(crate) closed spec fn tokens(&self) -> Map<int, Span> {
-        self.spans@
+    /// The graph's area still holds the table once one of the header's labels is written to both.
+    proof fn lemma_set_head(&self, before: &Labels, n: int, data: Seq<u8>)
+        requires
+            before.written(),
+            0 <= n < HEAD,
+            data.len() == 1,
+            self.area@.start() == before.area@.start(),
+            self.area@.bytes() == written(before.area@.bytes(), n, data),
+            self.bytes@ == before.bytes@.update(n, data[0]),
+            self.bytes@.len() >= HEAD,
+            self.pages == before.pages,
+        ensures
+            self.written(),
+    {
+        let listed = before.area@.bytes();
+        let now = self.area@.bytes();
+        lemma_written_inside(listed, n, data);
+        assert forall|i: int| 0 <= i < HEAD implies now[i] == self.bytes@[i] by {
+            if i == n {
+                assert(now.subrange(n, n + 1)[0] == data[0]);
+            } else {
+                assert(listed.subrange(0, HEAD as int)[i] == before.bytes@.subrange(0, HEAD as int)[i]);
+                lemma_written_outside(listed, n, data, i, 1);
+                assert(now.subrange(i, i + 1)[0] == listed.subrange(i, i + 1)[0]);
+            }
+        }
+        assert(now.subrange(0, HEAD as int) =~= self.bytes@.subrange(0, HEAD as int));
+        assert forall|j: int| 0 <= j < TABLE_PAGES implies
+            #[trigger] u32_of(now.subrange(HEAD + 4 * j, HEAD + 4 * j + 4)) == self.pages@[j] by {
+            lemma_written_outside(listed, n, data, HEAD + 4 * j, 4);
+            assert(u32_of(listed.subrange(HEAD + 4 * j, HEAD + 4 * j + 4)) == before.pages@[j]);
+        }
+    }
+
+    /// The table's tokens apart: those of its pages, and that of the graph's area.
+    proof fn parted(&self, tracked tokens: Map<int, Span>) -> (tracked r: (Map<int, Span>, Span))
+        requires
+            self.wf(),
+            tokens == self.tokens(),
+        ensures
+            r.0 == self.spans@,
+            r.1 == self.area@,
+    {
+        let tracked mut spans = tokens;
+        let tracked area = spans.tracked_remove(-1);
+        assert(spans =~= self.spans@);
+        (spans, area)
     }
 
     /// Every label's width is at most [`MAX_WIDTH`].
@@ -311,18 +366,6 @@ impl Labels {
         }
     }
 
-    /// A table stored in a store is stored in one of the same authority and graph area, and its
-    /// pages are of that store's memory.
-    pub(crate) proof fn lemma_stored<M>(&self, after: &Store<M>, before: &Store<M>)
-        requires
-            self.stored_in(before),
-            after.id() == before.id(),
-            after.area() == before.area(),
-        ensures
-            self.stored_in(after),
-            self.at(after.id()),
-    {
-    }
 }
 
 /// The store `after` is `before` with only its label area written.
@@ -404,30 +447,50 @@ impl Labels {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Labels {
-    /// The table's list of pages, as the store's area holds it.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(was): Ghost<Labels>
+    /// The header's labels and the table's list of pages, as the store's area holds them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<&Span>, Ghost(was): Ghost<Labels>
         requires
             store.wf(),
             was.wf(),
-            was.stored_in(store),
+            was.at(store.id()),
+            *area == was.area@,
+        ensures
+            r.0@ == was.bytes@.subrange(0, HEAD as int),
+            r.1@ == was.pages@,
+    ))]
+    fn read_head<M: Memory>(store: &Store<M>) -> (Vec<u8>, Vec<u32>) {
+        let mut bytes = vec![0; HEAD];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(area));
+        store.read_aside(GRAPH_AREA, bytes.as_mut_slice());
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(area), Ghost(was));
+        let pages = Self::read_list(store);
+        (bytes, pages)
+    }
+
+    /// The table's list of pages, as the store's area holds it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<&Span>, Ghost(was): Ghost<Labels>
+        requires
+            store.wf(),
+            was.wf(),
+            was.at(store.id()),
+            *area == was.area@,
         ensures
             r@ == was.pages@,
     ))]
     fn read_list<M: Memory>(store: &Store<M>) -> Vec<u32> {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            store.lemma_area_len();
-        }
         let mut list = [0u8; LIST];
-        store.read_area(HEAD_AT, &mut list);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(area));
+        store.read_aside(GRAPH_AREA + HEAD_AT, &mut list);
         let mut pages: Vec<u32> = Vec::new();
         let mut k: usize = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 store.wf(),
                 was.wf(),
-                was.stored_in(store),
-                list@ == store.area().subrange(HEAD as int, HEAD + LIST),
+                list@ == was.area@.bytes().subrange(HEAD as int, HEAD + LIST),
                 k <= TABLE_PAGES,
                 pages@.len() == k,
                 forall|j: int| 0 <= j < k ==> #[trigger] pages@[j] == was.pages@[j],
@@ -437,7 +500,7 @@ impl Labels {
             let id = le::u32_at(&list, 4 * k);
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(window(list@, 4 * k as int, 4) == store.area().subrange(HEAD + 4 * k, HEAD + 4 * k + 4));
+                assert(window(list@, 4 * k as int, 4) == was.area@.bytes().subrange(HEAD + 4 * k, HEAD + 4 * k + 4));
             }
             pages.push(id);
             k += 1;
@@ -455,11 +518,10 @@ impl Labels {
         requires
             store.wf(),
             was.wf(),
-            was.stored_in(store),
+            was.at(store.id()),
             spans == was.tokens(),
         ensures
             r.wf(),
-            r.stored_in(store),
             r.at(store.id()),
             forall|l: Label| #[trigger] r.width_of(l) == was.width_of(l),
             forall|l: Label| #[trigger] r.used(l) == was.used(l),
@@ -467,20 +529,18 @@ impl Labels {
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     pub(crate) fn load<M: Memory>(store: &Store<M>) -> Self {
         #[cfg(verus_keep_ghost)]
-        proof! {
-            store.lemma_area_len();
+        proof_decl! {
+            let tracked (spans, area) = was.parted(spans);
         }
-        let mut bytes = vec![0; HEAD];
-        store.read_area(0, bytes.as_mut_slice());
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(was));
-        let pages = Self::read_list(store);
+        proof_with!(Tracked(&area), Ghost(was));
+        let (mut bytes, pages) = Self::read_head(store);
         let mut k: usize = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 store.wf(),
                 was.wf(),
-                was.stored_in(store),
+                was.at(store.id()),
                 spans == was.spans@,
                 pages@ == was.pages@,
                 k <= TABLE_PAGES,
@@ -548,12 +608,14 @@ impl Labels {
             k += 1;
         }
         #[cfg(verus_keep_ghost_body)]
-        proof_with! {spans: Tracked(spans)}
+        proof_with! {spans: Tracked(spans), area: Tracked(area)}
         let r = Self {
             bytes,
             pages,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             spans: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            area: erased!(Tracked),
         };
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -609,84 +671,11 @@ impl Labels {
         }
     }
 
-    /// Writes the header's labels and the list of the table's pages to the store's graph area
-    /// once more, whole.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires
-            old(store).wf(),
-            self.wf(),
-            self.at(old(store).id()),
-        ensures
-            area_written(final(store), old(store)),
-            self.stored_in(final(store)),
-    ))]
-    pub(crate) fn save<M: Memory>(&self, store: &mut Store<M>) {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            store.lemma_area_len();
-        }
-        store.write_area(0, le::slice(&self.bytes, 0, HEAD));
-        let list = self.list();
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost mid = store.area();
-        }
-        store.write_area(HEAD_AT, &list);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            store.lemma_area_len();
-            assert(store.area().subrange(0, HEAD as int) =~= self.bytes@.subrange(0, HEAD as int));
-            assert forall|k: int| 0 <= k < TABLE_PAGES implies
-                #[trigger] u32_of(store.area().subrange(HEAD + 4 * k, HEAD + 4 * k + 4)) == self.pages@[k] by {
-                assert(store.area().subrange(HEAD + 4 * k, HEAD + 4 * k + 4) =~= list@.subrange(4 * k, 4 * k + 4));
-            }
-        }
-    }
-
-    /// The list of the table's pages, as the graph area holds it.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.pages@.len() == TABLE_PAGES,
-        ensures
-            forall|k: int| 0 <= k < TABLE_PAGES ==> #[trigger] u32_of(r@.subrange(4 * k, 4 * k + 4)) == self.pages@[k],
-    ))]
-    #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-    fn list(&self) -> [u8; LIST] {
-        let mut list = [0u8; LIST];
-        let mut k: usize = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant
-                self.pages@.len() == TABLE_PAGES,
-                list@.len() == LIST,
-                k <= TABLE_PAGES,
-                forall|j: int| 0 <= j < k ==> #[trigger] u32_of(list@.subrange(4 * j, 4 * j + 4)) == self.pages@[j],
-            decreases TABLE_PAGES - k,
-        ))]
-        while k < TABLE_PAGES {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost before = list@;
-            }
-            le::put_u32(&mut list, 4 * k, self.pages[k]);
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                le::lemma_u32();
-                assert(list@.subrange(4 * k as int, 4 * k + 4) =~= u32_bytes(self.pages@[k as int]));
-                assert forall|j: int| 0 <= j < k + 1 implies #[trigger] u32_of(list@.subrange(4 * j, 4 * j + 4)) == self.pages@[j] by {
-                    if j < k {
-                        assert(list@.subrange(4 * j, 4 * j + 4) =~= before.subrange(4 * j, 4 * j + 4));
-                    }
-                }
-            }
-            k += 1;
-        }
-        list
-    }
-
     /// An empty table, written to a new store.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>
         requires
             old(store).wf(),
+            is_area(area, old(store).id()),
         ensures
             area_written(final(store), old(store)),
             r.wf(),
@@ -694,18 +683,34 @@ impl Labels {
     ))]
     pub(crate) fn format<M: Memory>(store: &mut Store<M>) -> Self {
         #[cfg(verus_keep_ghost)]
-        proof! {
-            store.lemma_area_len();
+        proof_decl! {
+            let tracked mut area = area;
+            let ghost was = area.bytes();
         }
-        store.write_area(0, &[0u8; HEAD + LIST]);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut area));
+        store.write_aside(GRAPH_AREA, &[0u8; HEAD + LIST]);
         #[cfg(verus_keep_ghost_body)]
-        proof_with! {spans: Tracked(Map::tracked_empty())}
-        Self {
+        proof_with! {spans: Tracked(Map::tracked_empty()), area: Tracked(area)}
+        let r = Self {
             bytes: vec![0; HEAD],
             pages: vec![0; TABLE_PAGES],
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             spans: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            area: erased!(Tracked),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_written_inside(was, 0, Seq::new((HEAD + LIST) as nat, |_i: int| 0u8));
+            assert(r.area@.bytes() =~= Seq::new((HEAD + LIST) as nat, |_i: int| 0u8));
+            assert(r.area@.bytes().subrange(0, HEAD as int) =~= r.bytes@.subrange(0, HEAD as int));
+            assert forall|k: int| 0 <= k < TABLE_PAGES implies
+                #[trigger] u32_of(r.area@.bytes().subrange(HEAD + 4 * k, HEAD + 4 * k + 4)) == r.pages@[k] by {
+                le::lemma_zeros(r.area@.bytes().subrange(HEAD + 4 * k, HEAD + 4 * k + 4));
+            }
         }
+        r
     }
 
     /// The tokens of the table's pages, for the graph to save with its memory.
@@ -725,7 +730,8 @@ impl Labels {
     pub(crate) fn release(self) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let tracked Labels { spans: Tracked(spans), .. } = self;
+            let tracked Labels { spans: Tracked(spans), area: Tracked(area), .. } = self;
+            spans.tracked_insert(-1, area);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(spans));
@@ -822,16 +828,32 @@ impl Labels {
         if let Some(slot) = self.pages.get_mut(k) {
             *slot = page.get();
         }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            store.lemma_area_len();
-        }
         // Written through at once: a memory copied, saved or opened again while the graph lives
         // (`Clone`, `Graph::save`, a file, a canister's upgrade) names the page as the table does.
         let slot = HEAD_AT + 4 * ((u64::from(label.id()) - HEAD_AT) / PAGE);
-        store.write_area(slot, &le::u32_to(page.get()));
+        let id = page.get();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost listed = self.area@.bytes();
+            assert(slot == HEAD + 4 * k);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.area.borrow_mut()));
+        store.write_aside(GRAPH_AREA + slot, &le::u32_to(id));
         #[cfg(verus_keep_ghost)]
         proof! {
+            le::lemma_u32();
+            let data = u32_bytes(id);
+            lemma_written_inside(listed, HEAD + 4 * k, data);
+            lemma_written_outside(listed, HEAD + 4 * k, data, 0, HEAD as int);
+            assert(self.area@.bytes().subrange(0, HEAD as int) =~= self.bytes@.subrange(0, HEAD as int));
+            assert forall|j: int| 0 <= j < TABLE_PAGES implies
+                #[trigger] u32_of(self.area@.bytes().subrange(HEAD + 4 * j, HEAD + 4 * j + 4)) == self.pages@[j] by {
+                if j != k {
+                    lemma_written_outside(listed, HEAD + 4 * k, data, HEAD + 4 * j, 4);
+                }
+            }
+            assert(self.written());
             self.spans.borrow_mut().tracked_insert(k as int, span);
             lemma_page_of(n as int);
             // The page's bytes were 0, as the bytes the cover added are.
@@ -1045,11 +1067,14 @@ impl Labels {
         }
         self.bytes[n] = byte;
         if n < HEAD {
+            let one = [byte];
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(self.area.borrow_mut()));
+            store.write_aside(GRAPH_AREA + u64::from(label.id()), &one);
             #[cfg(verus_keep_ghost)]
             proof! {
-                store.lemma_area_len();
+                self.lemma_set_head(old(self), n as int, one@);
             }
-            store.write_area(u64::from(label.id()), &[byte]);
         } else {
             let k = (n - HEAD) / PER_PAGE;
             let at = PageId::new(self.pages[k]).offset() + (u64::from(label.id()) - HEAD_AT) % PAGE;
@@ -1068,6 +1093,9 @@ impl Labels {
             proof! {
                 assert(at - old(self).spans@[k as int].start() == n - start_of(k as int));
                 self.spans.borrow_mut().tracked_insert(k as int, span);
+                assert(old(self).written());
+                assert(self.bytes@.subrange(0, HEAD as int) =~= before.subrange(0, HEAD as int));
+                assert(self.written());
             }
         }
         #[cfg(verus_keep_ghost)]
