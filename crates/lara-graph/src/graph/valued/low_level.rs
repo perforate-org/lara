@@ -19,7 +19,7 @@ use crate::neighbors::Neighbors;
 use crate::node::label::NodeLabel;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
-use core::ops::ControlFlow;
+use core::ops::{ControlFlow, RangeBounds};
 
 pub use crate::edge::{Edge, Width};
 pub use crate::graph::LabelEdges;
@@ -171,6 +171,23 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         out.clear();
         self.graph
             .sorted_neighbors_inner(node, label.label(), direction, out);
+    }
+
+    /// [`Graph::neighbors_in_range`] into `out`, cleared first, so that a loop of reads
+    /// allocates once.
+    pub fn neighbors_in_range_into<V>(
+        self,
+        node: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+        range: impl RangeBounds<NodeId>,
+        out: &mut Vec<NodeId>,
+    ) {
+        out.clear();
+        self.graph
+            .visit_in_range(node, label.label(), direction, &range, |other, _| {
+                out.push(other);
+            });
     }
 
     /// [`Graph::common_neighbors`] into `out`, cleared first, so that a loop of reads allocates
