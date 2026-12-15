@@ -2,9 +2,9 @@
 name = "lara-graph"
 version.workspace = true
 edition.workspace = true
-description = "LARA: a labeled multigraph store on paged memory whose buckets stay sorted by target."
+description = "A formally verified, compact labeled multigraph on any paged memory, with fast scans and bounded-cost updates."
 repository = "https://github.com/perforate-org/lara"
-keywords = ["graph", "csr", "dynamic", "stable-memory", "internet-computer"]
+keywords = ["graph", "multigraph", "formal-verification", "internet-computer", "stable-memory"]
 categories = ["data-structures", "no-std"]
 license = "MIT OR Apache-2.0"
 rust-version = "1.88"
