@@ -12,6 +12,9 @@ const AS_BYTE: Property<u8> = Property::new(0);
 const BALANCE: Property<i32> = Property::new(1);
 const SCORE: Property<f64> = Property::new(2);
 const NAME: Property<[u8; 16]> = Property::new(3);
+const LONG: Property<[u8; 17]> = Property::new(4);
+const WEALTH: Property<i128> = Property::new(5);
+const SERIAL: Property<u128> = Property::new(6);
 const PERSON: NodeLabel = NodeLabel::new(0);
 const CITY: NodeLabel = NodeLabel::new(1);
 const KNOWS: EdgeLabel = EdgeLabel::new(0);
@@ -53,9 +56,76 @@ fn a_property_keeps_the_type_it_was_first_written_with() {
 fn a_value_wider_than_a_property_holds_is_refused() {
     let (mut graph, nodes) = graph_of(1);
     assert_eq!(
-        graph.set_property(nodes[0], NAME, [0; 16]),
+        graph.set_property(nodes[0], LONG, [0; 17]),
         Err(Error::WrongWidth)
     );
+    assert_eq!(graph.property(nodes[0], LONG), Err(Error::WrongWidth));
+    assert_eq!(graph.nodes_in_range(LONG, ..).count(), 0);
+}
+
+#[test]
+fn a_property_holds_values_of_16_bytes() {
+    // Nodes of three blocks, so that a value's place in its block's page is exercised.
+    let (mut graph, nodes) = graph_of(600);
+    let name = |i: usize| {
+        let mut bytes = [0xA5; 16];
+        bytes[..8].copy_from_slice(&u64::try_from(i).unwrap().to_be_bytes());
+        bytes
+    };
+    for (i, &v) in nodes.iter().enumerate() {
+        graph.set_property(v, NAME, name(i)).unwrap();
+    }
+    for (i, &v) in nodes.iter().enumerate() {
+        assert_eq!(graph.property(v, NAME), Ok(Some(name(i))));
+    }
+    assert_eq!(graph.remove_property(nodes[255], NAME), Ok(Some(name(255))));
+    assert_eq!(graph.property(nodes[255], NAME), Ok(None));
+    assert_eq!(graph.property(nodes[254], NAME), Ok(Some(name(254))));
+    assert_eq!(graph.property(nodes[256], NAME), Ok(Some(name(256))));
+    let found: Vec<NodeId> = graph
+        .nodes_in_range(NAME, name(250)..=name(260))
+        .map(|(v, _)| v)
+        .collect();
+    let wanted: Vec<NodeId> = (250..=260)
+        .filter(|&i| i != 255)
+        .map(|i| nodes[i])
+        .collect();
+    assert_eq!(found, wanted);
+    let copy = Graph::open(graph.into_memory()).unwrap();
+    assert_eq!(copy.property(nodes[599], NAME), Ok(Some(name(599))));
+}
+
+#[test]
+fn numbers_of_128_bits_range_in_their_order() {
+    let (mut graph, nodes) = graph_of(6);
+    let wealth = [i128::MIN, -(1 << 70), -1, 0, 1 << 70, i128::MAX];
+    let serial = [
+        0,
+        1,
+        u128::from(u64::MAX),
+        1 << 64,
+        (1 << 64) + 1,
+        u128::MAX,
+    ];
+    for (i, &v) in nodes.iter().enumerate() {
+        graph.set_property(v, WEALTH, wealth[i]).unwrap();
+        graph.set_property(v, SERIAL, serial[i]).unwrap();
+    }
+    let rich: Vec<i128> = graph
+        .nodes_in_range(WEALTH, -(1 << 70)..(1 << 70))
+        .map(|(_, w)| w)
+        .collect();
+    assert_eq!(rich, [-(1 << 70), -1, 0]);
+    assert_eq!(graph.nodes_in_range(WEALTH, ..).count(), 6);
+    assert_eq!(graph.nodes_in_range(WEALTH, (1 << 70) + 1..).count(), 1);
+    let high: Vec<u128> = graph
+        .nodes_in_range(SERIAL, u128::from(u64::MAX)..=1 << 64)
+        .map(|(_, s)| s)
+        .collect();
+    assert_eq!(high, [u128::from(u64::MAX), 1 << 64]);
+    assert_eq!(graph.nodes_in_range(SERIAL, (1 << 64) + 2..).count(), 1);
+    assert_eq!(graph.nodes_in_range(SERIAL, ..1).count(), 1);
+    assert_eq!(graph.property(nodes[0], WEALTH), Ok(Some(i128::MIN)));
 }
 
 #[test]

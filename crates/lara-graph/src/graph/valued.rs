@@ -246,7 +246,7 @@ pub(super) fn read_into<V: Value>(
 
 /// A node property: one of 65,536, numbered by a `u16`, under which a node keeps at most one
 /// value of type `V`, as [`Graph::property`](crate::Graph::property) reads it. A property's
-/// values are at most 8 bytes wide.
+/// values are at most 16 bytes wide.
 ///
 /// Properties are named as constants. A property has its values' width fixed by the first value
 /// written under it, and keeps it in the graph; a property read before any value is written

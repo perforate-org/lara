@@ -3,7 +3,7 @@
 //! Node ids are cut into blocks of 256 (`n / 256`); a column keeps, for each block that has any
 //! of its values, a head (a bitmap of the block's nodes that have one, where their values are,
 //! and bounds on them) and the values: a value's room for each of the block's nodes, nothing
-//! else, so that values of 1, 2, 4 or 8 bytes fill an extent of their class exactly. Every page
+//! else, so that values of 1, 2, 4, 8 or 16 bytes fill an extent of their class exactly. Every page
 //! and extent is held aside, outside the bytes the graph's records own; the graph names the root
 //! in the store's header when it saves itself.
 //!
@@ -38,7 +38,7 @@ use crate::node::postings::page_at;
 use crate::store::le::{u32_of, window};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
-pub(crate) use crate::store::spell::{be, lemma_be_room, lemma_room, room};
+pub(crate) use crate::store::spell::{be, lemma_be_concat, lemma_be_room, lemma_room, room};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, size_of};
 use crate::store::{Store, le};
@@ -67,7 +67,7 @@ numbered!(
         reason = "exported to the proofs only; a property's type sets it"
     )
 )]
-pub const MAX_COLUMN_WIDTH: u8 = 8;
+pub const MAX_COLUMN_WIDTH: u8 = 16;
 
 /// Columns per directory page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -213,7 +213,7 @@ pub(crate) open spec fn extent_as(e: u64, len: int) -> bool {
 /// with room for the bitmap, the values' entry and the bounds.
 pub(crate) open spec fn body_as(e: u64, w: int, bytes: Seq<u8>) -> bool {
     &&& extent_as(e, bytes.len() as int)
-    &&& 1 <= w <= 8
+    &&& 1 <= w <= 16
     &&& 40 + 2 * w <= bytes.len()
 }
 
@@ -221,7 +221,7 @@ pub(crate) open spec fn body_as(e: u64, w: int, bytes: Seq<u8>) -> bool {
 /// class, with room for 256 values.
 pub(crate) open spec fn values_as(e: u64, w: int, bytes: Seq<u8>) -> bool {
     &&& extent_as(e, bytes.len() as int)
-    &&& 1 <= w <= 8
+    &&& 1 <= w <= 16
     &&& 256 * w <= bytes.len()
 }
 
@@ -336,7 +336,7 @@ impl Columns {
     /// Whether column `c`'s width is one a column has, and its top page's token is held, if
     /// its cell names one: only a declared column has one, or a first index page.
     closed spec fn index_ok(&self, id: Loc, c: int) -> bool {
-        &&& self.width_of(c) <= 8
+        &&& self.width_of(c) <= 16
         &&& self.index_of(c) != 0 ==> self.width_of(c) != 0
         &&& self.top_of(c) != 0 ==> {
             &&& self.width_of(c) != 0
@@ -409,7 +409,7 @@ impl Columns {
             before.held(id),
             forall|c: int, k: int| 0 <= c < 65536 && 1 <= k < 3 ==> #[trigger] self.cell(c, k) == before.cell(c, k),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, 0) == before.cell(c, 0)
-                || (before.cell(c, 0) == 0 && self.cell(c, 0) <= 8),
+                || (before.cell(c, 0) == 0 && self.cell(c, 0) <= 16),
             forall|k: int| k >= 256 ==> #[trigger] self.pages@.contains_key(k) == before.pages@.contains_key(k)
                 && self.pages@[k] == before.pages@[k],
             self.bodies@ == before.bodies@,
@@ -587,7 +587,7 @@ impl Columns {
         &&& slot.dir != 0
         &&& slot.dir == self.dir_id(column as int / 256)
         &&& slot.width == self.width_of(column as int)
-        &&& 1 <= slot.width <= 8
+        &&& 1 <= slot.width <= 16
         &&& slot.index == self.index_of(column as int)
         &&& slot.top == self.top_of(column as int)
         &&& slot.block == n / 256
@@ -598,8 +598,7 @@ impl Columns {
 
 } // verus!
 
-/// `bytes`, at most 8, as a big-endian number: of two as wide, the one that sorts first byte by
-/// byte is the smaller.
+/// `bytes`, at most 8, as a big-endian number.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
@@ -608,7 +607,7 @@ impl Columns {
         r == be(bytes@),
 ))]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-pub(crate) fn number(bytes: &[u8]) -> u64 {
+fn narrow(bytes: &[u8]) -> u64 {
     let mut n: u64 = 0;
     let mut i: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -634,6 +633,40 @@ pub(crate) fn number(bytes: &[u8]) -> u64 {
         assert(bytes@.take(i as int) =~= bytes@);
     }
     n
+}
+
+/// `bytes`, at most 16, as a big-endian number: of two as wide, the one that sorts first byte by
+/// byte is the smaller. Up to 8 bytes are spelled as a `u64`, so that the common widths pay for
+/// no wider arithmetic.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        bytes@.len() <= 16,
+    ensures
+        r == be(bytes@),
+))]
+pub(crate) fn number(bytes: &[u8]) -> u128 {
+    if bytes.len() <= 8 {
+        return u128::from(narrow(bytes));
+    }
+    let (high, low) = bytes.split_at(bytes.len() - 8);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(high@ + low@ =~= bytes@);
+        lemma_be_concat(high@, low@);
+        assert(room(8) == 0x1_0000_0000_0000_0000) by (compute);
+        lemma_be_room(high@);
+        lemma_room(high@.len());
+        lemma_be_room(low@);
+        assert(be(high@) * room(8) + be(low@) == be(bytes@));
+    }
+    let (high, low) = (u128::from(narrow(high)), u128::from(narrow(low)));
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(high * 0x1_0000_0000_0000_0000 + low == (high << 64) | low) by (bit_vector)
+            requires high < 0x1_0000_0000_0000_0000, low < 0x1_0000_0000_0000_0000;
+    }
+    (high << 64) | low
 }
 
 held_aside!(
@@ -737,12 +770,12 @@ impl Columns {
             self.wf(store),
         ensures
             r as u32 == self.width_of(column as int),
-            r <= 8,
+            r <= 16,
     ))]
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "a width of at most 8; Verus has no `u8::try_from`"
+        reason = "a width of at most 16; Verus has no `u8::try_from`"
     )]
     pub(crate) fn width<M: Memory>(&self, store: &Store<M>, column: u16) -> u8 {
         #[cfg(verus_keep_ghost)]
@@ -764,12 +797,12 @@ impl Columns {
             self.wf(store),
         ensures
             r.0 as u32 == self.width_of(column as int),
-            r.0 <= 8,
+            r.0 <= 16,
     ))]
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "a width of at most 8; Verus has no `u8::try_from`"
+        reason = "a width of at most 16; Verus has no `u8::try_from`"
     )]
     pub(crate) fn shape<M: Memory>(&self, store: &Store<M>, column: u16) -> (u8, u32) {
         #[cfg(verus_keep_ghost)]
@@ -1254,7 +1287,7 @@ impl Columns {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(x * w + w <= 256 * w) by (nonlinear_arith)
-                requires 0 <= x < 256, 1 <= w <= 8;
+                requires 0 <= x < 256, 1 <= w <= 16;
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(
