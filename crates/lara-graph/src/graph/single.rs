@@ -1506,6 +1506,8 @@ impl<M: Memory> Graph<M> {
         want: Want<'_>,
     ) -> Option<(Bucket, Spot)> {
         let (source, label, target) = ends;
+        // The far end is looked for when this one is done: its record is fetched meanwhile.
+        self.hint_record(target);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = source.number() as int;
