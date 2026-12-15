@@ -6,7 +6,7 @@
 //! label's width is its values' type's, registered at the first value written under it, so a
 //! value of the wrong width cannot be written through it.
 
-use super::{EdgeLabel, Value, decoded, read_into, width_of};
+use super::{EdgeLabel, Value, read_into, values_of, width_of};
 use crate::edge::{Direction, Edge, Label, NodeId, Width};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
@@ -402,13 +402,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         direction: Direction,
     ) -> vec::IntoIter<(NodeId, V)> {
-        let mut found = Vec::new();
-        self.visit_values(a, label.label(), direction, |other, bytes| {
-            if let Some(value) = decoded(bytes) {
-                found.push((other, value));
-            }
-        });
-        found.into_iter()
+        values_of(|f| self.visit_values(a, label.label(), direction, f))
     }
 
     /// Writes `value` through `core` once `label`'s values are `V`'s width: what

@@ -1,6 +1,6 @@
 # lara-graph
 
-LARA (Labeled Adjacency Rooted Array) is a labeled multigraph store on paged memory. It runs on
+LARA (Labeled Adjacency Range Array) is a labeled multigraph store on paged memory. It runs on
 any memory that reads, writes and grows by 64 KiB pages: the heap by default, a file, a mapped
 file, or Internet Computer stable memory beside
 [ic-stable-structures](https://crates.io/crates/ic-stable-structures). The core is `no_std` +
@@ -15,9 +15,11 @@ end:
 - a hub's edges are 4 KiB leaves under a directory of fences, each leaf a sorted part and a
   short unsorted tail, so that an insert touches one leaf.
 
-Every edge is kept at both ends, so a node's in-edges read as fast as its out-edges. Edges are
-directed or undirected, carry an `EdgeLabel` and, if the label has a value type, a fixed-width
-value. Parallel edges are a multiset. Nodes carry any set of `NodeLabel`s, each label lists
+Because a bucket is sorted, a node's edges to a range of nodes are read as a range: from the
+range's first node to its last, passing over a hub's leaves below the range by their fences and
+reading none above it. Every edge is kept at both ends, so a node's in-edges read as fast as its
+out-edges. Edges are directed or undirected, carry an `EdgeLabel` and, if the label has a value
+type, a fixed-width value. Parallel edges are a multiset. Nodes carry any set of `NodeLabel`s, each label lists
 its nodes, and a `Property` keeps a value of up to 8 bytes per node, read by node or by range.
 
 The store, the buckets and the graph's operations are checked by Verus (`just verus`): every
@@ -43,6 +45,7 @@ assert_eq!(graph.neighbors(alice, FOLLOWS).iter().collect::<Vec<_>>(), [bob]);
 let incoming = graph.neighbors_directed(bob, FOLLOWS, Direction::Incoming);
 assert_eq!(incoming.iter().collect::<Vec<_>>(), [alice]);
 assert_eq!(graph.edge_value(alice, bob, ROAD)?, Some(120));
+assert_eq!(graph.neighbors_in_range(alice, FOLLOWS, Direction::Outgoing, bob..), [bob]);
 assert_eq!(graph.remove_edges_between(alice, bob, FOLLOWS), 1);
 ```
 
@@ -66,7 +69,8 @@ assert_eq!(graph.nodes_in_range(AGE, 20..=40).collect::<Vec<_>>(), [(alice, 31)]
 
 Edges are named as petgraph names them: `add_edge(a, b, label)`, `contains_edge(a, b, label)`,
 `neighbors_directed(a, label, direction)`. `sorted_neighbors`, `common_neighbors` and
-`contains_edge` answer by searching the sorted buckets. With the `petgraph` feature, a label's
+`contains_edge` answer by searching the sorted buckets, and `neighbors_in_range` and
+`edges_in_range` read only the edges to a range of nodes. With the `petgraph` feature, a label's
 edges are a petgraph graph for its algorithms.
 
 The crate root is the graph. Two modules hold the rest:

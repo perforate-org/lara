@@ -1,5 +1,5 @@
-//! Reading a hub's bucket whole: collected, visited, ascending by target, and resumed from a
-//! target.
+//! Reading a hub's bucket whole: collected, visited, ascending by target, resumed from a
+//! target, and cut to a range of targets.
 
 use crate::{LABEL, graph, seed_hub};
 use canbench_rs::{BenchResult, bench, bench_fn};
@@ -107,5 +107,26 @@ fn ascending_from_60000_of_hub_65536() -> BenchResult {
             },
         ));
         black_box(count)
+    })
+}
+
+/// A range read in the middle of a hub of 65536 edges: the 1,024 edges to its 30,001st target
+/// and on, out of a bucket the read starts in the middle of and stops in the middle of.
+#[bench(raw)]
+fn range_1024_of_hub_65536() -> BenchResult {
+    let mut g = graph();
+    let (hub, leaves) = seed_hub(&mut g, 65536);
+    let first = leaves.get(30_000).copied().unwrap_or(hub);
+    let past = leaves.get(31_024).copied().unwrap_or(hub);
+    let mut out = Vec::new();
+    bench_fn(|| {
+        LowLevel::new(&g).neighbors_in_range_into(
+            hub,
+            LABEL,
+            Direction::Outgoing,
+            first..past,
+            &mut out,
+        );
+        black_box(out.len())
     })
 }

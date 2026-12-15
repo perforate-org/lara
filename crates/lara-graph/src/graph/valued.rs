@@ -6,9 +6,11 @@
 //! nothing the proofs rely on. A label's width is its type's, so a value of the wrong width cannot
 //! be written through it.
 
-use crate::edge::{Label, Width};
+use crate::edge::{Label, NodeId, Width};
 use crate::error::Error;
 use crate::node::columns::Column;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
 
@@ -255,6 +257,21 @@ pub(crate) fn decoded<V: Value>(bytes: &[u8]) -> Option<V> {
     Some(V::from_bytes(&kept))
 }
 
+/// The other ends and values that `visit` hands to the closure it is given, as `V`s: those whose
+/// bytes are not a `V` are left out. What [`Graph::edges_directed`](crate::Graph::edges_directed)
+/// and [`Graph::edges_in_range`](crate::Graph::edges_in_range) share.
+pub(super) fn values_of<V: Value>(
+    visit: impl FnOnce(&mut dyn FnMut(NodeId, &[u8])),
+) -> vec::IntoIter<(NodeId, V)> {
+    let mut found = Vec::new();
+    visit(&mut |other, bytes| {
+        if let Some(value) = decoded(bytes) {
+            found.push((other, value));
+        }
+    });
+    found.into_iter()
+}
+
 /// The value of type `V` that `read` finds, reading its bytes into the room given.
 pub(super) fn read_into<V: Value>(
     read: impl FnOnce(&mut [u8]) -> Result<bool, Error>,
@@ -354,4 +371,5 @@ pub mod low_level;
 #[cfg(feature = "petgraph")]
 pub mod petgraph;
 mod properties;
+mod range;
 mod surface;
