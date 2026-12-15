@@ -4,7 +4,7 @@ use crate::bucket::read::room::Buffer;
 use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Spot};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, Held, numbers, ordered, targets};
-use crate::edge::{Direction, Key, Label, NodeId, Width};
+use crate::edge::{Direction, Key, Label, NodeId, ValueKind, Width};
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 use crate::error::LoadError;
 use crate::error::{Error, OpenError};
@@ -137,6 +137,12 @@ impl<M: Memory> Graph<M> {
     #[must_use]
     pub(crate) fn width(&self, label: Label) -> Width {
         self.labels.width(label)
+    }
+
+    /// The kind of `label`'s values.
+    #[must_use]
+    pub(crate) fn kind(&self, label: Label) -> ValueKind {
+        self.labels.kind(label)
     }
 }
 
@@ -1523,12 +1529,39 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
     ))]
     pub(crate) fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
+        self.declare_kind(label, width, ValueKind::RawBytes)
+    }
+
+    /// Declares that `label`'s edges carry values of `width` bytes and of `kind`. Raw bytes
+    /// declared at the width the label has leave its kind as it is, and a label edges were
+    /// added under keeps its kind.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::declare_width`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            r is Ok ==> final(self).width_of(label) == width,
+            r is Err ==> final(self).width_of(label) == old(self).width_of(label),
+            forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+    ))]
+    pub(crate) fn declare_kind(
+        &mut self,
+        label: Label,
+        width: Width,
+        kind: ValueKind,
+    ) -> Result<(), Error> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s0 = self.store;
             let ghost l0 = self.labels;
         }
-        let declared = self.labels.declare(&mut self.store, label, width);
+        let declared = self.labels.declare(&mut self.store, label, width, kind);
         #[cfg(verus_keep_ghost)]
         proof! {
             let heads = self.heads@;

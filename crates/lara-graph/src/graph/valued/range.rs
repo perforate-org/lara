@@ -126,6 +126,9 @@ impl<M: Memory> Graph<M> {
         direction: Direction,
         range: impl RangeBounds<NodeId>,
     ) -> vec::IntoIter<(NodeId, V)> {
+        if !self.keeps(label) {
+            return Vec::new().into_iter();
+        }
         values_of(|f| self.visit_in_range(a, label.label(), direction, &range, f))
     }
 }

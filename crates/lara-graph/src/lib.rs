@@ -132,7 +132,7 @@ mod store;
 /// The specifications of the graph's reads.
 #[cfg(verus_keep_ghost)]
 pub use bucket::{kept, numbers, ordered, rising_from, targets};
-pub use edge::{Direction, MAX_WIDTH, NodeId};
+pub use edge::{Direction, MAX_WIDTH, NodeId, ValueKind};
 /// The edge types the proofs name; callers reach them through [`low_level`] and [`EdgeLabel`].
 #[cfg(verus_keep_ghost)]
 pub use edge::{Edge, Label, Width};

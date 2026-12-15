@@ -25,6 +25,9 @@ pub enum Error {
     NotDeleting,
     /// A value is not as wide as its label declares.
     WrongWidth,
+    /// A value is not of the kind its label or property declares: a float where integers are
+    /// kept, say.
+    WrongKind,
     /// A node has edges of as many labels and directions as it can hold.
     TooManyKeys,
     /// A node has as many edges of one label and direction as it can hold.
@@ -207,6 +210,7 @@ impl fmt::Display for Error {
             Self::Deleted => f.write_str("a node is deleted"),
             Self::NotDeleting => f.write_str("a node is not being deleted"),
             Self::WrongWidth => f.write_str("a value is not as wide as its label declares"),
+            Self::WrongKind => f.write_str("a value is not of the kind its label declares"),
             Self::TooManyKeys => {
                 f.write_str("a node has edges of as many labels and directions as it can hold")
             }

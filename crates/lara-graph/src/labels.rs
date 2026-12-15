@@ -1,5 +1,9 @@
-//! The label table: each label's value width, and whether edges of it were added, one byte per
-//! label.
+//! The label table: each label's value width and kind, and whether edges of it were added, one
+//! byte per label.
+//!
+//! Bit 7 of a label's byte says edges of it were added. The low seven bits are
+//! `17 * kind + width`: the width 0 to 16, the kind one of the six of [`ValueKind`] by its number,
+//! so at most 101. A byte of the bare width is that width of raw bytes.
 //!
 //! The first [`HEAD`] labels' bytes fill the graph's area of the header page, whose last 64 bytes
 //! list the table's pages: page `k` holds the bytes of the 4096 labels from `HEAD + 4096 k`, and is
@@ -7,9 +11,7 @@
 //! table. The pages are the table's own, held aside from the bytes the graph's buckets own: the
 //! table keeps their tokens.
 
-#[cfg(verus_keep_ghost)]
-use crate::edge::MAX_WIDTH;
-use crate::edge::{Label, Width};
+use crate::edge::{KINDS, Label, MAX_WIDTH, ValueKind, Width};
 use crate::error::Error;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
@@ -28,6 +30,13 @@ use vstd::resource::Loc;
 /// The bit of a label's byte saying edges of it were added: its width is then fixed.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const USED: u8 = 0x80;
+
+/// Widths a label's values may have, 0 to [`MAX_WIDTH`]: what a kind's number is multiplied by in
+/// a label's byte.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const WIDTHS: u8 = 17;
+
+const _: () = assert!(WIDTHS == MAX_WIDTH + 1 && WIDTHS * KINDS <= USED);
 
 /// Labels whose bytes lie in the header page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -61,6 +70,64 @@ const _: () = assert!(
         && LIST == LABEL_LIST_LEN
 );
 
+/// The kind's number in the low seven bits `low` of a label's byte: `low / WIDTHS`, without a
+/// division. A sixteenth of `low` is that or one more.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        low < 128,
+    ensures
+        r == low / WIDTHS,
+        r <= 7,
+))]
+const fn kinds_in(low: u8) -> u8 {
+    let sixteenth = low >> 4;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(sixteenth <= 7 && 17 * sixteenth <= 255
+            && (low < 17u8 * sixteenth ==> sixteenth >= 1 && sub(sixteenth, 1) == low / 17)
+            && (low >= 17u8 * sixteenth ==> sixteenth == low / 17)) by (bit_vector)
+            requires low < 128u8, sixteenth == low >> 4;
+    }
+    if low < WIDTHS * sixteenth {
+        sixteenth - 1
+    } else {
+        sixteenth
+    }
+}
+
+/// The width in the low seven bits `low` of the byte of a label whose values are not raw bytes:
+/// `low % WIDTHS`, without a division, which costs several instructions where they are counted.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        low < 128,
+    ensures
+        r == Width::of_size(if low < WIDTHS * KINDS { low % WIDTHS } else { 0 }),
+        r.size() <= MAX_WIDTH,
+))]
+#[cold]
+#[inline(never)]
+fn width_of_kind(low: u8) -> Width {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        Width::lemma_of_size(0);
+    }
+    let bytes = if low < WIDTHS * KINDS {
+        low - WIDTHS * kinds_in(low)
+    } else {
+        0
+    };
+    match Width::new(bytes) {
+        Some(w) => {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(Width::of_size(w.size()) == w);
+            }
+            w
+        }
+        None => Width::none(),
+    }
+}
+
 /// The label table, held in the heap and written through.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Labels {
@@ -75,6 +142,14 @@ pub(crate) struct Labels {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// The low seven bits of a byte are less than 128.
+proof fn lemma_low(byte: u8)
+    ensures
+        byte & !USED < 128,
+{
+    assert(byte & !0x80u8 < 128) by (bit_vector);
+}
 
 /// Where page `k`'s labels start.
 spec fn start_of(k: int) -> int {
@@ -123,7 +198,7 @@ impl Labels {
     /// The width of `label`'s values.
     pub(crate) closed spec fn width_of(&self, label: Label) -> Width {
         let b = self.byte_at(label.number() as int);
-        if b & !USED <= MAX_WIDTH { Width::of_size(b & !USED) } else { Width::of_size(0) }
+        if b & !USED < WIDTHS * KINDS { Width::of_size((b & !USED) % WIDTHS) } else { Width::of_size(0) }
     }
 
     /// Whether edges of `label` were added, so that its width is fixed.
@@ -184,8 +259,8 @@ impl Labels {
     {
         Width::lemma_of_size(0);
         let b = self.byte_at(label.number() as int);
-        if b & !USED <= MAX_WIDTH {
-            Width::lemma_of_size(b & !USED);
+        if b & !USED < WIDTHS * KINDS {
+            Width::lemma_of_size((b & !USED) % WIDTHS);
         }
     }
 
@@ -276,15 +351,41 @@ impl Labels {
             r == self.width_of(label),
             r.size() <= MAX_WIDTH,
     ))]
+    #[inline]
     pub(crate) fn width(&self, label: Label) -> Width {
         #[cfg(verus_keep_ghost)]
         proof! {
             Width::lemma_of_size(0);
         }
-        let byte = self.byte(label) & !USED;
-        match Width::new(byte) {
-            Some(w) => w,
-            None => Width::none(),
+        let low = self.byte(label) & !USED;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_low(self.byte_at(label.number() as int));
+        }
+        // Raw bytes, the kind most labels are of, are their width as it is.
+        match Width::new(low) {
+            Some(w) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(low % WIDTHS == low);
+                    assert(Width::of_size(w.size()) == w);
+                }
+                w
+            }
+            None => width_of_kind(low),
+        }
+    }
+
+    /// The kind of `label`'s values: raw bytes until another is declared.
+    pub(crate) fn kind(&self, label: Label) -> ValueKind {
+        let low = self.byte(label) & !USED;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_low(self.byte_at(label.number() as int));
+        }
+        match ValueKind::of_tag(kinds_in(low)) {
+            Some(kind) => kind,
+            None => ValueKind::RawBytes,
         }
     }
 
@@ -799,6 +900,7 @@ impl Labels {
         store: &mut Store<M>,
         label: Label,
         width: Width,
+        kind: ValueKind,
     ) -> Result<(), Error> {
         self.reach(store, label)?;
         #[cfg(verus_keep_ghost)]
@@ -823,11 +925,25 @@ impl Labels {
                 Err(Error::LabelInUse)
             };
         }
-        let bits = width.bytes();
+        // Raw bytes declared at the width the label has keep its kind: the low-level interface
+        // checks a width only.
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_low(byte);
+        }
+        let tag =
+            if matches!(kind, ValueKind::RawBytes) && self.width(label).bytes() == width.bytes() {
+                kinds_in(byte & !USED)
+            } else {
+                kind.tag()
+            };
+        let tag = if tag < KINDS { tag } else { 0 };
+        let bits = WIDTHS * tag + width.bytes();
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(bits & USED == 0 && bits & !USED == bits) by (bit_vector)
-                requires bits <= 16u8;
+                requires bits <= 101u8;
+            assert(bits % WIDTHS == width.size());
         }
         self.set(store, label, bits);
         #[cfg(verus_keep_ghost)]
