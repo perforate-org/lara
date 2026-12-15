@@ -25,8 +25,9 @@
 //! (splitting a leaf or appending one, `shape`; splitting a directory under a root, made when
 //! there is none, `regroup`, or under a root of a top, `branch`; splitting a root under a top,
 //! made when there is none, `lift`), keeps the hub right, adds the edge to the multiset, and only
-//! grows the hub by pages that held nothing. Not yet checked: making a hub, and the bucket's insert and
-//! remove that drive these.
+//! grows the hub by pages that held nothing. Making a hub from a full array (`Bucket::make_hub`)
+//! keeps the array's edges, and the bucket's insert and remove that drive these are checked
+//! against the bucket's model (`bucket::model`).
 
 #[cfg(verus_keep_ghost)]
 mod branch;
