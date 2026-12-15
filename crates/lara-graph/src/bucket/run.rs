@@ -10,6 +10,7 @@
 
 #[cfg(verus_keep_ghost)]
 use super::SCRATCH;
+use super::merge::key;
 #[cfg(verus_keep_ghost)]
 use super::merge::{key_of, lemma_key};
 #[cfg(verus_keep_ghost)]
@@ -685,7 +686,7 @@ impl Stop {
         r < count ==> stop.spec_at(key_of(bytes@, r as int), target),
 ))]
 #[inline]
-fn scan(bytes: &[u8; SCAN_BYTES], count: u32, target: u32, stop: Stop) -> u32 {
+fn scan(bytes: &[u8], count: u32, target: u32, stop: Stop) -> u32 {
     let n = if count < SCAN { count } else { SCAN };
     let mut k = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -697,7 +698,7 @@ fn scan(bytes: &[u8; SCAN_BYTES], count: u32, target: u32, stop: Stop) -> u32 {
         decreases n - k,
     ))]
     while k < n {
-        if stop.at(scanned(bytes, k), target) {
+        if stop.at(key(bytes, index(k)), target) {
             return k;
         }
         k += 1;
@@ -705,26 +706,56 @@ fn scan(bytes: &[u8; SCAN_BYTES], count: u32, target: u32, stop: Stop) -> u32 {
     n
 }
 
-/// Target `k` of a run read whole.
+/// How many of the first `count` targets at `at` (at most [`SCAN`]) come before the first one
+/// `stop` stops at when seeking `target`: `count` if none. A memory that lends its bytes has
+/// them scanned where they lie, so that the scan touches no more of them than it passes.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
-        k < SCAN,
+        store.wf(),
+        store.owns(at as int, 4 * count),
+        count <= SCAN,
     ensures
-        r == key_of(bytes@, k as int),
+        r <= count,
+        forall|j: int| 0 <= j < r ==> !stop.spec_at(#[trigger] word_of(store, at + 4 * j), target),
+        r < count ==> stop.spec_at(word_of(store, at + 4 * r), target),
 ))]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "in bounds, as Verus proves; the compiler drops the checks"
-)]
-fn scanned(bytes: &[u8; SCAN_BYTES], k: u32) -> u32 {
-    let at = index(k) * 4;
-    let word = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
+fn scan_run<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32, stop: Stop) -> u32 {
+    let len = index(count) * 4;
+    let lent = store.slice(at, len);
+    if let Some(words) = lent {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(words@.subrange(0, len as int) =~= words@);
+            assert forall|k: int| 0 <= k < count implies #[trigger] key_of(words@, k) == word_of(store, at + 4 * k) by {
+                lemma_read_key(words@, store.owned(), at as int, len as int, k);
+            }
+        }
+        let r = scan(words, count, target, stop);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < r implies !stop.spec_at(#[trigger] word_of(store, at + 4 * j), target) by {
+                assert(key_of(words@, j) == word_of(store, at + 4 * j));
+            }
+            if r < count {
+                assert(key_of(words@, r as int) == word_of(store, at + 4 * r));
+            }
+        }
+        return r;
+    }
+    let mut bytes = [0; SCAN_BYTES];
+    read_run(store, at, count, &mut bytes);
+    let r = scan(bytes.as_slice(), count, target, stop);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_key(bytes@, k as int, word@);
+        assert forall|j: int| 0 <= j < r implies !stop.spec_at(#[trigger] word_of(store, at + 4 * j), target) by {
+            assert(key_of(bytes@, j) == word_of(store, at + 4 * j));
+        }
+        if r < count {
+            assert(key_of(bytes@, r as int) == word_of(store, at + 4 * r));
+        }
     }
-    le::u32_from(word)
+    r
 }
 
 /// Where `target` goes in the ascending run of `count` targets at `at`: after every one below
@@ -743,16 +774,10 @@ fn scanned(bytes: &[u8; SCAN_BYTES], k: u32) -> u32 {
 ))]
 pub(super) fn position_for<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
     if count <= SCAN {
-        let mut bytes = [0; SCAN_BYTES];
-        read_run(store, at, count, &mut bytes);
-        let k = scan(&bytes, count, target, Stop::Above);
+        let k = scan_run(store, at, count, target, Stop::Above);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|j: int| 0 <= j < k implies #[trigger] word_of(store, at + 4 * j) <= target by {
-                assert(key_of(bytes@, j) == word_of(store, at + 4 * j));
-            }
             assert forall|j: int| k <= j < count implies target <= #[trigger] word_of(store, at + 4 * j) by {
-                assert(key_of(bytes@, k as int) == word_of(store, at + 4 * k));
                 assert(word_of(store, at + 4 * k) <= word_of(store, at + 4 * j));
             }
         }
@@ -1520,18 +1545,7 @@ pub(super) fn find_edge<M: Memory>(
 ))]
 pub(super) fn find<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> Option<u32> {
     if count <= SCAN {
-        let mut bytes = [0; SCAN_BYTES];
-        read_run(store, at, count, &mut bytes);
-        let k = scan(&bytes, count, target, Stop::Equal);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert forall|j: int| 0 <= j < k implies #[trigger] word_of(store, at + 4 * j) != target by {
-                assert(key_of(bytes@, j) == word_of(store, at + 4 * j));
-            }
-            if k < count {
-                assert(key_of(bytes@, k as int) == word_of(store, at + 4 * k));
-            }
-        }
+        let k = scan_run(store, at, count, target, Stop::Equal);
         return if k < count { Some(k) } else { None };
     }
     // The last edge to the target: removing it moves the fewest after it.
