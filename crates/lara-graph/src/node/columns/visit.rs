@@ -211,6 +211,8 @@ struct Block {
     hi: u64,
     /// How its values lie against the bounds of the scan.
     reach: Reach,
+    /// The bounds of the scan.
+    bounds: (u128, u128),
 }
 
 /// How a block's values lie against the bounds of a scan, as its own bounds tell.
@@ -368,6 +370,7 @@ impl Columns {
                 lo,
                 hi,
                 reach: Reach::Partly,
+                bounds,
             };
             block.reach = self.lie(store, &slot, &block, bounds);
             if let Reach::Outside = block.reach {
@@ -392,7 +395,7 @@ impl Columns {
                 Tracked(&mut *values),
                 Ghost(from as int)
             );
-            let r = self.visit_block(store, &slot, &block, bounds, &mut room, f);
+            let r = self.visit_block(store, &slot, &block, &mut room, f);
             if r.is_some() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -503,12 +506,12 @@ impl Columns {
             block.number * 256 + block.hi <= 0x1_0000_0000,
             from <= block.number * 256 + block.lo,
             block.reach is Within ==> forall|x: int| 0 <= x < 256 && #[trigger] self.holds(slot.column as int, block.number * 256 + x) ==>
-                self.holds_in(slot.column as int, block.number * 256 + x, bounds.0 as int, bounds.1 as int),
-            visited(old(log)@, |n: int| self.holds_in(slot.column as int, n, bounds.0 as int, bounds.1 as int), from, block.number * 256 + block.lo, false),
+                self.holds_in(slot.column as int, block.number * 256 + x, block.bounds.0 as int, block.bounds.1 as int),
+            visited(old(log)@, |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int), from, block.number * 256 + block.lo, false),
             self.shown(slot.column as int, old(log)@, old(values)@),
             forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
         ensures
-            visited(final(log)@, |n: int| self.holds_in(slot.column as int, n, bounds.0 as int, bounds.1 as int), from, block.number * 256 + block.hi, r is Some),
+            visited(final(log)@, |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int), from, block.number * 256 + block.hi, r is Some),
             self.shown(slot.column as int, final(log)@, final(values)@),
             forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
     ))]
@@ -523,14 +526,14 @@ impl Columns {
         store: &Store<M>,
         slot: &super::Slot,
         block: &Block,
-        bounds: (u128, u128),
         room: &mut [u8; 4096],
         f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
+        let bounds = block.bounds;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost (c, b, w) = (slot.column as int, block.number as int, slot.width as int);
-            let ghost marked = |n: int| self.holds_in(slot.column as int, n, bounds.0 as int, bounds.1 as int);
+            let ghost marked = |n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int);
             let ghost (key, bytes) = (body_key(c, b), self.body(c, b));
             assert(self.body_ok(store.id(), c, b));
         }
@@ -558,7 +561,7 @@ impl Columns {
         invariant
             store.wf() && self.wf(store),
             c == slot.column as int && b == block.number as int && 0 <= b < 0x100_0000 && key == body_key(c, b),
-            marked == (|n: int| self.holds_in(slot.column as int, n, bounds.0 as int, bounds.1 as int)) && block.entry != 0 && block.entry == self.entry(c, b),
+            marked == (|n: int| self.holds_in(slot.column as int, n, block.bounds.0 as int, block.bounds.1 as int)) && block.entry != 0 && block.entry == self.entry(c, b),
             self.bodies@.contains_key(key) && self.bodies@[key].id() == store.id() && self.bodies@[key].start() == at,
             bytes == self.body(c, b) && body_as(block.entry, w, bytes) && at == at_of(block.entry) && bytes == self.bodies@[key].bytes(),
             256 * w <= self.vals(c, b).len(),
@@ -570,7 +573,7 @@ impl Columns {
             forall|k: int| 0 <= k < vals@.len() ==> #[trigger] vals@[k] == self.vals(c, b)[lo * w + k],
             visited(log@, marked, from, base + x, false) && self.shown(c, log@, values@),
             forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
-            reach == block.reach && (reach is Within ==> forall|y: int| 0 <= y < 256 && #[trigger] self.holds(c, b * 256 + y) ==> marked(b * 256 + y)),
+            bounds == block.bounds && reach == block.reach && (reach is Within ==> forall|y: int| 0 <= y < 256 && #[trigger] self.holds(c, b * 256 + y) ==> marked(b * 256 + y)),
         ensures
             visited(log@, marked, from, base + block.hi, false),
         decreases block.hi - x,
