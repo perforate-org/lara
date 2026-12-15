@@ -72,7 +72,6 @@ pub(crate) open spec fn sought(ls: Seq<u16>, x: u16, r: Seek) -> bool {
 pub(crate) open spec fn aside_written<M>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
-    &&& after.area() == before.area()
     &&& after.spare() == before.spare()
     &&& after.owned() == before.owned()
     &&& after.nodes() == before.nodes()

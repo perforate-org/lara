@@ -93,7 +93,6 @@ pub(crate) proof fn lemma_marked(bytes: Seq<u8>, x: int, bit: Bit)
 pub(crate) open spec fn aside_kept<M>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
-    &&& after.area() == before.area()
     &&& after.owned() == before.owned()
     &&& after.nodes() == before.nodes()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)

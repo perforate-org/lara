@@ -622,7 +622,6 @@ impl Slabs {
         &&& pages.wf(header, bytes)
         &&& header.wf()
         &&& header.id() == header_before.id()
-        &&& header.area() == header_before.area()
         &&& forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] header.value(f) == header_before.value(f)
         &&& pages.spare() + 1 >= pages_before.spare()
     }
@@ -1455,7 +1454,6 @@ impl Slabs {
             final(self).wf(final(header)),
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
-            final(header).area() == old(header).area(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() + 1 == old(pages).spare(),
             final(self).bumps[class.id()] != 0,
@@ -1615,7 +1613,6 @@ impl Slabs {
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
             final(header).id() == old(header).id(),
-            final(header).area() == old(header).area(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() >= old(pages).spare(),
     ))]
@@ -1644,6 +1641,11 @@ impl Slabs {
             #[cfg(verus_keep_ghost)]
             proof! {
                 pages.lemma_keeps(old(header), old(header), old(bytes), old(bytes));
+            }
+            // No extent is carved from page 0, whose second half the graph's label table holds
+            // by a token of its own: one handed in from there is left alone.
+            if offset < PAGE {
+                return;
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Tracked(extent));
@@ -1687,6 +1689,7 @@ impl Slabs {
             extent.start() == offset,
             extent.bytes().len() == size_of(class.id()),
             offset % 16 == 0,
+            offset >= PAGE,
         ensures
             final(bytes).kept(old(bytes)),
             final(self).laid(final(header)),

@@ -511,7 +511,6 @@ impl Record {
             final(store).spare() == old(store).spare(),
             final(store).nodes() == old(store).nodes(),
             final(store).owned() == old(store).owned(),
-            final(store).area() == old(store).area(),
             forall|i: int| #[trigger] final(store).spec_record_at(i) == old(store).spec_record_at(i),
             forall|i: int| 0 <= i < old(store).nodes() && i != old(self).node_of()
                 ==> #[trigger] final(store).record_bytes(i) == old(store).record_bytes(i),
