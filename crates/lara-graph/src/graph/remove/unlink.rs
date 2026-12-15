@@ -321,7 +321,6 @@ impl<M: Memory> Graph<M> {
         spots: (Near, Far),
     ) -> (bool, (Near, Far)) {
         let (v, key, u) = ends;
-        let tally = self.tally;
         let far_key = flip_key(key);
         let width = self.labels.width(key.label());
         let remove = Change::Remove(width);
@@ -374,7 +373,7 @@ impl<M: Memory> Graph<M> {
                 assert(x.0 == x.2);
                 self.lemma_cut(old(self), &self.store, x, v, Direction::Undirected);
             }
-            self.count_off(tally, remove.gone(Direction::Undirected, (v, u)));
+            self.count_off(remove.gone(Direction::Undirected, (v, u)));
             return (true, (ahead(near, spot), None));
         }
         #[cfg(verus_keep_ghost)]
@@ -411,7 +410,7 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_cut(old(self), &s1, x, v, key.direction_of());
         }
-        self.count_off(tally, remove.gone(key.direction(), (v, u)));
+        self.count_off(remove.gone(key.direction(), (v, u)));
         let (near_next, far_next) = (ahead(near, spot), far_ahead(u, far, far_spot));
         if far_next.is_none() && !far.in_head() {
             #[cfg(verus_keep_ghost)]

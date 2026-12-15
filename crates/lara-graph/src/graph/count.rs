@@ -409,6 +409,7 @@ impl Tally {
             self.edges_as(r),
             forall|n: (nat, nat)| (n.0 as int, n.1 as int) == Census::shifted(were, from, to) ==> #[trigger] r.counts(n),
     ))]
+    #[inline]
     pub(crate) fn moved(self, from: NodeState, to: NodeState) -> Self {
         let Self::Known(c, nodes) = self else {
             return Self::Unknown;
@@ -686,19 +687,19 @@ impl<M: Memory> Graph<M> {
         (directed, ends, looped)
     }
 
-    /// Puts in place `tally`, the graph's before edges of `added`'s counts were added.
+    /// Counts edges of `added`'s counts, added since the tally was right.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).fit(),
             added.directed_of() <= old(self).counts().0,
             added.ends_of() <= old(self).counts().1,
             added.loops_of() <= old(self).counts().2,
-            tally.holds(
+            old(self).tally.holds(
                 (old(self).counts().0 - added.directed_of()) as nat,
                 (old(self).counts().1 - added.ends_of()) as nat,
                 (old(self).counts().2 - added.loops_of()) as nat,
             ),
-            tally.counts(old(self).census_of()),
+            old(self).tally.counts(old(self).census_of()),
         ensures
             final(self).inv(),
             final(self).store == old(self).store,
@@ -716,27 +717,27 @@ impl<M: Memory> Graph<M> {
             forall|n: NodeId| #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
     ))]
     #[inline]
-    pub(super) fn count_on(&mut self, tally: Tally, added: Counts) {
+    pub(super) fn count_on(&mut self, added: Counts) {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost((
             (self.counts().0 - added.directed_of()) as nat,
             (self.counts().1 - added.ends_of()) as nat,
             (self.counts().2 - added.loops_of()) as nat,
         )));
-        let grown = tally.grown(added);
+        let grown = self.tally.grown(added);
         self.retally(grown);
     }
 
-    /// Puts in place `tally`, the graph's before edges of `gone`'s counts were removed.
+    /// Counts out edges of `gone`'s counts, removed since the tally was right.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).fit(),
-            tally.holds(
+            old(self).tally.holds(
                 old(self).counts().0 + gone.directed_of(),
                 old(self).counts().1 + gone.ends_of(),
                 old(self).counts().2 + gone.loops_of(),
             ),
-            tally.counts(old(self).census_of()),
+            old(self).tally.counts(old(self).census_of()),
         ensures
             final(self).inv(),
             final(self).store == old(self).store,
@@ -754,14 +755,14 @@ impl<M: Memory> Graph<M> {
             forall|n: NodeId| #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
     ))]
     #[inline]
-    pub(super) fn count_off(&mut self, tally: Tally, gone: Counts) {
+    pub(super) fn count_off(&mut self, gone: Counts) {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost((
             self.counts().0 + gone.directed_of(),
             self.counts().1 + gone.ends_of(),
             self.counts().2 + gone.loops_of(),
         )));
-        let shrunk = tally.shrunk(gone);
+        let shrunk = self.tally.shrunk(gone);
         self.retally(shrunk);
     }
 
@@ -1182,6 +1183,7 @@ impl Census {
             r matches Some(c) ==> (c.deleting_of() as int, c.deleted_of() as int)
                 == Self::shifted((self.deleting_of(), self.deleted_of()), from, to),
     ))]
+    #[inline]
     fn moved(self, from: NodeState, to: NodeState) -> Option<Self> {
         let (mut deleting, mut deleted) = (self.deleting, self.deleted);
         match from {

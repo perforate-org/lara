@@ -581,7 +581,6 @@ impl<M: Memory> Graph<M> {
                 bucket: Some(bucket),
             });
         }
-        let tally = self.tally;
         let mut none = Vec::new();
         self.add_link(
             (source, label, target),
@@ -590,7 +589,7 @@ impl<M: Memory> Graph<M> {
             &mut none,
             Parallel::Skip,
         )?;
-        self.count_on(tally, link_counts(edge.kind(), source, target));
+        self.count_on(link_counts(edge.kind(), source, target));
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.state(source) == old(self).state(source));
@@ -706,7 +705,6 @@ impl<M: Memory> Graph<M> {
         let label = h.label;
         let into = Key::new(label, Direction::Incoming);
         let k = (target.id() % TARGETS) as usize;
-        let tally = self.tally;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost out_key = Key::of(label, Direction::Outgoing);
@@ -801,7 +799,7 @@ impl<M: Memory> Graph<M> {
             self.lemma_beside(&before, &mid, &one, h, (target, value@, bucket), (old(targets)@, targets@), k as int);
             lemma_loops_insert(before.edges(), (h.node.number(), h.label, target.number(), value@));
         }
-        self.count_on(tally, Counts::new(1, 0, 0));
+        self.count_on(Counts::new(1, 0, 0));
         Ok(bucket)
     }
 
@@ -886,6 +884,7 @@ impl<M: Memory> Graph<M> {
             value@.len() == old(self).labels.width_of(key.label_of()).size(),
             old(self).store.spare() >= 8,
         ensures
+            final(self).tally == old(self).tally,
             final(self).put_half(old(self), n, key, (ends.1.number(), value@)),
             final(self).store.spare() + 8 >= old(self).store.spare(),
             final(self).heads@[n].len() == old(self).heads@[n].len(),

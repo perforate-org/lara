@@ -1141,7 +1141,6 @@ impl<M: Memory> Graph<M> {
         value: &[u8],
     ) -> Result<(), Error> {
         self.stain();
-        let tally = self.tally;
         let mut none = Vec::new();
         let linked = self.add_link(
             (source, label, target),
@@ -1152,7 +1151,7 @@ impl<M: Memory> Graph<M> {
         );
         match linked {
             Ok(_) => {
-                self.count_on(tally, link_counts(Direction::Outgoing, source, target));
+                self.count_on(link_counts(Direction::Outgoing, source, target));
                 Ok(())
             }
             Err(e) => Err(e),
@@ -1232,7 +1231,6 @@ impl<M: Memory> Graph<M> {
         proof! {
             NodeId::lemma_numbered(a, b);
         }
-        let tally = self.tally;
         let mut none = Vec::new();
         let linked = self.add_link(
             (a, label, b),
@@ -1243,7 +1241,7 @@ impl<M: Memory> Graph<M> {
         );
         match linked {
             Ok(_) => {
-                self.count_on(tally, link_counts(Direction::Undirected, a, b));
+                self.count_on(link_counts(Direction::Undirected, a, b));
                 Ok(())
             }
             Err(e) => Err(e),
