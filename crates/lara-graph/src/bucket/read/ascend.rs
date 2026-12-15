@@ -1448,6 +1448,9 @@ fn merge_run<B>(
         assert(arranged(part, after) =~= done + these);
         assert(indices(0, i as int) + indices(i as int, end as int) =~= indices(0, end as int));
         assert(after.to_multiset() =~= indices(0, end as int).to_multiset().add(named(tail@, j as int).to_multiset()));
+        assert(key_of(words@, end - 1) == part[end - 1].0);
+        assert(key_of(words@, end - 1) <= bounds.1);
+        assert forall|p: int| 0 <= p < log@.len() implies sizes.1 <= #[trigger] log@[p].0 <= bounds.1 by {}
     }
     let r = if let Some(stop) = flow {
         #[cfg(verus_keep_ghost)]
