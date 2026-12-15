@@ -20,6 +20,15 @@ use core::ops::Range;
 /// A core method that writes an edge's value: `(a, label, b, value)`, in the proofs' order.
 type Write<G, R> = fn(&mut G, NodeId, Label, NodeId, &[u8]) -> Result<R, Error>;
 
+/// Whether a label's values were of a write's width before it, or the write declared it.
+#[derive(Clone, Copy)]
+enum Typed {
+    /// The label's values were of the width already.
+    Already,
+    /// The write declared the width, for its value as the label's first.
+    First,
+}
+
 /// A core method that reads an edge's value into a buffer: `(a, label, b, out)`.
 type Read<G> = fn(&G, NodeId, Label, NodeId, &mut [u8]) -> Result<bool, Error>;
 
@@ -419,8 +428,19 @@ impl<M: Memory> Graph<M> {
         value: V,
         core: Write<Self, R>,
     ) -> Result<R, Error> {
-        self.typed(label)?;
-        core(self, a, label.label(), b, value.to_bytes().as_ref())
+        let typed = self.typed(label)?;
+        let written = core(self, a, label.label(), b, value.to_bytes().as_ref());
+        if matches!(typed, Typed::First) {
+            self.untype(label.label());
+        }
+        written
+    }
+
+    /// Takes back the width [`Self::typed`] declared for a first value, unless that value was
+    /// written: a label with edges keeps its width, as declaring another is refused, so a write
+    /// that failed leaves the label as it was.
+    fn untype(&mut self, label: Label) {
+        self.declare_width(label, Width::none()).unwrap_or(());
     }
 
     /// Reads the value of the edge between `a` and `b` that `exists` and `core` find: what
@@ -441,13 +461,14 @@ impl<M: Memory> Graph<M> {
 
     /// Makes `label`'s values `V`'s width: declares it at the first value written, and fails
     /// when it is another width.
-    fn typed<V: Value>(&mut self, label: EdgeLabel<V>) -> Result<(), Error> {
+    fn typed<V: Value>(&mut self, label: EdgeLabel<V>) -> Result<Typed, Error> {
         let want = width_of::<V>().ok_or(Error::WrongWidth)?;
         let have = self.width(label.label());
         if have == want {
-            Ok(())
+            Ok(Typed::Already)
         } else if have == Width::none() {
-            self.declare_width(label.label(), want)
+            self.declare_width(label.label(), want)?;
+            Ok(Typed::First)
         } else {
             Err(Error::WrongWidth)
         }
