@@ -681,14 +681,14 @@ benches:
   range_1024_of_hub_65536:
     total:
       calls: 1
-      instructions: 79098
+      instructions: 79131
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   range_8_of_hub_700000:
     total:
       calls: 1
-      instructions: 17165
+      instructions: 17196
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
