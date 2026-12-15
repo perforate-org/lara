@@ -155,6 +155,104 @@ pub(super) proof fn lemma_apart(s: Seq<Seen>, at: int, e: int, p: int)
     }
 }
 
+/// The run from `p` is of halves to one bucket, and the half after it goes to another.
+pub(super) proof fn lemma_span_run(s: Seq<Seen>, p: int)
+    requires
+        0 <= p < s.len(),
+    ensures
+        1 <= span(s, p),
+        p + span(s, p) <= s.len(),
+        forall|q: int| p <= q < p + span(s, p) ==> alike(#[trigger] s[q], s[p]),
+        p + span(s, p) == s.len() || !alike(s[p + span(s, p) - 1], s[p + span(s, p)]),
+    decreases s.len() - p,
+{
+    if p + 1 < s.len() && alike(s[p], s[p + 1]) {
+        lemma_span_run(s, p + 1);
+        assert forall|q: int| p <= q < p + span(s, p) implies alike(#[trigger] s[q], s[p]) by {
+            if q > p {
+                assert(alike(s[q], s[p + 1]));
+            }
+        }
+    }
+}
+
+/// No run starts from `p` to `q` at a node none of the halves between is kept at.
+pub(super) proof fn lemma_runs_flat(s: Seq<Seen>, p: int, q: int, m: u32)
+    requires
+        0 <= p <= q <= s.len(),
+        forall|i: int| p <= i < q ==> #[trigger] s[i].0 != m,
+    ensures
+        runs_before(s, q, m) == runs_before(s, p, m),
+    decreases q - p,
+{
+    if p < q {
+        lemma_runs_flat(s, p, q - 1, m);
+    }
+}
+
+/// Where the `j`-th run of `s` from `at` on starts.
+pub(super) open spec fn run_at(s: Seq<Seen>, at: int, j: int) -> int
+    decreases j,
+{
+    if j <= 0 {
+        at
+    } else {
+        run_at(s, at, j - 1) + span(s, run_at(s, at, j - 1))
+    }
+}
+
+/// `keys` are those of the runs of `s` from `at`, each with as many halves as its run holds,
+/// 255 at most: all the runs there are from `at` of the node `s[at]` is kept at.
+pub(super) open spec fn node_keys(s: Seq<Seen>, at: int, keys: Seq<(Key, u8)>) -> bool {
+    &&& 0 <= at < s.len()
+    &&& forall|j: int| 0 <= j < keys.len() ==> {
+        let a = #[trigger] run_at(s, at, j);
+        &&& at <= a < s.len()
+        &&& starts(s, a)
+        &&& s[a].0 == s[at].0
+        &&& keys[j].0 == s[a].1
+        &&& keys[j].1 as int == if span(s, a) <= u8::MAX { span(s, a) } else { u8::MAX as int }
+    }
+    &&& at <= run_at(s, at, keys.len() as int) <= s.len()
+    &&& run_at(s, at, keys.len() as int) < s.len() ==> s[run_at(s, at, keys.len() as int)].0 != s[at].0
+}
+
+/// A later run starts past an earlier one's end.
+pub(super) proof fn lemma_run_at_rises(s: Seq<Seen>, at: int, i: int, j: int)
+    requires
+        0 <= i < j,
+    ensures
+        run_at(s, at, i) + span(s, run_at(s, at, i)) <= run_at(s, at, j),
+    decreases j - i,
+{
+    if i + 1 < j {
+        lemma_run_at_rises(s, at, i, j - 1);
+        lemma_span_pos(s, run_at(s, at, j - 1));
+    }
+}
+
+/// In order, the keys of a node's runs rise.
+pub(super) proof fn lemma_keys_rise(s: Seq<Seen>, at: int, keys: Seq<(Key, u8)>)
+    requires
+        in_order(s),
+        node_keys(s, at, keys),
+    ensures
+        forall|i: int, j: int| 0 <= i < j < keys.len() ==> rank_of(#[trigger] keys[i].0) < rank_of(#[trigger] keys[j].0),
+{
+    assert forall|i: int, j: int| 0 <= i < j < keys.len() implies rank_of(#[trigger] keys[i].0) < rank_of(#[trigger] keys[j].0) by {
+        let (a, b) = (run_at(s, at, i), run_at(s, at, j));
+        let e = a + span(s, a);
+        lemma_run_at_rises(s, at, i, j);
+        lemma_span_run(s, a);
+        assert(sorts_before(s[a], s[b]));
+        if rank_of(s[a].1) == rank_of(s[b].1) {
+            lemma_rank_unique(s[a].1, s[b].1);
+            assert(alike(s[e - 1], s[a]));
+            lemma_apart(s, a, e, b);
+        }
+    }
+}
+
 /// The halves of a run to node `n`'s bucket of `key` add, in the half of `key`'s direction, the
 /// edges the bucket holds once it holds their other ends and values, and nothing elsewhere.
 pub(super) proof fn lemma_run_gain(s: Seq<Seen>, at: int, ps: Seq<(u32, Seq<u8>)>, n: u32, key: Key, d: Direction)

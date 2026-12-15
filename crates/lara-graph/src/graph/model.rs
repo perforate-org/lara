@@ -25,6 +25,7 @@ use vstd::multiset::Multiset;
 use vstd::prelude::*;
 use vstd::resource::Loc;
 
+pub(super) mod blanked;
 pub(super) mod counted;
 pub(super) mod indexed;
 pub(super) mod relisted;
@@ -2849,7 +2850,6 @@ proof fn lemma_made_new<M>(after: &Store<M>, before: &Store<M>, labels: &Labels,
         after.wf(),
         after.nodes() == before.nodes(),
         tidy(after, labels, n, put.0),
-        put.0.len() == heads[n].len() + 1,
         0 <= put.1 < put.0.len(),
         put.0[put.1] == b.head_of(),
         places(after, n)[put.1] == b.place_of(),

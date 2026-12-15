@@ -462,6 +462,23 @@ impl Head {
             && forall|i: int| 0 <= i < 20 ==> data@[i] == 0
     }
 
+    /// The empty bucket of a key has one head.
+    pub(crate) proof fn lemma_blank_one(self, other: Self)
+        requires
+            self.blank(),
+            other.blank(),
+            self.spec_key() == other.spec_key(),
+        ensures
+            self == other,
+    {
+        if let Tier::Inline { data: a, .. } = self.tier {
+            if let Tier::Inline { data: b, .. } = other.tier {
+                assert(a@ =~= b@);
+                assert(a == b);
+            }
+        }
+    }
+
     /// An empty bucket's head fits and is laid out in any slot, and holds nothing.
     pub(crate) proof fn lemma_blank(self, slot: Slot, width: Width)
         requires

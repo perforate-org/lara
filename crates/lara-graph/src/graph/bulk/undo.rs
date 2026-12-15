@@ -23,7 +23,7 @@ use crate::edge::{Key, NodeId};
 use crate::error::Error;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
-use crate::record::unmade_as;
+use crate::record::{places, unmade_as};
 use crate::store::MAX_PAGES;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
@@ -51,11 +51,13 @@ impl<M: Memory> Graph<M> {
             forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
                 == half(&old(self).store, &old(self).labels, old(self).heads@, d),
             forall|i: int| #[trigger] final(self).store.record_bytes(i) == old(self).store.record_bytes(i),
+            forall|m: int| #[trigger] places(&final(self).store, m) == places(&old(self).store, m),
             final(self).store.nodes() == old(self).store.nodes(),
             r is Ok ==> final(self).store.spare() >= g0.cost_at(seen_all(sorted@), run.0 as int),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-    fn grow_for(&mut self, sorted: &[Half], run: (usize, usize)) -> Result<(), Error> {
+    #[inline]
+    pub(super) fn grow_for(&mut self, sorted: &[Half], run: (usize, usize)) -> Result<(), Error> {
         let width = self.labels.width(sorted[run.0].label()).len();
         let Some(fill) = fill_for(run.1 - run.0, width) else {
             return Err(Error::BucketFull);
@@ -147,7 +149,7 @@ impl<M: Memory> Graph<M> {
                 == half(&g0.store, &g0.labels, g0.heads@, d),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-    fn unload(&mut self, sorted: &[Half], upto: usize, origin: Source<'_>) {
+    pub(super) fn unload(&mut self, sorted: &[Half], upto: usize, origin: Source<'_>) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = seen_all(sorted@);
@@ -267,7 +269,7 @@ impl<M: Memory> Graph<M> {
             forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
                 == half(&old(self).store, &old(self).labels, old(self).heads@, d),
     ))]
-    fn drop_bare(&mut self, node: NodeId, key: Key) {
+    pub(super) fn drop_bare(&mut self, node: NodeId, key: Key) {
         let Some(record) = Record::read(&self.store, node.id()) else {
             return;
         };

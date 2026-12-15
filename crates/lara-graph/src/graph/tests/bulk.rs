@@ -125,6 +125,57 @@ fn a_load_fills_hubs() {
     }
 }
 
+/// The out-neighbors of node 0 and the in-neighbors of a few nodes, by each of `keys` labels.
+fn around(g: &Graph, keys: u16) -> Vec<Vec<NodeId>> {
+    let mut all = Vec::new();
+    for l in 0..keys {
+        for (u, direction) in [
+            (0, Direction::Outgoing),
+            (1 + u32::from(l), Direction::Incoming),
+            (14, Direction::Incoming),
+            (960, Direction::Incoming),
+        ] {
+            let mut found = Vec::new();
+            g.sorted_neighbors_inner(node(u), label(l), direction, &mut found);
+            all.push(found);
+        }
+    }
+    all
+}
+
+/// A node with no bucket whose runs are loaded at once, its list laid once for all their keys,
+/// holds what adding the edges gives, with one key or more than a list holds; its buckets take
+/// edges afterwards, and it reads the same reopened.
+#[test]
+fn a_load_lays_the_buckets_of_a_node_at_once() {
+    for keys in [1_u16, 2, 3, 4, 9, 164, 165, 300] {
+        let mut edges = Vec::new();
+        for l in 0..keys {
+            let count = if l == 1 { 700 } else { u32::from(l % 7) + 1 };
+            for t in 0..count {
+                let to = 1 + (t * 13 + u32::from(l)) % 900;
+                edges.push(Edge::new_inner(node(0), label(l), node(to)));
+            }
+        }
+        let mut loaded = Graph::new();
+        loaded.add_nodes_inner(1000).unwrap();
+        let mut added = Graph::new();
+        added.add_nodes_inner(1000).unwrap();
+        loaded.bulk_load(&edges).unwrap();
+        added.add_edges(&edges).unwrap();
+        assert_eq!(around(&loaded, keys), around(&added, keys));
+        assert_eq!(loaded.edge_count(), added.edge_count());
+        let more: Vec<Edge<'_>> = (0..keys)
+            .map(|l| Edge::new_inner(node(0), label(l), node(950 + u32::from(l % 40))))
+            .collect();
+        loaded.add_edges(&more).unwrap();
+        added.add_edges(&more).unwrap();
+        assert_eq!(around(&loaded, keys), around(&added, keys));
+        let loaded = Graph::open(loaded.into_memory()).unwrap();
+        assert_eq!(around(&loaded, keys), around(&added, keys));
+    }
+}
+
 #[test]
 fn a_load_that_fails_changes_nothing() {
     let (mut g, _) = nodes(4);
