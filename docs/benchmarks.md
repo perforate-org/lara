@@ -109,4 +109,62 @@ growing the memory never copies it.
 
 ## Research structures
 
-Pending: the run of `benches/research/run.sh` on the same machine.
+Measured 2026-12-15 with `benches/research/run.sh` on lara-graph `e651d8f`, on the same machine
+as above. Every structure stores the graph undirected, one edge at a time, on one thread, each
+in its own transaction where it has transactions. Memory is the resident set's growth over the
+inserts, per undirected edge. The latency percentiles come from one insert in 64, so the true
+maximum can be higher. Each figure is from one run.
+
+### Graph500, scale 20 (1,048,576 nodes, 16,084,507 undirected edges)
+
+| library | insert ns/edge | p50 ns | p99 ns | p99.99 µs | max µs | memory B/edge | 1-hop ns | scan ns/edge | BFS ms | PR×10 ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| vector<vector> | 52 | 171 | 764 | 21.9 | 31 | 14.1 | 55 | 0.22 | 170 | 1233 |
+| csr(static) | 16 | 32 | 52 | 13.9 | 60331 | 16.1 | 39 | 0.03 | 147 | 806 |
+| lara | 547 | 512 | 5792 | 32.4 | 1602 | 13.5 | 172 | 0.88 | 181 | 1840 |
+| vcsr | 250 | 240 | 1229 | 32.8 | 348869 | 64.4 | 100 | 0.24 | 204 | 1232 |
+| dgap | 381 | 515 | 1008 | 34.9 | 225 | 40.8 | 167 | 1.60 | 210 | 1284 |
+| aspen | 15616 | 14895 | 31146 | 198.5 | 1978 | 16.7 | 943 | 9.16 | 729 | 4308 |
+| teseo | 3951 | 2899 | 15518 | 2461.2 | 5110 | 118.9 | 1509 | 23.81 | 1174 | 7299 |
+| livegraph | 35205 | 31668 | 79356 | 554.1 | 1661 | 135.7 | 518 | 12.94 | 530 | 4748 |
+
+### Uniform, scale 20 (1,048,576 nodes, 16,777,090 undirected edges)
+
+| library | insert ns/edge | p50 ns | p99 ns | p99.99 µs | max µs | memory B/edge | 1-hop ns | scan ns/edge | BFS ms | PR×10 ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| vector<vector> | 113 | 278 | 1692 | 46.6 | 237 | 16.5 | 102 | 0.15 | 316 | 1779 |
+| csr(static) | 15 | 35 | 53 | 14.5 | 60571 | 16.1 | 70 | 0.03 | 349 | 1210 |
+| lara | 503 | 537 | 1062 | 32.0 | 1004 | 16.2 | 238 | 0.56 | 428 | 3326 |
+| vcsr | 310 | 291 | 1201 | 31.0 | 6597 | 77.2 | 123 | 0.16 | 318 | 1712 |
+| dgap | 378 | 559 | 993 | 30.7 | 160733 | 39.1 | 277 | 1.59 | 405 | 1712 |
+| aspen | 15604 | 15160 | 32291 | 290.4 | 2127 | 24.5 | 1405 | 12.28 | 1690 | 7119 |
+| teseo | 4432 | 3488 | 8268 | 2906.3 | 10344 | 126.5 | 1568 | 25.59 | 1780 | 4957 |
+| livegraph | 34794 | 31789 | 75755 | 808.6 | 23867 | 136.4 | 844 | 21.46 | 1012 | 8369 |
+
+lara also ran PageRank reading 256 nodes per call (`neighbors_each`), which prefetches across
+nodes: 1460 ms on Graph500 and 2104 ms on uniform, against 1840 and 3326 ms node by node.
+
+### Reading
+
+- **Memory: lara is the smallest of the structures that take updates,** at 13.5–16.2 bytes per
+  undirected edge, both directions stored: as small as a vector per node, 2.4–4.8 times smaller
+  than VCSR and DGAP, and 8–10 times smaller than Teseo and LiveGraph.
+- **Against the transactional structures, lara wins every column.** Teseo, LiveGraph and Aspen
+  pay for a transaction or a new version per edge: 4–35 µs per insert, against lara's 0.5 µs.
+  Their reads are 1.5–9 times slower too. Their papers report throughput over many threads, which
+  this does not measure.
+- **Against the packed-memory-array CSRs (VCSR, DGAP), lara loses on raw speed** and wins on
+  memory and worst cases:
+  - Mean insert: VCSR is 1.6–2.2 times faster, DGAP 1.3–1.4 times.
+  - 1-hop: VCSR is 1.7–1.9 times faster; DGAP is level with lara on Graph500 and 1.2 times
+    slower on uniform.
+  - BFS: lara is the fastest of the three on Graph500; on uniform VCSR is 1.35 times faster and
+    DGAP 1.06 times.
+  - PageRank node by node: both are 1.4–1.9 times faster; with lara's batched read, 1.1–1.2
+    times.
+  - Worst insert: VCSR stops for 349 ms on Graph500 and DGAP for 161 ms on uniform, when they
+    rebuild or resize the whole array. lara's worst sampled insert is 1.0–1.6 ms.
+  - lara's p99 insert on Graph500 (5.8 µs) is worse than theirs (1.0–1.2 µs): a hub leaf merges
+    its unsorted tail once every 64 inserts.
+- **Teseo, LiveGraph and Aspen keep a set of edges,** so the input's reverse pairs count once in
+  them and twice in the others: about 2% of Graph500's edges.
