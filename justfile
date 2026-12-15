@@ -3,6 +3,8 @@
 crate := "lara-graph"
 # The bench crate is a workspace of its own (see its Cargo.toml).
 bench := "--manifest-path crates/lara-graph-bench/Cargo.toml"
+# The comparison with other libraries is a workspace of its own too (benches/compare).
+compare := "--manifest-path benches/compare/Cargo.toml"
 
 # Every gate; CI and pre-commit run this.
 gate: fmt clippy test doc deslop smells
@@ -10,11 +12,18 @@ gate: fmt clippy test doc deslop smells
 fmt:
     cargo fmt -p {{crate}} --check
     cargo fmt {{bench}} --check
+    cargo fmt {{compare}} --check
 
 clippy:
     cargo clippy -p {{crate}} --all-targets --all-features -- -D warnings
     cargo clippy -p {{crate}} --all-targets -- -D warnings
     cargo clippy {{bench}} --all-targets --locked -- -D warnings
+
+# The comparison with other libraries (benches/compare) builds and is lint-clean. Not part of the
+# gate, whose run it would lengthen by building every library compared; CI runs it as a job of
+# its own.
+compare-check:
+    cargo clippy {{compare}} --all-targets --locked -- -D warnings
 
 # The modules' documentation is the specification: every link in it must resolve.
 doc:
