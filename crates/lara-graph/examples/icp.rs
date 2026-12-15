@@ -40,13 +40,6 @@ fn pre_upgrade() {
     GRAPH.with_borrow_mut(|graph| LowLevelMut::new(graph).sync());
 }
 
-// The graph opens at its first use without this hook. Opening it here instead makes an upgrade
-// whose memory the graph refuses fail, and roll back, rather than trap on every call after it.
-#[ic_cdk::post_upgrade]
-fn post_upgrade() {
-    GRAPH.with(|_| ());
-}
-
 /// Adds a user and returns its id.
 #[ic_cdk::update]
 fn add_user() -> u32 {
