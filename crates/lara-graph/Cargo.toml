@@ -32,16 +32,6 @@ memmap2 = { version = "0.9", optional = true }
 petgraph = { version = "0.8", optional = true, default-features = false }
 vstd = { version = "=0.0.0-2026-10-18-0147", optional = true, default-features = false, features = ["alloc"] }
 
-[[example]]
-name = "roads"
-required-features = ["petgraph"]
-
-# A canister: a wasm library with no `main`.
-[[example]]
-name = "icp"
-crate-type = ["cdylib"]
-required-features = ["ic-stable-structures"]
-
 [package.metadata.docs.rs]
 # Every feature but `verus`, which pulls a pinned vstd and is for the proofs only.
 features = ["std", "mmap", "petgraph", "ic-stable-structures"]
@@ -50,5 +40,4 @@ features = ["std", "mmap", "petgraph", "ic-stable-structures"]
 verify = true
 
 [dev-dependencies]
-ic-cdk = "0.20"
 petgraph = "0.8"

@@ -1,6 +1,6 @@
 //! Shortest roads with petgraph's Dijkstra over a view of one label's edges.
 //!
-//! Run with `cargo run --example roads --features petgraph`.
+//! Run with `cargo run --example roads`.
 
 use lara_graph::petgraph::View;
 use lara_graph::{EdgeLabel, Error, Graph};

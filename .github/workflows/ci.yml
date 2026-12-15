@@ -50,6 +50,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Every feature a user can enable; `verus` is for the proofs only.
       - run: cargo check -p lara-graph --all-targets --features std,mmap,petgraph,ic-stable-structures
+      - run: cargo check -p lara-graph-examples --all-targets
 
   compare:
     name: Comparison bench builds

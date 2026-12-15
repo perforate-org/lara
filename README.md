@@ -90,15 +90,13 @@ values, edges and values as bytes, and deleting a large node in bounded steps.
 crash the file holds the old snapshot or the new one, never a mix. `open_file` instead works on
 a file in place, which is not crash-safe.
 
-The [examples](crates/lara-graph/examples) run with `cargo run --example <name>`, except `icp`,
-which is built:
+The [examples](examples) run from the repository's top with `cargo run --example <name>`:
 
-- [`people`](crates/lara-graph/examples/people.rs): labels, properties and common neighbours;
-- [`roads`](crates/lara-graph/examples/roads.rs): edge values and petgraph's shortest paths
-  (`--features petgraph`);
-- [`icp`](crates/lara-graph/examples/icp.rs): an Internet Computer canister that keeps a graph in
-  stable memory across upgrades; build it with `--features ic-stable-structures --target
-  wasm32-unknown-unknown`.
+- [`people`](examples/people.rs): labels, properties and common neighbours;
+- [`roads`](examples/roads.rs): edge values and petgraph's shortest paths;
+- [`icp`](examples/icp.rs): an Internet Computer canister that keeps a graph in stable memory
+  across upgrades. It is built rather than run:
+  `cargo build --example icp --target wasm32-unknown-unknown`.
 
 The API documentation is built with `cargo doc -p lara-graph --all-features --open`.
 
@@ -169,7 +167,8 @@ documentation (`cargo doc --document-private-items`) draws its persistent layout
 reasons for its choices.
 
 ```text
-crates/lara-graph/        the crate, its examples and tests
+crates/lara-graph/        the crate and its tests
+examples/                 the examples, a package of their own
 benches/ic/               canbench instruction counts on the IC
 benches/compare/          against other Rust graph libraries
 benches/research/         against dynamic graph structures from the literature (C++)

@@ -5,7 +5,7 @@
 //! wrote after an upgrade. `#[pre_upgrade]` writes the edge count back.
 //!
 //! Build the wasm with
-//! `cargo build --release --example icp --features ic-stable-structures --target wasm32-unknown-unknown`.
+//! `cargo build --release --example icp --target wasm32-unknown-unknown`.
 
 use core::cell::RefCell;
 

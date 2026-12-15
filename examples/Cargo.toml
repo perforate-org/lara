@@ -1,0 +1,31 @@
+# Examples of lara-graph, a package of their own so that they sit at the repository's top and
+# their dependencies (petgraph's algorithms, ic-cdk) stay out of lara-graph's.
+[package]
+name = "lara-graph-examples"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.88"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ic-cdk = "0.20"
+ic-stable-structures = "0.7"
+lara-graph = { path = "../crates/lara-graph", features = ["petgraph", "ic-stable-structures"] }
+petgraph = "0.8"
+
+[[example]]
+name = "people"
+path = "people.rs"
+
+[[example]]
+name = "roads"
+path = "roads.rs"
+
+# A canister: a wasm library with no `main`.
+[[example]]
+name = "icp"
+path = "icp.rs"
+crate-type = ["cdylib"]
