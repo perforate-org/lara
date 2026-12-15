@@ -148,7 +148,7 @@ fn around(g: &Graph, keys: u16) -> Vec<Vec<NodeId>> {
 /// edges afterwards, and it reads the same reopened.
 #[test]
 fn a_load_lays_the_buckets_of_a_node_at_once() {
-    for keys in [1_u16, 2, 3, 4, 9, 164, 165, 300] {
+    for keys in [1_u16, 2, 3, 4, 9, 20, 21, 164, 165, 300] {
         let mut edges = Vec::new();
         for l in 0..keys {
             let count = if l == 1 { 700 } else { u32::from(l % 7) + 1 };

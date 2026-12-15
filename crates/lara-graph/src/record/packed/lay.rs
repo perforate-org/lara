@@ -339,11 +339,12 @@ proof fn lemma_low(x: u8)
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<const N: usize> Laying<N> {
-    /// Starts a list of `count` heads.
+    /// Starts a list of `count` heads, laid out in a page's bytes, or in fewer when the heads
+    /// are few enough to fit them each in a full slot: three in [`FEW`], twenty in 512.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             1 <= count <= MOST,
-            N == MOST_BYTES || (N == FEW && count <= 3),
+            N == MOST_BYTES || (N == FEW && count <= 3) || (N == 512 && count <= 20),
         ensures
             r.laid(Seq::empty()),
             r.count_of() == count,
@@ -353,6 +354,9 @@ impl<const N: usize> Laying<N> {
         proof! {
             if N == MOST_BYTES {
                 lemma_room(count as int);
+            } else if N == 512 {
+                assert(FULL * count <= FULL * 20) by (nonlinear_arith)
+                    requires count <= 20, FULL == 23;
             } else {
                 assert(prefix_of(count as int) == count);
                 assert(FULL * count <= FULL * 3) by (nonlinear_arith)

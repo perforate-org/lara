@@ -184,6 +184,35 @@ impl Record {
             r matches Some(base) && exists|later: Seq<Head>| #[trigger] laid_blank(final(store), old(store), labels, self.node_of(), keys@, later, (base, final(spots)@)),
     ))]
     pub(crate) fn lay_blanks<M: Memory>(
+        self,
+        store: &mut Store<M>,
+        labels: &Labels,
+        keys: &[(Key, u8)],
+        spots: &mut Vec<(usize, u8)>,
+    ) -> Option<u64> {
+        // Twenty heads, each in a full slot, and their front fit 512 bytes: 32 + 20 * 23.
+        if keys.len() <= 20 {
+            self.lay_in::<512, M>(store, labels, keys, spots)
+        } else {
+            self.lay_in::<{ packed::MOST_BYTES }, M>(store, labels, keys, spots)
+        }
+    }
+
+    /// [`Self::lay_blanks`] with the list laid out in `N` bytes: fewer for a short list, as
+    /// clearing them costs by the byte.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 1,
+            self.read_from(old(store)),
+            self.is_bare(),
+            1 <= keys@.len() <= MOST,
+            forall|i: int, j: int| 0 <= i < j < keys@.len() ==> rank_of(#[trigger] keys@[i].0) < rank_of(#[trigger] keys@[j].0),
+            N == packed::MOST_BYTES || (N == 512 && keys@.len() <= 20),
+        ensures
+            r matches Some(base) && exists|later: Seq<Head>| #[trigger] laid_blank(final(store), old(store), labels, self.node_of(), keys@, later, (base, final(spots)@)),
+    ))]
+    fn lay_in<const N: usize, M: Memory>(
         mut self,
         store: &mut Store<M>,
         labels: &Labels,
@@ -196,7 +225,7 @@ impl Record {
             let ghost node = self.node_of();
             self.lemma_read(store);
         }
-        let laying = blanks::<{ packed::MOST_BYTES }>(labels, keys, spots);
+        let laying = blanks::<N>(labels, keys, spots);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost laid = choose|laid: Seq<Head>| #[trigger] blanks_laid(laying, labels, keys@, spots@, laid);
@@ -1275,7 +1304,7 @@ pub(super) open spec fn blanks_laid<const N: usize>(laying: packed::Laying<N>, l
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         1 <= keys@.len() <= MOST,
-        N == packed::MOST_BYTES,
+        N == packed::MOST_BYTES || (N == 512 && keys@.len() <= 20),
         forall|i: int, j: int| 0 <= i < j < keys@.len() ==> rank_of(#[trigger] keys@[i].0) < rank_of(#[trigger] keys@[j].0),
     ensures
         exists|heads: Seq<Head>| #[trigger] blanks_laid(r, labels, keys@, final(spots)@, heads),
