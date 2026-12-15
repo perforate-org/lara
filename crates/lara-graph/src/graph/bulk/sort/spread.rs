@@ -6,7 +6,9 @@
 //!
 //! Checked by Verus: a pass keeps the halves (as a multiset). The runs start where the halves
 //! with a smaller value end (`below`), each run gets as many halves as have its value
-//! (`count`), and a half written at the end of its run is outside every other run.
+//! (`count`), and a half written at the end of its run is outside every other run. A pass is
+//! stable: halves that rise by some key come out rising by the digit and then by that key
+//! (`spread_by`), each run holding just the halves of its value (`runs_of`).
 
 use super::super::Half;
 #[cfg(verus_keep_ghost)]
@@ -296,6 +298,155 @@ proof fn lemma_starts_order(start: Seq<usize>, top: int, a: int, b: int)
     }
 }
 
+/// An order of halves: by a number each has.
+pub(super) type Order = spec_fn(Half) -> int;
+
+/// The halves rise by `key`.
+pub(super) open spec fn sorted_by(s: Seq<Half>, key: spec_fn(Half) -> int) -> bool {
+    forall|p: int, q: int| #![trigger s[p], s[q]] 0 <= p <= q < s.len() ==> key(s[p]) <= key(s[q])
+}
+
+/// The halves rise by the value of `digit`, and those with the same value by `key`.
+pub(super) open spec fn spread_by(s: Seq<Half>, digit: Digit, key: spec_fn(Half) -> int) -> bool {
+    forall|p: int, q: int| #![trigger s[p], s[q]] 0 <= p <= q < s.len() ==> {
+        ||| value_of(s[p], digit) < value_of(s[q], digit)
+        ||| value_of(s[p], digit) == value_of(s[q], digit) && key(s[p]) <= key(s[q])
+    }
+}
+
+/// The key of halves spread by `digit` after `key`, each key below `bound`: the value of the
+/// digit above the key.
+pub(super) open spec fn stacked(digit: Digit, key: spec_fn(Half) -> int, bound: int) -> spec_fn(Half) -> int {
+    |h: Half| value_of(h, digit) * bound + key(h)
+}
+
+/// The start of run `u` of runs that end at `ends`.
+pub(super) open spec fn run_start(ends: Seq<usize>, u: int) -> int {
+    if u == 0 { 0 } else { ends[u - 1] as int }
+}
+
+/// Each run `u` of `s`, from the end of the one before to `ends[u]`, holds halves whose value of
+/// `digit` is `u`.
+pub(super) open spec fn runs_of(s: Seq<Half>, digit: Digit, ends: Seq<usize>) -> bool {
+    forall|u: int, p: int| #![trigger ends[u], s[p]] 0 <= u < ends.len() && run_start(ends, u) <= p < ends[u]
+        ==> value_of(s[p], digit) == u
+}
+
+/// Numbers stacked over keys below `bound` compare as the numbers, then the keys.
+pub(super) proof fn lemma_lex(x: int, k: int, y: int, l: int, bound: int)
+    requires
+        0 <= k < bound,
+        0 <= l < bound,
+    ensures
+        x * bound + k <= y * bound + l <==> (x < y || x == y && k <= l),
+        x * bound + k < y * bound + l <==> (x < y || x == y && k < l),
+{
+    if x < y {
+        assert(x * bound + bound <= y * bound) by (nonlinear_arith)
+            requires
+                x < y,
+                bound > 0;
+    } else if x > y {
+        assert(y * bound + bound <= x * bound) by (nonlinear_arith)
+            requires
+                y < x,
+                bound > 0;
+    }
+}
+
+/// Halves spread by `digit` after `key`, each key below `bound`, rise by the stacked key.
+pub(super) proof fn lemma_stacked(s: Seq<Half>, digit: Digit, key: spec_fn(Half) -> int, bound: int)
+    requires
+        spread_by(s, digit, key),
+        forall|h: Half| 0 <= #[trigger] key(h) < bound,
+    ensures
+        sorted_by(s, stacked(digit, key, bound)),
+{
+    assert forall|p: int, q: int| #![trigger s[p], s[q]] 0 <= p <= q < s.len()
+        implies stacked(digit, key, bound)(s[p]) <= stacked(digit, key, bound)(s[q]) by {
+        lemma_lex(value_of(s[p], digit), key(s[p]), value_of(s[q], digit), key(s[q]), bound);
+    }
+}
+
+/// Halves that all have one value of `digit` and rise by `key` are spread by it after `key`.
+proof fn lemma_same_spread(s: Seq<Half>, digit: Digit, key: spec_fn(Half) -> int, v: int)
+    requires
+        sorted_by(s, key),
+        count(s, digit, v) == s.len(),
+    ensures
+        spread_by(s, digit, key),
+{
+    lemma_count_all(s, digit, v);
+    assert forall|p: int, q: int| #![trigger s[p], s[q]] 0 <= p <= q < s.len() implies {
+        ||| value_of(s[p], digit) < value_of(s[q], digit)
+        ||| value_of(s[p], digit) == value_of(s[q], digit) && key(s[p]) <= key(s[q])
+    } by {
+        assert(value_of(s[p], digit) == v && value_of(s[q], digit) == v);
+    }
+}
+
+/// When all of `s` have the value `v`, each has it.
+proof fn lemma_count_all(s: Seq<Half>, digit: Digit, v: int)
+    requires
+        count(s, digit, v) == s.len(),
+    ensures
+        forall|k: int| 0 <= k < s.len() ==> #[trigger] value_of(s[k], digit) == v,
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        let t = s.drop_last();
+        lemma_count_len(t, digit, v);
+        lemma_count_all(t, digit, v);
+        assert forall|k: int| 0 <= k < s.len() implies #[trigger] value_of(s[k], digit) == v by {
+            if k < t.len() {
+                assert(t[k] == s[k]);
+            }
+        }
+    }
+}
+
+/// A position below where the run `m` starts lies in one of the runs before it.
+proof fn lemma_find_run(begin: Seq<usize>, m: int, p: int) -> (u: int)
+    requires
+        0 <= m < begin.len(),
+        begin[0] == 0,
+        0 <= p < begin[m],
+        forall|a: int, b: int| 0 <= a <= b <= m ==> #[trigger] begin[a] <= #[trigger] begin[b],
+    ensures
+        0 <= u < m,
+        begin[u] <= p < begin[u + 1],
+    decreases m,
+{
+    if p >= begin[m - 1] {
+        m - 1
+    } else {
+        assert forall|a: int, b: int| 0 <= a <= b <= m - 1 implies #[trigger] begin[a] <= #[trigger] begin[b] by {
+            assert(begin[a] <= begin[b]);
+        }
+        lemma_find_run(begin, m - 1, p)
+    }
+}
+
+/// What every half of `a` has, every half of `b` has, when they hold the same halves.
+pub(super) proof fn lemma_kept(a: Seq<Half>, b: Seq<Half>, has: spec_fn(Half) -> bool)
+    requires
+        a.to_multiset() == b.to_multiset(),
+        forall|k: int| 0 <= k < a.len() ==> #[trigger] has(a[k]),
+    ensures
+        forall|k: int| 0 <= k < b.len() ==> #[trigger] has(b[k]),
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    assert forall|k: int| 0 <= k < b.len() implies #[trigger] has(b[k]) by {
+        a.to_multiset_ensures();
+        b.to_multiset_ensures();
+        assert(b.contains(b[k]));
+        assert(b.to_multiset().count(b[k]) > 0);
+        assert(a.contains(b[k]));
+        let j = choose|j: int| 0 <= j < a.len() && a[j] == b[k];
+        assert(has(a[j]));
+    }
+}
+
 } // verus!
 
 /// The value of `digit` of `h`.
@@ -378,13 +529,16 @@ pub(super) fn top_of(halves: &[Half], digit: Digit) -> Option<usize> {
 /// value, in ascending order of value, each in the order the halves come in. Returns where each
 /// run ends.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         top < usize::MAX,
         forall|k: int| 0 <= k < from@.len() ==> 0 <= #[trigger] value_of(from@[k], digit) < top,
     ensures
         final(to)@.to_multiset() == from@.to_multiset(),
         final(to)@.len() == from@.len(),
+        runs_of(final(to)@, digit, r@),
+        r@.len() == 0 ==> from@.len() == 0,
+        r@.len() > 0 ==> r@[r@.len() - 1] == from@.len(),
 ))]
 pub(super) fn spread(from: &[Half], digit: Digit, top: usize, to: &mut Vec<Half>) -> Vec<usize> {
     to.clear();
@@ -397,19 +551,29 @@ pub(super) fn spread(from: &[Half], digit: Digit, top: usize, to: &mut Vec<Half>
     };
     let mut start = starts(from, digit, top);
     to.resize(from.len(), first);
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost none = |h: Half| 0int;
+        assert(sorted_by(from@, none));
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(none));
     scatter(from, digit, &mut start, to);
     start
 }
 
 /// `from` spread stably by the value of `digit`, each below `top`, with `to` a buffer; left as
-/// it is when every half has the same value, so that spreading would change nothing.
+/// it is when every half has the same value, so that spreading would change nothing. Halves that
+/// rise by `key` are spread by the digit after it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(key): Ghost<Order>
     requires
         top < usize::MAX,
         forall|k: int| 0 <= k < old(from)@.len() ==> 0 <= #[trigger] value_of(old(from)@[k], digit) < top,
+        sorted_by(old(from)@, key),
     ensures
         final(from)@.to_multiset() == old(from)@.to_multiset(),
+        spread_by(final(from)@, digit, key),
 ))]
 #[expect(
     clippy::indexing_slicing,
@@ -417,6 +581,10 @@ pub(super) fn spread(from: &[Half], digit: Digit, top: usize, to: &mut Vec<Half>
 )]
 pub(super) fn sort_pass(from: &mut Vec<Half>, to: &mut Vec<Half>, digit: Digit, top: usize) {
     let Some(&first) = from.first() else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(spread_by(from@, digit, key));
+        }
         return;
     };
     let mut start = starts(from, digit, top);
@@ -427,10 +595,16 @@ pub(super) fn sort_pass(from: &mut Vec<Half>, to: &mut Vec<Half>, digit: Digit, 
         lemma_below_step(from@, digit, v as int);
     }
     if start[v + 1] - start[v] == from.len() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_same_spread(from@, digit, key, v as int);
+        }
         return;
     }
     to.clear();
     to.resize(from.len(), first);
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(key));
     scatter(from, digit, &mut start, to);
     core::mem::swap(from, to);
 }
@@ -574,21 +748,27 @@ fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
 }
 
 /// Writes each half of `from` into `to` at the end of the run of its value of `digit`, the runs
-/// starting at `start`, which ends up where they end.
+/// starting at `start`, which ends up where they end. The runs keep the order the halves come
+/// in, so halves that rise by `key` are spread by the digit after it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(key): Ghost<Order>
     requires
         old(start)@.len() >= 1,
         old(start)@.len() - 1 < usize::MAX,
         old(to)@.len() == from@.len(),
         forall|k: int| 0 <= k < from@.len() ==> 0 <= #[trigger] value_of(from@[k], digit) < old(start)@.len() - 1,
         forall|u: int| 0 <= u < old(start)@.len() ==> #[trigger] old(start)@[u] == below(from@, digit, u),
+        sorted_by(from@, key),
     ensures
         final(to)@.to_multiset() == from@.to_multiset(),
         final(to)@.len() == from@.len(),
+        spread_by(final(to)@, digit, key),
+        final(start)@.len() == old(start)@.len(),
+        final(start)@[final(start)@.len() - 1] == from@.len(),
+        runs_of(final(to)@, digit, final(start)@),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-#[cfg_attr(verus_keep_ghost, verifier::rlimit(40))]
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(80))]
 #[expect(
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
@@ -627,10 +807,14 @@ fn scatter(from: &[Half], digit: Digit, start: &mut [usize], to: &mut [Half]) {
             top < usize::MAX,
             forall|k: int| 0 <= k < from@.len() ==> 0 <= #[trigger] value_of(from@[k], digit) < top,
             begin[0] == 0 && begin[top] == n,
+            start@[top] == n,
             forall|a: int, b: int| 0 <= a <= b <= top ==> #[trigger] begin[a] <= #[trigger] begin[b],
             forall|u: int| 0 <= u < top ==> #[trigger] begin[u + 1] == begin[u] + count(from@, digit, u),
             forall|u: int| 0 <= u < top ==> #[trigger] start@[u] == begin[u] + count(from@.take(i as int), digit, u),
             runs(to@, begin, start@, top) == from@.take(i as int).to_multiset(),
+            sorted_by(from@, key),
+            filled(to@, digit, key, begin, start@, top),
+            i < n ==> below_next(to@, key, begin, start@, top, from@[i as int]),
         decreases n - i,
     ))]
     while i < n {
@@ -668,6 +852,9 @@ fn scatter(from: &[Half], digit: Digit, start: &mut [usize], to: &mut [Half]) {
             assert(start@ =~= was.update(w as int, (was[w as int] + 1) as usize));
             assert(to@ =~= before.update(at as int, h));
             assert(from@.take(i + 1) =~= from@.take(i as int).push(h));
+            let next = if i + 1 < n { from@[i + 1] } else { h };
+            assert(key(h) <= key(next));
+            lemma_filled_write(before, digit, key, begin, was, top, w as int, h, next);
         }
         i += 1;
     }
@@ -677,5 +864,135 @@ fn scatter(from: &[Half], digit: Digit, start: &mut [usize], to: &mut [Half]) {
         assert forall|k: int| 0 <= k < top implies #[trigger] start@[k] == begin[k + 1] by {}
         lemma_runs_full(to@, begin, start@, top);
         assert(to@.subrange(0, n as int) =~= to@);
+        lemma_filled_end(to@, digit, key, begin, start@, top);
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The halves written so far: each in its run has the run's value of `digit`, and those of a run
+/// rise by `key`.
+spec fn filled(to: Seq<Half>, digit: Digit, key: spec_fn(Half) -> int, begin: Seq<usize>, pos: Seq<usize>, top: int) -> bool {
+    &&& forall|u: int, p: int| #![trigger pos[u], to[p]] 0 <= u < top && begin[u] <= p < pos[u]
+        ==> value_of(to[p], digit) == u
+    &&& forall|u: int, p: int, q: int| #![trigger pos[u], to[p], to[q]]
+        0 <= u < top && begin[u] <= p <= q < pos[u] ==> key(to[p]) <= key(to[q])
+}
+
+/// The halves written so far have keys no larger than that of `h`.
+spec fn below_next(to: Seq<Half>, key: spec_fn(Half) -> int, begin: Seq<usize>, pos: Seq<usize>, top: int, h: Half) -> bool {
+    forall|u: int, p: int| #![trigger pos[u], to[p]] 0 <= u < top && begin[u] <= p < pos[u] ==> key(to[p]) <= key(h)
+}
+
+/// Writing `h`, of value `w`, at the end of its run keeps the runs filled, and their keys below
+/// that of `next` when `h`'s is.
+proof fn lemma_filled_write(
+    to: Seq<Half>,
+    digit: Digit,
+    key: spec_fn(Half) -> int,
+    begin: Seq<usize>,
+    pos: Seq<usize>,
+    top: int,
+    w: int,
+    h: Half,
+    next: Half,
+)
+    requires
+        0 <= w < top,
+        begin.len() == top + 1,
+        pos.len() == top + 1,
+        begin[w] <= pos[w] < begin[w + 1] <= to.len(),
+        value_of(h, digit) == w,
+        key(h) <= key(next),
+        forall|k: int| 0 <= k < top ==> #[trigger] begin[k] <= pos[k],
+        forall|k: int| 0 <= k < top && k != w ==> #[trigger] pos[k] <= pos[w] as int || begin[k] > pos[w] as int,
+        filled(to, digit, key, begin, pos, top),
+        below_next(to, key, begin, pos, top, h),
+    ensures
+        filled(to.update(pos[w] as int, h), digit, key, begin, pos.update(w, (pos[w] + 1) as usize), top),
+        below_next(to.update(pos[w] as int, h), key, begin, pos.update(w, (pos[w] + 1) as usize), top, next),
+{
+    let at = pos[w] as int;
+    let t = to.update(at, h);
+    let q2 = pos.update(w, (pos[w] + 1) as usize);
+    assert forall|u: int, p: int| #![trigger q2[u], t[p]] 0 <= u < top && begin[u] <= p < q2[u]
+        implies value_of(t[p], digit) == u && key(t[p]) <= key(next) by {
+        if p == at {
+            if u != w {
+                assert(pos[u] <= at || begin[u] > at);
+            }
+        } else {
+            assert(t[p] == to[p]);
+            if u == w {
+                assert(pos[u] == at);
+            }
+            assert(pos[u] == q2[u] || u == w);
+            assert(value_of(to[p], digit) == u && key(to[p]) <= key(h));
+        }
+    }
+    assert forall|u: int, p: int, q: int| #![trigger q2[u], t[p], t[q]]
+        0 <= u < top && begin[u] <= p <= q < q2[u] implies key(t[p]) <= key(t[q]) by {
+        if u == w {
+            if q == at {
+                if p != at {
+                    assert(t[p] == to[p] && pos[u] == at);
+                    assert(key(to[p]) <= key(h));
+                }
+            } else {
+                assert(t[p] == to[p] && t[q] == to[q]);
+                assert(key(to[p]) <= key(to[q]));
+            }
+        } else {
+            assert(q2[u] == pos[u]);
+            assert(pos[u] <= at || begin[u] > at);
+            assert(t[p] == to[p] && t[q] == to[q]);
+            assert(key(to[p]) <= key(to[q]));
+        }
+    }
+}
+
+/// Runs filled up to where the next starts leave the halves spread by `digit` after `key`.
+proof fn lemma_filled_end(to: Seq<Half>, digit: Digit, key: spec_fn(Half) -> int, begin: Seq<usize>, pos: Seq<usize>, top: int)
+    requires
+        top >= 0,
+        begin.len() == top + 1,
+        pos.len() == top + 1,
+        begin[0] == 0,
+        begin[top] == to.len(),
+        pos[top] == to.len(),
+        forall|a: int, b: int| 0 <= a <= b <= top ==> #[trigger] begin[a] <= #[trigger] begin[b],
+        forall|k: int| 0 <= k < top ==> #[trigger] pos[k] == begin[k + 1],
+        filled(to, digit, key, begin, pos, top),
+    ensures
+        spread_by(to, digit, key),
+        runs_of(to, digit, pos),
+{
+    assert forall|p: int, q: int| #![trigger to[p], to[q]] 0 <= p <= q < to.len() implies {
+        ||| value_of(to[p], digit) < value_of(to[q], digit)
+        ||| value_of(to[p], digit) == value_of(to[q], digit) && key(to[p]) <= key(to[q])
+    } by {
+        let u = lemma_find_run(begin, top, p);
+        let v = lemma_find_run(begin, top, q);
+        assert(pos[u] == begin[u + 1] && pos[v] == begin[v + 1]);
+        assert(value_of(to[p], digit) == u && value_of(to[q], digit) == v);
+        if v < u {
+            assert(begin[v + 1] <= begin[u]);
+        } else if u == v {
+            assert(key(to[p]) <= key(to[q]));
+        }
+    }
+    assert forall|u: int, p: int| #![trigger pos[u], to[p]] 0 <= u < pos.len() && run_start(pos, u) <= p < pos[u]
+        implies value_of(to[p], digit) == u by {
+        if u < top {
+            if u > 0 {
+                assert(pos[u - 1] == begin[u]);
+            }
+        } else if top > 0 {
+            assert(begin[top - 1] <= begin[top]);
+            assert(pos[top - 1] == begin[top]);
+        }
+    }
+}
+
+} // verus!
