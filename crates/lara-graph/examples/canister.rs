@@ -1,69 +1,87 @@
-//! A graph in a canister's stable memory, kept across an upgrade.
+//! A canister that keeps a graph in stable memory across upgrades.
 //!
-//! A canister keeps the graph in one virtual memory of a `MemoryManager` and calls the three
-//! functions below from its hooks:
+//! The graph lives in one virtual memory of a `MemoryManager`. `Graph::init` formats that memory
+//! on the first install and reopens the graph a former version wrote on every upgrade, so
+//! `#[init]` and `#[post_upgrade]` only open it; `#[pre_upgrade]` writes the edge count back.
 //!
-//! ```rust,ignore
-//! #[ic_cdk::init]
-//! fn init() { GRAPH.set(Some(open(DefaultMemoryImpl::default()))) }
-//!
-//! #[ic_cdk::pre_upgrade]
-//! fn pre_upgrade() { GRAPH.with_borrow_mut(|g| g.as_mut().map(before_upgrade)); }
-//!
-//! #[ic_cdk::post_upgrade]
-//! fn post_upgrade() { GRAPH.set(Some(open(DefaultMemoryImpl::default()))) }
-//! ```
-//!
-//! Off the IC, `DefaultMemoryImpl` is a vector in memory that its clones share, so `main` plays
-//! an install, writes, an upgrade and a read after it, all in one process.
-//!
-//! Run with `cargo run --example canister --features ic-stable-structures`.
+//! Build the wasm with
+//! `cargo build --release --example canister --features ic-stable-structures --target wasm32-unknown-unknown`.
+
+use core::cell::RefCell;
 
 use ic_stable_structures::DefaultMemoryImpl;
 use ic_stable_structures::memory_manager::{MemoryId, MemoryManager, VirtualMemory};
 use lara_graph::low_level::LowLevelMut;
-use lara_graph::{EdgeLabel, Graph, OpenError};
+use lara_graph::{EdgeLabel, Graph, NodeId};
 
 /// The graph's memory among the canister's virtual memories.
 const GRAPH_MEMORY: MemoryId = MemoryId::new(0);
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 
-type Stable = VirtualMemory<DefaultMemoryImpl>;
+thread_local! {
+    static MEMORY_MANAGER: RefCell<MemoryManager<DefaultMemoryImpl>> =
+        RefCell::new(MemoryManager::init(DefaultMemoryImpl::default()));
 
-/// The graph in `stable`, for `#[init]` and `#[post_upgrade]` alike: `Graph::init` formats an
-/// empty memory and reopens one a former version of the canister wrote. A memory that holds
-/// something else is refused, not overwritten.
-fn open(stable: DefaultMemoryImpl) -> Result<Graph<Stable>, OpenError> {
-    Graph::init(MemoryManager::init(stable).get(GRAPH_MEMORY))
-}
-
-/// For `#[pre_upgrade]`: writes the edge count back, so that the next version need not count the
-/// edges at its first `edge_count`. Everything else is in stable memory already.
-fn before_upgrade(graph: &mut Graph<Stable>) {
-    LowLevelMut::new(graph).sync();
-}
-
-fn main() -> Result<(), Box<dyn core::error::Error>> {
-    let stable = DefaultMemoryImpl::default();
-
-    // Install, and serve some updates.
-    let mut graph = open(stable.clone())?;
-    let alice = graph.add_node()?;
-    let bob = graph.add_node()?;
-    graph.add_edge(alice, bob, FOLLOWS)?;
-    before_upgrade(&mut graph);
-    drop(graph);
-
-    // The upgraded canister finds the same graph.
-    let graph = open(stable)?;
-    assert_eq!(graph.node_count(), 2);
-    assert_eq!(graph.edge_count(), 1);
-    assert!(graph.contains_edge(alice, bob, FOLLOWS));
-    println!(
-        "after the upgrade: {} nodes, {} edge",
-        graph.node_count(),
-        graph.edge_count()
+    // A memory that holds something other than a graph is refused, not overwritten: the canister
+    // traps rather than lose it.
+    static GRAPH: RefCell<Graph<VirtualMemory<DefaultMemoryImpl>>> = RefCell::new(
+        match Graph::init(MEMORY_MANAGER.with_borrow(|m| m.get(GRAPH_MEMORY))) {
+            Ok(graph) => graph,
+            Err(error) => ic_cdk::trap(error.to_string()),
+        },
     );
-    Ok(())
+}
+
+#[ic_cdk::init]
+fn init() {
+    GRAPH.with(|_| ());
+}
+
+#[ic_cdk::pre_upgrade]
+fn pre_upgrade() {
+    // Everything else is in stable memory already; without this the next version counts the
+    // edges once, at its first `edge_count`.
+    GRAPH.with_borrow_mut(|graph| LowLevelMut::new(graph).sync());
+}
+
+#[ic_cdk::post_upgrade]
+fn post_upgrade() {
+    GRAPH.with(|_| ());
+}
+
+/// Adds a user and returns its id.
+#[ic_cdk::update]
+fn add_user() -> u32 {
+    GRAPH.with_borrow_mut(|graph| match graph.add_node() {
+        Ok(user) => number(user),
+        Err(error) => ic_cdk::trap(error.to_string()),
+    })
+}
+
+/// Records that `user` follows `target`.
+#[ic_cdk::update]
+fn follow(user: u32, target: u32) {
+    GRAPH.with_borrow_mut(|graph| {
+        if let Err(error) = graph.add_edge(NodeId::new(user), NodeId::new(target), FOLLOWS) {
+            ic_cdk::trap(error.to_string());
+        }
+    });
+}
+
+/// The users `user` follows, in ascending order of id.
+#[ic_cdk::query]
+fn following(user: u32) -> Vec<u32> {
+    GRAPH.with_borrow(|graph| {
+        graph
+            .neighbors(NodeId::new(user), FOLLOWS)
+            .iter()
+            .map(number)
+            .collect()
+    })
+}
+
+/// A node's id as the `u32` the interface uses; node ids are below 2^32 - 1.
+fn number(node: NodeId) -> u32 {
+    u32::try_from(node.index()).unwrap_or_else(|_| ic_cdk::trap("a node id past u32"))
 }
