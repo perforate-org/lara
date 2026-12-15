@@ -1,4 +1,5 @@
-//! LARA: a labeled multigraph store on paged memory whose buckets stay sorted by target.
+//! A formally verified, compact labeled multigraph on any paged memory, with fast scans and
+//! bounded-cost updates.
 //!
 //! A graph lives in a [`memory::Memory`]. [`Graph::new`] puts it on the heap, in a
 //! [`memory::HeapMemory`]; [`Graph::new_in`] and [`Graph::open`] take any other memory, such as
