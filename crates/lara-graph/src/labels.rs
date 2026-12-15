@@ -723,6 +723,14 @@ impl Labels {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            store.lemma_area_len();
+        }
+        // Written through at once: a memory copied, saved or opened again while the graph lives
+        // (`Clone`, `Graph::save`, a file, a canister's upgrade) names the page as the table does.
+        let slot = HEAD_AT + 4 * ((u64::from(label.id()) - HEAD_AT) / PAGE);
+        store.write_area(slot, &le::u32_to(page.get()));
+        #[cfg(verus_keep_ghost)]
+        proof! {
             self.spans.borrow_mut().tracked_insert(k as int, span);
             lemma_page_of(n as int);
             // The page's bytes were 0, as the bytes the cover added are.
