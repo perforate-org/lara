@@ -36,6 +36,7 @@ use vstd::prelude::*;
 mod batch;
 #[cfg(verus_keep_ghost)]
 mod loaded;
+mod node;
 #[cfg(verus_keep_ghost)]
 mod order;
 mod run;
@@ -1158,6 +1159,7 @@ fn fill_for(count: usize, width: usize) -> Option<u64> {
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
+#[inline]
 fn run_end(sorted: &[Half], at: usize) -> usize {
     let node = sorted[at].node;
     let key = rank(sorted[at].key);
@@ -1285,9 +1287,11 @@ impl<M: Memory> Graph<M> {
             let ghost s = seen_all(sorted@);
             let ghost len = s.len() as int;
             let ghost g0 = *self;
+            assert(forall|d: Direction| #[trigger] half(&self.store, &self.labels, self.heads@, d)
+                    == half(&g0.store, &g0.labels, g0.heads@, d).add(total(s.take(0), |v: Seen| gain(v, d))));
         }
-        let mut targets: Vec<u8> = Vec::new();
-        let mut values: Vec<u8> = Vec::new();
+        let (mut targets, mut values): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
+        let mut side = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut at: usize = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
@@ -1302,15 +1306,21 @@ impl<M: Memory> Graph<M> {
                 self.kept_from(&g0),
                 0 <= at <= len,
                 at == len || starts(s, at as int),
-                forall|d: Direction| #[trigger] half(&self.store, &self.labels, self.heads@, d)
-                    == half(&g0.store, &g0.labels, g0.heads@, d).add(total(s.take(at as int), |v: Seen| gain(v, d))),
-                forall|p: int| at <= p < len ==> !has_key(self.heads@, (#[trigger] s[p]).0 as int, s[p].1),
-                forall|m: u32| m < self.store.nodes() && #[trigger] runs_before(s, len, m) - runs_before(s, at as int, m) > 0
-                    ==> runs_before(s, len, m) - runs_before(s, at as int, m) <= room_of(self.store.record_bytes(m as int)),
+                self.loaded_to(&g0, sorted@, at as int),
             decreases len - at,
         ))]
         while at < sorted.len() {
+            let room = (&mut side.0, &mut side.1, &mut side.2, &mut side.3);
             let end = run_end(sorted, at);
+            if node::leads(sorted, (at, end)) {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(g0));
+                let whole = self.load_bare(sorted, (at, end), room, origin);
+                if let Some(next) = whole? {
+                    at = next;
+                    continue;
+                }
+            }
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost pre = *self;
@@ -1321,14 +1331,11 @@ impl<M: Memory> Graph<M> {
             let grown = self.grow_or_undo(sorted, (at, end), origin);
             grown?;
             #[cfg(verus_keep_ghost)]
-            proof! {
+            proof_decl! {
                 assert forall|m: u32| m < self.store.nodes() && #[trigger] runs_before(s, len, m) - runs_before(s, at as int, m) > 0
                     implies runs_before(s, len, m) - runs_before(s, at as int, m) <= room_of(self.store.record_bytes(m as int)) by {
                     assert(self.store.record_bytes(m as int) == pre.store.record_bytes(m as int));
                 }
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
                 let ghost before = *self;
                 let ghost n0 = s[at as int].0;
                 g0.lemma_need_run(s, at as int, end as int);
@@ -1354,8 +1361,6 @@ impl<M: Memory> Graph<M> {
                     == half(&g0.store, &g0.labels, g0.heads@, d).add(total(s.take(end as int), |v: Seen| gain(v, d))) by {
                     lemma_total_append(s.take(at as int), s.subrange(at as int, end as int), |v: Seen| gain(v, d));
                     assert(s.take(at as int) + s.subrange(at as int, end as int) =~= s.take(end as int));
-                    assert(half(&before.store, &before.labels, before.heads@, d)
-                        == half(&g0.store, &g0.labels, g0.heads@, d).add(total(s.take(at as int), |v: Seen| gain(v, d))));
                     broadcast use vstd::multiset::group_multiset_axioms;
                     assert(half(&self.store, &self.labels, self.heads@, d)
                         =~= half(&g0.store, &g0.labels, g0.heads@, d).add(total(s.take(end as int), |v: Seen| gain(v, d))));

@@ -12,8 +12,8 @@ use super::{
     FRONT, MARK, base_of, blank, bytes_at, contents, dir_of, entry_at, entry_ok, fresh_list,
     in_list, is_tree, kept_apart, lacks, leaves_of, lemma_entries_moved, lemma_offsets,
     lemma_rank_unique, lemma_ranked, lemma_splits, lemma_tidy, len_of, list_base, list_ok, listed,
-    made, made_as, moves, ordered, places, rank_of, room_of, shape_of, splits, tidy, total_of,
-    width_for,
+    made, made_as, moves, offset_in, ordered, places, rank_of, redone, room_of, shape_of, splits,
+    tidy, total_of, width_for,
 };
 use crate::bucket::{Bucket, FULL, Head, Place, Slot};
 #[cfg(verus_keep_ghost)]
@@ -36,6 +36,7 @@ use crate::store::{
     NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, lemma_inside, lemma_outside, lemma_window,
     lemma_written_inside, lemma_written_outside, owned, placed_map, size_of,
 };
+use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -156,6 +157,98 @@ impl Record {
                 self.push(store, labels, fresh, more)
             }
         }
+    }
+
+    /// Whether the node has no bucket.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.is_bare(),
+    ))]
+    pub(crate) fn has_none(&self) -> bool {
+        self.shape() == EMPTY
+    }
+
+    /// Lays a list of empty buckets of `keys`, rising, for the node, which has no bucket: all its
+    /// heads at once, where [`Self::make`] would lay the list anew for each. Returns the list's
+    /// offset, and in `spots` where each bucket lies in it and the bytes of its slot, which has
+    /// room for as many inline edges as its key is paired with.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(store).wf(),
+            old(store).spare() >= 1,
+            self.read_from(old(store)),
+            self.is_bare(),
+            1 <= keys@.len() <= MOST,
+            forall|i: int, j: int| 0 <= i < j < keys@.len() ==> rank_of(#[trigger] keys@[i].0) < rank_of(#[trigger] keys@[j].0),
+        ensures
+            r matches Some(base) && exists|later: Seq<Head>| #[trigger] laid_blank(final(store), old(store), labels, self.node_of(), keys@, later, (base, final(spots)@)),
+    ))]
+    pub(crate) fn lay_blanks<M: Memory>(
+        mut self,
+        store: &mut Store<M>,
+        labels: &Labels,
+        keys: &[(Key, u8)],
+        spots: &mut Vec<(usize, u8)>,
+    ) -> Option<u64> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = *store;
+            let ghost node = self.node_of();
+            self.lemma_read(store);
+        }
+        let laying = blanks::<{ packed::MOST_BYTES }>(labels, keys, spots);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost laid = choose|laid: Seq<Head>| #[trigger] blanks_laid(laying, labels, keys@, spots@, laid);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(laid));
+        let list = laying.finish(store)?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = *store;
+            self.lemma_read_kept(store, &s0);
+            list.class.lemma_valid();
+            packed::lemma_class_page(list.class.id());
+        }
+        self.name_list(store, list);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let ext = list.ext(store);
+            let count = keys@.len() as int;
+            list.lemma_owned_same(store, &s1, laid);
+            assert forall|i: int| 0 <= i < laid.len()
+                implies #[trigger] laid[i].laid(Slot::Fit(ext[i]), width_for(labels, laid[i])) by {
+                assert(list.ext(&s1)[i] == laying.size_of_head(i));
+            }
+            self.lemma_named_fresh(store, labels, list, laid);
+            self.lemma_read(store);
+            assert forall|i: int| 0 <= i < count implies {
+                &&& list.base + spots@[i].0 <= u64::MAX
+                &&& #[trigger] places(store, node)[i] == Place::Packed { at: (list.base + spots@[i].0) as u64, size: spots@[i].1, index: i as u8 }
+            } by {
+                lemma_offsets(ext, count, i, count);
+                assert(list.offset(&s1, i) == laying.offset_of(i));
+                assert(list.ext(&s1)[i] == laying.size_of_head(i));
+                assert(laid[i].blank());
+                assert(ext == list.ext(&s1));
+                assert(list.offset(&s1, i) == offset_in(ext, count, i));
+                assert(spots@[i].0 as int == offset_in(ext, count, i));
+                assert(offset_in(ext, count, i) <= list.used <= size_of(list.class.id()));
+                assert(list.base + size_of(list.class.id()) <= u64::MAX);
+                assert(places(store, node)[i] == list.place_at(store, i));
+            }
+            assert(kept_apart(store.owned(), s0.owned(), s0.record_bytes(node)));
+            assert(fresh_list(store.owned(), store.record_bytes(node), s0.owned(), s0.record_bytes(node))) by {
+                assert forall|a: int| #[trigger] in_list(store.owned(), store.record_bytes(node), a)
+                    implies in_list(s0.owned(), s0.record_bytes(node), a) || !s0.owned().contains_key(a as nat) by {
+                    assert(in_list(store.owned(), self.bytes@, a));
+                }
+            }
+            assert(redone(store, &s0, node));
+            assert(laid_blank(store, &s0, labels, node, keys@, laid, (list.base, spots@)));
+        }
+        Some(list.base)
     }
 
     /// Moves the node's heads, `moved` to full slots, to a new list, with `fresh` after them.
@@ -1120,4 +1213,139 @@ pub(super) open spec fn planted<M>(after: &Store<M>, before: &Store<M>, labels: 
         ==> in_list(before.owned(), rb, a) || !before.owned().contains_key(a as nat)
 }
 
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The store `after` node `node`, which had no heads, laid a list of empty buckets of `keys`,
+/// its heads `later`: only the node's record and its new list changed, and bucket `i` lies in
+/// the list at `at.0`, `at.1[i].0` bytes in, in a slot of `at.1[i].1` bytes with room for
+/// `keys[i].1` edges.
+pub(crate) open spec fn laid_blank<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, keys: Seq<(Key, u8)>, later: Seq<Head>, at: (u64, Seq<(usize, u8)>)) -> bool {
+    let (base, spots) = at;
+    &&& redone(after, before, node)
+    &&& later.len() == keys.len()
+    &&& spots.len() == keys.len()
+    &&& tidy(after, labels, node, later)
+    &&& forall|i: int| 0 <= i < keys.len() ==> {
+        &&& base + spots[i].0 <= u64::MAX
+        &&& #[trigger] places(after, node)[i] == Place::Packed { at: (base + spots[i].0) as u64, size: spots[i].1, index: i as u8 }
+        &&& later[i].spec_key() == keys[i].0
+        &&& later[i].blank()
+        &&& (11 <= spots[i].1 || later[i].takes_more(width_for(labels, later[i]), keys[i].1 as int, spots[i].1 as int))
+    }
+}
+
+impl Record {
+    /// A node with no buckets, as read, has no places.
+    pub(crate) proof fn lemma_bare<M>(&self, store: &Store<M>)
+        requires
+            self.read_from(store),
+            self.is_bare(),
+        ensures
+            places(store, self.node_of()).len() == 0,
+    {
+        self.lemma_read(store);
+    }
+}
+
+/// `laying` holds `heads`, the empty buckets of `keys`, all its list is to hold: bucket `i` at
+/// `spots[i].0`, in a slot of `spots[i].1` bytes, with room for `keys[i].1` inline edges.
+pub(super) open spec fn blanks_laid<const N: usize>(laying: packed::Laying<N>, labels: &Labels, keys: Seq<(Key, u8)>, spots: Seq<(usize, u8)>, heads: Seq<Head>) -> bool {
+    &&& laying.laid(heads)
+    &&& laying.count_of() == keys.len()
+    &&& heads.len() == keys.len()
+    &&& spots.len() == keys.len()
+    &&& forall|i: int| 0 <= i < heads.len() ==> {
+        &&& (#[trigger] heads[i]).spec_key() == keys[i].0
+        &&& heads[i].blank()
+        &&& spots[i].0 as int == laying.offset_of(i)
+        &&& spots[i].1 == laying.size_of_head(i)
+        &&& heads[i].laid(Slot::Fit(spots[i].1), width_for(labels, heads[i]))
+        &&& (11 <= spots[i].1 || heads[i].takes_more(width_for(labels, heads[i]), keys[i].1 as int, spots[i].1 as int))
+    }
+}
+
+} // verus!
+
+/// Lays out a list of the empty buckets of `keys`, rising; `spots` get where each lies in the
+/// list and the bytes of its slot.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        1 <= keys@.len() <= MOST,
+        N == packed::MOST_BYTES,
+        forall|i: int, j: int| 0 <= i < j < keys@.len() ==> rank_of(#[trigger] keys@[i].0) < rank_of(#[trigger] keys@[j].0),
+    ensures
+        exists|heads: Seq<Head>| #[trigger] blanks_laid(r, labels, keys@, final(spots)@, heads),
+))]
+#[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+fn blanks<const N: usize>(
+    labels: &Labels,
+    keys: &[(Key, u8)],
+    spots: &mut Vec<(usize, u8)>,
+) -> packed::Laying<N> {
+    let count = keys.len();
+    let mut laying = packed::Laying::<N>::new(count);
+    spots.clear();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mut heads: Seq<Head> = Seq::empty();
+    }
+    let mut i: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            count == keys@.len(),
+            i <= count,
+            heads.len() == i,
+            spots@.len() == i,
+            laying.laid(heads),
+            laying.count_of() == count,
+            forall|a: int, b: int| 0 <= a < b < keys@.len() ==> rank_of(#[trigger] keys@[a].0) < rank_of(#[trigger] keys@[b].0),
+            forall|j: int| 0 <= j < i ==> {
+                &&& (#[trigger] heads[j]).spec_key() == keys@[j].0
+                &&& heads[j].blank()
+                &&& spots@[j].0 as int == laying.offset_of(j)
+                &&& spots@[j].1 == laying.size_of_head(j)
+                &&& heads[j].laid(Slot::Fit(spots@[j].1), width_for(labels, heads[j]))
+                &&& (11 <= spots@[j].1 || heads[j].takes_more(width_for(labels, heads[j]), keys@[j].1 as int, spots@[j].1 as int))
+            },
+        decreases count - i,
+    ))]
+    while i < count {
+        let (key, more) = keys[i];
+        let fresh = Head::empty(key);
+        let width = labels.width(key.label());
+        let size = fresh.fit(width, more);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            fresh.lemma_blank(Slot::Fit(size), width);
+            if i > 0 {
+                assert(heads.last() == heads[i - 1]);
+                assert(rank_of(keys@[i - 1].0) < rank_of(keys@[i as int].0));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(heads));
+        let put = laying.put(&fresh, size);
+        let Some(at) = put else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(false);
+            }
+            return laying;
+        };
+        spots.push((at, size));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            heads = heads.push(fresh);
+        }
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(blanks_laid(laying, labels, keys@, spots@, heads));
+    }
+    laying
 }

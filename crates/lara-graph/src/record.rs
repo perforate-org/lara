@@ -45,6 +45,8 @@ use vstd::prelude::*;
 mod extent;
 pub(crate) use extent::rank;
 mod make;
+#[cfg(verus_keep_ghost)]
+pub(crate) use make::laid_blank;
 mod packed;
 #[cfg(verus_keep_ghost)]
 mod places;

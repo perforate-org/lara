@@ -39,7 +39,7 @@ const HEAD_ROOM: usize = 20;
 verus! {
 
 /// The edges of the run of halves of `s` from `at` to `end`: their other ends and values.
-spec fn run_of(s: Seq<Half>, at: int, end: int) -> Seq<(u32, Seq<u8>)> {
+pub(super) open spec fn run_of(s: Seq<Half>, at: int, end: int) -> Seq<(u32, Seq<u8>)> {
     Seq::new((end - at) as nat, |j: int| (s[at + j].other, s[at + j].value@))
 }
 
@@ -90,6 +90,51 @@ impl<M: Memory> Graph<M> {
             ==> #[trigger] self.store.record_bytes(m) == before.store.record_bytes(m)
         &&& room_of(self.store.record_bytes(n)) + 1 >= room_of(before.store.record_bytes(n))
         &&& marks_kept(&self.store, &before.store)
+    }
+}
+
+impl<M: Memory> Graph<M> {
+    /// The graph can fill node `at.0`'s empty bucket `bucket`, its `at.1`-th, with the run of
+    /// halves of `s` from `run.0` to `run.1`: of its key, sorted by other end, with room in its
+    /// slot for as many as it was made for.
+    pub(super) open spec fn fills(&self, bucket: Bucket, at: (int, int), s: Seq<Half>, run: (int, int)) -> bool {
+        let (from, end) = run;
+        let key = s[from].key;
+        let w = self.labels.width_of(key.label_of());
+        &&& sound(&self.store, &self.labels, self.heads@)
+        &&& labeled(&self.labels, self.heads@)
+        &&& self.scratch.ready()
+        &&& is_at(self.heads@, at.0, at.1)
+        &&& bucket == bucket_at(&self.store, self.heads@, at.0, at.1)
+        &&& bucket.head_of().blank()
+        &&& bucket.head_of().spec_key() == key
+        &&& bucket.spacious(w, if end - from <= u8::MAX { end - from } else { u8::MAX as int })
+        &&& 0 <= from < end <= s.len()
+        &&& forall|q: int| from <= q < end ==> (#[trigger] s[q]).node == at.0 && s[q].key == key && s[q].value@.len() == w.size()
+        &&& forall|a: int, b: int| from <= a <= b < end ==> (#[trigger] s[a]).other <= (#[trigger] s[b]).other
+        &&& w.size() <= MAX_WIDTH
+        &&& fill_fits(end - from, w.size() as int)
+        &&& end - from <= u32::MAX
+        &&& (end - from) * (4 + w.size()) <= usize::MAX
+        &&& self.store.spare() >= fill_cost(end - from, w.size() as int)
+    }
+
+    /// The graph is `before` with node `at.0`'s bucket `at.1`, of `key`, filled with `run`,
+    /// taking `cost` pages at most: the other buckets, the records and the marks as they were.
+    pub(super) open spec fn filled(&self, before: &Self, at: (int, int), key: Key, run: Seq<(u32, Seq<u8>)>, cost: int) -> bool {
+        &&& exists|b: Bucket| #[trigger] regrown_at(&self.store, &before.store, &before.labels, before.heads@, at, b)
+            && self.heads@ == edit(before.heads@, at.0, at.1, b.head_of())
+        &&& labeled(&self.labels, self.heads@)
+        &&& self.labels == before.labels
+        &&& self.scratch.ready()
+        &&& self.spills == before.spills
+        &&& self.postings == before.postings
+        &&& self.columns == before.columns
+        &&& self.store.spare() + cost >= before.store.spare()
+        &&& forall|d: Direction| #[trigger] half(&self.store, &self.labels, self.heads@, d)
+            == half(&before.store, &before.labels, before.heads@, d)
+                .add(if d == key.direction_of() { edges_from(at.0, key, run) } else { Multiset::empty() })
+        &&& forall|m: int, k: Key| #[trigger] has_key(self.heads@, m, k) ==> has_key(before.heads@, m, k)
     }
 }
 
@@ -388,7 +433,6 @@ impl<M: Memory> Graph<M> {
         let (at, end) = run;
         let (targets, values) = room;
         let key = sorted[at].key;
-        let label = key.label();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost n = record.node_of();
@@ -404,7 +448,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(h0[n]));
         let made = record.make(&mut self.store, &self.labels, key, more);
-        let Some(mut bucket) = made else {
+        let Some(bucket) = made else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(false);
@@ -423,39 +467,13 @@ impl<M: Memory> Graph<M> {
             let ghost i = put.1;
             self.lemma_bucket_of(n, key);
         }
-        let width = self.labels.width(label).len();
-        origin.lay(sorted, (at, end), width, targets, values);
-        let Ok(edges) = u32::try_from(end - at) else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(false);
-            }
-            return;
-        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost((n, i)));
+        self.fill_made(bucket, sorted, (at, end), (targets, values), origin);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(pairs(targets@, values@, width as int) == es);
-            let w = self.labels.width_of(label);
-            bucket.lemma_ok_slot(&self.store, n, w);
-            if bucket.place_of().slot_of().size() < 11 {
-                let size = bucket.place_of().slot_of().size();
-                bucket.head_of().lemma_takes_fewer(w, more as int, more as int, size);
-                assert(more as int == edges as int);
-            }
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(n), Ghost(self.labels.width_of(label)));
-        bucket.fill(
-            &mut self.store,
-            &mut self.scratch,
-            (targets.as_slice(), values.as_slice()),
-            edges,
-        );
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_took_all(&self.store, &s1, &self.labels, h1, (n, i), bucket, es);
-            self.heads@ = edit(h1, n, i, bucket.head_of());
-            lemma_edit_keys(&self.labels, h1, n, i, bucket.head_of());
+            let b = choose|b: Bucket| #[trigger] regrown_at(&self.store, &s1, &self.labels, h1, (n, i), b)
+                && self.heads@ == edit(h1, n, i, b.head_of());
             assert forall|m: int| 0 <= m < sa.nodes() && m != n implies #[trigger] self.store.record_bytes(m)
                 == sa.record_bytes(m) by {
                 assert(node_ok(&sa, &self.labels, h0, m));
@@ -471,11 +489,91 @@ impl<M: Memory> Graph<M> {
             assert forall|d: Direction| #[trigger] half(&self.store, &self.labels, self.heads@, d)
                 == half(&sa, &self.labels, h0, d)
                     .add(if d == key.direction_of() { edges_from(n, key, es) } else { Multiset::empty() }) by {
-                broadcast use vstd::multiset::group_multiset_axioms;
                 assert(half(&s1, &self.labels, h1, d) == half(&sa, &self.labels, h0, d));
+            }
+            assert forall|m: int, k: Key| has_key(self.heads@, m, k) && !(m == n && k == key) implies #[trigger] has_key(h0, m, k) by {
+                assert(has_key(h1, m, k));
+            }
+        }
+    }
+
+    /// Fills node `at.0`'s empty bucket `bucket`, its `at.1`-th, with the run of halves from
+    /// `run.0` to `run.1`, laid out in `room`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(at): Ghost<(int, int)>
+        requires
+            origin.holds(sorted@),
+            old(self).fills(bucket, at, sorted@, (run.0 as int, run.1 as int)),
+        ensures
+            final(self).filled(&*old(self), at, sorted@[run.0 as int].key, run_of(sorted@, run.0 as int, run.1 as int),
+                fill_cost(run.1 - run.0, old(self).labels.width_of(sorted@[run.0 as int].key.label_of()).size() as int)),
+    ))]
+    #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+    #[inline]
+    pub(super) fn fill_made(
+        &mut self,
+        mut bucket: Bucket,
+        sorted: &[Half],
+        run: (usize, usize),
+        room: (&mut Vec<u8>, &mut Vec<u8>),
+        origin: Source<'_>,
+    ) {
+        let (from, end) = run;
+        let (targets, values) = room;
+        let key = sorted[from].key;
+        let label = key.label();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost (n, i) = at;
+            let ghost s1 = self.store;
+            let ghost h1 = self.heads@;
+            let ghost es = run_of(sorted@, from as int, end as int);
+            let ghost w = self.labels.width_of(label);
+            assert(node_ok(&s1, &self.labels, h1, n));
+            Bucket::lemma_of(places(&s1, n)[i], h1[n][i]);
+            assert(h1[n][i].spec_key() == key);
+            assert(width_at(&self.labels, h1, n, i) == w);
+        }
+        let width = self.labels.width(label).len();
+        origin.lay(sorted, (from, end), width, targets, values);
+        let Ok(edges) = u32::try_from(end - from) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(false);
+            }
+            return;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(pairs(targets@, values@, width as int) == es);
+            bucket.lemma_ok_slot(&self.store, n, w);
+            if bucket.place_of().slot_of().size() < 11 {
+                let size = bucket.place_of().slot_of().size();
+                let more = if end - from <= u8::MAX { end - from } else { u8::MAX as int };
+                bucket.head_of().lemma_takes_fewer(w, more, more, size as int);
+                assert(more == edges as int);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(n), Ghost(self.labels.width_of(label)));
+        bucket.fill(
+            &mut self.store,
+            &mut self.scratch,
+            (targets.as_slice(), values.as_slice()),
+            edges,
+        );
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_took_all(&self.store, &s1, &self.labels, h1, (n, i), bucket, es);
+            self.heads@ = edit(h1, n, i, bucket.head_of());
+            lemma_edit_keys(&self.labels, h1, n, i, bucket.head_of());
+            assert(regrown_at(&self.store, &s1, &self.labels, h1, (n, i), bucket) && self.heads@ == edit(h1, n, i, bucket.head_of()));
+            assert forall|d: Direction| #[trigger] half(&self.store, &self.labels, self.heads@, d)
+                == half(&s1, &self.labels, h1, d)
+                    .add(if d == key.direction_of() { edges_from(n, key, es) } else { Multiset::empty() }) by {
+                broadcast use vstd::multiset::group_multiset_axioms;
                 if d != key.direction_of() {
                     assert(half(&self.store, &self.labels, self.heads@, d) == half(&s1, &self.labels, h1, d));
-                    assert(half(&sa, &self.labels, h0, d).add(Multiset::empty()) =~= half(&sa, &self.labels, h0, d));
+                    assert(half(&s1, &self.labels, h1, d).add(Multiset::empty()) =~= half(&s1, &self.labels, h1, d));
                 }
             }
         }
@@ -588,7 +686,7 @@ impl Source<'_> {
     clippy::manual_unwrap_or,
     reason = "Verus knows no `Result::unwrap_or`, and the proofs trust nothing but the memory"
 )]
-fn saturated(n: usize) -> u8 {
+pub(super) fn saturated(n: usize) -> u8 {
     match u8::try_from(n) {
         Ok(b) => b,
         Err(_) => u8::MAX,

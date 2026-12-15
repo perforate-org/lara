@@ -7,7 +7,7 @@ use core::hint::black_box;
 use lara_graph::low_level::Edge;
 use lara_graph::low_level::LowLevelMut;
 use lara_graph::memory::Memory;
-use lara_graph::{Graph, NodeId};
+use lara_graph::{EdgeLabel, Graph, NodeId};
 
 /// 1024 nodes added one at a time.
 #[bench(raw)]
@@ -63,6 +63,40 @@ fn bulk_hub_4096() -> BenchResult {
 #[bench(raw)]
 fn bulk_hub_65536() -> BenchResult {
     bulk_hub(graph(), 65536)
+}
+
+/// 1024 nodes in a ring, each with edges of `labels` labels to the two after it, bulk loaded:
+/// every node has a bucket for each label out and one for each in.
+fn bulk_labelled(labels: u16) -> BenchResult {
+    let mut g = graph();
+    let ring = nodes(&mut g, 1024);
+    let mut edges = Vec::new();
+    for (i, &from) in ring.iter().enumerate() {
+        for step in 1..=2 {
+            let Some(&to) = ring.get((i + step) % ring.len()) else {
+                continue;
+            };
+            for l in 0..labels {
+                let label: EdgeLabel = EdgeLabel::new(l);
+                edges.push(Edge::new(from, to, label));
+            }
+        }
+    }
+    bench_fn(|| {
+        LowLevelMut::new(&mut g)
+            .bulk_load(&edges)
+            .unwrap_or_else(|e| panic!("bulk: {e:?}"));
+    })
+}
+
+#[bench(raw)]
+fn bulk_labelled_2_of_1024() -> BenchResult {
+    bulk_labelled(2)
+}
+
+#[bench(raw)]
+fn bulk_labelled_8_of_1024() -> BenchResult {
+    bulk_labelled(8)
 }
 
 #[bench(raw)]
