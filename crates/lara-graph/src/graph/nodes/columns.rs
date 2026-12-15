@@ -6,7 +6,7 @@ use super::super::Graph;
 use super::visit::lemma_visited_agree;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Label;
-use crate::edge::NodeId;
+use crate::edge::{NodeId, ValueKind};
 use crate::error::Error;
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::indexed::{has_label, lemma_index_same};
@@ -141,6 +141,33 @@ impl<M: Memory> Graph<M> {
             width == 0 || width > MAX_COLUMN_WIDTH ==> r == Err::<(), Error>(Error::WrongWidth),
     ))]
     pub(crate) fn declare_column(&mut self, column: Column, width: u8) -> Result<(), Error> {
+        self.declare_column_kind(column, width, ValueKind::RawBytes)
+    }
+
+    /// Declares `column` as [`Self::declare_column`] does, with values of `kind`. A column
+    /// declared keeps its kind: declaring it again as wide changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::declare_column`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).same_but_columns(old(self)),
+            forall|c: Column, n: NodeId| #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
+            forall|c: Column| c != column ==> #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
+            r is Ok ==> final(self).column_width_of(column) == width,
+            r is Err ==> final(self).column_width_of(column) == old(self).column_width_of(column),
+            width == 0 || width > MAX_COLUMN_WIDTH ==> r == Err::<(), Error>(Error::WrongWidth),
+    ))]
+    pub(crate) fn declare_column_kind(
+        &mut self,
+        column: Column,
+        width: u8,
+        kind: ValueKind,
+    ) -> Result<(), Error> {
         if width == 0 || width > MAX_COLUMN_WIDTH {
             return Err(Error::WrongWidth);
         }
@@ -166,8 +193,12 @@ impl<M: Memory> Graph<M> {
             self.lemma_columns_moved(&before);
         }
         ensured?;
-        self.columns
-            .declare(&mut self.store, column.id(), u32::from(width));
+        self.columns.declare(
+            &mut self.store,
+            column.id(),
+            u32::from(width),
+            u32::from(kind.tag()),
+        );
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_columns_moved(&before);
@@ -176,6 +207,40 @@ impl<M: Memory> Graph<M> {
             }
         }
         Ok(())
+    }
+
+    /// `column`'s width and the kind of its values, if it is declared: in one read.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r matches Some(s) ==> s.0 as u32 == self.column_width_of(column) && s.0 != 0,
+            r is None ==> self.column_width_of(column) == 0,
+    ))]
+    #[must_use]
+    pub(crate) fn column_shape(&self, column: Column) -> Option<(u8, ValueKind)> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_columns_held();
+        }
+        let (width, tag) = self.columns.shape(&self.store, column.id());
+        if width == 0 {
+            return None;
+        }
+        let kind = if tag == 1 {
+            ValueKind::Bool
+        } else if tag == 2 {
+            ValueKind::Unsigned
+        } else if tag == 3 {
+            ValueKind::Signed
+        } else if tag == 4 {
+            ValueKind::Float
+        } else if tag == 5 {
+            ValueKind::Custom
+        } else {
+            ValueKind::RawBytes
+        };
+        Some((width, kind))
     }
 
     /// `column`'s width, if it is declared.

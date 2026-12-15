@@ -10,7 +10,8 @@
 //! ```text
 //! root page        256 directory page ids (u32), one per 256 columns; 0 where none is
 //! directory page   256 cells of 16 bytes: width (u32, 0 while undeclared), the first index
-//!                  page's id (u32), the top page's id (u32)
+//!                  page's id (u32), the top page's id (u32), the number of the values' kind
+//!                  (u32, 0 for raw bytes)
 //! top page         32 index page ids (u32), one per 2^27 nodes; the first is unused, its page
 //!                  named in the cell, so that a column of fewer nodes reads no top page
 //! index page       1024 table page ids (u32), one per 512 blocks
@@ -753,6 +754,48 @@ impl Columns {
             return 0;
         }
         self.read_cell(store, dir, column, 0) as u8
+    }
+
+    /// `column`'s width, 0 while it is undeclared, and the number of its values' kind, 0 for raw
+    /// bytes: in one read of its cell.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.wf(store),
+        ensures
+            r.0 as u32 == self.width_of(column as int),
+            r.0 <= 8,
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "a width of at most 8; Verus has no `u8::try_from`"
+    )]
+    pub(crate) fn shape<M: Memory>(&self, store: &Store<M>, column: u16) -> (u8, u32) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.index_ok(store.id(), column as int));
+        }
+        let dir = self.dir(store, column);
+        if dir == 0 {
+            return (0, 0);
+        }
+        let x = u64::from(column) % CELLS;
+        let mut cell = [0; 16];
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked page = self.dir_page(store.id(), column as int / 256);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(page));
+        store.read_aside(u64::from(dir) * 4096 + 16 * x, &mut cell);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let bytes = page.bytes();
+            assert(cell@ =~= bytes.subrange(16 * x, 16 * x + 16));
+            assert(window(cell@, 0, 4) =~= bytes.subrange(4 * (4 * x), 4 * (4 * x) + 4));
+        }
+        (le::u32_at(&cell, 0) as u8, le::u32_at(&cell, 12))
     }
 
     /// Where node `n`'s value in `column` would sit, if the column is declared.

@@ -3,7 +3,7 @@
 //! the graph's bytes.
 
 use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, Width};
-use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, Value, ValueKind};
+use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, Property, Value, ValueKind};
 
 const COUNT: EdgeLabel<u64> = EdgeLabel::new(5);
 const COUNT_AS_SIGNED: EdgeLabel<i64> = EdgeLabel::new(5);
@@ -203,4 +203,85 @@ fn the_kind_is_in_the_graphs_bytes() {
         assert_eq!(read.edge_value(a, b, meters).unwrap(), Some(Meters(3.0)));
         assert_eq!(read.edge_value(a, b, FAR_AS_COUNT), Err(Error::WrongKind));
     }
+}
+
+const AGE: Property<u32> = Property::new(3);
+const AGE_AS_SIGNED: Property<i32> = Property::new(3);
+const AGE_AS_FLOAT: Property<f32> = Property::new(3);
+const AGE_AS_BYTES: Property<[u8; 4]> = Property::new(3);
+/// A property whose cell lies in a directory page of its own.
+const FAR_SCORE: Property<f64> = Property::new(u16::MAX);
+
+#[test]
+fn a_property_keeps_the_kind_of_its_first_value() {
+    let (mut graph, a, b) = pair();
+    assert_eq!(LowLevel::new(&graph).column_kind(AGE), ValueKind::RawBytes);
+    graph.set_property(a, AGE, 30).unwrap();
+    graph.set_property(b, FAR_SCORE, 0.25).unwrap();
+    assert_eq!(LowLevel::new(&graph).column_kind(AGE), ValueKind::Unsigned);
+    assert_eq!(
+        LowLevel::new(&graph).column_kind(FAR_SCORE),
+        ValueKind::Float
+    );
+    assert_eq!(
+        graph.set_property(a, AGE_AS_SIGNED, -1),
+        Err(Error::WrongKind)
+    );
+    assert_eq!(graph.property(a, AGE_AS_FLOAT), Err(Error::WrongKind));
+    assert_eq!(
+        graph.remove_property(a, AGE_AS_SIGNED),
+        Err(Error::WrongKind)
+    );
+    assert_eq!(graph.nodes_in_range(AGE_AS_SIGNED, ..).count(), 0);
+    assert_eq!(
+        graph.set_property(a, Property::<u16>::new(AGE.id()), 1),
+        Err(Error::WrongWidth)
+    );
+    assert_eq!(graph.property(a, AGE).unwrap(), Some(30));
+    assert_eq!(
+        graph.nodes_in_range(AGE, 18..).collect::<Vec<_>>(),
+        [(a, 30)]
+    );
+    // Raw bytes read any kind, as it is kept: big-endian, so that bytes order as numbers.
+    assert_eq!(
+        graph.property(a, AGE_AS_BYTES).unwrap(),
+        Some(30_u32.to_be_bytes())
+    );
+    // Declaring the width again leaves the kind.
+    LowLevelMut::new(&mut graph).declare_column(AGE, 4).unwrap();
+    assert_eq!(LowLevel::new(&graph).column_kind(AGE), ValueKind::Unsigned);
+
+    let mut bytes = Vec::new();
+    graph.write_to(&mut bytes).unwrap();
+    let read = Graph::read_from(bytes.as_slice()).unwrap();
+    assert_eq!(LowLevel::new(&read).column_kind(AGE), ValueKind::Unsigned);
+    assert_eq!(
+        LowLevel::new(&read).column_kind(FAR_SCORE),
+        ValueKind::Float
+    );
+    assert_eq!(read.property(a, AGE).unwrap(), Some(30));
+    assert_eq!(read.property(b, FAR_SCORE).unwrap(), Some(0.25));
+    assert_eq!(read.property(a, AGE_AS_FLOAT), Err(Error::WrongKind));
+}
+
+#[test]
+fn a_property_declared_as_bytes_is_read_as_bytes_only() {
+    let (mut graph, a, _) = pair();
+    LowLevelMut::new(&mut graph).declare_column(AGE, 4).unwrap();
+    assert_eq!(graph.set_property(a, AGE, 30), Err(Error::WrongKind));
+    assert_eq!(graph.declare_property(AGE), Err(Error::WrongKind));
+    graph.set_property(a, AGE_AS_BYTES, [0, 0, 0, 30]).unwrap();
+    assert_eq!(graph.property(a, AGE), Err(Error::WrongKind));
+
+    // Declared as a type first, it takes bytes through the low-level interface and reads them
+    // as the type.
+    let (mut graph, a, _) = pair();
+    graph.declare_property(AGE).unwrap();
+    graph.declare_property(AGE).unwrap();
+    assert_eq!(graph.declare_property(AGE_AS_FLOAT), Err(Error::WrongKind));
+    assert_eq!(LowLevel::new(&graph).column_width(AGE), Some(4));
+    LowLevelMut::new(&mut graph)
+        .set_node_value(a, AGE, &30_u32.to_be_bytes())
+        .unwrap();
+    assert_eq!(graph.property(a, AGE).unwrap(), Some(30));
 }
