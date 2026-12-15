@@ -1,6 +1,7 @@
 # Gates for `lara-graph`.
 
 crate := "lara-graph"
+examples := "lara-graph-examples"
 # The bench crate is a workspace of its own (see its Cargo.toml).
 bench := "--manifest-path benches/ic/Cargo.toml"
 # The comparison with other libraries is a workspace of its own too (benches/compare).
@@ -10,13 +11,14 @@ compare := "--manifest-path benches/compare/Cargo.toml"
 gate: fmt clippy test doc deslop smells
 
 fmt:
-    cargo fmt -p {{crate}} --check
+    cargo fmt -p {{crate}} -p {{examples}} --check
     cargo fmt {{bench}} --check
     cargo fmt {{compare}} --check
 
 clippy:
     cargo clippy -p {{crate}} --all-targets --all-features -- -D warnings
     cargo clippy -p {{crate}} --all-targets -- -D warnings
+    cargo clippy -p {{examples}} --all-targets -- -D warnings
     cargo clippy {{bench}} --all-targets --locked -- -D warnings
 
 # The comparison with other libraries (benches/compare) builds and is lint-clean. Not part of the
