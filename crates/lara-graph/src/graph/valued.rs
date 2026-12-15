@@ -3,10 +3,10 @@
 //! them as that type.
 //!
 //! This is a thin layer over the byte-level methods, which the proofs cover; it adds no state and
-//! nothing the proofs rely on. A label's width is its type's, so a value of the wrong width cannot
-//! be written through it.
+//! nothing the proofs rely on. A label's width and kind are its type's, so a value of the wrong width,
+//! or of another kind as wide, cannot be written through it.
 
-use crate::edge::{Label, NodeId, Width};
+use crate::edge::{Label, NodeId, ValueKind, Width};
 use crate::error::Error;
 use crate::node::columns::Column;
 use crate::store::spell::Spelled;
@@ -23,6 +23,10 @@ pub trait Value: Sized {
     /// The value as stored: as many bytes as the label is wide, at most
     /// [`MAX_WIDTH`](crate::MAX_WIDTH).
     type Bytes: AsRef<[u8]> + AsMut<[u8]> + Default;
+
+    /// What the values are, kept with their label or property so that it is not read as
+    /// another type of the same width: [`ValueKind::Custom`] unless the type says otherwise.
+    const KIND: ValueKind = ValueKind::Custom;
 
     /// The bytes that keep the value.
     fn to_bytes(&self) -> Self::Bytes;
@@ -50,9 +54,11 @@ pub trait Value: Sized {
 /// ([`Spelled`]): little-endian bytes, and sortable ones (big-endian, signed numbers shifted up by
 /// half their range, floats ordered as `total_cmp` orders them).
 macro_rules! spelled {
-    ($($t:ty: $n:literal),*) => {$(
+    ($($kind:ident { $($t:ty: $n:literal),* })*) => {$($(
         impl Value for $t {
             type Bytes = [u8; $n];
+
+            const KIND: ValueKind = ValueKind::$kind;
 
             fn to_bytes(&self) -> Self::Bytes {
                 Spelled::spelled(*self)
@@ -70,16 +76,20 @@ macro_rules! spelled {
                 <Self as Spelled>::of_sortable(bytes)
             }
         }
-    )*};
+    )*)*};
 }
 
 spelled!(
-    u8: 1, u16: 2, u32: 4, u64: 8, u128: 16, i8: 1, i16: 2, i32: 4, i64: 8, i128: 16, f32: 4, f64: 8,
-    bool: 1
+    Unsigned { u8: 1, u16: 2, u32: 4, u64: 8, u128: 16 }
+    Signed { i8: 1, i16: 2, i32: 4, i64: 8, i128: 16 }
+    Float { f32: 4, f64: 8 }
+    Bool { bool: 1 }
 );
 
 impl Value for () {
     type Bytes = [u8; 0];
+
+    const KIND: ValueKind = ValueKind::RawBytes;
 
     fn to_bytes(&self) -> Self::Bytes {
         []
@@ -93,6 +103,8 @@ where
     [u8; N]: Default,
 {
     type Bytes = Self;
+
+    const KIND: ValueKind = ValueKind::RawBytes;
 
     fn to_bytes(&self) -> Self::Bytes {
         *self

@@ -281,6 +281,62 @@ impl Direction {
     }
 }
 
+/// What the values of a label or of a property are, kept beside their width so that a value
+/// written as one type is not read as another of the same width.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ValueKind {
+    /// Bytes as they are: `()`, byte arrays, and what the low-level interface declares.
+    RawBytes,
+    /// `bool`.
+    Bool,
+    /// An unsigned integer.
+    Unsigned,
+    /// A signed integer.
+    Signed,
+    /// A float.
+    Float,
+    /// A type of the caller's own.
+    Custom,
+}
+
+/// Kinds of value: a kind and a width fill the low seven bits of a label's byte.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const KINDS: u8 = 6;
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl ValueKind {
+    /// The number the kind is kept as.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r < KINDS,
+    ))]
+    pub(crate) const fn tag(self) -> u8 {
+        match self {
+            Self::RawBytes => 0,
+            Self::Bool => 1,
+            Self::Unsigned => 2,
+            Self::Signed => 3,
+            Self::Float => 4,
+            Self::Custom => 5,
+        }
+    }
+
+    /// The kind kept as `tag`, if there is one.
+    pub(crate) const fn of_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::RawBytes),
+            1 => Some(Self::Bool),
+            2 => Some(Self::Unsigned),
+            3 => Some(Self::Signed),
+            4 => Some(Self::Float),
+            5 => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
 /// The bytes each edge of a label carries, 0 to [`MAX_WIDTH`].
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

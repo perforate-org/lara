@@ -148,6 +148,9 @@ fn weighted<M: Memory, V: Value>(
     direction: Direction,
     out: &mut Vec<(NodeId, V)>,
 ) {
+    if !graph.keeps(EdgeLabel::<V>::new(label.id())) {
+        return;
+    }
     graph.visit_values(node, label, direction, |other, bytes| {
         if let Some(value) = decoded(bytes) {
             out.push((other, value));

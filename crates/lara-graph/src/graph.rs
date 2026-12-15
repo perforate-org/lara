@@ -4,7 +4,7 @@ use crate::bucket::read::room::Buffer;
 use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Spot};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, Held, numbers, ordered, targets};
-use crate::edge::{Direction, Key, Label, NodeId, Width};
+use crate::edge::{Direction, Key, Label, NodeId, ValueKind, Width};
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 use crate::error::LoadError;
 use crate::error::{Error, OpenError};
@@ -1505,7 +1505,9 @@ impl<M: Memory> Graph<M> {
         bucket
     }
 
-    /// Declares that `label`'s edges carry values of `width` bytes (none until declared).
+    /// Declares that `label`'s edges carry values of `width` bytes (none until declared) and of
+    /// `kind`. Raw bytes declared at the width the label has leave its kind as it is, and a
+    /// label edges were added under keeps its kind.
     ///
     /// # Errors
     ///
@@ -1522,13 +1524,18 @@ impl<M: Memory> Graph<M> {
             forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
     ))]
-    pub(crate) fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
+    pub(crate) fn declare_kind(
+        &mut self,
+        label: Label,
+        width: Width,
+        kind: ValueKind,
+    ) -> Result<(), Error> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s0 = self.store;
             let ghost l0 = self.labels;
         }
-        let declared = self.labels.declare(&mut self.store, label, width);
+        let declared = self.labels.declare(&mut self.store, label, width, kind);
         #[cfg(verus_keep_ghost)]
         proof! {
             let heads = self.heads@;

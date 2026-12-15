@@ -1471,6 +1471,10 @@ fn merge_run<B>(
             }
             assert(log@.last() == log@[log@.len() - 1]);
             lemma_stopped_at(part, (after, rest), (log0, before, log@), done, these, from, last as int);
+            assert forall|e: (u32, Seq<u8>)| #[trigger] log@.to_multiset().count(e)
+                <= log0.to_multiset().count(e) + kept(part, from, e)
+                && (e.0 < log@.last().0 ==> log@.to_multiset().count(e)
+                    == log0.to_multiset().count(e) + kept(part, from, e)) by {}
             assert(stopped_in(part, from, log0, log@));
         }
         ControlFlow::Break(stop)

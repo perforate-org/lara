@@ -12,7 +12,7 @@
 //! bytes [`Value::to_sortable_bytes`] gives when written through [`Graph::set_property`].
 
 use super::{EdgeLabel, Property, Value, decoded};
-use crate::edge::{Direction, NodeId};
+use crate::edge::{Direction, NodeId, ValueKind};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::neighbors::Neighbors;
@@ -85,6 +85,13 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         self.graph.width(label.label())
     }
 
+    /// The kind of `label`'s values: raw bytes until a value of a type is written under it or
+    /// [`Graph::declare_label`] declares one.
+    #[must_use]
+    pub fn kind<V>(self, label: EdgeLabel<V>) -> ValueKind {
+        self.graph.kind(label.label())
+    }
+
     /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction`, in
     /// storage order: ascending, except within large buckets, where recent edges follow.
     pub fn visit<V>(
@@ -111,7 +118,7 @@ impl<'g, M: Memory> LowLevel<'g, M> {
 
     /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction` and
     /// the edge's value as a `V`, in storage order. A label whose width is not `V`'s calls
-    /// nothing.
+    /// nothing, nor one whose values are of another kind.
     pub fn visit_valued<V: Value>(
         self,
         node: NodeId,
@@ -119,6 +126,9 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         direction: Direction,
         mut f: impl FnMut(NodeId, V),
     ) {
+        if !self.graph.keeps(label) {
+            return;
+        }
         self.graph
             .visit_values(node, label.label(), direction, |other, bytes| {
                 if let Some(value) = decoded(bytes) {
@@ -406,7 +416,8 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         self.graph.recount();
     }
 
-    /// Declares that `label`'s edges carry values of `width` bytes (none until declared).
+    /// Declares that `label`'s edges carry values of `width` bytes (none until declared): raw
+    /// bytes, unless the label's values are of that width already, whose kind it keeps.
     ///
     /// # Errors
     ///

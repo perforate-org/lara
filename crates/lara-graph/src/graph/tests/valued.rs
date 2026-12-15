@@ -73,6 +73,18 @@ fn a_label_keeps_one_width() {
         g.edge_value(n[0], n[1], b).unwrap(),
         Some(9_u32.to_le_bytes())
     );
+    // One of another kind does not, though as wide.
+    let f = EdgeLabel::<f32>::new(1);
+    assert_eq!(
+        g.add_edge_with_value(n[0], n[1], f, 1.0),
+        Err(Error::WrongKind)
+    );
+    assert_eq!(g.edge_value(n[0], n[1], f), Err(Error::WrongKind));
+    assert_eq!(
+        g.edge_value(n[0], n[1], EdgeLabel::<i32>::new(1)),
+        Err(Error::WrongKind)
+    );
+    assert_eq!(g.edge_value(n[0], n[1], a).unwrap(), Some(9));
     let c = EdgeLabel::<u64>::new(1);
     assert_eq!(
         g.add_edge_with_value(n[0], n[1], c, 1),
