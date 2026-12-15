@@ -212,10 +212,6 @@ impl Cursor {
             final(self).done(store, width).take(old(self).done(store, width).len() as int)
                 == old(self).done(store, width),
     ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(unused_variables, reason = "only the proofs read the store")
-    )]
     pub(super) fn pass_below<M: Memory>(&mut self, store: &Store<M>, buffer: &[u8], from: u32) {
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -236,32 +232,9 @@ impl Cursor {
         if self.leaf >= last {
             return;
         }
-        let (mut lo, mut hi) = (self.leaf, last);
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            *self == *old(self),
-            self.wf(store, node, width, buffer@),
-            self.bucket.head_of().tier is Hub,
-            self.leaf <= lo <= hi < self.leaves,
-            lo == self.leaf
-                || hub_fences(store, self.top())[self.pos(store) + (lo - self.leaf)] < from,
-        decreases hi - lo,
-        ))]
-        while lo < hi {
-            let mid = hi - (hi - lo) / 2;
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                let ghost at = Cursor { leaf: mid, ..*self };
-                self.lemma_hub(store, node, width, buffer@);
-                at.lemma_entry(store, node, width, buffer@);
-                assert(at.pos(store) == self.pos(store) + (mid - self.leaf));
-            }
-            if Entry::decode(le::slice(buffer, index(mid) * 12, 12)).fence < from {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let lo = self.last_below(store, buffer, from);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_passed_to(store, node, width, buffer@, from, lo as int);
@@ -828,7 +801,11 @@ fn visit_array<M: Memory, B>(
         lemma_sorted_run(store, arrays, n as int, w);
         assert(arrays == (at, values_at));
     }
-    let skip = below(store, at, u32::from(count), sizes.1);
+    let skip = if sizes.1 == 0 {
+        0
+    } else {
+        search(store, at, u32::from(count), sizes.1 - 1)
+    };
     let s = index(skip);
     let left = n - s;
     let values_from = if skip < u32::from(count) {
@@ -840,6 +817,10 @@ fn visit_array<M: Memory, B>(
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost part = edges.skip(s as int);
+        assert(edges == run_edges(store, arrays, n as int, w));
+        assert forall|k: int| 0 <= k < s implies #[trigger] edges[k].0 < sizes.1 by {
+            assert(edges[k].0 == word_of(store, at + 4 * k));
+        }
         lemma_run_skip(store, arrays, rest, n as int, s as int, w);
         assert(w * left <= w * n) by (nonlinear_arith)
             requires 0 <= w, 0 <= left <= n;
@@ -883,28 +864,6 @@ fn visit_array<M: Memory, B>(
         bucket.lemma_model(store, node, model);
     }
     r
-}
-
-/// How many of the ascending run of `count` targets at `at` lie below `from`: where a read from
-/// `from` on starts, found by a binary search rather than by reading the targets below it.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        store.wf(),
-        store.owns(at as int, 4 * count),
-        at + 4 * count <= u64::MAX,
-        run_ascending(store, at as int, count as int),
-    ensures
-        r <= count,
-        forall|k: int| 0 <= k < r ==> #[trigger] word_of(store, at + 4 * k) < from,
-        r < count ==> word_of(store, at + 4 * r) >= from,
-))]
-fn below<M: Memory>(store: &Store<M>, at: u64, count: u32, from: u32) -> u32 {
-    if from == 0 {
-        0
-    } else {
-        search(store, at, count, from - 1)
-    }
 }
 
 /// Calls `f` with each of the chunk's edges in the read buffer to `from` or above, in ascending

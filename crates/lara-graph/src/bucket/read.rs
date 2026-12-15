@@ -64,6 +64,7 @@ pub(crate) mod first;
 pub(crate) mod pick;
 pub(crate) mod picked;
 pub(crate) mod room;
+mod seek;
 mod spot;
 #[cfg(verus_keep_ghost)]
 mod walk;
