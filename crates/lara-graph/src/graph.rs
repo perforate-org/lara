@@ -609,6 +609,26 @@ impl Default for Graph {
     }
 }
 
+/// A copy of a graph on the heap: its memory copied and opened again, as [`Graph::load`] opens a
+/// saved one, so that the copy shares nothing with the graph and changing one leaves the other as
+/// it was. Copying takes time in proportion to the memory, free pages included.
+#[cfg(not(verus_keep_ghost))]
+impl Clone for Graph {
+    #[expect(
+        clippy::expect_used,
+        reason = "a graph's memory holds its labels, roots and records as it changes, so it opens"
+    )]
+    fn clone(&self) -> Self {
+        let mut copy =
+            Self::open(self.memory().clone()).expect("a graph's own memory opens as a graph");
+        // The memory's edge counts are marked stale from the first change after `sync`, so the
+        // copy would count its edges again; the graph's own tally holds for the same edges.
+        copy.tally = self.tally;
+        copy.mark = self.mark;
+        copy
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
     /// The graph `memory` holds, or an empty one when the memory is empty: the call for a

@@ -84,6 +84,9 @@ a crash leaves old or new, never torn, and `load` reads it back. `open_file` ins
 writes a file in place, which is not crash-safe; the `mmap` feature adds
 `memory::MmapMemory`.
 
+A heap graph is `Clone`: `graph.clone()` copies its memory and opens the copy, which shares
+nothing with the graph.
+
 ## Use in a canister
 
 Enable the `ic-stable-structures` feature and open the graph with `init` on a memory from a
