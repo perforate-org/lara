@@ -10,6 +10,7 @@
 //! and the groups follow one another by the high bits of the node. The halves come out in order
 //! without a check at run time.
 
+mod few;
 mod spread;
 
 use super::Half;
@@ -27,6 +28,11 @@ use spread::{
 /// The most values a pass counts by: 11 bits.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const FEW: usize = 1 << 11;
+
+/// The most halves sorted by insertion: more are counted by their digits, which costs as much
+/// for a few as for these.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const SMALL: usize = 96;
 
 /// The most values two passes count by: 22 bits.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -140,9 +146,13 @@ fn sort_groups(
                     assert(a@[k] == was[lo + k]);
                 }
             }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(g as int));
-            sort_group(a, b, shift)?;
+            if hi - lo <= SMALL {
+                few::sort_few(a);
+            } else {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(g as int));
+                sort_group(a, b, shift)?;
+            }
             #[cfg(verus_keep_ghost)]
             proof! {
                 let has = |h: Half| value_of(h, coarse) == g as int;
