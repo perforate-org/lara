@@ -83,7 +83,7 @@ impl<M: Memory> Graph<M> {
         out.clear();
         ends.clear();
         let key = Key::new(label, direction);
-        let mut looks: Vec<Look> = Vec::with_capacity(STAGE);
+        let mut looks = [Look::Found(None); STAGE];
         let mut i = 0;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -111,23 +111,24 @@ impl<M: Memory> Graph<M> {
             #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 self.inv(),
-                i + looks@.len() == end <= nodes@.len(),
-                k <= looks@.len(),
+                i <= end <= nodes@.len(),
+                end - i <= STAGE,
+                k <= end - i,
                 key == Key::of(label, direction),
-                forall|m: int| 0 <= m < looks@.len() ==> self.looked(#[trigger] nodes@[i + m], key, looks@[m]),
+                forall|m: int| 0 <= m < end - i ==> self.looked(#[trigger] nodes@[i + m], key, looks@[m]),
                 out@ == self.adjacent_each(nodes@.take(i + k), label, direction),
                 ends@.len() == i + k,
                 forall|m: int| 0 <= m < i + k ==> #[trigger] ends@[m]
                     == self.adjacent_each(nodes@.take(m + 1), label, direction).len(),
             ensures
-                k == looks@.len(),
+                k == end - i,
                 out@ == self.adjacent_each(nodes@.take(end as int), label, direction),
                 ends@.len() == end,
                 forall|m: int| 0 <= m < end ==> #[trigger] ends@[m]
                     == self.adjacent_each(nodes@.take(m + 1), label, direction).len(),
-            decreases looks@.len() - k,
+            decreases end - i - k,
             ))]
-            while k < looks.len() {
+            while k < end - i {
                 let Some(&look) = looks.get(k) else {
                     break;
                 };
@@ -160,25 +161,30 @@ impl<M: Memory> Graph<M> {
         requires
             self.inv(),
             range.0 <= range.1 <= nodes@.len(),
+            range.1 - range.0 <= STAGE,
         ensures
-            final(looks)@.len() == range.1 - range.0,
-            forall|k: int| 0 <= k < final(looks)@.len()
+            forall|k: int| 0 <= k < range.1 - range.0
                 ==> self.looked(#[trigger] nodes@[range.0 + k], key, final(looks)@[k]),
     ))]
-    fn look_stage(&self, nodes: &[NodeId], range: (usize, usize), key: Key, looks: &mut Vec<Look>) {
+    #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+    fn look_stage(
+        &self,
+        nodes: &[NodeId],
+        range: (usize, usize),
+        key: Key,
+        looks: &mut [Look; STAGE],
+    ) {
         let (i, end) = range;
         let hint = self.hint_records(nodes, range);
-        looks.clear();
         let mut j = i;
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),
             i <= j <= end <= nodes@.len(),
-            looks@.len() == j - i,
-            forall|k: int| 0 <= k < looks@.len() ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+            end - i <= STAGE,
+            forall|k: int| 0 <= k < j - i ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
         ensures
-            looks@.len() == end - i,
-            forall|k: int| 0 <= k < looks@.len() ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
+            forall|k: int| 0 <= k < end - i ==> self.looked(#[trigger] nodes@[i + k], key, looks@[k]),
         decreases end - j,
         ))]
         while j < end {
@@ -189,7 +195,7 @@ impl<M: Memory> Graph<M> {
             if matches!(hint, Prefetch::Hinted) {
                 self.hint_look(look);
             }
-            looks.push(look);
+            looks[j - i] = look;
             j += 1;
         }
     }

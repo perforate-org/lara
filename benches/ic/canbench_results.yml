@@ -891,7 +891,7 @@ benches:
   visit_inline_1024_batched:
     total:
       calls: 1
-      instructions: 1007460
+      instructions: 972556
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -905,21 +905,21 @@ benches:
   visit_run_1024_batched:
     total:
       calls: 1
-      instructions: 1045354
+      instructions: 1013422
       heap_increase: 1
       stable_memory_increase: 0
     scopes: {}
   visit_run_1024_batched_scattered:
     total:
       calls: 1
-      instructions: 1046501
+      instructions: 997423
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   visit_run_1024_batched_shuffled:
     total:
       calls: 1
-      instructions: 1045354
+      instructions: 1013422
       heap_increase: 1
       stable_memory_increase: 0
     scopes: {}
