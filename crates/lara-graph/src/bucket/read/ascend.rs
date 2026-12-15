@@ -6,6 +6,7 @@
 //! come out in order, and when the caller stops, every edge below the last one's target has
 //! come out: none is left in the chunks the cursor has yet to read.
 
+use super::spot::lent;
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{BUFFER, Chunk, Cursor, TARGETS, VALUES, Values, read_run};
@@ -778,48 +779,6 @@ pub(crate) fn visit_head<M: Memory, B>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(edges), Ghost((0, u32::MAX as int)), Tracked(log));
     emit(words, values, sizes, f)
-}
-
-/// The `count` targets at `run.0` and their values of `width` bytes at `run.1`, where they lie, if
-/// the memory lends them: a read that stops early then copies nothing past where it stops.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        store.wf(),
-        count <= 1024,
-        width <= 16,
-        store.owns(run.0 as int, 4 * count),
-        width > 0 && count > 0 ==> store.owns(run.1 as int, width * count),
-    ensures
-        r matches Some(lent) ==> {
-            &&& lent.0@ == bytes_of(store.owned(), run.0 as nat, (4 * count) as nat)
-            &&& lent.1@.len() == width * count
-            &&& width > 0 && count > 0 ==> lent.1@ == bytes_of(store.owned(), run.1 as nat, (width * count) as nat)
-        },
-))]
-#[inline]
-fn lent<M: Memory>(
-    store: &Store<M>,
-    run: (u64, u64),
-    count: usize,
-    width: usize,
-) -> Option<(&[u8], &[u8])> {
-    let words = store.slice(run.0, count * 4)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(width * count <= 16 * 1024) by (nonlinear_arith)
-            requires width <= 16, count <= 1024;
-        if width == 0 || count == 0 {
-            assert(width * count == 0) by (nonlinear_arith)
-                requires width == 0 || count == 0;
-        }
-    }
-    let values: &[u8] = if width == 0 || count == 0 {
-        &[]
-    } else {
-        store.slice(run.1, width * count)?
-    };
-    Some((words, values))
 }
 
 /// [`visit_ascending`] for an array, read whole into the read buffer with no cursor.
