@@ -104,6 +104,34 @@ proof fn lemma_sorted_skip(edges: Seq<(u32, Seq<u8>)>, s: int)
     }
 }
 
+/// A run's edges are those of its targets and values lent where they lie.
+proof fn lemma_lent<M>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>)
+    requires
+        0 <= count,
+        0 <= w,
+        sorted(run_edges(store, run, count, w)),
+        words == bytes_of(store.owned(), run.0 as nat, (4 * count) as nat),
+        values.len() == w * count,
+        w > 0 && count > 0 ==> values == bytes_of(store.owned(), run.1 as nat, (w * count) as nat),
+    ensures
+        forall|k: int| 0 <= k < count ==> #[trigger] run_edges(store, run, count, w)[k]
+            == (key_of(words, k), values.subrange(w * k, w * k + w)),
+        ordered(targets(run_edges(store, run, count, w))),
+{
+    let part = run_edges(store, run, count, w);
+    assert forall|k: int| 0 <= k < count implies #[trigger] part[k]
+        == (key_of(words, k), values.subrange(w * k, w * k + w)) by {
+        lemma_key_of(words, k);
+        assert(w * k + w <= w * count && 0 <= w * k) by (nonlinear_arith)
+            requires 0 <= k < count, 0 <= w;
+        assert(words.subrange(4 * k, 4 * k + 4) =~= bytes_of(store.owned(), (run.0 + 4 * k) as nat, 4));
+        assert(values.subrange(w * k, w * k + w) =~= bytes_of(store.owned(), (run.1 + w * k) as nat, w as nat));
+    }
+    assert forall|a: int, b: int| 0 <= a <= b < count implies #[trigger] targets(part)[a] <= #[trigger] targets(part)[b] by {
+        assert(part[a].0 <= part[b].0);
+    }
+}
+
 /// When the first `s` edges all go below `from`, the edges past them keep as many to `from` or
 /// above as all of them do.
 proof fn lemma_kept_below(edges: Seq<(u32, Seq<u8>)>, s: int, from: int)
@@ -752,6 +780,48 @@ pub(crate) fn visit_head<M: Memory, B>(
     emit(words, values, sizes, f)
 }
 
+/// The `count` targets at `run.0` and their values of `width` bytes at `run.1`, where they lie, if
+/// the memory lends them: a read that stops early then copies nothing past where it stops.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        count <= 1024,
+        width <= 16,
+        store.owns(run.0 as int, 4 * count),
+        width > 0 && count > 0 ==> store.owns(run.1 as int, width * count),
+    ensures
+        r matches Some(lent) ==> {
+            &&& lent.0@ == bytes_of(store.owned(), run.0 as nat, (4 * count) as nat)
+            &&& lent.1@.len() == width * count
+            &&& width > 0 && count > 0 ==> lent.1@ == bytes_of(store.owned(), run.1 as nat, (width * count) as nat)
+        },
+))]
+#[inline]
+fn lent<M: Memory>(
+    store: &Store<M>,
+    run: (u64, u64),
+    count: usize,
+    width: usize,
+) -> Option<(&[u8], &[u8])> {
+    let words = store.slice(run.0, count * 4)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(width * count <= 16 * 1024) by (nonlinear_arith)
+            requires width <= 16, count <= 1024;
+        if width == 0 || count == 0 {
+            assert(width * count == 0) by (nonlinear_arith)
+                requires width == 0 || count == 0;
+        }
+    }
+    let values: &[u8] = if width == 0 || count == 0 {
+        &[]
+    } else {
+        store.slice(run.1, width * count)?
+    };
+    Some((words, values))
+}
+
 /// [`visit_ascending`] for an array, read whole into the read buffer with no cursor.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
@@ -791,9 +861,6 @@ fn visit_array<M: Memory, B>(
         lemma_arrays(store, bucket.head_of(), w, n as int);
         let ghost edges = bucket_edges(store, *bucket, model);
     }
-    if buffer.len() != BUFFER {
-        buffer.resize(BUFFER, 0);
-    }
     let values_at = array::values_of(class, at, width);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -822,6 +889,8 @@ fn visit_array<M: Memory, B>(
             assert(edges[k].0 == word_of(store, at + 4 * k));
         }
         lemma_run_skip(store, arrays, rest, n as int, s as int, w);
+        lemma_sorted_skip(edges, s as int);
+        lemma_kept_below(edges, s as int, sizes.1 as int);
         assert(w * left <= w * n) by (nonlinear_arith)
             requires 0 <= w, 0 <= left <= n;
         assert(w * s + w * left == w * n) by (nonlinear_arith)
@@ -839,18 +908,29 @@ fn visit_array<M: Memory, B>(
             }
         }
     }
+    if let Some((words, values)) = lent(store, rest, left, width) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_lent(store, rest, left as int, w, words@, values@);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(part), Ghost((0, u32::MAX as int)), Tracked(log));
+        let r = emit(words, values, sizes, f);
+        return r;
+    }
+    if buffer.len() != BUFFER {
+        buffer.resize(BUFFER, 0);
+    }
     read_run(store, rest, left, Values::Read(width), buffer);
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_run_read(store, buffer@, rest, rest.1, left as int, w, Values::Read(width));
         assert(VALUES + width * left <= BUFFER);
-        lemma_sorted_skip(edges, s as int);
         lemma_whole_chunk(buffer@, part, Values::Read(width));
-        lemma_kept_below(edges, s as int, sizes.1 as int);
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(part), Ghost((0, u32::MAX as int)), Tracked(log));
-    let r = emit_chunk(
+    emit_chunk(
         buffer.as_slice(),
         Chunk {
             len: left,
@@ -858,12 +938,7 @@ fn visit_array<M: Memory, B>(
         },
         sizes,
         f,
-    );
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        bucket.lemma_model(store, node, model);
-    }
-    r
+    )
 }
 
 /// Calls `f` with each of the chunk's edges in the read buffer to `from` or above, in ascending
