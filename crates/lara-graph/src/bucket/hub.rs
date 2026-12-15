@@ -913,7 +913,7 @@ fn tail_word(bytes: &[u8; TAIL_BYTES], k: usize) -> u32 {
 
 /// Bytes of a leaf's tail read whole.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const TAIL_BYTES: usize = 256;
+const TAIL_BYTES: usize = 512;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {

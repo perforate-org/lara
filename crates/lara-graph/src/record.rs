@@ -1,7 +1,8 @@
 //! The edge part of a node's record: its first 24 bytes, naming where its buckets' heads are. The
 //! last 8 of the record's 32 are left for node labels.
 //!
-//! The first byte is the record's shape:
+//! The first byte is the record's shape, in its bits 0 and 1. Bits 2 to 7 are 0 in every record
+//! written and are left for a later layout to use:
 //!
 //! - empty: no buckets;
 //! - one: a full head in bytes 1 to 23;

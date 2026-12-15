@@ -19,7 +19,7 @@ use crate::bucket::run::{
 use crate::bucket::search::{run_ascending, word_of};
 pub(in crate::bucket) use crate::bucket::seat::{extent_len, in_extent, lemma_not_extent};
 use crate::bucket::{
-    BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, TAIL, Want, page_spec,
+    BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, MAX_TAIL, NOOK_MAX, Want, page_spec,
 };
 use crate::edge::MAX_WIDTH;
 use crate::store::le;
@@ -81,14 +81,14 @@ pub(in crate::bucket) open spec fn leaf_edges<M>(store: &Store<M>, e: Entry, wid
 }
 
 /// The leaf of `e` is the graph's page, holds at most a leaf of edges and a tail of at most
-/// [`TAIL`], and its sorted part ascends.
+/// [`MAX_TAIL`], and its sorted part ascends.
 pub(in crate::bucket) open spec fn leaf_ok<M>(store: &Store<M>, e: Entry, width: int) -> bool {
     &&& 0 <= width <= MAX_WIDTH
     &&& e.leaf % PAGE == 0
     &&& store.owns(e.leaf as int, PAGE as int)
     &&& e.leaf + PAGE <= u64::MAX
     &&& e.sorted + e.tail <= leaf_cap_of(width)
-    &&& e.tail <= TAIL
+    &&& e.tail <= MAX_TAIL
     &&& run_ascending(store, e.leaf as int, e.sorted as int)
 }
 

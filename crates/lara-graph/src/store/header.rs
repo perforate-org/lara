@@ -39,6 +39,7 @@ pub(crate) const MAGIC: u64 = NAME | (1 << 24);
 /// # Errors
 ///
 /// [`OpenError::UnsupportedVersion`] when the memory names a store of another layout version,
+/// [`OpenError::Corrupt`] when it names this one but the bytes after the version are not zero,
 /// [`OpenError::NotAGraph`] when it names none.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -49,6 +50,9 @@ pub(crate) const MAGIC: u64 = NAME | (1 << 24);
 pub(crate) const fn named(word: u64) -> Result<(), OpenError> {
     if word == MAGIC {
         Ok(())
+    } else if word & 0xFFFF_FFFF == MAGIC {
+        // This layout's name and version, with bytes after them that it leaves zero.
+        Err(OpenError::Corrupt)
     } else if word & 0x00FF_FFFF == NAME {
         Err(OpenError::UnsupportedVersion(((word >> 24) & 0xFF) as u8))
     } else {
@@ -531,5 +535,11 @@ mod tests {
             Err(OpenError::UnsupportedVersion(2))
         );
         assert_eq!(named(0x3154_584E_4152_414C), Err(OpenError::NotAGraph));
+    }
+
+    #[test]
+    fn this_version_with_bytes_after_it_is_corrupt_not_unsupported() {
+        assert_eq!(named(MAGIC | (1 << 32)), Err(OpenError::Corrupt));
+        assert_eq!(named(MAGIC | (1 << 63)), Err(OpenError::Corrupt));
     }
 }

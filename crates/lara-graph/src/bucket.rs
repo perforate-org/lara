@@ -74,13 +74,21 @@ pub(crate) use seat::{extent_len, in_extent};
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const ARRAY_MAX: u32 = 512;
 
-/// The most edges a leaf's unsorted tail holds before it is merged into the sorted part.
+/// The most edges a leaf's unsorted tail holds before this writer merges it into the sorted part:
+/// a tuning of the writer, free to change up to [`MAX_TAIL`].
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const TAIL: u32 = 64;
 
-/// [`TAIL`], as a buffer length.
+/// The most edges a leaf's unsorted tail may hold: part of the layout, as every reader of it
+/// keeps room for a tail this long, whatever [`TAIL`] the writer of a leaf merged at.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const TAIL_ROOM: usize = 64;
+const MAX_TAIL: u32 = 128;
+
+/// [`MAX_TAIL`], as a buffer length.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const TAIL_ROOM: usize = 128;
+
+const _: () = assert!(TAIL <= MAX_TAIL);
 
 /// [`crate::edge::MAX_WIDTH`], as a buffer length: room for any value.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -1822,7 +1830,7 @@ fn page_of(at: u64) -> u32 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn tail_room_is_the_tail() {
-        assert_eq!(super::TAIL_ROOM, usize::try_from(super::TAIL).unwrap());
+    fn tail_room_is_the_longest_tail() {
+        assert_eq!(super::TAIL_ROOM, usize::try_from(super::MAX_TAIL).unwrap());
     }
 }

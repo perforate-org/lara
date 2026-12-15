@@ -502,7 +502,7 @@ fn put_in_tail<M: Memory>(
     proof_decl! {
         let ghost before = *store;
     }
-    if entry.tail == TAIL {
+    if entry.tail >= TAIL {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(top), Ghost(count), Ghost(path));
         merge_tail(

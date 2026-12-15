@@ -1266,6 +1266,37 @@ fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, f: &mut impl FnMut(
     }
 }
 
+/// Appends the `n` targets of the chunk in the read buffer, which ascend, to `out`: what
+/// [`append_sorted`] does for a chunk with no tail, without the room a tail's sorting takes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        buffer@.len() == BUFFER,
+        n <= 1024,
+        ascends(buffer@, n as int),
+        old(out)@.len() + n <= usize::MAX,
+    ensures
+        final(out)@.len() == old(out)@.len() + n,
+        numbers(final(out)@).take(old(out)@.len() as int) == numbers(old(out)@),
+        ordered(numbers(final(out)@).skip(old(out)@.len() as int)),
+        numbers(final(out)@).skip(old(out)@.len() as int).to_multiset()
+            == chunk_targets(buffer@, n as int).to_multiset(),
+))]
+fn append_whole(out: &mut Vec<NodeId>, buffer: &[u8], n: usize) {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost out0 = numbers(out@);
+        let ghost base = out@.len() as int;
+        let ghost all = chunk_targets(buffer@, n as int);
+    }
+    append_targets(out, buffer, n);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(numbers(out@).take(base) =~= out0);
+        assert(numbers(out@).skip(base) =~= all);
+    }
+}
+
 /// Appends the `n` targets of the chunk in the read buffer to `out` in ascending order; the
 /// first `sorted` already ascend, and `room` and `spare` give room to sort the rest.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -1301,12 +1332,7 @@ fn append_sorted(
         broadcast use vstd::seq_lib::group_to_multiset_ensures;
     }
     if sorted == n {
-        append_targets(out, buffer, n);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(numbers(out@).take(base) =~= out0);
-            assert(numbers(out@).skip(base) =~= all);
-        }
+        append_whole(out, buffer, n);
         return;
     }
     let words = le::slice(buffer, TARGETS, n * 4);

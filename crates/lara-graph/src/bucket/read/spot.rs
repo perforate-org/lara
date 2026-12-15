@@ -3,7 +3,7 @@
 
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::{BUFFER, Chunk, Spot, TAIL_ROOM, TARGETS, Values, append_sorted, read_run};
+use super::{BUFFER, Spot, TARGETS, Values, append_whole, read_run};
 use crate::bucket::{Bucket, Tier};
 use crate::edge::NodeId;
 use crate::neighbors::Neighbors;
@@ -327,15 +327,7 @@ pub(super) fn sorted_array<M: Memory>(
         lemma_whole_chunk(buffer@, edges, Values::Skip);
         assert(chunk_targets(buffer@, n as int) =~= targets(edges));
     }
-    let mut room = [(0_u32, 0_usize); TAIL_ROOM];
-    let mut spare = [(0_u32, 0_usize); TAIL_ROOM];
-    append_sorted(
-        out,
-        buffer.as_slice(),
-        Chunk { len: n, sorted: n },
-        &mut room,
-        &mut spare,
-    );
+    append_whole(out, buffer.as_slice(), n);
     true
 }
 

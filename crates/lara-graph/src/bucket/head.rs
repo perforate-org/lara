@@ -4,7 +4,9 @@
 //! tier (bits 2 and 3) and an inline bucket's count, or for a hub the kind of place its
 //! directory lies in (bits 4 to 7, at most 6: [`super::seat`]). An inline bucket holds at most
 //! five edges, so bit 7 is 0 in every head written: it is left for one more bit of the label,
-//! should labels outgrow a `u16`. The rest is the tier's:
+//! should labels outgrow a `u16`. An array's bits 4 to 7 are 0 too, and [`Head::decode`] takes
+//! bytes with one set for no head: they are left for a later layout to use, which this one then
+//! refuses rather than misreads. The rest is the tier's:
 //!
 //! - inline: the targets and values, 20 bytes in a full slot, 8 in a compact one;
 //! - array: the count (two bytes), the class (one) and the extent's offset in 16-byte units
