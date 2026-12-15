@@ -9,6 +9,7 @@
 use crate::edge::{Label, NodeId, Width};
 use crate::error::Error;
 use crate::node::columns::Column;
+use crate::store::spell::Spelled;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
@@ -45,87 +46,37 @@ pub trait Value: Sized {
     }
 }
 
-/// Implements [`Value`] for numbers through their little-endian bytes; `$sortable` and
-/// `$unsortable` turn the big-endian bytes into the sortable ones and back.
-macro_rules! numbers {
-    ($sortable:expr, $unsortable:expr; $($t:ty),*) => {$(
+/// Implements [`Value`] for numbers and `bool` through their proved spellings
+/// ([`Spelled`]): little-endian bytes, and sortable ones (big-endian, signed numbers shifted up by
+/// half their range, floats ordered as `total_cmp` orders them).
+macro_rules! spelled {
+    ($($t:ty: $n:literal),*) => {$(
         impl Value for $t {
-            type Bytes = [u8; core::mem::size_of::<$t>()];
+            type Bytes = [u8; $n];
 
             fn to_bytes(&self) -> Self::Bytes {
-                self.to_le_bytes()
+                Spelled::spelled(*self)
             }
 
             fn from_bytes(bytes: &Self::Bytes) -> Self {
-                Self::from_le_bytes(*bytes)
+                <Self as Spelled>::of_spelled(bytes)
             }
 
             fn to_sortable_bytes(&self) -> Self::Bytes {
-                let mut bytes = self.to_be_bytes();
-                $sortable(&mut bytes);
-                bytes
+                Spelled::sortable(*self)
             }
 
             fn from_sortable_bytes(bytes: &Self::Bytes) -> Self {
-                let mut bytes = *bytes;
-                $unsortable(&mut bytes);
-                Self::from_be_bytes(bytes)
+                <Self as Spelled>::of_sortable(bytes)
             }
         }
     )*};
 }
 
-/// Unsigned numbers sort as their big-endian bytes.
-fn unsigned(_: &mut [u8]) {}
-
-/// Signed numbers sort as their big-endian bytes with the sign bit flipped.
-fn signed(bytes: &mut [u8]) {
-    if let Some(first) = bytes.first_mut() {
-        *first ^= 0x80;
-    }
-}
-
-/// A float's big-endian bytes, made to sort as `total_cmp` orders the floats: a positive float
-/// gets its sign bit set, a negative one all its bits flipped.
-fn float(bytes: &mut [u8]) {
-    if bytes.first().is_some_and(|first| first & 0x80 != 0) {
-        invert(bytes);
-    } else {
-        signed(bytes);
-    }
-}
-
-/// A float back from [`float`]'s bytes: the sign bit set means a positive float.
-fn unfloat(bytes: &mut [u8]) {
-    if bytes.first().is_some_and(|first| first & 0x80 != 0) {
-        signed(bytes);
-    } else {
-        invert(bytes);
-    }
-}
-
-/// Flips every bit of `bytes`.
-fn invert(bytes: &mut [u8]) {
-    for byte in bytes.iter_mut() {
-        *byte = !*byte;
-    }
-}
-
-numbers!(unsigned, unsigned; u8, u16, u32, u64, u128);
-numbers!(signed, signed; i8, i16, i32, i64, i128);
-numbers!(float, unfloat; f32, f64);
-
-impl Value for bool {
-    type Bytes = [u8; 1];
-
-    fn to_bytes(&self) -> Self::Bytes {
-        [u8::from(*self)]
-    }
-
-    fn from_bytes(bytes: &Self::Bytes) -> Self {
-        bytes != &[0]
-    }
-}
+spelled!(
+    u8: 1, u16: 2, u32: 4, u64: 8, u128: 16, i8: 1, i16: 2, i32: 4, i64: 8, i128: 16, f32: 4, f64: 8,
+    bool: 1
+);
 
 impl Value for () {
     type Bytes = [u8; 0];

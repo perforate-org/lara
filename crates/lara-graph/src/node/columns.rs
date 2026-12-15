@@ -37,6 +37,8 @@ use crate::node::postings::page_at;
 use crate::store::le::{u32_of, window};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
+pub(crate) use crate::store::spell::{be, lemma_be_room, lemma_room, room};
+#[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, size_of};
 use crate::store::{Store, le};
 #[cfg(verus_keep_ghost)]
@@ -180,13 +182,6 @@ pub(crate) open spec fn value_at(w: int, x: int) -> int {
 /// Where a head keeps the bound below its values, and the one above them past it.
 pub(crate) open spec fn floor_at(w: int) -> int {
     40
-}
-
-/// `bytes` read as a big-endian number.
-pub(crate) open spec fn be(bytes: Seq<u8>) -> nat
-    decreases bytes.len(),
-{
-    if bytes.len() == 0 { 0 } else { be(bytes.drop_last()) * 256 + bytes.last() as nat }
 }
 
 /// The `w` bytes of `bytes` at `at`, as a big-endian number.
@@ -597,41 +592,6 @@ impl Columns {
         &&& slot.block == n / 256
         &&& slot.offset == n % 256
         &&& n < 0x1_0000_0000
-    }
-}
-
-/// `256` to the `n`th: one past the greatest number `n` bytes spell.
-pub(crate) open spec fn room(n: nat) -> nat
-    decreases n,
-{
-    if n == 0 { 1 } else { 256 * room((n - 1) as nat) }
-}
-
-/// No more than 8 bytes spell no number past a `u64`.
-pub(crate) proof fn lemma_room(n: nat)
-    requires
-        n <= 8,
-    ensures
-        1 <= room(n) <= 0x1_0000_0000_0000_0000,
-        n < 8 ==> room(n) <= 0x1_0000_0000_0000_00,
-{
-    reveal_with_fuel(room, 9);
-    if n == 0 {} else if n == 1 {} else if n == 2 {} else if n == 3 {} else if n == 4 {}
-    else if n == 5 {} else if n == 6 {} else if n == 7 {} else {}
-}
-
-/// `bytes` spell a number below [`room`] of their length.
-pub(crate) proof fn lemma_be_room(bytes: Seq<u8>)
-    ensures
-        be(bytes) < room(bytes.len()),
-    decreases bytes.len(),
-{
-    if bytes.len() > 0 {
-        lemma_be_room(bytes.drop_last());
-        let r = room(bytes.drop_last().len());
-        let n = be(bytes.drop_last());
-        assert(n * 256 + bytes.last() < 256 * r) by (nonlinear_arith)
-            requires n < r, bytes.last() < 256;
     }
 }
 
