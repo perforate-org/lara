@@ -24,6 +24,11 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+// The README's examples run as doctests, so that it says what the code does.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct ReadmeDoctests;
+
 // vstd is used only under Verus (`verus_keep_ghost`); a plain build with the feature links it
 // unused.
 #[cfg(feature = "verus")]

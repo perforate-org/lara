@@ -40,6 +40,17 @@ jobs:
           echo "$HOME/.qlty/bin" >> "$GITHUB_PATH"
       - run: just gate
 
+  msrv:
+    name: MSRV (Rust 1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Keep in step with `rust-version` in crates/lara-graph/Cargo.toml.
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      # Every feature a user can enable; `verus` is for the proofs only.
+      - run: cargo check -p lara-graph --all-targets --features std,mmap,petgraph,ic-stable-structures
+
   compare:
     name: Comparison bench builds
     runs-on: ubuntu-latest

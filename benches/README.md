@@ -8,7 +8,8 @@ Neither comparison is part of the library's build: each is a workspace of its ow
 libraries compared never become lara-graph's dependencies. CI only checks that `compare`
 builds and is lint-clean (`just compare-check`). The instruction counts on the Internet Computer
 are a separate matter: `benches/ic` holds them and CI checks them on every push to
-`main`.
+`main`. They are measured with one codegen unit, as a canister's wasm is often built; its
+`Cargo.toml` says why.
 
 ## `compare`: Rust graph libraries
 
