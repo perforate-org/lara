@@ -321,6 +321,15 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         self.graph.column_width(property.column())
     }
 
+    /// The kind of `property`'s values: raw bytes unless a value of a type was written under it
+    /// first or [`Graph::declare_property`] declared one.
+    #[must_use]
+    pub fn column_kind<V>(self, property: Property<V>) -> ValueKind {
+        self.graph
+            .column_shape(property.column())
+            .map_or(ValueKind::RawBytes, |(_, kind)| kind)
+    }
+
     /// Fills `out` with `v`'s value of `property`, as bytes; whether it has one. `out` is
     /// unchanged when it has none.
     ///
@@ -627,8 +636,8 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         self.graph.delete_step(v, budget)
     }
 
-    /// Declares `property` with values `width` bytes wide, 1 to 8 (none until declared);
-    /// declaring it again with the same width does nothing.
+    /// Declares `property` with values `width` bytes wide, 1 to 8 (none until declared), as raw
+    /// bytes; declaring it again with the same width does nothing, and leaves its kind.
     ///
     /// # Errors
     ///

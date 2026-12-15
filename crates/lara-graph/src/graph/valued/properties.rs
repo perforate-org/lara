@@ -2,15 +2,16 @@
 //! rather than bytes.
 //!
 //! A thin layer over the methods the proofs cover, as [`super::surface`] is for edges. A
-//! property's width is its values' type's, declared at the first value written under it; its
+//! property's width and kind are its values' type's, declared at the first value written under it; its
 //! values are kept as [`Value::to_sortable_bytes`] gives them, so that a range of values is a
 //! range of bytes.
 
 use super::{Property, Value};
-use crate::edge::NodeId;
+use crate::edge::{NodeId, ValueKind};
 use crate::error::Error;
 use crate::graph::Graph;
 use crate::node::NodeState;
+use crate::node::columns::Column;
 use crate::node::label::NodeLabel;
 use crate::store::memory::Memory;
 use crate::store::spell;
@@ -32,8 +33,9 @@ impl<M: Memory> Graph<M> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownNode`] when `v` is not a node, [`Error::WrongWidth`] when values of
-    /// another type were written under `property`.
+    /// [`Error::UnknownNode`] when `v` is not a node, [`Error::WrongWidth`] or
+    /// [`Error::WrongKind`] when values of another type were written under `property`: of
+    /// another width, or as wide and of another kind.
     pub fn property<V: Value>(&self, v: NodeId, property: Property<V>) -> Result<Option<V>, Error> {
         if self.undeclared(v, property)?.is_some() {
             return Ok(None);
@@ -61,8 +63,8 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// [`Error::UnknownNode`] when `v` is not a node, [`Error::WrongWidth`] when `V` is wider
-    /// than 8 bytes or values of another type were written under `property`,
-    /// [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
+    /// than 8 bytes or values of another width were written under `property`,
+    /// [`Error::WrongKind`] when values as wide and of another kind were, [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "a value is taken as petgraph takes a weight"
@@ -74,7 +76,7 @@ impl<M: Memory> Graph<M> {
         value: V,
     ) -> Result<(), Error> {
         if let Some(width) = self.undeclared(v, property)? {
-            self.declare_column(property.column(), width)?;
+            self.declare_column_kind(property.column(), width, V::KIND)?;
         }
         self.set_node_value(v, property.column(), value.to_sortable_bytes().as_ref())
     }
@@ -123,7 +125,7 @@ impl<M: Memory> Graph<M> {
         let Ok(width) = sortable_width::<V>() else {
             return found.into_iter();
         };
-        if self.column_width(property.column()) != Some(width) {
+        if !matches!(self.kept_as(property, width), Ok(None)) {
             return found.into_iter();
         }
         let low = match range.start_bound() {
@@ -192,15 +194,46 @@ impl<M: Memory> Graph<M> {
         Ok(labels)
     }
 
-    /// Checks that `v` is a node and that `property` holds values of `V`'s width: returns the
-    /// width to declare when no value was written under `property` yet, and none otherwise.
+    /// Declares that `property`'s values are of type `V`, as the first value written under it
+    /// does: for a property whose values are then written as bytes through the low-level
+    /// interface, which keeps the kind declared.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] when `V` is wider than 8 bytes or `property` is declared with
+    /// another width, [`Error::WrongKind`] when it is declared as wide with another kind,
+    /// [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
+    pub fn declare_property<V: Value>(&mut self, property: Property<V>) -> Result<(), Error> {
+        let width = sortable_width::<V>()?;
+        match self.kept_as(property, width)? {
+            Some(width) => self.declare_column_kind(property.column(), width, V::KIND),
+            None => Ok(()),
+        }
+    }
+
+    /// Declares `column` with values `width` bytes wide, as raw bytes:
+    /// [`Self::declare_column_kind`], which leaves the kind of a column already declared.
+    pub(crate) fn declare_column(&mut self, column: Column, width: u8) -> Result<(), Error> {
+        self.declare_column_kind(column, width, ValueKind::RawBytes)
+    }
+
+    /// Checks that `v` is a node and that `property` holds values of `V`'s width and kind:
+    /// returns the width to declare when no value was written under `property` yet, and none
+    /// otherwise.
     fn undeclared<V: Value>(&self, v: NodeId, property: Property<V>) -> Result<Option<u8>, Error> {
         self.known_node(v)?;
-        let width = sortable_width::<V>()?;
-        match self.column_width(property.column()) {
+        self.kept_as(property, sortable_width::<V>()?)
+    }
+
+    /// Checks that `property` holds values of `width` bytes and of `V`'s kind, or that `V` is
+    /// raw bytes, which any kind is read as: returns the width to declare when it is not
+    /// declared yet, and none otherwise.
+    fn kept_as<V: Value>(&self, property: Property<V>, width: u8) -> Result<Option<u8>, Error> {
+        match self.column_shape(property.column()) {
             None => Ok(Some(width)),
-            Some(have) if have == width => Ok(None),
-            Some(_) => Err(Error::WrongWidth),
+            Some((have, _)) if have != width => Err(Error::WrongWidth),
+            Some((_, kind)) if V::KIND == ValueKind::RawBytes || kind == V::KIND => Ok(None),
+            Some(_) => Err(Error::WrongKind),
         }
     }
 

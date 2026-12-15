@@ -701,7 +701,8 @@ impl Columns {
         number
     }
 
-    /// Declares `column`, which has no width, with values `width` bytes wide.
+    /// Declares `column`, which has no width, with values `width` bytes wide, of the kind numbered
+    /// `kind`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
@@ -718,7 +719,13 @@ impl Columns {
             forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x1_0000_0000 ==> #[trigger] final(self).value(c, n)
                 == old(self).value(c, n),
     ))]
-    pub(crate) fn declare<M: Memory>(&mut self, store: &mut Store<M>, column: u16, width: u32) {
+    pub(crate) fn declare<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        column: u16,
+        width: u32,
+        kind: u32,
+    ) {
         self.ensure_root(store);
         let dir = self.ensure_dir(store, column);
         #[cfg(verus_keep_ghost)]
@@ -739,6 +746,18 @@ impl Columns {
             Word::Narrow(width),
         );
         #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = page.bytes();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut page));
+        aside::put(
+            store,
+            u64::from(dir) * 4096,
+            4 * (u64::from(column) % CELLS) + 3,
+            Word::Narrow(kind),
+        );
+        #[cfg(verus_keep_ghost)]
         proof! {
             self.pages.borrow_mut().tracked_insert(d, page);
             assert(self.root_bytes() == before.root_bytes());
@@ -746,8 +765,9 @@ impl Columns {
             assert forall|c: int, k: int| 0 <= c < 65536 && 0 <= k < 3 implies #[trigger] self.cell(c, k)
                 == if c == column && k == 0 { width } else { before.cell(c, k) } by {
                 if c / 256 == d {
-                    assert(u32_in(page.bytes(), 4 * (c % 256) + k)
+                    assert(u32_in(mid, 4 * (c % 256) + k)
                         == if 4 * (c % 256) + k == 4 * (column as int % 256) { width } else { u32_in(was, 4 * (c % 256) + k) });
+                    assert(u32_in(page.bytes(), 4 * (c % 256) + k) == u32_in(mid, 4 * (c % 256) + k));
                 } else {
                     assert(self.pages@[c / 256] == before.pages@[c / 256]);
                 }
