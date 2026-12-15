@@ -17,7 +17,6 @@ One binary, `lara-graph-compare`, runs one library on one graph per process:
 | library | what it is |
 |---|---|
 | `lara` | this repository's lara-graph, on the heap |
-| `lara-old` | the lara-graph that the present one replaced (lara #141, rev `b071903`), `Inline` records |
 | `petgraph` | petgraph 0.8 `StableDiGraph`, the label as the edge weight; `Graph::from_edges` for the bulk build |
 | `graph-builder` | graph_builder 0.4 `DirectedALGraph`, a locked `Vec` per node; removes no edges |
 | `oxgraph` | oxgraph 0.4.4, a builder frozen into a CSR, one per label; takes no inserts once frozen |

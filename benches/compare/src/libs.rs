@@ -3,7 +3,6 @@
 
 mod graph_builder;
 mod lara;
-mod lara_old;
 mod oxgraph;
 mod petgraph;
 
@@ -14,8 +13,6 @@ use crate::graphs::Workload;
 pub enum Library {
     /// This repository's lara-graph, on the heap.
     Lara,
-    /// The lara-graph it replaced (lara #141, rev b071903), with 24-byte `Inline` records.
-    LaraOld,
     /// petgraph 0.8's `StableDiGraph`, the label as the edge weight.
     Petgraph,
     /// `graph_builder` 0.4's `DirectedALGraph`: a locked `Vec` of targets per node, the label as the
@@ -27,12 +24,11 @@ pub enum Library {
 }
 
 impl Library {
-    pub const NAMES: [&str; 5] = ["lara", "lara-old", "petgraph", "graph-builder", "oxgraph"];
+    pub const NAMES: [&str; 4] = ["lara", "petgraph", "graph-builder", "oxgraph"];
 
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "lara" => Some(Self::Lara),
-            "lara-old" => Some(Self::LaraOld),
             "petgraph" => Some(Self::Petgraph),
             "graph-builder" => Some(Self::GraphBuilder),
             "oxgraph" => Some(Self::Oxgraph),
@@ -43,7 +39,6 @@ impl Library {
     pub fn name(self) -> &'static str {
         match self {
             Self::Lara => "lara",
-            Self::LaraOld => "lara-old",
             Self::Petgraph => "petgraph",
             Self::GraphBuilder => "graph-builder",
             Self::Oxgraph => "oxgraph",
@@ -55,7 +50,6 @@ impl Library {
     pub fn ops(self, workload: &Workload) {
         match self {
             Self::Lara => lara::ops(workload),
-            Self::LaraOld => lara_old::ops(workload),
             Self::Petgraph => petgraph::ops(workload),
             Self::GraphBuilder => graph_builder::ops(workload),
             Self::Oxgraph => oxgraph::ops(workload),
@@ -66,7 +60,6 @@ impl Library {
     pub fn bulk(self, workload: &Workload) {
         match self {
             Self::Lara => lara::bulk(workload),
-            Self::LaraOld => lara_old::bulk(workload),
             Self::Petgraph => petgraph::bulk(workload),
             Self::GraphBuilder => graph_builder::bulk(workload),
             Self::Oxgraph => println!("(oxgraph's build is its ops run: append and freeze)"),
@@ -77,7 +70,6 @@ impl Library {
     pub fn latency(self, workload: &Workload) {
         match self {
             Self::Lara => lara::latency(workload),
-            Self::LaraOld => lara_old::latency(workload),
             Self::Petgraph => petgraph::latency(workload),
             Self::GraphBuilder => graph_builder::latency(workload),
             Self::Oxgraph => println!("(oxgraph takes no inserts once frozen)"),

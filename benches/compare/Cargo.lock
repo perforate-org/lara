@@ -236,17 +236,11 @@ name = "lara-graph"
 version = "0.1.0"
 
 [[package]]
-name = "lara-graph"
-version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=b071903#b071903921b858407f87ab49f145912c6f487a5d"
-
-[[package]]
 name = "lara-graph-compare"
 version = "0.1.0"
 dependencies = [
  "graph_builder",
- "lara-graph 0.1.0",
- "lara-graph 0.1.0 (git+https://github.com/perforate-org/lara?rev=b071903)",
+ "lara-graph",
  "oxgraph",
  "petgraph",
  "rand",

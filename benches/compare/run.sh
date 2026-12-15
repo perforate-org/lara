@@ -17,7 +17,7 @@ bin=target/release/lara-graph-compare
 } > "$OUT/machine.txt"
 for round in 1 2 3; do
     for graph in skew labels power ring; do
-        for library in lara lara-old graph-builder oxgraph petgraph; do
+        for library in lara graph-builder oxgraph petgraph; do
             # petgraph's reads and removals take minutes per run, and its hubs' 2-hop reads on
             # the power-law graph far longer: one round, no power-law graph.
             if [ "$library" = petgraph ] && { [ "$round" != 1 ] || [ "$graph" = power ]; }; then
@@ -30,7 +30,7 @@ for round in 1 2 3; do
     done
 done > "$OUT/ops.txt" 2>&1
 for graph in skew labels power ring; do
-    for library in lara lara-old graph-builder petgraph; do
+    for library in lara graph-builder petgraph; do
         "$bin" latency "$library" "$graph" "$NODES" "$EDGES"
     done
 done > "$OUT/latency.txt" 2>&1

@@ -13,8 +13,6 @@ publish = false
 
 [dependencies]
 lara-graph = { path = "../../crates/lara-graph" }
-# The lara-graph that the present one replaced (lara #141), with its 24-byte `Inline` records.
-lara-graph-old = { package = "lara-graph", git = "https://github.com/perforate-org/lara", rev = "b071903" }
 graph_builder = "0.4"
 oxgraph = { version = "=0.4.4", features = ["graph-build"] }
 petgraph = "0.8"

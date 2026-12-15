@@ -6,7 +6,7 @@ import pathlib
 import re
 import sys
 
-LIBRARIES = ["lara", "lara-old", "graph-builder", "oxgraph", "petgraph"]
+LIBRARIES = ["lara", "graph-builder", "oxgraph", "petgraph"]
 GRAPHS = ["skew", "labels", "power", "ring"]
 ROWS = [
     ("1-hop", "1-hop, ns per node"),
