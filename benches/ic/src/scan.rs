@@ -110,6 +110,27 @@ fn ascending_from_60000_of_hub_65536() -> BenchResult {
     })
 }
 
+/// A range read in a hub of 700,000 edges, past its first directory: the 8 edges to its
+/// 600,001st target and on. The read comes down from the root to the leaf it begins in.
+#[bench(raw)]
+fn range_8_of_hub_700000() -> BenchResult {
+    let mut g = graph();
+    let (hub, leaves) = seed_hub(&mut g, 700_000);
+    let first = leaves.get(600_000).copied().unwrap_or(hub);
+    let past = leaves.get(600_008).copied().unwrap_or(hub);
+    let mut out = Vec::new();
+    bench_fn(|| {
+        LowLevel::new(&g).neighbors_in_range_into(
+            hub,
+            LABEL,
+            Direction::Outgoing,
+            first..past,
+            &mut out,
+        );
+        black_box(out.len())
+    })
+}
+
 /// A range read in the middle of a hub of 65536 edges: the 1,024 edges to its 30,001st target
 /// and on, out of a bucket the read starts in the middle of and stops in the middle of.
 #[bench(raw)]

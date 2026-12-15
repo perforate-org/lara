@@ -1,7 +1,9 @@
 //! The values of a bucket's edges to one node.
 
 #[cfg(verus_keep_ghost)]
-use super::picked::{lemma_flat_empty, lemma_picked_len, lemma_picked_wide, picked};
+use super::picked::{
+    lemma_flat_empty, lemma_picked_len, lemma_picked_none, lemma_picked_wide, picked,
+};
 use super::{Cursor, Values, count, picked as steps};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::model::{bucket_edges, lemma_values_wide};
@@ -62,7 +64,12 @@ pub(crate) fn values_to<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(model));
-    let mut cursor = Cursor::new(*bucket, store, buffer);
+    let mut cursor = Cursor::starting(*bucket, store, buffer, target);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_picked_none(cursor.done(store, model), target);
+        assert(out@ =~= out0 + picked(cursor.done(store, model), target).flatten());
+    }
     let mut count: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant

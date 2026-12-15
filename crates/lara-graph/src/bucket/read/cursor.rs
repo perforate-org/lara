@@ -4,7 +4,11 @@
 #[cfg(verus_keep_ghost)]
 use super::*;
 use super::{BUFFER, Chunk, Cursor, Spot, Values, chunk_areas, read_run};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::fence::leaf_for;
 use crate::bucket::hub::{self, Entry};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::hub::{hub_fences, hub_held, hub_targets, lemma_flat_push};
 use crate::bucket::{Bucket, DIRECTORY_HEADER, Tier, array, index};
 use crate::store::memory::Memory;
 use crate::store::{Store, le};
@@ -24,6 +28,40 @@ impl Cursor {
             r.left(store) >= 0,
     ))]
     pub(super) fn new<M: Memory>(bucket: Bucket, store: &Store<M>, buffer: &mut Vec<u8>) -> Self {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width));
+        let cursor = Self::starting(bucket, store, buffer, 0);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let done = cursor.done(store, width);
+            if done.len() > 0 {
+                assert(done[0].0 < 0);
+            }
+            assert(done =~= Seq::<(u32, Seq<u8>)>::empty());
+        }
+        cursor
+    }
+
+    /// A cursor at the leaf a read from `from` on begins in. A hub of several directories is
+    /// come down from its top by the fences, so that the leaves and directories before that
+    /// leaf are never read; every edge the cursor counts as done goes below `from`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
+        requires
+            store.wf(),
+            bucket_ok(store, node, bucket, width),
+        ensures
+            r.wf(store, node, width, final(buffer)@),
+            r.bucket == bucket,
+            r.left(store) >= 0,
+            forall|i: int| 0 <= i < r.done(store, width).len() ==> #[trigger] r.done(store, width)[i].0 < from,
+    ))]
+    #[inline]
+    pub(super) fn starting<M: Memory>(
+        bucket: Bucket,
+        store: &Store<M>,
+        buffer: &mut Vec<u8>,
+        from: u32,
+    ) -> Self {
         if buffer.len() != BUFFER {
             buffer.resize(BUFFER, 0);
         }
@@ -54,6 +92,28 @@ impl Cursor {
             }
             if level == 0 {
                 cursor.directory = top;
+            } else if from > 0 {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(
+                    Ghost(bucket.head_of().count_spec() as int),
+                    Ghost(width.size() as int)
+                );
+                let landing = hub::land(store, top, from - 1);
+                cursor.directory = landing.directory;
+                cursor.page = landing.page;
+                cursor.root = landing.root.0;
+                cursor.roots = landing.root.1;
+                cursor.upper = landing.upper.0;
+                cursor.uppers = landing.upper.1;
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(width));
+                cursor.load(store, buffer);
+                cursor.leaf = landing.leaf;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    cursor.lemma_landed(store, node, width, buffer@, from);
+                }
+                return cursor;
             } else {
                 let page = if level == 1 {
                     top
@@ -550,3 +610,60 @@ impl Cursor {
         }
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// When every edge of the first `p` runs goes below `from`, so does every edge of them
+/// flattened.
+proof fn lemma_runs_below(runs: Seq<Seq<(u32, Seq<u8>)>>, p: int, from: int)
+    requires
+        0 <= p <= runs.len(),
+        forall|k: int, j: int| 0 <= k < p && 0 <= j < runs[k].len() ==> #[trigger] runs[k][j].0 < from,
+    ensures
+        forall|i: int| 0 <= i < runs.take(p).flatten().len() ==> #[trigger] runs.take(p).flatten()[i].0 < from,
+    decreases p,
+{
+    if p == 0 {
+        assert(runs.take(0) =~= Seq::<Seq<(u32, Seq<u8>)>>::empty());
+    } else {
+        lemma_runs_below(runs, p - 1, from);
+        lemma_flat_push(runs, p - 1);
+        let (before, last) = (runs.take(p - 1).flatten(), runs[p - 1]);
+        assert forall|i: int| 0 <= i < runs.take(p).flatten().len() implies #[trigger] runs.take(p).flatten()[i].0 < from by {
+            if i >= before.len() {
+                assert((before + last)[i] == last[i - before.len()]);
+            }
+        }
+    }
+}
+
+impl Cursor {
+    /// A hub's cursor at the leaf `from - 1` belongs in has passed only edges below `from`.
+    proof fn lemma_landed<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, from: u32)
+        requires
+            self.wf(store, node, width, buf),
+            self.bucket.head_of().tier is Hub,
+            from > 0,
+            leaf_for(hub_fences(store, self.top()), (from - 1) as u32, self.pos(store)),
+        ensures
+            self.left(store) >= 0,
+            forall|i: int| 0 <= i < self.done(store, width).len() ==> #[trigger] self.done(store, width)[i].0 < from,
+    {
+        self.lemma_hub(store, node, width, buf);
+        let (top, w) = (self.top(), width.size() as int);
+        let runs = leaf_runs(store, top, w);
+        let pos = self.pos(store);
+        let fences = hub_fences(store, top);
+        let leaves = hub_targets(store, top, w);
+        assert forall|k: int, j: int| 0 <= k < pos && 0 <= j < runs[k].len() implies #[trigger] runs[k][j].0 < from by {
+            assert(leaves[k] == runs[k].map_values(|x: (u32, Seq<u8>)| x.0));
+            assert(leaves[k][j] == runs[k][j].0);
+            assert(leaves[k].contains(runs[k][j].0));
+            assert(fences[k + 1] <= fences[pos]);
+        }
+        lemma_runs_below(runs, pos, from as int);
+    }
+}
+
+} // verus!
