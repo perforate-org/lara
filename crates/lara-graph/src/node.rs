@@ -114,7 +114,8 @@ use vstd::prelude::*;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const DELETING: u8 = 1;
 
-/// The mark of a deleted node.
+/// The mark of a deleted node. No other mark is written: 3 and up are left for a later layout
+/// to use.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const DELETED: u8 = 2;
 
