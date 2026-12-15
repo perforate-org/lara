@@ -706,6 +706,11 @@ pub(in crate::bucket) fn take_extent<M: Memory>(store: &mut Store<M>, tag: u64) 
             lemma_extent_apart(d as int);
             assert(page_start(d as int) == at && page_end(d as int) == at + size);
             assert(d % PAGE as int != 0);
+            assert(d % 16 == tag);
+            assert(d - d % 16 == at);
+            assert(extent_len(d as int % 16) == size);
+            assert(d == (at + tag) as u64);
+            assert(hub_fits((at + tag) as u64));
         }
         return Some(at + tag);
     }

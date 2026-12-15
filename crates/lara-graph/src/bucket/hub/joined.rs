@@ -10,7 +10,7 @@ use super::{Entry, Path};
 use crate::bucket::fence::fenced;
 use crate::bucket::run::{run_edges, run_of};
 use crate::bucket::search::{run_ascending, word_of};
-use crate::bucket::{BODY, DIRECTORY_MAX, ENTRY, TAIL};
+use crate::bucket::{BODY, DIRECTORY_MAX, ENTRY, MAX_TAIL};
 use crate::edge::MAX_WIDTH;
 use crate::store::le::u32_bytes;
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, placed_map};
@@ -289,7 +289,7 @@ proof fn lemma_joined_leaf<M>(after: &Store<M>, copied: &Store<M>, before: &Stor
             assert(x <= fences[pos + 1] && fences[pos + 1] <= y);
         }
     }
-    assert(e.tail <= TAIL);
+    assert(e.tail <= MAX_TAIL);
 }
 
 /// After [`leaves_joined`], the leaves the hub lists, its pages, and its spine.
