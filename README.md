@@ -5,9 +5,10 @@ any memory that reads, writes and grows by 64 KiB pages: the heap by default, a 
 file, or Internet Computer stable memory. The core is `no_std` + `alloc`, and the store, the
 buckets and the graph's operations are checked by Verus.
 
-Each node's edges of one label and direction are kept sorted by the other end, from a few bytes
-inside the node's 32-byte record up to a hub's leaves of 4 KiB. So a node's edges to a range of
-nodes are read as a range, and `contains_edge` and `common_neighbors` search instead of scanning.
+Each node keeps its edges of one label and direction sorted by the node at the other end. A few
+edges fit inside the node's 32-byte record; a hub's edges are split into 4 KiB leaves. Because
+the edges are sorted, a node's edges to a range of nodes are read as one range, and
+`contains_edge` and `common_neighbors` search instead of scanning.
 Every edge is kept at both ends, so a node's in-edges read as fast as its out-edges. Edges are
 directed or undirected, carry an `EdgeLabel` and, if the label has a value type, a fixed-width
 value; parallel edges are a multiset. Nodes carry any set of `NodeLabel`s, and a `Property`
@@ -80,13 +81,14 @@ fn main() -> Result<(), lara_graph::Error> {
 ```
 
 Edges are named as petgraph names them: `add_edge(a, b, label)`, `contains_edge(a, b, label)`,
-`neighbors_directed(a, label, direction)`. Failing operations change nothing. Besides the graph
-at the crate root, `memory` holds the memories a graph runs on, and `low_level` the fast paths:
-closures over neighbours, batched reads and writes with values, edges and values as bytes, and
-deleting a large node in bounded steps.
+`neighbors_directed(a, label, direction)`. An operation that fails changes nothing. Besides the
+graph at the crate root, the `memory` module holds the memory types a graph runs on, and the
+`low_level` module holds the fast paths: closures over neighbours, batched reads and writes with
+values, edges and values as bytes, and deleting a large node in bounded steps.
 
-A graph on the heap is saved to a file as a snapshot that a crash leaves old or new, never torn
-(`save`, `load`); `open_file` instead works on a file in place, which is not crash-safe.
+`save` writes a graph on the heap to a file as a snapshot, and `load` reads it back; after a
+crash the file holds the old snapshot or the new one, never a mix. `open_file` instead works on
+a file in place, which is not crash-safe.
 
 The [examples](crates/lara-graph/examples) run with `cargo run --example <name>`:
 
@@ -111,32 +113,32 @@ has the code. The instruction counts of every operation on the Internet Computer
 
 ## What is proved
 
-Verus (`just verus`) checks the following, trusting only that the memory keeps the `Memory`
-trait's contract:
+Verus (`just verus`) proves the following. The one assumption is that the memory under the graph
+behaves as the `Memory` trait documents; that is not proved here.
 
-- the store and its allocator hand out each byte once, and every node's buckets, in each of
-  their forms, stay well formed and apart;
+- the store and its allocator never give the same byte to two owners, and every node's
+  buckets, in each of their forms, stay well formed and do not overlap;
 - the out-buckets hold the same multiset of edges as the in-buckets, and every write changes that
-  multiset as it says;
-- every read hands out exactly a node's edges of a label, in order;
-- `bulk_load` puts its edges in order and keeps every one;
-- values are spelled into bytes that sort as the values do (integers, floats in `total_cmp`
-  order, `bool`).
+  multiset exactly as the operation documents;
+- every read returns exactly a node's edges of a label, in order;
+- `bulk_load` sorts its edges and keeps every one;
+- values are encoded as bytes that sort in the same order as the values (integers, floats in
+  `total_cmp` order, `bool`).
 
-Kani (`just kani`) checks that decoding a bucket's head and checking a store's header are total.
-CI runs both on every pull request.
+Kani (`just kani`) proves that decoding a bucket's head and checking a store's header return a
+result for every possible input. CI runs both on every pull request.
 
-Outside the proofs, by design:
+Not proved, by design:
 
-- The memories themselves (heap, file, mapped file, stable memory), `save` and `load`: they keep
-  the contract on the word of the platform under them. Tests cover them. They are also the only
-  place with `unsafe` code: prefetch hints, which read nothing, and mapping a file, which is why
-  `MmapMemory::open` is an `unsafe fn` (nothing else may change the file while it is mapped). The
-  rest of the crate denies `unsafe`.
-- What a memory holds when it is opened. `Graph::open`, `Graph::load` and `Graph::init` take a
-  memory this crate wrote and nothing has changed since; they check its header, cheaply, so
-  that a memory holding something else is refused, but not every structure in it. Do not open
-  bytes from an untrusted source.
+- The memories themselves (heap, file, mapped file, stable memory), `save` and `load`. They are
+  assumed to behave as the `Memory` trait documents, which rests on the operating system or the
+  IC beneath them; tests cover them. They are also the only code with `unsafe`: prefetch hints,
+  which read nothing, and mapping a file, which is why `MmapMemory::open` is an `unsafe fn`
+  (nothing else may change the file while it is mapped). The rest of the crate denies `unsafe`.
+- What a memory holds when it is opened. `Graph::open`, `Graph::load` and `Graph::init` expect a
+  memory that this crate wrote and that nothing else has changed since. They check its header,
+  which is cheap, so a memory holding something else is refused; they do not check every
+  structure in it. Do not open bytes from an untrusted source.
 - Thin layers over the proved operations: the typed values and properties, the petgraph views,
   read buffers and error messages. Types and tests cover them.
 
@@ -151,9 +153,10 @@ Outside the proofs, by design:
 
 ## Persistent layout
 
-A formatted memory starts with a name and a layout version, now 1. Opening a memory of another
-version fails with `OpenError::UnsupportedVersion`; nothing is migrated. Until a release, a
-change of layout bumps the version and old memories are not read.
+A memory that holds a graph starts with a name and a layout version, now 1. Opening a memory of
+another version fails with `OpenError::UnsupportedVersion`, and nothing is migrated. Until a
+release, a change of layout raises the version, and memories of the old layout can no longer be
+opened.
 
 ## Contributing
 
