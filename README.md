@@ -90,14 +90,14 @@ values, edges and values as bytes, and deleting a large node in bounded steps.
 crash the file holds the old snapshot or the new one, never a mix. `open_file` instead works on
 a file in place, which is not crash-safe.
 
-The [examples](crates/lara-graph/examples) run with `cargo run --example <name>`, except the
-canister, which is built:
+The [examples](crates/lara-graph/examples) run with `cargo run --example <name>`, except `icp`,
+which is built:
 
 - [`people`](crates/lara-graph/examples/people.rs): labels, properties and common neighbours;
 - [`roads`](crates/lara-graph/examples/roads.rs): edge values and petgraph's shortest paths
   (`--features petgraph`);
-- [`canister`](crates/lara-graph/examples/canister.rs): a canister that keeps a graph in stable
-  memory across upgrades; build it with `--features ic-stable-structures --target
+- [`icp`](crates/lara-graph/examples/icp.rs): an Internet Computer canister that keeps a graph in
+  stable memory across upgrades; build it with `--features ic-stable-structures --target
   wasm32-unknown-unknown`.
 
 The API documentation is built with `cargo doc -p lara-graph --all-features --open`.

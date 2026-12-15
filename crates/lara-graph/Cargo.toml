@@ -38,7 +38,7 @@ required-features = ["petgraph"]
 
 # A canister: a wasm library with no `main`.
 [[example]]
-name = "canister"
+name = "icp"
 crate-type = ["cdylib"]
 required-features = ["ic-stable-structures"]
 
