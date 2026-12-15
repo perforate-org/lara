@@ -1,5 +1,5 @@
-# The gate on every push and pull request; Kani's and Verus's proofs too. On main, canbench checks that the
-# committed instruction counts are what the code measures now.
+# The gate on every push and pull request; Kani's and Verus's proofs too. canbench keeps the
+# committed instruction counts what the code measures now (see its job).
 name: CI
 
 on:
@@ -82,26 +82,41 @@ jobs:
       - run: sh scripts/setup-verus-stack.sh
       - run: just verus
 
+  # Instruction counts are deterministic, so CI owns canbench_results.yml: on a pull request from
+  # this repository it measures the branch and commits the results to it when they changed; on
+  # main, and on a pull request from a fork, it fails when the committed results are stale.
   canbench:
     name: canbench results are current
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     defaults:
       run:
         working-directory: benches/ic
     steps:
       - uses: actions/checkout@v5
+        with:
+          # On a pull request, the branch itself rather than its merge, so that results can be
+          # committed to it.
+          ref: ${{ github.head_ref || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo install --locked canbench@0.7.0
-      # Instruction counts are deterministic: any change against the committed results means code
-      # changed without `canbench --persist`.
-      - name: Compare with canbench_results.yml
+      - run: canbench --persist --show-summary
+      - name: Commit the results to the pull request
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         run: |
-          canbench --show-summary | tee canbench.out
-          if grep -qE 'counts: +\[total [0-9]+ \| regressed [1-9]|improved [1-9]|new [1-9]' canbench.out; then
+          git diff --quiet canbench_results.yml && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update canbench results" canbench_results.yml
+          git push
+      - name: The committed results are current
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          git diff --exit-code canbench_results.yml || {
             echo "canbench_results.yml is stale: run canbench --persist and commit it" >&2
             exit 1
-          fi
+          }
