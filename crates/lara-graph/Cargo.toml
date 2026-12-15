@@ -36,6 +36,10 @@ vstd = { version = "=0.0.0-2026-10-18-0147", optional = true, default-features =
 name = "roads"
 required-features = ["petgraph"]
 
+[[example]]
+name = "canister"
+required-features = ["ic-stable-structures"]
+
 [package.metadata.docs.rs]
 # Every feature but `verus`, which pulls a pinned vstd and is for the proofs only.
 features = ["std", "mmap", "petgraph", "ic-stable-structures"]
