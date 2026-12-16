@@ -1,5 +1,6 @@
-# The gate on every push and pull request; Kani's and Verus's proofs too. canbench keeps the
-# committed instruction counts what the code measures now (see its job).
+# The gate on every push and pull request; Kani's and Verus's proofs, the dependency and semver
+# checks and Miri too. canbench keeps the committed instruction counts what the code measures now
+# (see its job).
 name: CI
 
 on:
@@ -67,6 +68,45 @@ jobs:
         with:
           tool: just
       - run: just compare-check
+
+  deny:
+    name: Dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
+  semver:
+    name: Semver (cargo-semver-checks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The release tags, to compare with the last one.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-semver-checks
+      - run: just semver
+
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: cargo miri setup
+      - run: just miri
 
   kani:
     name: Kani proofs
