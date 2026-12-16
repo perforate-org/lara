@@ -3,8 +3,9 @@
 //! last one.
 //!
 //! A thin layer over the verified ascending read, which starts at a node and hands out every edge
-//! from it on, in order, until told to stop; this layer turns a range into that start and the
-//! node to stop past.
+//! from it on, in order, until told to stop, and over the verified [`NodeId::ends`], which turns a
+//! range into its first and last node: this layer starts the read at the first and stops it past
+//! the last.
 
 use super::{EdgeLabel, Value, values_of};
 use crate::edge::{Direction, Label, NodeId};
@@ -12,22 +13,7 @@ use crate::graph::Graph;
 use crate::store::memory::Memory;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::ops::{Bound, ControlFlow, RangeBounds};
-
-/// The first and last node of `range`, both kept, or `None` when it holds no node.
-fn ends(range: &impl RangeBounds<NodeId>) -> Option<(NodeId, NodeId)> {
-    let first = match range.start_bound() {
-        Bound::Included(v) => v.id(),
-        Bound::Excluded(v) => v.id().checked_add(1)?,
-        Bound::Unbounded => 0,
-    };
-    let last = match range.end_bound() {
-        Bound::Included(v) => v.id(),
-        Bound::Excluded(v) => v.id().checked_sub(1)?,
-        Bound::Unbounded => u32::MAX,
-    };
-    (first <= last).then(|| (NodeId::new(first), NodeId::new(last)))
-}
+use core::ops::{ControlFlow, RangeBounds};
 
 impl<M: Memory> Graph<M> {
     /// Calls `f` with each node in `range` at the other end of `a`'s edges of `label` in
@@ -42,7 +28,8 @@ impl<M: Memory> Graph<M> {
         range: &impl RangeBounds<NodeId>,
         mut f: impl FnMut(NodeId, &[u8]),
     ) {
-        let Some((first, last)) = ends(range) else {
+        let ends = (range.start_bound().cloned(), range.end_bound().cloned());
+        let Some((first, last)) = NodeId::ends(ends) else {
             return;
         };
         let _ = self.visit_ascending(a, label, direction, first, |other, bytes| {
@@ -135,9 +122,13 @@ impl<M: Memory> Graph<M> {
 
 #[cfg(test)]
 mod tests {
-    use super::ends;
     use crate::edge::NodeId;
-    use core::ops::Bound;
+    use core::ops::{Bound, RangeBounds};
+
+    /// The ends of `range` as the reads take them.
+    fn ends(range: &impl RangeBounds<NodeId>) -> Option<(NodeId, NodeId)> {
+        NodeId::ends((range.start_bound().cloned(), range.end_bound().cloned()))
+    }
 
     fn n(v: u32) -> NodeId {
         NodeId::new(v)

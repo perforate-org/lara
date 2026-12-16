@@ -61,6 +61,29 @@ impl Columns {
         assert(self.index_ok(store.id(), c));
     }
 
+    /// Node `n`'s value in column `c`, if it has one, is as wide as the column, and spells no
+    /// number past a `u128`.
+    pub(crate) proof fn lemma_wide<M: Memory>(&self, store: &Store<M>, c: int, n: int)
+        requires
+            self.wf(store),
+            0 <= c < 65536,
+            0 <= n < 0x1_0000_0000,
+        ensures
+            self.value(c, n) matches Some(v) ==> v.len() == self.width_of(c) && be(v) <= u128::MAX,
+    {
+        if let Some(v) = self.value(c, n) {
+            let (b, x, w) = (n / 256, n % 256, self.width_of(c) as int);
+            assert(self.index_ok(store.id(), c));
+            assert(self.body_ok(store.id(), c, b));
+            assert(x * w + w <= 256 * w && 0 <= x * w) by (nonlinear_arith)
+                requires 0 <= x < 256, 1 <= w <= 16;
+            assert(v.len() == w);
+            lemma_be_room(v);
+            lemma_room_grows(v.len(), 16);
+            lemma_room_16();
+        }
+    }
+
     /// Every value of column `c` lies within the widest bounds: a node has one in them exactly
     /// when it has one.
     pub(crate) proof fn lemma_whole<M: Memory>(&self, store: &Store<M>, c: int)
@@ -71,17 +94,7 @@ impl Columns {
             forall|n: int| 0 <= n < 0x1_0000_0000 ==> #[trigger] self.holds_in(c, n, 0, u128::MAX as int) == self.holds(c, n),
     {
         assert forall|n: int| 0 <= n < 0x1_0000_0000 implies #[trigger] self.holds_in(c, n, 0, u128::MAX as int) == self.holds(c, n) by {
-            if let Some(v) = self.value(c, n) {
-                let (b, x, w) = (n / 256, n % 256, self.width_of(c) as int);
-                assert(self.index_ok(store.id(), c));
-                assert(self.body_ok(store.id(), c, b));
-                assert(x * w + w <= 256 * w && 0 <= x * w) by (nonlinear_arith)
-                    requires 0 <= x < 256, 1 <= w <= 16;
-                assert(v.len() == w);
-                lemma_be_room(v);
-                lemma_room_grows(v.len(), 16);
-                lemma_room_16();
-            }
+            self.lemma_wide(store, c, n);
         }
     }
 }

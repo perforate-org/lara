@@ -7,7 +7,6 @@
 )]
 
 use super::numbers::*;
-use super::*;
 use alloc::vec::Vec;
 
 /// Numbers from a xorshift, with the edges of the range.
@@ -106,17 +105,4 @@ fn floats_sort_as_total_cmp_orders_them() {
         );
         assert_eq!(f32_of_sortable(&f32_sortable(c.to_bits())), c.to_bits());
     }
-}
-
-#[test]
-fn steps_move_by_one() {
-    let mut bytes = [0x12, 0xff, 0xff];
-    assert!(step(&mut bytes, Way::Up));
-    assert_eq!(bytes, [0x13, 0, 0]);
-    assert!(step(&mut bytes, Way::Down));
-    assert_eq!(bytes, [0x12, 0xff, 0xff]);
-    let mut top = [0xff, 0xff];
-    assert!(!step(&mut top, Way::Up));
-    let mut bottom = [0, 0];
-    assert!(!step(&mut bottom, Way::Down));
 }

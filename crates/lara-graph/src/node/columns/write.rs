@@ -1243,8 +1243,8 @@ impl Columns {
     ///
     /// # Errors
     ///
-    /// [`Error::AddressSpaceExhausted`] when either would lie farther than an entry reaches.
-    /// Nothing changes then.
+    /// None: [`Error::AddressSpaceExhausted`], were either to lie farther than an entry reaches,
+    /// is ruled out by the proofs, since no extent lies past the pages' ids.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(n): Ghost<u64>
         requires
             old(store).wf(),
@@ -1259,6 +1259,7 @@ impl Columns {
             final(self).wf(final(store)),
             final(self).same_view(old(self)),
             final(self).root_of() == old(self).root_of(),
+            r is Ok,
             r matches Ok(e) ==> e != 0 && e == final(self).entry(slot.column as int, slot.block as int),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).index_of(c) == old(self).index_of(c),
     ))]
@@ -1365,8 +1366,7 @@ impl Columns {
     ///
     /// # Errors
     ///
-    /// [`Error::AddressSpaceExhausted`] when the value's body would lie farther than the
-    /// columns reach. The values are as they were then.
+    /// None: with the pages it requires to spare, the proofs show it succeeds.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(store).wf(),
@@ -1382,7 +1382,7 @@ impl Columns {
             final(self).kept_but(old(self), column as int, n as int / 256),
             r is Ok ==> forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
                 == if m == n { Some(value@) } else { old(self).value(column as int, m) },
-            r is Err ==> final(self).same_view(old(self)),
+            r is Ok,
     ))]
     pub(crate) fn set<M: Memory>(
         &mut self,
