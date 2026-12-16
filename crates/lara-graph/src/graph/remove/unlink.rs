@@ -3,6 +3,8 @@
 
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::has_target;
 use crate::bucket::{Bucket, Removed, Spot, Want};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Label;
@@ -191,6 +193,39 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// Node `ends.0`'s bucket of key `ends.1` holds an edge to `ends.2`.
+    #[verifier::opaque]
+    pub(in crate::graph) open spec fn finds(&self, ends: (NodeId, Key, u32)) -> bool {
+        let (n, key) = (ends.0.number() as int, ends.1);
+        &&& has_key(self.heads@, n, key)
+        &&& has_target(bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key))
+            .edges_in(&self.store, self.labels.width_of(key.label_of())), ends.2)
+    }
+
+    /// A bucket that `locate` found no edge to `ends.2` in holds none.
+    proof fn lemma_none_listed(&self, ends: (NodeId, Key, u32))
+        requires
+            has_key(self.heads@, ends.0.number() as int, ends.1) ==> {
+                let b = bucket_at(&self.store, self.heads@, ends.0.number() as int, key_at(self.heads@, ends.0.number() as int, ends.1));
+                let w = self.labels.width_of(ends.1.label_of());
+                forall|k: int| 0 <= k < b.edges_in(&self.store, w).len()
+                    ==> !Want::Target.admits(#[trigger] b.edges_in(&self.store, w)[k], ends.2)
+            },
+        ensures
+            !self.finds(ends),
+    {
+        reveal(Graph::finds);
+        let (n, key, t) = (ends.0.number() as int, ends.1, ends.2);
+        if has_key(self.heads@, n, key) {
+            let es = bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key))
+                .edges_in(&self.store, self.labels.width_of(key.label_of()));
+            if has_target(es, t) {
+                let k = choose|k: int| 0 <= k < es.len() && #[trigger] es[k].0 == t;
+                assert(Want::Target.admits(es[k], t));
+            }
+        }
+    }
+
     /// An edge `e` of the far half at node `t` lies in its bucket of `key`, where `want` finds it.
     proof fn lemma_far_held(&self, t: int, key: Key, e: (u32, Seq<u8>), want: Want<'_>, v: u32)
         requires
@@ -308,6 +343,8 @@ impl<M: Memory> Graph<M> {
             final(self).inv(),
             final(self).drained(old(self), ends.0),
             !r.0 ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            r.0 ==> final(self).held_halves() < old(self).held_halves(),
+            old(self).finds((ends.0, ends.1, ends.2.number())) ==> r.0,
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
@@ -336,6 +373,8 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(w));
         let Some((near, spot)) = self.locate((v, key), spots.0, (u.id(), Want::Target)) else {
+            #[cfg(verus_keep_ghost)]
+            proof! { self.lemma_none_listed((v, key, u.number())); }
             return (false, (None, spots.1));
         };
         let mut room = [0; 16];
