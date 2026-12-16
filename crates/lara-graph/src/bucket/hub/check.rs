@@ -454,7 +454,7 @@ fn take_top<M: Memory>(store: &Store<M>, marks: &mut Marks, top: u64) -> Option<
 }
 
 /// Takes the `n` directories of `level` the root at `root` lists, its `place`-th, checking that
-/// it sends each target to the right one ([`root_fine`]); and lists them after `dirs`.
+/// it sends each target to the right one (`root_fine`); and lists them after `dirs`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(before): Ghost<Marks>, Ghost(pages): Ghost<Seq<int>>, Ghost(ds): Ghost<Seq<int>>
     requires
@@ -1265,7 +1265,7 @@ proof fn lemma_hub_ok<M: Memory>(store: &Store<M>, top: int, count: int, width: 
 } // verus!
 
 /// Whether the hub under `top`, which its head says holds `count` edges with values of `width`
-/// bytes, is right ([`hub_ok`]), its pages the graph's apart from all taken in `marks`, which
+/// bytes, is right (`hub_ok`), its pages the graph's apart from all taken in `marks`, which
 /// takes them.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
