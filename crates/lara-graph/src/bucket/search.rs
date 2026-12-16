@@ -21,12 +21,12 @@ use vstd::prelude::*;
 verus! {
 
 /// The `u32` stored at `at`.
-pub(super) open spec fn word_of<M>(store: &Store<M>, at: int) -> u32 {
+pub(super) open spec fn word_of<M: Memory>(store: &Store<M>, at: int) -> u32 {
     u32_of(bytes_of(store.owned(), at as nat, 4))
 }
 
 /// The `count` targets at `at` are ascending.
-pub(super) open spec fn run_ascending<M>(store: &Store<M>, at: int, count: int) -> bool {
+pub(super) open spec fn run_ascending<M: Memory>(store: &Store<M>, at: int, count: int) -> bool {
     forall|a: int, b: int|
         0 <= a <= b < count ==> #[trigger] word_of(store, at + 4 * a) <= #[trigger] word_of(
             store,
@@ -40,7 +40,7 @@ spec fn word_at(bytes: Seq<u8>, k: int) -> u32 {
 }
 
 /// Target `k` of bytes read whole from `at` is the one the store holds there.
-proof fn lemma_window<M>(store: &Store<M>, bytes: Seq<u8>, at: int, len: int, k: int)
+proof fn lemma_window<M: Memory>(store: &Store<M>, bytes: Seq<u8>, at: int, len: int, k: int)
     requires
         0 <= at,
         0 <= k,

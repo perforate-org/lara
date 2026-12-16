@@ -27,7 +27,7 @@ verus! {
 
 /// Whether node `n` has label `l`, as the records say of every node but `v`, whose labels `s`
 /// says.
-pub(super) open spec fn labeled_as<M>(store: &Store<M>, spills: Map<int, Span>, v: int, s: spec_fn(u16) -> bool)
+pub(super) open spec fn labeled_as<M: Memory>(store: &Store<M>, spills: Map<int, Span>, v: int, s: spec_fn(u16) -> bool)
     -> spec_fn(int, int) -> bool {
     |n: int, l: int| if n == v { s(l as u16) } else { node_labels(store, spills, n).contains(l as u16) }
 }

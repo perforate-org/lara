@@ -11,6 +11,8 @@ use crate::bucket::fence::{fence_of, fences_ascend};
 use crate::bucket::search::word_of;
 use crate::bucket::{DIRECTORY_MAX, ENTRY};
 use crate::store::le::{lemma_u32, u32_bytes};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use vstd::prelude::*;
 
@@ -19,7 +21,7 @@ verus! {
 /// The `ab.1` entries of the directory at `pages.1` copied after the `ab.0` of the directory at
 /// `pages.0` (`moved`), then its header rewritten to count them all at level 0 (`after`): it
 /// lists both, and only its page changed.
-pub(super) proof fn lemma_entries_appended<M>(after: &Store<M>, before: &Store<M>, pages: (int, int), ab: (int, int), moved: Map<nat, u8>)
+pub(super) proof fn lemma_entries_appended<M: Memory>(after: &Store<M>, before: &Store<M>, pages: (int, int), ab: (int, int), moved: Map<nat, u8>)
     requires
         page_ok(before, pages.0),
         page_ok(before, pages.1),
@@ -90,7 +92,7 @@ pub(super) proof fn lemma_entries_appended<M>(after: &Store<M>, before: &Store<M
 /// What [`lemma_gathered`] asks: directories `k` and `k + 1` of a right hub under a root at its
 /// top, listing at most a directory of leaves between them; the first lists both's entries, the
 /// root no longer lists the second, and only their pages changed.
-pub(super) open spec fn gathered<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int) -> bool {
+pub(super) open spec fn gathered<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int) -> bool {
     let top = hub.0;
     let (d0, d1) = (dirs(before, top)[k], dirs(before, top)[k + 1]);
     &&& hub_ok(before, top, hub.1, hub.2)
@@ -108,7 +110,7 @@ pub(super) open spec fn gathered<M>(after: &Store<M>, before: &Store<M>, hub: (i
 }
 
 /// A page of a hub that is neither of two pages it lists is kept when only those changed.
-proof fn lemma_other_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int, j: int)
+proof fn lemma_other_kept<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int, j: int)
     requires
         gathered(after, before, hub, k),
         0 <= j < hub_pages(before, hub.0).len(),
@@ -140,7 +142,7 @@ proof fn lemma_other_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int
 
 /// After [`gathered`], the hub's directories and tables.
 #[verifier::rlimit(40)]
-proof fn lemma_gathered_tables<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int)
+proof fn lemma_gathered_tables<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int)
     requires
         gathered(after, before, hub, k),
     ensures
@@ -188,7 +190,7 @@ proof fn lemma_gathered_tables<M>(after: &Store<M>, before: &Store<M>, hub: (int
 /// After [`gathered`], the root and its directories are right.
 #[verifier::rlimit(60)]
 #[verifier::spinoff_prover]
-proof fn lemma_gathered_root<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int)
+proof fn lemma_gathered_root<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int)
     requires
         gathered(after, before, hub, k),
     ensures
@@ -273,7 +275,7 @@ proof fn lemma_gathered_root<M>(after: &Store<M>, before: &Store<M>, hub: (int, 
 /// Gathering directories `k` and `k + 1` ([`gathered`]) leaves the hub right, with the same
 /// leaves and edges, and lists every page but the second directory's.
 #[verifier::rlimit(60)]
-pub(super) proof fn lemma_gathered<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int)
+pub(super) proof fn lemma_gathered<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), k: int)
     requires
         gathered(after, before, hub, k),
     ensures

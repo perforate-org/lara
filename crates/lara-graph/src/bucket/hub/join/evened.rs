@@ -10,6 +10,8 @@ use crate::bucket::hub::{Entry, Path};
 use crate::bucket::run::{lemma_same_edges, run_edges};
 use crate::bucket::search::word_of;
 use crate::bucket::{BODY, ENTRY};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use vstd::prelude::*;
 
@@ -110,7 +112,7 @@ pub(in crate::bucket) open spec fn targets_of(s: Seq<(u32, Seq<u8>)>) -> Seq<u32
 }
 
 /// A right leaf with no tail holds ascending targets.
-pub(in crate::bucket) proof fn lemma_leaf_ascends<M>(store: &Store<M>, e: Entry, w: int)
+pub(in crate::bucket) proof fn lemma_leaf_ascends<M: Memory>(store: &Store<M>, e: Entry, w: int)
     requires
         leaf_ok(store, e, w),
         e.tail == 0,
@@ -128,7 +130,7 @@ pub(in crate::bucket) proof fn lemma_leaf_ascends<M>(store: &Store<M>, e: Entry,
 /// hold the edges `s` first, then its entry written as `e` (`after`), listing them with tail 0;
 /// their targets ascend, and the fences, with the leaf's set to `e`'s, are right for them. A
 /// directory's first leaf keeps its fence.
-pub(in crate::bucket::hub) open spec fn rewritten<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry, s: Seq<(u32, Seq<u8>)>) -> bool {
+pub(in crate::bucket::hub) open spec fn rewritten<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry, s: Seq<(u32, Seq<u8>)>) -> bool {
     let (top, count, w) = hub;
     let (d, l) = (path.directory as int, path.leaf as int);
     let e0 = entry_in(before, d, l);
@@ -153,7 +155,7 @@ pub(in crate::bucket::hub) open spec fn rewritten<M>(after: &Store<M>, mid: &Sto
 /// leaf's old ones and with its new ones, and every page but the leaf's and its directory's as
 /// it was.
 #[verifier::rlimit(40)]
-pub(in crate::bucket::hub) proof fn lemma_rewritten<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry, s: Seq<(u32, Seq<u8>)>)
+pub(in crate::bucket::hub) proof fn lemma_rewritten<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry, s: Seq<(u32, Seq<u8>)>)
     requires
         rewritten(after, mid, before, hub, path, e, s),
     ensures
@@ -241,7 +243,7 @@ pub(in crate::bucket::hub) proof fn lemma_rewritten<M>(after: &Store<M>, mid: &S
 
 /// A run whose first `k` edges' bytes are those of the run at `srcs.0` and whose next `m`
 /// edges' bytes are those of the run at `srcs.1` holds those runs one after the other.
-pub(in crate::bucket) proof fn lemma_joined_runs<M>(after: &Store<M>, before: &Store<M>, to: (u64, u64), srcs: ((u64, u64), (u64, u64)), km: (int, int), w: int)
+pub(in crate::bucket) proof fn lemma_joined_runs<M: Memory>(after: &Store<M>, before: &Store<M>, to: (u64, u64), srcs: ((u64, u64), (u64, u64)), km: (int, int), w: int)
     requires
         0 <= km.0,
         0 <= km.1,
@@ -356,7 +358,7 @@ pub(in crate::bucket) proof fn lemma_right_bytes(maps: (Map<nat, u8>, Map<nat, u
 
 /// The ranges [`move_right`](super::even) moves lie in the two leaves' pages, and its offsets
 /// do not overflow.
-pub(in crate::bucket) proof fn lemma_right_owns<M>(store: &Store<M>, leaves: (u64, u64), nmk: (int, int, int), w: int)
+pub(in crate::bucket) proof fn lemma_right_owns<M: Memory>(store: &Store<M>, leaves: (u64, u64), nmk: (int, int, int), w: int)
     requires
         0 <= w <= crate::edge::MAX_WIDTH,
         0 <= nmk.2 <= nmk.0 <= leaf_cap_of(w),
@@ -401,7 +403,7 @@ pub(in crate::bucket) proof fn lemma_right_owns<M>(store: &Store<M>, leaves: (u6
 }
 
 /// What [`even_right`](super::even) needs of the leaf of `path` and the next one.
-pub(in crate::bucket::hub) proof fn lemma_pair_ready<M>(store: &Store<M>, hub: (int, int, int), path: Path)
+pub(in crate::bucket::hub) proof fn lemma_pair_ready<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
@@ -440,7 +442,7 @@ pub(in crate::bucket::hub) proof fn lemma_pair_ready<M>(store: &Store<M>, hub: (
 }
 
 /// The last `k` edges of the leaf of `path` stay in place when only its entry is written.
-proof fn lemma_cut_kept<M>(s1: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: Entry, k: int)
+proof fn lemma_cut_kept<M: Memory>(s1: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: Entry, k: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         path_ok(before, hub.0, path),
@@ -495,7 +497,7 @@ proof fn lemma_cut_kept<M>(s1: &Store<M>, before: &Store<M>, hub: (int, int, int
 /// first `n - k` edges (`s1`) leaves the hub right without its last `k`, which stay in place.
 #[verifier::rlimit(100)]
 #[verifier::spinoff_prover]
-pub(in crate::bucket::hub) proof fn lemma_right_cut<M>(s1: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: Entry, k: int)
+pub(in crate::bucket::hub) proof fn lemma_right_cut<M: Memory>(s1: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: Entry, k: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         path_ok(before, hub.0, path),
@@ -588,7 +590,7 @@ pub(in crate::bucket::hub) proof fn lemma_right_cut<M>(s1: &Store<M>, before: &S
 /// (`sd`), and its entry written with them and its fence at the first (`after`).
 #[verifier::rlimit(100)]
 #[verifier::spinoff_prover]
-pub(in crate::bucket::hub) proof fn lemma_right_done<M>(after: &Store<M>, sd: &Store<M>, s1: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, entries: (Entry, Entry), k: int)
+pub(in crate::bucket::hub) proof fn lemma_right_done<M: Memory>(after: &Store<M>, sd: &Store<M>, s1: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, entries: (Entry, Entry), k: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         path_ok(before, hub.0, path),
@@ -717,7 +719,7 @@ pub(in crate::bucket) open spec fn copied_after(after: Map<nat, u8>, before: Map
 
 /// The ranges [`move_down`](super::even) moves lie in the leaf's page, and its offsets do not
 /// overflow.
-pub(in crate::bucket) proof fn lemma_down_owns<M>(store: &Store<M>, leaf: u64, nk: (int, int), w: int)
+pub(in crate::bucket) proof fn lemma_down_owns<M: Memory>(store: &Store<M>, leaf: u64, nk: (int, int), w: int)
     requires
         0 <= w <= crate::edge::MAX_WIDTH,
         0 <= nk.1 <= nk.0 <= leaf_cap_of(w),
@@ -789,7 +791,7 @@ pub(in crate::bucket) proof fn lemma_down_bytes(maps: (Map<nat, u8>, Map<nat, u8
 }
 
 /// The leaf page of `path` holds none of the bytes of entry `j` of its directory.
-proof fn lemma_entry_apart<M>(store: &Store<M>, hub: (int, int, int), path: Path, j: int)
+proof fn lemma_entry_apart<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path, j: int)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
@@ -828,7 +830,7 @@ proof fn lemma_entry_apart<M>(store: &Store<M>, hub: (int, int, int), path: Path
 /// it was.
 #[verifier::rlimit(100)]
 #[verifier::spinoff_prover]
-proof fn lemma_left_copied<M>(sa: &Store<M>, ma: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, k: int)
+proof fn lemma_left_copied<M: Memory>(sa: &Store<M>, ma: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, k: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         path_ok(before, hub.0, path),
@@ -935,7 +937,7 @@ proof fn lemma_left_copied<M>(sa: &Store<M>, ma: &Store<M>, before: &Store<M>, h
 /// leaves the hub right without them, and the leaf of `path`'s page as it was.
 #[verifier::rlimit(100)]
 #[verifier::spinoff_prover]
-proof fn lemma_left_dropped<M>(sb: &Store<M>, mb: &Store<M>, sa: &Store<M>, hub: (int, int, int), path: Path, e: Entry, k: int)
+proof fn lemma_left_dropped<M: Memory>(sb: &Store<M>, mb: &Store<M>, sa: &Store<M>, hub: (int, int, int), path: Path, e: Entry, k: int)
     requires
         hub_ok(sa, hub.0, hub.1, hub.2),
         path_ok(sa, hub.0, path),
@@ -1035,7 +1037,7 @@ proof fn lemma_left_dropped<M>(sb: &Store<M>, mb: &Store<M>, sa: &Store<M>, hub:
 /// leaf's entry (`after`).
 #[verifier::rlimit(100)]
 #[verifier::spinoff_prover]
-pub(in crate::bucket::hub) proof fn lemma_left_done<M>(stores: (&Store<M>, &Store<M>, &Store<M>, &Store<M>, &Store<M>, &Store<M>), hub: (int, int, int), path: Path, entries: (Entry, Entry), k: int)
+pub(in crate::bucket::hub) proof fn lemma_left_done<M: Memory>(stores: (&Store<M>, &Store<M>, &Store<M>, &Store<M>, &Store<M>, &Store<M>), hub: (int, int, int), path: Path, entries: (Entry, Entry), k: int)
     requires
         hub_ok(stores.5, hub.0, hub.1, hub.2),
         path_ok(stores.5, hub.0, path),
@@ -1175,7 +1177,7 @@ pub(in crate::bucket::hub) proof fn lemma_even_for(fences: Seq<u32>, t: u32, k: 
 }
 
 /// Two steps that each kept the hub's pages and every byte outside them keep both.
-pub(in crate::bucket::hub) proof fn lemma_frame_twice<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, top: int)
+pub(in crate::bucket::hub) proof fn lemma_frame_twice<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, top: int)
     requires
         hub_frame(mid, before, top),
         hub_pages(mid, top) == hub_pages(before, top),
@@ -1188,7 +1190,7 @@ pub(in crate::bucket::hub) proof fn lemma_frame_twice<M>(after: &Store<M>, mid: 
 }
 
 /// `entries` are those of the leaf of `path` and the next one in the right hub `hub`.
-pub(in crate::bucket::hub) open spec fn pair_at<M>(store: &Store<M>, hub: (int, int, int), path: Path, entries: (Entry, Entry)) -> bool {
+pub(in crate::bucket::hub) open spec fn pair_at<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path, entries: (Entry, Entry)) -> bool {
     &&& hub_ok(store, hub.0, hub.1, hub.2)
     &&& path_ok(store, hub.0, path)
     &&& path.leaf + 1 < path.leaves
@@ -1199,7 +1201,7 @@ pub(in crate::bucket::hub) open spec fn pair_at<M>(store: &Store<M>, hub: (int, 
 /// The pair of leaves at `path`, evened out from `before` with entries `entries` now, each with
 /// fewer than `most` edges, leaves the hub right with the same edges and pages, and every fence
 /// but the one between them as it was.
-pub(in crate::bucket::hub) open spec fn pair_evened<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, entries: (Entry, Entry), most: int) -> bool {
+pub(in crate::bucket::hub) open spec fn pair_evened<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, entries: (Entry, Entry), most: int) -> bool {
     let (top, count, w) = hub;
     &&& hub_ok(after, top, count, w)
     &&& hub_edges(after, top, w).to_multiset() == hub_edges(before, top, w).to_multiset()

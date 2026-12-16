@@ -35,7 +35,7 @@ macro_rules! held_aside {
                 }
 
                 /// Whatever holds holds its root's slot.
-                pub(crate) proof fn lemma_slot_of<M>(&self, store: &Store<M>)
+                pub(crate) proof fn lemma_slot_of<M: Memory>(&self, store: &Store<M>)
                     requires
                         self.wf(store),
                     ensures

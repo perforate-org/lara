@@ -13,6 +13,8 @@ use crate::bucket::search::{run_ascending, word_of};
 use crate::bucket::{BODY, DIRECTORY_MAX, ENTRY, MAX_TAIL};
 use crate::edge::MAX_WIDTH;
 use crate::store::le::u32_bytes;
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, placed_map};
 use vstd::prelude::*;
 
@@ -140,7 +142,7 @@ pub(super) open spec fn joined_entry(es: (Entry, Entry)) -> Entry {
 /// What [`lemma_leaves_joined`] asks: the leaf of `path`, whose tail is merged, and the next
 /// one hold a leaf of edges at most; the next one's edges copied after the leaf's (`copied`),
 /// and the directory rewritten to list the joined leaf in place of the two (`after`).
-pub(super) open spec fn leaves_joined<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path) -> bool {
+pub(super) open spec fn leaves_joined<M: Memory>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path) -> bool {
     let top = hub.0;
     let w = hub.2;
     let d = path.directory as int;
@@ -166,7 +168,7 @@ pub(super) open spec fn leaves_joined<M>(after: &Store<M>, copied: &Store<M>, be
 }
 
 /// A run of `n + m` edges is its first `n`, then the `m` after them.
-pub(in crate::bucket) proof fn lemma_run_split<M>(store: &Store<M>, arrays: (u64, u64), n: int, m: int, w: int)
+pub(in crate::bucket) proof fn lemma_run_split<M: Memory>(store: &Store<M>, arrays: (u64, u64), n: int, m: int, w: int)
     requires
         0 <= n,
         0 <= m,
@@ -192,7 +194,7 @@ pub(in crate::bucket) proof fn lemma_run_split<M>(store: &Store<M>, arrays: (u64
 /// The leaf joined in [`leaves_joined`] holds the first leaf's edges, then the second's, and is
 /// right.
 #[verifier::rlimit(40)]
-proof fn lemma_joined_leaf<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path)
+proof fn lemma_joined_leaf<M: Memory>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path)
     requires
         leaves_joined(after, copied, before, hub, path),
     ensures
@@ -295,7 +297,7 @@ proof fn lemma_joined_leaf<M>(after: &Store<M>, copied: &Store<M>, before: &Stor
 /// After [`leaves_joined`], the leaves the hub lists, its pages, and its spine.
 #[verifier::rlimit(60)]
 #[verifier::spinoff_prover]
-proof fn lemma_joined_shape<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path)
+proof fn lemma_joined_shape<M: Memory>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path)
     requires
         leaves_joined(after, copied, before, hub, path),
     ensures
@@ -389,7 +391,7 @@ proof fn lemma_joined_shape<M>(after: &Store<M>, copied: &Store<M>, before: &Sto
 /// Joining the leaf of `path` and the next one ([`leaves_joined`]) leaves the hub right, with
 /// the same edges in the same order, and lists every page but the second leaf's.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_leaves_joined<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path)
+pub(super) proof fn lemma_leaves_joined<M: Memory>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path)
     requires
         leaves_joined(after, copied, before, hub, path),
     ensures
@@ -466,7 +468,7 @@ pub(super) proof fn lemma_leaves_joined<M>(after: &Store<M>, copied: &Store<M>, 
 
 /// `after` holds the graph's bytes `before` holds outside the pages of the hub under `top`, as
 /// they were, and none `before` did not; the hub's pages are among those it had.
-pub(in crate::bucket) open spec fn hub_shrunk<M>(after: &Store<M>, before: &Store<M>, top: int) -> bool {
+pub(in crate::bucket) open spec fn hub_shrunk<M: Memory>(after: &Store<M>, before: &Store<M>, top: int) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(hub_pages(before, top), a as int)
         ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) ==> before.owned().contains_key(a)
@@ -475,7 +477,7 @@ pub(in crate::bucket) open spec fn hub_shrunk<M>(after: &Store<M>, before: &Stor
 
 /// A hub whose tail was merged (`mid`), then joined two leaves (`joined`), then gave back the
 /// second's page (`after`): it is right and shrank.
-pub(super) proof fn lemma_join_done<M>(after: &Store<M>, joined: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), j: int)
+pub(super) proof fn lemma_join_done<M: Memory>(after: &Store<M>, joined: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), j: int)
     requires
         hub_ok(mid, hub.0, hub.1, hub.2),
         hub_frame(mid, before, hub.0),
@@ -544,7 +546,7 @@ pub(super) proof fn lemma_join_done<M>(after: &Store<M>, joined: &Store<M>, mid:
 /// targets (`m1`), then values (`copied`). Only the first leaf's page changed, and its bytes are
 /// as [`leaves_joined`] asks.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_join_copied<M>(copied: &Store<M>, m1: &Store<M>, before: &Store<M>, leaves: (u64, u64), nm: (int, int), w: int)
+pub(super) proof fn lemma_join_copied<M: Memory>(copied: &Store<M>, m1: &Store<M>, before: &Store<M>, leaves: (u64, u64), nm: (int, int), w: int)
     requires
         0 <= w <= MAX_WIDTH,
         0 <= nm.0,
@@ -620,7 +622,7 @@ pub(super) proof fn lemma_no_bytes(x: Map<nat, u8>, y: Map<nat, u8>, a: nat, b: 
 }
 
 /// The leaf of `path` and the next one are right, their pages apart, and the graph's.
-pub(super) proof fn lemma_join_room<M>(store: &Store<M>, hub: (int, int, int), path: Path)
+pub(super) proof fn lemma_join_room<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
@@ -650,7 +652,7 @@ pub(super) proof fn lemma_join_room<M>(store: &Store<M>, hub: (int, int, int), p
 
 /// The directory of `path`, kept through a copy into the leaf's page (`copied`), with entry
 /// `l` rewritten to `e` (`written`): it lists as many entries, `e` in place of the leaf's.
-pub(super) proof fn lemma_join_listing<M>(written: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+pub(super) proof fn lemma_join_listing<M: Memory>(written: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         path_ok(before, hub.0, path),

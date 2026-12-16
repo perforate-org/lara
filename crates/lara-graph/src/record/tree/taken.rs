@@ -9,6 +9,8 @@ use super::model::{
 };
 use crate::bucket::{FULL, Head, Slot};
 use crate::record::{MOST, STRIDE, entries, ordered, rank_of};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, range};
 use vstd::prelude::*;
 
@@ -56,7 +58,7 @@ proof fn lemma_leaf_back(d: Seq<u8>, heads: Seq<Head>, p: int, m: int, back: int
 /// `s1`), and the leaf's entry counted one fewer (`s1` to `s2`), the tree holds the heads
 /// without it.
 #[verifier::spinoff_prover]
-pub(crate) proof fn lemma_take_in<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int), heads: Seq<Head>, i: int)
+pub(crate) proof fn lemma_take_in<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int), heads: Seq<Head>, i: int)
     requires
         holds(s0, t.0, t.1, heads),
         0 <= t.2 < t.1,
@@ -224,14 +226,14 @@ pub(crate) proof fn lemma_take_in<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>
 
 /// The tree at `dir` of `leaves` leaves in `after` holds what it did in `before` of `n` leaves
 /// but for bytes in it, and its bytes are some of those it had.
-pub(crate) open spec fn shrank_tree<M>(after: &Store<M>, before: &Store<M>, dir: int, leaves: int, n: int) -> bool {
+pub(crate) open spec fn shrank_tree<M: Memory>(after: &Store<M>, before: &Store<M>, dir: int, leaves: int, n: int) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_tree(before.owned(), dir, leaves, a as int)
         ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
     &&& forall|a: int| #[trigger] in_tree(after.owned(), dir, n, a) ==> in_tree(before.owned(), dir, leaves, a)
 }
 
 /// A tree that shrank twice shrank once.
-pub(crate) proof fn lemma_shrank_trans<M>(s2: &Store<M>, s1: &Store<M>, s0: &Store<M>, dir: int, n: (int, int, int))
+pub(crate) proof fn lemma_shrank_trans<M: Memory>(s2: &Store<M>, s1: &Store<M>, s0: &Store<M>, dir: int, n: (int, int, int))
     requires
         shrank_tree(s1, s0, dir, n.0, n.1),
         shrank_tree(s2, s1, dir, n.1, n.2),
@@ -257,14 +259,14 @@ pub(crate) open spec fn up(k: int, m: int) -> int {
 
 /// The frame of a dropped leaf: the directory, of leaf `t.2` closed over, is all that changed
 /// (`s0` to `s1`) before the leaf's page went back (`s1` to `s2`).
-pub(crate) open spec fn dropped<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int)) -> bool {
+pub(crate) open spec fn dropped<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int)) -> bool {
     &&& s1.owned().dom() == s0.owned().dom()
     &&& forall|a: nat| s0.owned().contains_key(a) && !(t.0 <= a < t.0 + PAGE) ==> #[trigger] s1.owned()[a] == s0.owned()[a]
     &&& s2.owned() == s1.owned().remove_keys(range(leaf_base(dir_bytes(s0.owned(), t.0), t.2) as nat, PAGE as nat))
 }
 
 /// A leaf of the tree other than leaf `t.2`, whose page alone went back, keeps its bytes.
-proof fn lemma_leaf_page_kept<M>(s2: &Store<M>, s1: &Store<M>, s0: &Store<M>, t: (int, int, int), u: int)
+proof fn lemma_leaf_page_kept<M: Memory>(s2: &Store<M>, s1: &Store<M>, s0: &Store<M>, t: (int, int, int), u: int)
     requires
         dir_ok(s0, t.0, t.1),
         0 <= t.2 < t.1,
@@ -298,7 +300,7 @@ proof fn lemma_leaf_page_kept<M>(s2: &Store<M>, s1: &Store<M>, s0: &Store<M>, t:
 /// Leaf `m` of the tree that dropped leaf `t.2`, holding head `start(d0, t.2)` alone, holds the
 /// heads left that leaf `up(t.2, m)` held.
 #[verifier::spinoff_prover]
-proof fn lemma_dropped_leaf<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int), heads: Seq<Head>, m: int)
+proof fn lemma_dropped_leaf<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int), heads: Seq<Head>, m: int)
     requires
         holds(s0, t.0, t.1, heads),
         0 <= t.2 < t.1,
@@ -340,7 +342,7 @@ proof fn lemma_dropped_leaf<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (
 /// (`s0` to `s1`), and the leaf's page went back (`s1` to `s2`), the tree of one leaf fewer holds
 /// the heads without it.
 #[verifier::spinoff_prover]
-pub(crate) proof fn lemma_drop_leaf<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int), heads: Seq<Head>)
+pub(crate) proof fn lemma_drop_leaf<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int), heads: Seq<Head>)
     requires
         holds(s0, t.0, t.1, heads),
         2 <= t.1,

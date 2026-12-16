@@ -73,7 +73,7 @@ proof fn lemma_kept_add(a: Seq<(u32, Seq<u8>)>, b: Seq<(u32, Seq<u8>)>, from: in
 
 /// The run of `count` edges at `arrays` past its first `s` is the run of the rest at `rest`,
 /// `s` targets and values on.
-proof fn lemma_run_skip<M>(store: &Store<M>, arrays: (u64, u64), rest: (u64, u64), count: int, s: int, width: int)
+proof fn lemma_run_skip<M: Memory>(store: &Store<M>, arrays: (u64, u64), rest: (u64, u64), count: int, s: int, width: int)
     requires
         0 <= s <= count,
         0 <= width,
@@ -106,7 +106,7 @@ proof fn lemma_sorted_skip(edges: Seq<(u32, Seq<u8>)>, s: int)
 }
 
 /// A run's edges are those of its targets and values lent where they lie.
-proof fn lemma_lent<M>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>)
+proof fn lemma_lent<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>)
     requires
         0 <= count,
         0 <= w,
@@ -187,7 +187,7 @@ proof fn lemma_runs_above<A>(runs: Seq<Seq<(u32, A)>>, pos: int, q: int, low: in
 impl Cursor {
     /// The edges a cursor has handed out begin its bucket's, and every edge of the bucket to a
     /// target below the cursor's floor is among them, as often.
-    pub(super) proof fn lemma_rest<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+    pub(super) proof fn lemma_rest<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
         requires
             self.wf(store, node, width, buf),
         ensures
@@ -397,7 +397,7 @@ impl Cursor {
     /// A cursor through a hub moved past a leaf of its directory whose fence and the next
     /// leaf's are both `t`: still right, no further on, and what it has handed out grown by the
     /// leaf's edges, all to `t`.
-    proof fn lemma_alone<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, t: u32)
+    proof fn lemma_alone<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, t: u32)
         requires
             self.wf(store, node, width, buf),
             self.bucket.head_of().tier is Hub,
@@ -435,7 +435,7 @@ impl Cursor {
     /// has handed out to `from` or above the same.
     /// Passing every leaf from the cursor's up to leaf `to`, whose fence is below `from`, keeps
     /// what [`Cursor::pass_below`] keeps.
-    proof fn lemma_passed_to<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, from: u32, to: int)
+    proof fn lemma_passed_to<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, from: u32, to: int)
         requires
             self.wf(store, node, width, buf),
             self.bucket.head_of().tier is Hub,
@@ -478,7 +478,7 @@ impl Cursor {
         }
     }
 
-    proof fn lemma_passed<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, from: u32)
+    proof fn lemma_passed<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, from: u32)
         requires
             self.wf(store, node, width, buf),
             self.bucket.head_of().tier is Hub,

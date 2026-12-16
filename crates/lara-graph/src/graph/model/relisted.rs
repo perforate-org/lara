@@ -2,12 +2,14 @@
 
 use super::*;
 use crate::record::{fresh_list, relisted};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 
 verus! {
 
 /// A store where node `n` laid its list anew, its heads now `later`, holds the same graph:
 /// every bucket carried where it was, and the same edges.
-pub(in crate::graph) proof fn lemma_relisted<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, key: Key)
+pub(in crate::graph) proof fn lemma_relisted<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, key: Key)
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
@@ -127,7 +129,7 @@ pub(in crate::graph) proof fn lemma_relisted<M>(after: &Store<M>, before: &Store
 
 /// Node `n` widened its head `j`, of `key`, to `wide` by laying its list anew: the heads it
 /// now has, with which the graph is the same and `key` still at `j`.
-pub(in crate::graph) proof fn lemma_widened<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), key: Key, wide: Bucket) -> (later: Seq<Head>)
+pub(in crate::graph) proof fn lemma_widened<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), key: Key, wide: Bucket) -> (later: Seq<Head>)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -170,7 +172,7 @@ pub(in crate::graph) proof fn lemma_widened<M>(after: &Store<M>, before: &Store<
 
 
 /// Node `n`'s list laid anew, every other node's record as it was: no two nodes list one byte.
-pub(super) proof fn lemma_lists_apart<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int)
+pub(super) proof fn lemma_lists_apart<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int)
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),

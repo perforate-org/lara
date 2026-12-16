@@ -188,7 +188,7 @@ impl List {
     }
 
     /// In a list of at most [`HINTS`] heads, the sizes the list keeps place its heads.
-    pub(super) proof fn lemma_short_offset<M>(self, store: &Store<M>, j: int)
+    pub(super) proof fn lemma_short_offset<M: Memory>(self, store: &Store<M>, j: int)
         requires
             self.right(store),
             self.count <= HINTS,
@@ -223,23 +223,23 @@ impl List {
     }
 
     /// The list's extent, as `store` holds it.
-    pub(super) open spec fn ext<M>(self, store: &Store<M>) -> Seq<u8> {
+    pub(super) open spec fn ext<M: Memory>(self, store: &Store<M>) -> Seq<u8> {
         bytes_of(store.owned(), self.base as nat, size_of(self.class.id()))
     }
 
     /// The offset of the list's `i`-th head in its extent.
-    pub(super) open spec fn offset<M>(self, store: &Store<M>, i: int) -> int {
+    pub(super) open spec fn offset<M: Memory>(self, store: &Store<M>, i: int) -> int {
         offset_in(self.ext(store), self.count as int, i)
     }
 
     /// The hint at the list's `j`-th head: the list's own for its first, its extent's past them.
-    pub(super) open spec fn hint_of<M>(self, store: &Store<M>, j: int) -> u8 {
+    pub(super) open spec fn hint_of<M: Memory>(self, store: &Store<M>, j: int) -> u8 {
         if j < HINTS { self.hint_at(j) } else { self.ext(store)[self.count + j - HINTS] }
     }
 
     /// The list is right in `store`: an extent of its class the graph owns, its sizes first,
     /// each a head's, kept alike by the list for its first heads, and the bytes it uses fitting.
-    pub(super) open spec fn right<M>(self, store: &Store<M>) -> bool {
+    pub(super) open spec fn right<M: Memory>(self, store: &Store<M>) -> bool {
         let (ext, count) = (self.ext(store), self.count as int);
         &&& self.class.valid()
         &&& store.owns(self.base as int, size_of(self.class.id()) as int)
@@ -253,7 +253,7 @@ impl List {
 
     /// The list holds `heads`, rising by key, each written in a slot of its size at its offset,
     /// with its hint.
-    pub(super) open spec fn holds<M>(self, store: &Store<M>, heads: Seq<Head>) -> bool {
+    pub(super) open spec fn holds<M: Memory>(self, store: &Store<M>, heads: Seq<Head>) -> bool {
         let (ext, count) = (self.ext(store), self.count as int);
         &&& heads.len() == count
         &&& forall|i: int| 0 <= i < count ==> {
@@ -265,25 +265,25 @@ impl List {
     }
 
     /// The place of the list's `i`-th head.
-    pub(super) open spec fn place_at<M>(self, store: &Store<M>, i: int) -> Place {
+    pub(super) open spec fn place_at<M: Memory>(self, store: &Store<M>, i: int) -> Place {
         let ext = self.ext(store);
         Place::Packed { at: (self.base + offset_in(ext, self.count as int, i)) as u64, size: ext[i], index: i as u8 }
     }
 
     /// The bytes of the list's `i`-th head, as `store` holds them.
-    pub(super) open spec fn head_at<M>(self, store: &Store<M>, i: int) -> Seq<u8> {
+    pub(super) open spec fn head_at<M: Memory>(self, store: &Store<M>, i: int) -> Seq<u8> {
         let ext = self.ext(store);
         bytes_of(store.owned(), (self.base + offset_in(ext, self.count as int, i)) as nat, ext[i] as nat)
     }
 
     /// `head` is written at the list's `i`-th place, fitting it.
-    pub(super) open spec fn held_at<M>(self, store: &Store<M>, i: int, head: Head) -> bool {
+    pub(super) open spec fn held_at<M: Memory>(self, store: &Store<M>, i: int, head: Head) -> bool {
         let slot = Slot::Fit(self.ext(store)[i]);
         head.fits(slot) && head.written(slot, self.head_at(store, i))
     }
 
     /// A list right in `before`, holding `heads`, is so in `after`, which keeps its extent.
-    pub(super) proof fn lemma_owned_same<M>(self, after: &Store<M>, before: &Store<M>, heads: Seq<Head>)
+    pub(super) proof fn lemma_owned_same<M: Memory>(self, after: &Store<M>, before: &Store<M>, heads: Seq<Head>)
         requires
             forall|a: nat| self.base <= a < self.base + size_of(self.class.id())
                 ==> #[trigger] after.owned().contains_key(a) && after.owned()[a] == before.owned()[a],
@@ -441,7 +441,7 @@ proof fn lemma_size_put(s: u64, i: int, z: u64, k: int)
 /// The store `after` a splice laid `list`, as the store `before` held it, anew as `next`: the
 /// records and every byte the graph owned outside the list's extent are as they were, and
 /// `next`'s extent is the list's own or one the graph did not own.
-pub(super) open spec fn relaid<M>(after: &Store<M>, before: &Store<M>, list: List, next: List) -> bool {
+pub(super) open spec fn relaid<M: Memory>(after: &Store<M>, before: &Store<M>, list: List, next: List) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.nodes() == before.nodes()
@@ -456,7 +456,7 @@ pub(super) open spec fn relaid<M>(after: &Store<M>, before: &Store<M>, list: Lis
 
 /// `next`, in the store `after`, is `list`, as the store `before` held it, with its `e`-th head
 /// swapped for `head` in a slot of `size`: the other heads, every hint and the order kept.
-pub(super) open spec fn swapped<M>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, head: Head, size: u8) -> bool {
+pub(super) open spec fn swapped<M: Memory>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, head: Head, size: u8) -> bool {
     let (was, now) = (list.ext(before), next.ext(after));
     &&& next.wf()
     &&& next.right(after)
@@ -541,7 +541,7 @@ proof fn lemma_swapped_ext(now: Seq<u8>, was: Seq<u8>, count: int, e: int, new: 
 
 /// A list laid in the extent of `list` as [`swapped_ext`] says, its sizes and bytes in use
 /// following, is [`swapped`].
-proof fn lemma_swapped<M>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, head: Head, size: u8)
+proof fn lemma_swapped<M: Memory>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, head: Head, size: u8)
     requires
         list.wf(),
         list.right(before),
@@ -902,7 +902,7 @@ spec fn put_of(change: Change<'_>) -> int {
 
 /// The hint the new head of `change` at `e` has: its key's for a put, the head's it swaps for
 /// a swap.
-spec fn new_hint<M>(before: &Store<M>, list: List, e: int, change: Change<'_>) -> u8 {
+spec fn new_hint<M: Memory>(before: &Store<M>, list: List, e: int, change: Change<'_>) -> u8 {
     match change {
         Change::Put(head, _) => hint_of(head.spec_key()),
         _ => list.hint_of(before, e),
@@ -930,7 +930,7 @@ spec fn new_hint_from(list: List, ext: Seq<u8>, e: int, change: Change<'_>) -> u
 
 /// `next`, in the store `after`, is `list`, as the store `before` held it, with `change` made at
 /// its `e`-th head: the heads kept, with their sizes and hints, and the new one written there.
-spec fn spliced<M>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, change: Change<'_>) -> bool {
+spec fn spliced<M: Memory>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, change: Change<'_>) -> bool {
     let (was, now, kind) = (list.ext(before), next.ext(after), kind_of(change));
     &&& next.wf()
     &&& next.right(after)
@@ -954,7 +954,7 @@ spec fn spliced<M>(after: &Store<M>, before: &Store<M>, list: List, next: List, 
 
 /// A list laid out as [`spliced_ext`] says, its sizes, hints and bytes in use following, is
 /// [`spliced`].
-proof fn lemma_spliced<M>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, change: Change<'_>)
+proof fn lemma_spliced<M: Memory>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, change: Change<'_>)
     requires
         list.wf(),
         list.right(before),
@@ -1079,7 +1079,7 @@ proof fn lemma_spliced_same(now: Seq<u8>, to: Seq<u8>, was: Seq<u8>, count: int,
 
 /// `after` is `before` with only the bytes it owns changed: the same well-formed store, records
 /// and room.
-pub(super) open spec fn only_bytes<M>(after: &Store<M>, before: &Store<M>) -> bool {
+pub(super) open spec fn only_bytes<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.spare() == before.spare()
@@ -1110,7 +1110,7 @@ pub(super) open spec fn parts_moved(after: Map<nat, u8>, was: Map<nat, u8>, from
 }
 
 /// A swap [`swapped`] is [`spliced`].
-proof fn lemma_swap_spliced<M>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, change: Change<'_>)
+proof fn lemma_swap_spliced<M: Memory>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, change: Change<'_>)
     requires
         match change {
             Change::Swap(head, size) => swapped(after, before, list, next, e, *head, size),
@@ -1122,7 +1122,7 @@ proof fn lemma_swap_spliced<M>(after: &Store<M>, before: &Store<M>, list: List, 
 }
 
 /// The list's first `len` bytes are in `peek`, and a full head's more fit there.
-pub(super) open spec fn front_read<M>(store: &Store<M>, list: List, peek: Seq<u8>, len: int) -> bool {
+pub(super) open spec fn front_read<M: Memory>(store: &Store<M>, list: List, peek: Seq<u8>, len: int) -> bool {
     &&& prefix_of(list.count as int) <= len
     &&& len + FULL <= peek.len()
     &&& len <= size_of(list.class.id())
@@ -1131,7 +1131,7 @@ pub(super) open spec fn front_read<M>(store: &Store<M>, list: List, peek: Seq<u8
 
 /// `e` is where a head of rank `want` goes among the list's `heads`: past those of lower ranks,
 /// before those of higher.
-pub(super) open spec fn sought<M>(store: &Store<M>, list: List, heads: Seq<Head>, e: Entry, want: int) -> bool {
+pub(super) open spec fn sought<M: Memory>(store: &Store<M>, list: List, heads: Seq<Head>, e: Entry, want: int) -> bool {
     &&& e.index <= list.count
     &&& e.offset == list.offset(store, e.index as int)
     &&& forall|i: int| 0 <= i < e.index ==> #[trigger] rank_of(heads[i].spec_key()) < want
@@ -1303,7 +1303,7 @@ proof fn lemma_splice_fits(ext: Seq<u8>, count: int, kind: int, e: int, put: int
 /// `next`, in the store `after`, is `list`, as the store `before` held it, after a splice of
 /// `kind` at `e` putting in `head` in a slot of `size` (none for a drop): the heads kept, with
 /// their sizes and hints, and the new one written there with its hint.
-pub(super) open spec fn respliced<M>(after: &Store<M>, before: &Store<M>, list: List, next: List, kind: int, e: int, head: Head, size: u8) -> bool {
+pub(super) open spec fn respliced<M: Memory>(after: &Store<M>, before: &Store<M>, list: List, next: List, kind: int, e: int, head: Head, size: u8) -> bool {
     let (was, now) = (list.ext(before), next.ext(after));
     &&& next.wf()
     &&& next.right(after)
@@ -1324,7 +1324,7 @@ pub(super) open spec fn respliced<M>(after: &Store<M>, before: &Store<M>, list: 
 }
 
 /// A splice is [`respliced`].
-proof fn lemma_respliced<M>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, change: Change<'_>, head: Head, size: u8)
+proof fn lemma_respliced<M: Memory>(after: &Store<M>, before: &Store<M>, list: List, next: List, e: int, change: Change<'_>, head: Head, size: u8)
     requires
         spliced(after, before, list, next, e, change),
         match change {
@@ -1889,7 +1889,7 @@ impl Walk {
 
     /// The walk, once started, is of the list a record's `bytes` name, right in `store`: it keeps
     /// the list's first bytes as `store` holds them and where its next head is.
-    pub(crate) closed spec fn on<M>(self, store: &Store<M>, bytes: Seq<u8>) -> bool {
+    pub(crate) closed spec fn on<M: Memory>(self, store: &Store<M>, bytes: Seq<u8>) -> bool {
         match self.started {
             None => true,
             Some(w) => {
@@ -1911,7 +1911,7 @@ verus! {
 
 impl ShortHeads {
     /// The heads are read from the list `store` holds, `heads`, up to head `index`.
-    pub(crate) closed spec fn wf<M>(self, store: &Store<M>, heads: Seq<Head>) -> bool {
+    pub(crate) closed spec fn wf<M: Memory>(self, store: &Store<M>, heads: Seq<Head>) -> bool {
         &&& self.list.right(store)
         &&& self.list.holds(store, heads)
         &&& self.list.count <= HINTS
@@ -1941,7 +1941,7 @@ impl ShortHeads {
 
 impl super::Record {
     /// The heads of the short list a tidy node's record names, yet to be read, are read right.
-    pub(crate) proof fn lemma_short<M>(&self, store: &Store<M>, heads: Seq<Head>, short: ShortHeads)
+    pub(crate) proof fn lemma_short<M: Memory>(&self, store: &Store<M>, heads: Seq<Head>, short: ShortHeads)
         requires
             self.read_from(store),
             self.lists_owned(store),

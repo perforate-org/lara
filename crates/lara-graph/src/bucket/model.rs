@@ -13,6 +13,8 @@ use super::{
     records_kept, saved, sits, sorted,
 };
 use crate::edge::{MAX_WIDTH, Width};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{NODE_RECORD, Store, bytes_of};
 use vstd::prelude::*;
 
@@ -22,7 +24,7 @@ broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
 /// The edges a bucket holds, with values of `width`: in order for an inline bucket or an array,
 /// leaf by leaf for a hub.
-pub(in crate::bucket) open spec fn bucket_edges<M>(store: &Store<M>, b: Bucket, width: Width) -> Seq<(u32, Seq<u8>)> {
+pub(in crate::bucket) open spec fn bucket_edges<M: Memory>(store: &Store<M>, b: Bucket, width: Width) -> Seq<(u32, Seq<u8>)> {
     match b.head_of().tier {
         Tier::Inline { .. } => b.edges_of(width),
         Tier::Array { .. } => array_edges(store, b.head_of(), width.size() as int),
@@ -31,7 +33,7 @@ pub(in crate::bucket) open spec fn bucket_edges<M>(store: &Store<M>, b: Bucket, 
 }
 
 /// The graph's bytes a bucket takes beyond its head: an array's extent, or a hub's pages.
-pub(in crate::bucket) open spec fn bucket_set<M>(store: &Store<M>, b: Bucket) -> Set<nat> {
+pub(in crate::bucket) open spec fn bucket_set<M: Memory>(store: &Store<M>, b: Bucket) -> Set<nat> {
     match b.head_of().tier {
         Tier::Inline { .. } => Set::empty(),
         Tier::Array { .. } => extent_set(b.head_of()),
@@ -41,7 +43,7 @@ pub(in crate::bucket) open spec fn bucket_set<M>(store: &Store<M>, b: Bucket) ->
 
 /// A bucket of node `node` with values of `width` is right: its head sits at its place and fits
 /// it, and its edges are where the head says, apart from the head.
-pub(in crate::bucket) open spec fn bucket_ok<M>(store: &Store<M>, node: int, b: Bucket, width: Width) -> bool {
+pub(in crate::bucket) open spec fn bucket_ok<M: Memory>(store: &Store<M>, node: int, b: Bucket, width: Width) -> bool {
     &&& width.size() <= MAX_WIDTH
     &&& sits(store, node, b.place_of())
     &&& b.place_of() matches Place::Record { .. } ==> store.record_bytes(node).len() == NODE_RECORD
@@ -56,12 +58,12 @@ pub(in crate::bucket) open spec fn bucket_ok<M>(store: &Store<M>, node: int, b: 
 }
 
 /// A bucket can take an edge more: a hub can count it and has room for a leaf more.
-pub(in crate::bucket) open spec fn roomy<M>(store: &Store<M>, b: Bucket) -> bool {
+pub(in crate::bucket) open spec fn roomy<M: Memory>(store: &Store<M>, b: Bucket) -> bool {
     b.head_of().tier is Hub ==> hub_roomy(store, b.head_of())
 }
 
 /// A spot in a bucket: an index below its count, or a hub's leaf edge.
-pub(in crate::bucket) open spec fn spot_ok<M>(store: &Store<M>, b: Bucket, spot: Spot, width: Width) -> bool {
+pub(in crate::bucket) open spec fn spot_ok<M: Memory>(store: &Store<M>, b: Bucket, spot: Spot, width: Width) -> bool {
     match b.head_of().tier {
         Tier::Hub { .. } => hub_spot(store, b.head_of(), spot),
         _ => spot matches Spot::Index(i) && i < bucket_edges(store, b, width).len(),
@@ -69,7 +71,7 @@ pub(in crate::bucket) open spec fn spot_ok<M>(store: &Store<M>, b: Bucket, spot:
 }
 
 /// The edge at a spot in a bucket.
-pub(in crate::bucket) open spec fn spot_of<M>(store: &Store<M>, b: Bucket, spot: Spot, width: Width) -> (u32, Seq<u8>) {
+pub(in crate::bucket) open spec fn spot_of<M: Memory>(store: &Store<M>, b: Bucket, spot: Spot, width: Width) -> (u32, Seq<u8>) {
     match spot {
         Spot::Index(i) => bucket_edges(store, b, width)[i as int],
         Spot::Leaf { .. } => spot_edge(store, spot, width.size() as int),
@@ -77,7 +79,7 @@ pub(in crate::bucket) open spec fn spot_of<M>(store: &Store<M>, b: Bucket, spot:
 }
 
 /// The bucket `after` grew from `before` only by bytes the graph did not hold.
-pub(in crate::bucket) open spec fn grew<M>(after: &Store<M>, before: &Store<M>, b: Bucket, was: Bucket) -> bool {
+pub(in crate::bucket) open spec fn grew<M: Memory>(after: &Store<M>, before: &Store<M>, b: Bucket, was: Bucket) -> bool {
     forall|x: nat| #[trigger] bucket_set(after, b).contains(x)
         ==> bucket_set(before, was).contains(x) || !before.owned().contains_key(x)
 }
@@ -85,7 +87,7 @@ pub(in crate::bucket) open spec fn grew<M>(after: &Store<M>, before: &Store<M>, 
 /// What adding edges to bucket `bs.1` of node `node`, making it `bs.0`, leaves but for the edges:
 /// the head where it was, of its key; the bucket right; the store changed only in the bytes
 /// either took, grown only by bytes the graph did not hold.
-pub(in crate::bucket) open spec fn regrown<M>(after: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width) -> bool {
+pub(in crate::bucket) open spec fn regrown<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width) -> bool {
     &&& bs.0.place_of() == bs.1.place_of()
     &&& bs.0.head_of().spec_key() == bs.1.head_of().spec_key()
     &&& bucket_ok(after, node, bs.0, width)
@@ -95,7 +97,7 @@ pub(in crate::bucket) open spec fn regrown<M>(after: &Store<M>, before: &Store<M
 
 /// What inserting `edge` into bucket `bs.1` of node `node`, making it `bs.0`, leaves: as
 /// [`regrown`] says, and the edge added.
-pub(in crate::bucket) open spec fn took_edge<M>(
+pub(in crate::bucket) open spec fn took_edge<M: Memory>(
     after: &Store<M>,
     before: &Store<M>,
     node: int,
@@ -109,7 +111,7 @@ pub(in crate::bucket) open spec fn took_edge<M>(
 
 /// What filling bucket `bs.1` of node `node` with `run`, making it `bs.0`, leaves: as
 /// [`regrown`] says, and the run's edges added.
-pub(in crate::bucket) open spec fn took_run<M>(
+pub(in crate::bucket) open spec fn took_run<M: Memory>(
     after: &Store<M>,
     before: &Store<M>,
     node: int,
@@ -122,7 +124,7 @@ pub(in crate::bucket) open spec fn took_run<M>(
 }
 
 /// A store changed only in `r` is changed only in any set holding `r`.
-pub(in crate::bucket) proof fn lemma_changed_in<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>, wider: Set<nat>)
+pub(in crate::bucket) proof fn lemma_changed_in<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>, wider: Set<nat>)
     requires
         changed(after, before, node, b, r),
         r.subset_of(wider),
@@ -136,7 +138,7 @@ pub(in crate::bucket) proof fn lemma_changed_in<M>(after: &Store<M>, before: &St
 
 /// A store changed in `rs.1` since `mid`, which changed only in `rs.0` since `before` and kept the
 /// node records, changed only in both since `before`.
-pub(in crate::bucket) proof fn lemma_changed_then<M>(
+pub(in crate::bucket) proof fn lemma_changed_then<M: Memory>(
     after: &Store<M>,
     mid: &Store<M>,
     before: &Store<M>,
@@ -167,7 +169,7 @@ pub(in crate::bucket) proof fn lemma_changed_then<M>(
 }
 
 /// A head that sat at its place still does once the store changed only around it.
-pub(in crate::bucket) proof fn lemma_changed_sits<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
+pub(in crate::bucket) proof fn lemma_changed_sits<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
     requires
         changed(after, before, node, b, r),
         sits(before, node, b.place_of()),
@@ -179,7 +181,7 @@ pub(in crate::bucket) proof fn lemma_changed_sits<M>(after: &Store<M>, before: &
 }
 
 /// A head saved over its place leaves the store changed only around it, in any set.
-pub(in crate::bucket) proof fn lemma_saved_in<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
+pub(in crate::bucket) proof fn lemma_saved_in<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
     requires
         saved(after, before, node, b),
         sits(before, node, b.place_of()),
@@ -194,7 +196,7 @@ pub(in crate::bucket) proof fn lemma_saved_in<M>(after: &Store<M>, before: &Stor
 }
 
 /// The head of `b` is written at its place in `store`, for node `node`.
-pub(crate) open spec fn stored<M>(store: &Store<M>, node: int, b: Bucket) -> bool {
+pub(crate) open spec fn stored<M: Memory>(store: &Store<M>, node: int, b: Bucket) -> bool {
     match b.place_of() {
         Place::Record { from, slot, .. } => {
             &&& from + slot.size() <= store.record_bytes(node).len()
@@ -207,7 +209,7 @@ pub(crate) open spec fn stored<M>(store: &Store<M>, node: int, b: Bucket) -> boo
 
 /// The bucket `bs.0` is `bs.1` edited where it was: the head at its place, of its key, the bucket
 /// right, and the store changed only in the bytes it took, which it still takes.
-pub(in crate::bucket) open spec fn edited<M>(after: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width) -> bool {
+pub(in crate::bucket) open spec fn edited<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width) -> bool {
     &&& bs.0.place_of() == bs.1.place_of()
     &&& bs.0.head_of().spec_key() == bs.1.head_of().spec_key()
     &&& bucket_ok(after, node, bs.0, width)
@@ -217,7 +219,7 @@ pub(in crate::bucket) open spec fn edited<M>(after: &Store<M>, before: &Store<M>
 
 /// A store changed in `r` alone, which holds no byte of a stored head's place, is changed only
 /// there with the head as it was.
-pub(in crate::bucket) proof fn lemma_kept_changed<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
+pub(in crate::bucket) proof fn lemma_kept_changed<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
     requires
         stored(before, node, b),
         sits(before, node, b.place_of()),
@@ -246,7 +248,7 @@ pub(in crate::bucket) proof fn lemma_kept_changed<M>(after: &Store<M>, before: &
 }
 
 /// A store changed around a head has it stored.
-pub(in crate::bucket) proof fn lemma_changed_stored<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
+pub(in crate::bucket) proof fn lemma_changed_stored<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, r: Set<nat>)
     requires
         changed(after, before, node, b, r),
     ensures
@@ -256,7 +258,7 @@ pub(in crate::bucket) proof fn lemma_changed_stored<M>(after: &Store<M>, before:
 
 /// A right bucket whose head is where it was and whose bytes are all kept is the same bucket,
 /// holding the same edges in the same bytes.
-pub(in crate::bucket) proof fn lemma_bucket_frame<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, width: Width)
+pub(in crate::bucket) proof fn lemma_bucket_frame<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, width: Width)
     requires
         bucket_ok(before, node, b, width),
         stored(before, node, b),
@@ -319,7 +321,7 @@ pub(in crate::bucket) proof fn lemma_bucket_frame<M>(after: &Store<M>, before: &
 }
 
 /// The edge at a spot of a bucket is one it holds, its value `width` bytes.
-pub(in crate::bucket) proof fn lemma_spot_listed<M>(store: &Store<M>, node: int, b: Bucket, spot: Spot, width: Width)
+pub(in crate::bucket) proof fn lemma_spot_listed<M: Memory>(store: &Store<M>, node: int, b: Bucket, spot: Spot, width: Width)
     requires
         bucket_ok(store, node, b, width),
         spot_ok(store, b, spot, width),
@@ -339,7 +341,7 @@ pub(in crate::bucket) proof fn lemma_spot_listed<M>(store: &Store<M>, node: int,
 }
 
 /// Every value a right bucket holds is `width` bytes.
-pub(in crate::bucket) proof fn lemma_values_wide<M>(store: &Store<M>, node: int, b: Bucket, width: Width)
+pub(in crate::bucket) proof fn lemma_values_wide<M: Memory>(store: &Store<M>, node: int, b: Bucket, width: Width)
     requires
         bucket_ok(store, node, b, width),
     ensures
@@ -384,12 +386,12 @@ pub(in crate::bucket) proof fn lemma_sorted_remove(edges: Seq<(u32, Seq<u8>)>, i
 
 impl Bucket {
     /// The bucket is right, at node `node` with values of `width` ([`bucket_ok`]).
-    pub(crate) closed spec fn ok<M>(self, store: &Store<M>, node: int, width: Width) -> bool {
+    pub(crate) closed spec fn ok<M: Memory>(self, store: &Store<M>, node: int, width: Width) -> bool {
         bucket_ok(store, node, self, width)
     }
 
     /// A right bucket's place is a slot a head can have.
-    pub(crate) proof fn lemma_ok_slot<M>(self, store: &Store<M>, node: int, width: Width)
+    pub(crate) proof fn lemma_ok_slot<M: Memory>(self, store: &Store<M>, node: int, width: Width)
         requires
             self.ok(store, node, width),
         ensures
@@ -398,37 +400,37 @@ impl Bucket {
     }
 
     /// The edges the bucket holds, with values of `width` ([`bucket_edges`]).
-    pub(crate) closed spec fn edges_in<M>(self, store: &Store<M>, width: Width) -> Seq<(u32, Seq<u8>)> {
+    pub(crate) closed spec fn edges_in<M: Memory>(self, store: &Store<M>, width: Width) -> Seq<(u32, Seq<u8>)> {
         bucket_edges(store, self, width)
     }
 
     /// The graph's bytes the bucket takes beyond its head ([`bucket_set`]).
-    pub(crate) closed spec fn set_in<M>(self, store: &Store<M>) -> Set<nat> {
+    pub(crate) closed spec fn set_in<M: Memory>(self, store: &Store<M>) -> Set<nat> {
         bucket_set(store, self)
     }
 
     /// The bucket can take an edge more ([`roomy`]).
-    pub(crate) closed spec fn roomy_in<M>(self, store: &Store<M>) -> bool {
+    pub(crate) closed spec fn roomy_in<M: Memory>(self, store: &Store<M>) -> bool {
         roomy(store, self)
     }
 
     /// Adding edges to `was` made the bucket, as [`regrown`] says but for the edges.
-    pub(crate) closed spec fn regrew<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width) -> bool {
+    pub(crate) closed spec fn regrew<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width) -> bool {
         regrown(after, before, node, (self, was), width)
     }
 
     /// Filling `was` with `run` made the bucket, as [`took_run`] says.
-    pub(crate) closed spec fn took_all<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, run: Seq<(u32, Seq<u8>)>) -> bool {
+    pub(crate) closed spec fn took_all<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, run: Seq<(u32, Seq<u8>)>) -> bool {
         took_run(after, before, node, (self, was), width, run)
     }
 
     /// Inserting `edge` into `was` made the bucket, as [`took_edge`] says.
-    pub(crate) closed spec fn took<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>)) -> bool {
+    pub(crate) closed spec fn took<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>)) -> bool {
         took_edge(after, before, node, (self, was), width, edge)
     }
 
     /// What [`Self::ok`], [`Self::edges_in`], [`Self::set_in`] and [`Self::roomy_in`] are.
-    pub(in crate::bucket) proof fn lemma_model<M>(self, store: &Store<M>, node: int, width: Width)
+    pub(in crate::bucket) proof fn lemma_model<M: Memory>(self, store: &Store<M>, node: int, width: Width)
         ensures
             self.ok(store, node, width) == bucket_ok(store, node, self, width),
             self.edges_in(store, width) == bucket_edges(store, self, width),
@@ -448,7 +450,7 @@ impl Bucket {
 
     /// What a right bucket is, seen from outside the bucket: its head sits at its place, fits it
     /// and is laid out for `width`, and it takes bytes of the graph's apart from its head.
-    pub(crate) proof fn lemma_ok<M>(self, store: &Store<M>, node: int, width: Width)
+    pub(crate) proof fn lemma_ok<M: Memory>(self, store: &Store<M>, node: int, width: Width)
         requires
             self.ok(store, node, width),
         ensures
@@ -472,14 +474,14 @@ impl Bucket {
     }
 
     /// What [`Self::stored_in`] is.
-    pub(crate) proof fn lemma_stored<M>(self, store: &Store<M>, node: int)
+    pub(crate) proof fn lemma_stored<M: Memory>(self, store: &Store<M>, node: int)
         ensures
             self.stored_in(store, node) == stored(store, node, self),
     {
     }
 
     /// A right bucket whose head and bytes are kept is the same bucket ([`lemma_bucket_frame`]).
-    pub(crate) proof fn lemma_frame<M>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
+    pub(crate) proof fn lemma_frame<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
         requires
             self.ok(before, node, width),
             self.stored_in(before, node),
@@ -520,7 +522,7 @@ impl Bucket {
 
     /// A bucket whose head holds what a right one's did, moved to a place apart from that one's
     /// bytes, which are kept, is right and the same bucket but for its place.
-    pub(crate) proof fn lemma_moved<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+    pub(crate) proof fn lemma_moved<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         requires
             was.ok(before, node, width),
             self.head_of().fits(self.place_of().slot_of()),
@@ -569,7 +571,7 @@ impl Bucket {
 
     /// A bucket whose head holds nothing, fits its place and is laid out there is right, empty,
     /// takes no bytes and has room.
-    pub(crate) proof fn lemma_empty_ok<M>(self, store: &Store<M>, node: int, width: Width)
+    pub(crate) proof fn lemma_empty_ok<M: Memory>(self, store: &Store<M>, node: int, width: Width)
         requires
             width.size() <= MAX_WIDTH,
             self.head_of().fits(self.place_of().slot_of()),
@@ -596,7 +598,7 @@ impl Bucket {
 
     /// An inline bucket whose head fits its place, is laid out there and holds its edges in
     /// order is right, takes no bytes and has room; its edges are its head's.
-    pub(crate) proof fn lemma_inline_ok<M>(self, store: &Store<M>, node: int, width: Width)
+    pub(crate) proof fn lemma_inline_ok<M: Memory>(self, store: &Store<M>, node: int, width: Width)
         requires
             width.size() <= MAX_WIDTH,
             self.head_of().is_inline(),
@@ -615,7 +617,7 @@ impl Bucket {
     }
 
     /// What an edit where the bucket was leaves, seen from outside the bucket.
-    pub(crate) proof fn lemma_edited_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+    pub(crate) proof fn lemma_edited_parts<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         requires
             self.edited_from(after, before, node, was, width),
         ensures
@@ -630,7 +632,7 @@ impl Bucket {
     }
 
     /// What adding edges leaves, seen from outside the bucket, but for the edges.
-    pub(crate) proof fn lemma_regrown_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+    pub(crate) proof fn lemma_regrown_parts<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         requires
             self.regrew(after, before, node, was, width),
         ensures
@@ -646,7 +648,7 @@ impl Bucket {
     }
 
     /// Inserting an edge regrew the bucket, and added the edge.
-    pub(crate) proof fn lemma_took_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>))
+    pub(crate) proof fn lemma_took_parts<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>))
         requires
             self.took(after, before, node, was, width, edge),
         ensures
@@ -656,7 +658,7 @@ impl Bucket {
     }
 
     /// Filling the bucket regrew it, and added the run's edges.
-    pub(crate) proof fn lemma_took_all_parts<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, run: Seq<(u32, Seq<u8>)>)
+    pub(crate) proof fn lemma_took_all_parts<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, run: Seq<(u32, Seq<u8>)>)
         requires
             self.took_all(after, before, node, was, width, run),
         ensures
@@ -666,7 +668,7 @@ impl Bucket {
     }
 
     /// An inline bucket's edges are those its head holds.
-    pub(crate) proof fn lemma_inline_edges<M>(self, store: &Store<M>, width: Width)
+    pub(crate) proof fn lemma_inline_edges<M: Memory>(self, store: &Store<M>, width: Width)
         requires
             self.head_of().is_inline(),
         ensures
@@ -675,7 +677,7 @@ impl Bucket {
     }
 
     /// A right bucket holds as many edges as its head counts.
-    pub(crate) proof fn lemma_count<M>(self, store: &Store<M>, node: int, width: Width)
+    pub(crate) proof fn lemma_count<M: Memory>(self, store: &Store<M>, node: int, width: Width)
         requires
             self.ok(store, node, width),
         ensures
@@ -688,7 +690,7 @@ impl Bucket {
     }
 
     /// The edge at a spot of a right bucket is one it holds.
-    pub(crate) proof fn lemma_spot<M>(self, store: &Store<M>, node: int, spot: Spot, width: Width)
+    pub(crate) proof fn lemma_spot<M: Memory>(self, store: &Store<M>, node: int, spot: Spot, width: Width)
         requires
             self.ok(store, node, width),
             self.spot_in(store, spot, width),
@@ -700,27 +702,27 @@ impl Bucket {
     }
 
     /// `spot` is one of the bucket's ([`spot_ok`]).
-    pub(crate) closed spec fn spot_in<M>(self, store: &Store<M>, spot: Spot, width: Width) -> bool {
+    pub(crate) closed spec fn spot_in<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width) -> bool {
         spot_ok(store, self, spot, width)
     }
 
     /// The edge at `spot` ([`spot_of`]).
-    pub(crate) closed spec fn edge_in<M>(self, store: &Store<M>, spot: Spot, width: Width) -> (u32, Seq<u8>) {
+    pub(crate) closed spec fn edge_in<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width) -> (u32, Seq<u8>) {
         spot_of(store, self, spot, width)
     }
 
     /// The head is written at its place in `store` ([`stored`]).
-    pub(crate) closed spec fn stored_in<M>(self, store: &Store<M>, node: int) -> bool {
+    pub(crate) closed spec fn stored_in<M: Memory>(self, store: &Store<M>, node: int) -> bool {
         stored(store, node, self)
     }
 
     /// The bucket is `was` edited where it was, as [`edited`] says.
-    pub(crate) closed spec fn edited_from<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width) -> bool {
+    pub(crate) closed spec fn edited_from<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width) -> bool {
         edited(after, before, node, (self, was), width)
     }
 
     /// What [`Self::stored_in`] and [`Self::edited_from`] are.
-    pub(in crate::bucket) proof fn lemma_edited<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+    pub(in crate::bucket) proof fn lemma_edited<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         ensures
             self.stored_in(after, node) == stored(after, node, self),
             was.stored_in(before, node) == stored(before, node, was),
@@ -729,20 +731,20 @@ impl Bucket {
     }
 
     /// What [`Self::took`] is.
-    pub(in crate::bucket) proof fn lemma_took<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>))
+    pub(in crate::bucket) proof fn lemma_took<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, edge: (u32, Seq<u8>))
         ensures
             self.took(after, before, node, was, width, edge) == took_edge(after, before, node, (self, was), width, edge),
     {
     }
 
     /// For a hub, the leaf of `spot` is one its directories still list.
-    pub(crate) closed spec fn lists<M>(self, store: &Store<M>, spot: Spot) -> bool {
+    pub(crate) closed spec fn lists<M: Memory>(self, store: &Store<M>, spot: Spot) -> bool {
         self.head_of().tier matches Tier::Hub { directory: top, .. } ==> (spot matches Spot::Leaf { directory, entry, .. }
             && leads_to(store, top as int, directory, entry))
     }
 
     /// What [`Self::lists`] is.
-    pub(in crate::bucket) proof fn lemma_lists<M>(self, store: &Store<M>, spot: Spot)
+    pub(in crate::bucket) proof fn lemma_lists<M: Memory>(self, store: &Store<M>, spot: Spot)
         ensures
             self.lists(store, spot) == (self.head_of().tier matches Tier::Hub { directory: top, .. }
                 ==> (spot matches Spot::Leaf { directory, entry, .. } && leads_to(store, top as int, directory, entry))),
@@ -750,7 +752,7 @@ impl Bucket {
     }
 
     /// A bucket lists the leaf of a spot in it.
-    pub(crate) proof fn lemma_spot_lists<M>(self, store: &Store<M>, spot: Spot, width: Width)
+    pub(crate) proof fn lemma_spot_lists<M: Memory>(self, store: &Store<M>, spot: Spot, width: Width)
         requires
             self.spot_in(store, spot, width),
         ensures
@@ -760,7 +762,7 @@ impl Bucket {
     }
 
     /// What [`Self::took_all`] is.
-    pub(in crate::bucket) proof fn lemma_took_all<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, run: Seq<(u32, Seq<u8>)>)
+    pub(in crate::bucket) proof fn lemma_took_all<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width, run: Seq<(u32, Seq<u8>)>)
         ensures
             self.took_all(after, before, node, was, width, run) == took_run(after, before, node, (self, was), width, run),
     {

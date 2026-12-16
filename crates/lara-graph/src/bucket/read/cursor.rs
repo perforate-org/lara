@@ -640,7 +640,7 @@ proof fn lemma_runs_below(runs: Seq<Seq<(u32, Seq<u8>)>>, p: int, from: int)
 
 impl Cursor {
     /// A hub's cursor at the leaf `from - 1` belongs in has passed only edges below `from`.
-    proof fn lemma_landed<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, from: u32)
+    proof fn lemma_landed<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>, from: u32)
         requires
             self.wf(store, node, width, buf),
             self.bucket.head_of().tier is Hub,

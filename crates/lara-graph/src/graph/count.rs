@@ -958,7 +958,7 @@ pub(super) open spec fn one_in(mark: u8, state: NodeState) -> nat {
 }
 
 /// How many of the first `k` nodes of `store` are in `state`.
-pub(super) open spec fn in_state<M>(store: &Store<M>, k: nat, state: NodeState) -> nat
+pub(super) open spec fn in_state<M: Memory>(store: &Store<M>, k: nat, state: NodeState) -> nat
     decreases k,
 {
     if k == 0 {
@@ -969,7 +969,7 @@ pub(super) open spec fn in_state<M>(store: &Store<M>, k: nat, state: NodeState) 
 }
 
 /// At most `k` of the first `k` nodes are in a state.
-pub(super) proof fn lemma_in_state_most<M>(store: &Store<M>, k: nat, state: NodeState)
+pub(super) proof fn lemma_in_state_most<M: Memory>(store: &Store<M>, k: nat, state: NodeState)
     ensures
         in_state(store, k, state) <= k,
     decreases k,
@@ -980,7 +980,7 @@ pub(super) proof fn lemma_in_state_most<M>(store: &Store<M>, k: nat, state: Node
 }
 
 /// A store that keeps its nodes' states, and whose new nodes are live, keeps its counts.
-pub(super) proof fn lemma_states_kept<M>(after: &Store<M>, before: &Store<M>)
+pub(super) proof fn lemma_states_kept<M: Memory>(after: &Store<M>, before: &Store<M>)
     requires
         before.nodes() <= after.nodes(),
         forall|m: int| 0 <= m < before.nodes() ==> NodeState::of_mark(#[trigger] mark_of(after, m)) == NodeState::of_mark(mark_of(before, m)),
@@ -996,7 +996,7 @@ pub(super) proof fn lemma_states_kept<M>(after: &Store<M>, before: &Store<M>)
 }
 
 /// Stores whose first `k` nodes are in the same states have as many of them in `state`.
-pub(super) proof fn lemma_in_state_same<M>(after: &Store<M>, before: &Store<M>, k: nat, state: NodeState)
+pub(super) proof fn lemma_in_state_same<M: Memory>(after: &Store<M>, before: &Store<M>, k: nat, state: NodeState)
     requires
         forall|m: int| 0 <= m < k ==> NodeState::of_mark(#[trigger] mark_of(after, m)) == NodeState::of_mark(mark_of(before, m)),
     ensures
@@ -1011,7 +1011,7 @@ pub(super) proof fn lemma_in_state_same<M>(after: &Store<M>, before: &Store<M>, 
 
 /// A store whose node `v` alone changed its state has one node fewer in the state it left and
 /// one more in the state it took.
-pub(super) proof fn lemma_in_state_moved<M>(after: &Store<M>, before: &Store<M>, k: nat, v: int, state: NodeState)
+pub(super) proof fn lemma_in_state_moved<M: Memory>(after: &Store<M>, before: &Store<M>, k: nat, v: int, state: NodeState)
     requires
         forall|m: int| 0 <= m < k && m != v ==> NodeState::of_mark(#[trigger] mark_of(after, m)) == NodeState::of_mark(mark_of(before, m)),
     ensures
@@ -1029,7 +1029,7 @@ pub(super) proof fn lemma_in_state_moved<M>(after: &Store<M>, before: &Store<M>,
 }
 
 /// A node among the first `k` in `state` is one of those counted.
-pub(super) proof fn lemma_in_state_has<M>(store: &Store<M>, k: nat, v: int, state: NodeState)
+pub(super) proof fn lemma_in_state_has<M: Memory>(store: &Store<M>, k: nat, v: int, state: NodeState)
     requires
         0 <= v < k,
         NodeState::of_mark(mark_of(store, v)) == state,
@@ -1043,7 +1043,7 @@ pub(super) proof fn lemma_in_state_has<M>(store: &Store<M>, k: nat, v: int, stat
 }
 
 /// Nodes past the first `k`, all live, add none in another state.
-pub(super) proof fn lemma_in_state_grown<M>(store: &Store<M>, k: nat, to: nat, state: NodeState)
+pub(super) proof fn lemma_in_state_grown<M: Memory>(store: &Store<M>, k: nat, to: nat, state: NodeState)
     requires
         k <= to,
         state != NodeState::Live,
@@ -1084,7 +1084,7 @@ pub(crate) open spec fn one_in_state(a: NodeState, b: NodeState) -> nat {
 }
 
 /// Of the first `k` nodes, those being deleted and those deleted are at most `k` together.
-pub(super) proof fn lemma_in_states_most<M>(store: &Store<M>, k: nat)
+pub(super) proof fn lemma_in_states_most<M: Memory>(store: &Store<M>, k: nat)
     ensures
         in_state(store, k, NodeState::Deleting) + in_state(store, k, NodeState::Deleted) <= k,
     decreases k,

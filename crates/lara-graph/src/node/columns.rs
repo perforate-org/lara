@@ -409,7 +409,7 @@ impl Columns {
     }
 
     /// Every page and body the columns name is held, of the store's authority.
-    pub(crate) open spec fn wf<M>(&self, store: &Store<M>) -> bool {
+    pub(crate) open spec fn wf<M: Memory>(&self, store: &Store<M>) -> bool {
         self.held(store.id())
     }
 
@@ -492,7 +492,7 @@ impl Columns {
     }
 
     /// Columns with no root hold nothing.
-    pub(crate) proof fn lemma_none<M>(&self, store: &Store<M>)
+    pub(crate) proof fn lemma_none<M: Memory>(&self, store: &Store<M>)
         requires
             self.root_of() == 0,
             self.slot_ok(store.id()),
@@ -529,7 +529,7 @@ impl Columns {
     }
 
     /// Columns of the same root and tokens are the same columns.
-    pub(crate) proof fn lemma_same_parts<M>(&self, other: &Self, store: &Store<M>)
+    pub(crate) proof fn lemma_same_parts<M: Memory>(&self, other: &Self, store: &Store<M>)
         requires
             self.root_of() == other.root_of(),
             self.parts() == other.parts(),

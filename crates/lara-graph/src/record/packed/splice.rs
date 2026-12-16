@@ -27,7 +27,7 @@ pub(super) open spec fn kept_from(kept: u64, list: List, index: int, change: Cha
 
 /// A hint the record keeps after a splice ([`kept_from`]) is the hint of the head it comes from,
 /// or the new head's.
-proof fn lemma_kept_hint<M>(before: &Store<M>, list: List, kept: u64, e: int, change: Change<'_>, j: int)
+proof fn lemma_kept_hint<M: Memory>(before: &Store<M>, list: List, kept: u64, e: int, change: Change<'_>, j: int)
     requires
         kept_from(kept, list, e, change, if list.count > HINTS { list.ext(before)[list.count as int] } else { 0 }),
         0 <= j < HINTS,

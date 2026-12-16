@@ -76,7 +76,7 @@ broadcast use crate::bucket::lemma_fitted;
 
 /// Node `m` keeps its buckets where another node took an edge: its bucket of `key`, if any, is
 /// the same and as roomy.
-proof fn lemma_elsewhere<M>(
+proof fn lemma_elsewhere<M: Memory>(
     after: &Store<M>,
     before: &Store<M>,
     labels: &Labels,
@@ -117,7 +117,7 @@ proof fn lemma_elsewhere<M>(
 }
 
 /// A store grown by pages, its records as they were, holds the graph as it did.
-pub(super) proof fn lemma_grown<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
+pub(super) proof fn lemma_grown<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
     requires
         sound(before, labels, heads),
         after.wf(),

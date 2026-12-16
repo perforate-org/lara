@@ -369,13 +369,13 @@ impl Labels {
 }
 
 /// The store `after` is `before` with only its label area written.
-pub(crate) open spec fn area_written<M>(after: &Store<M>, before: &Store<M>) -> bool {
+pub(crate) open spec fn area_written<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& area_grown(after, before)
     &&& after.spare() == before.spare()
 }
 
 /// The store `after` is `before` with only its label area written and pages held aside taken.
-pub(crate) open spec fn area_grown<M>(after: &Store<M>, before: &Store<M>) -> bool {
+pub(crate) open spec fn area_grown<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.nodes() == before.nodes()

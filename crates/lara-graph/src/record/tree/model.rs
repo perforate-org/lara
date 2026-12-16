@@ -5,6 +5,8 @@ use super::{LEAVES, TREE};
 use crate::bucket::{FULL, Head, Place};
 use crate::record::{MOST, STRIDE, entries, entry_at, ordered, rank_of};
 use crate::store::le::{u32_of, window};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, owned};
 use vstd::prelude::*;
 
@@ -97,7 +99,7 @@ pub(crate) open spec fn leaves_ok(map: Map<nat, u8>, dir: int, d: Seq<u8>, leave
 }
 
 /// The directory at `dir`, a page the graph owns, names `leaves` leaves.
-pub(crate) open spec fn dir_ok<M>(store: &Store<M>, dir: int, leaves: int) -> bool {
+pub(crate) open spec fn dir_ok<M: Memory>(store: &Store<M>, dir: int, leaves: int) -> bool {
     &&& 0 <= dir
     &&& dir % PAGE as int == 0
     &&& store.owns(dir, PAGE as int)
@@ -106,7 +108,7 @@ pub(crate) open spec fn dir_ok<M>(store: &Store<M>, dir: int, leaves: int) -> bo
 
 /// The tree whose directory is at `dir`, of `leaves` leaves, holds `heads`: each leaf the next of
 /// them, in rising order, and the directory names the rank of each leaf's first.
-pub(crate) open spec fn holds<M>(store: &Store<M>, dir: int, leaves: int, heads: Seq<Head>) -> bool {
+pub(crate) open spec fn holds<M: Memory>(store: &Store<M>, dir: int, leaves: int, heads: Seq<Head>) -> bool {
     let d = dir_bytes(store.owned(), dir);
     &&& dir_ok(store, dir, leaves)
     &&& start(d, leaves) == heads.len()
@@ -279,7 +281,7 @@ pub(crate) proof fn lemma_leaf_base(d: Seq<u8>, k: int)
 }
 
 /// The first heads of the leaves of a tree rise with the leaves.
-pub(crate) proof fn lemma_leaf_rises<M>(store: &Store<M>, dir: int, leaves: int, heads: Seq<Head>, j: int, k: int)
+pub(crate) proof fn lemma_leaf_rises<M: Memory>(store: &Store<M>, dir: int, leaves: int, heads: Seq<Head>, j: int, k: int)
     requires
         holds(store, dir, leaves, heads),
         0 <= j < k < leaves,
@@ -301,7 +303,7 @@ pub(crate) proof fn lemma_leaf_rises<M>(store: &Store<M>, dir: int, leaves: int,
 }
 
 /// Where a tree's head `g` is: an entry of its leaf, which the graph owns, holding the head.
-pub(crate) proof fn lemma_holds_at<M>(store: &Store<M>, dir: int, leaves: int, heads: Seq<Head>, g: int) -> (kj: (int, int))
+pub(crate) proof fn lemma_holds_at<M: Memory>(store: &Store<M>, dir: int, leaves: int, heads: Seq<Head>, g: int) -> (kj: (int, int))
     requires
         holds(store, dir, leaves, heads),
         0 <= g < heads.len(),
@@ -332,7 +334,7 @@ pub(crate) proof fn lemma_holds_at<M>(store: &Store<M>, dir: int, leaves: int, h
 }
 
 /// A store changed only at the bytes from `lo` to `hi`, which owns what it did.
-pub(crate) open spec fn wrote_within<M>(after: &Store<M>, before: &Store<M>, lo: int, hi: int) -> bool {
+pub(crate) open spec fn wrote_within<M: Memory>(after: &Store<M>, before: &Store<M>, lo: int, hi: int) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.spare() == before.spare()
@@ -344,7 +346,7 @@ pub(crate) open spec fn wrote_within<M>(after: &Store<M>, before: &Store<M>, lo:
 }
 
 /// A tree holds what it held in a store of the same bytes.
-pub(crate) proof fn lemma_holds_same<M>(after: &Store<M>, before: &Store<M>, dir: int, leaves: int, heads: Seq<Head>)
+pub(crate) proof fn lemma_holds_same<M: Memory>(after: &Store<M>, before: &Store<M>, dir: int, leaves: int, heads: Seq<Head>)
     requires
         holds(before, dir, leaves, heads),
         after.owned() == before.owned(),
@@ -370,7 +372,7 @@ pub(crate) proof fn lemma_submap(after: Map<nat, u8>, before: Map<nat, u8>)
 }
 
 /// Heads written at a list's entries are there still when its bytes are.
-pub(crate) proof fn lemma_entries_kept<M>(after: &Store<M>, before: &Store<M>, base: int, hs: Seq<Head>)
+pub(crate) proof fn lemma_entries_kept<M: Memory>(after: &Store<M>, before: &Store<M>, base: int, hs: Seq<Head>)
     requires
         0 <= base,
         entries(before, base, hs),
@@ -402,7 +404,7 @@ pub(crate) proof fn lemma_entries_kept<M>(after: &Store<M>, before: &Store<M>, b
 
 /// The heads of a tree's leaves before `k` rank below a key ranking `r`, and those after it above,
 /// when `k` is the leaf for such a key.
-pub(crate) proof fn lemma_where<M>(store: &Store<M>, dir: int, leaves: int, heads: Seq<Head>, k: int, r: int)
+pub(crate) proof fn lemma_where<M: Memory>(store: &Store<M>, dir: int, leaves: int, heads: Seq<Head>, k: int, r: int)
     requires
         holds(store, dir, leaves, heads),
         0 <= k < leaves,
@@ -461,7 +463,7 @@ pub(crate) open spec fn in_tree(map: Map<nat, u8>, dir: int, leaves: int, a: int
 
 /// The graph's bytes in `after` are those of `before`, and more, as they were but in the tree at
 /// `dir` of `leaves` leaves, which has `n` now, and every byte in it is one that was or a new one.
-pub(crate) open spec fn grew_tree<M>(after: &Store<M>, before: &Store<M>, dir: int, leaves: int, n: int) -> bool {
+pub(crate) open spec fn grew_tree<M: Memory>(after: &Store<M>, before: &Store<M>, dir: int, leaves: int, n: int) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a)
     &&& forall|a: nat| before.owned().contains_key(a) && !in_tree(before.owned(), dir, leaves, a as int)
         ==> #[trigger] after.owned()[a] == before.owned()[a]
@@ -470,7 +472,7 @@ pub(crate) open spec fn grew_tree<M>(after: &Store<M>, before: &Store<M>, dir: i
 }
 
 /// A tree grown twice grew once.
-pub(crate) proof fn lemma_grew_trans<M>(s2: &Store<M>, s1: &Store<M>, s0: &Store<M>, dir: int, n: (int, int, int))
+pub(crate) proof fn lemma_grew_trans<M: Memory>(s2: &Store<M>, s1: &Store<M>, s0: &Store<M>, dir: int, n: (int, int, int))
     requires
         grew_tree(s1, s0, dir, n.0, n.1),
         grew_tree(s2, s1, dir, n.1, n.2),
@@ -494,7 +496,7 @@ pub(crate) proof fn lemma_grew_trans<M>(s2: &Store<M>, s1: &Store<M>, s0: &Store
 }
 
 /// A tree changed only in leaf `t.2` and its directory, naming the same leaves, grew.
-pub(crate) proof fn lemma_grew_in_place<M>(after: &Store<M>, before: &Store<M>, t: (int, int, int))
+pub(crate) proof fn lemma_grew_in_place<M: Memory>(after: &Store<M>, before: &Store<M>, t: (int, int, int))
     requires
         0 <= t.2 < t.1,
         after.owned().dom() == before.owned().dom(),

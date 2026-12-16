@@ -10,6 +10,8 @@ use super::model::{
 use super::taken::{shrank_tree, up};
 use crate::bucket::{FULL, Head, Slot};
 use crate::record::{MOST, STRIDE, entries};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, range};
 use vstd::prelude::*;
 
@@ -28,7 +30,7 @@ pub(crate) open spec fn merged_dir(d1: Seq<u8>, d0: Seq<u8>, k: int, leaves: int
 /// The bytes of a merge: `s1` is `s0` with the `t.4` entries at `t.2` copied to after the `t.3`
 /// at `t.1`; `s2` changed `s1` only in the directory at `t.0`; `s3` is `s2` without the page at
 /// `t.2`.
-pub(crate) open spec fn merged_bytes<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int, int, int)) -> bool {
+pub(crate) open spec fn merged_bytes<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int, int, int)) -> bool {
     let (dir, lb, rb, cl, cr) = t;
     &&& s1.owned().dom() == s0.owned().dom()
     &&& forall|j: int| 0 <= j < cr ==> #[trigger] bytes_of(s1.owned(), (lb + STRIDE * (cl + j)) as nat, FULL as nat)
@@ -41,7 +43,7 @@ pub(crate) open spec fn merged_bytes<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store
 }
 
 /// A byte of a page of the tree's but the two merged and the directory is as it was.
-proof fn lemma_page_kept<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int, int, int), base: int)
+proof fn lemma_page_kept<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int, int, int), base: int)
     requires
         merged_bytes(s0, s1, s2, s3, t),
         0 <= t.0 && 0 <= t.1 && 0 <= t.2 && 0 <= base,
@@ -63,7 +65,7 @@ proof fn lemma_page_kept<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &St
 /// The merged leaf, `t.2` of the directory at `t.0`, holds its heads and those of the leaf after
 /// it, in order.
 #[verifier::spinoff_prover]
-proof fn lemma_merged_leaf<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int), heads: Seq<Head>)
+proof fn lemma_merged_leaf<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int), heads: Seq<Head>)
     requires
         holds(s0, t.0, t.1, heads),
         0 <= t.2 && t.2 + 1 < t.1,
@@ -138,7 +140,7 @@ proof fn lemma_merged_leaf<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &
 
 /// A leaf other than the merged one holds what it did.
 #[verifier::spinoff_prover]
-proof fn lemma_merged_other<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int), heads: Seq<Head>, u: int)
+proof fn lemma_merged_other<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int), heads: Seq<Head>, u: int)
     requires
         holds(s0, t.0, t.1, heads),
         0 <= t.2 && t.2 + 1 < t.1,
@@ -174,7 +176,7 @@ proof fn lemma_merged_other<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: 
 /// there and closed the emptied leaf's entry over, and its page went back, the tree of one leaf
 /// fewer holds the same heads.
 #[verifier::spinoff_prover]
-pub(crate) proof fn lemma_merged<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int), heads: Seq<Head>)
+pub(crate) proof fn lemma_merged<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, s3: &Store<M>, t: (int, int, int), heads: Seq<Head>)
     requires
         holds(s0, t.0, t.1, heads),
         0 <= t.2 && t.2 + 1 < t.1,

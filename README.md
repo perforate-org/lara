@@ -123,7 +123,8 @@ has the code. The instruction counts of every operation on the Internet Computer
 ## What is proved
 
 Verus (`just verus`) proves the following. The one assumption is that the memory under the graph
-behaves as the `Memory` trait documents; that is not proved here.
+behaves as the `Memory` trait documents. That is proved for `HeapMemory`, the default, and not for
+the others.
 
 - the store and its allocator never give the same byte to two owners, and every node's
   buckets, in each of their forms, stay well formed and do not overlap;
@@ -139,9 +140,9 @@ result for every possible input. CI runs both on every pull request.
 
 Not proved, by design:
 
-- The memories themselves (heap, file, mapped file, stable memory), `save` and `load`. They are
-  assumed to behave as the `Memory` trait documents, which rests on the operating system or the
-  IC beneath them; tests cover them. They are also the only code with `unsafe`: prefetch hints,
+- The memories other than `HeapMemory` (file, mapped file, stable memory), `save` and `load`.
+  They are assumed to behave as the `Memory` trait documents, which rests on the operating system
+  or the IC beneath them; tests cover them. They are also the only code with `unsafe`: prefetch hints,
   which read nothing, and mapping a file, which is why `MmapMemory::open` is an `unsafe fn`
   (nothing else may change the file while it is mapped). The rest of the crate denies `unsafe`.
 - What a memory holds when it is opened. `Graph::open`, `Graph::load` and `Graph::init` expect a

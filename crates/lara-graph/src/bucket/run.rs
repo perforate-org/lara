@@ -40,7 +40,7 @@ const SCAN_BYTES: usize = 128;
 verus! {
 
 /// The `count` targets at `at`.
-pub(super) open spec fn run_of<M>(store: &Store<M>, at: int, count: int) -> Seq<u32> {
+pub(super) open spec fn run_of<M: Memory>(store: &Store<M>, at: int, count: int) -> Seq<u32> {
     Seq::new(count as nat, |k: int| word_of(store, at + 4 * k))
 }
 
@@ -50,7 +50,7 @@ pub(super) open spec fn ascending_seq(s: Seq<u32>) -> bool {
 }
 
 /// The run at `at` is ascending exactly when its sequence is.
-proof fn lemma_run_ascending<M>(store: &Store<M>, at: int, count: int)
+proof fn lemma_run_ascending<M: Memory>(store: &Store<M>, at: int, count: int)
     requires
         0 <= count,
     ensures
@@ -126,7 +126,7 @@ pub(super) open spec fn items(map: Map<nat, u8>, at: int, count: int, size: int)
 }
 
 /// The values of the `count` edges whose values, `width` bytes each, start at `at`.
-pub(super) open spec fn vals_of<M>(store: &Store<M>, at: int, count: int, width: int) -> Seq<Seq<u8>> {
+pub(super) open spec fn vals_of<M: Memory>(store: &Store<M>, at: int, count: int, width: int) -> Seq<Seq<u8>> {
     items(store.owned(), at, count, width)
 }
 
@@ -296,7 +296,7 @@ proof fn lemma_values_removed(o0: Map<nat, u8>, o1: Map<nat, u8>, after: Map<nat
 }
 
 /// The `count` edges of the arrays at `arrays`, with values of `width` bytes, in order.
-pub(super) open spec fn run_edges<M>(store: &Store<M>, arrays: (u64, u64), count: int, width: int) -> Seq<(u32, Seq<u8>)> {
+pub(super) open spec fn run_edges<M: Memory>(store: &Store<M>, arrays: (u64, u64), count: int, width: int) -> Seq<(u32, Seq<u8>)> {
     zip(run_of(store, arrays.0 as int, count), vals_of(store, arrays.1 as int, count, width))
 }
 
@@ -333,7 +333,7 @@ pub(super) proof fn lemma_zip(targets: Seq<u32>, values: Seq<Seq<u8>>, i: int, e
 }
 
 /// Two stores that agree on the arrays at `arrays` hold the same edges there.
-pub(super) proof fn lemma_same_edges<M>(a: &Store<M>, b: &Store<M>, arrays: (u64, u64), count: int, width: int)
+pub(super) proof fn lemma_same_edges<M: Memory>(a: &Store<M>, b: &Store<M>, arrays: (u64, u64), count: int, width: int)
     requires
         0 <= count,
         0 <= width,
@@ -353,7 +353,7 @@ pub(super) proof fn lemma_same_edges<M>(a: &Store<M>, b: &Store<M>, arrays: (u64
 }
 
 /// Sorted edges are an ascending run, and their targets are its words.
-pub(super) proof fn lemma_sorted_run<M>(store: &Store<M>, arrays: (u64, u64), count: int, width: int)
+pub(super) proof fn lemma_sorted_run<M: Memory>(store: &Store<M>, arrays: (u64, u64), count: int, width: int)
     requires
         0 <= count,
         sorted(run_edges(store, arrays, count, width)),
@@ -379,7 +379,7 @@ pub(super) proof fn lemma_item_bounds(arrays: (u64, u64), count: int, width: int
 }
 
 /// Writing value `i` of an array replaces that edge's value, and keeps the edges sorted.
-pub(super) proof fn lemma_set_value<M>(before: &Store<M>, after: &Store<M>, arrays: (u64, u64), count: int, width: int, i: int, value: Seq<u8>)
+pub(super) proof fn lemma_set_value<M: Memory>(before: &Store<M>, after: &Store<M>, arrays: (u64, u64), count: int, width: int, i: int, value: Seq<u8>)
     requires
         arrays_wf(before, arrays, count, width),
         0 <= i < count,
@@ -494,7 +494,7 @@ pub(super) proof fn lemma_laid(before: Map<nat, u8>, after: Map<nat, u8>, at: in
 
 /// Arrays whose targets and values are those of `count` edges in `targets` and `values` with
 /// `edge` inserted at `i` hold those edges.
-pub(super) proof fn lemma_laid_edges<M>(store: &Store<M>, arrays: (u64, u64), place: (int, int), width: int, source: (Seq<u8>, Seq<u8>), edge: (u32, Seq<u8>))
+pub(super) proof fn lemma_laid_edges<M: Memory>(store: &Store<M>, arrays: (u64, u64), place: (int, int), width: int, source: (Seq<u8>, Seq<u8>), edge: (u32, Seq<u8>))
     requires
         0 <= place.1 <= place.0,
         0 <= width,
@@ -529,7 +529,7 @@ pub(super) proof fn lemma_laid_edges<M>(store: &Store<M>, arrays: (u64, u64), pl
 }
 
 /// The edges whose targets and values were read from the arrays at `arrays` are the arrays'.
-pub(super) proof fn lemma_pairs_read<M>(store: &Store<M>, arrays: (u64, u64), count: int, width: int)
+pub(super) proof fn lemma_pairs_read<M: Memory>(store: &Store<M>, arrays: (u64, u64), count: int, width: int)
     requires
         0 <= count,
         0 <= width,
@@ -553,7 +553,7 @@ pub(super) proof fn lemma_pairs_read<M>(store: &Store<M>, arrays: (u64, u64), co
 
 /// Whether the `count + room` edges of the arrays at `arrays`, values `width` bytes wide, are the
 /// graph's, apart from each other, and fit a scratch buffer.
-pub(super) open spec fn arrays_wf<M>(store: &Store<M>, arrays: (u64, u64), count: int, width: int) -> bool {
+pub(super) open spec fn arrays_wf<M: Memory>(store: &Store<M>, arrays: (u64, u64), count: int, width: int) -> bool {
     let (targets, values) = arrays;
     &&& store.owns(targets as int, 4 * count)
     &&& targets + 4 * count <= u64::MAX
@@ -587,12 +587,12 @@ pub(super) proof fn lemma_read_key(bytes: Seq<u8>, map: Map<nat, u8>, at: int, l
 
 /// Edge `k` of the run whose targets are at `arrays.0` and values, `width` bytes each, at
 /// `arrays.1`.
-pub(super) open spec fn edge_at<M>(store: &Store<M>, arrays: (u64, u64), k: int, width: int) -> (u32, Seq<u8>) {
+pub(super) open spec fn edge_at<M: Memory>(store: &Store<M>, arrays: (u64, u64), k: int, width: int) -> (u32, Seq<u8>) {
     (word_of(store, arrays.0 + 4 * k), bytes_of(store.owned(), (arrays.1 + width * k) as nat, width as nat))
 }
 
 /// The first `len` of a run's `count` edges are a run too.
-pub(super) proof fn lemma_arrays_prefix<M>(store: &Store<M>, arrays: (u64, u64), count: int, len: int, width: int)
+pub(super) proof fn lemma_arrays_prefix<M: Memory>(store: &Store<M>, arrays: (u64, u64), count: int, len: int, width: int)
     requires
         arrays_wf(store, arrays, count, width),
         0 <= len <= count,

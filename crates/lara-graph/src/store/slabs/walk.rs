@@ -95,7 +95,7 @@ proof fn lemma_take_pushed(list: Seq<u64>, done: int, x: u64)
 impl Slabs {
     /// After a free's work on the slabs: they and `pages` are well formed, the header changed
     /// in the allocator's fields alone, and no page `pages` had to spare was used.
-    pub(super) open spec fn freed<M>(
+    pub(super) open spec fn freed<M: Memory>(
         &self,
         pages: &Pages,
         header: &Header,

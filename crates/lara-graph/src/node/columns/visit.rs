@@ -51,7 +51,7 @@ impl Columns {
 
 impl Columns {
     /// A column's values are at most 16 bytes wide.
-    pub(crate) proof fn lemma_narrow<M>(&self, store: &Store<M>, c: int)
+    pub(crate) proof fn lemma_narrow<M: Memory>(&self, store: &Store<M>, c: int)
         requires
             self.wf(store),
             0 <= c < 65536,
@@ -63,7 +63,7 @@ impl Columns {
 
     /// Every value of column `c` lies within the widest bounds: a node has one in them exactly
     /// when it has one.
-    pub(crate) proof fn lemma_whole<M>(&self, store: &Store<M>, c: int)
+    pub(crate) proof fn lemma_whole<M: Memory>(&self, store: &Store<M>, c: int)
         requires
             self.wf(store),
             0 <= c < 65536,

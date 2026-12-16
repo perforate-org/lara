@@ -19,6 +19,8 @@ use crate::record::{
     places, prefix_of, room_of, same_front, tidy, width_for,
 };
 use crate::store::le::u64_of;
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, Span, Store, size_of};
 use indexed::{has_label, indexed, lemma_index_same};
 use vstd::multiset::Multiset;
@@ -332,7 +334,7 @@ pub(super) open spec fn is_at(heads: Seq<Seq<Head>>, n: int, i: int) -> bool {
 }
 
 /// Node `n`'s bucket `i`.
-pub(super) open spec fn bucket_at<M>(store: &Store<M>, heads: Seq<Seq<Head>>, n: int, i: int) -> Bucket {
+pub(super) open spec fn bucket_at<M: Memory>(store: &Store<M>, heads: Seq<Seq<Head>>, n: int, i: int) -> Bucket {
     Bucket::of(places(store, n)[i], heads[n][i])
 }
 
@@ -342,17 +344,17 @@ pub(super) open spec fn width_at(labels: &Labels, heads: Seq<Seq<Head>>, n: int,
 }
 
 /// The graph's bytes node `n`'s bucket `i` takes beyond its head.
-pub(super) open spec fn set_at<M>(store: &Store<M>, heads: Seq<Seq<Head>>, n: int, i: int) -> Set<nat> {
+pub(super) open spec fn set_at<M: Memory>(store: &Store<M>, heads: Seq<Seq<Head>>, n: int, i: int) -> Set<nat> {
     bucket_at(store, heads, n, i).set_in(store)
 }
 
 /// Whether the graph's byte at `x` is in node `n`'s list of heads.
-pub(super) open spec fn listed_at<M>(store: &Store<M>, n: int, x: int) -> bool {
+pub(super) open spec fn listed_at<M: Memory>(store: &Store<M>, n: int, x: int) -> bool {
     in_list(store.owned(), store.record_bytes(n), x)
 }
 
 /// Node `n`'s heads are tidy and its buckets right.
-pub(super) open spec fn node_ok<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int) -> bool {
+pub(super) open spec fn node_ok<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int) -> bool {
     &&& tidy(store, labels, n, heads[n])
     &&& forall|i: int| 0 <= i < heads[n].len()
         ==> #[trigger] bucket_at(store, heads, n, i).ok(store, n, width_at(labels, heads, n, i))
@@ -360,7 +362,7 @@ pub(super) open spec fn node_ok<M>(store: &Store<M>, labels: &Labels, heads: Seq
 
 /// No two buckets take a byte, no bucket takes a byte of a list of heads, and no two lists
 /// share one.
-pub(super) open spec fn apart<M>(store: &Store<M>, heads: Seq<Seq<Head>>) -> bool {
+pub(super) open spec fn apart<M: Memory>(store: &Store<M>, heads: Seq<Seq<Head>>) -> bool {
     &&& forall|n1: int, i1: int, n2: int, i2: int, x: nat|
         is_at(heads, n1, i1) && is_at(heads, n2, i2) && (n1 != n2 || i1 != i2)
             && #[trigger] set_at(store, heads, n1, i1).contains(x)
@@ -380,7 +382,7 @@ pub(super) open spec fn labeled(labels: &Labels, heads: Seq<Seq<Head>>) -> bool 
 
 /// The store holds the graph whose nodes have `heads`, the out-buckets hold the edges the
 /// in-buckets do, and the undirected buckets hold each edge from both ends.
-pub(super) open spec fn whole<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
+pub(super) open spec fn whole<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
     &&& sound(store, labels, heads)
     &&& half(store, labels, heads, Direction::Outgoing) == half(store, labels, heads, Direction::Incoming)
     &&& labels.wf()
@@ -396,7 +398,7 @@ pub(super) open spec fn mirror(x: Edge) -> Edge {
 
 /// Each edge of `m` is in it as often as its mirror, and none has a deleted end: what the
 /// undirected buckets hold, an edge from each of its ends (a self-loop once).
-pub(super) open spec fn undirected_ok<M>(store: &Store<M>, m: Multiset<Edge>) -> bool {
+pub(super) open spec fn undirected_ok<M: Memory>(store: &Store<M>, m: Multiset<Edge>) -> bool {
     &&& forall|x: Edge| #[trigger] m.count(x) == m.count(mirror(x))
     &&& forall|x: Edge| #[trigger] m.count(x) > 0 ==> x.0 < store.nodes() && x.2 < store.nodes()
     &&& alive(store, m)
@@ -404,7 +406,7 @@ pub(super) open spec fn undirected_ok<M>(store: &Store<M>, m: Multiset<Edge>) ->
 
 /// The undirected edges are right after two changes that each kept them, and every node and
 /// its mark; they are the same as before.
-pub(super) proof fn lemma_undirected_through<M>(after: (&Store<M>, Seq<Seq<Head>>), mid: (&Store<M>, Seq<Seq<Head>>), before: (&Store<M>, Seq<Seq<Head>>), labels: &Labels)
+pub(super) proof fn lemma_undirected_through<M: Memory>(after: (&Store<M>, Seq<Seq<Head>>), mid: (&Store<M>, Seq<Seq<Head>>), before: (&Store<M>, Seq<Seq<Head>>), labels: &Labels)
     requires
         undirected_ok(before.0, half(before.0, labels, before.1, Direction::Undirected)),
         half(after.0, labels, after.1, Direction::Undirected) == half(mid.0, labels, mid.1, Direction::Undirected),
@@ -419,7 +421,7 @@ pub(super) proof fn lemma_undirected_through<M>(after: (&Store<M>, Seq<Seq<Head>
 }
 
 /// The undirected edges are right after a change that kept them, every node and its mark.
-pub(super) proof fn lemma_undirected_kept<M>(after: &Store<M>, before: &Store<M>, m: Multiset<Edge>)
+pub(super) proof fn lemma_undirected_kept<M: Memory>(after: &Store<M>, before: &Store<M>, m: Multiset<Edge>)
     requires
         undirected_ok(before, m),
         marks_kept(after, before),
@@ -456,18 +458,18 @@ pub(super) open spec fn labels_in(spills: Map<int, Span>, n: int, word: u64) -> 
 }
 
 /// Node `n`'s labels are where its word says, and rise.
-pub(super) open spec fn labels_at<M>(store: &Store<M>, spills: Map<int, Span>, n: int) -> bool {
+pub(super) open spec fn labels_at<M: Memory>(store: &Store<M>, spills: Map<int, Span>, n: int) -> bool {
     word_ok(store.id(), spills, n, word_of(store, n))
 }
 
 /// Every node's labels are where its word says, and rise.
-pub(super) open spec fn labels_rise<M>(store: &Store<M>, spills: Map<int, Span>) -> bool {
+pub(super) open spec fn labels_rise<M: Memory>(store: &Store<M>, spills: Map<int, Span>) -> bool {
     forall|n: int| 0 <= n < store.nodes() ==> #[trigger] labels_at(store, spills, n)
 }
 
 /// Labels rise over a store whose nodes keep their labels' words and whose new nodes have none,
 /// and the postings say as much of it.
-pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>, postings: &Postings)
+pub(super) proof fn lemma_rise_kept<M: Memory>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>, postings: &Postings)
     requires
         labels_rise(before, spills),
         after.id() == before.id(),
@@ -505,7 +507,7 @@ pub(super) proof fn lemma_rise_kept<M>(after: &Store<M>, before: &Store<M>, spil
 
 /// Labels rise over a store whose nodes keep their marks and labels, and the postings say as
 /// much of it.
-pub(super) proof fn lemma_rise_same<M>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>, postings: &Postings)
+pub(super) proof fn lemma_rise_same<M: Memory>(after: &Store<M>, before: &Store<M>, spills: Map<int, Span>, postings: &Postings)
     requires
         labels_rise(before, spills),
         after.id() == before.id(),
@@ -523,7 +525,7 @@ pub(super) proof fn lemma_rise_same<M>(after: &Store<M>, before: &Store<M>, spil
 
 /// A store with the same id, nodes, owned bytes and records holds the same graph, every node's
 /// labels where they were.
-pub(super) proof fn lemma_room<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, spills: Map<int, Span>)
+pub(super) proof fn lemma_room<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, spills: Map<int, Span>)
     requires
         whole(before, labels, heads),
         after.wf(),
@@ -559,37 +561,37 @@ pub(super) proof fn lemma_room<M>(after: &Store<M>, before: &Store<M>, labels: &
 }
 
 /// Node `n`'s own bytes past its edge part: its mark, then its labels.
-pub(super) open spec fn tail_of<M>(store: &Store<M>, n: int) -> Seq<u8> {
+pub(super) open spec fn tail_of<M: Memory>(store: &Store<M>, n: int) -> Seq<u8> {
     store.record_bytes(n).subrange(MARK as int, NODE_RECORD as int)
 }
 
 /// The word of node `n`'s labels: the seven bytes past its mark.
-pub(super) open spec fn word_of<M>(store: &Store<M>, n: int) -> u64 {
+pub(super) open spec fn word_of<M: Memory>(store: &Store<M>, n: int) -> u64 {
     u64_of(tail_of(store, n).subrange(1, 8).push(0))
 }
 
 /// Node `n`'s labels: in its word, or in the extent held aside under `spills[n]`.
-pub(super) open spec fn node_labels<M>(store: &Store<M>, spills: Map<int, Span>, n: int) -> Seq<u16> {
+pub(super) open spec fn node_labels<M: Memory>(store: &Store<M>, spills: Map<int, Span>, n: int) -> Seq<u16> {
     labels_in(spills, n, word_of(store, n))
 }
 
 /// Node `n`'s mark.
-pub(super) open spec fn mark_of<M>(store: &Store<M>, n: int) -> u8 {
+pub(super) open spec fn mark_of<M: Memory>(store: &Store<M>, n: int) -> u8 {
     store.record_bytes(n)[MARK as int]
 }
 
 /// Whether node `n` is deleted.
-pub(super) open spec fn gone<M>(store: &Store<M>, n: int) -> bool {
+pub(super) open spec fn gone<M: Memory>(store: &Store<M>, n: int) -> bool {
     NodeState::of_mark(mark_of(store, n)) == NodeState::Deleted
 }
 
 /// No edge of `edges` has a deleted end.
-pub(super) open spec fn alive<M>(store: &Store<M>, edges: Multiset<Edge>) -> bool {
+pub(super) open spec fn alive<M: Memory>(store: &Store<M>, edges: Multiset<Edge>) -> bool {
     forall|x: Edge| #[trigger] edges.count(x) > 0 ==> !gone(store, x.0 as int) && !gone(store, x.2 as int)
 }
 
 /// Every node of `before` keeps its mark and labels.
-pub(super) open spec fn marks_kept<M>(after: &Store<M>, before: &Store<M>) -> bool {
+pub(super) open spec fn marks_kept<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     forall|n: int|
         #![trigger mark_of(after, n)]
         #![trigger tail_of(after, n)]
@@ -602,7 +604,7 @@ pub(super) open spec fn ends_from(now: Multiset<Edge>, was: Multiset<Edge>) -> b
 }
 
 /// An edge's ends are nodes.
-pub(super) proof fn lemma_ends<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
+pub(super) proof fn lemma_ends<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
     requires
         sound(store, labels, heads),
         half(store, labels, heads, Direction::Outgoing) == half(store, labels, heads, Direction::Incoming),
@@ -619,7 +621,7 @@ pub(super) proof fn lemma_ends<M>(store: &Store<M>, labels: &Labels, heads: Seq<
 }
 
 /// Edges joining the ends of a graph's, whose nodes keep their marks, have no deleted end.
-pub(super) proof fn lemma_alive<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, now: Multiset<Edge>)
+pub(super) proof fn lemma_alive<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, now: Multiset<Edge>)
     requires
         whole(before, labels, heads),
         marks_kept(after, before),
@@ -638,7 +640,7 @@ pub(super) proof fn lemma_alive<M>(after: &Store<M>, before: &Store<M>, labels: 
 
 /// A bucket of node `n` changed where it was keeps every node's mark: the mark is past the
 /// heads of the record.
-pub(super) proof fn lemma_marks_changed<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>)
+pub(super) proof fn lemma_marks_changed<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -661,7 +663,7 @@ pub(super) proof fn lemma_marks_changed<M>(after: &Store<M>, before: &Store<M>, 
 
 /// A graph holding the edges another whole one did, whose nodes keep their marks, has no edge
 /// with a deleted end.
-pub(super) proof fn lemma_alive_same<M>(after: (&Store<M>, &Labels, Seq<Seq<Head>>), before: (&Store<M>, &Labels, Seq<Seq<Head>>))
+pub(super) proof fn lemma_alive_same<M: Memory>(after: (&Store<M>, &Labels, Seq<Seq<Head>>), before: (&Store<M>, &Labels, Seq<Seq<Head>>))
     requires
         whole(before.0, before.1, before.2),
         marks_kept(after.0, before.0),
@@ -688,7 +690,7 @@ pub(super) open spec fn paired(m: Multiset<Edge>, x: Edge) -> Multiset<Edge> {
 
 /// A whole graph with edge `x` between live nodes added, in direction `d` (`Out` for a directed
 /// one), whose nodes keep their marks, is alive in both kinds of half.
-pub(super) proof fn lemma_link_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
+pub(super) proof fn lemma_link_added<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
     requires
         whole(before, labels, heads),
         marks_kept(after, before),
@@ -731,7 +733,7 @@ pub(super) proof fn lemma_link_added<M>(after: &Store<M>, before: &Store<M>, lab
 
 /// A whole graph's edges with one more between live nodes, whose nodes keep their marks, have
 /// no deleted end.
-pub(super) proof fn lemma_alive_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
+pub(super) proof fn lemma_alive_added<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
     requires
         whole(before, labels, heads),
         marks_kept(after, before),
@@ -755,7 +757,7 @@ pub(super) proof fn lemma_alive_added<M>(after: &Store<M>, before: &Store<M>, la
 }
 
 /// A bucket held at node `n`'s place `i` is its bucket `i`.
-pub(super) proof fn lemma_held_at<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket)
+pub(super) proof fn lemma_held_at<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket)
     requires
         sound(store, labels, heads),
         is_at(heads, n, i),
@@ -773,7 +775,7 @@ pub(super) proof fn lemma_held_at<M>(store: &Store<M>, labels: &Labels, heads: S
 }
 
 /// A node whose buckets are all empty is no end of an edge.
-pub(super) proof fn lemma_bare<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, x: Edge)
+pub(super) proof fn lemma_bare<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, x: Edge)
     requires
         sound(store, labels, heads),
         half(store, labels, heads, Direction::Outgoing) == half(store, labels, heads, Direction::Incoming),
@@ -799,7 +801,7 @@ pub(super) proof fn lemma_bare<M>(store: &Store<M>, labels: &Labels, heads: Seq<
 }
 
 /// A node whose buckets are all empty is no end of an undirected edge.
-pub(super) proof fn lemma_bare_undirected<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, x: Edge)
+pub(super) proof fn lemma_bare_undirected<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, x: Edge)
     requires
         sound(store, labels, heads),
         undirected_ok(store, half(store, labels, heads, Direction::Undirected)),
@@ -833,7 +835,7 @@ pub(super) proof fn lemma_bare_undirected<M>(store: &Store<M>, labels: &Labels, 
 
 /// A whole graph whose node `v` alone changed its mark, to one deleted only if it is no end of
 /// an edge, has no edge with a deleted end.
-pub(super) proof fn lemma_alive_marked<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, v: int)
+pub(super) proof fn lemma_alive_marked<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, v: int)
     requires
         whole(before, labels, heads),
         half(after, labels, heads, Direction::Outgoing) == half(before, labels, heads, Direction::Outgoing),
@@ -892,7 +894,7 @@ pub(super) proof fn lemma_ends_same(m: Multiset<Edge>)
 }
 
 /// The store holds the graph whose nodes have `heads`: each node's buckets right, and apart.
-pub(super) open spec fn sound<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
+pub(super) open spec fn sound<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>) -> bool {
     &&& store.wf()
     &&& heads.len() == store.nodes()
     &&& store.nodes() <= u32::MAX + 1
@@ -901,7 +903,7 @@ pub(super) open spec fn sound<M>(store: &Store<M>, labels: &Labels, heads: Seq<S
 }
 
 /// The edges node `n`'s bucket `i` holds, if its direction is `d`.
-pub(super) open spec fn half_at<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction, n: int, i: int) -> Multiset<Edge> {
+pub(super) open spec fn half_at<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction, n: int, i: int) -> Multiset<Edge> {
     if heads[n][i].spec_key().direction_of() == d {
         edges_from(n, heads[n][i].spec_key(), bucket_at(store, heads, n, i).edges_in(store, width_at(labels, heads, n, i)))
     } else {
@@ -910,7 +912,7 @@ pub(super) open spec fn half_at<M>(store: &Store<M>, labels: &Labels, heads: Seq
 }
 
 /// The edges the buckets of direction `d` hold.
-pub(super) open spec fn half<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction) -> Multiset<Edge> {
+pub(super) open spec fn half<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction) -> Multiset<Edge> {
     rows(
         |n: int, i: int| half_at(store, labels, heads, d, n, i),
         |n: int| heads[n].len() as int,
@@ -925,7 +927,7 @@ pub(super) open spec fn edit(heads: Seq<Seq<Head>>, n: int, i: int, h: Head) -> 
 
 /// What an edit of node `n`'s bucket `i` where it was keeps of the store: the nodes, where
 /// their records are, each node's places and lists.
-pub(super) open spec fn edit_kept<M>(after: &Store<M>, before: &Store<M>, heads: Seq<Seq<Head>>) -> bool {
+pub(super) open spec fn edit_kept<M: Memory>(after: &Store<M>, before: &Store<M>, heads: Seq<Seq<Head>>) -> bool {
     &&& after.nodes() == before.nodes()
     &&& forall|m: int| #[trigger] after.spec_record_at(m) == before.spec_record_at(m)
     &&& forall|m: int| 0 <= m < heads.len() ==> {
@@ -937,7 +939,7 @@ pub(super) open spec fn edit_kept<M>(after: &Store<M>, before: &Store<M>, heads:
 
 /// Node `m`'s bucket `j` is as it was through an edit that gave node `e.0`'s bucket `e.1` the
 /// head `e.2`: the same bucket and head, right, stored, the same bytes and edges.
-pub(super) open spec fn kept_at<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, e: (int, int, Head), m: int, j: int) -> bool {
+pub(super) open spec fn kept_at<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, e: (int, int, Head), m: int, j: int) -> bool {
     &&& bucket_at(after, edit(heads, e.0, e.1, e.2), m, j) == bucket_at(before, heads, m, j)
     &&& edit(heads, e.0, e.1, e.2)[m][j] == heads[m][j]
     &&& bucket_at(before, heads, m, j).ok(after, m, width_at(labels, heads, m, j))
@@ -948,14 +950,14 @@ pub(super) open spec fn kept_at<M>(after: &Store<M>, before: &Store<M>, labels: 
 
 /// Every spot of bucket `b`, with values of `width` bytes, is one in `after` too, at the same
 /// edge.
-pub(super) open spec fn spots_kept<M>(after: &Store<M>, before: &Store<M>, b: Bucket, width: Width) -> bool {
+pub(super) open spec fn spots_kept<M: Memory>(after: &Store<M>, before: &Store<M>, b: Bucket, width: Width) -> bool {
     forall|s: Spot| #[trigger] b.spot_in(before, s, width)
         ==> b.spot_in(after, s, width) && b.edge_in(after, s, width) == b.edge_in(before, s, width)
 }
 
 /// When the edited bucket, node `edited.0`'s of key `edited.1`, is not node `keep.0`'s of key
 /// `keep.1`, the edit keeps that bucket, and spot `keep.2` in it, at the same edge.
-pub(super) open spec fn kept_spot<M>(
+pub(super) open spec fn kept_spot<M: Memory>(
     after: &Store<M>,
     before: &Store<M>,
     labels: &Labels,
@@ -976,7 +978,7 @@ pub(super) open spec fn kept_spot<M>(
 }
 
 /// An edit of node `n`'s bucket `i` where it was keeps every node's places and lists.
-proof fn lemma_edit_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket, r: Set<nat>)
+proof fn lemma_edit_kept<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket, r: Set<nat>)
     requires
         sound(before, labels, heads),
         is_at(heads, n, i),
@@ -1003,7 +1005,7 @@ proof fn lemma_edit_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
 }
 
 /// An edit of node `at.0`'s bucket `at.1` where it was keeps node `m`'s places and list.
-proof fn lemma_node_listed<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>, m: int)
+proof fn lemma_node_listed<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>, m: int)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -1032,7 +1034,7 @@ proof fn lemma_node_listed<M>(after: &Store<M>, before: &Store<M>, labels: &Labe
 
 /// An edit of node `at.0`'s bucket `at.1` where it was, within bytes it took or the graph did
 /// not own, keeps node `m`'s list, but for a listed head's own bytes, and so its places.
-proof fn lemma_list_frame<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>, m: int)
+proof fn lemma_list_frame<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>, m: int)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -1093,7 +1095,7 @@ proof fn lemma_list_frame<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 
 /// An edit of node `n`'s bucket `i` where it was keeps every other bucket: right, stored, the
 /// same bytes and edges.
-proof fn lemma_other_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int, int, int), b: Bucket, r: Set<nat>)
+proof fn lemma_other_kept<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int, int, int), b: Bucket, r: Set<nat>)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -1158,7 +1160,7 @@ proof fn lemma_other_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 
 /// An edit of node `at.0`'s bucket `at.1` keeps any other bucket's spot ([`kept_spot`]).
 #[verifier::spinoff_prover]
-pub(super) proof fn lemma_kept_spot<M>(
+pub(super) proof fn lemma_kept_spot<M: Memory>(
     after: &Store<M>,
     before: &Store<M>,
     labels: &Labels,
@@ -1198,7 +1200,7 @@ pub(super) proof fn lemma_kept_spot<M>(
 
 /// Editing node `n`'s bucket `i` where it was, within the bytes it takes, keeps the graph sound
 /// with the bucket's new head, and every other bucket as it was.
-pub(super) proof fn lemma_edit<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket)
+pub(super) proof fn lemma_edit<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket)
     requires
         sound(before, labels, heads),
         is_at(heads, n, i),
@@ -1226,14 +1228,14 @@ pub(super) proof fn lemma_edit<M>(after: &Store<M>, before: &Store<M>, labels: &
 }
 
 /// Every byte of `r` is one node `n`'s bucket `i` took, or one the graph did not own.
-pub(super) open spec fn grown_from<M>(before: &Store<M>, heads: Seq<Seq<Head>>, n: int, i: int, r: Set<nat>) -> bool {
+pub(super) open spec fn grown_from<M: Memory>(before: &Store<M>, heads: Seq<Seq<Head>>, n: int, i: int, r: Set<nat>) -> bool {
     forall|x: nat| #[trigger] r.contains(x) ==> set_at(before, heads, n, i).contains(x) || !before.owned().contains_key(x)
 }
 
 /// Changing node `n`'s bucket `i` where it was, within the bytes `r` that it took or the graph
 /// did not own, keeps the graph sound with the bucket's new head, and every other bucket as it
 /// was.
-pub(super) proof fn lemma_grow<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>)
+pub(super) proof fn lemma_grow<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -1298,7 +1300,7 @@ pub(super) proof fn lemma_grow<M>(after: &Store<M>, before: &Store<M>, labels: &
 }
 
 /// The halves after an edit of node `n`'s bucket `i`, the rest of the graph kept.
-proof fn lemma_edit_half<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket, d: Direction)
+proof fn lemma_edit_half<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, i: int, b: Bucket, d: Direction)
     requires
         is_at(heads, n, i),
         forall|m: int| 0 <= m < heads.len() ==> #[trigger] edit(heads, n, i, b.head_of())[m].len() == heads[m].len(),
@@ -1330,7 +1332,7 @@ proof fn lemma_edit_half<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
 }
 
 /// An edit of node `n`'s bucket `i`, the rest of the graph kept, leaves it sound.
-proof fn lemma_edit_sound<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>)
+proof fn lemma_edit_sound<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, r: Set<nat>)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -1404,7 +1406,7 @@ proof fn lemma_edit_sound<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 }
 
 /// The bytes a right bucket takes are the graph's.
-proof fn lemma_set_owned<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, j: int)
+proof fn lemma_set_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, j: int)
     requires
         sound(store, labels, heads),
         is_at(heads, m, j),
@@ -1416,7 +1418,7 @@ proof fn lemma_set_owned<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<He
 }
 
 /// The bytes of a node's list are the graph's.
-proof fn lemma_listed_owned<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, x: int)
+proof fn lemma_listed_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, x: int)
     requires
         sound(store, labels, heads),
         0 <= m < heads.len(),
@@ -1429,7 +1431,7 @@ proof fn lemma_listed_owned<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq
 }
 
 /// Node `m` is right after an edit of node `n`'s bucket `i`, the rest of the graph kept.
-proof fn lemma_node_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int, int), b: Bucket, r: Set<nat>)
+proof fn lemma_node_kept<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int, int), b: Bucket, r: Set<nat>)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -1527,13 +1529,13 @@ pub(super) open spec fn key_at(heads: Seq<Seq<Head>>, n: int, key: Key) -> int {
 }
 
 /// The bucket of `key` at node `n` holds `e`.
-pub(super) open spec fn holds_at<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, e: (u32, Seq<u8>)) -> bool {
+pub(super) open spec fn holds_at<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, e: (u32, Seq<u8>)) -> bool {
     &&& has_key(heads, n, key)
     &&& bucket_at(store, heads, n, key_at(heads, n, key)).edges_in(store, width_at(labels, heads, n, key_at(heads, n, key))).contains(e)
 }
 
 /// A node's bucket of a key is the one of that key.
-pub(super) proof fn lemma_key_at<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, j: int)
+pub(super) proof fn lemma_key_at<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, j: int)
     requires
         sound(store, labels, heads),
         is_at(heads, n, j),
@@ -1556,7 +1558,7 @@ pub(super) proof fn lemma_key_at<M>(store: &Store<M>, labels: &Labels, heads: Se
 
 /// An edge is in the half of a direction when the bucket of its key at its end of that direction
 /// holds it.
-pub(super) proof fn lemma_half_has<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, e: (u32, Seq<u8>))
+pub(super) proof fn lemma_half_has<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, e: (u32, Seq<u8>))
     requires
         sound(store, labels, heads),
         0 <= n <= u32::MAX,
@@ -1596,7 +1598,7 @@ pub(super) proof fn lemma_half_has<M>(store: &Store<M>, labels: &Labels, heads: 
 
 /// An edge of a whole graph's half of direction `d` (`Out` or `Undirected`) is in the bucket
 /// of its label in `d` at its first end, and in the one the other way at its other end.
-pub(super) proof fn lemma_edge_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
+pub(super) proof fn lemma_edge_in<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
     requires
         whole(store, labels, heads),
         d != Direction::Incoming,
@@ -1621,7 +1623,7 @@ pub(super) proof fn lemma_edge_in<M>(store: &Store<M>, labels: &Labels, heads: S
 
 /// The out-bucket of an edge's label at its source holds it if and only if the in-bucket at its
 /// target does, in a sound graph whose halves hold the same edges: when it is one of its edges.
-pub(super) proof fn lemma_edge<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
+pub(super) proof fn lemma_edge<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge)
     requires
         sound(store, labels, heads),
         half(store, labels, heads, Direction::Outgoing) == half(store, labels, heads, Direction::Incoming),
@@ -1642,13 +1644,13 @@ pub(super) proof fn lemma_edge<M>(store: &Store<M>, labels: &Labels, heads: Seq<
 /// `b` is the bucket where an edge from `s` to `t` of a label would be, and `other` the node to
 /// look for there: the out-bucket of key `out` at `s` and `t`, or the in-bucket of key `into`
 /// at `t` and `s`.
-pub(super) open spec fn on_side<M>(store: &Store<M>, heads: Seq<Seq<Head>>, ends: (int, int), keys: (Key, Key), b: Bucket, other: int) -> bool {
+pub(super) open spec fn on_side<M: Memory>(store: &Store<M>, heads: Seq<Seq<Head>>, ends: (int, int), keys: (Key, Key), b: Bucket, other: int) -> bool {
     ||| has_key(heads, ends.0, keys.0) && b == bucket_at(store, heads, ends.0, key_at(heads, ends.0, keys.0)) && other == ends.1
     ||| has_key(heads, ends.1, keys.1) && b == bucket_at(store, heads, ends.1, key_at(heads, ends.1, keys.1)) && other == ends.0
 }
 
 /// Every half but that of direction `d` is the same after as before.
-pub(super) open spec fn rest_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, ha: Seq<Seq<Head>>, hb: Seq<Seq<Head>>, d: Direction) -> bool {
+pub(super) open spec fn rest_kept<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, ha: Seq<Seq<Head>>, hb: Seq<Seq<Head>>, d: Direction) -> bool {
     forall|o: Direction| o != d ==> #[trigger] half(after, labels, ha, o) == half(before, labels, hb, o)
 }
 
@@ -1689,7 +1691,7 @@ pub(super) open spec fn reswapped(m: Multiset<Edge>, x: Edge, y: Option<Edge>) -
 
 /// Changing an undirected edge at both of its ends, to one of the same ends or to none, keeps
 /// the undirected edges right.
-pub(super) proof fn lemma_reswapped<M>(after: &Store<M>, before: &Store<M>, m: Multiset<Edge>, x: Edge, y: Option<Edge>)
+pub(super) proof fn lemma_reswapped<M: Memory>(after: &Store<M>, before: &Store<M>, m: Multiset<Edge>, x: Edge, y: Option<Edge>)
     requires
         undirected_ok(before, m),
         m.count(x) > 0,
@@ -1811,7 +1813,7 @@ proof fn lemma_add_same(a: Multiset<Edge>, b: Multiset<Edge>, c: Multiset<Edge>)
 
 /// An edit of node `n`'s bucket `i` that took one `e` out of its edges and put `f`, if any, in
 /// keeps the graph sound and changes the half of its direction by as much, the other not.
-pub(super) proof fn lemma_edit_edges<M>(
+pub(super) proof fn lemma_edit_edges<M: Memory>(
     after: &Store<M>,
     before: &Store<M>,
     labels: &Labels,
@@ -1872,7 +1874,7 @@ pub(super) proof fn lemma_edit_edges<M>(
 }
 
 /// Node `m`'s bucket `j` has room in `after`, as `hs`'s, exactly when it had in `before`.
-pub(super) open spec fn roomy_kept<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, m: int, j: int) -> bool {
+pub(super) open spec fn roomy_kept<M: Memory>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, m: int, j: int) -> bool {
     bucket_at(after, hs, m, j).roomy_in(after) == bucket_at(before, heads, m, j).roomy_in(before)
 }
 
@@ -1899,19 +1901,19 @@ pub(super) open spec fn moved_to(hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, at: 
 
 /// Node `at.0`'s bucket `at.1` of `heads`, at `before`, as bucket `i` of `hs`, at `after`, has
 /// room as it had.
-pub(super) open spec fn roomy_moved<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, at: (int, int), i: int) -> bool {
+pub(super) open spec fn roomy_moved<M: Memory>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, at: (int, int), i: int) -> bool {
     bucket_at(after, hs, at.0, i).roomy_in(after) == bucket_at(before, heads, at.0, at.1).roomy_in(before)
 }
 
 /// The heads `hs` after an insert of `key` at node `n` are `heads`: the same but for node `n`,
 /// whose buckets keep their keys, with one more of `key` at most, and every bucket but `n`'s of
 /// `key` has room as it had.
-pub(super) open spec fn stays<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, n: int, key: Key) -> bool {
+pub(super) open spec fn stays<M: Memory>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, n: int, key: Key) -> bool {
     exists|p: int| #[trigger] stays_at(after, before, hs, heads, n, key, p)
 }
 
 /// [`stays`], with the bucket of `key`, if one was put, at node `n`'s place `p`.
-pub(super) open spec fn stays_at<M>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, n: int, key: Key, p: int) -> bool {
+pub(super) open spec fn stays_at<M: Memory>(after: &Store<M>, before: &Store<M>, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, n: int, key: Key, p: int) -> bool {
     &&& hs.len() == heads.len()
     &&& 0 <= n < heads.len()
     &&& forall|m: int| 0 <= m < heads.len() && m != n ==> #[trigger] hs[m] == heads[m]
@@ -1926,7 +1928,7 @@ pub(super) open spec fn stays_at<M>(after: &Store<M>, before: &Store<M>, hs: Seq
 
 /// After an insert of `keys.0` at node `n`, node `m` has a bucket of `keys.1` when it had, with
 /// room as it had, the same one when `m` is another node.
-pub(super) proof fn lemma_next_half<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, hs: (Seq<Seq<Head>>, Seq<Seq<Head>>), n: int, keys: (Key, Key), m: int)
+pub(super) proof fn lemma_next_half<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, hs: (Seq<Seq<Head>>, Seq<Seq<Head>>), n: int, keys: (Key, Key), m: int)
     requires
         sound(before, labels, hs.1),
         sound(after, labels, hs.0),
@@ -1977,7 +1979,7 @@ pub(super) proof fn lemma_next_half<M>(after: &Store<M>, before: &Store<M>, labe
 /// An insert of `key` at node `n`, then a step that leaves the graph as it was and adds no
 /// bucket, is the insert: every bucket stays, the other directions' edges are as they were and
 /// so are the marks.
-pub(super) proof fn lemma_put_then_kept<M>(
+pub(super) proof fn lemma_put_then_kept<M: Memory>(
     stores: (&Store<M>, &Store<M>, &Store<M>),
     hs: (Seq<Seq<Head>>, Seq<Seq<Head>>, Seq<Seq<Head>>),
     labels: &Labels,
@@ -2013,7 +2015,7 @@ pub(super) proof fn lemma_put_then_kept<M>(
 }
 
 /// Two steps that each [`stays`], the second adding no bucket, [`stays`].
-pub(super) proof fn lemma_stays_then<M>(
+pub(super) proof fn lemma_stays_then<M: Memory>(
     stores: (&Store<M>, &Store<M>, &Store<M>),
     hs: (Seq<Seq<Head>>, Seq<Seq<Head>>, Seq<Seq<Head>>),
     n: int,
@@ -2059,7 +2061,7 @@ pub(super) proof fn lemma_stays_then<M>(
 }
 
 /// What regrowing node `n`'s bucket `i` keeps, as [`stays`] says.
-proof fn lemma_took_stays<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket)
+proof fn lemma_took_stays<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -2148,7 +2150,7 @@ pub(super) proof fn lemma_edit_keys(labels: &Labels, heads: Seq<Seq<Head>>, n: i
 
 /// What regrowing node `n`'s bucket `i` into `b` keeps: the graph sound, `b` there with its key,
 /// the other buckets as they were, the records and the other nodes' places and marks.
-pub(super) open spec fn regrown_at<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket) -> bool {
+pub(super) open spec fn regrown_at<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket) -> bool {
     &&& sound(after, labels, edit(heads, at.0, at.1, b.head_of()))
     &&& bucket_at(after, edit(heads, at.0, at.1, b.head_of()), at.0, at.1) == b
     &&& edit(heads, at.0, at.1, b.head_of())[at.0][at.1].spec_key() == heads[at.0][at.1].spec_key()
@@ -2171,7 +2173,7 @@ pub(super) open spec fn regrown_at<M>(after: &Store<M>, before: &Store<M>, label
 
 /// Inserting `e` into node `n`'s bucket `i` keeps the graph sound and puts its edge into the
 /// half of the bucket's direction, the other half kept.
-pub(super) proof fn lemma_took<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, e: (u32, Seq<u8>))
+pub(super) proof fn lemma_took<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, e: (u32, Seq<u8>))
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -2204,7 +2206,7 @@ pub(super) proof fn lemma_took<M>(after: &Store<M>, before: &Store<M>, labels: &
 
 /// A bucket regrown where it was keeps every head's label used and the half of the other
 /// direction.
-pub(super) proof fn lemma_regrown_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket)
+pub(super) proof fn lemma_regrown_kept<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket)
     requires
         regrown_at(after, before, labels, heads, at, b),
         is_at(heads, at.0, at.1),
@@ -2223,7 +2225,7 @@ pub(super) proof fn lemma_regrown_kept<M>(after: &Store<M>, before: &Store<M>, l
 
 /// Filling node `n`'s bucket `i` with `run` keeps the graph sound and puts their edges into the
 /// half of the bucket's direction, the other half kept.
-pub(super) proof fn lemma_took_all<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, run: Seq<(u32, Seq<u8>)>)
+pub(super) proof fn lemma_took_all<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, run: Seq<(u32, Seq<u8>)>)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -2245,7 +2247,7 @@ pub(super) proof fn lemma_took_all<M>(after: &Store<M>, before: &Store<M>, label
 /// Regrowing node `n`'s bucket `i` by `more` keeps the graph sound and puts their edges into
 /// the half of the bucket's direction, the other half kept.
 #[verifier::spinoff_prover]
-proof fn lemma_grown_by<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, more: Seq<(u32, Seq<u8>)>)
+proof fn lemma_grown_by<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, at: (int, int), b: Bucket, more: Seq<(u32, Seq<u8>)>)
     requires
         sound(before, labels, heads),
         is_at(heads, at.0, at.1),
@@ -2301,7 +2303,7 @@ proof fn lemma_grown_by<M>(after: &Store<M>, before: &Store<M>, labels: &Labels,
 }
 
 /// A store that keeps the graph's bytes and the node records holds the same graph.
-pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
+pub(super) proof fn lemma_store_kept<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
     requires
         sound(before, labels, heads),
         after.wf(),
@@ -2405,7 +2407,7 @@ pub(super) proof fn lemma_store_kept<M>(after: &Store<M>, before: &Store<M>, lab
 }
 
 /// After a label is marked used, the buckets are as they were and their labels still used.
-pub(super) proof fn lemma_label_used<M>(store: &Store<M>, after: &Labels, before: &Labels, heads: Seq<Seq<Head>>, label: Label)
+pub(super) proof fn lemma_label_used<M: Memory>(store: &Store<M>, after: &Labels, before: &Labels, heads: Seq<Seq<Head>>, label: Label)
     requires
         sound(store, before, heads),
         labeled(before, heads),
@@ -2426,7 +2428,7 @@ pub(super) proof fn lemma_label_used<M>(store: &Store<M>, after: &Labels, before
 }
 
 /// A label table that gives every label the width it did holds the same graph.
-pub(super) proof fn lemma_labels_kept<M>(store: &Store<M>, after: &Labels, before: &Labels, heads: Seq<Seq<Head>>)
+pub(super) proof fn lemma_labels_kept<M: Memory>(store: &Store<M>, after: &Labels, before: &Labels, heads: Seq<Seq<Head>>)
     requires
         sound(store, before, heads),
         forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] width_at(after, heads, m, j) == width_at(before, heads, m, j),
@@ -2465,7 +2467,7 @@ pub(super) proof fn lemma_labels_kept<M>(store: &Store<M>, after: &Labels, befor
 
 /// A whole graph stays whole, with the same edges, over a store with only its label area written
 /// and pages held aside taken, and a label table giving every label the width and use it gave.
-pub(super) proof fn lemma_relabeled<M>(after: (&Store<M>, &Labels), before: (&Store<M>, &Labels), heads: Seq<Seq<Head>>)
+pub(super) proof fn lemma_relabeled<M: Memory>(after: (&Store<M>, &Labels), before: (&Store<M>, &Labels), heads: Seq<Seq<Head>>)
     requires
         whole(before.0, before.1, heads),
         area_grown(after.0, before.0),
@@ -2493,7 +2495,7 @@ pub(super) proof fn lemma_relabeled<M>(after: (&Store<M>, &Labels), before: (&St
 }
 
 /// A store whose nodes and records are as they were holds the same graph, labels and index.
-pub(super) proof fn lemma_store_unchanged<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, spills: Map<int, Span>, postings: &Postings)
+pub(super) proof fn lemma_store_unchanged<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, spills: Map<int, Span>, postings: &Postings)
     requires
         whole(before, labels, heads),
         labels_rise(before, spills),
@@ -2525,7 +2527,7 @@ pub(super) proof fn lemma_store_unchanged<M>(after: &Store<M>, before: &Store<M>
 
 /// A store with a node more, whose record names no heads, and the rest kept, holds the graph
 /// with that node, without edges.
-pub(super) proof fn lemma_node_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
+pub(super) proof fn lemma_node_added<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
     requires
         sound(before, labels, heads),
         after.wf(),
@@ -2568,7 +2570,7 @@ proof fn lemma_rows_empty(f: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(
 
 /// A store with `n` nodes more, whose records name no heads, and the rest kept, holds the graph
 /// with those nodes, without edges.
-pub(super) proof fn lemma_nodes_added<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: nat)
+pub(super) proof fn lemma_nodes_added<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: nat)
     requires
         sound(before, labels, heads),
         after.wf(),
@@ -2672,7 +2674,7 @@ pub(super) proof fn lemma_nodes_added<M>(after: &Store<M>, before: &Store<M>, la
 /// What node `m`'s bucket `j` of `heads`, at `before`, is as bucket `i` of `hs`, at `after`: of
 /// the same key and width, right, taking the same bytes, holding the same edges, with room as it
 /// had.
-pub(super) open spec fn carried<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, m: int, j: int, i: int) -> bool {
+pub(super) open spec fn carried<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, hs: Seq<Seq<Head>>, heads: Seq<Seq<Head>>, m: int, j: int, i: int) -> bool {
     &&& hs[m][i].spec_key() == heads[m][j].spec_key()
     &&& width_at(labels, hs, m, i) == width_at(labels, heads, m, j)
     &&& bucket_at(after, hs, m, i).ok(after, m, width_at(labels, heads, m, j))
@@ -2684,7 +2686,7 @@ pub(super) open spec fn carried<M>(after: &Store<M>, before: &Store<M>, labels: 
 }
 
 /// A tidy node's place `j` is one a head sits at.
-proof fn lemma_sits<M>(store: &Store<M>, labels: &Labels, hn: Seq<Head>, n: int, j: int)
+proof fn lemma_sits<M: Memory>(store: &Store<M>, labels: &Labels, hn: Seq<Head>, n: int, j: int)
     requires
         store.wf(),
         tidy(store, labels, n, hn),
@@ -2712,7 +2714,7 @@ proof fn lemma_sits<M>(store: &Store<M>, labels: &Labels, hn: Seq<Head>, n: int,
 
 /// A node other than the one whose list changed, within that list or bytes the graph did not
 /// own, keeps its places, its list and the list right.
-proof fn lemma_list_apart<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, m: int)
+proof fn lemma_list_apart<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, m: int)
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
@@ -2752,7 +2754,7 @@ proof fn lemma_list_apart<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 }
 
 /// A bucket of a node other than the one that made a bucket is carried as it was.
-proof fn lemma_made_other<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, at: (int, int))
+proof fn lemma_made_other<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, at: (int, int))
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
@@ -2795,7 +2797,7 @@ proof fn lemma_made_other<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 }
 
 /// A bucket of the node that made a bucket, moved to the place it has now, is carried as it was.
-proof fn lemma_made_moved<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, at: (int, int))
+proof fn lemma_made_moved<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, at: (int, int))
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
@@ -2843,7 +2845,7 @@ proof fn lemma_made_moved<M>(after: &Store<M>, before: &Store<M>, labels: &Label
 }
 
 /// The bucket a node made, inline, is right, holds its head's edges, takes no bytes and has room.
-proof fn lemma_made_new<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, put: (Seq<Head>, int))
+proof fn lemma_made_new<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, put: (Seq<Head>, int))
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
@@ -2877,7 +2879,7 @@ proof fn lemma_made_new<M>(after: &Store<M>, before: &Store<M>, labels: &Labels,
 
 /// A store where node `n` made the empty bucket `b`, its heads now `put.0` with `b`'s at
 /// `put.1`, holds the graph with that bucket, every other carried as it was, and the same edges.
-pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, put: (Seq<Head>, int))
+pub(super) proof fn lemma_made<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, b: Bucket, put: (Seq<Head>, int))
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
@@ -3101,7 +3103,7 @@ pub(super) proof fn lemma_made<M>(after: &Store<M>, before: &Store<M>, labels: &
 }
 
 /// A node other than the one that made a bucket is right as it was.
-proof fn lemma_made_node<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, m: int)
+proof fn lemma_made_node<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, later: Seq<Head>, m: int)
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
@@ -3143,7 +3145,7 @@ proof fn lemma_made_node<M>(after: &Store<M>, before: &Store<M>, labels: &Labels
 }
 
 /// The halves are as they were once a node made an empty bucket, every other carried.
-proof fn lemma_made_halves<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, put: (Seq<Head>, int), d: Direction)
+proof fn lemma_made_halves<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, put: (Seq<Head>, int), d: Direction)
     requires
         0 <= n < heads.len(),
         put.0.len() == heads[n].len() + 1,
@@ -3247,7 +3249,7 @@ proof fn lemma_rows_lens(f: spec_fn(int, int) -> Multiset<Edge>, a: spec_fn(int)
 
 /// A store that keeps every node's record keeps the graph, the records `ends` read, and the
 /// buckets of `keys` with their room.
-pub(super) proof fn lemma_ends_kept<M>(
+pub(super) proof fn lemma_ends_kept<M: Memory>(
     stores: (&Store<M>, &Store<M>),
     labels: &Labels,
     heads: Seq<Seq<Head>>,

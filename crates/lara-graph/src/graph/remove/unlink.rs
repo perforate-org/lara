@@ -38,7 +38,7 @@ verus! {
 broadcast use crate::bucket::lemma_fitted;
 
 /// `at`, if any, is node `n`'s bucket of `key` and a spot in it.
-pub(in crate::graph) open spec fn near_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, at: Near) -> bool {
+pub(in crate::graph) open spec fn near_in<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, at: Near) -> bool {
     at matches Some(p) ==> {
         &&& has_key(heads, n, key)
         &&& p.0 == bucket_at(store, heads, n, key_at(heads, n, key))
@@ -47,7 +47,7 @@ pub(in crate::graph) open spec fn near_in<M>(store: &Store<M>, labels: &Labels, 
 }
 
 /// `at`, if any, is its node's bucket of `key` and a spot in it.
-pub(in crate::graph) open spec fn far_in<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, key: Key, at: Far) -> bool {
+pub(in crate::graph) open spec fn far_in<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, key: Key, at: Far) -> bool {
     at matches Some(p) ==> near_in(store, labels, heads, p.0.number() as int, key, Some((p.1, p.2)))
 }
 

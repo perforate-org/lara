@@ -8,7 +8,7 @@ use crate::neighbors::at_node;
 verus! {
 
 /// The terms a half sums: node `n`'s bucket `i`'s edges if its direction is `d`.
-pub(in crate::graph) open spec fn terms<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction) -> spec_fn(int, int) -> Multiset<Edge> {
+pub(in crate::graph) open spec fn terms<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction) -> spec_fn(int, int) -> Multiset<Edge> {
     |n: int, i: int| half_at(store, labels, heads, d, n, i)
 }
 
@@ -18,7 +18,7 @@ pub(in crate::graph) open spec fn widths(heads: Seq<Seq<Head>>) -> spec_fn(int) 
 }
 
 /// A half is the rows of its terms.
-pub(in crate::graph) proof fn lemma_half_rows<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction)
+pub(in crate::graph) proof fn lemma_half_rows<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction)
     ensures
         half(store, labels, heads, d) == rows(terms(store, labels, heads, d), widths(heads), heads.len() as int),
 {
@@ -120,7 +120,7 @@ proof fn lemma_rows_only(f: spec_fn(int, int) -> Multiset<Edge>, lens: spec_fn(i
 
 /// The half of a key's direction holds the edge a bucket of that key at node `n` would hold
 /// as `e` as often as the bucket does: not at all without one.
-pub(in crate::graph) proof fn lemma_half_count<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, e: (u32, Seq<u8>))
+pub(in crate::graph) proof fn lemma_half_count<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, key: Key, e: (u32, Seq<u8>))
     requires
         sound(store, labels, heads),
         0 <= n <= u32::MAX,
@@ -165,7 +165,7 @@ pub(in crate::graph) proof fn lemma_half_count<M>(store: &Store<M>, labels: &Lab
 /// An edge of direction `d` (`Out` or `Undirected`) is in its half as often as the bucket of its
 /// label in `d` at its first end would hold it, and as the one the other way at its other end
 /// would.
-pub(in crate::graph) proof fn lemma_key_count<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
+pub(in crate::graph) proof fn lemma_key_count<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, x: Edge, d: Direction)
     requires
         whole(store, labels, heads),
         d != Direction::Incoming,

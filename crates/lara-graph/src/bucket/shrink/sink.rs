@@ -203,7 +203,7 @@ broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
 impl Bucket {
     /// A hub bucket in a store that kept the graph's bytes and records took no edges from it.
-    proof fn lemma_sink_kept<M>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
+    proof fn lemma_sink_kept<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
         requires
             after.wf(),
             bucket_ok(before, node, self, width),

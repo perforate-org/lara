@@ -377,7 +377,7 @@ pub(super) fn lent<M: Memory>(
 verus! {
 
 /// An array whose head says it holds `count` edges holds that many.
-pub(crate) proof fn lemma_array_count<M>(store: &Store<M>, node: int, width: Width, bucket: Bucket, at: u64, count: u16)
+pub(crate) proof fn lemma_array_count<M: Memory>(store: &Store<M>, node: int, width: Width, bucket: Bucket, at: u64, count: u16)
     requires
         store.wf(),
         bucket.ok(store, node, width),
@@ -390,7 +390,7 @@ pub(crate) proof fn lemma_array_count<M>(store: &Store<M>, node: int, width: Wid
 }
 
 /// An array's targets are the run its head names, which fits in a page the graph owns.
-proof fn lemma_array_spot<M>(store: &Store<M>, node: int, bucket: Bucket, width: Width)
+proof fn lemma_array_spot<M: Memory>(store: &Store<M>, node: int, bucket: Bucket, width: Width)
     requires
         store.wf(),
         bucket.ok(store, node, width),

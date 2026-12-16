@@ -108,7 +108,7 @@ proof fn lemma_other(a: Map<int, Span>, b: Map<int, Span>, n: int, m: int)
 }
 
 /// Spills that differ only at node `n` hold every other node's labels alike.
-proof fn lemma_others<M>(store: &Store<M>, a: Map<int, Span>, b: Map<int, Span>, n: int)
+proof fn lemma_others<M: Memory>(store: &Store<M>, a: Map<int, Span>, b: Map<int, Span>, n: int)
     requires
         a.remove(n) == b.remove(n),
     ensures

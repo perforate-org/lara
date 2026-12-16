@@ -165,7 +165,7 @@ pub tracked struct Kept<M> {
     tracked values: (Map<int, Span>, Map<int, Span>),
 }
 
-impl<M> Kept<M> {
+impl<M: Memory> Kept<M> {
     /// The graph saved it when it gave back `memory`, which holds what it held then.
     pub closed spec fn holds(self, memory: &M) -> bool {
         &&& self.saved.holds(view(memory))

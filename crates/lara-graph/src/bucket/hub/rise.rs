@@ -22,7 +22,7 @@ verus! {
 
 /// Whether inserting into the hub `head` names first moves its directory up ([`rise`]): it is
 /// a nook or an extent, and full.
-pub(in crate::bucket) open spec fn rises<M>(store: &Store<M>, head: Head) -> bool {
+pub(in crate::bucket) open spec fn rises<M: Memory>(store: &Store<M>, head: Head) -> bool {
     head.tier matches Tier::Hub { directory, .. } && {
         &&& directory % PAGE != 0
         &&& count_of(word_of(store, directory as int)) == dir_max(directory as int)
@@ -31,7 +31,7 @@ pub(in crate::bucket) open spec fn rises<M>(store: &Store<M>, head: Head) -> boo
 
 /// `mid` is `before` with the page or extent of the directory at `d`, which `before` held none
 /// of, taken for the graph and written: every byte `before` holds is as it was.
-pub(in crate::bucket) open spec fn fresh_dir<M>(mid: &Store<M>, before: &Store<M>, d: int) -> bool {
+pub(in crate::bucket) open spec fn fresh_dir<M: Memory>(mid: &Store<M>, before: &Store<M>, d: int) -> bool {
     &&& page_ok(mid, d) || extent_ok(mid, d)
     &&& forall|a: nat| #[trigger] mid.owned().contains_key(a) ==> before.owned().contains_key(a) || page_start(d) <= a < page_end(d)
     &&& forall|a: nat| page_start(d) <= a < page_end(d) ==> !#[trigger] before.owned().contains_key(a)
@@ -41,7 +41,7 @@ pub(in crate::bucket) open spec fn fresh_dir<M>(mid: &Store<M>, before: &Store<M
 /// `after` holds the graph's bytes `before` holds outside the hub under `tops.1` as they were;
 /// any it has that `before` did not are the hub's under `tops.0`, whose bytes are the other's
 /// or ones `before` did not hold.
-pub(in crate::bucket) open spec fn risen<M>(after: &Store<M>, before: &Store<M>, tops: (int, int)) -> bool {
+pub(in crate::bucket) open spec fn risen<M: Memory>(after: &Store<M>, before: &Store<M>, tops: (int, int)) -> bool {
     let was = pages_set(hub_pages(before, tops.1));
     let now = pages_set(hub_pages(after, tops.0));
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !was.contains(a)
@@ -57,7 +57,7 @@ pub(in crate::bucket) open spec fn vacated(d: int) -> Set<nat> {
 
 /// A path to a leaf of a right hub whose directory or top is not a page of its own leads
 /// through the top, its lone directory.
-pub(super) proof fn lemma_small_path<M>(store: &Store<M>, hub: (int, int, int), path: Path)
+pub(super) proof fn lemma_small_path<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
@@ -82,7 +82,7 @@ pub(super) proof fn lemma_small_path<M>(store: &Store<M>, hub: (int, int, int), 
 /// A hub [`risen`] from the one under `tops.1` to the one under `tops.0` changed only the bytes
 /// of the pages it had or has, none of them a head's at `place`, and has only bytes of its own or
 /// ones `before` did not hold.
-pub(in crate::bucket) proof fn lemma_risen_place<M>(after: &Store<M>, before: &Store<M>, tops: (int, int), place: Place)
+pub(in crate::bucket) proof fn lemma_risen_place<M: Memory>(after: &Store<M>, before: &Store<M>, tops: (int, int), place: Place)
     requires
         risen(after, before, tops),
         place_held(before, place),
@@ -120,7 +120,7 @@ pub(in crate::bucket) proof fn lemma_risen_place<M>(after: &Store<M>, before: &S
 }
 
 /// A hub that did not move is [`risen`] to itself.
-pub(in crate::bucket) proof fn lemma_risen_same<M>(store: &Store<M>, top: int)
+pub(in crate::bucket) proof fn lemma_risen_same<M: Memory>(store: &Store<M>, top: int)
     ensures
         risen(store, store, (top, top)),
 {
@@ -129,7 +129,7 @@ pub(in crate::bucket) proof fn lemma_risen_same<M>(store: &Store<M>, top: int)
 /// A hub [`risen`] from the one under `tops.0` to the one under `tops.1`, then grown to the one
 /// under `tops.2`, changed only the bytes of the pages it had or has, none of them a head's at
 /// `place`, and has only bytes of its own or ones `before` did not hold.
-pub(in crate::bucket) proof fn lemma_risen_grown<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), place: Place)
+pub(in crate::bucket) proof fn lemma_risen_grown<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), place: Place)
     requires
         0 <= tops.0,
         0 <= tops.1,
@@ -192,7 +192,7 @@ pub(in crate::bucket) proof fn lemma_risen_grown<M>(after: &Store<M>, mid: &Stor
 }
 
 /// A fresh page is a fresh directory's.
-pub(super) proof fn lemma_fresh_page_dir<M>(mid: &Store<M>, before: &Store<M>, d: int)
+pub(super) proof fn lemma_fresh_page_dir<M: Memory>(mid: &Store<M>, before: &Store<M>, d: int)
     requires
         fresh_page(mid, before, d),
     ensures
@@ -202,7 +202,7 @@ pub(super) proof fn lemma_fresh_page_dir<M>(mid: &Store<M>, before: &Store<M>, d
 }
 
 /// A hub page `before` held is kept in `mid` by [`fresh_dir`].
-pub(super) proof fn lemma_fresh_dir_kept<M>(mid: &Store<M>, before: &Store<M>, d: int, p: int)
+pub(super) proof fn lemma_fresh_dir_kept<M: Memory>(mid: &Store<M>, before: &Store<M>, d: int, p: int)
     requires
         fresh_dir(mid, before, d),
         hub_page_ok(before, p),
@@ -223,7 +223,7 @@ pub(super) proof fn lemma_fresh_dir_kept<M>(mid: &Store<M>, before: &Store<M>, d
 }
 
 /// A fresh directory written only in its page or extent is still fresh.
-pub(super) proof fn lemma_fresh_dir_written<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, d: int)
+pub(super) proof fn lemma_fresh_dir_written<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, d: int)
     requires
         fresh_dir(mid, before, d),
         only_page(after, mid, d),
@@ -252,7 +252,7 @@ pub(super) proof fn lemma_fresh_dir_written<M>(after: &Store<M>, mid: &Store<M>,
 }
 
 /// The body of a hub page `before` holds and that of a fresh directory are apart.
-pub(super) proof fn lemma_fresh_dir_apart<M>(before: &Store<M>, p: int, d: int)
+pub(super) proof fn lemma_fresh_dir_apart<M: Memory>(before: &Store<M>, p: int, d: int)
     requires
         hub_page_ok(before, p),
         forall|a: nat| page_start(d) <= a < page_end(d) ==> !#[trigger] before.owned().contains_key(a),
@@ -280,7 +280,7 @@ pub(super) proof fn lemma_fresh_dir_apart<M>(before: &Store<M>, p: int, d: int)
 
 /// The bytes from `lo` to `hi`, none of which `before` holds, share none with a page it holds
 /// whole.
-pub(super) proof fn lemma_fresh_off_page<M>(before: &Store<M>, lo: int, hi: int, leaf: int)
+pub(super) proof fn lemma_fresh_off_page<M: Memory>(before: &Store<M>, lo: int, hi: int, leaf: int)
     requires
         0 <= lo < hi,
         0 <= leaf,
@@ -449,7 +449,7 @@ verus! {
 /// A leaf page of the hub [`lemma_risen`] moves is kept, an aligned page, off the fresh
 /// directory and not it.
 #[verifier::spinoff_prover]
-proof fn lemma_risen_leaf<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), to: int, gone: Set<nat>, i: int)
+proof fn lemma_risen_leaf<M: Memory>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), to: int, gone: Set<nat>, i: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         level_of(word_of(before, hub.0)) == 0,
@@ -515,7 +515,7 @@ proof fn lemma_risen_leaf<M>(after: &Store<M>, copied: &Store<M>, before: &Store
 /// extent at `to` (`copied`), the extent it leaves given back (`after`): the hub under `to` is
 /// right, with the same leaves and edges, and [`risen`].
 #[verifier::rlimit(60)]
-pub(super) proof fn lemma_risen<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), to: int, gone: Set<nat>)
+pub(super) proof fn lemma_risen<M: Memory>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, hub: (int, int, int), to: int, gone: Set<nat>)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         level_of(word_of(before, hub.0)) == 0,

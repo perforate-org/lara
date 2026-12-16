@@ -105,7 +105,7 @@ verus! {
 broadcast use {lemma_aligned_end, crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
 /// The one entry of a hub's top that is a root or a top over roots is readable.
-proof fn lemma_lower_entry<M>(store: &Store<M>, hub: (int, int, int))
+proof fn lemma_lower_entry<M: Memory>(store: &Store<M>, hub: (int, int, int))
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         level_of(word_of(store, hub.0)) >= 1,
@@ -128,7 +128,7 @@ proof fn lemma_lower_entry<M>(store: &Store<M>, hub: (int, int, int))
 /// A right hub whose top is a root or a top over roots listing one page, with the top given back
 /// (`after`), is a right hub under that page, holding the same edges and every page but the top.
 #[verifier::rlimit(60)]
-pub(super) proof fn lemma_lowered<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), below: int)
+pub(super) proof fn lemma_lowered<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), below: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         level_of(word_of(before, hub.0)) >= 1,
@@ -260,7 +260,7 @@ pub(super) proof fn lemma_lowered<M>(after: &Store<M>, before: &Store<M>, hub: (
 /// as they were: only the hub's old pages changed, none of them at the place, and the hub's
 /// pages now are among them.
 #[verifier::rlimit(40)]
-proof fn lemma_lower_place<M>(mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), at: ((int, int, int), int, Width))
+proof fn lemma_lower_place<M: Memory>(mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), at: ((int, int, int), int, Width))
     requires
         bucket_ok(before, node, bs.0, at.2),
         at.0.2 == at.2.size(),
@@ -325,7 +325,7 @@ proof fn lemma_lower_place<M>(mid: &Store<M>, before: &Store<M>, node: int, bs: 
 
 /// The bucket a lowered or sunk hub's head was saved for took no edges: its pages are its old
 /// ones or ones the store did not hold.
-pub(in crate::bucket) proof fn lemma_lower_took<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width)
+pub(in crate::bucket) proof fn lemma_lower_took<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket), width: Width)
     requires
         bucket_ok(before, node, bs.1, width),
         bs.0.place_of() == bs.1.place_of(),

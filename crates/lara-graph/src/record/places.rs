@@ -10,7 +10,8 @@ broadcast use crate::bucket::lemma_fitted;
 
 /// A node's head `i` rewritten at its place by `b`, of the same key, fitting there and laid out
 /// for its label's width: the node stays tidy with only that head changed.
-pub(crate) proof fn lemma_saved<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, b: Bucket)
+#[verifier::spinoff_prover]
+pub(crate) proof fn lemma_saved<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, b: Bucket)
     requires
         tidy(before, labels, node, heads),
         0 <= i < heads.len(),
@@ -133,7 +134,7 @@ pub(crate) proof fn lemma_saved<M>(after: &Store<M>, before: &Store<M>, labels: 
 
 /// [`lemma_saved`] for a head of a packed list: the list's front, all its record and places
 /// read, stays, and every other head with it.
-pub(super) proof fn lemma_saved_packed<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, b: Bucket, bytes: Seq<u8>)
+pub(super) proof fn lemma_saved_packed<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, b: Bucket, bytes: Seq<u8>)
     requires
         tidy(before, labels, node, heads),
         0 <= i < heads.len(),
@@ -194,7 +195,7 @@ pub(super) proof fn lemma_saved_packed<M>(after: &Store<M>, before: &Store<M>, l
 
 /// Head `i` of the packed list a right record's bytes `rb` name lies past the list's front, in
 /// the bytes it uses, which the graph owns.
-pub(crate) proof fn lemma_entry_owned<M>(store: &Store<M>, rb: Seq<u8>, i: int)
+pub(crate) proof fn lemma_entry_owned<M: Memory>(store: &Store<M>, rb: Seq<u8>, i: int)
     requires
         is_packed(rb),
         list_ok(store, rb),
@@ -216,7 +217,7 @@ pub(crate) proof fn lemma_entry_owned<M>(store: &Store<M>, rb: Seq<u8>, i: int)
 
 /// What a tidy node's place `i` is: a slot of its record past the shape byte, in a record that
 /// names no list, or an entry of its list, of bytes the graph owns.
-pub(crate) proof fn lemma_place<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int)
+pub(crate) proof fn lemma_place<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int)
     requires
         tidy(store, labels, node, heads),
         0 <= i < heads.len(),
@@ -252,7 +253,7 @@ pub(crate) proof fn lemma_place<M>(store: &Store<M>, labels: &Labels, node: int,
 }
 
 /// Two of a node's heads outside its record take bytes apart.
-pub(crate) proof fn lemma_spans_apart<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, j: int)
+pub(crate) proof fn lemma_spans_apart<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, j: int)
     requires
         tidy(store, labels, node, heads),
         0 <= i < heads.len(),
@@ -280,7 +281,7 @@ pub(crate) proof fn lemma_spans_apart<M>(store: &Store<M>, labels: &Labels, node
 }
 
 /// Two places of a tidy node share no byte: two slots of its record, or two entries of its list.
-pub(crate) proof fn lemma_places_apart<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, j: int)
+pub(crate) proof fn lemma_places_apart<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, j: int)
     requires
         tidy(store, labels, node, heads),
         0 <= i < heads.len(),
@@ -310,7 +311,7 @@ pub(crate) proof fn lemma_places_apart<M>(store: &Store<M>, labels: &Labels, nod
 }
 
 /// A node whose record names a list or a tree has its heads in full slots of the graph's bytes.
-pub(crate) proof fn lemma_listed_slot<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int)
+pub(crate) proof fn lemma_listed_slot<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int)
     requires
         tidy(store, labels, node, heads),
         is_tree(store.record_bytes(node)),
@@ -326,7 +327,7 @@ pub(crate) proof fn lemma_listed_slot<M>(store: &Store<M>, labels: &Labels, node
 
 /// A record changed only past its shape byte, in one that names no list, names the same places
 /// and still no list.
-pub(crate) proof fn lemma_places_kept<M>(after: &Store<M>, before: &Store<M>, node: int)
+pub(crate) proof fn lemma_places_kept<M: Memory>(after: &Store<M>, before: &Store<M>, node: int)
     requires
         after.spec_record_at(node) == before.spec_record_at(node),
         after.record_bytes(node).len() == before.record_bytes(node).len(),
@@ -340,7 +341,7 @@ pub(crate) proof fn lemma_places_kept<M>(after: &Store<M>, before: &Store<M>, no
 }
 
 /// The bytes of a right list are the graph's.
-pub(crate) proof fn lemma_list_owned<M>(store: &Store<M>, rb: Seq<u8>)
+pub(crate) proof fn lemma_list_owned<M: Memory>(store: &Store<M>, rb: Seq<u8>)
     requires
         list_ok(store, rb),
     ensures
@@ -365,7 +366,7 @@ pub(crate) proof fn lemma_list_owned<M>(store: &Store<M>, rb: Seq<u8>)
 }
 
 /// A record that names a tree whose directory is as it was names the places and list it named.
-pub(crate) proof fn lemma_dir_held<M>(after: &Store<M>, before: &Store<M>, node: int)
+pub(crate) proof fn lemma_dir_held<M: Memory>(after: &Store<M>, before: &Store<M>, node: int)
     requires
         after.spec_record_at(node) == before.spec_record_at(node),
         after.record_bytes(node) == before.record_bytes(node),
@@ -432,7 +433,7 @@ pub(crate) open spec fn front_kept(after: Map<nat, u8>, before: Map<nat, u8>, by
 
 /// A record's bytes that name a list right in `store`, its fields fitting the record, name a
 /// list right by [`list_ok`], at the list's places and with its hints.
-pub(super) proof fn lemma_named_ok<M>(store: &Store<M>, list: packed::List, b: Seq<u8>, at: u64)
+pub(super) proof fn lemma_named_ok<M: Memory>(store: &Store<M>, list: packed::List, b: Seq<u8>, at: u64)
     requires
         b.len() >= RECORD,
         list.named(b),
@@ -472,7 +473,7 @@ pub(super) proof fn lemma_named_ok<M>(store: &Store<M>, list: packed::List, b: S
 }
 
 /// A packed list's front lies within it: bytes kept wherever its list was keep its front.
-pub(crate) proof fn lemma_front_held<M>(after: Map<nat, u8>, store: &Store<M>, rb: Seq<u8>)
+pub(crate) proof fn lemma_front_held<M: Memory>(after: Map<nat, u8>, store: &Store<M>, rb: Seq<u8>)
     requires
         list_ok(store, rb),
         is_packed(rb),
@@ -493,7 +494,7 @@ pub(crate) proof fn lemma_front_held<M>(after: Map<nat, u8>, store: &Store<M>, r
 
 /// A list or tree, right in `before`, is right in `after`, which names it alike and still owns
 /// its bytes.
-pub(crate) proof fn lemma_list_held<M>(after: &Store<M>, before: &Store<M>, rb: Seq<u8>)
+pub(crate) proof fn lemma_list_held<M: Memory>(after: &Store<M>, before: &Store<M>, rb: Seq<u8>)
     requires
         list_ok(before, rb),
         is_tree(rb) ==> dir_of(after.owned(), rb) == dir_of(before.owned(), rb),

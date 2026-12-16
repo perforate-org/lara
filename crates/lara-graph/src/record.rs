@@ -390,7 +390,7 @@ pub(crate) open spec fn hint_of(key: Key) -> u8 {
 
 /// Whether bucket `b`'s head is where its place says: in node `node`'s record or in the bytes
 /// the graph owns.
-pub(crate) open spec fn held<M>(store: &Store<M>, node: int, b: Bucket) -> bool {
+pub(crate) open spec fn held<M: Memory>(store: &Store<M>, node: int, b: Bucket) -> bool {
     match b.place_of() {
         Place::Record { from, slot, at } => {
             &&& at == store.spec_record_at(node)
@@ -464,12 +464,12 @@ pub(crate) proof fn lemma_wide_place(bytes: Seq<u8>, at: u64, owned: Map<nat, u8
 }
 
 /// The places node `node`'s record names, in order.
-pub(crate) open spec fn places<M>(store: &Store<M>, node: int) -> Seq<Place> {
+pub(crate) open spec fn places<M: Memory>(store: &Store<M>, node: int) -> Seq<Place> {
     places_of(store.record_bytes(node), store.spec_record_at(node) as u64, store.owned())
 }
 
 /// The bytes of node `node`'s head at `place`.
-pub(crate) open spec fn bytes_at<M>(store: &Store<M>, node: int, place: Place) -> Seq<u8> {
+pub(crate) open spec fn bytes_at<M: Memory>(store: &Store<M>, node: int, place: Place) -> Seq<u8> {
     match place {
         Place::Record { from, slot, .. } => store.record_bytes(node).subrange(from as int, from + slot.size()),
         Place::Listed { at } => bytes_of(store.owned(), at as nat, FULL as nat),
@@ -491,7 +491,7 @@ pub(crate) open spec fn in_list(owned: Map<nat, u8>, bytes: Seq<u8>, a: int) -> 
 /// A list the record's `bytes` name is an extent of its class the graph owns, with room for its
 /// heads; a tree's directory is a page the graph owns, naming its leaves and as many heads as
 /// the record counts.
-pub(crate) open spec fn list_ok<M>(store: &Store<M>, bytes: Seq<u8>) -> bool {
+pub(crate) open spec fn list_ok<M: Memory>(store: &Store<M>, bytes: Seq<u8>) -> bool {
     if is_tree(bytes) {
         &&& dir_ok(store, base_of(bytes), leaves_of(bytes))
         &&& total_of(bytes) == start(dir_of(store.owned(), bytes), leaves_of(bytes))
@@ -510,7 +510,7 @@ pub(crate) open spec fn list_ok<M>(store: &Store<M>, bytes: Seq<u8>) -> bool {
 
 /// The directory of a node's tree names, for each leaf, the rank of its first head; a packed
 /// list hints at each head's rank.
-pub(crate) open spec fn ranks_named<M>(store: &Store<M>, node: int, heads: Seq<Head>) -> bool {
+pub(crate) open spec fn ranks_named<M: Memory>(store: &Store<M>, node: int, heads: Seq<Head>) -> bool {
     let bytes = store.record_bytes(node);
     let d = dir_of(store.owned(), bytes);
     let ext = list_ext(store.owned(), bytes);
@@ -533,7 +533,7 @@ pub(crate) open spec fn width_for(labels: &Labels, head: Head) -> Width {
 
 /// Head `i` of `heads` fits node `node`'s place `i`, is written there and laid out for its
 /// label's width.
-pub(crate) open spec fn entry_ok<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int) -> bool {
+pub(crate) open spec fn entry_ok<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int) -> bool {
     let place = places(store, node)[i];
     &&& heads[i].fits(place.slot_of())
     &&& heads[i].written(place.slot_of(), bytes_at(store, node, place))
@@ -558,7 +558,7 @@ pub(crate) open spec fn ordered(heads: Seq<Head>) -> bool {
 
 /// `heads` are written, in rising order, at the places node `node`'s record names, each fitting
 /// there.
-pub(crate) open spec fn ranked<M>(store: &Store<M>, node: int, heads: Seq<Head>) -> bool {
+pub(crate) open spec fn ranked<M: Memory>(store: &Store<M>, node: int, heads: Seq<Head>) -> bool {
     &&& heads.len() == places(store, node).len()
     &&& forall|i: int| 0 <= i < heads.len() ==> {
         &&& #[trigger] heads[i].fits(places(store, node)[i].slot_of())
@@ -569,7 +569,7 @@ pub(crate) open spec fn ranked<M>(store: &Store<M>, node: int, heads: Seq<Head>)
 }
 
 /// `heads` are full heads written at the entries of the list at `base`, which the graph owns.
-pub(crate) open spec fn entries<M>(store: &Store<M>, base: int, heads: Seq<Head>) -> bool {
+pub(crate) open spec fn entries<M: Memory>(store: &Store<M>, base: int, heads: Seq<Head>) -> bool {
     &&& base + STRIDE * heads.len() <= u64::MAX
     &&& forall|i: int| 0 <= i < heads.len() ==> {
         &&& store.owns(base + STRIDE * i, FULL as int)
@@ -581,7 +581,7 @@ pub(crate) open spec fn entries<M>(store: &Store<M>, base: int, heads: Seq<Head>
 /// `heads` are node `node`'s: one for each place its record names, in order, each written there
 /// and laid out for its label's width, no two of one key; two compact heads or a list rise by
 /// their keys.
-pub(crate) open spec fn tidy<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>) -> bool {
+pub(crate) open spec fn tidy<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>) -> bool {
     &&& 0 <= node < store.nodes()
     &&& store.record_bytes(node).len() == NODE_RECORD
     &&& list_ok(store, store.record_bytes(node))
@@ -593,7 +593,7 @@ pub(crate) open spec fn tidy<M>(store: &Store<M>, labels: &Labels, node: int, he
 }
 
 /// The parts of [`tidy`] give it.
-pub(crate) proof fn lemma_tidy<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>)
+pub(crate) proof fn lemma_tidy<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>)
     requires
         0 <= node < store.nodes(),
         store.record_bytes(node).len() == NODE_RECORD,
@@ -611,7 +611,7 @@ pub(crate) proof fn lemma_tidy<M>(store: &Store<M>, labels: &Labels, node: int, 
 }
 
 /// A tidy node's heads are [`ranked`].
-pub(crate) proof fn lemma_ranked<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>)
+pub(crate) proof fn lemma_ranked<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>)
     requires
         tidy(store, labels, node, heads),
     ensures
@@ -626,7 +626,7 @@ pub(crate) proof fn lemma_ranked<M>(store: &Store<M>, labels: &Labels, node: int
 }
 
 /// What node `node`'s `heads` hold, in order.
-pub(crate) open spec fn contents<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>) -> Seq<Held> {
+pub(crate) open spec fn contents<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>) -> Seq<Held> {
     Seq::new(heads.len(), |i: int| heads[i].held(places(store, node)[i].slot_of(), width_for(labels, heads[i])))
 }
 
@@ -651,7 +651,7 @@ pub(crate) open spec fn blank(head: Head) -> bool {
 
 /// `moved` are node `node`'s `heads` laid out for `slot`: of the same keys, fitting and laid out
 /// there, holding the same.
-pub(crate) open spec fn moves<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, moved: Seq<Head>, slot: Slot) -> bool {
+pub(crate) open spec fn moves<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, moved: Seq<Head>, slot: Slot) -> bool {
     &&& moved.len() == heads.len()
     &&& forall|i: int| 0 <= i < moved.len() ==> {
         &&& #[trigger] moved[i].spec_key() == heads[i].spec_key()
@@ -727,7 +727,7 @@ pub(crate) open spec fn lacks(heads: Seq<Head>, key: Key) -> bool {
 
 /// The store `after` changed node `node`'s record and list only, in place or to a new extent,
 /// the store `before`'s room for keys and the record's back kept.
-pub(crate) open spec fn redone<M>(after: &Store<M>, before: &Store<M>, node: int) -> bool {
+pub(crate) open spec fn redone<M: Memory>(after: &Store<M>, before: &Store<M>, node: int) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.nodes() == before.nodes()
@@ -743,7 +743,7 @@ pub(crate) open spec fn redone<M>(after: &Store<M>, before: &Store<M>, node: int
 
 /// The store `after` node `node`, with `heads`, laid its list anew: only the node's record and
 /// list changed, and its heads, now `later`, hold what they held, each where it was in order.
-pub(crate) open spec fn relisted<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, later: Seq<Head>) -> bool {
+pub(crate) open spec fn relisted<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, later: Seq<Head>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.nodes() == before.nodes()
@@ -762,7 +762,7 @@ pub(crate) open spec fn relisted<M>(after: &Store<M>, before: &Store<M>, labels:
 
 /// The store `after` node `node`, with `heads`, made the bucket `b`: only the node's record and
 /// list changed, and its heads hold what they held, then `b`'s, which is empty.
-pub(crate) open spec fn made<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket) -> bool {
+pub(crate) open spec fn made<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.nodes() == before.nodes()
@@ -778,7 +778,7 @@ pub(crate) open spec fn made<M>(after: &Store<M>, before: &Store<M>, labels: &La
 }
 
 /// Node `node`'s heads, now `at.0`, hold what `heads` held, with `b`'s at `at.1`.
-pub(crate) open spec fn made_as<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket, at: (Seq<Head>, int)) -> bool {
+pub(crate) open spec fn made_as<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, b: Bucket, at: (Seq<Head>, int)) -> bool {
     &&& 0 <= at.1 <= heads.len()
     &&& tidy(after, labels, node, at.0)
     &&& contents(after, labels, node, at.0) == contents(before, labels, node, heads)
@@ -868,7 +868,7 @@ impl Record {
     }
 
     /// Read from the store: node `node_of()`'s record, at its offset.
-    pub(crate) closed spec fn read_from<M>(&self, store: &Store<M>) -> bool {
+    pub(crate) closed spec fn read_from<M: Memory>(&self, store: &Store<M>) -> bool {
         &&& 0 <= self.node@ < store.nodes()
         &&& self.node@ <= u32::MAX
         &&& store.record_bytes(self.node@).len() == NODE_RECORD
@@ -887,7 +887,7 @@ impl Record {
     }
 
     /// Read from the store, the mark is the node's.
-    pub(crate) proof fn lemma_mark<M>(&self, store: &Store<M>)
+    pub(crate) proof fn lemma_mark<M: Memory>(&self, store: &Store<M>)
         requires
             self.read_from(store),
         ensures
@@ -896,7 +896,7 @@ impl Record {
     }
 
     /// A list the record names is the graph's, and its offsets fit a `u64`.
-    pub(crate) closed spec fn lists_owned<M>(&self, store: &Store<M>) -> bool {
+    pub(crate) closed spec fn lists_owned<M: Memory>(&self, store: &Store<M>) -> bool {
         shape_of(self.bytes@) == LIST ==> list_ok(store, self.bytes@)
     }
 
@@ -915,7 +915,7 @@ impl Record {
     }
 
     /// Read from a store that keeps its node's record where it was, it is read from that too.
-    pub(crate) proof fn lemma_read_kept<M>(&self, after: &Store<M>, before: &Store<M>)
+    pub(crate) proof fn lemma_read_kept<M: Memory>(&self, after: &Store<M>, before: &Store<M>)
         requires
             self.read_from(before),
             after.nodes() == before.nodes(),
@@ -927,7 +927,7 @@ impl Record {
     }
 
     /// The record read is a node's.
-    pub(crate) proof fn lemma_node<M>(&self, store: &Store<M>)
+    pub(crate) proof fn lemma_node<M: Memory>(&self, store: &Store<M>)
         requires
             self.read_from(store),
         ensures
@@ -937,7 +937,7 @@ impl Record {
     }
 
     /// Read from the store, the record names as many heads as its node's record does.
-    pub(crate) proof fn lemma_count<M>(&self, store: &Store<M>)
+    pub(crate) proof fn lemma_count<M: Memory>(&self, store: &Store<M>)
         requires
             self.read_from(store),
             list_ok(store, store.record_bytes(self.node_of())),
@@ -952,7 +952,7 @@ impl Record {
     }
 
     /// Read from the store, the record has the room its node's record has.
-    pub(crate) proof fn lemma_room<M>(&self, store: &Store<M>)
+    pub(crate) proof fn lemma_room<M: Memory>(&self, store: &Store<M>)
         requires
             self.read_from(store),
         ensures
@@ -962,7 +962,7 @@ impl Record {
     }
 
     /// Read from the store, the record names what its node's record does.
-    proof fn lemma_read<M>(&self, store: &Store<M>)
+    proof fn lemma_read<M: Memory>(&self, store: &Store<M>)
         requires
             self.read_from(store),
         ensures
@@ -1014,7 +1014,7 @@ impl Record {
 
     /// Head `i` of a tidy node, in `slot` at byte `from` of its record, is held there, and is the
     /// only head held there.
-    pub(crate) proof fn lemma_found<M>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>, i: int, from: u8, slot: Slot)
+    pub(crate) proof fn lemma_found<M: Memory>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>, i: int, from: u8, slot: Slot)
         requires
             self.read_from(store),
             tidy(store, labels, self.node_of(), heads),
@@ -1045,7 +1045,7 @@ impl Record {
 
     /// The heads of a tidy node are the buckets its record names and holds: each is named and
     /// held at its place, and any bucket named and held is one of them.
-    pub(crate) proof fn lemma_heads<M>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>)
+    pub(crate) proof fn lemma_heads<M: Memory>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>)
         requires
             self.read_from(store),
             tidy(store, labels, self.node_of(), heads),
@@ -1105,7 +1105,7 @@ impl Record {
 
     /// The packed list the record names is right, as long as the record says, at the places
     /// the record names.
-    proof fn lemma_list_right<M>(&self, store: &Store<M>, list: packed::List)
+    proof fn lemma_list_right<M: Memory>(&self, store: &Store<M>, list: packed::List)
         requires
             self.read_from(store),
             self.lists_owned(store),
@@ -1143,7 +1143,7 @@ impl Record {
 
     /// The packed list the record names is right and holds the node's heads, at the places the
     /// record names.
-    proof fn lemma_packed<M>(&self, store: &Store<M>, heads: Seq<Head>, list: packed::List)
+    proof fn lemma_packed<M: Memory>(&self, store: &Store<M>, heads: Seq<Head>, list: packed::List)
         requires
             self.read_from(store),
             self.lists_owned(store),
@@ -1191,7 +1191,7 @@ impl Record {
 
     /// What a lookup of the packed list's `i`-th place found is what the record names there:
     /// the head held there, or none if none is.
-    proof fn lemma_packed_at<M>(&self, store: &Store<M>, list: packed::List, i: int, found: Option<Bucket>)
+    proof fn lemma_packed_at<M: Memory>(&self, store: &Store<M>, list: packed::List, i: int, found: Option<Bucket>)
         requires
             self.read_from(store),
             self.lists_owned(store),
@@ -1221,7 +1221,7 @@ impl Record {
 
     /// A bucket at a packed list's place, with the head written there, is one the record names
     /// and holds.
-    proof fn lemma_packed_held<M>(&self, store: &Store<M>, heads: Seq<Head>, j: int, b: Bucket)
+    proof fn lemma_packed_held<M: Memory>(&self, store: &Store<M>, heads: Seq<Head>, j: int, b: Bucket)
         requires
             self.read_from(store),
             self.lists_owned(store),
@@ -1243,7 +1243,7 @@ impl Record {
     }
 
     /// A bucket a record naming a list names and holds is the head written at its place.
-    proof fn lemma_named_held<M>(&self, store: &Store<M>, heads: Seq<Head>)
+    proof fn lemma_named_held<M: Memory>(&self, store: &Store<M>, heads: Seq<Head>)
         requires
             self.read_from(store),
             self.lists_owned(store),
@@ -1276,7 +1276,7 @@ impl Record {
 
     /// A record whose node's heads are tidy, with a head in a packed list, names a packed list
     /// the graph owns.
-    proof fn lemma_widening<M>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>, j: int)
+    proof fn lemma_widening<M: Memory>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>, j: int)
         requires
             self.read_from(store),
             tidy(store, labels, self.node_of(), heads),
@@ -1299,7 +1299,7 @@ impl Record {
     }
 
     /// Read from a store where its node's heads are tidy, the record's list is the graph's.
-    proof fn lemma_tidy_owned<M>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>)
+    proof fn lemma_tidy_owned<M: Memory>(&self, store: &Store<M>, labels: &Labels, heads: Seq<Head>)
         requires
             self.read_from(store),
             tidy(store, labels, self.node_of(), heads),
@@ -1310,7 +1310,7 @@ impl Record {
     }
 
     /// The packed list a record's bytes name, the graph owning it, fits the record's words.
-    proof fn lemma_named_wf<M>(store: &Store<M>, list: packed::List, b: Seq<u8>)
+    proof fn lemma_named_wf<M: Memory>(store: &Store<M>, list: packed::List, b: Seq<u8>)
         requires
             b.len() >= RECORD,
             list.named(b),
@@ -1330,7 +1330,7 @@ impl Record {
     /// The record read from `store` names a packed list right there that holds `heads`, each
     /// laid out for its slot: the node's heads are `heads`, tidy, at the list's places.
     #[verifier::spinoff_prover]
-    proof fn lemma_named_fresh<M>(&self, store: &Store<M>, labels: &Labels, list: packed::List, heads: Seq<Head>)
+    proof fn lemma_named_fresh<M: Memory>(&self, store: &Store<M>, labels: &Labels, list: packed::List, heads: Seq<Head>)
         requires
             self.read_from(store),
             list.named(self.bytes@),
@@ -1378,7 +1378,7 @@ impl Record {
     /// anew in the store `mid` by a splice of `change` (its kind, where, the head it puts in and
     /// its size): the node's heads are `later`, each a head it had or the new one, holding what
     /// they held, the record and the rest of the graph as they were.
-    proof fn lemma_respliced<M>(
+    proof fn lemma_respliced<M: Memory>(
         &self,
         stores: (&Store<M>, &Store<M>, &Store<M>),
         was: &Record,
@@ -1510,7 +1510,7 @@ impl Record {
 
     /// [`Self::lemma_respliced`] of a swap for a head holding what the swapped one held: the
     /// node's heads are relisted, `head` in place of the `e`-th.
-    proof fn lemma_reswapped<M>(
+    proof fn lemma_reswapped<M: Memory>(
         &self,
         stores: (&Store<M>, &Store<M>, &Store<M>),
         was: &Record,
@@ -1579,7 +1579,7 @@ impl Record {
     }
 
     /// Whether the record names `place` as one of its heads'.
-    pub(crate) closed spec fn names<M>(&self, store: &Store<M>, place: Place) -> bool {
+    pub(crate) closed spec fn names<M: Memory>(&self, store: &Store<M>, place: Place) -> bool {
         let bytes = self.bytes@;
         if shape_of(bytes) == LIST {
             let ps = places_of(bytes, self.at, store.owned());

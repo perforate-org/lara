@@ -8,13 +8,15 @@ use super::{Entry, Path};
 use crate::bucket::fence::{fence_of, fences_ascend};
 use crate::bucket::search::word_of;
 use crate::store::Store;
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use vstd::prelude::*;
 
 verus! {
 
 /// A write keeping every page of a right hub but those of directory `r` and leaf `i` keeps every
 /// page above the directories, every other directory's, and every other leaf's.
-pub(in crate::bucket) proof fn lemma_kept_but<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, i: int)
+pub(in crate::bucket) proof fn lemma_kept_but<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, i: int)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         0 <= r < tables(before, hub.0).len(),
@@ -59,7 +61,7 @@ pub(in crate::bucket) proof fn lemma_kept_but<M>(after: &Store<M>, before: &Stor
 
 /// Every page of a right hub above its directories kept, and a lone directory still at level 0:
 /// the hub's levels, roots and directories are as they were.
-pub(in crate::bucket) proof fn lemma_heads_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int))
+pub(in crate::bucket) proof fn lemma_heads_kept<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int))
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         forall|h: int| 0 <= h < heads(before, hub.0).len()
@@ -117,7 +119,7 @@ pub(in crate::bucket) proof fn lemma_heads_kept<M>(after: &Store<M>, before: &St
 /// directory `r`'s, and its roots stay right if directory `r` is right and keeps its first fence
 /// (or is the first).
 #[verifier::rlimit(40)]
-pub(in crate::bucket) proof fn lemma_spine<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>)
+pub(in crate::bucket) proof fn lemma_spine<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         0 <= r < tables(before, hub.0).len(),
@@ -184,7 +186,7 @@ pub(in crate::bucket) proof fn lemma_spine<M>(after: &Store<M>, before: &Store<M
 
 /// What [`lemma_spine`] asks: every page of a right hub above its directories kept, and every
 /// directory but directory `r`, which now lists `t` at level 0.
-pub(in crate::bucket) open spec fn spine_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>) -> bool {
+pub(in crate::bucket) open spec fn spine_kept<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>) -> bool {
     &&& hub_ok(before, hub.0, hub.1, hub.2)
     &&& 0 <= r < tables(before, hub.0).len()
     &&& table(after, directory_of(before, hub.0, r)) == t
@@ -197,7 +199,7 @@ pub(in crate::bucket) open spec fn spine_kept<M>(after: &Store<M>, before: &Stor
 
 /// The first fence of every directory of a hub kept as [`spine_kept`] has it, but directory `r`'s
 /// when it is the first, is as it was, and every directory is right.
-proof fn lemma_dirs_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>)
+proof fn lemma_dirs_kept<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>)
     requires
         spine_kept(after, before, hub, r, t),
         directory_ok(after, directory_of(before, hub.0, r)),
@@ -232,7 +234,7 @@ proof fn lemma_dirs_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int,
 /// Root `u` of a hub kept as [`spine_kept`] has it, with directory `r` right and its first fence
 /// kept (or the first), is right.
 #[verifier::rlimit(40)]
-proof fn lemma_root_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>, u: int)
+proof fn lemma_root_kept<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>, u: int)
     requires
         spine_kept(after, before, hub, r, t),
         directory_ok(after, directory_of(before, hub.0, r)),
@@ -285,7 +287,7 @@ proof fn lemma_root_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int,
 /// The roots of a hub kept as [`spine_kept`] has it, with directory `r` right and its first
 /// fence kept (or the first), are right.
 #[verifier::rlimit(40)]
-proof fn lemma_spine_ok<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>)
+proof fn lemma_spine_ok<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), r: int, t: Seq<Entry>)
     requires
         spine_kept(after, before, hub, r, t),
         directory_ok(after, directory_of(before, hub.0, r)),
@@ -344,7 +346,7 @@ proof fn lemma_spine_ok<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, 
 }
 
 /// A right hub whose every page is kept is the same hub, still right.
-pub(in crate::bucket) proof fn lemma_hub_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int))
+pub(in crate::bucket) proof fn lemma_hub_kept<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int))
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         forall|i: int| 0 <= i < hub_pages(before, hub.0).len()
@@ -410,7 +412,7 @@ pub(in crate::bucket) proof fn lemma_hub_kept<M>(after: &Store<M>, before: &Stor
 
 /// A path stays right when the hub's top, roots, directories and the directory's header are
 /// as they were.
-pub(super) proof fn lemma_path_kept<M>(after: &Store<M>, before: &Store<M>, top: int, path: Path)
+pub(super) proof fn lemma_path_kept<M: Memory>(after: &Store<M>, before: &Store<M>, top: int, path: Path)
     requires
         path_ok(before, top, path),
         word_of(after, top) == word_of(before, top),

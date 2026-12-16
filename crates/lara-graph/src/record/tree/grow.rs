@@ -12,6 +12,8 @@ use crate::bucket::{FULL, Head, Place, Slot};
 use crate::record::{
     MOST, STRIDE, entries, entry_at, lemma_kept, lemma_split, ordered, rank_of, splits,
 };
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, owned};
 use vstd::prelude::*;
 
@@ -48,7 +50,7 @@ pub(crate) proof fn lemma_in_page(c: int)
 }
 
 /// Heads written from `base` on, within bounds, are entries there.
-pub(super) proof fn lemma_entries_of<M>(store: &Store<M>, base: int, heads: Seq<Head>)
+pub(super) proof fn lemma_entries_of<M: Memory>(store: &Store<M>, base: int, heads: Seq<Head>)
     requires
         base + STRIDE * heads.len() <= u64::MAX,
         forall|j: int| 0 <= j < heads.len() ==> {
@@ -118,7 +120,7 @@ proof fn lemma_leaf_moved(d: Seq<u8>, heads: Seq<Head>, fresh: Head, p: int, m: 
 
 /// Leaf `m` of a tree, apart from a leaf `k` and the directory that changed, holds the heads it
 /// held, wherever they are among `later`.
-pub(super) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Store<M>, t: (int, int), heads: Seq<Head>, m: int, j: int, later: Seq<Head>, shift: int)
+pub(super) proof fn lemma_leaf_kept<M: Memory>(after: &Store<M>, before: &Store<M>, t: (int, int), heads: Seq<Head>, m: int, j: int, later: Seq<Head>, shift: int)
     requires
         holds(before, t.0, t.1, heads),
         0 <= m < t.1,
@@ -147,7 +149,7 @@ pub(super) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Store<M>, t: (
 /// `s1`), and the leaf's entry counted it (`s1` to `s2`), the tree holds the heads with `fresh`
 /// among them.
 #[verifier::spinoff_prover]
-pub(crate) proof fn lemma_put_in<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int), heads: Seq<Head>, fresh: Head, i: int)
+pub(crate) proof fn lemma_put_in<M: Memory>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>, t: (int, int, int), heads: Seq<Head>, fresh: Head, i: int)
     requires
         holds(s0, t.0, t.1, heads),
         0 <= t.2 < t.1,
@@ -203,9 +205,9 @@ pub(crate) proof fn lemma_put_in<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>,
     let grown = later.subrange(f, f + c + 1);
     assert(leaf_count(d0, k) >= 1);
     assert(entries(s0, base, hs));
-    assert forall|j: int| 0 <= j < grown.len() implies {
+    assert forall|j: int| #![trigger grown[j]] 0 <= j < grown.len() implies {
         &&& s1.owns(base + STRIDE * j, FULL as int)
-        &&& #[trigger] grown[j].fits(Slot::Full)
+        &&& grown[j].fits(Slot::Full)
         &&& grown[j].written(Slot::Full, bytes_of(s1.owned(), (base + STRIDE * j) as nat, FULL as nat))
     } by {
         lemma_in_page(j);
@@ -320,7 +322,7 @@ pub(crate) proof fn lemma_put_in<M>(s0: &Store<M>, s1: &Store<M>, s2: &Store<M>,
 
 /// The page at `page`, new to `after`, of bytes `before` did not own; `after` keeps the rest of
 /// what `before` owned but for the directory at `dir`.
-pub(crate) open spec fn grew_page<M>(after: &Store<M>, before: &Store<M>, dir: int, page: int) -> bool {
+pub(crate) open spec fn grew_page<M: Memory>(after: &Store<M>, before: &Store<M>, dir: int, page: int) -> bool {
     &&& 0 <= page
     &&& page % PAGE as int == 0
     &&& forall|a: nat| page <= a < page + PAGE ==> !#[trigger] before.owned().contains_key(a) && after.owned().contains_key(a)
@@ -330,7 +332,7 @@ pub(crate) open spec fn grew_page<M>(after: &Store<M>, before: &Store<M>, dir: i
 }
 
 /// The first `n` of the entries at `base` are entries there.
-proof fn lemma_entries_prefix<M>(store: &Store<M>, base: int, hs: Seq<Head>, n: int)
+proof fn lemma_entries_prefix<M: Memory>(store: &Store<M>, base: int, hs: Seq<Head>, n: int)
     requires
         0 <= base,
         entries(store, base, hs),
@@ -356,7 +358,7 @@ proof fn lemma_entries_prefix<M>(store: &Store<M>, base: int, hs: Seq<Head>, n: 
 /// A copy to a new page that was taken, then only the directory at `dir` written, leaves the
 /// copy as it was: the store grew the page `page`, holding the heads of the leaf at `base` from
 /// `s` on.
-pub(crate) proof fn lemma_copy_kept<M>(s0: &Store<M>, s2: &Store<M>, s5: &Store<M>, dir: int, page: int, base: int, s: int)
+pub(crate) proof fn lemma_copy_kept<M: Memory>(s0: &Store<M>, s2: &Store<M>, s5: &Store<M>, dir: int, page: int, base: int, s: int)
     requires
         1 <= s < MOST,
         0 <= page,
@@ -404,7 +406,7 @@ pub(crate) proof fn lemma_copy_kept<M>(s0: &Store<M>, s2: &Store<M>, s5: &Store<
 }
 
 /// A page new to the graph is none of a tree's.
-proof fn lemma_new_page<M>(after: &Store<M>, before: &Store<M>, t: (int, int), heads: Seq<Head>, page: int)
+proof fn lemma_new_page<M: Memory>(after: &Store<M>, before: &Store<M>, t: (int, int), heads: Seq<Head>, page: int)
     requires
         holds(before, t.0, t.1, heads),
         grew_page(after, before, t.0, page),
@@ -425,7 +427,7 @@ proof fn lemma_new_page<M>(after: &Store<M>, before: &Store<M>, t: (int, int), h
 /// The leaves of a tree other than those that changed keep their heads, which stay where they
 /// were, when the graph keeps their bytes: leaf `m` of `d0` as leaf `m + shift.0` of `d1`, its
 /// heads `shift.1` on among `later`.
-proof fn lemma_moved_leaf<M>(s1: &Store<M>, s0: &Store<M>, t: (int, int), heads: Seq<Head>, later: Seq<Head>, m: int, shift: (int, int))
+proof fn lemma_moved_leaf<M: Memory>(s1: &Store<M>, s0: &Store<M>, t: (int, int), heads: Seq<Head>, later: Seq<Head>, m: int, shift: (int, int))
     requires
         holds(s0, t.0, t.1, heads),
         0 <= m < t.1,
@@ -454,7 +456,7 @@ proof fn lemma_moved_leaf<M>(s1: &Store<M>, s0: &Store<M>, t: (int, int), heads:
 
 /// The last heads of a full leaf at `at.0`, from `s` on, copied to the new page `at.1`, are
 /// entries there.
-proof fn lemma_copied_leaf<M>(s0: &Store<M>, s1: &Store<M>, at: (int, int), hs: Seq<Head>, s: int)
+proof fn lemma_copied_leaf<M: Memory>(s0: &Store<M>, s1: &Store<M>, at: (int, int), hs: Seq<Head>, s: int)
     requires
         0 <= at.1,
         at.1 + PAGE <= 0x1000_0000_0000,
@@ -489,7 +491,7 @@ proof fn lemma_copied_leaf<M>(s0: &Store<M>, s1: &Store<M>, at: (int, int), hs: 
 
 /// After a full leaf `t.2` of the tree at `t.0` of `t.1` leaves was split at `s`, its last heads
 /// copied to a page of their own, the tree holds the same heads in a leaf more.
-pub(crate) proof fn lemma_split_leaf<M>(s0: &Store<M>, s1: &Store<M>, t: (int, int, int), heads: Seq<Head>, s: int, page: int)
+pub(crate) proof fn lemma_split_leaf<M: Memory>(s0: &Store<M>, s1: &Store<M>, t: (int, int, int), heads: Seq<Head>, s: int, page: int)
     requires
         page + PAGE <= 0x1000_0000_0000,
         holds(s0, t.0, t.1, heads),
@@ -658,7 +660,7 @@ pub(crate) proof fn lemma_split_leaf<M>(s0: &Store<M>, s1: &Store<M>, t: (int, i
 
 /// A tree whose leaves after `t.2` moved up one for a new leaf at `page` keeps its directory
 /// page, and its leaves are those it had or the new one.
-proof fn lemma_leaves_grown<M>(s0: &Store<M>, s1: &Store<M>, t: (int, int, int), page: int)
+proof fn lemma_leaves_grown<M: Memory>(s0: &Store<M>, s1: &Store<M>, t: (int, int, int), page: int)
     requires
         owned(s0.owned(), t.0, PAGE as int),
         grew_page(s1, s0, t.0, page),
@@ -695,7 +697,7 @@ proof fn lemma_leaves_grown<M>(s0: &Store<M>, s1: &Store<M>, t: (int, int, int),
 
 /// After a leaf holding only `fresh`, at a page of its own, was named after leaf `t.2` of the
 /// tree at `t.0` of `t.1` leaves, the tree holds the heads with `fresh` among them.
-pub(crate) proof fn lemma_own_leaf<M>(s0: &Store<M>, s1: &Store<M>, t: (int, int, int), heads: Seq<Head>, fresh: Head, page: int)
+pub(crate) proof fn lemma_own_leaf<M: Memory>(s0: &Store<M>, s1: &Store<M>, t: (int, int, int), heads: Seq<Head>, fresh: Head, page: int)
     requires
         page + PAGE <= 0x1000_0000_0000,
         holds(s0, t.0, t.1, heads),
@@ -849,7 +851,7 @@ pub(crate) proof fn lemma_own_leaf<M>(s0: &Store<M>, s1: &Store<M>, t: (int, int
 }
 
 /// A tree grown by a page grew.
-pub(crate) proof fn lemma_grew_page<M>(after: &Store<M>, before: &Store<M>, t: (int, int, int), page: int)
+pub(crate) proof fn lemma_grew_page<M: Memory>(after: &Store<M>, before: &Store<M>, t: (int, int, int), page: int)
     requires
         grew_page(after, before, t.0, page),
         forall|a: int| #[trigger] in_leaves(dir_bytes(after.owned(), t.0), t.2, a)

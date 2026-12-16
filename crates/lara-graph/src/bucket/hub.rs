@@ -279,7 +279,7 @@ pub(in crate::bucket) struct Landing {
 verus! {
 
 /// `l` is where `target` belongs in the hub under `top`.
-pub(in crate::bucket) open spec fn landed<M>(store: &Store<M>, top: int, l: Landing, target: u32) -> bool {
+pub(in crate::bucket) open spec fn landed<M: Memory>(store: &Store<M>, top: int, l: Landing, target: u32) -> bool {
     let ts = tables(store, top);
     let at = root_base(store, top, l.upper.0 as int) + l.root.0;
     &&& l.root.0 < l.root.1

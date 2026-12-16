@@ -260,7 +260,7 @@ impl Postings {
     }
 
     /// Postings of the same root and tokens are the same postings.
-    pub(crate) proof fn lemma_same_parts<M>(&self, other: &Self, store: &Store<M>)
+    pub(crate) proof fn lemma_same_parts<M: Memory>(&self, other: &Self, store: &Store<M>)
         requires
             self.root_of() == other.root_of(),
             self.parts() == other.parts(),
@@ -305,7 +305,7 @@ impl Postings {
     }
 
     /// The postings are held over any store of the same authority.
-    pub(crate) proof fn lemma_wf_moved<M>(&self, after: &Store<M>, before: &Store<M>)
+    pub(crate) proof fn lemma_wf_moved<M: Memory>(&self, after: &Store<M>, before: &Store<M>)
         requires
             self.wf(before),
             after.id() == before.id(),
@@ -315,7 +315,7 @@ impl Postings {
     }
 
     /// Postings with no root hold nothing, and no node has any label.
-    pub(crate) proof fn lemma_none<M>(&self, store: &Store<M>)
+    pub(crate) proof fn lemma_none<M: Memory>(&self, store: &Store<M>)
         requires
             self.root_of() == 0,
             self.slot_ok(store.id()),
@@ -424,7 +424,7 @@ impl Postings {
     }
 
     /// Every page and list the postings name is held, of the store's authority.
-    pub(crate) closed spec fn wf<M>(&self, store: &Store<M>) -> bool {
+    pub(crate) closed spec fn wf<M: Memory>(&self, store: &Store<M>) -> bool {
         &&& self.pages_ok(store.id())
         &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] self.list_ok(store.id(), l, c)
     }

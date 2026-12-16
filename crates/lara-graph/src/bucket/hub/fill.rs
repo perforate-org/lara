@@ -128,7 +128,7 @@ proof fn lemma_take_more(es: Seq<(u32, Seq<u8>)>, at: int, next: int)
 
 /// A hub started in `s.1` from `s.2` and grown into `s.0` changed only the bytes of its pages,
 /// none of them the graph's before nor a head's at `place`.
-proof fn lemma_hub_placed<M>(s: (&Store<M>, &Store<M>, &Store<M>), tops: (int, int), place: Place)
+proof fn lemma_hub_placed<M: Memory>(s: (&Store<M>, &Store<M>, &Store<M>), tops: (int, int), place: Place)
     requires
         0 <= tops.0,
         0 <= tops.1,
