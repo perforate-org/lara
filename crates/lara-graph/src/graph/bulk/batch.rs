@@ -7,6 +7,8 @@ use crate::bucket::{Bucket, PAGES_PER_EDGE};
 use crate::edge::{Direction, Edge, Key, Label, NodeId};
 use crate::error::{BatchError, Error};
 #[cfg(verus_keep_ghost)]
+use crate::graph::bulk::plain::{Plain, whole_of};
+#[cfg(verus_keep_ghost)]
 use crate::graph::count::lemma_states_kept;
 use crate::graph::count::{Counts, link_counts};
 #[cfg(verus_keep_ghost)]
@@ -178,6 +180,22 @@ impl<M: Memory> Graph<M> {
             paired(self.added_undirected(es.drop_last()), self.edge_from(es.last()))
         } else {
             self.added_undirected(es.drop_last())
+        }
+    }
+
+    /// Plain edges are directed: each adds one directed edge and no undirected one.
+    pub(super) proof fn lemma_plain_added(&self, plain: Seq<Plain>)
+        ensures
+            self.added(whole_of(plain)).len() == plain.len(),
+            self.added_undirected(whole_of(plain)) == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
+        decreases plain.len(),
+    {
+        let es = whole_of(plain);
+        self.lemma_added_last(es);
+        if plain.len() > 0 {
+            plain.last().lemma_edge();
+            assert(es.drop_last() =~= whole_of(plain.drop_last()));
+            self.lemma_plain_added(plain.drop_last());
         }
     }
 
