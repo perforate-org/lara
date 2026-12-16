@@ -176,7 +176,9 @@ opened.
 
 `just gate` runs what CI runs on every push: fmt, clippy, tests, docs, deslop-please and qlty.
 `just verus` needs the pinned Verus stack (`sh scripts/setup-verus-stack.sh`), and `just kani`
-needs Kani. The lints in [`Cargo.toml`](Cargo.toml) say why each is there. Each module's
+needs Kani. CI also runs `just deny` (cargo-deny: advisories, licenses and sources, as
+[`deny.toml`](deny.toml) sets them), `just semver` (cargo-semver-checks against the last `v*`
+release tag) and `just miri` (Miri over the tests that read and write the heap memory). The lints in [`Cargo.toml`](Cargo.toml) say why each is there. Each module's
 documentation (`cargo doc --document-private-items`) draws its persistent layout and gives the
 reasons for its choices.
 

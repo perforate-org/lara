@@ -72,6 +72,31 @@ smells:
         exit 1
     fi
 
+# Dependencies: known vulnerabilities, licenses that fit MIT OR Apache-2.0, and crates.io as the
+# only source (`deny.toml`; `cargo install --locked cargo-deny`).
+deny:
+    cargo deny check
+
+# The public API breaks nothing since the last release tag (`v*`) unless the version says so
+# (`cargo install --locked cargo-semver-checks`). Every feature a user can enable; `verus` is for
+# the proofs only. Before the first tag there is nothing to compare with.
+semver:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+    if [ -z "$tag" ]; then
+        echo "semver: no release tag (v*) yet, nothing to compare with"
+        exit 0
+    fi
+    cargo semver-checks -p {{crate}} --baseline-rev "$tag" \
+        --only-explicit-features --features std,mmap,petgraph,ic-stable-structures
+
+# Undefined behaviour under Miri: the prefetch hint and every read and write of the heap memory,
+# through tests that cover values of each kind, clones and failed writes. The whole suite would
+# take hours under Miri. Needs a nightly with the miri component.
+miri:
+    cargo +nightly miri test -p {{crate}} --test clone --test failed_writes --test value_kinds
+
 # Paper parts (`paper/`): numbers, tables and listings are read from the repository, so the root
 # is the repository. `just paper watch` recompiles on every change, including a new canbench run.
 paper mode="compile":
