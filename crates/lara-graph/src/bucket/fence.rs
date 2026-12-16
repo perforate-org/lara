@@ -36,12 +36,12 @@ use vstd::prelude::*;
 verus! {
 
 /// The fence of entry `k` of the directory at `directory`.
-pub(super) open spec fn fence_of<M>(store: &Store<M>, directory: int, k: int) -> u32 {
+pub(super) open spec fn fence_of<M: Memory>(store: &Store<M>, directory: int, k: int) -> u32 {
     word_of(store, directory + DIRECTORY_HEADER + ENTRY * k)
 }
 
 /// The first `count` fences of the directory at `directory` ascend.
-pub(super) open spec fn fences_ascend<M>(store: &Store<M>, directory: int, count: int) -> bool {
+pub(super) open spec fn fences_ascend<M: Memory>(store: &Store<M>, directory: int, count: int) -> bool {
     forall|a: int, b: int|
         0 <= a <= b < count ==> #[trigger] fence_of(store, directory, a) <= #[trigger] fence_of(
             store,

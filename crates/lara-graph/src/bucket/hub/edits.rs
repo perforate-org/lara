@@ -19,6 +19,8 @@ use crate::bucket::{BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, TAIL, page_spe
 use crate::edge::MAX_WIDTH;
 use crate::store::le;
 use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use vstd::prelude::*;
 
@@ -36,7 +38,7 @@ pub(in crate::bucket) open spec fn tail_grown(e: Entry, t: u32, first: bool) -> 
 
 /// What [`lemma_tail_put`] asks: the leaf of `path` with `edge` written after its `n` edges, then
 /// its entry rewritten to [`tail_grown`].
-pub(super) open spec fn tail_put<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>)) -> bool {
+pub(super) open spec fn tail_put<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>)) -> bool {
     let (top, count, w) = hub;
     let (d, l) = (path.directory as int, path.leaf as int);
     let e0 = entry_in(before, d, l);
@@ -56,7 +58,7 @@ pub(super) open spec fn tail_put<M>(after: &Store<M>, mid: &Store<M>, before: &S
 
 /// The leaf of a [`tail_put`]: right, holding its edges and then `edge`, and the only page
 /// written but for its entry.
-pub(super) proof fn lemma_tail_leaf<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>))
+pub(super) proof fn lemma_tail_leaf<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>))
     requires
         tail_put(after, mid, before, hub, path, edge),
     ensures
@@ -154,7 +156,7 @@ pub(in crate::bucket) proof fn lemma_tail_fences(fences: Seq<u32>, targets: Seq<
 }
 
 /// After a [`tail_put`] the hub is right and holds one more edge, `edge`.
-pub(super) proof fn lemma_tail_put<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>))
+pub(super) proof fn lemma_tail_put<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>))
     requires
         tail_put(after, mid, before, hub, path, edge),
     ensures
@@ -270,7 +272,7 @@ pub(in crate::bucket) proof fn lemma_order_below(order: Seq<usize>, run: (int, i
 /// What reading a leaf with a tail and sorting the tail give a merge: the tail's entries name
 /// the tail's indices and targets, the targets read are the leaf's, and the values read hold
 /// every edge's.
-pub(in crate::bucket) proof fn lemma_tail_read<M>(before: &Store<M>, e0: Entry, w: int, read: (Seq<u8>, Seq<u8>), tails: (Seq<(u32, usize)>, Seq<(u32, usize)>))
+pub(in crate::bucket) proof fn lemma_tail_read<M: Memory>(before: &Store<M>, e0: Entry, w: int, read: (Seq<u8>, Seq<u8>), tails: (Seq<(u32, usize)>, Seq<(u32, usize)>))
     requires
         leaf_ok(before, e0, w),
         ({
@@ -440,7 +442,7 @@ pub(in crate::bucket) proof fn lemma_merge_values(after: Map<nat, u8>, before: M
 }
 
 /// A leaf whose tail merged: its targets ascend, and it holds the same edges.
-pub(in crate::bucket) proof fn lemma_merged_leaf<M>(after: &Store<M>, before: &Store<M>, e0: Entry, w: int, m: (int, Seq<usize>, Seq<(u32, usize)>))
+pub(in crate::bucket) proof fn lemma_merged_leaf<M: Memory>(after: &Store<M>, before: &Store<M>, e0: Entry, w: int, m: (int, Seq<usize>, Seq<(u32, usize)>))
     requires
         leaf_ok(before, e0, w),
         e0.tail > 0,
@@ -554,7 +556,7 @@ pub(in crate::bucket) proof fn lemma_merged_leaf<M>(after: &Store<M>, before: &S
 
 /// What [`lemma_merge_done`] asks: a merge of the tail of the leaf of `path` wrote `m.3`, its
 /// sorted tail `m.2` and order `m.1` from `m.0` on, and the leaf's entry was then rewritten.
-pub(super) open spec fn merge_done<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: (int, Seq<usize>, Seq<(u32, usize)>, Map<nat, u8>)) -> bool {
+pub(super) open spec fn merge_done<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: (int, Seq<usize>, Seq<(u32, usize)>, Map<nat, u8>)) -> bool {
     let (top, count, w) = hub;
     let (start, order, tail, mid) = m;
     let (d, l) = (path.directory as int, path.leaf as int);
@@ -585,7 +587,7 @@ pub(super) open spec fn merge_done<M>(after: &Store<M>, before: &Store<M>, hub: 
 }
 
 /// After a merge of a leaf's tail the hub is right, with the same edges and fences.
-pub(super) proof fn lemma_merge_done<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: (int, Seq<usize>, Seq<(u32, usize)>, Map<nat, u8>))
+pub(super) proof fn lemma_merge_done<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: (int, Seq<usize>, Seq<(u32, usize)>, Map<nat, u8>))
     requires
         merge_done(after, before, hub, path, m),
     ensures
@@ -706,7 +708,7 @@ pub(in crate::bucket) open spec fn removed_entry(e: Entry, i: int) -> Entry {
 }
 
 /// The leaf's arrays after its last edge took the place of edge `run.1` of its `run.0`.
-pub(in crate::bucket) proof fn lemma_swap_last<M>(after: &Store<M>, before: &Store<M>, arrays: (u64, u64), run: (int, int), w: int)
+pub(in crate::bucket) proof fn lemma_swap_last<M: Memory>(after: &Store<M>, before: &Store<M>, arrays: (u64, u64), run: (int, int), w: int)
     requires
         0 <= run.1 < run.0 - 1,
         0 <= w,
@@ -784,7 +786,7 @@ pub(in crate::bucket) proof fn lemma_swap_last<M>(after: &Store<M>, before: &Sto
 
 /// What [`lemma_leaf_removed`] asks: the arrays of the leaf of `at.0` without edge `at.1`, then
 /// its entry rewritten.
-pub(super) open spec fn leaf_removed<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int)) -> bool {
+pub(super) open spec fn leaf_removed<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int)) -> bool {
     let (top, count, w) = hub;
     let (path, i) = at;
     let (d, l) = (path.directory as int, path.leaf as int);
@@ -802,7 +804,7 @@ pub(super) open spec fn leaf_removed<M>(after: &Store<M>, mid: &Store<M>, before
 
 /// The leaf after [`leaf_removed`]: right, holding its edges but the one removed, and the only
 /// page written but for its entry.
-pub(super) proof fn lemma_removed_leaf<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int))
+pub(super) proof fn lemma_removed_leaf<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int))
     requires
         leaf_removed(after, mid, before, hub, at),
     ensures
@@ -877,7 +879,7 @@ pub(super) proof fn lemma_removed_leaf<M>(after: &Store<M>, mid: &Store<M>, befo
 }
 
 /// After [`leaf_removed`] the hub is right and holds one edge fewer, the one removed.
-pub(super) proof fn lemma_leaf_removed<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int))
+pub(super) proof fn lemma_leaf_removed<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int))
     requires
         leaf_removed(after, mid, before, hub, at),
     ensures
@@ -935,7 +937,7 @@ pub(super) proof fn lemma_leaf_removed<M>(after: &Store<M>, mid: &Store<M>, befo
 
 /// A full leaf of a right hub, its tail merged, holds two edges or more, the last of which is
 /// its greatest target and not below its fence.
-pub(super) proof fn lemma_full_leaf<M>(store: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+pub(super) proof fn lemma_full_leaf<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
@@ -1018,7 +1020,7 @@ pub(super) proof fn lemma_entry_bytes(bytes: Seq<u8>)
 }
 
 /// What [`lemma_leaf_set`] asks: a write of `value` over value `at.1` of the leaf of `at.0`.
-pub(super) open spec fn leaf_set<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int), value: Seq<u8>) -> bool {
+pub(super) open spec fn leaf_set<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int), value: Seq<u8>) -> bool {
     &&& hub_ok(before, hub.0, hub.1, hub.2)
     &&& path_ok(before, hub.0, at.0)
     &&& 0 <= at.1 < entry_in(before, at.0.directory as int, at.0.leaf as int).sorted
@@ -1033,7 +1035,7 @@ pub(super) open spec fn leaf_set<M>(after: &Store<M>, before: &Store<M>, hub: (i
 
 /// The leaf after [`leaf_set`]: right, its edge's value replaced, and the only page written.
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-proof fn lemma_set_leaf<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int), value: Seq<u8>)
+proof fn lemma_set_leaf<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int), value: Seq<u8>)
     requires
         leaf_set(after, before, hub, at, value),
     ensures
@@ -1111,7 +1113,7 @@ proof fn lemma_set_leaf<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, 
 /// After [`leaf_set`] the hub is right, with the same pages, and the edge's value is replaced
 /// in its multiset.
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
-pub(super) proof fn lemma_leaf_set<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int), value: Seq<u8>)
+pub(super) proof fn lemma_leaf_set<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (Path, int), value: Seq<u8>)
     requires
         leaf_set(after, before, hub, at, value),
     ensures

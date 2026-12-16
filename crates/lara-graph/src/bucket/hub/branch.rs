@@ -16,6 +16,8 @@ use super::shape::*;
 use crate::bucket::DIRECTORY_MAX;
 use crate::bucket::fence::fenced;
 use crate::bucket::search::word_of;
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store};
 use vstd::prelude::*;
 
@@ -26,7 +28,7 @@ verus! {
 /// root with its first fence; the graph's bytes changed only in the directory and the root, and
 /// the new ones are `m`'s.
 #[verifier::opaque]
-pub(super) open spec fn branched<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int) -> bool {
+pub(super) open spec fn branched<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int) -> bool {
     let top = hub.0;
     let x = path.root.unwrap();
     let p = x.0 as int;
@@ -57,7 +59,7 @@ pub(super) open spec fn branched<M>(after: &Store<M>, before: &Store<M>, hub: (i
 
 /// A directory cut ([`cut_off`]) under a root of a level-2 top, then listed in the root
 /// (`after`), leaves the hub [`branched`].
-pub(super) proof fn lemma_branch_made<M>(after: &Store<M>, cut: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+pub(super) proof fn lemma_branch_made<M: Memory>(after: &Store<M>, cut: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
     requires
         cut_off(cut, before, hub, path, m),
         level_of(word_of(before, hub.0)) == 2,
@@ -123,7 +125,7 @@ pub(super) proof fn lemma_branch_made<M>(after: &Store<M>, cut: &Store<M>, befor
 /// The pages of a hub [`branched`] other than the directory and the root are kept: the top, the
 /// other roots, and the other directories, right and with their tables.
 #[verifier::rlimit(40)]
-proof fn lemma_branch_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+proof fn lemma_branch_kept<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
     requires
         branched(after, before, hub, path, m),
     ensures
@@ -211,7 +213,7 @@ proof fn lemma_branch_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, in
 
 /// A hub [`branched`] has the same roots, and the new directory after the cut one.
 #[verifier::rlimit(40)]
-proof fn lemma_branch_groups<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+proof fn lemma_branch_groups<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
     requires
         branched(after, before, hub, path, m),
     ensures
@@ -255,7 +257,7 @@ proof fn lemma_branch_groups<M>(after: &Store<M>, before: &Store<M>, hub: (int, 
 /// A hub [`branched`] has the cut directory's halves for tables, the same leaves, and the new
 /// page among its pages after the cut directory.
 #[verifier::rlimit(40)]
-proof fn lemma_branch_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+proof fn lemma_branch_shape<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
     requires
         branched(after, before, hub, path, m),
     ensures
@@ -306,7 +308,7 @@ proof fn lemma_branch_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, i
 /// The first fence of the half a hub [`branched`] moved lies between those of the root's entries
 /// around it.
 #[verifier::rlimit(40)]
-proof fn lemma_branch_fences<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+proof fn lemma_branch_fences<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
     requires
         branched(after, before, hub, path, m),
     ensures
@@ -361,7 +363,7 @@ proof fn lemma_branch_fences<M>(after: &Store<M>, before: &Store<M>, hub: (int, 
 
 /// The roots of a hub [`branched`] are right.
 #[verifier::rlimit(100)]
-proof fn lemma_branch_roots<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+proof fn lemma_branch_roots<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
     requires
         branched(after, before, hub, path, m),
     ensures
@@ -444,7 +446,7 @@ proof fn lemma_branch_roots<M>(after: &Store<M>, before: &Store<M>, hub: (int, i
 
 /// Root `v` of a hub [`branched`], not the one over the cut directory, is still right.
 #[verifier::rlimit(40)]
-proof fn lemma_branch_other<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int, v: int)
+proof fn lemma_branch_other<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int, v: int)
     requires
         branched(after, before, hub, path, m),
         0 <= v < roots(before, hub.0).len(),
@@ -503,7 +505,7 @@ proof fn lemma_flat_bounds_mono<A>(seqs: Seq<Seq<A>>, a: int, b: int)
 /// A hub [`branched`] is right, holds the same roots, leaves and edges, has the cut directory's
 /// halves for tables, and grew by the new directory.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_branched<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+pub(super) proof fn lemma_branched<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
     requires
         branched(after, before, hub, path, m),
     ensures
@@ -559,7 +561,7 @@ pub(super) open spec fn path_branched(path: Path, new: Path, m: int) -> bool {
 
 /// A path [`path_branched`] names the same leaf of the hub [`branched`], in a directory with room.
 #[verifier::rlimit(60)]
-pub(super) proof fn lemma_branch_path<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), m: int, path: Path, new: Path)
+pub(super) proof fn lemma_branch_path<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), m: int, path: Path, new: Path)
     requires
         branched(after, before, hub, path, m),
         path_branched(path, new, m),
@@ -608,7 +610,7 @@ pub(super) open spec fn p_of(path: Path) -> int {
 
 /// After the directory of `path` is cut ([`cut_off`]), its root is the graph's and lists as many
 /// as it did.
-pub(super) proof fn lemma_cut_root<M>(cut: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+pub(super) proof fn lemma_cut_root<M: Memory>(cut: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
     requires
         cut_off(cut, before, hub, path, m),
         path.root is Some,
@@ -634,7 +636,7 @@ pub(super) proof fn lemma_cut_root<M>(cut: &Store<M>, before: &Store<M>, hub: (i
 
 /// The directory of `path` cut ([`cut_off`]) and its upper half listed after it in its root
 /// (`after`) leave the hub [`branched`] under a level-2 top, or else [`regrouped`].
-pub(super) proof fn lemma_half_listed<M>(after: &Store<M>, cut: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
+pub(super) proof fn lemma_half_listed<M: Memory>(after: &Store<M>, cut: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, m: int)
     requires
         cut_off(cut, before, hub, path, m),
         path.root is Some,
@@ -662,7 +664,7 @@ pub(super) proof fn lemma_half_listed<M>(after: &Store<M>, cut: &Store<M>, befor
 
 /// A hub [`branched`] or [`regrouped`], with the path to the leaf moved to match, is right, holds
 /// the same leaves, edges and fences, and grew; the path leads to the same leaf.
-pub(super) proof fn lemma_split_done<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (int, int), pages: (int, int), path: Path, new: Path)
+pub(super) proof fn lemma_split_done<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), at: (int, int), pages: (int, int), path: Path, new: Path)
     requires
         path_ok(before, hub.0, path),
         at.0 == path_r(before, hub.0, path),

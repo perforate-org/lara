@@ -40,7 +40,7 @@ broadcast use crate::bucket::lemma_fitted;
 
 /// The store `after` holds node `node`'s heads, `heads` in `before`, as `later`: tidy, holding
 /// what they held.
-pub(super) open spec fn folded<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, later: Seq<Head>) -> bool {
+pub(super) open spec fn folded<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, later: Seq<Head>) -> bool {
     &&& later.len() == heads.len()
     &&& tidy(after, labels, node, later)
     &&& contents(after, labels, node, later) == contents(before, labels, node, heads)

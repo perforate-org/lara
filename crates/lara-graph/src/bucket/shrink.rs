@@ -458,7 +458,7 @@ broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
 impl Bucket {
     /// A bucket left as it was took no edges.
-    proof fn lemma_kept<M>(self, store: &Store<M>, node: int, width: Width)
+    proof fn lemma_kept<M: Memory>(self, store: &Store<M>, node: int, width: Width)
         requires
             store.wf(),
             bucket_ok(store, node, self, width),
@@ -476,7 +476,7 @@ impl Bucket {
     }
 
     /// A bucket is the same in a store that kept the graph's bytes and records.
-    proof fn lemma_kept_in<M>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
+    proof fn lemma_kept_in<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
         requires
             bucket_ok(before, node, self, width),
             self.stored_in(before, node),
@@ -509,7 +509,7 @@ impl Bucket {
     }
 
     /// Taking no edges since a store that `before` is the same as is taking none since `before`.
-    proof fn lemma_took_kept<M>(self, after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+    proof fn lemma_took_kept<M: Memory>(self, after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         requires
             self.took_all(after, mid, node, was, width, Seq::empty()),
             same_store(mid, before),
@@ -524,7 +524,7 @@ impl Bucket {
 
     /// A bucket whose extent or pages were given back, its head emptied but not yet saved, is
     /// right and holds nothing.
-    proof fn lemma_emptied<M>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+    proof fn lemma_emptied<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         requires
             bucket_ok(before, node, was, width),
             kept_but_set(after, before, was),
@@ -553,7 +553,7 @@ impl Bucket {
 
 impl Bucket {
     /// An emptied array bucket saved holds what it held: nothing.
-    proof fn lemma_saved_empty<M>(self, after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
+    proof fn lemma_saved_empty<M: Memory>(self, after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, was: Bucket, width: Width)
         requires
             saved(after, mid, node, self),
             bucket_ok(mid, node, self, width),
@@ -584,7 +584,7 @@ impl Bucket {
     }
 
     /// An emptied array bucket filled with the edges it held holds what it held.
-    proof fn lemma_refilled<M>(
+    proof fn lemma_refilled<M: Memory>(
         self,
         after: &Store<M>,
         mid: &Store<M>,
@@ -628,7 +628,7 @@ impl Bucket {
 }
 
 /// `after` holds the graph's bytes and node records `before` did.
-spec fn same_store<M>(after: &Store<M>, before: &Store<M>) -> bool {
+spec fn same_store<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.owned() == before.owned()
@@ -637,7 +637,7 @@ spec fn same_store<M>(after: &Store<M>, before: &Store<M>) -> bool {
 
 /// `after` holds no byte `before` did not, and those of them outside what bucket `was` took
 /// beyond its head as they were.
-spec fn kept_but_set<M>(after: &Store<M>, before: &Store<M>, was: Bucket) -> bool {
+spec fn kept_but_set<M: Memory>(after: &Store<M>, before: &Store<M>, was: Bucket) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !bucket_set(before, was).contains(a)
         ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) ==> before.owned().contains_key(a)
@@ -645,7 +645,7 @@ spec fn kept_but_set<M>(after: &Store<M>, before: &Store<M>, was: Bucket) -> boo
 
 /// A bucket `bs.0` that took no edges since it was `bs.1` in `mid`, which took none since it was
 /// `bs.2` in `before` and held no byte `before` did not, took none since `before`.
-proof fn lemma_took_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket, Bucket), width: Width)
+proof fn lemma_took_then<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, bs: (Bucket, Bucket, Bucket), width: Width)
     requires
         took_run(after, mid, node, (bs.0, bs.1), width, Seq::empty()),
         took_run(mid, before, node, (bs.1, bs.2), width, Seq::empty()),
@@ -689,7 +689,7 @@ proof fn lemma_took_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>,
 }
 
 /// A store that gave back the extent of array bucket `was` kept the rest.
-proof fn lemma_gave_extent<M>(after: &Store<M>, before: &Store<M>, was: Bucket)
+proof fn lemma_gave_extent<M: Memory>(after: &Store<M>, before: &Store<M>, was: Bucket)
     requires
         was.head_of().tier matches Tier::Array { class, at, .. }
             && after.owned() == before.owned().remove_keys(Set::<nat>::range(at as nat, (at + size_of(class.id())) as nat)),

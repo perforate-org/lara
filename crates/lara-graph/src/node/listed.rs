@@ -69,7 +69,7 @@ pub(crate) open spec fn sought(ls: Seq<u16>, x: u16, r: Seek) -> bool {
 }
 
 /// `after` is `before` but for bytes held aside: the same owned bytes, records and room.
-pub(crate) open spec fn aside_written<M>(after: &Store<M>, before: &Store<M>) -> bool {
+pub(crate) open spec fn aside_written<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.spare() == before.spare()

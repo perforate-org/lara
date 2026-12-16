@@ -259,7 +259,7 @@ proof fn lemma_list_bound(list: Seq<u32>)
 
 impl Pages {
     /// The allocator agrees with its tokens, the memory and the header.
-    pub(crate) open spec fn wf<M>(&self, header: &Header, bytes: &Bytes<M>) -> bool {
+    pub(crate) open spec fn wf<M: Memory>(&self, header: &Header, bytes: &Bytes<M>) -> bool {
         &&& header.wf()
         &&& bytes.wf()
         &&& bytes.id() == header.id()
@@ -294,7 +294,7 @@ impl Pages {
 
     /// The allocator stays well formed under a header whose page fields are the same, over a
     /// memory written outside its pages.
-    pub(crate) proof fn lemma_keeps<M>(&self, a: &Header, b: &Header, x: &Bytes<M>, y: &Bytes<M>)
+    pub(crate) proof fn lemma_keeps<M: Memory>(&self, a: &Header, b: &Header, x: &Bytes<M>, y: &Bytes<M>)
         requires
             self.wf(a, x),
             b.wf(),
@@ -310,7 +310,7 @@ impl Pages {
     }
 
     /// The memory holds no more bytes than page ids reach.
-    pub(crate) proof fn lemma_backed<M>(&self, header: &Header, bytes: &Bytes<M>)
+    pub(crate) proof fn lemma_backed<M: Memory>(&self, header: &Header, bytes: &Bytes<M>)
         requires
             self.wf(header, bytes),
         ensures

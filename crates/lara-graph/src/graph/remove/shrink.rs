@@ -323,7 +323,7 @@ impl<M: Memory> Graph<M> {
 verus! {
 
 /// A bucket left as it was keeps every spot.
-pub(in crate::graph) proof fn lemma_kept_all<M>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, edited: (int, Key), keep: (int, Key, Spot))
+pub(in crate::graph) proof fn lemma_kept_all<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, edited: (int, Key), keep: (int, Key, Spot))
     ensures
         kept_spot(store, store, labels, (heads, heads), edited, keep),
 {

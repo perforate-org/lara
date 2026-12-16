@@ -135,7 +135,7 @@ pub(crate) proof fn lemma_split_at(heads: Seq<Head>, key: crate::edge::Key, p: i
 
 /// The tree at `dir` of `n` leaves in `after` holds `heads` with `fresh` put at `p` among them,
 /// where its key goes, at `at`.
-pub(crate) open spec fn put_as<M>(after: &Store<M>, dir: int, n: int, heads: Seq<Head>, fresh: Head, at: u64, p: int) -> bool {
+pub(crate) open spec fn put_as<M: Memory>(after: &Store<M>, dir: int, n: int, heads: Seq<Head>, fresh: Head, at: u64, p: int) -> bool {
     &&& splits(heads, fresh.spec_key(), p)
     &&& holds(after, dir, n, heads.insert(p, fresh))
     &&& tree_places(dir_bytes(after.owned(), dir), n)[p] == (Place::Listed { at })

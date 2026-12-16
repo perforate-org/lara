@@ -403,7 +403,7 @@ broadcast use {crate::bucket::lemma_fitted, crate::bucket::head::lemma_least};
 
 impl Bucket {
     /// A hub bucket left as it was took no edges, and its hub is right.
-    pub(in crate::bucket) proof fn lemma_hub_kept<M>(self, store: &Store<M>, node: int, width: Width)
+    pub(in crate::bucket) proof fn lemma_hub_kept<M: Memory>(self, store: &Store<M>, node: int, width: Width)
         requires
             store.wf(),
             bucket_ok(store, node, self, width),
@@ -421,7 +421,7 @@ impl Bucket {
 
     /// A hub bucket whose hub shrank ([`hub_shrunk`]), right and holding the same edges, took
     /// no edges.
-    pub(super) proof fn lemma_hub_joined<M>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
+    pub(super) proof fn lemma_hub_joined<M: Memory>(self, after: &Store<M>, before: &Store<M>, node: int, width: Width)
         requires
             bucket_ok(before, node, self, width),
             stored(before, node, self),
@@ -480,7 +480,7 @@ impl Bucket {
 }
 
 /// A hub that shrank twice shrank.
-proof fn lemma_shrunk_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, top: int)
+proof fn lemma_shrunk_then<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, top: int)
     requires
         hub_shrunk(after, mid, top),
         hub_shrunk(mid, before, top),
@@ -496,7 +496,7 @@ proof fn lemma_shrunk_then<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M
 }
 
 /// A store is a shrunk hub of itself.
-proof fn hub_shrunk_refl<M>(store: &Store<M>, top: int)
+proof fn hub_shrunk_refl<M: Memory>(store: &Store<M>, top: int)
     ensures
         hub_shrunk(store, store, top),
 {

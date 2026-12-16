@@ -51,7 +51,7 @@ verus! {
 
 /// A quick read of the list's head of `key` found what `peek` says: the bytes and place of the
 /// head of `key`, or that the list has none.
-pub(in crate::record) open spec fn peeked_in<M>(store: &Store<M>, list: List, heads: Seq<Head>, key: Key, peek: Peek) -> bool {
+pub(in crate::record) open spec fn peeked_in<M: Memory>(store: &Store<M>, list: List, heads: Seq<Head>, key: Key, peek: Peek) -> bool {
     match peek {
         Peek::Head(bytes, place) => exists|j: int| 0 <= j < list.count && #[trigger] list.place_at(store, j) == place
             && heads[j].spec_key() == key && heads[j].fits(place.slot_of()) && heads[j].written(place.slot_of(), bytes@),
@@ -62,7 +62,7 @@ pub(in crate::record) open spec fn peeked_in<M>(store: &Store<M>, list: List, he
 
 /// A probe of the list's head of `key` found what `probe` says: an inline head's bytes, the
 /// bucket of `key`, or that the list has none.
-pub(in crate::record) open spec fn probed_in<M>(store: &Store<M>, list: List, heads: Seq<Head>, key: Key, probe: Probe) -> bool {
+pub(in crate::record) open spec fn probed_in<M: Memory>(store: &Store<M>, list: List, heads: Seq<Head>, key: Key, probe: Probe) -> bool {
     match probe {
         Probe::Inline(bytes, size, count) => exists|j: int| 0 <= j < list.count
             && #[trigger] list.place_at(store, j).slot_of() == Slot::Fit(size)
@@ -78,7 +78,7 @@ pub(in crate::record) open spec fn probed_in<M>(store: &Store<M>, list: List, he
 
 /// A quick read of node `node`'s head of `key` found what `peek` says: the bytes and place of
 /// the head of `key`, or that the node has none.
-pub(crate) open spec fn peek_found<M>(store: &Store<M>, node: int, heads: Seq<Head>, key: Key, peek: Peek) -> bool {
+pub(crate) open spec fn peek_found<M: Memory>(store: &Store<M>, node: int, heads: Seq<Head>, key: Key, peek: Peek) -> bool {
     match peek {
         Peek::Head(bytes, place) => place is Packed && exists|j: int| 0 <= j < heads.len() && #[trigger] places(store, node)[j] == place
             && heads[j].spec_key() == key && heads[j].fits(place.slot_of()) && heads[j].written(place.slot_of(), bytes@),
@@ -89,7 +89,7 @@ pub(crate) open spec fn peek_found<M>(store: &Store<M>, node: int, heads: Seq<He
 
 /// A probe of node `node`'s head of `key` found what `probe` says: an inline head's bytes, the
 /// bucket of `key`, or that the node has none.
-pub(crate) open spec fn probe_found<M>(store: &Store<M>, node: int, heads: Seq<Head>, key: Key, probe: Probe) -> bool {
+pub(crate) open spec fn probe_found<M: Memory>(store: &Store<M>, node: int, heads: Seq<Head>, key: Key, probe: Probe) -> bool {
     match probe {
         Probe::Inline(bytes, size, count) => exists|j: int| 0 <= j < heads.len()
             && #[trigger] places(store, node)[j].slot_of() == Slot::Fit(size)

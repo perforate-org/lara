@@ -8,6 +8,8 @@ use super::spine;
 use super::{Entry, Path};
 use crate::bucket::search::word_of;
 use crate::bucket::{DIRECTORY_MAX, Head, Place, Spot, Tier, Want, in_place, kept_but, span_of};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of};
 use vstd::prelude::*;
 
@@ -64,7 +66,7 @@ pub(in crate::bucket) proof fn lemma_pages_set(pages: Seq<int>)
 }
 
 /// The bytes of the pages of a hub head's hub.
-pub(in crate::bucket) open spec fn hub_set<M>(store: &Store<M>, head: Head) -> Set<nat> {
+pub(in crate::bucket) open spec fn hub_set<M: Memory>(store: &Store<M>, head: Head) -> Set<nat> {
     match head.tier {
         Tier::Hub { directory, .. } => pages_set(hub_pages(store, directory as int)),
         _ => Set::empty(),
@@ -72,7 +74,7 @@ pub(in crate::bucket) open spec fn hub_set<M>(store: &Store<M>, head: Head) -> S
 }
 
 /// The pages of a hub under a top at a nonnegative address are at nonnegative addresses.
-pub(in crate::bucket) proof fn lemma_pages_placed<M>(store: &Store<M>, top: int)
+pub(in crate::bucket) proof fn lemma_pages_placed<M: Memory>(store: &Store<M>, top: int)
     requires
         0 <= top,
     ensures
@@ -116,7 +118,7 @@ pub(in crate::bucket) proof fn lemma_pages_placed<M>(store: &Store<M>, top: int)
 }
 
 /// The bytes of a right hub's pages are the graph's.
-pub(in crate::bucket) proof fn lemma_hub_owned<M>(store: &Store<M>, head: Head, width: int)
+pub(in crate::bucket) proof fn lemma_hub_owned<M: Memory>(store: &Store<M>, head: Head, width: int)
     requires
         hub_held(store, head, width),
     ensures
@@ -138,12 +140,12 @@ pub(in crate::bucket) proof fn lemma_hub_owned<M>(store: &Store<M>, head: Head, 
 
 /// A hub head names a hub that is right, holding as many edges as it says, with values of
 /// `width` bytes.
-pub(in crate::bucket) open spec fn hub_held<M>(store: &Store<M>, head: Head, width: int) -> bool {
+pub(in crate::bucket) open spec fn hub_held<M: Memory>(store: &Store<M>, head: Head, width: int) -> bool {
     head.tier matches Tier::Hub { count, directory } && hub_ok(store, directory as int, count as int, width)
 }
 
 /// The edges a hub head's hub holds, with values of `width` bytes.
-pub(in crate::bucket) open spec fn hub_edges_of<M>(store: &Store<M>, head: Head, width: int) -> Seq<(u32, Seq<u8>)> {
+pub(in crate::bucket) open spec fn hub_edges_of<M: Memory>(store: &Store<M>, head: Head, width: int) -> Seq<(u32, Seq<u8>)> {
     match head.tier {
         Tier::Hub { directory, .. } => hub_edges(store, directory as int, width),
         _ => Seq::empty(),
@@ -152,7 +154,7 @@ pub(in crate::bucket) open spec fn hub_edges_of<M>(store: &Store<M>, head: Head,
 
 /// A hub head can count one edge more, and its hub can take a leaf more: its top is a directory
 /// or a root, or a top over roots with room for a root more.
-pub(in crate::bucket) open spec fn hub_roomy<M>(store: &Store<M>, head: Head) -> bool {
+pub(in crate::bucket) open spec fn hub_roomy<M: Memory>(store: &Store<M>, head: Head) -> bool {
     head.tier matches Tier::Hub { count, directory } && {
         &&& count < u32::MAX
         &&& level_of(word_of(store, directory as int)) <= 1 || count_of(word_of(store, directory as int)) < DIRECTORY_MAX
@@ -160,7 +162,7 @@ pub(in crate::bucket) open spec fn hub_roomy<M>(store: &Store<M>, head: Head) ->
 }
 
 /// A spot in a hub head's hub: an edge of a leaf some path leads to.
-pub(in crate::bucket) open spec fn hub_spot<M>(store: &Store<M>, head: Head, spot: Spot) -> bool {
+pub(in crate::bucket) open spec fn hub_spot<M: Memory>(store: &Store<M>, head: Head, spot: Spot) -> bool {
     head.tier matches Tier::Hub { directory: top, .. } && spot matches Spot::Leaf { directory, entry, leaf, index } && {
         let e = entry_in(store, directory as int, entry as int);
         &&& leads_to(store, top as int, directory, entry)
@@ -170,7 +172,7 @@ pub(in crate::bucket) open spec fn hub_spot<M>(store: &Store<M>, head: Head, spo
 }
 
 /// The edge at a spot in a hub, with values of `width` bytes.
-pub(in crate::bucket) open spec fn spot_edge<M>(store: &Store<M>, spot: Spot, width: int) -> (u32, Seq<u8>) {
+pub(in crate::bucket) open spec fn spot_edge<M: Memory>(store: &Store<M>, spot: Spot, width: int) -> (u32, Seq<u8>) {
     match spot {
         Spot::Leaf { directory, entry, index, .. } =>
             leaf_edges(store, entry_in(store, directory as int, entry as int), width)[index as int],
@@ -179,7 +181,7 @@ pub(in crate::bucket) open spec fn spot_edge<M>(store: &Store<M>, spot: Spot, wi
 }
 
 /// An edge at a spot [`super::find`] gives is one the hub holds.
-pub(in crate::bucket) proof fn lemma_spot_held<M>(store: &Store<M>, top: int, spot: Spot, width: int)
+pub(in crate::bucket) proof fn lemma_spot_held<M: Memory>(store: &Store<M>, top: int, spot: Spot, width: int)
     requires
         spot matches Spot::Leaf { directory, entry, .. } && {
             let e = entry_in(store, directory as int, entry as int);
@@ -205,7 +207,7 @@ pub(in crate::bucket) proof fn lemma_spot_held<M>(store: &Store<M>, top: int, sp
 }
 
 /// A hub none of whose leaves holds an edge `want` admits for `target` holds none.
-pub(in crate::bucket) proof fn lemma_none_held<M>(store: &Store<M>, top: int, width: int, want: Want<'_>, target: u32)
+pub(in crate::bucket) proof fn lemma_none_held<M: Memory>(store: &Store<M>, top: int, width: int, want: Want<'_>, target: u32)
     requires
         forall|i: int| 0 <= i < hub_leaves(store, top).len()
             ==> #[trigger] lacks_wanted(store, hub_leaves(store, top)[i], width, want, target),
@@ -226,13 +228,13 @@ pub(in crate::bucket) proof fn lemma_none_held<M>(store: &Store<M>, top: int, wi
 }
 
 /// A head at `place` takes only bytes `before` holds.
-pub(in crate::bucket) open spec fn place_held<M>(before: &Store<M>, place: Place) -> bool {
+pub(in crate::bucket) open spec fn place_held<M: Memory>(before: &Store<M>, place: Place) -> bool {
     !(place is Record) ==> before.owns(span_of(place).0, span_of(place).1)
 }
 
 /// A hub grown from the one under `tops.1` to the one under `tops.0` changed only the bytes of
 /// the pages it has now, none of them a head's at `place` when none of the pages it had were.
-pub(in crate::bucket) proof fn lemma_grown_place<M>(after: &Store<M>, before: &Store<M>, tops: (int, int), place: Place)
+pub(in crate::bucket) proof fn lemma_grown_place<M: Memory>(after: &Store<M>, before: &Store<M>, tops: (int, int), place: Place)
     requires
         0 <= tops.0,
         0 <= tops.1,
@@ -285,7 +287,7 @@ pub(in crate::bucket) proof fn lemma_grown_place<M>(after: &Store<M>, before: &S
 
 /// A right hub stays the same hub through a write that keeps the graph's bytes and the bytes of
 /// its pages.
-pub(in crate::bucket) proof fn lemma_hub_apart<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int))
+pub(in crate::bucket) proof fn lemma_hub_apart<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int))
     requires
         0 <= hub.0,
         hub_ok(before, hub.0, hub.1, hub.2),
@@ -314,7 +316,7 @@ pub(in crate::bucket) proof fn lemma_hub_apart<M>(after: &Store<M>, before: &Sto
 }
 
 /// A right hub stays the same hub when the graph gives back bytes apart from its pages.
-pub(in crate::bucket) proof fn lemma_hub_given<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), given: Set<nat>)
+pub(in crate::bucket) proof fn lemma_hub_given<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), given: Set<nat>)
     requires
         0 <= hub.0,
         hub_ok(before, hub.0, hub.1, hub.2),
@@ -351,7 +353,7 @@ pub(in crate::bucket) proof fn lemma_hub_given<M>(after: &Store<M>, before: &Sto
 
 /// The leaf of a spot in a right hub: a path leads to it, it is right, and the spot's value lies
 /// in its page.
-pub(super) proof fn lemma_spot_leaf<M>(store: &Store<M>, head: Head, spot: Spot, width: int) -> (path: Path)
+pub(super) proof fn lemma_spot_leaf<M: Memory>(store: &Store<M>, head: Head, spot: Spot, width: int) -> (path: Path)
     requires
         hub_held(store, head, width),
         hub_spot(store, head, spot),
@@ -386,7 +388,7 @@ pub(super) proof fn lemma_spot_leaf<M>(store: &Store<M>, head: Head, spot: Spot,
 }
 
 /// Every value a hub holds is `width` bytes.
-pub(in crate::bucket) proof fn lemma_hub_wide<M>(store: &Store<M>, top: int, width: int)
+pub(in crate::bucket) proof fn lemma_hub_wide<M: Memory>(store: &Store<M>, top: int, width: int)
     requires
         0 <= width,
     ensures
@@ -409,7 +411,7 @@ pub(in crate::bucket) proof fn lemma_hub_wide<M>(store: &Store<M>, top: int, wid
 verus! {
 
 /// The edge at a spot of a hub is one the hub holds, its value `width` bytes.
-pub(in crate::bucket) proof fn lemma_spot_in<M>(store: &Store<M>, head: Head, spot: Spot, width: int)
+pub(in crate::bucket) proof fn lemma_spot_in<M: Memory>(store: &Store<M>, head: Head, spot: Spot, width: int)
     requires
         hub_held(store, head, width),
         hub_spot(store, head, spot),
@@ -428,7 +430,8 @@ pub(in crate::bucket) proof fn lemma_spot_in<M>(store: &Store<M>, head: Head, sp
 }
 
 /// A right hub whose pages' bytes are all kept is the same hub, holding the same edges.
-pub(in crate::bucket) proof fn lemma_hub_frame<M>(after: &Store<M>, before: &Store<M>, head: Head, width: int)
+#[verifier::spinoff_prover]
+pub(in crate::bucket) proof fn lemma_hub_frame<M: Memory>(after: &Store<M>, before: &Store<M>, head: Head, width: int)
     requires
         hub_held(before, head, width),
         forall|x: nat| #[trigger] hub_set(before, head).contains(x)
@@ -478,7 +481,7 @@ pub(in crate::bucket) proof fn lemma_hub_frame<M>(after: &Store<M>, before: &Sto
 }
 
 /// A spot of a right hub whose bytes are all kept is a spot of it still, at the same edge.
-pub(in crate::bucket) proof fn lemma_spot_kept<M>(after: &Store<M>, before: &Store<M>, head: Head, spot: Spot, width: int)
+pub(in crate::bucket) proof fn lemma_spot_kept<M: Memory>(after: &Store<M>, before: &Store<M>, head: Head, spot: Spot, width: int)
     requires
         hub_held(before, head, width),
         hub_spot(before, head, spot),
@@ -525,7 +528,7 @@ pub(in crate::bucket) proof fn lemma_spot_kept<M>(after: &Store<M>, before: &Sto
 }
 
 /// A leaf a right hub lists, whose bytes are all kept, it lists still.
-pub(in crate::bucket) proof fn lemma_leads_kept<M>(after: &Store<M>, before: &Store<M>, head: Head, at: (u64, u32), width: int)
+pub(in crate::bucket) proof fn lemma_leads_kept<M: Memory>(after: &Store<M>, before: &Store<M>, head: Head, at: (u64, u32), width: int)
     requires
         hub_held(before, head, width),
         head.tier matches Tier::Hub { directory: top, .. } && leads_to(before, top as int, at.0, at.1),

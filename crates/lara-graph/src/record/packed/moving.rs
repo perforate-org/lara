@@ -9,7 +9,7 @@ use super::{Memory, PART, PEEK, Store};
 verus! {
 
 /// The `len` bytes at `from` can be copied to `to` in `store`: it owns both.
-pub(super) open spec fn copyable<M>(store: &Store<M>, from: int, to: int, len: int) -> bool {
+pub(super) open spec fn copyable<M: Memory>(store: &Store<M>, from: int, to: int, len: int) -> bool {
     &&& store.wf()
     &&& store.owns(from, len)
     &&& store.owns(to, len)

@@ -94,7 +94,8 @@ mod held {
 /// [`Self::slice`] does by the same contract as [`Self::read`].
 ///
 /// Verification builds write the contract on each method, over the memory's bytes as a `View`,
-/// and prove that [`HeapMemory`] keeps it.
+/// and prove that [`HeapMemory`] keeps it. The store's proofs rest on nothing else, so a memory
+/// that keeps this contract keeps every proved property of the graph.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub trait Memory: held::Held {
     /// Current size in pages of [`PAGE_SIZE`] bytes.

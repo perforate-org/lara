@@ -50,7 +50,7 @@ pub(in crate::record) struct Laying<const N: usize> {
 verus! {
 
 /// An entry written past the ones of a page keeps them entries.
-proof fn lemma_entry_put<M>(after: &Store<M>, before: &Store<M>, page: int, full: Seq<Head>, moved: Head)
+proof fn lemma_entry_put<M: Memory>(after: &Store<M>, before: &Store<M>, page: int, full: Seq<Head>, moved: Head)
     requires
         0 <= page,
         page + PAGE < 0x1000_0000_0000,
@@ -102,7 +102,7 @@ proof fn lemma_entry_put<M>(after: &Store<M>, before: &Store<M>, page: int, full
 
 /// The store as [`unpack`] goes: `before` with a new page and, in it, the first heads of `list`,
 /// `heads` in `before`, moved to full slots as `full`; `taken` is `before` with the page.
-pub(in crate::record) open spec fn unpacking<M>(store: &Store<M>, before: &Store<M>, taken: &Store<M>, labels: &Labels, list: List, heads: Seq<Head>, full: Seq<Head>, page: u64) -> bool {
+pub(in crate::record) open spec fn unpacking<M: Memory>(store: &Store<M>, before: &Store<M>, taken: &Store<M>, labels: &Labels, list: List, heads: Seq<Head>, full: Seq<Head>, page: u64) -> bool {
     let ext = list.ext(before);
     &&& store.wf()
     &&& store.id() == taken.id()
@@ -136,7 +136,7 @@ pub(in crate::record) open spec fn unpacking<M>(store: &Store<M>, before: &Store
 
 /// The heads of `list`, `heads` in `before`, all moved to full slots as `full` in a new page
 /// ([`unpacking`]), and the list's extent given back after: the store is [`unpacked`].
-proof fn lemma_unpacked<M>(store: &Store<M>, moved: &Store<M>, was: (&Store<M>, &Store<M>), labels: &Labels, list: List, heads: Seq<Head>, full: Seq<Head>, page: u64)
+proof fn lemma_unpacked<M: Memory>(store: &Store<M>, moved: &Store<M>, was: (&Store<M>, &Store<M>), labels: &Labels, list: List, heads: Seq<Head>, full: Seq<Head>, page: u64)
     requires
         unpacking(moved, was.0, was.1, labels, list, heads, full, page),
         full.len() == list.count,
@@ -203,7 +203,7 @@ proof fn lemma_unpacked<M>(store: &Store<M>, moved: &Store<M>, was: (&Store<M>, 
 }
 
 /// Entries stay entries once bytes `gone` are given back, none of them theirs.
-proof fn lemma_kept_entries<M>(was: &Store<M>, store: &Store<M>, base: int, heads: Seq<Head>, gone: Set<nat>)
+proof fn lemma_kept_entries<M: Memory>(was: &Store<M>, store: &Store<M>, base: int, heads: Seq<Head>, gone: Set<nat>)
     requires
         0 <= base,
         entries(was, base, heads),
@@ -283,7 +283,7 @@ impl<const N: usize> Laying<N> {
 
 /// `full` are `heads`, of the list whose extent was `ext`, moved to full slots one entry apart at
 /// `page`, holding what they held.
-pub(in crate::record) open spec fn spread<M>(store: &Store<M>, labels: &Labels, heads: Seq<Head>, full: Seq<Head>, page: u64, ext: Seq<u8>) -> bool {
+pub(in crate::record) open spec fn spread<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Head>, full: Seq<Head>, page: u64, ext: Seq<u8>) -> bool {
     &&& full.len() == heads.len()
     &&& entries(store, page as int, full)
     &&& ordered(full)
@@ -296,7 +296,7 @@ pub(in crate::record) open spec fn spread<M>(store: &Store<M>, labels: &Labels, 
 
 /// The store `after` is `before` with `list`'s heads, `heads`, moved to full slots in a new
 /// `page`, and the list's extent given back.
-pub(in crate::record) open spec fn unpacked<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, list: List, heads: Seq<Head>, page: u64) -> bool {
+pub(in crate::record) open spec fn unpacked<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, list: List, heads: Seq<Head>, page: u64) -> bool {
     let (base, len) = (list.base as int, size_of(list.class.id()));
     &&& after.wf()
     &&& after.id() == before.id()

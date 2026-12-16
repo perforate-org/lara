@@ -1226,7 +1226,7 @@ pub(super) open spec fn laid_with(laying: packed::Laying<{ packed::FEW }>, label
 /// The store `after` is `before` with node `node`'s packed list, holding `heads`, moved to full
 /// slots as `full` in the one leaf of a new tree at `dir`: the rest of the graph's bytes as they
 /// were, and the tree's bytes the list's or new.
-pub(super) open spec fn planted<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, full: Seq<Head>, dir: u64) -> bool {
+pub(super) open spec fn planted<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, full: Seq<Head>, dir: u64) -> bool {
     let rb = before.record_bytes(node);
     &&& after.wf()
     &&& after.id() == before.id()
@@ -1251,7 +1251,7 @@ verus! {
 /// its heads `later`: only the node's record and its new list changed, and bucket `i` lies in
 /// the list at `at.0`, `at.1[i].0` bytes in, in a slot of `at.1[i].1` bytes with room for
 /// `keys[i].1` edges.
-pub(crate) open spec fn laid_blank<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, keys: Seq<(Key, u8)>, later: Seq<Head>, at: (u64, Seq<(usize, u8)>)) -> bool {
+pub(crate) open spec fn laid_blank<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, keys: Seq<(Key, u8)>, later: Seq<Head>, at: (u64, Seq<(usize, u8)>)) -> bool {
     let (base, spots) = at;
     &&& redone(after, before, node)
     &&& later.len() == keys.len()
@@ -1268,7 +1268,7 @@ pub(crate) open spec fn laid_blank<M>(after: &Store<M>, before: &Store<M>, label
 
 impl Record {
     /// A node with no buckets, as read, has no places.
-    pub(crate) proof fn lemma_bare<M>(&self, store: &Store<M>)
+    pub(crate) proof fn lemma_bare<M: Memory>(&self, store: &Store<M>)
         requires
             self.read_from(store),
             self.is_bare(),

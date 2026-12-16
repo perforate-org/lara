@@ -90,7 +90,7 @@ pub(crate) proof fn lemma_marked(bytes: Seq<u8>, x: int, bit: Bit)
 
 /// `after` is `before` but for bytes held aside and the room left: the same owned bytes and
 /// records.
-pub(crate) open spec fn aside_kept<M>(after: &Store<M>, before: &Store<M>) -> bool {
+pub(crate) open spec fn aside_kept<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.owned() == before.owned()

@@ -194,7 +194,7 @@ spec fn holds_part(buf: Seq<u8>, part: Seq<(u32, Seq<u8>)>, values: Values) -> b
 }
 
 /// The edges of each of the hub's leaves, in order.
-spec fn leaf_runs<M>(store: &Store<M>, top: int, width: int) -> Seq<Seq<(u32, Seq<u8>)>> {
+spec fn leaf_runs<M: Memory>(store: &Store<M>, top: int, width: int) -> Seq<Seq<(u32, Seq<u8>)>> {
     hub_leaves(store, top).map_values(|e: Entry| leaf_edges(store, e, width))
 }
 
@@ -238,18 +238,18 @@ impl Cursor {
     }
 
     /// For a hub, the index of the cursor's directory among the hub's.
-    spec fn at<M>(self, store: &Store<M>) -> int {
+    spec fn at<M: Memory>(self, store: &Store<M>) -> int {
         root_base(store, self.top(), self.upper as int) + self.root
     }
 
     /// For a hub, how many of its leaves the cursor has read.
-    spec fn pos<M>(self, store: &Store<M>) -> int {
+    spec fn pos<M: Memory>(self, store: &Store<M>) -> int {
         flat_at(tables(store, self.top()), self.at(store)) + self.leaf
     }
 
     /// The cursor reads a right bucket of node `node`, with values of `width`, and the read
     /// buffer `buf` holds what it needs: a hub's directory's entries.
-    spec fn wf<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>) -> bool {
+    spec fn wf<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>) -> bool {
         &&& store.wf()
         &&& bucket_ok(store, node, self.bucket, width)
         &&& buf.len() == BUFFER
@@ -277,7 +277,7 @@ impl Cursor {
     }
 
     /// The edges the cursor has handed out.
-    spec fn done<M>(self, store: &Store<M>, width: Width) -> Seq<(u32, Seq<u8>)> {
+    spec fn done<M: Memory>(self, store: &Store<M>, width: Width) -> Seq<(u32, Seq<u8>)> {
         match self.bucket.head_of().tier {
             Tier::Hub { .. } => leaf_runs(store, self.top(), width.size() as int).take(self.pos(store)).flatten(),
             _ => if self.leaf == 0 { Seq::empty() } else { bucket_edges(store, self.bucket, width) },
@@ -286,7 +286,7 @@ impl Cursor {
 
     /// No target the cursor has yet to hand out is below this, nor any it has handed out
     /// above it: the fence of a hub's next leaf.
-    spec fn floor<M>(self, store: &Store<M>) -> int {
+    spec fn floor<M: Memory>(self, store: &Store<M>) -> int {
         match self.bucket.head_of().tier {
             Tier::Hub { .. } => {
                 let fences = hub_fences(store, self.top());
@@ -297,7 +297,7 @@ impl Cursor {
     }
 
     /// How many chunks are left at most.
-    spec fn left<M>(self, store: &Store<M>) -> int {
+    spec fn left<M: Memory>(self, store: &Store<M>) -> int {
         match self.bucket.head_of().tier {
             Tier::Hub { .. } => hub_leaves(store, self.top()).len() - self.pos(store),
             _ => 1 - self.leaf,
@@ -315,7 +315,7 @@ spec fn extended(buf: Seq<u8>, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u
 
 /// The edges after `done`, `len` of them whose targets are the words from `at`, extend it to
 /// `after`.
-spec fn spotted<M>(store: &Store<M>, at: int, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u8>)>, len: int) -> bool {
+spec fn spotted<M: Memory>(store: &Store<M>, at: int, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u8>)>, len: int) -> bool {
     &&& after.len() == done.len() + len
     &&& after.take(done.len() as int) == done
     &&& forall|k: int| 0 <= k < len ==> #[trigger] after.skip(done.len() as int)[k].0 == word_of(store, at + 4 * k)
@@ -323,7 +323,7 @@ spec fn spotted<M>(store: &Store<M>, at: int, done: Seq<(u32, Seq<u8>)>, after: 
 
 /// The targets of `done` and then the `len` words from `at` are the targets of the edges a spot
 /// there extends `done` to.
-proof fn lemma_spotted<M>(store: &Store<M>, at: int, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u8>)>, len: int)
+proof fn lemma_spotted<M: Memory>(store: &Store<M>, at: int, done: Seq<(u32, Seq<u8>)>, after: Seq<(u32, Seq<u8>)>, len: int)
     requires
         0 <= len,
         spotted(store, at, done, after, len),
@@ -341,7 +341,7 @@ proof fn lemma_spotted<M>(store: &Store<M>, at: int, done: Seq<(u32, Seq<u8>)>, 
 }
 
 /// The `len` words a memory lent from `at` spell the targets there.
-proof fn lemma_lent<M>(store: &Store<M>, at: int, len: int, words: Seq<u8>)
+proof fn lemma_lent<M: Memory>(store: &Store<M>, at: int, len: int, words: Seq<u8>)
     requires
         0 <= len,
         0 <= at,
@@ -360,7 +360,7 @@ proof fn lemma_lent<M>(store: &Store<M>, at: int, len: int, words: Seq<u8>)
 }
 
 /// The `len` words read from `at` into the buffer `buf` spell the targets there.
-proof fn lemma_read_words<M>(store: &Store<M>, buf: Seq<u8>, at: int, len: int, words: Seq<u8>)
+proof fn lemma_read_words<M: Memory>(store: &Store<M>, buf: Seq<u8>, at: int, len: int, words: Seq<u8>)
     requires
         0 <= len <= 1024,
         buf.len() == BUFFER,
@@ -494,7 +494,7 @@ proof fn lemma_sorted_chunk(buf: Seq<u8>, edges: Seq<(u32, Seq<u8>)>)
 
 /// The targets of a hub's leaf `pos` in the read buffer `buf` ascend in its sorted part and
 /// lie between its fence and the next leaf's.
-proof fn lemma_leaf_order<M>(store: &Store<M>, hub: (int, int, int), pos: int, buf: Seq<u8>)
+proof fn lemma_leaf_order<M: Memory>(store: &Store<M>, hub: (int, int, int), pos: int, buf: Seq<u8>)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         0 <= pos < hub_leaves(store, hub.0).len(),
@@ -537,7 +537,7 @@ proof fn lemma_leaf_order<M>(store: &Store<M>, hub: (int, int, int), pos: int, b
 }
 
 /// The first `pos + 1` leaves' edges are the first `pos`'s, then leaf `pos`'s.
-proof fn lemma_runs_push<M>(store: &Store<M>, top: int, width: int, pos: int)
+proof fn lemma_runs_push<M: Memory>(store: &Store<M>, top: int, width: int, pos: int)
     requires
         0 <= pos < hub_leaves(store, top).len(),
     ensures
@@ -549,7 +549,7 @@ proof fn lemma_runs_push<M>(store: &Store<M>, top: int, width: int, pos: int)
 
 /// The run of `count` edges at `arrays` that a read from `from` put into `buf` is the run's
 /// edges: `from` is where its values are, when they are wanted.
-proof fn lemma_run_read<M>(store: &Store<M>, buf: Seq<u8>, arrays: (u64, u64), from: u64, count: int, width: int, values: Values)
+proof fn lemma_run_read<M: Memory>(store: &Store<M>, buf: Seq<u8>, arrays: (u64, u64), from: u64, count: int, width: int, values: Values)
     requires
         0 <= count,
         values.wide(width),
@@ -574,7 +574,7 @@ proof fn lemma_run_read<M>(store: &Store<M>, buf: Seq<u8>, arrays: (u64, u64), f
 
 /// An inline bucket whose head `bytes` hold, in a slot of `size`: its edges are the words after
 /// the head's name and the values after the room for them, rising by target.
-pub(crate) proof fn lemma_head_bytes<M>(store: &Store<M>, node: int, b: Bucket, width: Width, bytes: Seq<u8>, size: u8)
+pub(crate) proof fn lemma_head_bytes<M: Memory>(store: &Store<M>, node: int, b: Bucket, width: Width, bytes: Seq<u8>, size: u8)
     requires
         b.ok(store, node, width),
         b.place_of().slot_of() == super::Slot::Fit(size),

@@ -16,7 +16,7 @@ impl Cursor {
 
     /// A cursor stays right when the buffer keeps what comes before the targets' area, where a
     /// hub's directory's entries are.
-    pub(super) proof fn lemma_kept<M>(self, store: &Store<M>, node: int, width: Width, before: Seq<u8>, after: Seq<u8>)
+    pub(super) proof fn lemma_kept<M: Memory>(self, store: &Store<M>, node: int, width: Width, before: Seq<u8>, after: Seq<u8>)
         requires
             self.wf(store, node, width, before),
             self.bucket.head_of().tier is Hub ==> ENTRY * self.leaves <= TARGETS,
@@ -36,7 +36,7 @@ impl Cursor {
     /// A cursor through a hub reads a right hub: its directory is the hub's and lists the
     /// hub's leaves from where the cursor's directory starts, and those before the cursor and
     /// after it are the hub's too.
-    pub(super) proof fn lemma_hub<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+    pub(super) proof fn lemma_hub<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
         requires
             self.wf(store, node, width, buf),
             self.bucket.head_of().tier is Hub,
@@ -63,7 +63,7 @@ impl Cursor {
     }
 
     /// A cursor past a hub's last directory's last leaf has handed out the hub's edges.
-    pub(super) proof fn lemma_hub_done<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+    pub(super) proof fn lemma_hub_done<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
         requires
             self.wf(store, node, width, buf),
             self.bucket.head_of().tier is Hub,
@@ -86,7 +86,7 @@ impl Cursor {
     }
 
     /// A cursor has handed out no more edges than its bucket holds.
-    pub(super) proof fn lemma_done_bounded<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+    pub(super) proof fn lemma_done_bounded<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
         requires
             self.wf(store, node, width, buf),
         ensures
@@ -110,7 +110,7 @@ impl Cursor {
 
     /// The entry a cursor through a hub reads next from the buffer is the hub's leaf at its
     /// position, a right one.
-    pub(super) proof fn lemma_entry<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+    pub(super) proof fn lemma_entry<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
         requires
             self.wf(store, node, width, buf),
             self.bucket.head_of().tier is Hub,
@@ -138,7 +138,7 @@ impl Cursor {
 
     /// A cursor through a hub past its directory's last leaf but not the hub's has a next
     /// directory: the next entry of its root, or the first of the next root.
-    pub(super) proof fn lemma_next_directory<M>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+    pub(super) proof fn lemma_next_directory<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
         requires
             self.wf(store, node, width, buf),
             self.bucket.head_of().tier is Hub,
@@ -170,7 +170,7 @@ impl Cursor {
 
     /// A cursor moved on to the next directory's root and index (from `prev`, past its
     /// directory's last leaf) stands at the next directory, which its root lists.
-    pub(super) proof fn lemma_moved<M>(prev: Self, next: Self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+    pub(super) proof fn lemma_moved<M: Memory>(prev: Self, next: Self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
         requires
             prev.wf(store, node, width, buf),
             prev.bucket.head_of().tier is Hub,

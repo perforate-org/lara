@@ -435,7 +435,7 @@ verus! {
 
 impl<const N: usize> Front<N> {
     /// The bytes read are `list`'s, as `store` holds it, and they hold its sizes, hints and a head.
-    spec fn ready<M>(self, store: &Store<M>, list: List) -> bool {
+    spec fn ready<M: Memory>(self, store: &Store<M>, list: List) -> bool {
         &&& prefix_of(list.count as int) + FULL <= N
         &&& 32 + FULL <= N
         &&& self.read matches Some(len) ==> front_read(store, list, self.bytes@, len as int)

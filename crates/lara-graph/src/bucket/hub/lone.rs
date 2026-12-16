@@ -23,7 +23,7 @@ use crate::store::{Class, PAGE, Store};
 verus! {
 
 /// The hub of `head` has one leaf, under a lone directory.
-pub(in crate::bucket) open spec fn lone_hub<M>(store: &Store<M>, head: Head) -> bool {
+pub(in crate::bucket) open spec fn lone_hub<M: Memory>(store: &Store<M>, head: Head) -> bool {
     head.tier matches Tier::Hub { directory, .. } && {
         &&& level_of(word_of(store, directory as int)) == 0
         &&& count_of(word_of(store, directory as int)) == 1
@@ -33,7 +33,7 @@ pub(in crate::bucket) open spec fn lone_hub<M>(store: &Store<M>, head: Head) -> 
 /// The lone leaf of the hub of `head`, its tail merged (`after`), is `e`: right, sorted whole,
 /// holding the hub's edges, as many as the head counts and those `before` held; the hub's pages
 /// are its directory's and `e`'s, and nothing outside them changed.
-pub(in crate::bucket) open spec fn lone_merged<M>(after: &Store<M>, before: &Store<M>, head: Head, e: Entry, width: int) -> bool {
+pub(in crate::bucket) open spec fn lone_merged<M: Memory>(after: &Store<M>, before: &Store<M>, head: Head, e: Entry, width: int) -> bool {
     head.tier matches Tier::Hub { count, directory } && {
         &&& leaf_ok(after, e, width)
         &&& e.tail == 0
@@ -277,7 +277,7 @@ pub(in crate::bucket) fn give_lone<M: Memory>(store: &mut Store<M>, top: u64, le
 verus! {
 
 /// A lone leaf whose tail merged (`after`, entry `e`) is as [`lone_merged`] says.
-proof fn lemma_lone_merged<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+proof fn lemma_lone_merged<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         hub_ok(after, hub.0, hub.1, hub.2),

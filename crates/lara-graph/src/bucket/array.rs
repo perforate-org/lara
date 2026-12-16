@@ -62,7 +62,7 @@ pub(super) open spec fn extent_arrays(class: Class, at: u64, width: int) -> (u64
 }
 
 /// The edges an array head's arrays hold, with values of `width` bytes, in order.
-pub(super) open spec fn array_edges<M>(store: &Store<M>, head: Head, width: int) -> Seq<(u32, Seq<u8>)> {
+pub(super) open spec fn array_edges<M: Memory>(store: &Store<M>, head: Head, width: int) -> Seq<(u32, Seq<u8>)> {
     match head.tier {
         Tier::Array { count, .. } => run_edges(store, arrays_of(head, width), count as int, width),
         _ => Seq::empty(),
@@ -79,7 +79,7 @@ pub(super) open spec fn extent_set(head: Head) -> Set<nat> {
 
 /// An array head's extent is the graph's and holds its edges, sorted, with values of `width`
 /// bytes.
-pub(super) open spec fn array_ok<M>(store: &Store<M>, head: Head, width: int) -> bool {
+pub(super) open spec fn array_ok<M: Memory>(store: &Store<M>, head: Head, width: int) -> bool {
     head.tier matches Tier::Array { count, class, at } && {
         &&& class.valid()
         &&& 0 <= width <= MAX_WIDTH
@@ -92,7 +92,7 @@ pub(super) open spec fn array_ok<M>(store: &Store<M>, head: Head, width: int) ->
 }
 
 /// A right array whose extent's bytes are all kept is the same array, holding the same edges.
-pub(super) proof fn lemma_array_frame<M>(after: &Store<M>, before: &Store<M>, head: Head, width: int)
+pub(super) proof fn lemma_array_frame<M: Memory>(after: &Store<M>, before: &Store<M>, head: Head, width: int)
     requires
         array_ok(before, head, width),
         forall|x: nat| #[trigger] extent_set(head).contains(x)
@@ -119,7 +119,7 @@ pub(super) proof fn lemma_array_frame<M>(after: &Store<M>, before: &Store<M>, he
 
 /// The arrays of an array head hold `count` of its edges, apart from each other within its
 /// extent, when `count` is at most its capacity.
-pub(super) proof fn lemma_arrays<M>(store: &Store<M>, head: Head, width: int, count: int)
+pub(super) proof fn lemma_arrays<M: Memory>(store: &Store<M>, head: Head, width: int, count: int)
     requires
         head.tier matches Tier::Array { class, at, .. } && {
             &&& class.valid()
@@ -144,7 +144,7 @@ pub(super) proof fn lemma_arrays<M>(store: &Store<M>, head: Head, width: int, co
 
 /// The arrays of an extent of `class` at `at` hold `count` edges, apart from each other within
 /// it, when `count` is at most its capacity.
-pub(super) proof fn lemma_extent<M>(store: &Store<M>, class: Class, at: u64, width: int, count: int)
+pub(super) proof fn lemma_extent<M: Memory>(store: &Store<M>, class: Class, at: u64, width: int, count: int)
     requires
         class.valid(),
         0 <= width <= MAX_WIDTH,
@@ -182,7 +182,7 @@ pub(super) proof fn lemma_extent<M>(store: &Store<M>, class: Class, at: u64, wid
 
 /// `after` is `before` with a fresh extent of `class` at `at` taken, its other bytes as they were
 /// but for those in `gone`, which may have been given back.
-pub(super) open spec fn moved_out<M>(after: &Store<M>, before: &Store<M>, class: Class, at: u64, gone: Set<nat>) -> bool {
+pub(super) open spec fn moved_out<M: Memory>(after: &Store<M>, before: &Store<M>, class: Class, at: u64, gone: Set<nat>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.spare() + 1 >= before.spare()
@@ -202,7 +202,7 @@ pub(super) open spec fn moved_out<M>(after: &Store<M>, before: &Store<M>, class:
 /// A bucket whose array head names an extent `mid` moved out of `before`, and whose place is
 /// apart from the bytes in `gone`, can be saved there: the store changed only in `gone` and the
 /// new extent, which is apart from the place.
-pub(super) proof fn lemma_moved_in<M>(mid: &Store<M>, before: &Store<M>, node: int, b: Bucket, gone: Set<nat>, width: int)
+pub(super) proof fn lemma_moved_in<M: Memory>(mid: &Store<M>, before: &Store<M>, node: int, b: Bucket, gone: Set<nat>, width: int)
     requires
         b.head_of().tier matches Tier::Array { count, class, at } && {
             &&& moved_out(mid, before, class, at, gone)
@@ -244,7 +244,7 @@ pub(super) proof fn lemma_moved_in<M>(mid: &Store<M>, before: &Store<M>, node: i
 /// Saving an array head whose fresh extent holds its edges, over a store changed only in
 /// `region` since `before`, changes the store only there and at the head's place, and leaves the
 /// edges as they were.
-pub(super) proof fn lemma_laid_out<M>(
+pub(super) proof fn lemma_laid_out<M: Memory>(
     after: &Store<M>,
     mid: &Store<M>,
     before: &Store<M>,

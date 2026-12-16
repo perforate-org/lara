@@ -14,6 +14,8 @@ use crate::bucket::search::{run_ascending, word_of};
 use crate::bucket::{BODY, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, sorted};
 use crate::edge::MAX_WIDTH;
 use crate::store::le::{lemma_u32, u32_bytes, u32_of};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
@@ -116,7 +118,7 @@ pub(in crate::bucket) proof fn lemma_flat_insert_multiset<A>(s: Seq<Seq<A>>, p: 
 }
 
 /// `after` holds the graph's bytes `before` holds, changed only in the page at `p`.
-pub(in crate::bucket) open spec fn only_page<M>(after: &Store<M>, before: &Store<M>, p: int) -> bool {
+pub(in crate::bucket) open spec fn only_page<M: Memory>(after: &Store<M>, before: &Store<M>, p: int) -> bool {
     &&& after.owned().dom() == before.owned().dom()
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(p <= a < body_end(p))
         ==> after.owned()[a] == before.owned()[a]
@@ -143,7 +145,7 @@ pub(in crate::bucket) proof fn lemma_header_word(count: u32, level: u8)
 }
 
 /// The directory at `d` with its header rewritten to `word` reads `word`.
-pub(in crate::bucket) proof fn lemma_header_written<M>(after: &Store<M>, before: Map<nat, u8>, d: int, word: u32)
+pub(in crate::bucket) proof fn lemma_header_written<M: Memory>(after: &Store<M>, before: Map<nat, u8>, d: int, word: u32)
     requires
         0 <= d,
         owned(before, d, 4),
@@ -169,7 +171,7 @@ pub(in crate::bucket) proof fn lemma_entry_place(d: int, i: int)
 /// Entries `k` to `n` of the directory at `d` moved one up (`m1`), `e` written as entry `k`
 /// (`m2`) and the header rewritten to count `n + 1`: the directory lists `e` at `k`, and only its
 /// page changed.
-pub(in crate::bucket) proof fn lemma_entry_inserted<M>(after: &Store<M>, before: &Store<M>, d: int, at: (int, int), e: Entry, maps: (Map<nat, u8>, Map<nat, u8>), word: u32)
+pub(in crate::bucket) proof fn lemma_entry_inserted<M: Memory>(after: &Store<M>, before: &Store<M>, d: int, at: (int, int), e: Entry, maps: (Map<nat, u8>, Map<nat, u8>), word: u32)
     requires
         hub_page_ok(before, d),
         0 <= at.0 <= at.1 < dir_max(d),
@@ -221,7 +223,7 @@ pub(in crate::bucket) proof fn lemma_entry_inserted<M>(after: &Store<M>, before:
 
 /// A directory page kept as it was lists the same entries at the same level, and is still the
 /// graph's.
-pub(in crate::bucket) proof fn lemma_directory_kept<M>(after: &Store<M>, before: &Store<M>, d: int)
+pub(in crate::bucket) proof fn lemma_directory_kept<M: Memory>(after: &Store<M>, before: &Store<M>, d: int)
     requires
         directory_ok(before, d),
         page_kept(after, before, d, Set::empty()),
@@ -247,7 +249,7 @@ pub(in crate::bucket) proof fn lemma_directory_kept<M>(after: &Store<M>, before:
 /// What [`lemma_leaf_inserted`] asks of `after`: the leaf of `path` rewritten to `es.0` and a
 /// new leaf `es.1` listed after it in its directory, which has room for it, every other page of
 /// the hub kept.
-pub(super) open spec fn leaf_inserted<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry)) -> bool {
+pub(super) open spec fn leaf_inserted<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry)) -> bool {
     let top = hub.0;
     let w = hub.2;
     let d = path.directory as int;
@@ -291,7 +293,7 @@ pub(in crate::bucket) proof fn lemma_flat_split<A>(ts: Seq<Seq<A>>, r: int, l: i
 /// rewritten one, and its roots are as they were and right.
 #[verifier::rlimit(60)]
 #[verifier::spinoff_prover]
-proof fn lemma_inserted_spine<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
+proof fn lemma_inserted_spine<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
         leaf_inserted(after, before, hub, path, es),
     ensures
@@ -334,7 +336,7 @@ proof fn lemma_inserted_spine<M>(after: &Store<M>, before: &Store<M>, hub: (int,
 /// rewritten one, among the leaves and pages, its roots are as they were and right.
 #[verifier::rlimit(80)]
 #[verifier::spinoff_prover]
-pub(super) proof fn lemma_inserted_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
+pub(super) proof fn lemma_inserted_shape<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
         leaf_inserted(after, before, hub, path, es),
     ensures
@@ -375,7 +377,7 @@ pub(super) proof fn lemma_inserted_shape<M>(after: &Store<M>, before: &Store<M>,
 
 /// After [`leaf_inserted`], the path to the rewritten leaf, and the one to the new leaf, are
 /// right.
-pub(super) proof fn lemma_inserted_paths<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
+pub(super) proof fn lemma_inserted_paths<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
         leaf_inserted(after, before, hub, path, es),
     ensures
@@ -451,7 +453,7 @@ pub(in crate::bucket) proof fn lemma_insert_distinct(s: Seq<int>, j: int, x: int
 
 /// After [`leaf_inserted`], the leaves other than the rewritten one keep their edges and stay
 /// right.
-pub(super) proof fn lemma_inserted_kept<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
+pub(super) proof fn lemma_inserted_kept<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
         leaf_inserted(after, before, hub, path, es),
     ensures
@@ -476,7 +478,7 @@ pub(super) proof fn lemma_inserted_kept<M>(after: &Store<M>, before: &Store<M>, 
 /// The edges after [`leaf_inserted`]: the hub's are its own with the rewritten leaf's replaced
 /// and the new leaf's added, and every leaf is right.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_inserted_edges<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
+pub(super) proof fn lemma_inserted_edges<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
         leaf_inserted(after, before, hub, path, es),
     ensures
@@ -526,7 +528,7 @@ pub(super) proof fn lemma_inserted_edges<M>(after: &Store<M>, before: &Store<M>,
 }
 
 /// After [`leaf_inserted`], the hub's pages are apart.
-pub(super) proof fn lemma_inserted_pages<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
+pub(super) proof fn lemma_inserted_pages<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
         leaf_inserted(after, before, hub, path, es),
     ensures
@@ -549,7 +551,7 @@ pub(super) proof fn lemma_inserted_pages<M>(after: &Store<M>, before: &Store<M>,
 
 /// Rewriting the leaf of `path` and listing a new leaf after it ([`leaf_inserted`]) leaves the
 /// hub right if the fences are right for them: its edges change only by those leaves'.
-pub(super) proof fn lemma_leaf_inserted<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
+pub(super) proof fn lemma_leaf_inserted<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, es: (Entry, Entry))
     requires
         leaf_inserted(after, before, hub, path, es),
         fenced(
@@ -589,7 +591,7 @@ pub(super) proof fn lemma_leaf_inserted<M>(after: &Store<M>, before: &Store<M>, 
 
 /// `mid` is `before` with the page at `p`, which `before` did not hold, taken for the graph and
 /// written: every byte `before` holds is as it was.
-pub(in crate::bucket) open spec fn fresh_page<M>(mid: &Store<M>, before: &Store<M>, p: int) -> bool {
+pub(in crate::bucket) open spec fn fresh_page<M: Memory>(mid: &Store<M>, before: &Store<M>, p: int) -> bool {
     &&& page_ok(mid, p)
     &&& forall|a: nat| #[trigger] mid.owned().contains_key(a) ==> before.owned().contains_key(a) || p <= a < p + PAGE
     &&& forall|a: nat| p <= a < p + PAGE ==> !#[trigger] before.owned().contains_key(a)
@@ -600,7 +602,7 @@ pub(in crate::bucket) open spec fn fresh_page<M>(mid: &Store<M>, before: &Store<
 /// they were; any it has that `before` did not are in a page of the hub under `tops.0`, which has
 /// every page the other had, and others only where `before` held nothing.
 #[verifier::opaque]
-pub(in crate::bucket) open spec fn hub_grown<M>(after: &Store<M>, before: &Store<M>, tops: (int, int)) -> bool {
+pub(in crate::bucket) open spec fn hub_grown<M: Memory>(after: &Store<M>, before: &Store<M>, tops: (int, int)) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(hub_pages(before, tops.1), a as int)
         ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a)
@@ -612,13 +614,13 @@ pub(in crate::bucket) open spec fn hub_grown<M>(after: &Store<M>, before: &Store
 }
 
 /// None of the graph's bytes `before` holds are in the page at `p`.
-pub(in crate::bucket) open spec fn fresh_off<M>(before: &Store<M>, p: int) -> bool {
+pub(in crate::bucket) open spec fn fresh_off<M: Memory>(before: &Store<M>, p: int) -> bool {
     &&& p % PAGE as int == 0
     &&& forall|a: nat| p <= a < p + PAGE ==> !#[trigger] before.owned().contains_key(a)
 }
 
 /// A byte of a page that is one of `old` or was free `before` is in `old` or was free.
-pub(in crate::bucket) proof fn lemma_old_or_fresh<M>(before: &Store<M>, old: Seq<int>, p: int, x: nat)
+pub(in crate::bucket) proof fn lemma_old_or_fresh<M: Memory>(before: &Store<M>, old: Seq<int>, p: int, x: nat)
     requires
         page_start(p) <= x < page_end(p),
         old.contains(p) || fresh_off(before, p),
@@ -634,7 +636,7 @@ pub(in crate::bucket) proof fn lemma_old_or_fresh<M>(before: &Store<M>, old: Seq
 }
 
 /// A page `before` held is kept in `mid` by [`fresh_page`].
-pub(in crate::bucket) proof fn lemma_fresh_kept<M>(mid: &Store<M>, before: &Store<M>, fresh: int, p: int)
+pub(in crate::bucket) proof fn lemma_fresh_kept<M: Memory>(mid: &Store<M>, before: &Store<M>, fresh: int, p: int)
     requires
         fresh_page(mid, before, fresh),
         hub_page_ok(before, p),
@@ -658,7 +660,7 @@ pub(in crate::bucket) proof fn lemma_fresh_kept<M>(mid: &Store<M>, before: &Stor
 }
 
 /// A page kept from `before` to `mid` and from `mid` to `after` is kept from `before` to `after`.
-pub(in crate::bucket) proof fn lemma_kept_twice<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, p: int)
+pub(in crate::bucket) proof fn lemma_kept_twice<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, p: int)
     requires
         page_kept(mid, before, p, Set::empty()),
         page_kept(after, mid, p, Set::empty()),
@@ -676,7 +678,7 @@ pub(in crate::bucket) proof fn lemma_kept_twice<M>(after: &Store<M>, mid: &Store
 }
 
 /// A page apart from the one [`only_page`] changed is kept.
-pub(in crate::bucket) proof fn lemma_other_page<M>(after: &Store<M>, mid: &Store<M>, d: int, p: int)
+pub(in crate::bucket) proof fn lemma_other_page<M: Memory>(after: &Store<M>, mid: &Store<M>, d: int, p: int)
     requires
         only_page(after, mid, d),
         hub_page_ok(mid, p),
@@ -705,7 +707,7 @@ pub(in crate::bucket) proof fn lemma_other_page<M>(after: &Store<M>, mid: &Store
 
 /// `after` holds the bytes `before` holds outside the page at `d` as they were, and any it has
 /// that `before` did not are in the page at `fresh`.
-pub(in crate::bucket) open spec fn kept_off<M>(after: &Store<M>, before: &Store<M>, d: int, fresh: int) -> bool {
+pub(in crate::bucket) open spec fn kept_off<M: Memory>(after: &Store<M>, before: &Store<M>, d: int, fresh: int) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) ==> after.owned().contains_key(a)
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(d <= a < page_end(d))
         ==> after.owned()[a] == before.owned()[a]
@@ -714,7 +716,7 @@ pub(in crate::bucket) open spec fn kept_off<M>(after: &Store<M>, before: &Store<
 
 /// A hub whose bytes changed only in its page at `pages[k]` and a fresh page added to its pages
 /// at `j` grew by that page.
-pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Store<M>, tops: (int, int), at: (int, int), fresh: int)
+pub(in crate::bucket) proof fn lemma_grown_by<M: Memory>(after: &Store<M>, before: &Store<M>, tops: (int, int), at: (int, int), fresh: int)
     requires
         0 <= at.0 < hub_pages(before, tops.1).len(),
         0 <= at.1 <= hub_pages(before, tops.1).len(),
@@ -752,7 +754,7 @@ pub(in crate::bucket) proof fn lemma_grown_by<M>(after: &Store<M>, before: &Stor
 }
 
 /// A page of a hub that grew was the hub's before, or held nothing.
-pub(in crate::bucket) proof fn lemma_grown_page<M>(after: &Store<M>, before: &Store<M>, tops: (int, int), i: int)
+pub(in crate::bucket) proof fn lemma_grown_page<M: Memory>(after: &Store<M>, before: &Store<M>, tops: (int, int), i: int)
     requires
         hub_grown(after, before, tops),
         0 <= i < hub_pages(after, tops.0).len(),
@@ -765,7 +767,7 @@ pub(in crate::bucket) proof fn lemma_grown_page<M>(after: &Store<M>, before: &St
 /// A hub that grew twice grew.
 #[verifier::spinoff_prover]
 #[verifier::rlimit(40)]
-pub(in crate::bucket) proof fn lemma_grown_twice<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int))
+pub(in crate::bucket) proof fn lemma_grown_twice<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int))
     requires
         hub_grown(mid, before, (tops.1, tops.2)),
         hub_grown(after, mid, (tops.0, tops.1)),
@@ -795,7 +797,7 @@ pub(in crate::bucket) proof fn lemma_grown_twice<M>(after: &Store<M>, mid: &Stor
 
 /// A page a hub that grew twice had is in its pages.
 #[verifier::spinoff_prover]
-proof fn lemma_grown_twice_in<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), i: int)
+proof fn lemma_grown_twice_in<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), i: int)
     requires
         hub_grown(mid, before, (tops.1, tops.2)),
         hub_grown(after, mid, (tops.0, tops.1)),
@@ -814,7 +816,7 @@ proof fn lemma_grown_twice_in<M>(after: &Store<M>, mid: &Store<M>, before: &Stor
 
 /// A byte a hub that grew twice holds that it did not lies in its pages.
 #[verifier::spinoff_prover]
-proof fn lemma_grown_twice_new<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), a: nat)
+proof fn lemma_grown_twice_new<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), a: nat)
     requires
         hub_grown(mid, before, (tops.1, tops.2)),
         hub_grown(after, mid, (tops.0, tops.1)),
@@ -833,7 +835,7 @@ proof fn lemma_grown_twice_new<M>(after: &Store<M>, mid: &Store<M>, before: &Sto
 
 /// A page of a hub that grew twice was the hub's or held nothing.
 #[verifier::spinoff_prover]
-proof fn lemma_grown_twice_page<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), i: int)
+proof fn lemma_grown_twice_page<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), i: int)
     requires
         hub_grown(mid, before, (tops.1, tops.2)),
         hub_grown(after, mid, (tops.0, tops.1)),
@@ -857,7 +859,7 @@ proof fn lemma_grown_twice_page<M>(after: &Store<M>, mid: &Store<M>, before: &St
 
 /// A byte outside the pages of a hub that grew twice is kept.
 #[verifier::spinoff_prover]
-proof fn lemma_grown_twice_at<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), a: nat)
+proof fn lemma_grown_twice_at<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, tops: (int, int, int), a: nat)
     requires
         hub_grown(mid, before, (tops.1, tops.2)),
         hub_grown(after, mid, (tops.0, tops.1)),
@@ -895,7 +897,7 @@ proof fn lemma_page_in_twice(p1: Seq<int>, p2: Seq<int>, p: int)
 }
 
 /// A hub whose bytes changed only in its pages, which stayed the same, grew.
-pub(in crate::bucket) proof fn lemma_frame_grown<M>(after: &Store<M>, before: &Store<M>, top: int)
+pub(in crate::bucket) proof fn lemma_frame_grown<M: Memory>(after: &Store<M>, before: &Store<M>, top: int)
     requires
         hub_frame(after, before, top),
         hub_pages(after, top) == hub_pages(before, top),
@@ -928,7 +930,7 @@ pub(in crate::bucket) proof fn lemma_contained(pages: Seq<int>, pages2: Seq<int>
 /// What [`lemma_leaf_appended`] asks: a fresh page at `leaf` holding just `run`, sorted
 /// (`mid`), then listed after the last leaf of the directory of `path` with the run's least
 /// target as its fence (`after`).
-pub(super) open spec fn leaf_appended<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, run: Seq<(u32, Seq<u8>)>, leaf: u64) -> bool {
+pub(super) open spec fn leaf_appended<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, run: Seq<(u32, Seq<u8>)>, leaf: u64) -> bool {
     let top = hub.0;
     let w = hub.2;
     let d = path.directory as int;
@@ -954,7 +956,7 @@ pub(super) open spec fn leaf_appended<M>(after: &Store<M>, mid: &Store<M>, befor
 /// After [`leaf_appended`], every page of the hub but the directory is kept, and the new leaf
 /// holds just the run, apart from the directory.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_appended_pages<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, run: Seq<(u32, Seq<u8>)>, leaf: u64)
+pub(super) proof fn lemma_appended_pages<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, run: Seq<(u32, Seq<u8>)>, leaf: u64)
     requires
         leaf_appended(after, mid, before, hub, path, run, leaf),
     ensures
@@ -1008,7 +1010,7 @@ pub(super) proof fn lemma_appended_pages<M>(after: &Store<M>, mid: &Store<M>, be
 /// A leaf of just `run` listed after the last of a directory with room ([`leaf_appended`])
 /// keeps the hub right and adds the run to it.
 #[verifier::rlimit(80)]
-pub(super) proof fn lemma_leaf_appended<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, run: Seq<(u32, Seq<u8>)>, leaf: u64)
+pub(super) proof fn lemma_leaf_appended<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, run: Seq<(u32, Seq<u8>)>, leaf: u64)
     requires
         leaf_appended(after, mid, before, hub, path, run, leaf),
     ensures
@@ -1066,7 +1068,7 @@ pub(super) proof fn lemma_leaf_appended<M>(after: &Store<M>, mid: &Store<M>, bef
 
 /// A path in a hub of one leaf under a lone directory leads to that leaf, the last, with the
 /// least [`path_load`].
-pub(super) proof fn lemma_lone_path<M>(store: &Store<M>, hub: (int, int, int), path: Path)
+pub(super) proof fn lemma_lone_path<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         level_of(word_of(store, hub.0)) == 0,
@@ -1090,7 +1092,7 @@ pub(super) proof fn lemma_lone_path<M>(store: &Store<M>, hub: (int, int, int), p
 
 /// The last leaf of a hub, not empty, is the last of its directory, and a run whose least
 /// target is past every edge of the hub goes after it.
-pub(super) proof fn lemma_last_room<M>(store: &Store<M>, hub: (int, int, int), path: Path, t: u32)
+pub(super) proof fn lemma_last_room<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path, t: u32)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
@@ -1131,7 +1133,7 @@ pub(super) proof fn lemma_last_room<M>(store: &Store<M>, hub: (int, int, int), p
 
 /// A run whose `m` targets and values are copies of another run's from its edge `h` on holds
 /// that run's edges from `h` on.
-pub(in crate::bucket) proof fn lemma_moved_run<M>(after: &Store<M>, before: &Store<M>, arrays: ((u64, u64), (u64, u64)), at: (int, int), w: int)
+pub(in crate::bucket) proof fn lemma_moved_run<M: Memory>(after: &Store<M>, before: &Store<M>, arrays: ((u64, u64), (u64, u64)), at: (int, int), w: int)
     requires
         0 <= at.0,
         0 <= at.1,
@@ -1175,7 +1177,7 @@ pub(in crate::bucket) proof fn lemma_same_bytes(after: Map<nat, u8>, before: Map
 }
 
 /// A write of an entry of the directory at `d` changes only its page.
-pub(in crate::bucket) proof fn lemma_entry_written<M>(after: &Store<M>, before: &Store<M>, d: int, l: int, e: Entry)
+pub(in crate::bucket) proof fn lemma_entry_written<M: Memory>(after: &Store<M>, before: &Store<M>, d: int, l: int, e: Entry)
     requires
         hub_page_ok(before, d),
         0 <= l < dir_max(d),
@@ -1206,7 +1208,7 @@ pub(in crate::bucket) proof fn lemma_entry_written<M>(after: &Store<M>, before: 
 /// What [`lemma_leaf_split`] asks: the upper part, from `h` on, of the merged leaf of `path`
 /// copied to a fresh page at `leaf` (`mid`), its entry rewritten to keep the lower part
 /// (`rewritten`), and the new leaf listed after it with its least target as fence (`after`).
-pub(super) open spec fn leaf_split<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64)) -> bool {
+pub(super) open spec fn leaf_split<M: Memory>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64)) -> bool {
     let top = hub.0;
     let w = hub.2;
     let d = path.directory as int;
@@ -1233,7 +1235,7 @@ pub(super) open spec fn leaf_split<M>(after: &Store<M>, rewritten: &Store<M>, mi
 /// A run of `m` edges, targets at `from.0` and values at `from.1`, copied to the fresh page at
 /// `leaf`: its targets (`m1`), then its values (`mid`); the bytes `before` held are as they were.
 #[verifier::spinoff_prover]
-pub(super) proof fn lemma_copied<M>(mid: &Store<M>, m1: &Store<M>, m0: &Store<M>, before: &Store<M>, from: (int, int), leaf: u64, mw: (int, int))
+pub(super) proof fn lemma_copied<M: Memory>(mid: &Store<M>, m1: &Store<M>, m0: &Store<M>, before: &Store<M>, from: (int, int), leaf: u64, mw: (int, int))
     requires
         0 <= mw.1 <= MAX_WIDTH,
         0 <= mw.0 <= leaf_cap_of(mw.1),
@@ -1299,7 +1301,7 @@ pub(super) proof fn lemma_copied<M>(mid: &Store<M>, m1: &Store<M>, m0: &Store<M>
 }
 
 /// Bytes owned before the graph took more are owned after, as they were.
-pub(in crate::bucket) proof fn lemma_owns_grown<M>(after: &Store<M>, before: &Store<M>, at: int, len: int)
+pub(in crate::bucket) proof fn lemma_owns_grown<M: Memory>(after: &Store<M>, before: &Store<M>, at: int, len: int)
     requires
         before.owned() <= after.owned(),
         before.owns(at, len),
@@ -1321,7 +1323,7 @@ pub(in crate::bucket) proof fn lemma_owns_grown<M>(after: &Store<M>, before: &St
 
 /// The directory of `path` still lists as many leaves, in its page, after the fresh page of
 /// [`fresh_page`] and a rewrite of the leaf's entry.
-pub(super) proof fn lemma_entry_rewritten<M>(rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: (Entry, int))
+pub(super) proof fn lemma_entry_rewritten<M: Memory>(rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: (Entry, int))
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         path_ok(before, hub.0, path),
@@ -1344,14 +1346,14 @@ pub(super) proof fn lemma_entry_rewritten<M>(rewritten: &Store<M>, mid: &Store<M
 }
 
 /// The entries of the halves of a split leaf.
-pub(super) open spec fn halves<M>(mid: &Store<M>, e0: Entry, cut: (int, u64)) -> (Entry, Entry) {
+pub(super) open spec fn halves<M: Memory>(mid: &Store<M>, e0: Entry, cut: (int, u64)) -> (Entry, Entry) {
     (Entry { sorted: cut.0 as u32, ..e0 }, Entry { fence: word_of(mid, cut.1 as int), leaf: cut.1, sorted: (e0.sorted - cut.0) as u32, tail: 0 })
 }
 
 /// After [`leaf_split`], every page of the hub but the directory is kept, the new leaf is kept
 /// from `mid`, and the directory lists the halves.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_split_pages<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
+pub(super) proof fn lemma_split_pages<M: Memory>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
     requires
         leaf_split(after, rewritten, mid, before, hub, path, cut),
     ensures
@@ -1411,7 +1413,7 @@ pub(super) proof fn lemma_split_pages<M>(after: &Store<M>, rewritten: &Store<M>,
 /// After [`leaf_split`], the halves hold the merged leaf's edges below and from the cut, are
 /// right, and the upper half's fence is its least target.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_split_edges<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
+pub(super) proof fn lemma_split_edges<M: Memory>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
     requires
         leaf_split(after, rewritten, mid, before, hub, path, cut),
     ensures
@@ -1473,7 +1475,7 @@ pub(super) proof fn lemma_split_edges<M>(after: &Store<M>, rewritten: &Store<M>,
 }
 
 /// After [`leaf_split`], only the directory's bytes changed, and new ones are the new leaf's.
-pub(super) proof fn lemma_split_kept_off<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
+pub(super) proof fn lemma_split_kept_off<M: Memory>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
     requires
         leaf_split(after, rewritten, mid, before, hub, path, cut),
     ensures
@@ -1498,7 +1500,7 @@ pub(super) proof fn lemma_split_kept_off<M>(after: &Store<M>, rewritten: &Store<
 /// Splitting the merged leaf of `path` at `cut.0` into a new leaf at `cut.1` listed after it
 /// ([`leaf_split`]) keeps the hub right and its edges.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_leaf_split<M>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
+pub(super) proof fn lemma_leaf_split<M: Memory>(after: &Store<M>, rewritten: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, cut: (int, u64))
     requires
         leaf_split(after, rewritten, mid, before, hub, path, cut),
     ensures
@@ -1556,7 +1558,7 @@ pub(super) proof fn lemma_leaf_split<M>(after: &Store<M>, rewritten: &Store<M>, 
 /// What [`lemma_hub_made`] asks: `n` sorted edges `es` laid at the start of the fresh page at
 /// `leaf` (`copied`), then the nook at the end of that page made a directory listing just that
 /// leaf (`after`).
-pub(super) open spec fn hub_made<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), leaf: u64) -> bool {
+pub(super) open spec fn hub_made<M: Memory>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), leaf: u64) -> bool {
     let n = nw.0;
     let w = nw.1;
     let dir = leaf + BODY;
@@ -1575,7 +1577,7 @@ pub(super) open spec fn hub_made<M>(after: &Store<M>, copied: &Store<M>, before:
 /// A hub [`hub_made`] is right, holds the run's edges, and only its leaf's page is new.
 #[verifier::rlimit(40)]
 #[verifier::spinoff_prover]
-pub(super) proof fn lemma_hub_made<M>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), leaf: u64)
+pub(super) proof fn lemma_hub_made<M: Memory>(after: &Store<M>, copied: &Store<M>, before: &Store<M>, es: Seq<(u32, Seq<u8>)>, nw: (int, int), leaf: u64)
     requires
         hub_made(after, copied, before, es, nw, leaf),
     ensures
@@ -1671,7 +1673,7 @@ pub(super) proof fn lemma_hub_made<M>(after: &Store<M>, copied: &Store<M>, befor
 /// Entries `k + 1` to `n` of the directory at `d` moved one down (`moved`), and the header
 /// rewritten to count `n - 1` (`after`): the directory no longer lists entry `k`, and only its
 /// page changed.
-pub(in crate::bucket) proof fn lemma_entry_removed<M>(after: &Store<M>, before: &Store<M>, d: int, at: (int, int), moved: Map<nat, u8>, word: u32)
+pub(in crate::bucket) proof fn lemma_entry_removed<M: Memory>(after: &Store<M>, before: &Store<M>, d: int, at: (int, int), moved: Map<nat, u8>, word: u32)
     requires
         hub_page_ok(before, d),
         0 <= at.0 < at.1 <= dir_max(d),

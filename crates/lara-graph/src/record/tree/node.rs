@@ -15,6 +15,8 @@ use crate::record::{
     ranks_named, shape_of, splits, tidy, total_of, width_for,
 };
 use crate::store::NODE_RECORD;
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of};
 use vstd::prelude::*;
 
@@ -24,7 +26,7 @@ broadcast use crate::bucket::lemma_fitted;
 
 /// The tree a node's record names holds the node's heads, written at its places in rising order.
 #[verifier::spinoff_prover]
-pub(crate) proof fn lemma_holds_of<M>(store: &Store<M>, node: int, heads: Seq<Head>)
+pub(crate) proof fn lemma_holds_of<M: Memory>(store: &Store<M>, node: int, heads: Seq<Head>)
     requires
         ranked(store, node, heads),
         is_tree(store.record_bytes(node)),
@@ -71,7 +73,7 @@ pub(crate) proof fn lemma_holds_of<M>(store: &Store<M>, node: int, heads: Seq<He
 
 /// Where a node's tree's head `i` is: an entry of one of its leaves, of bytes the graph owns,
 /// apart from any other head's.
-pub(crate) proof fn lemma_tree_place<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int)
+pub(crate) proof fn lemma_tree_place<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int)
     requires
         tidy(store, labels, node, heads),
         is_tree(store.record_bytes(node)),
@@ -120,7 +122,7 @@ pub(crate) proof fn lemma_tree_place<M>(store: &Store<M>, labels: &Labels, node:
 
 /// A node whose record now names a tree holding its heads, moved to full slots as `full`, with an
 /// empty one put at `p` among them is tidy, and holds what it held, and the new one's nothing.
-pub(crate) proof fn lemma_tree_made<M>(before: &Store<M>, after: &Store<M>, labels: &Labels, node: int, heads: (Seq<Head>, Seq<Head>), fresh: Head, p: int)
+pub(crate) proof fn lemma_tree_made<M: Memory>(before: &Store<M>, after: &Store<M>, labels: &Labels, node: int, heads: (Seq<Head>, Seq<Head>), fresh: Head, p: int)
     requires
         tidy(before, labels, node, heads.0),
         moves(before, labels, node, heads.0, heads.1, Slot::Full),
@@ -186,7 +188,7 @@ pub(crate) proof fn lemma_tree_made<M>(before: &Store<M>, after: &Store<M>, labe
 }
 
 /// The heads of a node whose record names a tree are in full slots already.
-pub(crate) proof fn lemma_moves_self<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>)
+pub(crate) proof fn lemma_moves_self<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>)
     requires
         tidy(store, labels, node, heads),
         is_tree(store.record_bytes(node)),
@@ -203,7 +205,7 @@ pub(crate) proof fn lemma_moves_self<M>(store: &Store<M>, labels: &Labels, node:
 
 /// A node whose record now names a tree holding its heads but for head `p` is tidy, and holds
 /// what it held but for head `p`'s.
-pub(crate) proof fn lemma_tree_unmade<M>(before: &Store<M>, after: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, p: int)
+pub(crate) proof fn lemma_tree_unmade<M: Memory>(before: &Store<M>, after: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, p: int)
     requires
         tidy(before, labels, node, heads),
         is_tree(before.record_bytes(node)),

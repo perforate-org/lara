@@ -132,7 +132,7 @@ pub(crate) open spec fn is_rest(rest: Span, id: Loc) -> bool {
 }
 
 /// `after` is `before` as the graph sees it: the same bytes and records.
-pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool {
+pub(crate) open spec fn same_as<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.id() == before.id()
     &&& after.spare() >= before.spare()
     &&& after.nodes() == before.nodes()
@@ -143,7 +143,7 @@ pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool 
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
 
-impl<M> Store<M> {
+impl<M: Memory> Store<M> {
     /// Every part agrees with the header and the memory.
     pub(crate) closed spec fn wf(&self) -> bool {
         &&& self.header.wf()

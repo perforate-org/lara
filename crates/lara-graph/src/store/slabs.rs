@@ -390,7 +390,7 @@ proof fn lemma_backs_prepended(list: Seq<u64>, free: Map<(int, u64), Span>, c: i
 
 /// What a checked open reads with: a well formed header, of the memory `bytes`, whose units
 /// `claims` keeps.
-pub(crate) open spec fn checking<M>(header: &Header, bytes: &Bytes<M>, claims: &Claims) -> bool {
+pub(crate) open spec fn checking<M: Memory>(header: &Header, bytes: &Bytes<M>, claims: &Claims) -> bool {
     &&& header.wf()
     &&& bytes.serves(header.id())
     &&& claims.wf()
@@ -602,7 +602,7 @@ verus! {
 impl Slabs {
     /// The slabs and pages are well formed and the pages have a page to spare: what taking an
     /// extent needs.
-    pub(crate) open spec fn ready<M>(&self, pages: &Pages, header: &Header, bytes: &Bytes<M>) -> bool {
+    pub(crate) open spec fn ready<M: Memory>(&self, pages: &Pages, header: &Header, bytes: &Bytes<M>) -> bool {
         &&& self.wf(header)
         &&& pages.wf(header, bytes)
         &&& pages.spare() >= 1
@@ -610,7 +610,7 @@ impl Slabs {
 
     /// After taking an extent, the slabs and pages are well formed, the header changed in the
     /// allocator's fields alone, and at most one spare page was used.
-    pub(crate) open spec fn took<M>(
+    pub(crate) open spec fn took<M: Memory>(
         &self,
         pages: &Pages,
         pages_before: &Pages,
@@ -628,14 +628,14 @@ impl Slabs {
 
     /// The slabs are well formed and the header changed in field `f` alone.
     /// Well formed under `header`, over its memory, for a slab class.
-    spec fn serves<M>(&self, header: &Header, bytes: &Bytes<M>, class: Class) -> bool {
+    spec fn serves<M: Memory>(&self, header: &Header, bytes: &Bytes<M>, class: Class) -> bool {
         &&& self.laid(header)
         &&& bytes.serves(header.id())
         &&& class.slab()
     }
 
     /// Handed out `extent`, at `at` of class `c`, changing header field `f` alone.
-    spec fn gave<M>(
+    spec fn gave<M: Memory>(
         &self,
         header: &Header,
         header_before: &Header,

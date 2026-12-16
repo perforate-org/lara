@@ -24,6 +24,8 @@ use crate::bucket::{
 use crate::edge::MAX_WIDTH;
 use crate::store::le;
 use crate::store::le::{lemma_u32, u16_bytes, u16_of, u32_bytes, u32_of, window};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{PAGE, Store, bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 use vstd::prelude::*;
 
@@ -60,7 +62,7 @@ pub(in crate::bucket) open spec fn entry_bytes(e: Entry) -> Seq<u8> {
 }
 
 /// Entry `i` of the directory at `directory`, as the store holds it.
-pub(in crate::bucket) open spec fn entry_in<M>(store: &Store<M>, directory: int, i: int) -> Entry {
+pub(in crate::bucket) open spec fn entry_in<M: Memory>(store: &Store<M>, directory: int, i: int) -> Entry {
     entry_of(bytes_of(store.owned(), entry_spec(directory, i) as nat, ENTRY as nat))
 }
 
@@ -76,13 +78,13 @@ pub(in crate::bucket) open spec fn leaf_arrays(leaf: u64, width: int) -> (u64, u
 }
 
 /// The edges the leaf of `e` holds, with values of `width` bytes: its sorted part, then its tail.
-pub(in crate::bucket) open spec fn leaf_edges<M>(store: &Store<M>, e: Entry, width: int) -> Seq<(u32, Seq<u8>)> {
+pub(in crate::bucket) open spec fn leaf_edges<M: Memory>(store: &Store<M>, e: Entry, width: int) -> Seq<(u32, Seq<u8>)> {
     run_edges(store, leaf_arrays(e.leaf, width), e.sorted + e.tail, width)
 }
 
 /// The leaf of `e` is the graph's page, holds at most a leaf of edges and a tail of at most
 /// [`MAX_TAIL`], and its sorted part ascends.
-pub(in crate::bucket) open spec fn leaf_ok<M>(store: &Store<M>, e: Entry, width: int) -> bool {
+pub(in crate::bucket) open spec fn leaf_ok<M: Memory>(store: &Store<M>, e: Entry, width: int) -> bool {
     &&& 0 <= width <= MAX_WIDTH
     &&& e.leaf % PAGE == 0
     &&& store.owns(e.leaf as int, PAGE as int)
@@ -93,7 +95,7 @@ pub(in crate::bucket) open spec fn leaf_ok<M>(store: &Store<M>, e: Entry, width:
 }
 
 /// The target of edge `k` of a leaf is the word at its place in the targets.
-pub(in crate::bucket) proof fn lemma_leaf_word<M>(store: &Store<M>, e: Entry, width: int)
+pub(in crate::bucket) proof fn lemma_leaf_word<M: Memory>(store: &Store<M>, e: Entry, width: int)
     ensures
         forall|k: int| 0 <= k < e.sorted + e.tail
             ==> #[trigger] leaf_edges(store, e, width)[k].0 == word_of(store, e.leaf + 4 * k),
@@ -101,18 +103,18 @@ pub(in crate::bucket) proof fn lemma_leaf_word<M>(store: &Store<M>, e: Entry, wi
 }
 
 /// The entries of the directory at `d`.
-pub(in crate::bucket) open spec fn table<M>(store: &Store<M>, d: int) -> Seq<Entry> {
+pub(in crate::bucket) open spec fn table<M: Memory>(store: &Store<M>, d: int) -> Seq<Entry> {
     Seq::new(count_of(word_of(store, d)) as nat, |i: int| entry_in(store, d, i))
 }
 
 /// The directories the page at `p` lists, in order.
-pub(in crate::bucket) open spec fn listed<M>(store: &Store<M>, p: int) -> Seq<int> {
+pub(in crate::bucket) open spec fn listed<M: Memory>(store: &Store<M>, p: int) -> Seq<int> {
     table(store, p).map_values(|e: Entry| e.leaf as int)
 }
 
 /// The roots of the hub under `top`: none under a lone directory, the top at level 1, and the
 /// pages the top lists at level 2.
-pub(in crate::bucket) open spec fn roots<M>(store: &Store<M>, top: int) -> Seq<int> {
+pub(in crate::bucket) open spec fn roots<M: Memory>(store: &Store<M>, top: int) -> Seq<int> {
     if level_of(word_of(store, top)) == 1 {
         seq![top]
     } else if level_of(word_of(store, top)) == 2 {
@@ -123,12 +125,12 @@ pub(in crate::bucket) open spec fn roots<M>(store: &Store<M>, top: int) -> Seq<i
 }
 
 /// The directories of the hub under `top`, root by root.
-pub(in crate::bucket) open spec fn groups<M>(store: &Store<M>, top: int) -> Seq<Seq<int>> {
+pub(in crate::bucket) open spec fn groups<M: Memory>(store: &Store<M>, top: int) -> Seq<Seq<int>> {
     roots(store, top).map_values(|p: int| listed(store, p))
 }
 
 /// The directories of the hub under `top`, in order: the top, the root's, or its roots'.
-pub(in crate::bucket) open spec fn dirs<M>(store: &Store<M>, top: int) -> Seq<int> {
+pub(in crate::bucket) open spec fn dirs<M: Memory>(store: &Store<M>, top: int) -> Seq<int> {
     if level_of(word_of(store, top)) == 0 {
         seq![top]
     } else if level_of(word_of(store, top)) == 1 {
@@ -142,7 +144,7 @@ pub(in crate::bucket) open spec fn dirs<M>(store: &Store<M>, top: int) -> Seq<in
 
 /// The pages of the hub under `top` above its directories: none, the root, or the top and its
 /// roots.
-pub(in crate::bucket) open spec fn heads<M>(store: &Store<M>, top: int) -> Seq<int> {
+pub(in crate::bucket) open spec fn heads<M: Memory>(store: &Store<M>, top: int) -> Seq<int> {
     if level_of(word_of(store, top)) == 2 {
         seq![top] + roots(store, top)
     } else {
@@ -151,32 +153,32 @@ pub(in crate::bucket) open spec fn heads<M>(store: &Store<M>, top: int) -> Seq<i
 }
 
 /// The leaf entries of the hub under `top`, by directory.
-pub(in crate::bucket) open spec fn tables<M>(store: &Store<M>, top: int) -> Seq<Seq<Entry>> {
+pub(in crate::bucket) open spec fn tables<M: Memory>(store: &Store<M>, top: int) -> Seq<Seq<Entry>> {
     dirs(store, top).map_values(|d: int| table(store, d))
 }
 
 /// The leaf entries of the hub under `top`, in order.
-pub(in crate::bucket) open spec fn hub_leaves<M>(store: &Store<M>, top: int) -> Seq<Entry> {
+pub(in crate::bucket) open spec fn hub_leaves<M: Memory>(store: &Store<M>, top: int) -> Seq<Entry> {
     tables(store, top).flatten()
 }
 
 /// The fences of the hub's leaves, in order.
-pub(in crate::bucket) open spec fn hub_fences<M>(store: &Store<M>, top: int) -> Seq<u32> {
+pub(in crate::bucket) open spec fn hub_fences<M: Memory>(store: &Store<M>, top: int) -> Seq<u32> {
     hub_leaves(store, top).map_values(|e: Entry| e.fence)
 }
 
 /// The targets of each of the hub's leaves, in order.
-pub(in crate::bucket) open spec fn hub_targets<M>(store: &Store<M>, top: int, width: int) -> Seq<Seq<u32>> {
+pub(in crate::bucket) open spec fn hub_targets<M: Memory>(store: &Store<M>, top: int, width: int) -> Seq<Seq<u32>> {
     hub_leaves(store, top).map_values(|e: Entry| leaf_edges(store, e, width).map_values(|x: (u32, Seq<u8>)| x.0))
 }
 
 /// The edges of the hub under `top`, with values of `width` bytes: each leaf's in order.
-pub(in crate::bucket) open spec fn hub_edges<M>(store: &Store<M>, top: int, width: int) -> Seq<(u32, Seq<u8>)> {
+pub(in crate::bucket) open spec fn hub_edges<M: Memory>(store: &Store<M>, top: int, width: int) -> Seq<(u32, Seq<u8>)> {
     hub_leaves(store, top).map_values(|e: Entry| leaf_edges(store, e, width)).flatten()
 }
 
 /// The page at `p` is the graph's.
-pub(in crate::bucket) open spec fn page_ok<M>(store: &Store<M>, p: int) -> bool {
+pub(in crate::bucket) open spec fn page_ok<M: Memory>(store: &Store<M>, p: int) -> bool {
     &&& 0 <= p
     &&& p % PAGE as int == 0
     &&& store.owns(p, PAGE as int)
@@ -185,7 +187,7 @@ pub(in crate::bucket) open spec fn page_ok<M>(store: &Store<M>, p: int) -> bool 
 
 /// The graph's last [`BODY`]-to-page bytes of a page, at `d`: where a small hub keeps its
 /// directory, at the end of its first leaf's page.
-pub(in crate::bucket) open spec fn nook_ok<M>(store: &Store<M>, d: int) -> bool {
+pub(in crate::bucket) open spec fn nook_ok<M: Memory>(store: &Store<M>, d: int) -> bool {
     &&& 0 <= d
     &&& d % PAGE as int == BODY
     &&& store.owns(d, PAGE - BODY)
@@ -193,7 +195,7 @@ pub(in crate::bucket) open spec fn nook_ok<M>(store: &Store<M>, d: int) -> bool 
 }
 
 /// The graph's slab extent that holds the directory at `d`, from the extent's start.
-pub(in crate::bucket) open spec fn extent_ok<M>(store: &Store<M>, d: int) -> bool {
+pub(in crate::bucket) open spec fn extent_ok<M: Memory>(store: &Store<M>, d: int) -> bool {
     &&& 0 <= d
     &&& in_extent(d)
     &&& store.owns(d - d % 16, extent_len(d % 16))
@@ -214,7 +216,7 @@ pub(in crate::bucket) open spec fn dir_max(d: int) -> int {
 
 /// The directory at `d` is a page, an extent or a nook of the graph's listing between one and
 /// [`dir_max`] entries.
-pub(in crate::bucket) open spec fn directory_ok<M>(store: &Store<M>, d: int) -> bool {
+pub(in crate::bucket) open spec fn directory_ok<M: Memory>(store: &Store<M>, d: int) -> bool {
     &&& page_ok(store, d) || nook_ok(store, d) || extent_ok(store, d)
     &&& 1 <= count_of(word_of(store, d)) <= dir_max(d)
 }
@@ -226,13 +228,13 @@ pub(in crate::bucket) open spec fn off_page(lo: int, hi: int, leaf: int) -> bool
 
 /// The pages of the hub under `top`: those above its directories, its directories, then its
 /// leaves.
-pub(in crate::bucket) open spec fn hub_pages<M>(store: &Store<M>, top: int) -> Seq<int> {
+pub(in crate::bucket) open spec fn hub_pages<M: Memory>(store: &Store<M>, top: int) -> Seq<int> {
     heads(store, top) + dirs(store, top) + hub_leaves(store, top).map_values(|e: Entry| e.leaf as int)
 }
 
 /// The root at `p` sends each target to the right directory: its fences ascend, and each is its
 /// directory's first leaf's, but the hub's first root's first, 0.
-pub(in crate::bucket) open spec fn root_fine<M>(store: &Store<M>, p: int, first: bool) -> bool {
+pub(in crate::bucket) open spec fn root_fine<M: Memory>(store: &Store<M>, p: int, first: bool) -> bool {
     &&& forall|r: int| 0 <= r < count_of(word_of(store, p)) && (r > 0 || !first)
         ==> #[trigger] table(store, p)[r].fence == table(store, table(store, p)[r].leaf as int)[0].fence
     &&& fences_ascend(store, p, count_of(word_of(store, p)) as int)
@@ -243,7 +245,7 @@ pub(in crate::bucket) open spec fn root_fine<M>(store: &Store<M>, p: int, first:
 /// at level 2 the roots the top lists, with fences that ascend, each its root's first, but the
 /// first, 0.
 #[verifier::opaque]
-pub(in crate::bucket) open spec fn root_ok<M>(store: &Store<M>, top: int) -> bool {
+pub(in crate::bucket) open spec fn root_ok<M: Memory>(store: &Store<M>, top: int) -> bool {
     &&& forall|k: int| 0 <= k < dirs(store, top).len() ==> {
         &&& directory_ok(store, #[trigger] dirs(store, top)[k])
         &&& level_of(word_of(store, dirs(store, top)[k])) == 0
@@ -268,7 +270,7 @@ pub(in crate::bucket) open spec fn root_ok<M>(store: &Store<M>, top: int) -> boo
 /// graph's and apart, its directories list one or more entries, a root's fences are its
 /// directories' first (but the first, 0), every leaf is right, and the fences are right for the
 /// leaves.
-pub(in crate::bucket) open spec fn hub_ok<M>(store: &Store<M>, top: int, count: int, width: int) -> bool {
+pub(in crate::bucket) open spec fn hub_ok<M: Memory>(store: &Store<M>, top: int, count: int, width: int) -> bool {
     &&& 0 <= width <= MAX_WIDTH
     &&& directory_ok(store, top)
     &&& level_of(word_of(store, top)) <= 2
@@ -358,13 +360,13 @@ pub(in crate::bucket) proof fn lemma_flat_prefix<A>(tables: Seq<Seq<A>>, r: int)
 
 /// The directory holding the hub's leaves of index `r` in [`tables`]: the top, or the root's
 /// entry `r`.
-pub(in crate::bucket) open spec fn directory_of<M>(store: &Store<M>, top: int, r: int) -> int {
+pub(in crate::bucket) open spec fn directory_of<M: Memory>(store: &Store<M>, top: int, r: int) -> int {
     dirs(store, top)[r]
 }
 
 /// What a right hub's directory `r` holds: its entries are the leaves from [`flat_at`] on, the
 /// graph's, with fences that ascend.
-pub(in crate::bucket) proof fn lemma_directory<M>(store: &Store<M>, top: int, count: int, width: int, r: int)
+pub(in crate::bucket) proof fn lemma_directory<M: Memory>(store: &Store<M>, top: int, count: int, width: int, r: int)
     requires
         hub_ok(store, top, count, width),
         0 <= r < tables(store, top).len(),
@@ -432,13 +434,13 @@ pub(in crate::bucket) proof fn lemma_flat_mono<A>(tables: Seq<Seq<A>>, a: int, b
 
 /// The first directory of root `u` of the hub under `top` is directory `root_base(..)` of them
 /// all.
-pub(in crate::bucket) open spec fn root_base<M>(store: &Store<M>, top: int, u: int) -> int {
+pub(in crate::bucket) open spec fn root_base<M: Memory>(store: &Store<M>, top: int, u: int) -> int {
     flat_at(groups(store, top), u)
 }
 
 /// What a right hub's root `u` holds: an entry for each of its directories, whose fence is that
 /// of the directory's first leaf (but the hub's first's), and fences that ascend.
-pub(in crate::bucket) proof fn lemma_root<M>(store: &Store<M>, top: int, count: int, width: int, u: int)
+pub(in crate::bucket) proof fn lemma_root<M: Memory>(store: &Store<M>, top: int, count: int, width: int, u: int)
     requires
         hub_ok(store, top, count, width),
         0 <= u < roots(store, top).len(),
@@ -507,7 +509,7 @@ pub(in crate::bucket) proof fn lemma_root<M>(store: &Store<M>, top: int, count: 
 
 /// What a right hub's top holds at level 2: an entry for each root, whose fence is that of the
 /// root's first leaf (but the first's, 0), and fences that ascend.
-pub(in crate::bucket) proof fn lemma_upper<M>(store: &Store<M>, top: int, count: int, width: int)
+pub(in crate::bucket) proof fn lemma_upper<M: Memory>(store: &Store<M>, top: int, count: int, width: int)
     requires
         hub_ok(store, top, count, width),
         level_of(word_of(store, top)) == 2,
@@ -644,13 +646,13 @@ pub(in crate::bucket) proof fn lemma_entry(e: Entry)
 
 /// `after` holds the bytes `before` holds in the body of the page at `p`, but those in `skip`,
 /// and still has the rest of the page's.
-pub(in crate::bucket) open spec fn page_kept<M>(after: &Store<M>, before: &Store<M>, p: int, skip: Set<nat>) -> bool {
+pub(in crate::bucket) open spec fn page_kept<M: Memory>(after: &Store<M>, before: &Store<M>, p: int, skip: Set<nat>) -> bool {
     &&& forall|a: nat| page_start(p) <= a < page_end(p) && before.owned().contains_key(a) ==> #[trigger] after.owned().contains_key(a)
     &&& forall|a: nat| p <= a < body_end(p) && !skip.contains(a) ==> #[trigger] after.owned()[a] == before.owned()[a]
 }
 
 /// A page all of whose bytes lie in a set whose bytes are kept is kept.
-pub(in crate::bucket) proof fn lemma_set_kept<M>(after: &Store<M>, before: &Store<M>, set: Set<nat>, p: int)
+pub(in crate::bucket) proof fn lemma_set_kept<M: Memory>(after: &Store<M>, before: &Store<M>, set: Set<nat>, p: int)
     requires
         forall|x: nat| #[trigger] set.contains(x) ==> after.owned().contains_key(x) && after.owned()[x] == before.owned()[x],
         forall|a: nat| page_start(p) <= a < page_end(p) ==> #[trigger] set.contains(a),
@@ -679,7 +681,7 @@ pub(in crate::bucket) open spec fn entry_set(d: int, i: int) -> Set<nat> {
 
 /// A directory whose page is kept but for entry `l` lists the same entries, with entry `l`
 /// what its bytes now say.
-pub(in crate::bucket) proof fn lemma_table_kept<M>(after: &Store<M>, before: &Store<M>, d: int, skip: Set<nat>, l: int)
+pub(in crate::bucket) proof fn lemma_table_kept<M: Memory>(after: &Store<M>, before: &Store<M>, d: int, skip: Set<nat>, l: int)
     requires
         directory_ok(before, d),
         page_kept(after, before, d, skip),
@@ -708,7 +710,7 @@ pub(in crate::bucket) proof fn lemma_table_kept<M>(after: &Store<M>, before: &St
 }
 
 /// A leaf whose page is kept holds the same edges, and is still right.
-pub(in crate::bucket) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Store<M>, e: Entry, width: int)
+pub(in crate::bucket) proof fn lemma_leaf_kept<M: Memory>(after: &Store<M>, before: &Store<M>, e: Entry, width: int)
     requires
         leaf_ok(before, e, width),
         page_kept(after, before, e.leaf as int, Set::empty()),
@@ -740,18 +742,18 @@ pub(in crate::bucket) proof fn lemma_leaf_kept<M>(after: &Store<M>, before: &Sto
 }
 
 /// Where directory `r` of the hub under `top` is among [`hub_pages`].
-pub(in crate::bucket) open spec fn dir_at<M>(store: &Store<M>, top: int, r: int) -> int {
+pub(in crate::bucket) open spec fn dir_at<M: Memory>(store: &Store<M>, top: int, r: int) -> int {
     heads(store, top).len() + r
 }
 
 /// Where leaf `i` of the hub under `top` is among [`hub_pages`].
-pub(in crate::bucket) open spec fn leaf_at<M>(store: &Store<M>, top: int, i: int) -> int {
+pub(in crate::bucket) open spec fn leaf_at<M: Memory>(store: &Store<M>, top: int, i: int) -> int {
     heads(store, top).len() + dirs(store, top).len() + i
 }
 
 /// Where the hub's pages are among [`hub_pages`]: the top first, then those above the
 /// directories, the directories, then the leaves.
-pub(in crate::bucket) proof fn lemma_pages<M>(store: &Store<M>, top: int, count: int, width: int)
+pub(in crate::bucket) proof fn lemma_pages<M: Memory>(store: &Store<M>, top: int, count: int, width: int)
     requires
         hub_ok(store, top, count, width),
     ensures
@@ -775,7 +777,7 @@ pub(in crate::bucket) proof fn lemma_pages<M>(store: &Store<M>, top: int, count:
 
 /// Where the pages of a hub without a level-2 top are among [`hub_pages`]: the top first, then a
 /// root's directories, then the leaves.
-pub(in crate::bucket) proof fn lemma_pages_low<M>(store: &Store<M>, top: int, count: int, width: int)
+pub(in crate::bucket) proof fn lemma_pages_low<M: Memory>(store: &Store<M>, top: int, count: int, width: int)
     requires
         hub_ok(store, top, count, width),
         level_of(word_of(store, top)) <= 1,
@@ -807,7 +809,7 @@ pub(in crate::bucket) proof fn lemma_pages_low<M>(store: &Store<M>, top: int, co
 
 /// What [`lemma_leaf_rewrite`] asks of `after`: the leaf of `path` and its entry rewritten to
 /// `e`, every other page of the hub kept.
-pub(super) open spec fn rewrote_leaf<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry) -> bool {
+pub(super) open spec fn rewrote_leaf<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry) -> bool {
     &&& hub_ok(before, hub.0, hub.1, hub.2)
     &&& path_ok(before, hub.0, path)
     &&& e.leaf == entry_in(before, path.directory as int, path.leaf as int).leaf
@@ -823,7 +825,7 @@ pub(super) open spec fn rewrote_leaf<M>(after: &Store<M>, before: &Store<M>, hub
 /// the leaf's entry; its roots are as they were, and right if a directory's first leaf but the
 /// hub's first keeps its fence.
 #[verifier::rlimit(40)]
-pub(super) proof fn lemma_rewrite_tables<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+pub(super) proof fn lemma_rewrite_tables<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
         rewrote_leaf(after, before, hub, path, e),
     ensures
@@ -885,7 +887,7 @@ pub(super) proof fn lemma_rewrite_tables<M>(after: &Store<M>, before: &Store<M>,
 /// The shape of a hub whose leaf of `path` was rewritten: the same pages and directories, the
 /// leaf's entry replaced, and every other leaf kept.
 #[verifier::spinoff_prover]
-pub(super) proof fn lemma_rewrite_shape<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+pub(super) proof fn lemma_rewrite_shape<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
         rewrote_leaf(after, before, hub, path, e),
     ensures
@@ -936,7 +938,7 @@ pub(super) proof fn lemma_rewrite_shape<M>(after: &Store<M>, before: &Store<M>, 
 
 /// The edges, fences and targets of a hub whose leaf `pos` was replaced by `e`, every other
 /// leaf's edges kept.
-pub(in crate::bucket) proof fn lemma_rewrite_edges<M>(after: &Store<M>, before: &Store<M>, top: int, width: int, pos: int, e: Entry)
+pub(in crate::bucket) proof fn lemma_rewrite_edges<M: Memory>(after: &Store<M>, before: &Store<M>, top: int, width: int, pos: int, e: Entry)
     requires
         0 <= pos < hub_leaves(before, top).len(),
         hub_leaves(after, top) == hub_leaves(before, top).update(pos, e),
@@ -971,7 +973,7 @@ pub(in crate::bucket) proof fn lemma_rewrite_edges<M>(after: &Store<M>, before: 
 /// Rewriting the leaf of `path` and its entry, every other page of a right hub kept, leaves it
 /// right if the new leaf is and the fences are right for it: its edges change only by that
 /// leaf's.
-pub(super) proof fn lemma_leaf_rewrite<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+pub(super) proof fn lemma_leaf_rewrite<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
         rewrote_leaf(after, before, hub, path, e),
         leaf_ok(after, e, hub.2),
@@ -1086,7 +1088,7 @@ pub(in crate::bucket) proof fn lemma_page_in(pages: Seq<int>, p: int, a: int)
 }
 
 /// `after` holds the graph's bytes `before` holds, as they were outside the hub's pages.
-pub(in crate::bucket) open spec fn hub_frame<M>(after: &Store<M>, before: &Store<M>, top: int) -> bool {
+pub(in crate::bucket) open spec fn hub_frame<M: Memory>(after: &Store<M>, before: &Store<M>, top: int) -> bool {
     &&& after.owned().dom() == before.owned().dom()
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !in_pages(hub_pages(before, top), a as int)
         ==> after.owned()[a] == before.owned()[a]
@@ -1107,7 +1109,7 @@ pub(in crate::bucket) proof fn lemma_page_apart(p: int, q: int, a: int)
 }
 
 /// A hub's page at `p`: an aligned page, the nook at the end of one, or a directory's extent.
-pub(in crate::bucket) open spec fn hub_page_ok<M>(store: &Store<M>, p: int) -> bool {
+pub(in crate::bucket) open spec fn hub_page_ok<M: Memory>(store: &Store<M>, p: int) -> bool {
     page_ok(store, p) || nook_ok(store, p) || extent_ok(store, p)
 }
 
@@ -1126,7 +1128,7 @@ pub(in crate::bucket) proof fn lemma_extent_apart(p: int)
 
 /// The graph holds every byte of a hub's page or nook to the end of its page, or of a
 /// directory's extent to the end of the extent, and the page is below the top of memory.
-pub(in crate::bucket) proof fn lemma_hub_page_owns<M>(store: &Store<M>, p: int)
+pub(in crate::bucket) proof fn lemma_hub_page_owns<M: Memory>(store: &Store<M>, p: int)
     requires
         hub_page_ok(store, p),
     ensures
@@ -1151,7 +1153,7 @@ pub(in crate::bucket) proof fn lemma_hub_page_owns<M>(store: &Store<M>, p: int)
 }
 
 /// A hub page not in an extent is an aligned page or a nook.
-proof fn lemma_not_extent_ok<M>(store: &Store<M>, p: int)
+proof fn lemma_not_extent_ok<M: Memory>(store: &Store<M>, p: int)
     requires
         hub_page_ok(store, p),
         !in_extent(p),
@@ -1463,7 +1465,7 @@ pub(in crate::bucket) open spec fn in_body(p: int, a: int) -> bool {
 }
 
 /// Two pages of a right hub have no body byte in common.
-pub(in crate::bucket) proof fn lemma_hub_bodies_apart<M>(store: &Store<M>, top: int, count: int, width: int, i: int, j: int)
+pub(in crate::bucket) proof fn lemma_hub_bodies_apart<M: Memory>(store: &Store<M>, top: int, count: int, width: int, i: int, j: int)
     requires
         hub_ok(store, top, count, width),
         0 <= i < hub_pages(store, top).len(),
@@ -1487,7 +1489,7 @@ pub(in crate::bucket) proof fn lemma_hub_bodies_apart<M>(store: &Store<M>, top: 
 
 /// The directory at `top`, in one of the graph's extents, shares no byte with a page none of
 /// whose bytes the graph holds.
-pub(in crate::bucket) proof fn lemma_off_fresh<M>(store: &Store<M>, top: int, p: int)
+pub(in crate::bucket) proof fn lemma_off_fresh<M: Memory>(store: &Store<M>, top: int, p: int)
     requires
         directory_ok(store, top),
         in_extent(top),
@@ -1505,7 +1507,7 @@ pub(in crate::bucket) proof fn lemma_off_fresh<M>(store: &Store<M>, top: int, p:
 }
 
 /// A page none of whose bytes the graph holds shares no body byte with a hub page it holds.
-pub(in crate::bucket) proof fn lemma_fresh_body_apart<M>(store: &Store<M>, d: int, p: int)
+pub(in crate::bucket) proof fn lemma_fresh_body_apart<M: Memory>(store: &Store<M>, d: int, p: int)
     requires
         hub_page_ok(store, d),
         p % PAGE as int == 0,
@@ -1523,7 +1525,7 @@ pub(in crate::bucket) proof fn lemma_fresh_body_apart<M>(store: &Store<M>, d: in
 
 /// A right hub whose top is in an extent, and whose leaves were rewritten in place and one
 /// listed that the graph did not hold, keeps its leaves off the extent.
-pub(in crate::bucket) proof fn lemma_off_inserted<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), pos: int, es: (Entry, Entry))
+pub(in crate::bucket) proof fn lemma_off_inserted<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), pos: int, es: (Entry, Entry))
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         in_extent(hub.0),
@@ -1553,7 +1555,7 @@ pub(in crate::bucket) proof fn lemma_off_inserted<M>(after: &Store<M>, before: &
 }
 
 /// A right hub of one directory has as many leaves as its top lists.
-pub(in crate::bucket) proof fn lemma_lone_count<M>(store: &Store<M>, top: int, count: int, width: int)
+pub(in crate::bucket) proof fn lemma_lone_count<M: Memory>(store: &Store<M>, top: int, count: int, width: int)
     requires
         hub_ok(store, top, count, width),
         level_of(word_of(store, top)) == 0,
@@ -1568,7 +1570,7 @@ pub(in crate::bucket) proof fn lemma_lone_count<M>(store: &Store<M>, top: int, c
 
 /// A right hub whose top, when in an extent, is not full has fewer leaves than the extent
 /// lists.
-pub(super) proof fn lemma_extent_roomy<M>(store: &Store<M>, top: int, count: int, width: int)
+pub(super) proof fn lemma_extent_roomy<M: Memory>(store: &Store<M>, top: int, count: int, width: int)
     requires
         hub_ok(store, top, count, width),
         in_extent(top) ==> count_of(word_of(store, top)) < dir_max(top),
@@ -1585,7 +1587,7 @@ pub(super) proof fn lemma_extent_roomy<M>(store: &Store<M>, top: int, count: int
 
 /// A full directory of a right hub whose top, when in an extent, is not full is not in an
 /// extent.
-pub(super) proof fn lemma_full_not_extent<M>(store: &Store<M>, top: int, count: int, width: int, path: Path)
+pub(super) proof fn lemma_full_not_extent<M: Memory>(store: &Store<M>, top: int, count: int, width: int, path: Path)
     requires
         hub_ok(store, top, count, width),
         path_ok(store, top, path),
@@ -1605,7 +1607,7 @@ pub(super) proof fn lemma_full_not_extent<M>(store: &Store<M>, top: int, count: 
 }
 
 /// Only the top of a right hub may be in an extent, and then it is its only directory.
-pub(in crate::bucket) proof fn lemma_extent_top<M>(store: &Store<M>, top: int, count: int, width: int, i: int)
+pub(in crate::bucket) proof fn lemma_extent_top<M: Memory>(store: &Store<M>, top: int, count: int, width: int, i: int)
     requires
         hub_ok(store, top, count, width),
         0 <= i < hub_pages(store, top).len(),
@@ -1625,7 +1627,7 @@ pub(in crate::bucket) proof fn lemma_extent_top<M>(store: &Store<M>, top: int, c
 }
 
 /// Two pages of a right hub whose bodies share a byte are the same.
-pub(in crate::bucket) proof fn lemma_bodies_apart<M>(store: &Store<M>, top: int, count: int, width: int, ij: (int, int), a: int)
+pub(in crate::bucket) proof fn lemma_bodies_apart<M: Memory>(store: &Store<M>, top: int, count: int, width: int, ij: (int, int), a: int)
     requires
         hub_ok(store, top, count, width),
         0 <= ij.0 < hub_pages(store, top).len(),
@@ -1655,7 +1657,7 @@ pub(in crate::bucket) proof fn lemma_bodies_apart<M>(store: &Store<M>, top: int,
 }
 
 /// A right hub whose top is in an extent has every other page off the extent.
-pub(in crate::bucket) proof fn lemma_extent_off<M>(store: &Store<M>, top: int, count: int, width: int, j: int)
+pub(in crate::bucket) proof fn lemma_extent_off<M: Memory>(store: &Store<M>, top: int, count: int, width: int, j: int)
     requires
         hub_ok(store, top, count, width),
         in_extent(top),
@@ -1673,7 +1675,7 @@ pub(in crate::bucket) proof fn lemma_extent_off<M>(store: &Store<M>, top: int, c
 }
 
 /// No byte of a leaf's body is in its hub's extent.
-proof fn lemma_extent_leaf<M>(store: &Store<M>, top: int, count: int, width: int, j: int, a: int)
+proof fn lemma_extent_leaf<M: Memory>(store: &Store<M>, top: int, count: int, width: int, j: int, a: int)
     requires
         hub_ok(store, top, count, width),
         in_extent(top),
@@ -1698,7 +1700,7 @@ proof fn lemma_extent_leaf<M>(store: &Store<M>, top: int, count: int, width: int
 
 /// Every page of a right hub is aligned, the graph's, and below the top of memory; its top may
 /// instead be a nook.
-pub(in crate::bucket) proof fn lemma_page_ok<M>(store: &Store<M>, top: int, count: int, width: int, i: int)
+pub(in crate::bucket) proof fn lemma_page_ok<M: Memory>(store: &Store<M>, top: int, count: int, width: int, i: int)
     requires
         hub_ok(store, top, count, width),
         0 <= i < hub_pages(store, top).len(),
@@ -1725,7 +1727,7 @@ pub(in crate::bucket) proof fn lemma_page_ok<M>(store: &Store<M>, top: int, coun
 
 /// What a write to one leaf and its entry leaves of `before`: its bytes changed only in the
 /// body of the page at `leaf` and in entry `l` of the directory at `d`, which now spells `e`.
-pub(in crate::bucket) open spec fn touched_leaf<M>(after: &Store<M>, before: &Store<M>, at: (int, int, int), e: Entry) -> bool {
+pub(in crate::bucket) open spec fn touched_leaf<M: Memory>(after: &Store<M>, before: &Store<M>, at: (int, int, int), e: Entry) -> bool {
     let (leaf, d, l) = at;
     &&& after.owned().dom() == before.owned().dom()
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !(leaf <= a < leaf + BODY)
@@ -1735,7 +1737,7 @@ pub(in crate::bucket) open spec fn touched_leaf<M>(after: &Store<M>, before: &St
 
 /// A write to just the leaf of `path` and its entry rewrites the leaf in the sense of
 /// [`lemma_leaf_rewrite`] and keeps the graph outside the hub's pages.
-pub(super) proof fn lemma_touched_leaf<M>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
+pub(super) proof fn lemma_touched_leaf<M: Memory>(after: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, e: Entry)
     requires
         hub_ok(before, hub.0, hub.1, hub.2),
         path_ok(before, hub.0, path),
@@ -1798,7 +1800,7 @@ pub(super) proof fn lemma_touched_leaf<M>(after: &Store<M>, before: &Store<M>, h
 }
 
 /// An entry read from a directory fits its bytes.
-pub(in crate::bucket) proof fn lemma_entry_in_fits<M>(store: &Store<M>, d: int, i: int)
+pub(in crate::bucket) proof fn lemma_entry_in_fits<M: Memory>(store: &Store<M>, d: int, i: int)
     ensures
         entry_fits(entry_in(store, d, i)),
 {
@@ -1809,7 +1811,7 @@ pub(in crate::bucket) proof fn lemma_entry_in_fits<M>(store: &Store<M>, d: int, 
 }
 
 /// A leaf's page holds none of its entry's bytes.
-pub(super) proof fn lemma_leaf_apart<M>(store: &Store<M>, hub: (int, int, int), path: Path)
+pub(super) proof fn lemma_leaf_apart<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
@@ -1845,7 +1847,7 @@ pub(super) proof fn lemma_leaf_apart<M>(store: &Store<M>, hub: (int, int, int), 
 }
 
 /// The fence of entry `i` of a directory is the word that starts it.
-pub(in crate::bucket) proof fn lemma_fence<M>(store: &Store<M>, d: int, i: int)
+pub(in crate::bucket) proof fn lemma_fence<M: Memory>(store: &Store<M>, d: int, i: int)
     requires
         store.owns(entry_spec(d, i), ENTRY as int),
         entry_spec(d, i) >= 0,
@@ -1876,12 +1878,12 @@ pub(in crate::bucket) proof fn lemma_leaf(width: int, i: int)
 
 
 /// No edge of the leaf of `e` is one `want` admits for `target`.
-pub(in crate::bucket) open spec fn lacks_wanted<M>(store: &Store<M>, e: Entry, width: int, want: Want<'_>, target: u32) -> bool {
+pub(in crate::bucket) open spec fn lacks_wanted<M: Memory>(store: &Store<M>, e: Entry, width: int, want: Want<'_>, target: u32) -> bool {
     forall|i: int| 0 <= i < e.sorted + e.tail ==> !want.admits(#[trigger] leaf_edges(store, e, width)[i], target)
 }
 
 /// A leaf holding an edge `want` admits for `target` holds `target`.
-pub(in crate::bucket) proof fn lemma_wanted_targets<M>(store: &Store<M>, top: int, width: int, want: Want<'_>, target: u32, m: int)
+pub(in crate::bucket) proof fn lemma_wanted_targets<M: Memory>(store: &Store<M>, top: int, width: int, want: Want<'_>, target: u32, m: int)
     requires
         0 <= m < hub_leaves(store, top).len(),
         !lacks_wanted(store, hub_leaves(store, top)[m], width, want, target),
@@ -1895,7 +1897,7 @@ pub(in crate::bucket) proof fn lemma_wanted_targets<M>(store: &Store<M>, top: in
 }
 
 /// The leaf of `e` holds a run of its edges.
-pub(in crate::bucket) proof fn lemma_leaf_arrays<M>(store: &Store<M>, e: Entry, width: int)
+pub(in crate::bucket) proof fn lemma_leaf_arrays<M: Memory>(store: &Store<M>, e: Entry, width: int)
     requires
         leaf_ok(store, e, width),
     ensures
@@ -1913,7 +1915,7 @@ pub(super) open spec fn path_u(p: Path) -> int {
 }
 
 /// The index of the path's directory in [`tables`].
-pub(super) open spec fn path_r<M>(store: &Store<M>, top: int, p: Path) -> int {
+pub(super) open spec fn path_r<M: Memory>(store: &Store<M>, top: int, p: Path) -> int {
     match p.root {
         None => 0,
         Some(x) => root_base(store, top, path_u(p)) + x.1,
@@ -1921,12 +1923,12 @@ pub(super) open spec fn path_r<M>(store: &Store<M>, top: int, p: Path) -> int {
 }
 
 /// The index of the path's leaf among the hub's leaves.
-pub(super) open spec fn path_pos<M>(store: &Store<M>, top: int, p: Path) -> int {
+pub(super) open spec fn path_pos<M: Memory>(store: &Store<M>, top: int, p: Path) -> int {
     flat_at(tables(store, top), path_r(store, top, p)) + p.leaf
 }
 
 /// The path names a leaf of the hub under `top`.
-pub(super) open spec fn path_ok<M>(store: &Store<M>, top: int, p: Path) -> bool {
+pub(super) open spec fn path_ok<M: Memory>(store: &Store<M>, top: int, p: Path) -> bool {
     &&& 0 <= path_r(store, top, p) < tables(store, top).len()
     &&& p.directory == directory_of(store, top, path_r(store, top, p))
     &&& p.leaves == count_of(word_of(store, p.directory as int))
@@ -1984,7 +1986,7 @@ pub(super) open spec fn path_load(p: Path) -> int {
 }
 
 /// A right hub has a directory per [`tables`] entry, and its leaves are theirs.
-pub(in crate::bucket) proof fn lemma_tables<M>(store: &Store<M>, top: int, count: int, width: int)
+pub(in crate::bucket) proof fn lemma_tables<M: Memory>(store: &Store<M>, top: int, count: int, width: int)
     requires
         hub_ok(store, top, count, width),
     ensures
@@ -2024,7 +2026,7 @@ pub(in crate::bucket) proof fn lemma_flat_bounds<A>(seqs: Seq<Seq<A>>, u: int)
 }
 
 /// The path names leaf [`path_pos`] of the hub, whose entry is in its directory.
-pub(super) proof fn lemma_path<M>(store: &Store<M>, top: int, count: int, width: int, p: Path)
+pub(super) proof fn lemma_path<M: Memory>(store: &Store<M>, top: int, count: int, width: int, p: Path)
     requires
         hub_ok(store, top, count, width),
         path_ok(store, top, p),
@@ -2041,7 +2043,7 @@ pub(super) proof fn lemma_path<M>(store: &Store<M>, top: int, count: int, width:
 /// and the top above that, leads where `target` belongs.
 #[verifier::rlimit(60)]
 #[verifier::spinoff_prover]
-pub(super) proof fn lemma_path_to<M>(store: &Store<M>, hub: (int, int, int), path: Path, target: u32)
+pub(super) proof fn lemma_path_to<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path, target: u32)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
@@ -2107,7 +2109,7 @@ pub(super) proof fn lemma_path_to<M>(store: &Store<M>, hub: (int, int, int), pat
 
 /// The path to the last leaf of the directory before that of `path`, at its first leaf: by
 /// `root`, the entry before in its root, or the last of the root before.
-pub(super) proof fn lemma_back<M>(store: &Store<M>, hub: (int, int, int), path: Path, upper: Option<(u64, u32, u32)>, root: (u64, u32, u32))
+pub(super) proof fn lemma_back<M: Memory>(store: &Store<M>, hub: (int, int, int), path: Path, upper: Option<(u64, u32, u32)>, root: (u64, u32, u32))
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         path_ok(store, hub.0, path),
@@ -2160,12 +2162,12 @@ pub(super) proof fn lemma_back<M>(store: &Store<M>, hub: (int, int, int), path: 
 }
 
 /// Some path of the hub under `top` names entry `entry` of the directory at `directory`.
-pub(in crate::bucket) closed spec fn leads_to<M>(store: &Store<M>, top: int, directory: u64, entry: u32) -> bool {
+pub(in crate::bucket) closed spec fn leads_to<M: Memory>(store: &Store<M>, top: int, directory: u64, entry: u32) -> bool {
     exists|p: Path| #[trigger] path_ok(store, top, p) && p.directory == directory && p.leaf == entry
 }
 
 /// A path leads to its entry.
-pub(super) proof fn lemma_leads_to<M>(store: &Store<M>, top: int, p: Path)
+pub(super) proof fn lemma_leads_to<M: Memory>(store: &Store<M>, top: int, p: Path)
     requires
         path_ok(store, top, p),
     ensures
@@ -2174,7 +2176,7 @@ pub(super) proof fn lemma_leads_to<M>(store: &Store<M>, top: int, p: Path)
 }
 
 /// The path to an entry some path leads to.
-pub(super) proof fn lemma_path_of<M>(store: &Store<M>, top: int, directory: u64, entry: u32) -> (p: Path)
+pub(super) proof fn lemma_path_of<M: Memory>(store: &Store<M>, top: int, directory: u64, entry: u32) -> (p: Path)
     requires
         leads_to(store, top, directory, entry),
     ensures

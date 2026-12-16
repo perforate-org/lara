@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::record::{unmade, unmade_as};
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 
 verus! {
 
@@ -13,7 +15,7 @@ pub(in crate::graph) open spec fn skip_at(at: (int, int), drop: (int, int)) -> i
 
 /// A store where node `n` dropped its bucket `p`, which held no edges, its heads now `later`,
 /// holds the graph without that bucket, every other carried as it was, and the same edges.
-pub(in crate::graph) proof fn lemma_unmade<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, p: int, later: Seq<Head>)
+pub(in crate::graph) proof fn lemma_unmade<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, p: int, later: Seq<Head>)
     requires
         sound(before, labels, heads),
         0 <= n < heads.len(),
@@ -125,7 +127,7 @@ pub(in crate::graph) proof fn lemma_unmade<M>(after: &Store<M>, before: &Store<M
 
 /// The halves are as they were once a node dropped a bucket that held no edges, every other
 /// carried.
-proof fn lemma_unmade_halves<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, drop: (int, Seq<Head>), d: Direction)
+proof fn lemma_unmade_halves<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, n: int, drop: (int, Seq<Head>), d: Direction)
     requires
         0 <= n < heads.len(),
         drop.1.len() + 1 == heads[n].len(),

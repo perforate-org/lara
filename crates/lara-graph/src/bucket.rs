@@ -637,7 +637,7 @@ pub(crate) proof fn lemma_sorted_insert(edges: Seq<(u32, Seq<u8>)>, at: int, edg
 
 /// Whether a head can be written at `place` for node `node`: in the node's record, or in bytes the
 /// graph owns.
-pub(crate) open spec fn sits<M>(store: &Store<M>, node: int, place: Place) -> bool {
+pub(crate) open spec fn sits<M: Memory>(store: &Store<M>, node: int, place: Place) -> bool {
     match place {
         Place::Record { from, slot, at } => {
             &&& 0 <= node < store.nodes()
@@ -652,7 +652,7 @@ pub(crate) open spec fn sits<M>(store: &Store<M>, node: int, place: Place) -> bo
 
 /// The store `after` is `before` with `bytes` written at `place` of node `node`, and nothing else
 /// changed.
-pub(crate) open spec fn rewrote<M>(after: &Store<M>, before: &Store<M>, node: int, place: Place, bytes: Seq<u8>) -> bool {
+pub(crate) open spec fn rewrote<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, place: Place, bytes: Seq<u8>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.spare() == before.spare()
@@ -673,7 +673,7 @@ pub(crate) open spec fn rewrote<M>(after: &Store<M>, before: &Store<M>, node: in
 }
 
 /// `after` has the node records `before` had.
-pub(crate) open spec fn records_kept<M>(after: &Store<M>, before: &Store<M>) -> bool {
+pub(crate) open spec fn records_kept<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.nodes() == before.nodes()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
@@ -699,7 +699,7 @@ pub(crate) open spec fn in_place(place: Place, a: int) -> bool {
 
 /// `after` has the graph's bytes `before` had, as they were, but at addresses `region` holds and
 /// those `skip` says; any it has that `before` did not are in `region`.
-pub(crate) open spec fn kept_but<M>(after: &Store<M>, before: &Store<M>, region: Set<nat>, skip: Place) -> bool {
+pub(crate) open spec fn kept_but<M: Memory>(after: &Store<M>, before: &Store<M>, region: Set<nat>, skip: Place) -> bool {
     &&& forall|a: nat| #[trigger] before.owned().contains_key(a) && !region.contains(a) && !in_place(skip, a as int)
         ==> after.owned().contains_key(a) && after.owned()[a] == before.owned()[a]
     &&& forall|a: nat| #[trigger] after.owned().contains_key(a) && !before.owned().contains_key(a) ==> region.contains(a)
@@ -707,7 +707,7 @@ pub(crate) open spec fn kept_but<M>(after: &Store<M>, before: &Store<M>, region:
 
 /// The store `after` is `before` with bucket `b`'s head written at its place for node `node`, and
 /// the graph's bytes changed only at addresses `region` holds.
-pub(crate) open spec fn changed<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, region: Set<nat>) -> bool {
+pub(crate) open spec fn changed<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, region: Set<nat>) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.nodes() == before.nodes()
@@ -736,7 +736,7 @@ pub(crate) open spec fn changed<M>(after: &Store<M>, before: &Store<M>, node: in
 }
 
 /// Saving a head leaves the graph's bytes as they were away from its place.
-pub(crate) proof fn lemma_saved_apart<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, region: Set<nat>)
+pub(crate) proof fn lemma_saved_apart<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket, region: Set<nat>)
     requires
         saved(after, before, node, b),
         forall|x: nat| #[trigger] region.contains(x) ==> !in_place(b.place_of(), x as int),
@@ -758,7 +758,7 @@ pub(crate) proof fn lemma_saved_apart<M>(after: &Store<M>, before: &Store<M>, no
 
 /// A head saved to a store that changed only in `region` since `before` leaves the store changed
 /// only there and at the head's place.
-pub(crate) proof fn lemma_changed<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, b: Bucket, region: Set<nat>)
+pub(crate) proof fn lemma_changed<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, node: int, b: Bucket, region: Set<nat>)
     requires
         sits(mid, node, b.place_of()),
         b.place_of() matches Place::Record { .. } ==> mid.record_bytes(node).len() == NODE_RECORD,
@@ -799,7 +799,7 @@ pub(crate) proof fn lemma_changed<M>(after: &Store<M>, mid: &Store<M>, before: &
 
 /// The store `after` is `before` with bucket `b`'s head written at its place for node `node`, and
 /// nothing else changed.
-pub(crate) open spec fn saved<M>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket) -> bool {
+pub(crate) open spec fn saved<M: Memory>(after: &Store<M>, before: &Store<M>, node: int, b: Bucket) -> bool {
     exists|bytes: Seq<u8>| {
         &&& bytes.len() == b.place_of().slot_of().size()
         &&& b.head_of().written(b.place_of().slot_of(), bytes)

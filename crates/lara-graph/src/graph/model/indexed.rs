@@ -2,6 +2,8 @@
 
 use super::node_labels;
 use crate::node::postings::Postings;
+#[cfg(verus_keep_ghost)]
+use crate::store::memory::Memory;
 use crate::store::{Span, Store};
 use vstd::prelude::*;
 use vstd::set_lib::{lemma_int_range, lemma_len_subset, set_int_range};
@@ -21,12 +23,12 @@ pub(in crate::graph) open spec fn index_by(postings: &Postings, nodes: nat, mark
 }
 
 /// Whether node `n`'s labels hold `l`.
-pub(in crate::graph) open spec fn has_label<M>(store: &Store<M>, spills: Map<int, Span>) -> spec_fn(int, int) -> bool {
+pub(in crate::graph) open spec fn has_label<M: Memory>(store: &Store<M>, spills: Map<int, Span>) -> spec_fn(int, int) -> bool {
     |n: int, l: int| node_labels(store, spills, n).contains(l as u16)
 }
 
 /// The postings are held, and say which nodes have each label, and how many do.
-pub(in crate::graph) open spec fn indexed<M>(store: &Store<M>, spills: Map<int, Span>, postings: &Postings) -> bool {
+pub(in crate::graph) open spec fn indexed<M: Memory>(store: &Store<M>, spills: Map<int, Span>, postings: &Postings) -> bool {
     &&& postings.wf(store)
     &&& index_by(postings, store.nodes(), has_label(store, spills))
 }

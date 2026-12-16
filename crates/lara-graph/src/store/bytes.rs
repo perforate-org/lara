@@ -2,18 +2,15 @@
 //!
 //! # The contract: the one trusted part
 //!
-//! The functions under "The memory's contract" call [`Memory`] and do nothing else; their
-//! specifications are what a [`Memory`] promises, stated over `view`, the bytes the memory holds:
-//! its size is the view's length (a whole number of [`MEMORY_PAGE`]s), a read in bounds returns
-//! the view's bytes, a write in bounds changes them and nothing else, and growing appends zeros
-//! or, failing, changes nothing. They, and that no code but the store writes the memory while
-//! a store holds it, are all the store's proofs rest on.
-//! One more function, `one_page`, takes a new [`HeapMemory`] of one page of zeros.
+//! [`Memory`] states its contract on its methods, in verification builds, over the bytes the
+//! memory holds, its `View`: its size is the view's length (a whole number of
+//! [`MEMORY_PAGE`]s), a read in bounds returns the view's bytes, a write in bounds changes them
+//! and nothing else, and growing appends zeros or, failing, changes nothing. That a memory keeps
+//! it, and that no code but the store writes the memory while a store holds it, are all the
+//! store's proofs rest on. [`HeapMemory`] is proved to keep it; other memories are trusted to.
 //!
-//! In verification builds [`Memory`] states the same promises on its methods, over the
-//! memory's own view, and [`HeapMemory`] is proved to keep them. What stays trusted is that
-//! `view` is that view, so that each function here restates its method's promise, and that a
-//! memory other than [`HeapMemory`] keeps them.
+//! The functions under "The memory's contract" call [`Memory`] and do nothing else, and are
+//! proved from it: they restate it over `view`, in bytes rather than pages.
 //!
 //! # The rest: proved
 //!
@@ -47,7 +44,9 @@ const _: () = assert!(MEMORY_PAGE == crate::store::memory::PAGE_SIZE);
 verus! {
 
 /// The bytes `memory` holds.
-pub(crate) uninterp spec fn view<M>(memory: &M) -> Seq<u8>;
+pub(crate) open spec fn view<M: Memory>(memory: &M) -> Seq<u8> {
+    memory@
+}
 
 /// Whether `map` has every address of the `len` bytes at `offset`.
 pub(crate) open spec fn owned(map: Map<nat, u8>, offset: int, len: int) -> bool {
@@ -169,21 +168,27 @@ pub(crate) open spec fn as_map(bytes: Seq<u8>) -> Map<nat, u8> {
 
 } // verus!
 
-// The memory's contract.
+// The memory's contract, in bytes.
 
 /// How many bytes `memory` holds.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r as nat == view(memory).len(),
         view(memory).len() % (MEMORY_PAGE as nat) == 0,
 ))]
 fn size_of<M: Memory>(memory: &M) -> u64 {
-    memory.size().saturating_mul(MEMORY_PAGE)
+    let pages = memory.size();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(view(memory).len() % (MEMORY_PAGE as nat) == 0) by (nonlinear_arith)
+            requires pages * MEMORY_PAGE == view(memory).len();
+    }
+    pages.saturating_mul(MEMORY_PAGE)
 }
 
 /// Grows `memory` by `pages` of [`MEMORY_PAGE`] bytes, which hold zeros.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         view(old(memory)).len() + pages * MEMORY_PAGE <= u64::MAX,
@@ -198,7 +203,7 @@ fn grow_by<M: Memory>(memory: &mut M, pages: u64) -> Result<(), GrowFailed> {
 }
 
 /// The `N` bytes at `offset`.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         offset + N <= view(memory).len(),
@@ -212,7 +217,7 @@ fn read_at<M: Memory, const N: usize>(memory: &M, offset: u64) -> [u8; N] {
 }
 
 /// Fills `buf` with the bytes at `offset`.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         offset + old(buf)@.len() <= view(memory).len(),
@@ -224,7 +229,7 @@ fn read_into<M: Memory>(memory: &M, offset: u64, buf: &mut [u8]) {
 }
 
 /// The `len` bytes at `offset` where they lie, if the memory lends them.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         offset + len <= view(memory).len(),
@@ -236,13 +241,13 @@ fn slice_at<M: Memory>(memory: &M, offset: u64, len: usize) -> Option<&[u8]> {
 }
 
 /// Hints that the bytes at `offset` will be read soon ([`Memory::prefetch`]).
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 fn prefetch_at<M: Memory>(memory: &M, offset: u64) -> Prefetch {
     memory.prefetch(offset)
 }
 
 /// Writes `data` at `offset`.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(
     requires
         offset + data@.len() <= view(old(memory)).len(),
@@ -254,7 +259,7 @@ fn write_at<M: Memory>(memory: &mut M, offset: u64, data: &[u8]) {
 }
 
 /// A heap memory of one page of zeros.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         view(&r) == Seq::new(MEMORY_PAGE as nat, |_i: int| 0u8),
@@ -277,7 +282,7 @@ pub(crate) struct Bytes<M> {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-impl<M> Bytes<M> {
+impl<M: Memory> Bytes<M> {
     /// The ghost map is the memory's bytes.
     pub(crate) closed spec fn wf(&self) -> bool {
         &&& self.auth@@ == as_map(view(&self.memory))
@@ -736,7 +741,7 @@ impl<M: Memory> Bytes<M> {
 #[cfg(verus_keep_ghost)]
 verus! {
 
-impl<M> Bytes<M> {
+impl<M: Memory> Bytes<M> {
     /// After the memory took `data` at `offset`, the span and the authority take it too.
     proof fn lemma_wrote(tracked &mut self, tracked span: &mut Span, before: Seq<u8>, offset: int, data: Seq<u8>)
         requires

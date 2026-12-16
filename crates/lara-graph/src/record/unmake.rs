@@ -32,7 +32,7 @@ verus! {
 broadcast use crate::bucket::lemma_fitted;
 
 /// Node `node`'s heads, now `later`, hold what `heads` held but for head `p`'s.
-pub(crate) open spec fn unmade_as<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, at: (int, Seq<Head>)) -> bool {
+pub(crate) open spec fn unmade_as<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, at: (int, Seq<Head>)) -> bool {
     &&& 0 <= at.0 < heads.len()
     &&& at.1.len() + 1 == heads.len()
     &&& tidy(after, labels, node, at.1)
@@ -41,7 +41,7 @@ pub(crate) open spec fn unmade_as<M>(after: &Store<M>, before: &Store<M>, labels
 
 /// The store `after` node `node`, with `heads`, dropped its head `p`: only the node's record and
 /// list changed, and its heads hold what they held but for head `p`'s.
-pub(crate) open spec fn unmade<M>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, p: int) -> bool {
+pub(crate) open spec fn unmade<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, p: int) -> bool {
     &&& after.wf()
     &&& after.id() == before.id()
     &&& after.nodes() == before.nodes()
@@ -56,7 +56,7 @@ pub(crate) open spec fn unmade<M>(after: &Store<M>, before: &Store<M>, labels: &
 }
 
 /// A bucket held at a tidy node's place `i` is head `i`'s.
-pub(crate) proof fn lemma_held_head<M>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, b: Bucket)
+pub(crate) proof fn lemma_held_head<M: Memory>(store: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, i: int, b: Bucket)
     requires
         tidy(store, labels, node, heads),
         0 <= i < heads.len(),
@@ -84,7 +84,7 @@ pub(crate) proof fn lemma_held_head<M>(store: &Store<M>, labels: &Labels, node: 
 
 /// A node whose record no longer names a list, once the list's extent went back to the store,
 /// still dropped its head `at.0`, its heads `at.1`.
-pub(crate) proof fn lemma_unlisted<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, at: (int, Seq<Head>))
+pub(crate) proof fn lemma_unlisted<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, at: (int, Seq<Head>))
     requires
         unmade(mid, before, labels, node, heads, at.0),
         unmade_as(mid, before, labels, node, heads, at),
@@ -122,7 +122,7 @@ pub(crate) proof fn lemma_unlisted<M>(after: &Store<M>, mid: &Store<M>, before: 
 
 /// A node whose packed list of two went into its record as two compact heads, `later`, once
 /// the list's extent went back to the store, laid its list anew.
-pub(crate) proof fn lemma_paired<M>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, later: Seq<Head>)
+pub(crate) proof fn lemma_paired<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, labels: &Labels, node: int, heads: Seq<Head>, later: Seq<Head>)
     requires
         before.wf(),
         mid.wf(),

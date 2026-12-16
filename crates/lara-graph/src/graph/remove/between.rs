@@ -71,7 +71,7 @@ pub open spec fn unjoined(
 }
 
 /// Undirected edges stay right when those between two ends go, from both ends at once.
-proof fn lemma_unjoined<M>(after: &Store<M>, before: &Store<M>, now: Multiset<Edge>, was: Multiset<Edge>, ends: (NodeId, Label, NodeId))
+proof fn lemma_unjoined<M: Memory>(after: &Store<M>, before: &Store<M>, now: Multiset<Edge>, was: Multiset<Edge>, ends: (NodeId, Label, NodeId))
     requires
         undirected_ok(before, was),
         unjoined(now, was, ends),
@@ -114,7 +114,7 @@ proof fn lemma_sides(at: (NodeId, Key), other: NodeId, ends: (NodeId, Label, Nod
 
 /// A half has no edge between the ends when the bucket that would hold them, node `n`'s of
 /// `key`, has none with `other` at the other end, or there is no such bucket.
-proof fn lemma_lacks<M>(
+proof fn lemma_lacks<M: Memory>(
     store: &Store<M>,
     labels: &Labels,
     heads: Seq<Seq<Head>>,

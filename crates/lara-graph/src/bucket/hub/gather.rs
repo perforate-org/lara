@@ -203,7 +203,7 @@ pub(super) fn gather<M: Memory>(store: &mut Store<M>, scratch: &mut Scratch, at:
 verus! {
 
 /// A store is a shrunk hub of itself.
-proof fn hub_shrunk_same<M>(store: &Store<M>, top: int)
+proof fn hub_shrunk_same<M: Memory>(store: &Store<M>, top: int)
     ensures
         hub_shrunk(store, store, top),
 {
