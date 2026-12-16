@@ -2,7 +2,7 @@
 //! block are taken aside and zeroed where none is yet, and a block's head and values when its
 //! first value comes; they go back when its last value goes.
 
-use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, Slot, TABLES, narrow, number};
+use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, Slot, TABLES, TOP, narrow, number};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, class_of, floor_at, index_key, table_key,
@@ -203,7 +203,7 @@ impl Columns {
     }
 
     /// The pages of the root and directories are as in `before`, and so are the cells.
-    pub(crate) closed spec fn cells_kept(&self, before: &Self) -> bool {
+    closed spec fn cells_kept(&self, before: &Self) -> bool {
         &&& self.root == before.root
         &&& self.pages@.contains_key(-1) == before.pages@.contains_key(-1)
         &&& self.pages@[-1] == before.pages@[-1]
@@ -736,6 +736,7 @@ impl Columns {
     ) {
         self.ensure_root(store);
         let dir = self.ensure_dir(store, column);
+        self.raise_top(store, column);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
@@ -796,6 +797,14 @@ impl Columns {
             assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.width_of(c)
                 == if c == column { width } else { old(self).width_of(c) } by {
                 assert(self.cell(c, 0) == if c == column { width } else { before.cell(c, 0) });
+            }
+            assert(self.declared_to() == before.declared_to());
+            assert(before.top_ok());
+            assert(before.declared_to() > column);
+            assert forall|c: int| self.declared_to() <= c < 65536 implies #[trigger] self.width_of(c) == 0 by {
+                assert(c != column as int);
+                assert(before.width_of(c) == 0);
+                assert(self.cell(c, 0) == if c == column as int { width } else { before.cell(c, 0) });
             }
         }
     }
@@ -1477,20 +1486,18 @@ impl Columns {
         Ok(())
     }
 
-    /// Takes away node `n`'s value in `column`, which is declared; whether it had one. A body
+    /// Takes away node `n`'s value in `column`, if it is declared; whether it had one. A body
     /// whose last value goes is given back.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(store).wf(),
             old(self).wf(old(store)),
             n < 0x1_0000_0000,
-            old(self).width_of(column as int) != 0,
         ensures
             aside_kept(final(store), old(store)),
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
             final(self).kept_but(old(self), column as int, n as int / 256),
-            final(self).cells_kept(old(self)),
             r == old(self).value(column as int, n as int) is Some,
             forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
                 == if m == n { None } else { old(self).value(column as int, m) },
@@ -1575,8 +1582,8 @@ impl Columns {
     }
 
     /// Takes away every value of node `n`'s, in each column declared: what deleting it ends
-    /// with. It reads the root page and each directory page once, in one read each, and the
-    /// columns of a directory the root does not name hold no values.
+    /// with. The root page says how far the columns declared reach, so it reads each of those
+    /// columns' cells, and no other.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
@@ -1596,149 +1603,33 @@ impl Columns {
         reason = "a column below 65536; Verus has no `u16::try_from`"
     )]
     pub(crate) fn clear_node<M: Memory>(&mut self, store: &mut Store<M>, n: u64) {
-        if self.root == 0 {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000 implies #[trigger] self.value(c, m)
-                    == if m == n { None } else { self.value(c, m) } by {
-                    assert(self.dir_id(c / 256) == 0);
-                }
-            }
-            return;
-        }
+        let top = self.read_top(store);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost start = *self;
             let ghost s0 = *store;
         }
-        let mut roots = [0; 1024];
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.pages.borrow().tracked_borrow(-1)));
-        store.read_aside(self.root, &mut roots);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(roots@ =~= start.root_bytes().subrange(0, 1024));
-        }
-        let mut d: u64 = 0;
+        let mut c: u64 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
-            d <= 256,
             n < 0x1_0000_0000,
+            c <= top,
+            top <= 65536,
+            top == start.declared_to() || (top == 65536 && start.declared_to() > 65536),
             store.wf(),
             self.wf(store),
             aside_kept(store, &s0),
             store.spare() >= s0.spare(),
             start.wf(&s0),
-            start.root_of() != 0,
-            self.cells_kept(&start),
-            roots@ == start.root_bytes().subrange(0, 1024),
-            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == start.width_of(c),
-            forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000 && m != n
-                ==> #[trigger] self.value(c, m) == start.value(c, m),
-            forall|c: int| 0 <= c < 256 * d ==> #[trigger] self.value(c, n as int) is None,
-        decreases 256 - d,
+            forall|e: int| 0 <= e < 65536 ==> #[trigger] self.width_of(e) == start.width_of(e),
+            forall|e: int, m: int| 0 <= e < 65536 && 0 <= m < 0x1_0000_0000 && m != n
+                ==> #[trigger] self.value(e, m) == start.value(e, m),
+            forall|e: int| 0 <= e < c ==> #[trigger] self.value(e, n as int) is None,
+        decreases top - c,
         ))]
-        while d < CELLS {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                self.lemma_cells_kept(&start, s0.id());
-                assert(window(roots@, 4 * d as int, 4) =~= start.root_bytes().subrange(4 * d as int, 4 * d + 4));
-            }
-            let dir = le::u32_at(&roots, 4 * (d as usize));
-            if dir == 0 {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert forall|c: int| 0 <= c < 256 * (d + 1) implies #[trigger] self.value(c, n as int) is None by {
-                        if c >= 256 * d {
-                            assert(c / 256 == d);
-                            assert(self.dir_id(c / 256) == 0);
-                        }
-                    }
-                }
-            } else {
-                self.clear_dir(store, (d, dir), n);
-            }
-            d += 1;
-        }
-    }
-
-    /// [`Self::clear_node`]'s step for directory `d`, page `dir`: takes away node `n`'s value in
-    /// each of its columns declared.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires
-            old(store).wf(),
-            old(self).wf(old(store)),
-            n < 0x1_0000_0000,
-            at.0 < 256,
-            at.1 != 0,
-            at.1 == old(self).dir_id(at.0 as int),
-        ensures
-            aside_kept(final(store), old(store)),
-            final(store).spare() >= old(store).spare(),
-            final(self).wf(final(store)),
-            final(self).cells_kept(old(self)),
-            forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).width_of(c) == old(self).width_of(c),
-            forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000
-                && (m != n || c / 256 != at.0) ==> #[trigger] final(self).value(c, m) == old(self).value(c, m),
-            forall|c: int| 0 <= c < 65536 && c / 256 == at.0 ==> #[trigger] final(self).value(c, n as int) is None,
-    ))]
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "a column below 65536; Verus has no `u16::try_from`"
-    )]
-    fn clear_dir<M: Memory>(&mut self, store: &mut Store<M>, at: (u64, u32), n: u64) {
-        let (d, dir) = at;
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost start = *self;
-            let ghost s0 = *store;
-            let ghost page = start.pages@[d as int];
-        }
-        let mut cells = [0; 4096];
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.dir_page(store.id(), d as int)));
-        store.read_aside(u64::from(dir) * 4096, &mut cells);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(cells@ =~= page.bytes());
-        }
-        let mut x: u64 = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            x <= 256,
-            n < 0x1_0000_0000,
-            d < 256,
-            store.wf(),
-            self.wf(store),
-            aside_kept(store, &s0),
-            store.spare() >= s0.spare(),
-            start.wf(&s0),
-            start.dir_id(d as int) != 0,
-            self.cells_kept(&start),
-            cells@ == page.bytes(),
-            page == start.pages@[d as int],
-            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == start.width_of(c),
-            forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000
-                && (m != n || c / 256 != d) ==> #[trigger] self.value(c, m) == start.value(c, m),
-            forall|c: int| 256 * d <= c < 256 * d + x ==> #[trigger] self.value(c, n as int) is None,
-        decreases 256 - x,
-        ))]
-        while x < CELLS {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost c = 256 * d + x;
-                assert(c / 256 == d && c % 256 == x);
-                assert(window(cells@, 16 * x as int, 4) =~= page.bytes().subrange(4 * (4 * x as int), 4 * (4 * x as int) + 4));
-                assert(start.cell(c, 0) == u32_in(page.bytes(), 4 * x as int));
-            }
-            let column = (d * CELLS + x) as u16;
-            if le::u32_at(&cells, 16 * (x as usize)) == 0 {
-                #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(self.width_of(c) == 0);
-                }
-            } else {
+        while c < top {
+            let column = c as u16;
+            {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
                     let ghost before = *self;
@@ -1746,20 +1637,122 @@ impl Columns {
                 self.clear(store, column, n);
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    assert forall|e: int, m: int| 0 <= e < 65536 && 0 <= m < 0x1_0000_0000
-                        && (m != n || e / 256 != d) implies #[trigger] self.value(e, m) == start.value(e, m) by {
+                    assert forall|e: int, m: int| 0 <= e < 65536 && 0 <= m < 0x1_0000_0000 && m != n
+                        implies #[trigger] self.value(e, m) == start.value(e, m) by {
                         if e == c && m / 256 == n / 256 {
-                            assert(self.value(c, m) == before.value(c, m));
+                            assert(self.value(e, m) == before.value(e, m));
                         } else {
                             assert(self.value(e, m) == before.value(e, m));
                         }
                     }
-                    assert forall|e: int| 256 * d <= e < 256 * d + x implies #[trigger] self.value(e, n as int) is None by {
+                    assert forall|e: int| 0 <= e < c implies #[trigger] self.value(e, n as int) is None by {
                         assert(self.value(e, n as int) == before.value(e, n as int));
                     }
                 }
             }
-            x += 1;
+            c += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(start.top_ok());
+            assert forall|e: int, m: int| 0 <= e < 65536 && 0 <= m < 0x1_0000_0000 implies #[trigger] self.value(e, m)
+                == if m == n { None } else { start.value(e, m) } by {
+                if m == n && e >= top {
+                    assert(start.width_of(e) == 0);
+                    assert(self.width_of(e) == 0);
+                }
+            }
+        }
+    }
+
+    /// One past the last column declared, as the root page keeps it, and no more than 65536.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.wf(store),
+        ensures
+            r <= 65536,
+            r == self.declared_to() || (r == 65536 && self.declared_to() > 65536),
+    ))]
+    fn read_top<M: Memory>(&self, store: &Store<M>) -> u64 {
+        if self.root == 0 {
+            return 0;
+        }
+        let mut four = [0; 4];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.pages.borrow().tracked_borrow(-1)));
+        store.read_aside(self.root + 4 * TOP, &mut four);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(four@ =~= self.root_bytes().subrange(1024, 1028));
+            assert(window(four@, 0, 4) =~= four@);
+        }
+        let declared = u64::from(le::u32_at(&four, 0));
+        if declared > 65536 { 65536 } else { declared }
+    }
+
+    /// Makes the root page say that the columns declared reach `column` at least.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+            old(self).wf(old(store)),
+            old(self).root_of() != 0,
+        ensures
+            aside_kept(final(store), old(store)),
+            final(store).spare() == old(store).spare(),
+            final(self).wf(final(store)),
+            final(self).same_view(old(self)),
+            final(self).root_of() == old(self).root_of(),
+            final(self).declared_to() > column,
+            forall|d: int| 0 <= d < 256 ==> #[trigger] final(self).dir_id(d) == old(self).dir_id(d),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).cell(c, 0) == old(self).cell(c, 0)
+                && final(self).cell(c, 1) == old(self).cell(c, 1) && final(self).cell(c, 2) == old(self).cell(c, 2),
+            forall|k: int| k >= 0 ==> #[trigger] final(self).pages@.contains_key(k) == old(self).pages@.contains_key(k)
+                && final(self).pages@[k] == old(self).pages@[k],
+            final(self).bodies@ == old(self).bodies@,
+    ))]
+    fn raise_top<M: Memory>(&mut self, store: &mut Store<M>, column: u16) {
+        if self.read_top(store) > u64::from(column) {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_same_parts(self, store);
+            }
+            return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+            let tracked mut root = self.pages.borrow_mut().tracked_remove(-1);
+            let ghost was = root.bytes();
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&mut root));
+        aside::put(store, self.root, TOP, Word::Narrow(u32::from(column) + 1));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.pages.borrow_mut().tracked_insert(-1, root);
+            assert(self.root_bytes() == root.bytes());
+            assert forall|e: int| 0 <= e < 256 implies #[trigger] self.dir_id(e) == before.dir_id(e) by {
+                assert(u32_in(root.bytes(), e) == u32_in(was, e));
+            }
+            assert forall|c: int, k: int| 0 <= c < 65536 implies #[trigger] self.cell(c, k) == before.cell(c, k) by {
+                assert(self.dir_id(c / 256) == before.dir_id(c / 256));
+                assert(self.pages@[c / 256] == before.pages@[c / 256]);
+            }
+            assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.cell(c, 0) == before.cell(c, 0)
+                && self.cell(c, 1) == before.cell(c, 1) && self.cell(c, 2) == before.cell(c, 2) by {
+                assert(self.cell(c, 0) == before.cell(c, 0));
+                assert(self.cell(c, 1) == before.cell(c, 1));
+                assert(self.cell(c, 2) == before.cell(c, 2));
+            }
+            self.lemma_above(&before, store.id());
+            assert forall|e: int| 0 <= e < 256 implies #[trigger] self.dir_ok(store.id(), e) by {
+                assert(before.dir_ok(store.id(), e));
+            }
+            assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.width_of(c) == before.width_of(c) by {
+                assert(self.cell(c, 0) == before.cell(c, 0));
+            }
+            assert(self.declared_to() == column + 1);
         }
     }
 
@@ -1780,7 +1773,6 @@ impl Columns {
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
             final(self).kept_but(old(self), slot.column as int, slot.block as int),
-            final(self).cells_kept(old(self)),
             forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == slot.block ==> #[trigger] final(self).value(slot.column as int, m)
                 == old(self).value(slot.column as int, m),
     ))]

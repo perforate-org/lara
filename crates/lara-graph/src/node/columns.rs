@@ -8,7 +8,8 @@
 //! in the store's header when it saves itself.
 //!
 //! ```text
-//! root page        256 directory page ids (u32), one per 256 columns; 0 where none is
+//! root page        256 directory page ids (u32), one per 256 columns; 0 where none is; then
+//!                  one past the last column declared (u32), from which on none is
 //! directory page   256 cells of 16 bytes: width (u32, 0 while undeclared), the first index
 //!                  page's id (u32), the top page's id (u32), the number of the values' kind
 //!                  (u32, 0 for raw bytes)
@@ -72,6 +73,10 @@ pub const MAX_COLUMN_WIDTH: u8 = 16;
 /// Columns per directory page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const CELLS: u64 = 256;
+
+/// Where the root page keeps one past the last column declared: the word after the directories'.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const TOP: u64 = 256;
 
 /// Nodes per block.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -384,10 +389,22 @@ impl Columns {
         }
     }
 
-    /// Every page and body the columns name is held, of authority `id`.
+    /// One past the last column declared, as the root page keeps it: 0 without a root.
+    pub(crate) closed spec fn declared_to(&self) -> u32 {
+        if self.root == 0 { 0 } else { u32_in(self.root_bytes(), 256) }
+    }
+
+    /// No column from [`Self::declared_to`] on is declared.
+    pub(crate) closed spec fn top_ok(&self) -> bool {
+        forall|c: int| self.declared_to() <= c < 65536 ==> #[trigger] self.width_of(c) == 0
+    }
+
+    /// Every page and body the columns name is held, of authority `id`, and no column past the
+    /// last the root page names declared is.
     pub(crate) closed spec fn held(&self, id: Loc) -> bool {
         &&& self.pages_ok(id)
         &&& forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 ==> #[trigger] self.body_ok(id, c, b)
+        &&& self.top_ok()
     }
 
     /// Every page and body the columns name is held, of the store's authority.
@@ -779,6 +796,7 @@ impl Columns {
         clippy::cast_possible_truncation,
         reason = "a width of at most 16; Verus has no `u8::try_from`"
     )]
+    #[inline]
     pub(crate) fn width<M: Memory>(&self, store: &Store<M>, column: u16) -> u8 {
         #[cfg(verus_keep_ghost)]
         proof! {
