@@ -10,7 +10,7 @@
 //! total: no header makes it panic or overflow, and what it accepts only reads inside the memory.
 
 use super::bytes::Bytes;
-use super::header::{FIELDS, GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, PAGE, field};
+use super::header::{FIELDS, GRAPH_AREA, GRAPH_ROOTS, LABEL_LIST, LABEL_LIST_LEN, PAGE, field};
 use super::nodes::{FANOUT, MAX_NODES, PER_PAGE, ROOT_FANOUT, ROOTS};
 use super::pages::MAX_PAGES;
 use super::slabs::SLAB_CLASSES;
@@ -21,15 +21,15 @@ use alloc::vec;
 use vstd::prelude::*;
 
 /// The header's fields, as stored.
-type Fields = [u64; 86];
+type Fields = [u64; 84];
 
 /// [`FIELDS`] as a length.
-const FIELDS_LEN: usize = 86;
+const FIELDS_LEN: usize = 84;
 
 /// [`ROOTS`] as a length.
 const ROOTS_LEN: usize = 32;
 
-const _: () = assert!(FIELDS == 86 && ROOTS == 32);
+const _: () = assert!(FIELDS == 84 && ROOTS == 32);
 
 /// Field `field` of `fields`.
 fn get(fields: &Fields, field: u64) -> u64 {
@@ -72,15 +72,7 @@ fn check_fields(fields: &Fields, len: u64) -> Result<Checked, OpenError> {
             && pages.is_multiple_of(PAGE)
     });
     let nodes = get(fields, field::NODES);
-    // The roots of what the graph holds aside: 0, or the offset of a page.
-    let aside =
-        |at: u64| at == 0 || ((1..minted).contains(&(at / PAGE)) && at.is_multiple_of(PAGE));
-    let asides = [field::ASIDE_ROOT, field::COLUMN_ROOT];
-    if !slabs_ok
-        || !asides.iter().all(|&f| aside(get(fields, f)))
-        || nodes > MAX_NODES
-        || !counts_ok(fields, nodes)
-    {
+    if !slabs_ok || nodes > MAX_NODES || !counts_ok(fields, nodes) {
         return Err(OpenError::Corrupt);
     }
     let node_pages = nodes.div_ceil(PER_PAGE);
@@ -161,10 +153,19 @@ fn page_ids(words: &[u8]) -> impl Iterator<Item = u64> + '_ {
 }
 
 /// Refuses `bytes` when a page list that opening reads names a page `checked` says the store
-/// never made: the label table's, which may list 0 for a page not taken, and the node tables
-/// and node pages, which list none.
+/// never made: the graph's roots, each 0 or the offset of a page, the label table's, which may
+/// list 0 for a page not taken, and the node tables and node pages, which list none.
 fn check_lists<M: Memory>(bytes: &Bytes<M>, checked: &Checked) -> Result<(), OpenError> {
     let made = |id: u64| (1..checked.minted).contains(&id);
+    let mut roots = [0; 16];
+    bytes.peek(GRAPH_ROOTS, &mut roots);
+    let aside = |word: &[u8; 8]| {
+        let at = u64::from_le_bytes(*word);
+        at == 0 || (made(at / PAGE) && at.is_multiple_of(PAGE))
+    };
+    if !roots.as_chunks::<8>().0.iter().all(aside) {
+        return Err(OpenError::Corrupt);
+    }
     let mut labels = [0; LABEL_LIST_LEN];
     bytes.peek(GRAPH_AREA + LABEL_LIST, &mut labels);
     if !page_ids(&labels).all(|id| id == 0 || made(id)) {

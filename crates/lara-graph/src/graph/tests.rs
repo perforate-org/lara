@@ -364,8 +364,8 @@ fn remove_node_deletes_a_node_and_its_edges_in_one_call() {
     assert_eq!(g.remove_node(NodeId::new(9)), Err(Error::UnknownNode));
 }
 
-/// A saved graph whose header names a label table page, a column and node pages, and a page id
-/// past every page it made.
+/// A saved graph whose header names a label table page, node label postings, a column and node
+/// pages, and a page id past every page it made.
 fn saved_with_pages() -> (HeapMemory, u64) {
     let mut g = Graph::new();
     g.add_nodes_inner(300).unwrap();
@@ -374,6 +374,8 @@ fn saved_with_pages() -> (HeapMemory, u64) {
     let column = crate::node::columns::Column::new(0);
     g.declare_column(column, 8).unwrap();
     g.set_node_value(NodeId::new(7), column, &[1; 8]).unwrap();
+    g.add_node_label(NodeId::new(7), crate::NodeLabel::new(1))
+        .unwrap();
     let memory = g.into_memory();
     let mut minted = [0; 8];
     memory.read(8, &mut minted);
@@ -409,10 +411,19 @@ fn open_refuses_a_label_table_page_it_never_made() {
 }
 
 #[test]
-fn open_refuses_a_column_root_it_never_made() {
-    let (mut memory, minted) = saved_with_pages();
-    memory.write(8 + 8 * 38, &(minted * 4096).to_le_bytes());
-    refused_as_corrupt(memory);
+fn open_refuses_a_root_it_never_made() {
+    let (memory, minted) = saved_with_pages();
+    // The postings' root, then the columns'.
+    for at in [1024, 1032] {
+        let mut root = [0; 8];
+        memory.read(at, &mut root);
+        assert_ne!(u64::from_le_bytes(root), 0);
+        for bad in [minted * 4096, 4096 + 8] {
+            let mut copy = memory.clone();
+            copy.write(at, &bad.to_le_bytes());
+            refused_as_corrupt(copy);
+        }
+    }
 }
 
 #[test]

@@ -593,8 +593,7 @@ impl Columns {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(token)))]
         let page = aside::fresh_page(store);
-        self.root = page.offset();
-        store.write_column_root(self.root);
+        self.name_root(store, page.offset());
         #[cfg(verus_keep_ghost)]
         proof! {
             page.lemma_fits();

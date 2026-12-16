@@ -28,7 +28,7 @@ fn listed(postings: &Postings, store: &Store<HeapMemory>, label: u16) -> Vec<u64
 #[test]
 fn node_ids_up_to_2_pow_32_find_their_tables_through_the_index_page() {
     let mut store = Store::format(HeapMemory::new()).unwrap();
-    let mut postings = Postings::new();
+    let mut postings = Postings::new(&mut store);
     // Below the first table page, in the last table page a cell names, in the first and last
     // table pages the index page names, and the last node id.
     let direct = 14 << 24;
