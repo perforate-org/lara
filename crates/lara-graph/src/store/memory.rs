@@ -2,6 +2,7 @@
 //! backend, [`HeapMemory`].
 
 use crate::error::GrowFailed;
+use alloc::vec;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -32,7 +33,56 @@ pub trait Durable: Memory {
 }
 
 /// Bytes per page; [`Memory::grow`] counts in pages.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub const PAGE_SIZE: u64 = 65_536;
+
+/// [`PAGE_SIZE`] as a length.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const PAGE_BYTES: usize = 65_536;
+const _: () = assert!(PAGE_BYTES == 1 << 16 && PAGE_SIZE == 1 << 16);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The bytes a heap memory holds: its whole pages.
+spec fn heap_held(bytes: Seq<u8>) -> Seq<u8> {
+    bytes.take(bytes.len() - bytes.len() % (PAGE_SIZE as nat))
+}
+
+impl View for HeapMemory {
+    type V = Seq<u8>;
+
+    /// The whole pages of the bytes.
+    closed spec fn view(&self) -> Seq<u8> {
+        heap_held(self.bytes@)
+    }
+}
+
+} // verus!
+
+/// What the proofs see of a [`Memory`]: in verification builds, its bytes, as a
+/// [`vstd::view::View`]; in others, nothing.
+mod held {
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::*;
+
+    #[cfg(verus_keep_ghost)]
+    verus! {
+
+    /// The bytes the memory holds, to the proofs.
+    pub trait Held: View<V = Seq<u8>> {}
+
+    impl<T: View<V = Seq<u8>>> Held for T {}
+
+    } // verus!
+
+    /// Nothing, outside verification builds.
+    #[cfg(not(verus_keep_ghost))]
+    pub trait Held {}
+
+    #[cfg(not(verus_keep_ghost))]
+    impl<T: ?Sized> Held for T {}
+}
 
 /// A growable, byte-addressed backend, the one place a graph's bytes live.
 ///
@@ -42,9 +92,17 @@ pub const PAGE_SIZE: u64 = 65_536;
 /// changes only the bytes it is given. With the `ic-stable-structures` feature, every memory of
 /// that crate is one. A memory that holds its bytes in one place may also lend them, which
 /// [`Self::slice`] does by the same contract as [`Self::read`].
+///
+/// Verification builds write the contract on each method, over the memory's bytes as a `View`,
+/// and prove that [`HeapMemory`] keeps it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub trait Memory {
+pub trait Memory: held::Held {
     /// Current size in pages of [`PAGE_SIZE`] bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r * PAGE_SIZE == self@.len(),
+            self@.len() <= u64::MAX,
+    ))]
     fn size(&self) -> u64;
 
     /// Grows by `pages` pages, which read as zeros, and returns the previous size in pages.
@@ -52,19 +110,42 @@ pub trait Memory {
     /// # Errors
     ///
     /// [`GrowFailed`] when the backend cannot provide the pages; the size is then unchanged.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Ok(previous) ==> previous * PAGE_SIZE == old(self)@.len()
+                && final(self)@ == old(self)@ + Seq::new((pages * PAGE_SIZE) as nat, |_i: int| 0u8),
+            r is Err ==> final(self)@ == old(self)@,
+    ))]
     fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed>;
 
     /// Copies `buf.len()` bytes starting at `offset` into `buf`. The range lies within the current
     /// size.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            offset + old(buf)@.len() <= self@.len(),
+        ensures
+            final(buf)@ == self@.subrange(offset as int, offset + old(buf)@.len()),
+    ))]
     fn read(&self, offset: u64, buf: &mut [u8]);
 
     /// Copies `buf` to `offset`. The range lies within the current size.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            offset + buf@.len() <= old(self)@.len(),
+        ensures
+            final(self)@ == old(self)@.take(offset as int) + buf@ + old(self)@.skip(offset + buf@.len()),
+    ))]
     fn write(&mut self, offset: u64, buf: &[u8]);
 
     /// The `len` bytes at `offset` where they lie, for a memory that holds its bytes in one
     /// place, so that a read skips the copy; `None`, the default, has the reader copy them with
     /// [`Self::read`]. The range lies within the current size.
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            _offset + _len <= self@.len(),
+        ensures
+            r matches Some(bytes) ==> bytes@ == self@.subrange(_offset as int, _offset + _len),
+    ))]
     fn slice(&self, _offset: u64, _len: usize) -> Option<&[u8]> {
         None
     }
@@ -131,7 +212,7 @@ fn prefetch_in(bytes: &[u8], offset: u64) -> Prefetch {
 }
 
 /// The default memory: bytes on the heap. A clone copies them.
-#[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct HeapMemory {
     bytes: Vec<u8>,
@@ -156,10 +237,28 @@ impl Default for HeapMemory {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl HeapMemory {
     /// An empty memory of zero pages.
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r@ == Seq::<u8>::empty(),
+    ))]
     #[must_use]
     pub const fn new() -> Self {
         Self { bytes: Vec::new() }
+    }
+
+    /// A memory of one page of zeros.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r@ == Seq::new(PAGE_SIZE as nat, |_i: int| 0u8),
+    ))]
+    pub(crate) fn one_page() -> Self {
+        let bytes = vec![0; PAGE_BYTES];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(heap_held(bytes@) =~= bytes@);
+            assert(bytes@ =~= Seq::new(PAGE_SIZE as nat, |_i: int| 0u8));
+        }
+        Self { bytes }
     }
 
     /// The bytes, whole pages.
@@ -170,41 +269,86 @@ impl HeapMemory {
     }
 
     /// The `len` bytes at `offset`, or `None` past the memory's end.
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(w) ==> w@ == self.bytes@.subrange(offset as int, offset + len),
+            offset + len <= self.bytes@.len() ==> r is Some,
+    ))]
     fn window(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.bytes.len() == self.bytes@.len());
+        }
         let start = usize::try_from(offset).ok()?;
-        self.bytes.get(start..start.checked_add(len)?)
+        let end = start.checked_add(len)?;
+        self.bytes.as_slice().get(start..end)
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Memory for HeapMemory {
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn size(&self) -> u64 {
-        u64::try_from(self.bytes.len()).unwrap_or(u64::MAX) / PAGE_SIZE
+        let Ok(len) = u64::try_from(self.bytes.len()) else {
+            return u64::MAX / PAGE_SIZE;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(len as int, PAGE_SIZE as int);
+        }
+        len / PAGE_SIZE
     }
 
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
         let previous = self.size();
-        let len = previous
-            .checked_add(pages)
-            .and_then(|total| total.checked_mul(PAGE_SIZE))
-            .and_then(|bytes| usize::try_from(bytes).ok())
-            .ok_or(GrowFailed::new(previous, pages))?;
+        let Some(total) = previous.checked_add(pages) else {
+            return Err(GrowFailed::new(previous, pages));
+        };
+        let Some(bytes) = total.checked_mul(PAGE_SIZE) else {
+            return Err(GrowFailed::new(previous, pages));
+        };
+        let Ok(len) = usize::try_from(bytes) else {
+            return Err(GrowFailed::new(previous, pages));
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.bytes@;
+            assert(previous * PAGE_SIZE <= total * PAGE_SIZE) by (nonlinear_arith)
+                requires previous <= total;
+        }
+        // Drop any bytes past the whole pages first, so that what follows them is zeros.
+        let whole = self.bytes.len() - self.bytes.len() % PAGE_BYTES;
+        self.bytes.truncate(whole);
         self.bytes.resize(len, 0);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let added = Seq::new((pages * PAGE_SIZE) as nat, |_i: int| 0u8);
+            assert(pages * PAGE_SIZE == total * PAGE_SIZE - previous * PAGE_SIZE) by (nonlinear_arith)
+                requires total == previous + pages;
+            assert(self.bytes@ =~= before.take(previous * PAGE_SIZE) + added);
+            assert(self.bytes@.len() % (PAGE_SIZE as nat) == 0) by (nonlinear_arith)
+                requires self.bytes@.len() == total * PAGE_SIZE;
+            assert(heap_held(self.bytes@) =~= self.bytes@);
+        }
         Ok(previous)
     }
 
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn read(&self, offset: u64, buf: &mut [u8]) {
         if let Some(source) = self.window(offset, buf.len()) {
             buf.copy_from_slice(source);
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self@.subrange(offset as int, offset + old(buf)@.len())
+                =~= self.bytes@.subrange(offset as int, offset + old(buf)@.len()));
+        }
     }
 
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self@.subrange(offset as int, offset + len)
+                =~= self.bytes@.subrange(offset as int, offset + len));
+        }
         self.window(offset, len)
     }
 
@@ -213,13 +357,23 @@ impl Memory for HeapMemory {
         prefetch_in(&self.bytes, offset)
     }
 
-    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
     fn write(&mut self, offset: u64, buf: &[u8]) {
-        let target = usize::try_from(offset)
-            .ok()
-            .and_then(|start| self.bytes.get_mut(start..start.checked_add(buf.len())?));
-        if let Some(target) = target {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.bytes.len() == self.bytes@.len());
+        }
+        let Ok(start) = usize::try_from(offset) else {
+            return;
+        };
+        let Some(end) = start.checked_add(buf.len()) else {
+            return;
+        };
+        if let Some(target) = self.bytes.as_mut_slice().get_mut(start..end) {
             target.copy_from_slice(buf);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self@ =~= old(self)@.take(offset as int) + buf@ + old(self)@.skip(offset + buf@.len()));
         }
     }
 }

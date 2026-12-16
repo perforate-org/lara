@@ -202,6 +202,14 @@ impl<M: Memory> Graph<M> {
             .edges_in(&self.store, self.labels.width_of(key.label_of())), ends.2)
     }
 
+    /// Node `t`'s bucket of `key` holds an edge, of values `w` wide, that `want` admits to `to`.
+    #[verifier::opaque]
+    pub(in crate::graph) open spec fn holds_edge(&self, t: int, key: Key, want: Want<'_>, to: u32, w: Width) -> bool {
+        let b = bucket_at(&self.store, self.heads@, t, key_at(self.heads@, t, key));
+        &&& has_key(self.heads@, t, key)
+        &&& exists|k: int| 0 <= k < b.edges_in(&self.store, w).len() && want.admits(#[trigger] b.edges_in(&self.store, w)[k], to)
+    }
+
     /// A bucket that `locate` found no edge to `ends.2` in holds none.
     proof fn lemma_none_listed(&self, ends: (NodeId, Key, u32))
         requires
@@ -234,13 +242,7 @@ impl<M: Memory> Graph<M> {
             half(&self.store, &self.labels, self.heads@, key.direction_of()).count(edge_of(t, key, e)) > 0,
             want.admits(e, v),
         ensures
-            has_key(self.heads@, t, key),
-            ({
-                let b = bucket_at(&self.store, self.heads@, t, key_at(self.heads@, t, key));
-                let w = self.labels.width_of(key.label_of());
-                !forall|k: int| 0 <= k < b.edges_in(&self.store, w).len()
-                    ==> !want.admits(#[trigger] b.edges_in(&self.store, w)[k], v)
-            }),
+            self.holds_edge(t, key, want, v, self.labels.width_of(key.label_of())),
     {
         lemma_half_has(&self.store, &self.labels, self.heads@, t, key, e);
         self.lemma_bucket_of(t, key);
@@ -249,6 +251,7 @@ impl<M: Memory> Graph<M> {
         let es = b.edges_in(&self.store, w);
         let k = choose|k: int| 0 <= k < es.len() && es[k] == e;
         assert(want.admits(es[k], v));
+        reveal(Graph::holds_edge);
     }
 
     /// The graph is right again once the undirected half lost edge `x` at node `v` and, unless
@@ -352,6 +355,7 @@ impl<M: Memory> Graph<M> {
             far_in(&final(self).store, &final(self).labels, final(self).heads@, flipped(ends.1), r.1.1),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+    #[cfg_attr(verus_keep_ghost, verifier::rlimit(60))]
     pub(in crate::graph) fn unlink(
         &mut self,
         ends: (NodeId, Key, NodeId),
@@ -531,6 +535,7 @@ impl<M: Memory> Graph<M> {
                         ==> !sought.1.admits(#[trigger] b.edges_in(&self.store, width)[k], sought.0)
                 },
             },
+            r is None ==> !self.holds_edge(at.0.number() as int, at.1, sought.1, sought.0, width),
     ))]
     #[inline]
     #[expect(
@@ -543,6 +548,10 @@ impl<M: Memory> Graph<M> {
         resumed: Near,
         sought: (u32, Want<'_>),
     ) -> Option<(Bucket, Spot)> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal(Graph::holds_edge);
+        }
         let (bucket, hint) = match resumed {
             Some(p) => (p.0, Some(p.1)),
             None => (self.bucket(at.0, at.1)?, None),
