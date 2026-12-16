@@ -100,9 +100,11 @@ miri:
 # Mutation testing: does a test fail when the code changes? `.cargo/mutants.toml` sets how the
 # tests run (`cargo install --locked cargo-mutants cargo-nextest`). The whole crate has about
 # 9000 mutants at about half a minute each, so CI splits them over 16 jobs every night;
-# `just mutants 0/16` runs one such shard here, and `just mutants` all of them.
+# `just mutants 0/16` runs one such shard here, and `just mutants` all of them. A mutant can
+# allocate without end, so each process may hold no more than 8 GiB of address space: such a
+# mutant fails its tests, instead of taking the machine down (which stopped CI's runners).
 mutants shard="0/1":
-    cargo mutants -p {{crate}} --shard {{shard}}
+    ulimit -v 8388608 && cargo mutants -p {{crate}} --shard {{shard}}
 
 # Paper parts (`paper/`): numbers, tables and listings are read from the repository, so the root
 # is the repository. `just paper watch` recompiles on every change, including a new canbench run.

@@ -1,0 +1,171 @@
+//! The edge methods of the top layer give what the layer below does: what they remove, find and
+//! count.
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test stops at the first thing it did not expect"
+)]
+
+use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId};
+
+const ROAD: EdgeLabel = EdgeLabel::new(1);
+const RAIL: EdgeLabel = EdgeLabel::new(2);
+
+fn n(v: u32) -> NodeId {
+    NodeId::from(v)
+}
+
+/// A graph of four nodes: two roads from 0 to 1, one from 0 to 2, and a rail between 1 and 2,
+/// twice.
+fn small() -> Graph {
+    let mut graph = Graph::new();
+    graph.add_nodes(4).unwrap();
+    graph.add_edge(n(0), n(1), ROAD).unwrap();
+    graph.add_edge(n(0), n(1), ROAD).unwrap();
+    graph.add_edge(n(0), n(2), ROAD).unwrap();
+    graph.add_undirected_edge(n(1), n(2), RAIL).unwrap();
+    graph.add_undirected_edge(n(1), n(2), RAIL).unwrap();
+    graph
+}
+
+#[test]
+fn removing_one_undirected_edge_says_whether_there_was_one() {
+    let mut graph = small();
+    assert!(graph.remove_undirected_edge(n(2), n(1), RAIL));
+    assert!(graph.remove_undirected_edge(n(1), n(2), RAIL));
+    assert!(!graph.remove_undirected_edge(n(1), n(2), RAIL));
+    assert!(!graph.has_edges(n(1), RAIL, Direction::Undirected));
+}
+
+#[test]
+fn removing_every_edge_between_counts_them() {
+    let mut graph = small();
+    assert_eq!(graph.remove_edges_between(n(0), n(1), ROAD), 2);
+    assert_eq!(graph.remove_edges_between(n(0), n(1), ROAD), 0);
+    assert!(graph.contains_edge(n(0), n(2), ROAD));
+    assert_eq!(graph.remove_undirected_edges_between(n(2), n(1), RAIL), 2);
+    assert_eq!(graph.remove_undirected_edges_between(n(1), n(2), RAIL), 0);
+}
+
+#[test]
+fn has_edges_looks_at_one_label_and_direction() {
+    let graph = small();
+    assert!(graph.has_edges(n(0), ROAD, Direction::Outgoing));
+    assert!(!graph.has_edges(n(0), ROAD, Direction::Incoming));
+    assert!(graph.has_edges(n(1), ROAD, Direction::Incoming));
+    assert!(!graph.has_edges(n(3), ROAD, Direction::Outgoing));
+    assert!(!graph.has_edges(n(0), RAIL, Direction::Undirected));
+}
+
+#[test]
+fn neighbors_come_once_for_each_edge() {
+    let graph = small();
+    let mut out: Vec<NodeId> = graph
+        .neighbors_directed(n(0), ROAD, Direction::Outgoing)
+        .into_iter()
+        .collect();
+    out.sort_unstable();
+    assert_eq!(out, [n(1), n(1), n(2)]);
+}
+
+#[test]
+fn common_neighbors_are_each_listed_once() {
+    let mut graph = small();
+    graph.add_edge(n(3), n(1), ROAD).unwrap();
+    graph.add_edge(n(3), n(1), ROAD).unwrap();
+    assert_eq!(
+        graph.common_neighbors(n(0), n(3), ROAD, Direction::Outgoing),
+        [n(1)]
+    );
+    assert_eq!(
+        graph.common_neighbors(n(0), n(3), ROAD, Direction::Incoming),
+        []
+    );
+}
+
+#[test]
+fn edge_labels_name_each_label_once() {
+    let graph = small();
+    assert_eq!(graph.edge_labels(n(1), Direction::Incoming), [ROAD]);
+    assert_eq!(graph.edge_labels(n(1), Direction::Undirected), [RAIL]);
+    assert_eq!(graph.edge_labels(n(3), Direction::Outgoing), []);
+}
+
+#[test]
+fn a_graph_shows_its_counts() {
+    let graph = small();
+    assert_eq!(format!("{graph:?}"), "Graph { node_count: 4, .. }");
+}
+
+#[test]
+fn errors_say_what_went_wrong() {
+    assert_eq!(Error::Deleted.to_string(), "a node is deleted");
+    let failed = lara_graph::memory::GrowFailed::new(3, 5);
+    assert_eq!(failed.current_pages(), 3);
+    assert_eq!(failed.requested_pages(), 5);
+    assert_eq!(
+        failed.to_string(),
+        "memory could not grow by 5 pages from 3 pages"
+    );
+    assert_eq!(
+        lara_graph::OpenError::Damaged.to_string(),
+        "the graph's bytes are inconsistent"
+    );
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn a_failed_load_says_why() {
+    use core::error::Error as _;
+    let failed = lara_graph::LoadError::Open(lara_graph::OpenError::Damaged);
+    assert_eq!(
+        failed.to_string(),
+        "the bytes read are no graph: the graph's bytes are inconsistent"
+    );
+    assert_eq!(
+        failed.source().map(ToString::to_string),
+        Some("the graph's bytes are inconsistent".to_owned())
+    );
+}
+
+const LENGTH: EdgeLabel<u64> = EdgeLabel::new(7);
+const LENGTH_AS_I64: EdgeLabel<i64> = EdgeLabel::new(7);
+const LENGTH_AS_U32: EdgeLabel<u32> = EdgeLabel::new(7);
+
+#[test]
+fn a_value_is_read_as_the_type_it_was_written_as() {
+    let mut graph = small();
+    assert_eq!(graph.edge_value(n(0), n(1), LENGTH), Ok(None));
+    // An edge without a value has none to read as a number.
+    assert_eq!(
+        graph.edge_value(n(0), n(1), EdgeLabel::<u64>::new(1)),
+        Err(Error::WrongWidth)
+    );
+    graph.add_edge_with_value(n(0), n(1), LENGTH, 12).unwrap();
+    assert_eq!(graph.edge_value(n(0), n(1), LENGTH), Ok(Some(12)));
+    assert_eq!(graph.edge_value(n(0), n(2), LENGTH), Ok(None));
+    assert_eq!(
+        graph.edge_value(n(0), n(1), LENGTH_AS_I64),
+        Err(Error::WrongKind)
+    );
+    assert_eq!(
+        graph.edge_value(n(0), n(1), LENGTH_AS_U32),
+        Err(Error::WrongWidth)
+    );
+}
+
+const AGE: lara_graph::Property<i32> = lara_graph::Property::new(9);
+const AGE_AS_U64: lara_graph::Property<u64> = lara_graph::Property::new(9);
+
+#[test]
+fn a_property_is_read_as_the_type_it_was_written_as() {
+    let mut graph = small();
+    assert_eq!(graph.property(n(4), AGE), Err(Error::UnknownNode));
+    assert_eq!(graph.property(n(3), AGE), Ok(None));
+    graph.set_property(n(3), AGE, -4).unwrap();
+    assert_eq!(graph.property(n(3), AGE), Ok(Some(-4)));
+    assert_eq!(graph.property(n(3), AGE_AS_U64), Err(Error::WrongWidth));
+    assert_eq!(
+        graph.set_property(n(2), AGE_AS_U64, 1),
+        Err(Error::WrongWidth)
+    );
+}

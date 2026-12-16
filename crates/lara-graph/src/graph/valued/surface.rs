@@ -246,14 +246,12 @@ impl<M: Memory> Graph<M> {
             })
             .collect();
         if let Some((top, index)) = top {
-            let have = self.node_count_inner();
+            // None when the graph has them all already.
             let need = u64::from(top).saturating_add(1);
-            if need > have {
-                let more = u32::try_from(need.saturating_sub(have))
-                    .map_err(|_| BatchError::new(index, Error::NodeIdsExhausted))?;
-                self.add_nodes_inner(more)
-                    .map_err(|e| BatchError::new(index, e))?;
-            }
+            let more = u32::try_from(need.saturating_sub(self.node_count_inner()))
+                .map_err(|_| BatchError::new(index, Error::NodeIdsExhausted))?;
+            self.add_nodes_inner(more)
+                .map_err(|e| BatchError::new(index, e))?;
         }
         Ok(edges)
     }

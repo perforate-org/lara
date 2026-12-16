@@ -5,3 +5,12 @@ profile = "release"
 additional_cargo_args = ["--all-features"]
 # The examples and benches are not the library.
 exclude_globs = ["examples/**", "benches/**"]
+# Mutants that change no behaviour a test can see: `Visited` only sizes its words ahead, and
+# grows them on demand anyway; in release a shift by 64 or more wraps as `% 64` does, and a
+# node's word may be any one that no other node's bit shares.
+exclude_re = [
+    "petgraph\\.rs:.*replace <impl Visitable for View<'_, M, W, S>>::visit_map -> Visited with Default::default\\(\\)",
+    "petgraph\\.rs:.*replace Visited::with_room -> Self with Default::default\\(\\)",
+    "petgraph\\.rs:.*replace / with \\* in place$",
+    "petgraph\\.rs:.*replace % with \\+ in place$",
+]
