@@ -1,5 +1,6 @@
 //! Nodes' values in columns: a column holds one value of its width for each node given one, and
-//! none for the others. A node keeps its values through deletion until they are cleared.
+//! none for the others. A node keeps its values while it is being deleted, loses them all when
+//! it is deleted, and takes none after.
 
 use super::super::Graph;
 #[cfg(verus_keep_ghost)]
@@ -12,6 +13,8 @@ use crate::error::Error;
 use crate::graph::model::indexed::{has_label, lemma_index_same};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::mark_of;
+#[cfg(verus_keep_ghost)]
+use crate::node::NodeState;
 use crate::node::columns::{Column, MAX_COLUMN_WIDTH, number};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::{aside_kept, visited};
@@ -294,7 +297,7 @@ impl<M: Memory> Graph<M> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownNode`], [`Error::UndeclaredColumn`], [`Error::WrongWidth`] when `value` is
+    /// [`Error::UnknownNode`], [`Error::Deleted`] when `v` is deleted, [`Error::UndeclaredColumn`], [`Error::WrongWidth`] when `value` is
     /// not as wide as the column, [`Error::OutOfMemory`], or [`Error::AddressSpaceExhausted`]
     /// when there is no room for it. Nothing changes then.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -305,6 +308,7 @@ impl<M: Memory> Graph<M> {
             final(self).revalued(old(self), v, column),
             r is Ok ==> final(self).value_of(v, column) == Some(value@),
             r is Err ==> final(self).value_of(v, column) == old(self).value_of(v, column),
+            r is Ok ==> old(self).state(v) != NodeState::Deleted,
             v.number() >= old(self).nodes() ==> r == Err::<(), Error>(Error::UnknownNode),
     ))]
     #[expect(
@@ -317,6 +321,7 @@ impl<M: Memory> Graph<M> {
         column: Column,
         value: &[u8],
     ) -> Result<(), Error> {
+        self.labelable(v)?;
         let n = self.known(v)?;
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -385,6 +390,37 @@ impl<M: Memory> Graph<M> {
             self.lemma_revalued(&before, v, column);
         }
         Ok(had)
+    }
+
+    /// Takes away every value of `v`'s, in each column: what deleting it ends with.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).same_but_columns(old(self)),
+            forall|c: Column| #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
+            forall|c: Column, n: NodeId| #[trigger] final(self).value_of(n, c)
+                == if n == v { None } else { old(self).value_of(n, c) },
+    ))]
+    pub(crate) fn clear_node_values(&mut self, v: NodeId) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+            self.lemma_columns_held();
+        }
+        self.columns.clear_node(&mut self.store, u64::from(v.id()));
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_columns_moved(&before);
+            assert forall|c: Column| #[trigger] self.column_width_of(c) == before.column_width_of(c) by {}
+            assert forall|c: Column, n: NodeId| #[trigger] self.value_of(n, c)
+                == if n == v { None } else { before.value_of(n, c) } by {
+                if n.number() < 0x1_0000_0000 {
+                    NodeId::lemma_numbered(n, v);
+                }
+            }
+        }
     }
 
     /// Calls `f` with each node that has a value in `column`, and the value, ascending, after

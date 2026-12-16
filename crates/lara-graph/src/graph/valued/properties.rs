@@ -29,7 +29,7 @@ impl<M: Memory> Graph<M> {
             .filter(|&v| self.node_state(v) != Ok(NodeState::Deleted))
     }
 
-    /// `v`'s value of `property`, if it has one.
+    /// `v`'s value of `property`, if it has one: none once `v` is deleted.
     ///
     /// # Errors
     ///
@@ -62,8 +62,10 @@ impl<M: Memory> Graph<M> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownNode`] when `v` is not a node, [`Error::WrongWidth`] when `V` is wider
-    /// than 16 bytes or values of another width were written under `property`,
+    /// [`Error::UnknownNode`] when `v` is not a node, [`Error::Deleted`] when it is deleted (a
+    /// deleted node has no values: [`Self::remove_node`] takes them away),
+    /// [`Error::WrongWidth`] when `V` is wider than 16 bytes or values of another width were
+    /// written under `property`,
     /// [`Error::WrongKind`] when values as wide and of another kind were, [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
     #[expect(
         clippy::needless_pass_by_value,
@@ -98,8 +100,8 @@ impl<M: Memory> Graph<M> {
         Ok(had)
     }
 
-    /// The nodes whose value of `property` is in `range`, with the value, ascending by node.
-    /// Values compare as [`Value::to_sortable_bytes`] orders them: numbers as numbers. None when
+    /// The nodes whose value of `property` is in `range`, with the value, ascending by node:
+    /// never a deleted node, which has no values. Values compare as [`Value::to_sortable_bytes`] orders them: numbers as numbers. None when
     /// no value was written under `property`, or values of another type were.
     ///
     /// ```

@@ -1,7 +1,8 @@
 //! A write of an edge's value that fails changes nothing: the label's width, declared by the
 //! first value written under it, is not left declared by a value that was not written.
 
-use lara_graph::low_level::{LowLevel, Width};
+use lara_graph::low_level::{LowLevel, LowLevelMut, Width};
+use lara_graph::memory::Memory;
 use lara_graph::{EdgeLabel, Error, Graph, NodeId};
 
 const SCORE: EdgeLabel<u64> = EdgeLabel::new(3);
@@ -77,4 +78,58 @@ fn a_value_written_keeps_the_width() {
         graph.add_edge_with_value(a, b, SCORE_AS_U32, 1),
         Err(Error::WrongWidth)
     );
+}
+
+/// The pages the store has made: the header's count (bytes 8 to 16).
+fn minted(graph: &Graph) -> u64 {
+    let memory = graph.clone().into_memory();
+    let mut bytes = [0; 8];
+    memory.read(8, &mut bytes);
+    u64::from_le_bytes(bytes)
+}
+
+#[test]
+fn a_failed_first_value_of_a_far_label_takes_no_page() {
+    let mut graph = Graph::new();
+    let a = graph.add_node().unwrap();
+    let b = graph.add_node().unwrap();
+    let gone = graph.add_node().unwrap();
+    graph.remove_node(gone).unwrap();
+    let pages = minted(&graph);
+    assert_eq!(graph.set_edge_value(a, b, FAR, 1), Ok(false));
+    assert_eq!(graph.set_undirected_edge_value(a, b, FAR, 1), Ok(false));
+    assert_eq!(
+        graph.add_edge_with_value(a, NodeId::new(9), FAR, 1),
+        Err(Error::UnknownNode)
+    );
+    assert_eq!(
+        graph.add_undirected_edge_with_value(gone, a, FAR, 1),
+        Err(Error::Deleted)
+    );
+    assert_eq!(minted(&graph), pages);
+    assert!(undeclared(&graph, FAR));
+    // A first value that lands takes the label's page.
+    graph.add_edge_with_value(a, b, FAR, 1).unwrap();
+    assert!(minted(&graph) > pages);
+    assert_eq!(graph.edge_value(a, b, FAR).unwrap(), Some(1));
+}
+
+#[test]
+fn a_first_value_is_refused_as_an_edge_without_one_is() {
+    let mut graph = Graph::new();
+    let a = graph.add_node().unwrap();
+    let b = graph.add_node().unwrap();
+    let c = graph.add_node().unwrap();
+    LowLevelMut::new(&mut graph).begin_delete(c).unwrap();
+    assert_eq!(
+        graph.add_edge_with_value(a, c, SCORE, 1),
+        Err(Error::Deleting)
+    );
+    assert_eq!(
+        graph.add_edge_with_value(c, NodeId::new(9), SCORE, 1),
+        Err(Error::UnknownNode)
+    );
+    graph.add_edge(a, b, EdgeLabel::new(3)).unwrap();
+    assert_eq!(graph.set_edge_value(a, b, SCORE, 1), Err(Error::LabelInUse));
+    assert!(undeclared(&graph, SCORE));
 }
