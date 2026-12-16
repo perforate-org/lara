@@ -9,7 +9,9 @@ for the tests.
         for `cargo mutants --config`.
     python3 scripts/mutants.py proved COUNT SEED
         Applies COUNT mutants of the proofs' share, picked by SEED, one at a time, and verifies
-        the module of each: a mutant the proofs accept is missed, and the run fails.
+        the module of each. A mutant the proofs accept changes nothing the specifications state,
+        such as how compactly the store keeps what it holds: the tests then judge it, and a mutant
+        they pass too is missed, and the run fails.
 """
 
 import json
@@ -25,6 +27,9 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "target" / "mutants"
 VERUS = ["sh", "scripts/verus-0.2026.10.18", "cargo", "verus", "focus", "-p", CRATE,
          "--features", "verus", "--", "--triggers-mode", "silent", "--verify-module"]
+TESTS = ["cargo", "nextest", "run", "-p", CRATE, "--release", "--all-features", "--no-tests=warn"]
+# The whole suite takes seconds in release: a mutant that runs it longer hangs it.
+TEST_SECONDS = 600
 RESULTS = re.compile(r"verification results:: (\d+) verified, (\d+) errors")
 
 
@@ -104,7 +109,8 @@ def module(path):
 
 
 def verify(mutant):
-    """Verifies the module of `mutant` applied: caught, missed, or unviable."""
+    """Verifies the module of `mutant` applied, then tests it if the proofs accept it: caught by
+    the proofs, tested (caught by the tests), missed, or unviable."""
     path = ROOT / mutant["file"]
     original = path.read_text()
     try:
@@ -112,12 +118,19 @@ def verify(mutant):
                        cwd=ROOT, check=True, text=True)
         run = subprocess.run(VERUS + [module(mutant["file"])], cwd=ROOT,
                              capture_output=True, text=True)
+        found = RESULTS.search(run.stdout + run.stderr)
+        if not found:
+            return "unviable"
+        if int(found.group(2)) > 0:
+            return "caught"
+        try:
+            tested = subprocess.run(TESTS, cwd=ROOT, capture_output=True, text=True,
+                                    timeout=TEST_SECONDS)
+        except subprocess.TimeoutExpired:
+            return "tested"
+        return "tested" if tested.returncode != 0 else "missed"
     finally:
         path.write_text(original)
-    found = RESULTS.search(run.stdout + run.stderr)
-    if not found:
-        return "unviable"
-    return "caught" if int(found.group(2)) > 0 else "missed"
 
 
 def check(count, seed):

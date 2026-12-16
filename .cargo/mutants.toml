@@ -13,4 +13,9 @@ exclude_re = [
     "petgraph\\.rs:.*replace Visited::with_room -> Self with Default::default\\(\\)",
     "petgraph\\.rs:.*replace / with \\* in place$",
     "petgraph\\.rs:.*replace % with \\+ in place$",
+    # Choices of speed the specifications leave free, with nothing to see but the time taken:
+    # a bucket that cannot shrink is looked at and left as it is, and a splice reads a list into
+    # a larger buffer than it needs, or takes the general path for one it could read whole.
+    "bucket/shrink\\.rs:.*replace Bucket::loose -> bool with true",
+    "record/packed/splice\\.rs:216:.*replace \\+ with \\* in splice$",
 ]

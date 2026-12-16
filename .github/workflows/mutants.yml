@@ -1,7 +1,8 @@
 # Mutation testing every night, split by `scripts/mutants.py`: the mutants of the functions Verus
 # verifies are for the proofs, the rest for the tests. Four jobs test the tests' share, about an
 # hour and a half each; one verifies a sample of 30 of the proofs' share, a different one every
-# night. Each fails on a mutant nothing catches, and keeps its report as an artifact.
+# night, and tests those the proofs accept. Each fails on a mutant nothing catches, and keeps its
+# report as an artifact.
 name: Mutants
 
 on:
@@ -47,9 +48,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-mutants
+          tool: just,cargo-mutants,cargo-nextest
       # The pinned release, as the Verus job in ci.yml has it.
       - uses: actions/cache@v4
         with:

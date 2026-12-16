@@ -57,6 +57,12 @@ impl<M: Memory> Graph<M> {
         self.columns.width_of(column.number() as int)
     }
 
+    /// The kind of `column`'s values: raw bytes until another is declared.
+    pub closed spec fn column_kind_of(&self, column: Column) -> ValueKind {
+        let t = self.columns.kind_of(column.number() as int);
+        ValueKind::tagged(if t < 6 { t as u8 } else { 0 })
+    }
+
     /// Node `v`'s value in `column`, if it has one.
     pub closed spec fn value_of(&self, v: NodeId, column: Column) -> Option<Seq<u8>> {
         if v.number() < 0x1_0000_0000 { self.columns.value(column.number() as int, v.number() as int) } else { None }
@@ -77,6 +83,16 @@ impl<M: Memory> Graph<M> {
         self.columns.lemma_wide(&self.store, column.number() as int, n);
     }
 
+    /// A column without a width holds no node's value.
+    proof fn lemma_unvalued(&self, v: NodeId, column: Column)
+        requires
+            self.column_width_of(column) == 0,
+        ensures
+            self.value_of(v, column) is None,
+    {
+        self.columns.lemma_undeclared(column.number() as int, v.number() as int);
+    }
+
     /// The graph is `before` but for its columns: the same nodes, edges and labels.
     pub open spec fn same_but_columns(&self, before: &Self) -> bool {
         &&& self.nodes() == before.nodes()
@@ -92,6 +108,7 @@ impl<M: Memory> Graph<M> {
     pub open spec fn revalued(&self, before: &Self, v: NodeId, column: Column) -> bool {
         &&& self.same_but_columns(before)
         &&& forall|c: Column| #[trigger] self.column_width_of(c) == before.column_width_of(c)
+        &&& forall|c: Column| #[trigger] self.column_kind_of(c) == before.column_kind_of(c)
         &&& forall|c: Column, n: NodeId| c != column || n != v ==> #[trigger] self.value_of(n, c) == before.value_of(n, c)
     }
 
@@ -107,6 +124,7 @@ impl<M: Memory> Graph<M> {
             self.revalued(before, v, column),
     {
         assert forall|c: Column| #[trigger] self.column_width_of(c) == before.column_width_of(c) by {}
+        assert forall|c: Column| #[trigger] self.column_kind_of(c) == before.column_kind_of(c) by {}
         assert forall|c: Column, n: NodeId| c != column || n != v implies #[trigger] self.value_of(n, c) == before.value_of(n, c) by {
             if n.number() < 0x1_0000_0000 {
                 if c == column {
@@ -183,6 +201,12 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> final(self).column_width_of(column) == width,
             r is Err ==> final(self).column_width_of(column) == old(self).column_width_of(column),
             width == 0 || width > MAX_COLUMN_WIDTH ==> r == Err::<(), Error>(Error::WrongWidth),
+            forall|c: Column| c != column ==> #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
+            final(self).column_kind_of(column) == if r is Ok && old(self).column_width_of(column) == 0 {
+                kind
+            } else {
+                old(self).column_kind_of(column)
+            },
     ))]
     pub(crate) fn declare_column_kind(
         &mut self,
@@ -215,16 +239,20 @@ impl<M: Memory> Graph<M> {
             self.lemma_columns_moved(&before);
         }
         ensured?;
+        let tag = kind.tag();
         self.columns.declare(
             &mut self.store,
             column.id(),
             u32::from(width),
-            u32::from(kind.tag()),
+            u32::from(tag),
         );
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_columns_moved(&before);
             assert forall|c: Column| c != column implies #[trigger] self.column_width_of(c) == before.column_width_of(c) by {
+                Column::lemma_numbered(c, column);
+            }
+            assert forall|c: Column| c != column implies #[trigger] self.column_kind_of(c) == before.column_kind_of(c) by {
                 Column::lemma_numbered(c, column);
             }
         }
@@ -236,7 +264,7 @@ impl<M: Memory> Graph<M> {
         requires
             self.inv(),
         ensures
-            r matches Some(s) ==> s.0 as u32 == self.column_width_of(column) && s.0 != 0,
+            r matches Some(s) ==> s.0 as u32 == self.column_width_of(column) && s.0 != 0 && s.1 == self.column_kind_of(column),
             r is None ==> self.column_width_of(column) == 0,
     ))]
     #[must_use]
@@ -414,6 +442,8 @@ impl<M: Memory> Graph<M> {
             forall|c: Column| c != column ==> #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
             forall|c: Column, n: NodeId| c != column || n != v ==> #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
             r is Ok ==> final(self).column_width_of(column) == shape.0 as u32,
+            r is Ok ==> final(self).column_kind_of(column) == shape.1,
+            forall|c: Column| c != column ==> #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
             r is Ok ==> final(self).value_of(v, column) == Some(value@),
             r is Ok ==> old(self).state(v) != NodeState::Deleted,
             r is Err ==> final(self).revalued(old(self), v, column),
@@ -460,11 +490,12 @@ impl<M: Memory> Graph<M> {
             }
         }
         ensured?;
+        let tag = kind.tag();
         self.columns.declare(
             &mut self.store,
             column.id(),
             u32::from(width),
-            u32::from(kind.tag()),
+            u32::from(tag),
         );
         let set = self.columns.set(&mut self.store, column.id(), n, value);
         #[cfg(verus_keep_ghost)]
@@ -473,6 +504,10 @@ impl<M: Memory> Graph<M> {
             assert forall|c: Column| c != column implies #[trigger] self.column_width_of(c) == before.column_width_of(c) by {
                 Column::lemma_numbered(c, column);
             }
+            assert forall|c: Column| c != column implies #[trigger] self.column_kind_of(c) == before.column_kind_of(c) by {
+                Column::lemma_numbered(c, column);
+            }
+            assert(self.column_kind_of(column) == kind);
             assert forall|c: Column, m: NodeId| c != column || m != v implies #[trigger] self.value_of(m, c) == before.value_of(m, c) by {
                 if m.number() < 0x1_0000_0000 {
                     if c == column {
@@ -532,6 +567,7 @@ impl<M: Memory> Graph<M> {
             final(self).inv(),
             final(self).same_but_columns(old(self)),
             forall|c: Column| #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
+            forall|c: Column| #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
             forall|c: Column, n: NodeId| #[trigger] final(self).value_of(n, c)
                 == if n == v { None } else { old(self).value_of(n, c) },
     ))]
@@ -546,6 +582,7 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_columns_moved(&before);
             assert forall|c: Column| #[trigger] self.column_width_of(c) == before.column_width_of(c) by {}
+            assert forall|c: Column| #[trigger] self.column_kind_of(c) == before.column_kind_of(c) by {}
             assert forall|c: Column, n: NodeId| #[trigger] self.value_of(n, c)
                 == if n == v { None } else { before.value_of(n, c) } by {
                 if n.number() < 0x1_0000_0000 {
@@ -820,5 +857,117 @@ impl<M: Memory> Graph<M> {
         } else {
             Err(Error::UnknownNode)
         }
+    }
+
+    /// Whether `column` holds values of `shape.0` bytes and of kind `shape.1`, or `shape.1` is raw
+    /// bytes, which any kind is read as: the width to declare when the column is not declared
+    /// yet, and none when it is, as `shape` wants.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] or [`Error::WrongKind`] when the column's values are of another width
+    /// or kind.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r == Ok::<Option<u8>, Error>(None) ==> self.column_width_of(column) == shape.0 as u32
+                && (shape.1 == ValueKind::RawBytes || self.column_kind_of(column) == shape.1),
+            r matches Ok(Some(w)) ==> w == shape.0 && self.column_width_of(column) == 0,
+    ))]
+    pub(crate) fn column_typed(
+        &self,
+        column: Column,
+        shape: (u8, ValueKind),
+    ) -> Result<Option<u8>, Error> {
+        let Some((have, kind)) = self.column_shape(column) else {
+            return Ok(Some(shape.0));
+        };
+        if have != shape.0 {
+            Err(Error::WrongWidth)
+        } else if shape.1.is(ValueKind::RawBytes) || kind.is(shape.1) {
+            Ok(None)
+        } else {
+            Err(Error::WrongKind)
+        }
+    }
+
+    /// Gives `v` the value `value` of `column`, whose values are of `shape.0` bytes and of kind
+    /// `shape.1`: declares the column first when no value was written under it yet. A write that
+    /// fails changes no column's width or kind; one that lands leaves the column's values of
+    /// `shape`'s width and, unless raw bytes, kind.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownNode`] when `v` is not a node, [`Self::column_typed`]'s, and those of the
+    /// write.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).same_but_columns(old(self)),
+            forall|c: Column, n: NodeId| c != column || n != v ==> #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
+            forall|c: Column| c != column ==> #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
+            forall|c: Column| c != column ==> #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
+            r is Ok ==> {
+                &&& final(self).value_of(v, column) == Some(value@)
+                &&& final(self).column_width_of(column) == shape.0 as u32
+                &&& shape.1 == ValueKind::RawBytes || final(self).column_kind_of(column) == shape.1
+            },
+            r is Err ==> {
+                &&& final(self).value_of(v, column) == old(self).value_of(v, column)
+                &&& final(self).column_width_of(column) == old(self).column_width_of(column)
+                &&& final(self).column_kind_of(column) == old(self).column_kind_of(column)
+            },
+    ))]
+    pub(crate) fn put_property(
+        &mut self,
+        v: NodeId,
+        column: Column,
+        shape: (u8, ValueKind),
+        value: &[u8],
+    ) -> Result<(), Error> {
+        self.known(v)?;
+        match self.column_typed(column, shape)? {
+            Some(width) => self.set_first_value(v, column, (width, shape.1), value),
+            None => self.set_node_value(v, column, value),
+        }
+    }
+
+    /// Reads `v`'s value of `column`, whose values are of `shape.0` bytes and of kind `shape.1`,
+    /// into `out`, if it has one: none while no value was written under `column`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnknownNode`] when `v` is not a node, and [`Self::column_typed`]'s.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+            old(out)@.len() == shape.0,
+        ensures
+            r == Ok::<bool, Error>(true) ==> {
+                &&& Some(final(out)@) == self.value_of(v, column)
+                &&& self.column_width_of(column) == shape.0 as u32
+                &&& shape.1 == ValueKind::RawBytes || self.column_kind_of(column) == shape.1
+            },
+            r == Ok::<bool, Error>(false) ==> self.value_of(v, column) is None,
+    ))]
+    pub(crate) fn property_into(
+        &self,
+        v: NodeId,
+        column: Column,
+        shape: (u8, ValueKind),
+        out: &mut [u8],
+    ) -> Result<bool, Error> {
+        self.known(v)?;
+        if self.column_typed(column, shape)?.is_some() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_unvalued(v, column);
+            }
+            return Ok(false);
+        }
+        self.node_value(v, column, out)
     }
 }

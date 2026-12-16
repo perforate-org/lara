@@ -198,6 +198,7 @@ impl Columns {
     /// block `block`: the same widths and the same values of every node outside it.
     pub(crate) open spec fn kept_but(&self, before: &Self, column: int, block: int) -> bool {
         &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == before.width_of(c)
+        &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.kind_of(c) == before.kind_of(c)
         &&& forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x1_0000_0000 && (c != column || n / 256 != block)
             ==> #[trigger] self.value(c, n) == before.value(c, n)
     }
@@ -220,6 +221,7 @@ impl Columns {
             forall|d: int| 0 <= d < 256 ==> #[trigger] self.dir_id(d) == before.dir_id(d),
             forall|c: int, k: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, k) == before.cell(c, k),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == before.width_of(c),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.kind_of(c) == before.kind_of(c),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_of(c) == before.index_of(c),
             forall|d: int| 0 <= d < 256 ==> #[trigger] self.dir_ok(id, d),
             self.root_ok(id),
@@ -233,6 +235,9 @@ impl Columns {
         }
         assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.width_of(c) == before.width_of(c) by {
             assert(self.cell(c, 0) == before.cell(c, 0));
+        }
+        assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.kind_of(c) == before.kind_of(c) by {
+            assert(self.cell(c, 3) == before.cell(c, 3));
         }
         assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.index_of(c) == before.index_of(c) by {
             assert(self.cell(c, 1) == before.cell(c, 1));
@@ -416,6 +421,7 @@ impl Columns {
         ensures
             self.held(id),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == before.width_of(c),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.kind_of(c) == before.kind_of(c),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_of(c) == before.index_of(c),
             forall|d: int| 0 <= d < 256 ==> #[trigger] self.dir_id(d) == before.dir_id(d),
             forall|c: int, u: int| 0 <= c < 65536 && 0 <= u < 32768 ==> #[trigger] self.table_of(c, u) == before.table_of(c, u),
@@ -574,7 +580,7 @@ impl Columns {
             final(self).same_view(old(self)),
             final(self).root_of() != 0,
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).cell(c, 0) == old(self).cell(c, 0)
-                && final(self).cell(c, 1) == old(self).cell(c, 1) && final(self).cell(c, 2) == old(self).cell(c, 2),
+                && final(self).cell(c, 1) == old(self).cell(c, 1) && final(self).cell(c, 2) == old(self).cell(c, 2) && final(self).cell(c, 3) == old(self).cell(c, 3),
             forall|k: int| k >= 256 ==> #[trigger] final(self).pages@.contains_key(k) == old(self).pages@.contains_key(k)
                 && final(self).pages@[k] == old(self).pages@[k],
             final(self).bodies@ == old(self).bodies@,
@@ -607,10 +613,12 @@ impl Columns {
                 assert(self.dir_id(c / 256) == 0);
             }
             assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.cell(c, 0) == before.cell(c, 0)
-                && self.cell(c, 1) == before.cell(c, 1) && self.cell(c, 2) == before.cell(c, 2) by {
+                && self.cell(c, 1) == before.cell(c, 1) && self.cell(c, 2) == before.cell(c, 2)
+                && self.cell(c, 3) == before.cell(c, 3) by {
                 assert(self.cell(c, 0) == before.cell(c, 0));
                 assert(self.cell(c, 1) == before.cell(c, 1));
                 assert(self.cell(c, 2) == before.cell(c, 2));
+                assert(self.cell(c, 3) == before.cell(c, 3));
             }
             self.lemma_above(&before, store.id());
             assert forall|d: int| 0 <= d < 256 implies #[trigger] self.dir_ok(store.id(), d) by {
@@ -638,7 +646,7 @@ impl Columns {
             r != 0,
             r == final(self).dir_id(column as int / 256),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).cell(c, 0) == old(self).cell(c, 0)
-                && final(self).cell(c, 1) == old(self).cell(c, 1) && final(self).cell(c, 2) == old(self).cell(c, 2),
+                && final(self).cell(c, 1) == old(self).cell(c, 1) && final(self).cell(c, 2) == old(self).cell(c, 2) && final(self).cell(c, 3) == old(self).cell(c, 3),
             forall|k: int| k >= 256 ==> #[trigger] final(self).pages@.contains_key(k) == old(self).pages@.contains_key(k)
                 && final(self).pages@[k] == old(self).pages@[k],
             final(self).bodies@ == old(self).bodies@,
@@ -692,10 +700,12 @@ impl Columns {
                 }
             }
             assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.cell(c, 0) == before.cell(c, 0)
-                && self.cell(c, 1) == before.cell(c, 1) && self.cell(c, 2) == before.cell(c, 2) by {
+                && self.cell(c, 1) == before.cell(c, 1) && self.cell(c, 2) == before.cell(c, 2)
+                && self.cell(c, 3) == before.cell(c, 3) by {
                 assert(self.cell(c, 0) == before.cell(c, 0));
                 assert(self.cell(c, 1) == before.cell(c, 1));
                 assert(self.cell(c, 2) == before.cell(c, 2));
+                assert(self.cell(c, 3) == before.cell(c, 3));
             }
             self.lemma_above(&before, store.id());
             assert forall|e: int| 0 <= e < 256 implies #[trigger] self.dir_ok(store.id(), e) by {
@@ -723,6 +733,8 @@ impl Columns {
             final(self).wf(final(store)),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).width_of(c)
                 == if c == column { width } else { old(self).width_of(c) },
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).kind_of(c)
+                == if c == column { kind } else { old(self).kind_of(c) },
             forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x1_0000_0000 ==> #[trigger] final(self).value(c, n)
                 == old(self).value(c, n),
     ))]
@@ -770,12 +782,13 @@ impl Columns {
             self.pages.borrow_mut().tracked_insert(d, page);
             assert(self.root_bytes() == before.root_bytes());
             assert forall|e: int| 0 <= e < 256 implies #[trigger] self.dir_id(e) == before.dir_id(e) by {}
-            assert forall|c: int, k: int| 0 <= c < 65536 && 0 <= k < 3 implies #[trigger] self.cell(c, k)
-                == if c == column && k == 0 { width } else { before.cell(c, k) } by {
+            assert forall|c: int, k: int| 0 <= c < 65536 && 0 <= k < 4 implies #[trigger] self.cell(c, k)
+                == if c == column && k == 0 { width } else if c == column && k == 3 { kind } else { before.cell(c, k) } by {
                 if c / 256 == d {
                     assert(u32_in(mid, 4 * (c % 256) + k)
                         == if 4 * (c % 256) + k == 4 * (column as int % 256) { width } else { u32_in(was, 4 * (c % 256) + k) });
-                    assert(u32_in(page.bytes(), 4 * (c % 256) + k) == u32_in(mid, 4 * (c % 256) + k));
+                    assert(u32_in(page.bytes(), 4 * (c % 256) + k)
+                        == if 4 * (c % 256) + k == 4 * (column as int % 256) + 3 { kind } else { u32_in(mid, 4 * (c % 256) + k) });
                 } else {
                     assert(self.pages@[c / 256] == before.pages@[c / 256]);
                 }
@@ -796,6 +809,11 @@ impl Columns {
             assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.width_of(c)
                 == if c == column { width } else { old(self).width_of(c) } by {
                 assert(self.cell(c, 0) == if c == column { width } else { before.cell(c, 0) });
+            }
+            assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.kind_of(c)
+                == if c == column { kind } else { old(self).kind_of(c) } by {
+                assert(self.cell(c, 0) == if c == column { width } else { before.cell(c, 0) });
+                assert(self.cell(c, 3) == if c == column { kind } else { before.cell(c, 3) });
             }
             assert(self.declared_to() == before.declared_to());
             assert(before.top_ok());
@@ -1593,6 +1611,7 @@ impl Columns {
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).width_of(c) == old(self).width_of(c),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).kind_of(c) == old(self).kind_of(c),
             forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000 ==> #[trigger] final(self).value(c, m)
                 == if m == n { None } else { old(self).value(c, m) },
     ))]
@@ -1621,6 +1640,7 @@ impl Columns {
             store.spare() >= s0.spare(),
             start.wf(&s0),
             forall|e: int| 0 <= e < 65536 ==> #[trigger] self.width_of(e) == start.width_of(e),
+            forall|e: int| 0 <= e < 65536 ==> #[trigger] self.kind_of(e) == start.kind_of(e),
             forall|e: int, m: int| 0 <= e < 65536 && 0 <= m < 0x1_0000_0000 && m != n
                 ==> #[trigger] self.value(e, m) == start.value(e, m),
             forall|e: int| 0 <= e < c ==> #[trigger] self.value(e, n as int) is None,
@@ -1705,7 +1725,7 @@ impl Columns {
             final(self).declared_to() > column,
             forall|d: int| 0 <= d < 256 ==> #[trigger] final(self).dir_id(d) == old(self).dir_id(d),
             forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).cell(c, 0) == old(self).cell(c, 0)
-                && final(self).cell(c, 1) == old(self).cell(c, 1) && final(self).cell(c, 2) == old(self).cell(c, 2),
+                && final(self).cell(c, 1) == old(self).cell(c, 1) && final(self).cell(c, 2) == old(self).cell(c, 2) && final(self).cell(c, 3) == old(self).cell(c, 3),
             forall|k: int| k >= 0 ==> #[trigger] final(self).pages@.contains_key(k) == old(self).pages@.contains_key(k)
                 && final(self).pages@[k] == old(self).pages@[k],
             final(self).bodies@ == old(self).bodies@,
@@ -1739,10 +1759,12 @@ impl Columns {
                 assert(self.pages@[c / 256] == before.pages@[c / 256]);
             }
             assert forall|c: int| 0 <= c < 65536 implies #[trigger] self.cell(c, 0) == before.cell(c, 0)
-                && self.cell(c, 1) == before.cell(c, 1) && self.cell(c, 2) == before.cell(c, 2) by {
+                && self.cell(c, 1) == before.cell(c, 1) && self.cell(c, 2) == before.cell(c, 2)
+                && self.cell(c, 3) == before.cell(c, 3) by {
                 assert(self.cell(c, 0) == before.cell(c, 0));
                 assert(self.cell(c, 1) == before.cell(c, 1));
                 assert(self.cell(c, 2) == before.cell(c, 2));
+                assert(self.cell(c, 3) == before.cell(c, 3));
             }
             self.lemma_above(&before, store.id());
             assert forall|e: int| 0 <= e < 256 implies #[trigger] self.dir_ok(store.id(), e) by {
