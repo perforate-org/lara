@@ -14,9 +14,10 @@ use std::path::Path;
 ///
 /// Reads and writes copy to and from the mapping, with no system call, and the system writes
 /// changed pages back to the file; [`Durable::flush`] waits for that. Growing the memory unmaps
-/// the file, extends it and maps it again. A failure to map it again is kept, as
-/// [`super::FileMemory`] keeps a failed write: reads then give zeros and [`Durable::flush`] reports
-/// it.
+/// the file, extends it and maps it again. A grow that cannot extend the file or map it
+/// at its new length fails, leaving the memory as it was. Only a failure to map the old length
+/// again is kept, as [`super::FileMemory`] keeps a failed write: reads then give zeros and
+/// [`Durable::flush`] reports it.
 ///
 /// Not crash-safe: the system writes pages back in no order, so a crash can leave part of a
 /// change. A graph that must survive crashes is kept on the heap and saved as a snapshot
@@ -69,6 +70,16 @@ impl MmapMemory {
     fn bytes(&self) -> &[u8] {
         self.map.as_deref().unwrap_or_default()
     }
+
+    /// Maps the file's first `pages` pages again, after a grow that failed; a failure to is kept.
+    fn remap(&mut self) {
+        match map(&self.file, self.pages.saturating_mul(PAGE_SIZE)) {
+            Ok(map) => self.map = map,
+            Err(error) => {
+                let _first = self.failure.set(error);
+            }
+        }
+    }
 }
 
 /// Maps the first `len` bytes of `file`, or nothing when `len` is zero.
@@ -110,17 +121,23 @@ impl Memory for MmapMemory {
         let len = total.checked_mul(PAGE_SIZE).ok_or(failed)?;
         // Unmapped first: Windows cannot resize a mapped file.
         self.map = None;
-        let grown = self.file.set_len(len);
-        let size = if grown.is_ok() { total } else { previous };
-        match map(&self.file, size.saturating_mul(PAGE_SIZE)) {
-            Ok(map) => self.map = map,
-            Err(error) => {
-                let _first = self.failure.set(error);
+        if self.file.set_len(len).is_ok() {
+            match map(&self.file, len) {
+                Ok(map) => {
+                    self.map = map;
+                    self.pages = total;
+                    return Ok(previous);
+                }
+                // Back to the old length, so that the file agrees with `pages`; if that fails
+                // too, the file is longer than the memory, as a crash in the middle of a grow
+                // leaves it.
+                Err(_) => {
+                    let _shrunk = self.file.set_len(previous.saturating_mul(PAGE_SIZE));
+                }
             }
         }
-        grown.map_err(|_| failed)?;
-        self.pages = total;
-        Ok(previous)
+        self.remap();
+        Err(failed)
     }
 
     fn read(&self, offset: u64, buf: &mut [u8]) {

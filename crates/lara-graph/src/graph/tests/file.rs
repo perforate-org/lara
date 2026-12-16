@@ -190,8 +190,81 @@ fn a_saved_graph_loads_with_its_counts() {
     g.save(&path).unwrap();
     let loaded = Graph::load(&path).unwrap();
     check_small(&loaded);
-    assert!(!PathBuf::from(std::format!("{}.tmp", path.display())).exists());
+    assert_eq!(temporaries(&path), 0);
     fs::remove_file(&path).unwrap();
+}
+
+/// How many temporary files of saves of `path` are beside it.
+fn temporaries(path: &std::path::Path) -> usize {
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .filter(|entry| {
+            let other = entry.as_ref().unwrap().file_name();
+            let other = other.to_string_lossy();
+            other.starts_with(name.as_str()) && other.ends_with(".tmp")
+        })
+        .count()
+}
+
+/// A directory of its own in the temporary directory for the test `name`, empty.
+fn scratch_dir(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(std::format!("lara-graph-{}-{name}.dir", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_failed_save_removes_its_temporary_file() {
+    let dir = scratch_dir("failed-save");
+    // A directory that is not empty: no file can be renamed over it.
+    let path = dir.join("graph");
+    fs::create_dir_all(path.join("inside")).unwrap();
+    assert!(small().save(&path).is_err());
+    assert_eq!(temporaries(&path), 0);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_through_a_link_keeps_the_link() {
+    let dir = scratch_dir("linked-save");
+    let link = dir.join("current.graph");
+    std::os::unix::fs::symlink("data/graph.lara", &link).unwrap();
+    fs::create_dir_all(dir.join("data")).unwrap();
+    // The first save writes where the link points, though nothing is there yet.
+    Graph::new().save(&link).unwrap();
+    small().save(&link).unwrap();
+    assert!(
+        fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    check_small(&Graph::load(dir.join("data/graph.lara")).unwrap());
+    assert_eq!(temporaries(&dir.join("data/graph.lara")), 0);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn saves_of_one_file_at_once_leave_one_whole_snapshot() {
+    let dir = scratch_dir("racing-saves");
+    let path = dir.join("graph");
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut g = small();
+                for _ in 0..8 {
+                    g.save(&path).unwrap();
+                }
+            });
+        }
+    });
+    check_small(&Graph::load(&path).unwrap());
+    assert_eq!(temporaries(&path), 0);
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

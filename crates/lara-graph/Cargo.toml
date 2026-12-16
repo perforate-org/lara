@@ -41,3 +41,7 @@ verify = true
 
 [dev-dependencies]
 petgraph = "0.8"
+
+[target.'cfg(unix)'.dev-dependencies]
+# To cap the address space, so that a test can make mapping a grown file fail.
+libc = "0.2"
