@@ -22,10 +22,10 @@
 //! `default-features = false` (`no_std` + `alloc`). Only an optional feature pulls one in:
 //!
 //! - `std` (default): snapshots in a file (`Graph::save`, `Graph::load`) and `FileMemory`;
-//! - `mmap`: `MmapMemory`, a memory that maps a file, through memmap2;
-//! - `petgraph`: a label's edges as a petgraph graph, for petgraph's algorithms;
-//! - `ic-stable-structures`: every ic-stable-structures memory is a [`memory::Memory`];
-//! - `verus`: for the proofs only (`just verus`), through a pinned vstd.
+//! - `mmap`: `MmapMemory`, a memory that maps a file, through [memmap2](https://crates.io/crates/memmap2);
+//! - `petgraph`: a label's edges as a [petgraph](https://crates.io/crates/petgraph) graph, for [petgraph](https://crates.io/crates/petgraph)'s algorithms;
+//! - `ic-stable-structures`: every [ic-stable-structures](https://crates.io/crates/ic-stable-structures) memory is a [`memory::Memory`];
+//! - `verus`: for the proofs only (`just verus`), through a pinned [`vstd`](https://crates.io/crates/vstd).
 
 #![no_std]
 // Verus reads loop invariants from attributes on loops (`just verus`).

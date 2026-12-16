@@ -27,13 +27,13 @@ lara-graph = { git = "https://github.com/perforate-org/lara" }
 lara-graph depends on no other crate: not with the default features, and not with
 `default-features = false` (`no_std` + `alloc`). Only an optional feature pulls one in.
 
-| feature | default | adds | pulls in |
-|---|---|---|---|
-| `std` | yes | `Graph::save` and `Graph::load` (snapshots in a file), `FileMemory` and `Graph::open_file` | nothing |
-| `mmap` | | `memory::MmapMemory`, a memory that maps a file | memmap2 |
-| `petgraph` | | a label's edges as a petgraph graph, for petgraph's algorithms | petgraph |
-| `ic-stable-structures` | | every ic-stable-structures memory is a lara-graph memory | ic-stable-structures |
-| `verus` | | for the proofs only (`just verus`) | a pinned `vstd` |
+| feature                | default | adds                                                                                       | pulls in                                                              |
+| ---------------------- | ------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `std`                  | yes     | `Graph::save` and `Graph::load` (snapshots in a file), `FileMemory` and `Graph::open_file` | -                                                                     |
+| `mmap`                 |         | `memory::MmapMemory`, a memory that maps a file                                            | [memmap2](https://crates.io/crates/memmap2)                           |
+| `petgraph`             |         | a label's edges as a petgraph graph, for petgraph's algorithms                             | [petgraph](https://crates.io/crates/petgraph)                         |
+| `ic-stable-structures` |         | every ic-stable-structures memory is a lara-graph memory                                   | [ic-stable-structures](https://crates.io/crates/ic-stable-structures) |
+| `verus`                |         | for the proofs only (`just verus`)                                                         | a pinned [`vstd`](https://crates.io/crates/vstd)                      |
 
 The minimum supported Rust version is 1.88 (edition 2024), checked in CI.
 
