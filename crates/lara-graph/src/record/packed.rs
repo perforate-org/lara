@@ -36,7 +36,10 @@ use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, bytes_of, size_of};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod check;
 mod find;
+
+pub(super) use check::checked as checked_list;
 mod lay;
 mod moving;
 mod named;

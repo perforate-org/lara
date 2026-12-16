@@ -3,10 +3,15 @@
 //! A node's labels are a set of them, rising, kept in the seven bytes of its record past its
 //! mark while they fit ([`inline`]), else in an extent held aside ([`aside`]).
 
+mod agree;
 mod aside;
+mod buckets;
+mod check;
 mod columns;
 mod index;
 mod inline;
+mod open;
+mod sides;
 mod spill;
 mod visit;
 

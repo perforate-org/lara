@@ -31,6 +31,7 @@
 
 #[cfg(verus_keep_ghost)]
 mod branch;
+mod check;
 #[cfg(verus_keep_ghost)]
 mod edits;
 mod fill;
@@ -104,6 +105,7 @@ use crate::store::{PAGE, Store};
 use crate::store::{bytes_of, lemma_inside, lemma_outside, owned, placed_map};
 #[cfg(verus_keep_ghost)]
 use branch::*;
+pub(super) use check::hub_checked;
 #[cfg(verus_keep_ghost)]
 use edits::*;
 #[cfg(verus_keep_ghost)]

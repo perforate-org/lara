@@ -21,6 +21,9 @@ pub(crate) use bytes::one_page;
 #[cfg(verus_keep_ghost)]
 pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_map, view};
 use claims::Claims;
+pub(crate) use claims::Marks;
+#[cfg(verus_keep_ghost)]
+pub(crate) use claims::{lemma_narrowed, lemma_narrowed_same, narrowed};
 #[cfg(verus_keep_ghost)]
 use header::FIELDS;
 use header::Header;
@@ -33,7 +36,6 @@ use nodes::{MAX_NODES, Nodes};
 use pages::{Contents, Pages};
 pub(crate) use pages::{MAX_PAGES, PageId};
 pub(crate) use slabs::Class;
-#[cfg(verus_keep_ghost)]
 pub(crate) use slabs::SLAB_CLASSES;
 use slabs::Slabs;
 #[cfg(verus_keep_ghost)]
@@ -141,6 +143,24 @@ pub(crate) open spec fn same_as<M: Memory>(after: &Store<M>, before: &Store<M>) 
     &&& after.census_fields() == before.census_fields()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
+}
+
+/// `after` is `before` but for the bytes the graph owns: the same authority, spare pages,
+/// nodes, fields and records.
+pub(crate) open spec fn same_but_owned<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
+    &&& after.id() == before.id()
+    &&& after.spare() == before.spare()
+    &&& after.nodes() == before.nodes()
+    &&& after.tally_fields() == before.tally_fields()
+    &&& after.census_fields() == before.census_fields()
+    &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
+    &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
+}
+
+/// `after` holds what `before` held of its own bytes, and no more.
+pub(crate) open spec fn shrunk<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
+    forall|a: nat| #[trigger] after.owned().dom().contains(a) ==> before.owned().dom().contains(a)
+        && after.owned()[a] == before.owned()[a]
 }
 
 impl<M: Memory> Store<M> {
@@ -449,18 +469,18 @@ impl<M: Memory> Store<M> {
     /// [`OpenError::NotAGraph`] when the memory does not start with a store's header,
     /// [`OpenError::Corrupt`] when its fields contradict each other or the memory's size, or its
     /// free lists or node table name bytes twice, the header, or past the memory.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    /// Beside the store it returns the units its allocators and node table took: the graph owns
+    /// every byte of the memory but theirs.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> area: Tracked<Span>
         ensures
-            r matches Ok(store) ==> store.wf(),
+            r matches Ok((store, marks)) ==> {
+                &&& store.wf()
+                &&& forall|a: nat| #[trigger] store.owned().dom().contains(a)
+                    <==> (a < marks.len() && !marks.taken(a as int / 16))
+                &&& is_rest(area@, store.id())
+            },
     ))]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the graph's checked open returns once it checks the buckets too"
-        )
-    )]
-    pub(crate) fn open_checked(memory: M) -> Result<Self, OpenError> {
+    pub(crate) fn open_checked(memory: M) -> Result<(Self, Marks), OpenError> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
         let bytes = Bytes::new(memory);
         let len = bytes.len();
@@ -473,13 +493,52 @@ impl<M: Memory> Store<M> {
         let mut claims = Claims::new(len);
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(first)))]
         let claimed = claims.claim(0, PAGE);
-        if !claimed {
-            return Err(OpenError::NotAGraph);
-        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let tracked (first, _) = first.split(GRAPH_ROOTS as nat);
+            let tracked mut head = first;
+            let tracked mut rest = head.empty();
+            if claimed {
+                let tracked (fields, tail) = span::take(&mut head).split(GRAPH_ROOTS as nat);
+                head = fields;
+                rest = tail;
+            }
         }
+        #[expect(
+            clippy::let_and_return,
+            reason = "the proofs hand the call its token before it"
+        )]
+        let opened = if claimed {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(head));
+            let opened = Self::open_claimed(bytes, claims);
+            opened
+        } else {
+            Err(OpenError::NotAGraph)
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(rest));
+        opened
+    }
+
+    /// Opens the store in `bytes` as [`Self::open_checked`] does, once `claims` took page 0, whose
+    /// fields `first` is the token of.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(first): Tracked<Span>
+        requires
+            bytes.serves(first.id()),
+            first.start() == 0,
+            first.bytes().len() == GRAPH_ROOTS,
+            claims.wf(),
+            claims.id() == first.id(),
+            claims.len() == bytes.backed(),
+        ensures
+            r matches Ok((store, marks)) ==> {
+                &&& store.wf()
+                &&& store.id() == first.id()
+                &&& forall|a: nat| #[trigger] store.owned().dom().contains(a)
+                    <==> (a < marks.len() && !marks.taken(a as int / 16))
+            },
+    ))]
+    fn open_claimed(bytes: Bytes<M>, mut claims: Claims) -> Result<(Self, Marks), OpenError> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let header = Header::adopt();
         header::named(header.magic(&bytes))?;
@@ -487,7 +546,7 @@ impl<M: Memory> Store<M> {
         let (pages, slabs, nodes) =
             Self::check_parts(&bytes, &header, &mut claims).ok_or(OpenError::Corrupt)?;
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(graph)))]
-        let () = claims.into_rest();
+        let marks = claims.into_marks();
         #[cfg(verus_keep_ghost_body)]
         proof_with! {graph: Tracked(graph)}
         let store = Self {
@@ -499,7 +558,7 @@ impl<M: Memory> Store<M> {
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             graph: erased!(Tracked),
         };
-        Ok(store)
+        Ok((store, marks))
     }
 
     /// The page and slab allocators and the node table of a memory opened with nothing saved,
@@ -512,7 +571,7 @@ impl<M: Memory> Store<M> {
             old(claims).id() == header.id(),
             old(claims).len() == bytes.backed(),
         ensures
-            final(claims).id() == old(claims).id(),
+            final(claims).grew(old(claims)),
             r matches Some((pages, slabs, nodes)) ==> {
                 &&& pages.inner_wf(header, bytes.backed())
                 &&& slabs.wf(header)
@@ -694,6 +753,114 @@ impl<M: Memory> Store<M> {
                 == before.value(f) by {}
             self.nodes.lemma_keeps(&before, &self.header);
         }
+    }
+
+    /// Holds the `len` bytes at `offset`, which the graph owns, aside from the bytes it owns:
+    /// their token is handed out. A checked open sets aside so the structures the graph keeps
+    /// apart from its buckets, once it has checked that nothing else names them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with -> span: Tracked<Span>
+        requires
+            old(self).wf(),
+            old(self).owns(offset as int, len as int),
+        ensures
+            final(self).wf(),
+            same_but_owned(final(self), old(self)),
+            final(self).owned() == old(self).owned().remove_keys(range(offset as nat, len as nat)),
+            span@.id() == old(self).id(),
+            span@.start() == offset,
+            span@.bytes() == bytes_of(old(self).owned(), offset as nat, len as nat),
+    ))]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(
+            unused_variables,
+            clippy::unused_self,
+            clippy::unused_unit,
+            clippy::semicolon_if_nothing_returned,
+            clippy::needless_pass_by_ref_mut,
+            reason = "only the proofs move the bytes' token"
+        )
+    )]
+    pub(crate) fn hold_aside(&mut self, offset: u64, len: u64) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            assert(range(offset as nat, len as nat) <= self.graph@@.dom());
+            let ghost owned = self.graph@@;
+            let tracked piece = self.graph.borrow_mut().split(range(offset as nat, len as nat));
+            assert(piece@.dom() =~= range(offset as nat, len as nat));
+            let tracked span = Span::of(piece, offset as nat, len as nat);
+            assert(span.bytes() =~= bytes_of(owned, offset as nat, len as nat));
+            assert(self.graph@@ =~= owned.remove_keys(range(offset as nat, len as nat)));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(|= Tracked(span));
+        ()
+    }
+
+    /// Takes the `len` bytes at `offset`, as [`Marks::mark`] does, and sets them aside from
+    /// the store's own bytes: their token goes into `spans` under `key`. Nothing changes when the
+    /// bytes are not whole units of the memory or some are taken already.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        with Tracked(spans): Tracked<&mut Map<int, Span>>, Ghost(key): Ghost<int>
+        requires
+            old(self).wf(),
+            old(marks).spares(old(self).owned()),
+            len > 0,
+        ensures
+            final(self).wf(),
+            same_but_owned(final(self), old(self)),
+            shrunk(final(self), old(self)),
+            final(marks).spares(final(self).owned()),
+            final(marks).grew(old(marks)),
+            !r ==> *final(self) == *old(self) && *final(marks) == *old(marks) && *final(spans) == *old(spans),
+            r ==> {
+                &&& old(self).owns(offset as int, len as int)
+                &&& final(self).owned() == old(self).owned().remove_keys(range(offset as nat, len as nat))
+                &&& *final(spans) == old(spans).insert(key, final(spans)[key])
+                &&& final(spans)[key].id() == old(self).id()
+                &&& final(spans)[key].start() == offset
+                &&& final(spans)[key].bytes() == bytes_of(old(self).owned(), offset as nat, len as nat)
+                &&& offset % 16 == 0
+                &&& len % 16 == 0
+                &&& offset + len <= old(marks).len()
+                &&& forall|u: int| offset / 16 <= u < (offset + len) / 16 ==> !#[trigger] old(marks).taken(u)
+                &&& forall|u: int| 0 <= u < old(marks).len() / 16 ==>
+                    #[trigger] final(marks).taken(u) == (old(marks).taken(u) || offset / 16 <= u < (offset + len) / 16)
+            },
+    ))]
+    pub(crate) fn set_aside(&mut self, marks: &mut Marks, offset: u64, len: u64) -> bool {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = *marks;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.owned()));
+        let taken = marks.mark(offset, len);
+        if !taken {
+            return false;
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
+        let () = self.hold_aside(offset, len);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            was.lemma_len();
+            assert forall|a: nat| a < marks.len() && !#[trigger] marks.taken(a as int / 16)
+                implies self.owned().dom().contains(a) by {
+                if offset <= a < offset + len {
+                    assert(offset as int / 16 <= a as int / 16 < (offset + len) as int / 16) by (nonlinear_arith)
+                        requires offset <= a < offset + len, offset % 16 == 0, len % 16 == 0;
+                    assert((offset + len) as int / 16 <= was.len() / 16) by (nonlinear_arith)
+                        requires offset + len <= was.len(), was.len() % 16 == 0;
+                    assert(marks.taken(a as int / 16));
+                } else {
+                    assert(a as int / 16 < was.len() / 16) by (nonlinear_arith)
+                        requires a < was.len(), was.len() % 16 == 0;
+                    assert(!was.taken(a as int / 16));
+                }
+            }
+            spans.tracked_insert(key, span);
+        }
+        true
     }
 
     /// Takes an extent of `class` to hold aside from the bytes the graph owns: its token is

@@ -131,7 +131,7 @@ fn run(seed: u64, steps: u32) {
                 store = if rng.below(2) == 0 {
                     Store::open(memory).unwrap()
                 } else {
-                    Store::open_checked(memory).unwrap()
+                    Store::open_checked(memory).unwrap().0
                 };
                 assert_eq!(store.node_count(), nodes);
             }
@@ -201,7 +201,7 @@ fn frees_whole_pages(size: u64, reopen: fn(Store<HeapMemory>) -> Store<HeapMemor
         len,
         "the freed pages served without growing"
     );
-    let mut store = Store::open_checked(store.into_memory()).unwrap();
+    let mut store = Store::open_checked(store.into_memory()).unwrap().0;
     store.ensure(1).unwrap();
     assert_ne!(store.take(class), kept);
 }
@@ -218,7 +218,7 @@ fn trusted(store: Store<HeapMemory>) -> Store<HeapMemory> {
 
 /// Opens the store again checking all it reads.
 fn checked(store: Store<HeapMemory>) -> Store<HeapMemory> {
-    Store::open_checked(store.into_memory()).unwrap()
+    Store::open_checked(store.into_memory()).unwrap().0
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn many_nodes_span_table_pages_and_survive_reopening() {
     let store = Store::open(store.into_memory()).unwrap();
     assert_eq!(store.node_count(), count);
     assert_eq!(store.nodes.page_ids(), pages);
-    let store = Store::open_checked(store.into_memory()).unwrap();
+    let store = Store::open_checked(store.into_memory()).unwrap().0;
     assert_eq!(store.node_count(), count);
     assert_eq!(store.nodes.page_ids(), pages);
 }
@@ -413,7 +413,7 @@ fn refused(memory: HeapMemory) {
 #[test]
 fn a_checked_open_accepts_what_the_store_wrote() {
     let (memory, _, _) = with_free_lists();
-    let store = Store::open_checked(memory).unwrap();
+    let store = Store::open_checked(memory).unwrap().0;
     assert_eq!(store.node_count(), 1);
 }
 
@@ -509,7 +509,7 @@ fn many_nodes_span_root_pages_and_survive_reopening() {
     let store = Store::open(store.into_memory()).unwrap();
     assert_eq!(store.node_count(), count);
     assert_eq!(store.nodes.page_ids(), pages);
-    let store = Store::open_checked(store.into_memory()).unwrap();
+    let store = Store::open_checked(store.into_memory()).unwrap().0;
     assert_eq!(store.node_count(), count);
     assert_eq!(store.nodes.page_ids(), pages);
 }

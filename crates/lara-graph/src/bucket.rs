@@ -53,7 +53,6 @@ mod search;
 mod seat;
 mod shrink;
 
-#[cfg(verus_keep_ghost)]
 pub(crate) use head::NAME;
 #[cfg(verus_keep_ghost)]
 pub(crate) use head::names_of;
@@ -837,6 +836,26 @@ impl Bucket {
     ))]
     const fn slot(&self) -> Slot {
         self.place.slot()
+    }
+
+    /// The head.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.head_of(),
+    ))]
+    pub(crate) const fn head(&self) -> Head {
+        self.head
+    }
+
+    /// Whether the head is laid out for its place with values of `width`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+        ensures
+            r == self.head_of().laid(self.place_of().slot_of(), width),
+    ))]
+    pub(crate) fn laid(&self, width: Width) -> bool {
+        self.head.laid_in(self.slot(), width)
     }
 
     /// Whether the head fits a compact slot with values of `width`.

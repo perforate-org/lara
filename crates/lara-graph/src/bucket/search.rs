@@ -212,3 +212,53 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
     }
     high
 }
+
+/// Whether the `count` targets at `at`, which the graph owns, ascend.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(at as int, 4 * count),
+        at + 4 * count <= u64::MAX,
+    ensures
+        r == run_ascending(store, at as int, count as int),
+))]
+pub(in crate::bucket) fn ascends<M: Memory>(store: &Store<M>, at: u64, count: u32) -> bool {
+    if count == 0 {
+        return true;
+    }
+    let mut prev = word(store, at);
+    let mut k: u32 = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            store.wf(),
+            store.owns(at as int, 4 * count),
+            at + 4 * count <= u64::MAX,
+            1 <= k <= count,
+            prev == word_of(store, at + 4 * (k - 1)),
+            forall|a: int, b: int| 0 <= a <= b < k ==> #[trigger] word_of(store, at + 4 * a) <= #[trigger] word_of(store, at + 4 * b),
+        decreases count - k,
+    ))]
+    while k < count {
+        let w = word(store, at + 4 * u64::from(k));
+        if w < prev {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let (a, b) = (k - 1, k as int);
+                assert(!(word_of(store, at + 4 * a) <= word_of(store, at + 4 * b)));
+            }
+            return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|a: int, b: int| 0 <= a <= b < k + 1 implies #[trigger] word_of(store, at + 4 * a) <= #[trigger] word_of(store, at + 4 * b) by {
+                if b == k as int && a < k {
+                    assert(word_of(store, at + 4 * a) <= word_of(store, at + 4 * (k - 1)));
+                }
+            }
+        }
+        prev = w;
+        k += 1;
+    }
+    true
+}

@@ -12,6 +12,7 @@ use crate::store::memory::Memory;
 use crate::store::{PAGE, Span, lemma_written_inside, lemma_written_outside, written};
 use crate::store::{PageId, Store, le};
 use alloc::vec;
+use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -366,4 +367,27 @@ pub(crate) fn put<M: Memory>(store: &mut Store<M>, at: u64, k: u64, word: Word) 
             }
         }
     }
+}
+
+/// The page at `at`, whose token is `span`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>
+    requires
+        store.wf(),
+        span.id() == store.id(),
+        span.start() == at,
+        span.bytes().len() == PAGE,
+    ensures
+        r@ == span.bytes(),
+))]
+pub(crate) fn page_bytes<M: Memory>(store: &Store<M>, at: u64) -> Vec<u8> {
+    let mut page = vec![0; 4096];
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(span));
+    store.read_aside(at, &mut page);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(page@ =~= span.bytes());
+    }
+    page
 }

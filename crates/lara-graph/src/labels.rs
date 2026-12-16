@@ -17,9 +17,12 @@ use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{fits, placed, u32_bytes, u32_of, window};
 use crate::store::memory::Memory;
-use crate::store::{GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, PAGE, PageId, Store};
+use crate::store::{GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, Marks, PAGE, PageId, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{Span, is_area, lemma_written_inside, lemma_written_outside, written};
+use crate::store::{
+    Span, is_area, lemma_narrowed, lemma_narrowed_same, lemma_written_inside,
+    lemma_written_outside, narrowed, written,
+};
 use alloc::vec;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -180,6 +183,19 @@ proof fn lemma_page_of(n: int)
         assert(q < 16) by (nonlinear_arith)
             requires n - HEAD == 4096 * q + r, 0 <= r < 4096, n - HEAD < 16 * 4096;
     }
+}
+
+/// `bytes` hold the table's head and, past it, the pages before `k` that `pages` names, as
+/// `spans` hold them, and zeros elsewhere.
+spec fn filled(bytes: Seq<u8>, pages: Seq<u32>, spans: Map<int, Span>, k: int, head: Seq<u8>) -> bool {
+    &&& HEAD <= bytes.len() <= HEAD + TABLE_PAGES * PER_PAGE
+    &&& (bytes.len() - HEAD) % PER_PAGE as int == 0
+    &&& bytes.subrange(0, HEAD as int) == head
+    &&& forall|j: int| 0 <= j < k && #[trigger] pages[j] != 0 ==> {
+        &&& start_of(j) + PER_PAGE <= bytes.len()
+        &&& bytes.subrange(start_of(j), start_of(j) + PER_PAGE) == spans[j].bytes()
+    }
+    &&& forall|n: int| HEAD <= n < bytes.len() && (page_of(n) >= k || pages[page_of(n)] == 0) ==> #[trigger] bytes[n] == 0
 }
 
 /// Labels in page `k` are those whose page is `k`.
@@ -419,6 +435,15 @@ impl Labels {
         }
     }
 
+    /// Whether edges of `label` were added, so that its width is fixed.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.used(label),
+    ))]
+    pub(crate) fn is_used(&self, label: Label) -> bool {
+        self.byte(label) & USED != 0
+    }
+
     /// The kind of `label`'s values: raw bytes until another is declared.
     pub(crate) fn kind(&self, label: Label) -> ValueKind {
         let low = self.byte(label) & !USED;
@@ -448,15 +473,15 @@ impl Labels {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Labels {
     /// The header's labels and the table's list of pages, as the store's area holds them.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<&Span>, Ghost(was): Ghost<Labels>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<&Span>
         requires
             store.wf(),
-            was.wf(),
-            was.at(store.id()),
-            *area == was.area@,
+            is_area(*area, store.id()),
         ensures
-            r.0@ == was.bytes@.subrange(0, HEAD as int),
-            r.1@ == was.pages@,
+            r.0@ == area.bytes().subrange(0, HEAD as int),
+            r.1@.len() == TABLE_PAGES,
+            forall|k: int| 0 <= k < TABLE_PAGES
+                ==> #[trigger] r.1@[k] == u32_of(area.bytes().subrange(HEAD + 4 * k, HEAD + 4 * k + 4)),
     ))]
     fn read_head<M: Memory>(store: &Store<M>) -> (Vec<u8>, Vec<u32>) {
         let mut bytes = vec![0; HEAD];
@@ -464,20 +489,20 @@ impl Labels {
         proof_with!(Tracked(area));
         store.read_aside(GRAPH_AREA, bytes.as_mut_slice());
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(area), Ghost(was));
+        proof_with!(Tracked(area));
         let pages = Self::read_list(store);
         (bytes, pages)
     }
 
     /// The table's list of pages, as the store's area holds it.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<&Span>, Ghost(was): Ghost<Labels>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<&Span>
         requires
             store.wf(),
-            was.wf(),
-            was.at(store.id()),
-            *area == was.area@,
+            is_area(*area, store.id()),
         ensures
-            r@ == was.pages@,
+            r@.len() == TABLE_PAGES,
+            forall|k: int| 0 <= k < TABLE_PAGES
+                ==> #[trigger] r@[k] == u32_of(area.bytes().subrange(HEAD + 4 * k, HEAD + 4 * k + 4)),
     ))]
     fn read_list<M: Memory>(store: &Store<M>) -> Vec<u32> {
         let mut list = [0u8; LIST];
@@ -489,25 +514,22 @@ impl Labels {
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 store.wf(),
-                was.wf(),
-                list@ == was.area@.bytes().subrange(HEAD as int, HEAD + LIST),
+                is_area(*area, store.id()),
+                list@ == area.bytes().subrange(HEAD as int, HEAD + LIST),
                 k <= TABLE_PAGES,
                 pages@.len() == k,
-                forall|j: int| 0 <= j < k ==> #[trigger] pages@[j] == was.pages@[j],
+                forall|j: int| 0 <= j < k
+                    ==> #[trigger] pages@[j] == u32_of(area.bytes().subrange(HEAD + 4 * j, HEAD + 4 * j + 4)),
             decreases TABLE_PAGES - k,
         ))]
         while k < TABLE_PAGES {
             let id = le::u32_at(&list, 4 * k);
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(window(list@, 4 * k as int, 4) == was.area@.bytes().subrange(HEAD + 4 * k, HEAD + 4 * k + 4));
+                assert(window(list@, 4 * k as int, 4) == area.bytes().subrange(HEAD + 4 * k, HEAD + 4 * k + 4));
             }
             pages.push(id);
             k += 1;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(pages@ =~= was.pages@);
         }
         pages
     }
@@ -533,8 +555,13 @@ impl Labels {
             let tracked (spans, area) = was.parted(spans);
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&area), Ghost(was));
+        proof_with!(Tracked(&area));
         let (mut bytes, pages) = Self::read_head(store);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(pages@ =~= was.pages@);
+            assert(bytes@.subrange(0, HEAD as int) =~= was.bytes@.subrange(0, HEAD as int));
+        }
         let mut k: usize = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
@@ -544,15 +571,7 @@ impl Labels {
                 spans == was.spans@,
                 pages@ == was.pages@,
                 k <= TABLE_PAGES,
-                HEAD <= bytes@.len() <= HEAD + TABLE_PAGES * PER_PAGE,
-                (bytes@.len() - HEAD) % PER_PAGE as int == 0,
-                bytes@.subrange(0, HEAD as int) == was.bytes@.subrange(0, HEAD as int),
-                forall|j: int| 0 <= j < k && #[trigger] was.pages@[j] != 0 ==> {
-                    &&& start_of(j) + PER_PAGE <= bytes@.len()
-                    &&& bytes@.subrange(start_of(j), start_of(j) + PER_PAGE) == spans[j].bytes()
-                },
-                forall|n: int| HEAD <= n < bytes@.len() && (page_of(n) >= k || was.pages@[page_of(n)] == 0)
-                    ==> #[trigger] bytes@[n] == 0,
+                filled(bytes@, was.pages@, spans, k as int, was.bytes@.subrange(0, HEAD as int)),
             decreases TABLE_PAGES - k,
         ))]
         while k < TABLE_PAGES {
@@ -571,39 +590,17 @@ impl Labels {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(page@ =~= spans[k as int].bytes());
+                    assert(spans.insert(k as int, spans[k as int]) =~= spans);
                 }
-                Self::cover(&mut bytes, k);
-                let from = HEAD + k * PER_PAGE;
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
-                    let ghost before = bytes@;
+                    let ghost listed = was.pages@;
+                    let ghost span = spans[k as int];
+                    let ghost head = was.bytes@.subrange(0, HEAD as int);
                 }
-                le::put(bytes.as_mut_slice(), from, &page);
                 #[cfg(verus_keep_ghost)]
-                proof! {
-                    assert(bytes@ == placed(before, from as int, page@));
-                    assert(bytes@.subrange(from as int, from + PER_PAGE) =~= spans[k as int].bytes());
-                    assert(bytes@.subrange(0, HEAD as int) =~= before.subrange(0, HEAD as int));
-                    assert forall|j: int| 0 <= j < k + 1 && #[trigger] was.pages@[j] != 0 implies {
-                        &&& start_of(j) + PER_PAGE <= bytes@.len()
-                        &&& bytes@.subrange(start_of(j), start_of(j) + PER_PAGE) == spans[j].bytes()
-                    } by {
-                        if j < k {
-                            assert(start_of(j) + PER_PAGE <= start_of(k as int)) by (nonlinear_arith)
-                                requires j < k;
-                            assert(bytes@.subrange(start_of(j), start_of(j) + PER_PAGE)
-                                =~= before.subrange(start_of(j), start_of(j) + PER_PAGE));
-                        }
-                    }
-                    assert forall|n: int| HEAD <= n < bytes@.len() && (page_of(n) >= k + 1 || was.pages@[page_of(n)] == 0)
-                        implies #[trigger] bytes@[n] == 0 by {
-                        lemma_page_of(n);
-                        if from <= n < from + PER_PAGE {
-                            lemma_in_page(n, k as int);
-                        }
-                        assert(bytes@[n] == before[n]);
-                    }
-                }
+                proof_with!(Ghost(listed), Ghost(spans), Ghost(span), Ghost(head));
+                Self::place(&mut bytes, k, &page);
             }
             k += 1;
         }
@@ -626,6 +623,159 @@ impl Labels {
             r.lemma_alike(&was);
         }
         r
+    }
+
+    /// The table a store opened with nothing saved holds, given the token of its area: each page
+    /// the area lists is taken in `marks`, so that it is the graph's apart from all taken before,
+    /// and held aside from the bytes the graph owns. None when one is not.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>
+        requires
+            old(store).wf(),
+            old(marks).spares(old(store).owned()),
+            is_area(area, old(store).id()),
+        ensures
+            narrowed(final(store), old(store), final(marks), old(marks)),
+            r matches Some(labels) ==> labels.wf() && labels.at(final(store).id()),
+    ))]
+    #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+    #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    pub(crate) fn checked<M: Memory>(store: &mut Store<M>, marks: &mut Marks) -> Option<Self> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *store;
+            let ghost first = *marks;
+            let tracked mut spans: Map<int, Span> = Map::tracked_empty();
+            lemma_narrowed_same(store, marks);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(&area));
+        let (mut bytes, pages) = Self::read_head(&*store);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost head = area.bytes().subrange(0, HEAD as int);
+            assert(bytes@.subrange(0, HEAD as int) =~= head);
+        }
+        let mut k: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                narrowed(store, &before, marks, &first),
+                is_area(area, store.id()),
+                head == area.bytes().subrange(0, HEAD as int),
+                pages@.len() == TABLE_PAGES,
+                forall|j: int| 0 <= j < TABLE_PAGES
+                    ==> #[trigger] pages@[j] == u32_of(area.bytes().subrange(HEAD + 4 * j, HEAD + 4 * j + 4)),
+                k <= TABLE_PAGES,
+                filled(bytes@, pages@, spans, k as int, head),
+                forall|j: int| #[trigger] spans.contains_key(j) ==> 0 <= j < k && pages@[j] != 0,
+                forall|j: int| 0 <= j < k && #[trigger] pages@[j] != 0 ==> {
+                    &&& spans.contains_key(j)
+                    &&& spans[j].id() == store.id()
+                    &&& spans[j].start() == pages@[j] * PAGE
+                },
+            decreases TABLE_PAGES - k,
+        ))]
+        while k < TABLE_PAGES {
+            let id = pages[k];
+            if id != 0 {
+                let at = u64::from(id) * PAGE;
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost s1 = *store;
+                    let ghost m1 = *marks;
+                    let ghost was = spans;
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Tracked(&mut spans), Ghost(k as int));
+                let taken = store.set_aside(marks, at, PAGE);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_narrowed(store, &s1, &before, marks, &m1, &first);
+                }
+                if !taken {
+                    return None;
+                }
+                let mut page = [0u8; PER_PAGE];
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Tracked(spans.tracked_borrow(k as int)));
+                store.read_aside(at, &mut page);
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost span = spans[k as int];
+                    assert(page@ =~= span.bytes());
+                    assert(filled(bytes@, pages@, was, k as int, head));
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(pages@), Ghost(was), Ghost(span), Ghost(head));
+                Self::place(&mut bytes, k, &page);
+            }
+            k += 1;
+        }
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {spans: Tracked(spans), area: Tracked(area)}
+        let r = Self {
+            bytes,
+            pages,
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            spans: erased!(Tracked),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            area: erased!(Tracked),
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] r.pages@[j] != 0 implies r.page_ok(j) by {}
+            assert(r.written());
+            assert(r.wf());
+        }
+        Some(r)
+    }
+
+    /// Puts page `k` of the table, `page`, whose token is `span`, into `bytes`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        with Ghost(pages): Ghost<Seq<u32>>, Ghost(spans): Ghost<Map<int, Span>>, Ghost(span): Ghost<Span>, Ghost(head): Ghost<Seq<u8>>
+        requires
+            k < TABLE_PAGES,
+            pages.len() == TABLE_PAGES,
+            pages[k as int] != 0,
+            page@ == span.bytes(),
+            filled(old(bytes)@, pages, spans, k as int, head),
+        ensures
+            filled(final(bytes)@, pages, spans.insert(k as int, span), k + 1, head),
+    ))]
+    fn place(bytes: &mut Vec<u8>, k: usize, page: &[u8; PER_PAGE]) {
+        Self::cover(bytes, k);
+        let from = HEAD + k * PER_PAGE;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = bytes@;
+        }
+        le::put(bytes.as_mut_slice(), from, page);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let more = spans.insert(k as int, span);
+            assert(bytes@ == placed(before, from as int, page@));
+            assert(bytes@.subrange(from as int, from + PER_PAGE) =~= span.bytes());
+            assert(bytes@.subrange(0, HEAD as int) =~= before.subrange(0, HEAD as int));
+            assert(before.subrange(0, HEAD as int) =~= old(bytes)@.subrange(0, HEAD as int));
+            assert forall|j: int| 0 <= j < k + 1 && #[trigger] pages[j] != 0 implies {
+                &&& start_of(j) + PER_PAGE <= bytes@.len()
+                &&& bytes@.subrange(start_of(j), start_of(j) + PER_PAGE) == more[j].bytes()
+            } by {
+                if j < k {
+                    assert(start_of(j) + PER_PAGE <= start_of(k as int)) by (nonlinear_arith)
+                        requires j < k;
+                    assert(bytes@.subrange(start_of(j), start_of(j) + PER_PAGE)
+                        =~= old(bytes)@.subrange(start_of(j), start_of(j) + PER_PAGE));
+                }
+            }
+            assert forall|n: int| HEAD <= n < bytes@.len() && (page_of(n) >= k + 1 || pages[page_of(n)] == 0)
+                implies #[trigger] bytes@[n] == 0 by {
+                lemma_page_of(n);
+                if from <= n < from + PER_PAGE {
+                    lemma_in_page(n, k as int);
+                }
+                assert(bytes@[n] == before[n]);
+            }
+        }
     }
 
     /// Lengthens `bytes` with zeros to hold page `k`.

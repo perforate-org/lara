@@ -42,6 +42,7 @@ use crate::store::{
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod check;
 mod extent;
 pub(crate) use extent::rank;
 mod make;
@@ -52,7 +53,6 @@ mod packed;
 mod places;
 #[cfg(verus_keep_ghost)]
 pub(crate) use packed::_VERUS_VERIFIED_peeked;
-#[cfg(verus_keep_ghost)]
 use packed::HINTS;
 pub(crate) use packed::Walk;
 pub(crate) use packed::{Need, Peek, Probe, ShortHeads, peeked};

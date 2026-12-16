@@ -23,6 +23,8 @@ use crate::node::label::rising;
 use crate::node::listed::listed;
 mod add;
 mod bits;
+pub(crate) mod check;
+mod find;
 mod grow;
 mod remove;
 #[cfg(test)]

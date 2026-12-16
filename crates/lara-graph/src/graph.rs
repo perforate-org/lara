@@ -659,6 +659,7 @@ impl<M: Memory> Graph<M> {
     /// callers, such as a canister reopening its stable memory after an upgrade, take it on
     /// trust; the header is still checked, cheaply, so that a memory holding something else is
     /// refused.
+    /// Bytes from anywhere else open with [`Self::open_checked`], which checks them through.
     ///
     /// # Errors
     ///

@@ -1,0 +1,114 @@
+//! Checking the packed list a record names, for an open that takes nothing on trust.
+
+#[cfg(verus_keep_ghost)]
+use super::*;
+use super::{HINTS, List, MOST, Memory, Store, prefix, total};
+use crate::bucket::{FULL, NAME};
+#[cfg(verus_keep_ghost)]
+use crate::record::is_packed;
+use crate::store::{Marks, PAGE, SLAB_CLASSES};
+use alloc::vec;
+
+/// The packed list a record's `bytes` name, if it is right in `store`, its extent taken in
+/// `marks`: none when its extent is not one the graph owns apart from all taken before, or when
+/// its sizes or the bytes it uses contradict the record.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        bytes.len() >= RECORD,
+        is_packed(bytes@),
+        old(marks).spares(store.owned()),
+    ensures
+        final(marks).spares(store.owned()),
+        final(marks).grew(old(marks)),
+        r matches Some(list) ==> {
+            &&& list.named(bytes@)
+            &&& list.wf()
+            &&& list.right(store)
+            &&& size_of(list.class.id()) % 16 == 0
+            &&& list.base + size_of(list.class.id()) <= old(marks).len()
+            &&& forall|u: int| 0 <= u < old(marks).len() / 16 ==> #[trigger] final(marks).taken(u)
+                == (old(marks).taken(u) || list.base / 16 <= u < (list.base + size_of(list.class.id())) / 16)
+            &&& forall|u: int| list.base / 16 <= u < (list.base + size_of(list.class.id())) / 16
+                ==> !#[trigger] old(marks).taken(u)
+        },
+))]
+#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+#[expect(
+    clippy::as_conversions,
+    reason = "a byte's index and a list's count widen"
+)]
+pub(in crate::record) fn checked<M: Memory>(
+    store: &Store<M>,
+    marks: &mut Marks,
+    bytes: &[u8],
+) -> Option<List> {
+    let list = List::of(bytes)?;
+    let size = list.class.bytes();
+    if list.class.index() == SLAB_CLASSES && list.base % PAGE != 0 {
+        return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(store.owned()));
+    let taken = marks.mark(list.base, size);
+    if !taken {
+        return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        list.class.lemma_valid();
+        store.lemma_bounded(list.base as int, size as int);
+    }
+    let count = usize::from(list.count);
+    if list.count > MOST || count as u64 > size {
+        return None;
+    }
+    let mut sizes = vec![0u8; count];
+    store.read(list.base, &mut sizes);
+    let mut j: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            j <= count,
+            count == list.count as int,
+            sizes@.len() == count,
+            forall|i: int| 0 <= i < j ==> NAME <= #[trigger] sizes@[i] <= FULL,
+            forall|i: int| 0 <= i < j && i < HINTS ==> #[trigger] list.size_at(i) == sizes@[i],
+        decreases count - j,
+    ))]
+    while j < count {
+        let s = *sizes.get(j)?;
+        if (s as usize) < NAME || (s as usize) > FULL {
+            return None;
+        }
+        if j < HINTS && ((list.sizes >> (5 * j as u64)) & 31) != u64::from(s) {
+            return None;
+        }
+        j += 1;
+    }
+    let used = prefix(count).checked_add(total(&sizes))?;
+    if used != usize::from(list.used) || used as u64 > size {
+        return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let ext = list.ext(store);
+        assert(ext.subrange(0, count as int) =~= sizes@);
+        assert forall|i: int| 0 <= i < count implies NAME <= #[trigger] ext[i] <= FULL by {
+            assert(ext[i] == sizes@[i]);
+        }
+        assert forall|i: int| 0 <= i < count && i < HINTS implies #[trigger] list.size_at(i) == ext[i] by {
+            assert(ext[i] == sizes@[i]);
+        }
+        lemma_offsets_sum(ext, count as int, 0, count as int);
+        let (m, t) = (middle_of(bytes@), tail_of(bytes@));
+        assert((m & 0xff_ffff_ffffu64) * 16 < 0x1000_0000_0000u64) by (bit_vector);
+        assert((t >> 40u64) & 0x1fffu64 < 0x2000u64) by (bit_vector);
+        assert(t & 0xff_ffff_ffffu64 < 0x100_0000_0000u64) by (bit_vector);
+        assert(list.base % 16 == 0);
+        assert(list.wf());
+        assert(used as int == offset_in(ext, count as int, count as int));
+        assert(list.right(store));
+    }
+    Some(list)
+}

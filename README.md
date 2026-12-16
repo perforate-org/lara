@@ -132,6 +132,10 @@ the others.
   multiset exactly as the operation documents;
 - every read returns exactly a node's edges of a label, in order;
 - `bulk_load` sorts its edges and keeps every one;
+- `Graph::open_checked` opens only a memory that holds a well-formed graph, whatever its bytes: it
+  checks every structure, that no two share a byte, that each edge is held at both of its ends,
+  and that the label index and the header's counts agree with the nodes. It reads the whole
+  graph, about 0.3 to 0.8 µs per edge natively;
 - values are encoded as bytes that sort in the same order as the values (integers, floats in
   `total_cmp` order, `bool`).
 
@@ -145,10 +149,10 @@ Not proved, by design:
   or the IC beneath them; tests cover them. They are also the only code with `unsafe`: prefetch hints,
   which read nothing, and mapping a file, which is why `MmapMemory::open` is an `unsafe fn`
   (nothing else may change the file while it is mapped). The rest of the crate denies `unsafe`.
-- What a memory holds when it is opened. `Graph::open`, `Graph::load` and `Graph::init` expect a
-  memory that this crate wrote and that nothing else has changed since. They check its header,
-  which is cheap, so a memory holding something else is refused; they do not check every
-  structure in it. Do not open bytes from an untrusted source.
+- What a memory holds when it is opened by `Graph::open`, `Graph::load` or `Graph::init`. They
+  expect a memory that this crate wrote and that nothing else has changed since. They check its
+  header, which is cheap, so a memory holding something else is refused; they do not check every
+  structure in it. Open bytes from an untrusted source with `Graph::open_checked`.
 - Thin layers over the proved operations: the typed values and properties, the petgraph views,
   read buffers and error messages. Types and tests cover them.
 
