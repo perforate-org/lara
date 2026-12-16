@@ -1373,12 +1373,12 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
     let Some(total) = take_leaves(store, marks, top, &dirs, width) else {
         return false;
     };
-    if total != u64::from(count) {
-        return false;
-    }
+    let whole = total == u64::from(count);
     #[cfg(verus_keep_ghost)]
     proof! {
-        lemma_hub_ok(store, t, count as int, width.size() as int, before, *marks);
+        if whole {
+            lemma_hub_ok(store, t, count as int, width.size() as int, before, *marks);
+        }
     }
-    true
+    whole
 }
