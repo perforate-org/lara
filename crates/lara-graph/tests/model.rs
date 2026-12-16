@@ -1,6 +1,8 @@
 //! The graph against a plain model: random operations on both, with ids drawn from the
 //! boundaries where the layout changes, and the graph copied or saved and read back now and then.
-//! Every answer the graph gives is checked against the model's.
+//! Every answer the graph gives is checked against the model's. A second run keeps the graph in a
+//! memory that refuses to grow past a cap raised now and then, so that writes fail for want of
+//! memory: a write that fails must change nothing.
 #![expect(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -10,6 +12,9 @@
 extern crate alloc;
 
 use alloc::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use alloc::rc::Rc;
+use core::cell::Cell;
+use lara_graph::memory::{GrowFailed, HeapMemory, Memory};
 use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, NodeLabel, Property};
 
 /// Plain edge labels: the first, the last of the header's table and the first past it, one of a
@@ -52,6 +57,8 @@ struct Model {
     undirected: BTreeMap<(u16, usize, usize), u32>,
     labels: BTreeSet<(usize, u16)>,
     properties: BTreeMap<(usize, u16), u32>,
+    /// The cap of the graph's memory, when it has one.
+    cap: Option<Rc<Cell<u64>>>,
 }
 
 impl Model {
@@ -97,6 +104,38 @@ fn end_of(v: usize, (from, to): (usize, usize), direction: Direction) -> Option<
     }
 }
 
+/// A memory on the heap that refuses to grow past a cap the test sets.
+struct Capped {
+    inner: HeapMemory,
+    cap: Rc<Cell<u64>>,
+}
+
+impl Memory for Capped {
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
+        if self.inner.size() + pages > self.cap.get() {
+            return Err(GrowFailed::new(self.inner.size(), pages));
+        }
+        self.inner.grow(pages)
+    }
+
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        self.inner.read(offset, buf);
+    }
+
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        self.inner.write(offset, buf);
+    }
+}
+
+/// Whether `result` failed for want of memory: the write it answers then changed nothing.
+fn starved<T>(result: &Result<T, Error>) -> bool {
+    matches!(result, Err(Error::OutOfMemory(_)))
+}
+
 fn node(at: usize) -> NodeId {
     NodeId::from(u32::try_from(at).unwrap())
 }
@@ -106,11 +145,14 @@ fn ordered(one: usize, two: usize) -> (usize, usize) {
 }
 
 /// Applies one random operation to `graph` and `model`, checking what it answers.
-fn step(graph: &mut Graph, model: &mut Model, random: &mut Random) {
+fn step<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Random) {
     if model.alive.is_empty() || random.below(100) < 4 {
         let count = [1, 2, 5, 6, 32, 33][random.below(6)];
-        let added = graph.add_nodes(count).unwrap();
-        assert_eq!(added.start.index(), model.alive.len());
+        let added = graph.add_nodes(count);
+        if starved(&added) {
+            return;
+        }
+        assert_eq!(added.unwrap().start.index(), model.alive.len());
         model.alive.extend((0..count).map(|_| true));
         return;
     }
@@ -124,13 +166,21 @@ fn step(graph: &mut Graph, model: &mut Model, random: &mut Random) {
 }
 
 /// Adds or removes an edge between the nodes `ends`, or sets its value.
-fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Random, ends: (usize, usize)) {
+fn step_edge<M: Memory>(
+    graph: &mut Graph<M>,
+    model: &mut Model,
+    random: &mut Random,
+    ends: (usize, usize),
+) {
     let (from, to) = (node(ends.0), node(ends.1));
     let live = model.alive[ends.0] && model.alive[ends.1];
     match random.below(9) {
         0..=3 => {
             let label = random.pick(&PLAIN);
             let added = graph.add_edge(from, to, EdgeLabel::new(label));
+            if starved(&added) {
+                return;
+            }
             if live {
                 added.unwrap();
                 *model.edges.entry((label, ends.0, ends.1)).or_default() += 1;
@@ -164,8 +214,11 @@ fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Random, ends: (u
                     had.insert(value);
                 }
                 Entry::Vacant(place) => {
-                    graph.add_edge_with_value(from, to, typed, value).unwrap();
-                    place.insert(value);
+                    let added = graph.add_edge_with_value(from, to, typed, value);
+                    if !starved(&added) {
+                        added.unwrap();
+                        place.insert(value);
+                    }
                 }
             }
         }
@@ -177,6 +230,9 @@ fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Random, ends: (u
         _ => {
             let label = random.pick(&UNDIRECTED);
             let added = graph.add_undirected_edge(from, to, EdgeLabel::new(label));
+            if starved(&added) {
+                return;
+            }
             if live {
                 added.unwrap();
                 let (low, high) = ordered(ends.0, ends.1);
@@ -189,13 +245,16 @@ fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Random, ends: (u
 }
 
 /// Adds or removes one of node `at`'s labels or properties, or removes the node.
-fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Random, at: usize) {
+fn step_node<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Random, at: usize) {
     let v = node(at);
     let alive = model.alive[at];
     match random.below(7) {
         0 => {
             let label = random.pick(&NODE_LABELS);
             let added = graph.add_node_label(v, NodeLabel::new(label));
+            if starved(&added) {
+                return;
+            }
             if alive {
                 assert_eq!(added, Ok(model.labels.insert((at, label))));
             } else {
@@ -215,6 +274,9 @@ fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Random, at: usiz
             let column = random.pick(&PROPERTIES);
             let value = u32::try_from(random.below(1 << 30)).unwrap();
             let set = graph.set_property(v, Property::<u32>::new(column), value);
+            if starved(&set) {
+                return;
+            }
             if alive {
                 set.unwrap();
                 model.properties.insert((at, column), value);
@@ -233,7 +295,15 @@ fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Random, at: usiz
         }
         _ => {
             if alive && random.below(4) == 0 {
-                graph.remove_node(v).unwrap();
+                // A removal that runs out of memory leaves the node being deleted: room is
+                // made until it finishes.
+                let mut removed = graph.remove_node(v);
+                while starved(&removed) {
+                    let cap = model.cap.as_ref().unwrap();
+                    cap.set(cap.get() + 16);
+                    removed = graph.remove_node(v);
+                }
+                removed.unwrap();
                 model.remove(at);
             }
         }
@@ -241,7 +311,7 @@ fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Random, at: usiz
 }
 
 /// Checks everything the graph says about node `ends.0`, and about edges from it to `ends.1`.
-fn check_node(graph: &Graph, model: &Model, ends: (usize, usize)) {
+fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) {
     let (at, other) = ends;
     let (v, w) = (node(at), node(other));
     for label in PLAIN.into_iter().chain(VALUED) {
@@ -293,7 +363,7 @@ fn check_node(graph: &Graph, model: &Model, ends: (usize, usize)) {
 }
 
 /// Checks the graph's totals and every node.
-fn check_all(graph: &Graph, model: &Model) {
+fn check_all<M: Memory>(graph: &Graph<M>, model: &Model) {
     assert_eq!(graph.node_count(), model.alive.len());
     assert_eq!(
         graph.live_node_count(),
@@ -356,9 +426,45 @@ fn run(seed: u64, steps: usize) {
     check_all(&graph, &model);
 }
 
+/// As [`run`], in a memory whose cap is raised by a page every 50 steps, and the graph opened
+/// again from its memory instead of copied.
+fn run_capped(seed: u64, steps: usize) {
+    let mut random = Random(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+    let cap = Rc::new(Cell::new(2));
+    let memory = Capped {
+        inner: HeapMemory::new(),
+        cap: Rc::clone(&cap),
+    };
+    let mut graph = Graph::new_in(memory).unwrap();
+    let mut model = Model {
+        cap: Some(Rc::clone(&cap)),
+        ..Model::default()
+    };
+    for k in 1..=steps {
+        step(&mut graph, &mut model, &mut random);
+        if k % 50 == 0 {
+            cap.set(cap.get() + 1);
+        }
+        if k % 200 == 0 {
+            graph = Graph::open(graph.into_memory()).unwrap();
+        }
+        if k % 500 == 0 {
+            check_all(&graph, &model);
+        }
+    }
+    check_all(&graph, &model);
+}
+
 #[test]
 fn the_graph_answers_as_the_model_does() {
     for seed in 0..12 {
         run(seed, 1500);
+    }
+}
+
+#[test]
+fn a_write_that_runs_out_of_memory_changes_nothing() {
+    for seed in 0..8 {
+        run_capped(seed, 1500);
     }
 }
