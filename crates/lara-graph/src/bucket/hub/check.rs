@@ -5,15 +5,15 @@
 use super::rise::room;
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::{Entry, header, leaf_cap};
-use crate::bucket::search::ascends;
-use crate::bucket::search::word;
+use super::{Entry, header};
 use crate::bucket::seat::{extent_size, is_extent};
-use crate::bucket::{BODY, DIRECTORY_MAX, MAX_TAIL};
+use crate::bucket::{BODY, DIRECTORY_MAX};
 use crate::edge::Width;
 use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, Store};
 use alloc::vec::Vec;
+
+mod leaves;
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -97,18 +97,6 @@ pub(in crate::bucket) open spec fn ranged<M: Memory>(store: &Store<M>, leaves: S
         &&& leaves[j].fence <= x
         &&& j + 1 < leaves.len() ==> x <= leaves[j + 1].fence
     }
-}
-
-/// The leaves walked so far are [`ranged`], the last's targets at most `hi` (none walked, its
-/// fence and `hi` 0), and they hold `total` edges.
-spec fn walked<M: Memory>(store: &Store<M>, leaves: Seq<Entry>, width: int, walk: Walk) -> bool {
-    &&& ranged(store, leaves, width)
-    &&& leaves.len() > 0 ==> {
-        &&& walk.fence == leaves.last().fence
-        &&& forall|x: u32| #[trigger] targets_of(store, leaves.last(), width).contains(x) ==> x <= walk.hi
-    }
-    &&& leaves.len() == 0 ==> walk.fence == 0 && walk.hi == 0
-    &&& walk.total == edges_in(store, leaves, width).len()
 }
 
 /// Bytes `offset` up to `offset + len` lie in units `offset / 16` up to `(offset + len) / 16`.
@@ -204,19 +192,6 @@ pub(in crate::bucket) proof fn lemma_entries<M: Memory>(store: &Store<M>, d: int
 }
 
 } // verus!
-
-/// Where a walk over a hub's leaves is: the last leaf's fence and its greatest target (0 before
-/// any), and the edges so far.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy)]
-struct Walk {
-    /// The fence of the last leaf walked.
-    fence: u32,
-    /// The greatest target of the last leaf walked.
-    hi: u32,
-    /// The edges of the leaves walked.
-    total: u64,
-}
 
 /// Takes the `len` bytes at `offset` unless some are not the graph's or taken already.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -453,7 +428,26 @@ fn take_top<M: Memory>(store: &Store<M>, marks: &mut Marks, top: u64) -> Option<
     Some((n, level))
 }
 
-/// Takes the `n` directories of `level` the root at `root` lists, its `place`-th, checking that
+/// Whether the `k`-th entry of a root, its `place`-th, fenced at `fence`, is fenced as the
+/// directory it lists leads, `lead`, or at 0 if it is the hub's first, and no lower than the one
+/// before it, fenced at `prev`.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == ((if at.0 == 0 && at.1 == 0 { fence == 0 } else { fence == lead })
+            && (at.0 > 0 ==> fence >= at.2)),
+))]
+const fn fence_fits(fence: u32, lead: u32, at: (u32, u32, u32)) -> bool {
+    let (k, place, prev) = at;
+    let right = if k == 0 && place == 0 {
+        fence == 0
+    } else {
+        fence == lead
+    };
+    right && (k == 0 || fence >= prev)
+}
+
+/// Takes the directories of level `at.1` the root at `root` lists, its `at.0`-th, checking that
 /// it sends each target to the right one (`root_fine`); and lists them after `dirs`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(before): Ghost<Marks>, Ghost(pages): Ghost<Seq<int>>, Ghost(ds): Ghost<Seq<int>>
@@ -463,7 +457,6 @@ fn take_top<M: Memory>(store: &Store<M>, marks: &mut Marks, top: u64) -> Option<
         after(*old(marks), before),
         kept(pages, before, *old(marks)),
         lists(store, root as int),
-        count_of(word_of(store, root as int)) == n,
         same(old(dirs)@, ds),
     ensures
         final(marks).spares(store.owned()),
@@ -472,8 +465,8 @@ fn take_top<M: Memory>(store: &Store<M>, marks: &mut Marks, top: u64) -> Option<
         r ==> {
             &&& kept(pages + listed(store, root as int), before, *final(marks))
             &&& same(final(dirs)@, ds + listed(store, root as int))
-            &&& root_fine(store, root as int, place == 0)
-            &&& forall|k: int| 0 <= k < n ==> lists_at(store, #[trigger] listed(store, root as int)[k], level)
+            &&& root_fine(store, root as int, at.0 == 0)
+            &&& forall|k: int| 0 <= k < listed(store, root as int).len() ==> lists_at(store, #[trigger] listed(store, root as int)[k], at.1)
         },
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
@@ -481,11 +474,11 @@ fn take_listed<M: Memory>(
     store: &Store<M>,
     marks: &mut Marks,
     root: u64,
-    n: u32,
-    place: u32,
-    level: u8,
+    at: (u32, u8),
     dirs: &mut Vec<u64>,
 ) -> bool {
+    let (place, level) = at;
+    let (n, _) = header(store, root);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost r = root as int;
@@ -532,14 +525,7 @@ fn take_listed<M: Memory>(
             lemma_entries(store, e.leaf as int, 1);
         }
         let lead = Entry::read(store, e.leaf, 0);
-        if k == 0 && place == 0 {
-            if e.fence != 0 {
-                return false;
-            }
-        } else if e.fence != lead.fence {
-            return false;
-        }
-        if k > 0 && e.fence < prev {
+        if !fence_fits(e.fence, lead.fence, (k, place, prev)) {
             return false;
         }
         #[cfg(verus_keep_ghost)]
@@ -634,7 +620,6 @@ fn take_groups<M: Memory>(
             assert(lists_at(store, root as int, 1));
             assert(gs[u as int] == listed(store, root as int));
         }
-        let (n, _) = header(store, root);
         #[expect(
             clippy::as_conversions,
             clippy::cast_possible_truncation,
@@ -647,7 +632,7 @@ fn take_groups<M: Memory>(
             Ghost(pages + gs.take(u as int).flatten()),
             Ghost(gs.take(u as int).flatten())
         );
-        let fine = take_listed(store, marks, root, n, place, 0, dirs);
+        let fine = take_listed(store, marks, root, (place, 0), dirs);
         if !fine {
             return false;
         }
@@ -674,501 +659,95 @@ fn take_groups<M: Memory>(
     true
 }
 
-/// Whether the leaf of `e`, an aligned page of the graph's, is right for values of `width`
-/// bytes and its targets are at least its fence; and if so its greatest target, 0 if none.
+/// Takes the directories under the top at `top`, of `level`: the top itself if it lists leaves, else those its roots list; and lists them, none if any is wrong.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(before): Ghost<Marks>
     requires
         store.wf(),
-        e.leaf % PAGE == 0,
-        store.owns(e.leaf as int, PAGE as int),
-        e.leaf + PAGE <= u64::MAX,
+        old(marks).spares(store.owned()),
+        after(*old(marks), before),
+        kept(seq![top as int], before, *old(marks)),
+        lists(store, top as int),
+        level == level_of(word_of(store, top as int)),
+        level <= 2,
     ensures
-        r matches Some(hi) ==> {
-            &&& leaf_ok(store, *e, width.size() as int)
-            &&& forall|x: u32| #[trigger] targets_of(store, *e, width.size() as int).contains(x) ==> e.fence <= x <= hi
-        },
-))]
-#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-fn leaf_checked<M: Memory>(store: &Store<M>, e: &Entry, width: Width) -> Option<u32> {
-    let cap = leaf_cap(width.len());
-    if e.tail > MAX_TAIL || e.sorted > cap || e.sorted + e.tail > cap {
-        return None;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        let w = width.size() as int;
-        assert(4 * cap <= BODY) by (nonlinear_arith)
-            requires cap == BODY as int / (4 + w), 0 <= w;
-        assert forall|a: nat| e.leaf <= a < e.leaf + 4 * cap implies #[trigger] store.owned().dom().contains(a) by {}
-    }
-    if !ascends(store, e.leaf, e.sorted) {
-        return None;
-    }
-    let n = e.sorted + e.tail;
-    let mut hi: u32 = 0;
-    let mut i: u32 = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            i <= n,
-            forall|j: int| 0 <= j < i ==> e.fence <= #[trigger] word_of(store, e.leaf + 4 * j) <= hi,
-        decreases n - i,
-    ))]
-    while i < n {
-        let w = word(store, e.leaf + 4 * u64::from(i));
-        if w < e.fence {
-            return None;
-        }
-        if w > hi {
-            hi = w;
-        }
-        i += 1;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        let w = width.size() as int;
-        let ts = targets_of(store, *e, w);
-        lemma_leaf_word(store, *e, w);
-        assert(ts.len() == n);
-        assert forall|x: u32| #[trigger] ts.contains(x) implies e.fence <= x <= hi by {
-            let j = choose|j: int| 0 <= j < ts.len() && ts[j] == x;
-            assert(ts[j] == leaf_edges(store, *e, w)[j].0);
-        }
-    }
-    Some(hi)
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-
-/// A leaf more, right, its targets from its fence, which is at least the last's fence and
-/// greatest target, up to `hi`, keeps the walk right.
-proof fn lemma_walk<M: Memory>(store: &Store<M>, leaves: Seq<Entry>, width: int, walk: Walk, e: Entry, hi: u32, total: u64)
-    requires
-        walked(store, leaves, width, walk),
-        leaf_ok(store, e, width),
-        forall|x: u32| #[trigger] targets_of(store, e, width).contains(x) ==> e.fence <= x <= hi,
-        walk.fence <= e.fence,
-        walk.hi <= e.fence,
-        total == walk.total + e.sorted + e.tail,
-    ensures
-        walked(store, leaves.push(e), width, Walk { fence: e.fence, hi, total }),
-{
-    let next = leaves.push(e);
-    let n = leaves.len() as int;
-    assert(next[n] == e);
-    assert forall|j: int| 0 <= j < next.len() implies leaf_ok(store, #[trigger] next[j], width) by {
-        if j < n {
-            assert(next[j] == leaves[j]);
-        }
-    }
-    assert forall|a: int, b: int| 0 <= a <= b < next.len() implies #[trigger] next[a].fence <= #[trigger] next[b].fence by {
-        if b < n {
-            assert(next[a] == leaves[a] && next[b] == leaves[b]);
-        } else if a < n {
-            assert(leaves[a].fence <= leaves[n - 1].fence);
-        }
-    }
-    assert forall|j: int, x: u32| 0 <= j < next.len() && #[trigger] targets_of(store, next[j], width).contains(x) implies {
-        &&& next[j].fence <= x
-        &&& j + 1 < next.len() ==> x <= next[j + 1].fence
-    } by {
-        if j < n {
-            assert(next[j] == leaves[j]);
-            if j + 1 < n {
-                assert(next[j + 1] == leaves[j + 1]);
-            } else {
-                assert(leaves.last() == leaves[j]);
+        final(marks).spares(store.owned()),
+        after(*final(marks), *old(marks)),
+        after(*final(marks), before),
+        level == 0 ==> *final(marks) == *old(marks),
+        r matches Some(d) ==> {
+            &&& d@.len() > 0
+            &&& same(d@, dirs(store, top as int))
+            &&& kept(heads(store, top as int) + dirs(store, top as int), before, *final(marks))
+            &&& level == 0 ==> dirs(store, top as int) == seq![top as int]
+            &&& level >= 1 ==> forall|k: int| 0 <= k < dirs(store, top as int).len()
+                ==> lists_at(store, #[trigger] dirs(store, top as int)[k], 0)
+            &&& level >= 1 ==> root_fine(store, top as int, true)
+            &&& level == 2 ==> forall|u: int| 0 <= u < count_of(word_of(store, top as int)) ==> {
+                &&& lists_at(store, #[trigger] listed(store, top as int)[u], 1)
+                &&& root_fine(store, listed(store, top as int)[u], u == 0)
             }
-        }
-    }
-    let f = |x: Entry| leaf_edges(store, x, width);
-    let s = next.map_values(f);
-    lemma_flat_push(s, n);
-    assert(s.take(n + 1) =~= s);
-    assert(s.take(n) =~= leaves.map_values(f));
-    assert(next.map_values(|x: Entry| leaf_edges(store, x, width)) =~= s);
-    assert(leaves.map_values(|x: Entry| leaf_edges(store, x, width)) =~= leaves.map_values(f));
-    assert(leaf_edges(store, e, width).len() == e.sorted + e.tail);
-}
-
-/// The first leaf of a hub whose top at `t` is a nook, the page the nook is in, is kept with
-/// the top: taking the top took it.
-proof fn lemma_nook_kept(t: int, before: Marks, mid: Marks, now: Marks)
-    requires
-        t % PAGE as int == BODY,
-        kept(seq![t], before, now),
-        after(mid, before),
-        after(now, mid),
-        forall|x: int| t - BODY <= x < t - BODY + PAGE ==> #[trigger] fresh(before, mid, x),
-    ensures
-        kept(seq![t].push(t - BODY), before, now),
-{
-    let p = t - BODY;
-    lemma_not_extent(p);
-    assert(page_start(p) == p && page_end(p) == p + PAGE);
-    let next = seq![t].push(p);
-    before.lemma_len();
-    assert forall|i: int, x: int| 0 <= i < next.len() && #[trigger] in_page(next[i], x) implies fresh(before, now, x) by {
-        if i == 0 {
-            assert(in_page(seq![t][0], x));
-        } else {
-            assert(fresh(before, mid, x));
-            assert(0 <= x / 16 < before.len() / 16) by (nonlinear_arith)
-                requires 0 <= x < before.len(), before.len() % 16 == 0;
-        }
-    }
-}
-
-/// A page whose units were free until just now is apart from the extent of the hub's top,
-/// `held[0]`, taken before.
-proof fn lemma_off_page(held: Seq<int>, before: Marks, mid: Marks, now: Marks, p: int)
-    requires
-        held.len() >= 1,
-        in_extent(held[0]),
-        kept(held, before, mid),
-        forall|x: int| p <= x < p + PAGE ==> #[trigger] fresh(mid, now, x),
-    ensures
-        off_page(held[0] - held[0] % 16, page_end(held[0]), p),
-{
-    let t = held[0];
-    assert(!(t % PAGE as int == 0 || t % PAGE as int == BODY));
-    let (lo, hi) = (t - t % 16, page_end(t));
-    assert(page_start(t) == lo);
-    if !off_page(lo, hi, p) {
-        let x = if lo <= p { p } else { lo };
-        assert(in_page(held[0], x));
-        assert(fresh(before, mid, x));
-        assert(fresh(mid, now, x));
-    }
-}
-
-} // verus!
-
-/// Takes the page of the leaf of `e`, entry `l` of the hub's first directory or a later
-/// one's, after `held`; but the first leaf of a hub whose top is a nook, the page the nook is
-/// in, taken with the top.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(before): Ghost<Marks>, Ghost(held): Ghost<Seq<int>>
-    requires
-        store.wf(),
-        old(marks).spares(store.owned()),
-        after(*old(marks), before),
-        kept(held, before, *old(marks)),
-        top % PAGE == BODY && l == 0 ==> {
-            &&& held == seq![top as int]
-            &&& store.owns(top - BODY, PAGE as int)
-            &&& top - BODY + PAGE <= u64::MAX
-            &&& forall|x: int| top - BODY <= x < top - BODY + PAGE ==> #[trigger] fresh(before, *old(marks), x)
-        },
-        in_extent(top as int) ==> held.len() >= 1 && held[0] == top,
-    ensures
-        final(marks).spares(store.owned()),
-        after(*final(marks), *old(marks)),
-        after(*final(marks), before),
-        r ==> {
-            &&& kept(held.push(e.leaf as int), before, *final(marks))
-            &&& e.leaf % PAGE == 0
-            &&& store.owns(e.leaf as int, PAGE as int)
-            &&& e.leaf + PAGE <= u64::MAX
-            &&& top % PAGE == BODY && l == 0 ==> e.leaf == top - BODY
-            &&& in_extent(top as int) ==> off_page(top - top % 16, page_end(top as int), e.leaf as int)
         },
 ))]
-fn take_leaf<M: Memory>(store: &Store<M>, marks: &mut Marks, top: u64, e: &Entry, l: u32) -> bool {
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost mid = *marks;
-        let ghost t = top as int;
-    }
-    if top % PAGE == BODY && l == 0 {
-        if e.leaf != top - BODY {
-            return false;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_nook_kept(t, before, mid, *marks);
-            lemma_not_extent(t);
-        }
-        return true;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof_with!(Ghost(before), Ghost(held));
-    let taken = take_page(store, marks, e.leaf);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        if taken && in_extent(t) {
-            lemma_off_page(held, before, mid, *marks, e.leaf as int);
-        }
-    }
-    taken
-}
-
-/// Takes the leaves the directory at `d` lists, `n` of them, after `leaves`, walking on from
-/// `walk`; but the first leaf of a hub whose top is a nook, the page the nook is in, taken with
-/// the top.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(before): Ghost<Marks>, Ghost(pages): Ghost<Seq<int>>, Ghost(leaves): Ghost<Seq<Entry>>
-    requires
-        store.wf(),
-        old(marks).spares(store.owned()),
-        after(*old(marks), before),
-        kept(pages + leaf_pages(leaves), before, *old(marks)),
-        lists(store, d as int),
-        count_of(word_of(store, d as int)) == n,
-        walked(store, leaves, width.size() as int, *old(walk)),
-        top % PAGE == BODY ==> {
-            &&& leaves.len() == 0
-            &&& d == top
-            &&& pages == seq![top as int]
-            &&& store.owns(top - BODY, PAGE as int)
-            &&& top - BODY + PAGE <= u64::MAX
-            &&& forall|x: int| top - BODY <= x < top - BODY + PAGE ==> #[trigger] fresh(before, *old(marks), x)
-        },
-        in_extent(top as int) ==> {
-            &&& pages.len() >= 1
-            &&& pages[0] == top
-            &&& forall|j: int| 0 <= j < leaves.len() ==> off_page(top - top % 16, page_end(top as int), #[trigger] leaves[j].leaf as int)
-        },
-    ensures
-        final(marks).spares(store.owned()),
-        after(*final(marks), *old(marks)),
-        after(*final(marks), before),
-        r ==> {
-            let all = leaves + table(store, d as int);
-            &&& kept(pages + leaf_pages(all), before, *final(marks))
-            &&& walked(store, all, width.size() as int, *final(walk))
-            &&& top % PAGE == BODY ==> all[0].leaf == top - BODY
-            &&& in_extent(top as int) ==> forall|j: int| 0 <= j < all.len()
-                ==> off_page(top - top % 16, page_end(top as int), #[trigger] all[j].leaf as int)
-        },
-))]
-#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-fn take_table<M: Memory>(
+fn take_dirs<M: Memory>(
     store: &Store<M>,
     marks: &mut Marks,
     top: u64,
-    d: u64,
-    n: u32,
-    width: Width,
-    walk: &mut Walk,
-) -> bool {
+    level: u8,
+) -> Option<Vec<u64>> {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
-        let ghost w = width.size() as int;
-        let ghost listing = table(store, d as int);
         let ghost t = top as int;
-        lemma_entries(store, d as int, n as int);
-        before.lemma_len();
-        if in_extent(t) {
-            assert(!(t % PAGE as int == 0 || t % PAGE as int == BODY));
-            assert(page_start(t) == t - t % 16);
-        }
+        let ghost hs = heads(store, t);
+        let ghost ds = dirs(store, t);
+        let ghost one = seq![t];
+        let ghost none = Seq::<int>::empty();
+        let ghost upper = one + listed(store, t);
     }
-    let mut l: u32 = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            l <= n,
-            marks.spares(store.owned()),
-            after(*marks, *old(marks)),
-            after(*marks, before),
-            kept(pages + leaf_pages(leaves + listing.take(l as int)), before, *marks),
-            walked(store, leaves + listing.take(l as int), w, *walk),
-            top % PAGE == BODY && l > 0 ==> (leaves + listing.take(l as int))[0].leaf == top - BODY,
-            in_extent(t) ==> forall|j: int| 0 <= j < (leaves + listing.take(l as int)).len()
-                ==> off_page(t - t % 16, page_end(t), #[trigger] (leaves + listing.take(l as int))[j].leaf as int),
-        decreases n - l,
-    ))]
-    while l < n {
-        let e = Entry::read(store, d, l);
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost mid = *marks;
-            let ghost cur = leaves + listing.take(l as int);
-            let ghost held = pages + leaf_pages(cur);
-            assert(listing[l as int] == e);
-            assert(leaves + listing.take(l + 1) =~= cur.push(e));
-            assert(leaf_pages(cur.push(e)) =~= leaf_pages(cur).push(e.leaf as int));
-            assert(pages + leaf_pages(cur.push(e)) =~= held.push(e.leaf as int));
-        }
+    let mut dirs = Vec::new();
+    if level == 0 {
+        dirs.push(top);
         #[cfg(verus_keep_ghost)]
         proof! {
-            if top % PAGE == BODY && l == 0 {
-                assert(cur =~= Seq::<Entry>::empty());
-                assert(held =~= seq![t]);
-                assert forall|x: int| top - BODY <= x < top - BODY + PAGE implies #[trigger] fresh(before, *marks, x) by {
-                    assert(fresh(before, *old(marks), x));
-                    assert(0 <= x / 16 < before.len() / 16) by (nonlinear_arith)
-                        requires 0 <= x < before.len(), before.len() % 16 == 0;
-                }
-            }
+            assert(hs + ds =~= seq![t]);
+            assert(dirs@.len() == 1 && dirs@[0] == top);
         }
+    } else if level == 1 {
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(before), Ghost(held));
-        let taken = take_leaf(store, marks, top, &e, l);
-        if !taken {
-            return false;
-        }
-        let Some(hi) = leaf_checked(store, &e, width) else {
-            return false;
-        };
-        if e.fence < walk.fence || walk.hi > e.fence {
-            return false;
-        }
-        let Some(total) = walk
-            .total
-            .checked_add(u64::from(e.sorted) + u64::from(e.tail))
-        else {
-            return false;
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            lemma_walk(store, cur, w, *walk, e, hi, total);
-            if in_extent(t) {
-                let next = cur.push(e);
-                assert forall|j: int| 0 <= j < next.len() implies off_page(t - t % 16, page_end(t), #[trigger] next[j].leaf as int) by {
-                    if j < cur.len() {
-                        assert(next[j] == cur[j]);
-                    }
-                }
-            }
-            if top % PAGE == BODY && l > 0 {
-                assert(cur.push(e)[0] == cur[0]);
-            }
-        }
-        *walk = Walk {
-            fence: e.fence,
-            hi,
-            total,
-        };
-        l += 1;
-    }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(listing.take(n as int) =~= listing);
-    }
-    true
-}
-
-/// Takes the leaves the directories `dirs` list, in order, but the first leaf of a hub whose
-/// top is a nook, taken with the top; and says how many edges they hold.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(before): Ghost<Marks>, Ghost(pages): Ghost<Seq<int>>, Ghost(ds): Ghost<Seq<int>>
-    requires
-        store.wf(),
-        old(marks).spares(store.owned()),
-        after(*old(marks), before),
-        kept(pages, before, *old(marks)),
-        same(dirs@, ds),
-        forall|k: int| 0 <= k < ds.len() ==> lists(store, #[trigger] ds[k]),
-        top % PAGE == BODY ==> {
-            &&& ds == seq![top as int]
-            &&& pages == seq![top as int]
-            &&& store.owns(top - BODY, PAGE as int)
-            &&& top - BODY + PAGE <= u64::MAX
-            &&& forall|x: int| top - BODY <= x < top - BODY + PAGE ==> #[trigger] fresh(before, *old(marks), x)
-        },
-        in_extent(top as int) ==> pages.len() >= 1 && pages[0] == top,
-    ensures
-        final(marks).spares(store.owned()),
-        after(*final(marks), *old(marks)),
-        after(*final(marks), before),
-        r matches Some(total) ==> {
-            let all = leaves_of(store, ds);
-            &&& kept(pages + leaf_pages(all), before, *final(marks))
-            &&& ranged(store, all, width.size() as int)
-            &&& total == edges_in(store, all, width.size() as int).len()
-            &&& ds.len() > 0 ==> all.len() > 0
-            &&& top % PAGE == BODY ==> all[0].leaf == top - BODY
-            &&& in_extent(top as int) ==> forall|j: int| 0 <= j < all.len()
-                ==> off_page(top - top % 16, page_end(top as int), #[trigger] all[j].leaf as int)
-        },
-))]
-#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-fn take_leaves<M: Memory>(
-    store: &Store<M>,
-    marks: &mut Marks,
-    top: u64,
-    dirs: &[u64],
-    width: Width,
-) -> Option<u64> {
-    #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost w = width.size() as int;
-        let ghost ts = tables_of(store, ds);
-        assert(leaves_of(store, ds.take(0)) =~= Seq::<Entry>::empty()) by {
-            assert(tables_of(store, ds.take(0)) =~= Seq::<Seq<Entry>>::empty());
-        }
-        assert(pages + leaf_pages(Seq::<Entry>::empty()) =~= pages);
-        assert(edges_in(store, Seq::<Entry>::empty(), w) =~= Seq::<(u32, Seq<u8>)>::empty()) by {
-            assert(Seq::<Entry>::empty().map_values(|e: Entry| leaf_edges(store, e, w)) =~= Seq::<Seq<(u32, Seq<u8>)>>::empty());
-        }
-    }
-    let mut walk = Walk {
-        fence: 0,
-        hi: 0,
-        total: 0,
-    };
-    let mut k: usize = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            k <= dirs@.len(),
-            marks.spares(store.owned()),
-            after(*marks, *old(marks)),
-            after(*marks, before),
-            kept(pages + leaf_pages(leaves_of(store, ds.take(k as int))), before, *marks),
-            walked(store, leaves_of(store, ds.take(k as int)), w, walk),
-            k > 0 ==> leaves_of(store, ds.take(k as int)).len() > 0,
-            top % PAGE == BODY && k > 0 ==> leaves_of(store, ds.take(k as int))[0].leaf == top - BODY,
-            in_extent(top as int) ==> forall|j: int| 0 <= j < leaves_of(store, ds.take(k as int)).len()
-                ==> off_page(top - top % 16, page_end(top as int), #[trigger] leaves_of(store, ds.take(k as int))[j].leaf as int),
-        decreases dirs@.len() - k,
-    ))]
-    while k < dirs.len() {
-        let &d = dirs.get(k)?;
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost cur = leaves_of(store, ds.take(k as int));
-            assert(d as int == ds[k as int]);
-            assert(lists(store, d as int));
-            assert forall|a: nat| d <= a < d + 4 implies #[trigger] store.owned().dom().contains(a) by {}
-            if top % PAGE == BODY {
-                assert(k == 0 && d == top);
-                assert(cur =~= Seq::<Entry>::empty());
-                assert forall|x: int| top - BODY <= x < top - BODY + PAGE implies #[trigger] fresh(before, *marks, x) by {
-                    assert(fresh(before, *old(marks), x));
-                    before.lemma_len();
-                    assert(0 <= x / 16 < before.len() / 16) by (nonlinear_arith)
-                        requires 0 <= x < before.len(), before.len() % 16 == 0;
-                }
-            }
-        }
-        let (n, _) = header(store, d);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(before), Ghost(pages), Ghost(cur));
-        let fine = take_table(store, marks, top, d, n, width, &mut walk);
+        proof_with!(Ghost(before), Ghost(one), Ghost(none));
+        let fine = take_listed(store, marks, top, (0, 0), &mut dirs);
         if !fine {
             return None;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_flat_push(ts, k as int);
-            assert(tables_of(store, ds.take(k + 1)) =~= ts.take(k + 1));
-            assert(tables_of(store, ds.take(k as int)) =~= ts.take(k as int));
-            assert(ts[k as int] == table(store, d as int));
-            assert(leaves_of(store, ds.take(k + 1)) == cur + table(store, d as int));
-            assert(table(store, d as int).len() == n);
-            if k > 0 {
-                assert((cur + table(store, d as int))[0] == cur[0]);
-            }
+            assert(hs == seq![t]);
+            assert(Seq::<int>::empty() + listed(store, t) =~= ds);
         }
-        k += 1;
+    } else {
+        let mut ups = Vec::new();
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(before), Ghost(one), Ghost(none));
+        let fine = take_listed(store, marks, top, (0, 1), &mut ups);
+        if !fine {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(Seq::<int>::empty() + listed(store, t) =~= listed(store, t));
+            assert(hs =~= seq![t] + listed(store, t));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(before), Ghost(upper));
+        let fine = take_groups(store, marks, top, &ups, &mut dirs);
+        if !fine {
+            return None;
+        }
     }
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(ds.take(k as int) =~= ds);
+    if dirs.is_empty() {
+        return None;
     }
-    Some(walk.total)
+    Some(dirs)
 }
 
 #[cfg(verus_keep_ghost)]
@@ -1293,7 +872,7 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
         let ghost before = *marks;
         let ghost t = top as int;
     }
-    let Some((n, level)) = take_top(store, marks, top) else {
+    let Some((_, level)) = take_top(store, marks, top) else {
         return false;
     };
     #[cfg(verus_keep_ghost)]
@@ -1301,54 +880,12 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
         let ghost topped = *marks;
         let ghost hs = heads(store, t);
         let ghost ds = dirs(store, t);
-        let ghost one = seq![t];
-        let ghost none = Seq::<int>::empty();
-        let ghost upper = one + listed(store, t);
-        assert(listed(store, t).len() == n);
     }
-    let mut dirs = Vec::new();
-    if level == 0 {
-        dirs.push(top);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(hs + ds =~= seq![t]);
-            assert(dirs@.len() == 1 && dirs@[0] == top);
-        }
-    } else if level == 1 {
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(before), Ghost(one), Ghost(none));
-        let fine = take_listed(store, marks, top, n, 0, 0, &mut dirs);
-        if !fine {
-            return false;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(hs == seq![t]);
-            assert(Seq::<int>::empty() + listed(store, t) =~= ds);
-        }
-    } else {
-        let mut ups = Vec::new();
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(before), Ghost(one), Ghost(none));
-        let fine = take_listed(store, marks, top, n, 0, 1, &mut ups);
-        if !fine {
-            return false;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(Seq::<int>::empty() + listed(store, t) =~= listed(store, t));
-            assert(hs =~= seq![t] + listed(store, t));
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(before), Ghost(upper));
-        let fine = take_groups(store, marks, top, &ups, &mut dirs);
-        if !fine {
-            return false;
-        }
-    }
-    if dirs.is_empty() {
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(before));
+    let Some(dirs) = take_dirs(store, marks, top, level) else {
         return false;
-    }
+    };
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(same(dirs@, ds));
@@ -1370,7 +907,7 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(before), Ghost(hs + ds), Ghost(ds));
-    let Some(total) = take_leaves(store, marks, top, &dirs, width) else {
+    let Some(total) = leaves::take_leaves(store, marks, top, &dirs, width) else {
         return false;
     };
     let whole = total == u64::from(count);

@@ -66,25 +66,8 @@ pub(in crate::record) fn checked<M: Memory>(
     }
     let mut sizes = vec![0u8; count];
     store.read(list.base, &mut sizes);
-    let mut j: usize = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            j <= count,
-            count == list.count as int,
-            sizes@.len() == count,
-            forall|i: int| 0 <= i < j ==> NAME <= #[trigger] sizes@[i] <= FULL,
-            forall|i: int| 0 <= i < j && i < HINTS ==> #[trigger] list.size_at(i) == sizes@[i],
-        decreases count - j,
-    ))]
-    while j < count {
-        let s = *sizes.get(j)?;
-        if (s as usize) < NAME || (s as usize) > FULL {
-            return None;
-        }
-        if j < HINTS && ((list.sizes >> (5 * j as u64)) & 31) != u64::from(s) {
-            return None;
-        }
-        j += 1;
+    if !sizes_right(&list, &sizes) {
+        return None;
     }
     let used = prefix(count).checked_add(total(&sizes))?;
     if used != usize::from(list.used) || used as u64 > size {
@@ -111,4 +94,46 @@ pub(in crate::record) fn checked<M: Memory>(
         assert(list.right(store));
     }
     Some(list)
+}
+
+/// Whether each of `sizes`, the sizes of `list`'s heads, is a head's, and the first [`HINTS`]
+/// are as the list's hints say.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        sizes@.len() == list.count as int,
+    ensures
+        r ==> forall|i: int| 0 <= i < sizes@.len() ==> NAME <= #[trigger] sizes@[i] <= FULL,
+        r ==> forall|i: int| 0 <= i < sizes@.len() && i < HINTS ==> #[trigger] list.size_at(i) == sizes@[i],
+))]
+#[expect(clippy::as_conversions, reason = "a byte's index widens")]
+#[expect(
+    clippy::manual_range_contains,
+    reason = "Verus has no specification of `RangeInclusive::contains`"
+)]
+fn sizes_right(list: &List, sizes: &[u8]) -> bool {
+    let count = sizes.len();
+    let mut j: usize = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            j <= count,
+            count == list.count as int,
+            sizes@.len() == count,
+            forall|i: int| 0 <= i < j ==> NAME <= #[trigger] sizes@[i] <= FULL,
+            forall|i: int| 0 <= i < j && i < HINTS ==> #[trigger] list.size_at(i) == sizes@[i],
+        decreases count - j,
+    ))]
+    while j < count {
+        let Some(&s) = sizes.get(j) else {
+            return false;
+        };
+        let size = s as usize;
+        if size < NAME || size > FULL {
+            return false;
+        }
+        if j < HINTS && ((list.sizes >> (5 * j as u64)) & 31) != u64::from(s) {
+            return false;
+        }
+        j += 1;
+    }
+    true
 }

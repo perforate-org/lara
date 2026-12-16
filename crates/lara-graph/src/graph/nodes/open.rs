@@ -40,6 +40,10 @@ impl<M: Memory> Graph<M> {
         ensures
             r matches Ok(g) ==> g.inv(),
     ))]
+    #[expect(
+        clippy::let_and_return,
+        reason = "`proof_with!` gives the slot only to a `let`"
+    )]
     pub fn open_checked(memory: M) -> Result<Self, OpenError> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(rest)))]
         let opened = Store::open_checked(memory);
@@ -66,16 +70,19 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut spills));
         let rise = super::check::spills_checked(&mut store, &mut marks);
-        if !rise {
-            return Err(OpenError::Damaged);
-        }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s2 = store;
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(index_slot));
-        let Some(postings) = Postings::checked(&mut store, &mut marks) else {
+        let postings = if rise {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(index_slot));
+            let checked = Postings::checked(&mut store, &mut marks);
+            checked
+        } else {
+            None
+        };
+        let Some(postings) = postings else {
             return Err(OpenError::Damaged);
         };
         #[cfg(verus_keep_ghost)]
@@ -92,16 +99,10 @@ impl<M: Memory> Graph<M> {
         let Some((edges, census)) = found else {
             return Err(OpenError::Damaged);
         };
-        let (fields, nodes) = (store.read_tally(), store.read_census());
-        if fields.3 == 0
-            && (fields.0 != edges.0
-                || fields.1 != edges.1
-                || fields.2 != edges.2
-                || nodes.0 != census.0
-                || nodes.1 != census.1)
-        {
+        let Some(tally) = Tally::checked(store.read_tally(), store.read_census(), (edges, census))
+        else {
             return Err(OpenError::Damaged);
-        }
+        };
         #[cfg(verus_keep_ghost)]
         proof! {
             store.lemma_most_nodes();
@@ -113,17 +114,12 @@ impl<M: Memory> Graph<M> {
             lemma_rise_same(&store, &s2, spills, &postings);
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(
-            Ghost((edges.0 as nat, edges.1 as nat, edges.2 as nat)),
-            Ghost((census.0 as nat, census.1 as nat))
-        );
-        let tally = Tally::read(fields, nodes);
-        #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(all), Tracked(spills));
         let graph = Self::assemble(store, labels, (postings, columns), tally);
-        if !graph.index_checked() {
-            return Err(OpenError::Damaged);
+        if graph.index_checked() {
+            Ok(graph)
+        } else {
+            Err(OpenError::Damaged)
         }
-        Ok(graph)
     }
 }

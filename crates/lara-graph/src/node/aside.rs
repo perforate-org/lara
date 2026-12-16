@@ -8,9 +8,12 @@ use crate::store::le::{
     lemma_u32, lemma_u64, lemma_zeros, u32_bytes, u32_of, u64_bytes, u64_of, window,
 };
 use crate::store::memory::Memory;
+use crate::store::{Marks, PAGE, PageId, Store, le};
 #[cfg(verus_keep_ghost)]
-use crate::store::{PAGE, Span, lemma_written_inside, lemma_written_outside, written};
-use crate::store::{PageId, Store, le};
+use crate::store::{
+    Span, bytes_of, lemma_written_inside, lemma_written_outside, range, same_but_owned, shrunk,
+    written,
+};
 use alloc::vec;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -390,4 +393,60 @@ pub(crate) fn page_bytes<M: Memory>(store: &Store<M>, at: u64) -> Vec<u8> {
         assert(page@ =~= span.bytes());
     }
     page
+}
+
+/// The page `page` names, held aside under `key` in `spans` once taken from the store and
+/// marked in `marks`: no bytes if `page` is 0, which names none, and none if the page is not the
+/// store's to hold aside.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    with Tracked(spans): Tracked<&mut Map<int, Span>>, Ghost(key): Ghost<int>
+    requires
+        old(store).wf(),
+        old(marks).spares(old(store).owned()),
+    ensures
+        final(store).wf(),
+        same_but_owned(final(store), old(store)),
+        shrunk(final(store), old(store)),
+        final(marks).spares(final(store).owned()),
+        final(marks).grew(old(marks)),
+        page == 0 ==> r is Some,
+        page == 0 || r is None ==> *final(store) == *old(store) && *final(marks) == *old(marks) && *final(spans) == *old(spans),
+        r matches Some(bytes) ==> {
+            &&& page == 0 ==> bytes@.len() == 0
+            &&& page != 0 ==> {
+                let (offset, len) = (page * PAGE, PAGE);
+                &&& old(store).owns(offset as int, len as int)
+                &&& final(store).owned() == old(store).owned().remove_keys(range(offset as nat, len as nat))
+                &&& *final(spans) == old(spans).insert(key, final(spans)[key])
+                &&& final(spans)[key].id() == old(store).id()
+                &&& final(spans)[key].start() == offset
+                &&& final(spans)[key].bytes() == bytes_of(old(store).owned(), offset as nat, len as nat)
+                &&& final(spans)[key].bytes() == bytes@
+                &&& offset + len <= old(marks).len()
+                &&& forall|u: int| offset / 16 <= u < (offset + len) / 16 ==> !#[trigger] old(marks).taken(u)
+                &&& forall|u: int| 0 <= u < old(marks).len() / 16 ==>
+                    #[trigger] final(marks).taken(u) == (old(marks).taken(u) || offset / 16 <= u < (offset + len) / 16)
+            }
+        },
+))]
+pub(crate) fn page_aside<M: Memory>(
+    store: &mut Store<M>,
+    marks: &mut Marks,
+    page: u32,
+) -> Option<Vec<u8>> {
+    if page == 0 {
+        return Some(Vec::new());
+    }
+    let at = u64::from(page) * PAGE;
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(&mut *spans), Ghost(key));
+    let taken = store.set_aside(marks, at, PAGE);
+    if !taken {
+        return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Tracked(spans.tracked_borrow(key)));
+    let read = page_bytes(&*store, at);
+    Some(read)
 }
