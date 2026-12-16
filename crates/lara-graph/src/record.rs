@@ -8,11 +8,11 @@
 //! - one: a full head in bytes 1 to 23;
 //! - two: compact heads in bytes 1 to 11 and 12 to 22;
 //! - list: the number of heads (byte 1) and the class of the extent listing them (byte 2); the
-//!   extent's offset over 16 (bytes 8 to 12); the hints, a byte of each of the first [`HINTS`](packed::HINTS)
+//!   extent's offset over 16 (bytes 8 to 12); the hints, a byte of each of the first [`HINTS`]
 //!   heads' ranks (bytes 3 to 7 and 13 to 15); and, in bytes 16 to 23, the sizes of the first
-//!   [`HINTS`](packed::HINTS) heads and how many bytes the list uses. The extent packs each head in as few bytes
+//!   [`HINTS`] heads and how many bytes the list uses. The extent packs each head in as few bytes
 //!   as it needs ([`packed`]), after a byte of each head's size and a hint for each head past the
-//!   first [`HINTS`](packed::HINTS).
+//!   first [`HINTS`].
 //!
 //! A node with out- and in-edges of one label has two heads, so two keys fit the record and one
 //! read finds either bucket.
@@ -42,6 +42,7 @@ use crate::store::{
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod check;
 mod extent;
 pub(crate) use extent::rank;
 mod make;
@@ -52,7 +53,6 @@ mod packed;
 mod places;
 #[cfg(verus_keep_ghost)]
 pub(crate) use packed::_VERUS_VERIFIED_peeked;
-#[cfg(verus_keep_ghost)]
 use packed::HINTS;
 pub(crate) use packed::Walk;
 pub(crate) use packed::{Need, Peek, Probe, ShortHeads, peeked};

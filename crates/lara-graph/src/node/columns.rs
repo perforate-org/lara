@@ -25,6 +25,7 @@
 //! values           256 values of the column's width, node offset `x`'s at `x` times it
 //! ```
 
+mod check;
 #[cfg(test)]
 mod tests;
 mod visit;

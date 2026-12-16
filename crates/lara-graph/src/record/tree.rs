@@ -4,8 +4,11 @@
 //! A directory entry is 8 bytes: a word holding the rank of its leaf's first head (its low 3
 //! bytes) and how many heads the leaf holds (its top byte), then the leaf's page number.
 
+mod check;
 #[cfg(verus_keep_ghost)]
 mod grow;
+
+pub(super) use check::checked as checked_tree;
 #[cfg(verus_keep_ghost)]
 mod merged;
 #[cfg(verus_keep_ghost)]

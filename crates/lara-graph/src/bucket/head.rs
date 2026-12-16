@@ -763,6 +763,30 @@ impl Head {
         head
     }
 
+    /// Whether the head is laid out for `slot` with values of `width`: an inline head's edges fit
+    /// the slot's room.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            width.size() <= MAX_WIDTH,
+        ensures
+            r == self.laid(slot, width),
+    ))]
+    pub(crate) fn laid_in(&self, slot: Slot, width: Width) -> bool {
+        match self.tier {
+            Tier::Inline { count, .. } => {
+                let stride = width.stride();
+                let count = usize::from(count);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(count * stride <= 255 * (4 + MAX_WIDTH)) by (nonlinear_arith)
+                        requires count <= 255, stride <= 4 + MAX_WIDTH;
+                }
+                slot.len() >= NAME && count * stride <= slot.len() - NAME
+            }
+            Tier::Array { .. } | Tier::Hub { .. } => true,
+        }
+    }
+
     /// The bytes of a packed entry for the head with room for `more` inline edges past those it
     /// holds: inline edges while a full slot would take them, else an array's or a hub's head.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1465,6 +1489,28 @@ impl Head {
     {
         if let (Tier::Inline { count: a, data: x }, Tier::Inline { count: b, data: y }) = (self.tier, other.tier) {
             assert(x@.subrange(0, 4 * a).len() == y@.subrange(0, 4 * b).len());
+        }
+    }
+
+    /// What a check of a head that fits `slot` and is laid out for `width` sees: an array's
+    /// class and offset, an inline head's targets in its data.
+    pub(in crate::bucket) proof fn lemma_checked(self, slot: Slot, width: Width)
+        requires
+            self.fits(slot),
+            self.laid(slot, width),
+        ensures
+            self.tier matches Tier::Array { class, at, .. } ==> class.valid() && at % 16 == 0,
+            self.tier matches Tier::Inline { count, data } ==> {
+                &&& 4 * count <= 20
+                &&& self.held(slot, width).edges(width.size() as int).len() == count
+                &&& forall|k: int| 0 <= k < count ==> #[trigger] self.held(slot, width).edges(width.size() as int)[k].0
+                    == u32_of(data@.subrange(4 * k, 4 * k + 4))
+            },
+    {
+        if let Tier::Inline { count, data } = self.tier {
+            let targets = data@.subrange(0, 4 * count as int);
+            assert forall|k: int| 0 <= k < count implies #[trigger] targets.subrange(4 * k, 4 * k + 4)
+                =~= data@.subrange(4 * k, 4 * k + 4) by {}
         }
     }
 

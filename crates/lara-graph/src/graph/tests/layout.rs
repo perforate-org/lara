@@ -1,7 +1,10 @@
 //! What the graph's bytes hold: labels past the header's table in pages of their own, and the
-//! bits the layout leaves zero for later use, which no record a graph writes has set.
+//! bits the layout leaves zero for later use, which no record a graph writes has set; and
+//! opening checked through, which every graph this library writes passes and which refuses bytes
+//! that are not right, never reading out of bounds or trusting them.
 
 use super::*;
+use crate::node::columns::Column;
 use crate::node::label::NodeLabel;
 
 #[test]
@@ -90,4 +93,157 @@ fn a_record_leaves_its_reserved_bits_zero() {
     }
     assert!(shapes.iter().all(|&count| count > 0), "{shapes:?}");
     assert!(marks[0] > 0 && marks[2] > 0, "{marks:?}");
+}
+
+/// A graph of every shape [`busy`] has, and undirected edges besides, self-loops among
+/// them, a column of values, and a node being deleted.
+fn rich() -> Graph {
+    let mut g = busy();
+    let alive = |v: u32| v < 5 || !(v - 5).is_multiple_of(13);
+    for v in (0..400_u32).filter(|&v| alive(v)) {
+        let w = (v * 7) % 400;
+        if alive(w) {
+            g.add_undirected_edge_with(node(v), label(7), node(w), &[])
+                .unwrap();
+        }
+    }
+    g.add_undirected_edge_with(node(3), label(7), node(3), &[])
+        .unwrap();
+    let column = Column::new(2);
+    g.declare_column(column, 8).unwrap();
+    for v in (0..300_u32).step_by(3) {
+        if g.node_state(node(v)) != Ok(NodeState::Deleted) {
+            g.set_node_value(node(v), column, &u64::from(v).to_le_bytes())
+                .unwrap();
+        }
+    }
+    g.begin_delete(node(1_700)).unwrap();
+    g
+}
+
+/// Where the memory holds `pattern` first.
+fn find(memory: &HeapMemory, pattern: &[u8]) -> Option<u64> {
+    let size = usize::try_from(memory.size() * 65_536).unwrap();
+    let mut bytes = vec![0; size];
+    memory.read(0, &mut bytes);
+    bytes
+        .windows(pattern.len())
+        .position(|w| w == pattern)
+        .map(|at| u64::try_from(at).unwrap())
+}
+
+/// Flips the bits of the byte at `at`.
+fn flip(memory: &mut HeapMemory, at: u64) {
+    let mut byte = [0];
+    memory.read(at, &mut byte);
+    memory.write(at, &[!byte[0]]);
+}
+
+#[test]
+fn every_graph_it_writes_opens_checked() {
+    let g = rich();
+    let edges = g.edge_count_inner();
+    let memory = g.into_memory();
+    let g = Graph::open_checked(memory.clone()).unwrap();
+    assert_eq!(g.edge_count_inner(), edges);
+    assert_eq!(g.node_state(node(1_700)), Ok(NodeState::Deleting));
+    let mut g = g;
+    g.add_edge_with(node(0), label(1), node(1), &[9; 8])
+        .unwrap();
+    assert!(Graph::open_checked(g.into_memory()).is_ok());
+    assert!(Graph::open_checked(Graph::new().into_memory()).is_ok());
+}
+
+#[test]
+fn a_graph_built_in_bulk_opens_checked() {
+    let mut g = Graph::new();
+    g.add_nodes_inner(3_000).unwrap();
+    let mut rng = Rng(0x0BAD_5EED_0000_0007);
+    let mut batch = Vec::new();
+    for _ in 0..40_000 {
+        let (u, v) = (rng.below(3_000), rng.below(3_000));
+        batch.push((
+            u32::try_from(u).unwrap(),
+            u16::try_from(rng.below(4)).unwrap(),
+            u32::try_from(v).unwrap(),
+        ));
+    }
+    let edges: Vec<crate::edge::Edge<'_>> = batch
+        .iter()
+        .map(|&(u, l, v)| crate::edge::Edge::new_inner(node(u), label(l), node(v)))
+        .collect();
+    g.bulk_load(&edges).unwrap();
+    assert!(Graph::open_checked(g.into_memory()).is_ok());
+}
+
+#[test]
+fn an_edge_held_at_one_end_only_is_refused() {
+    let mut g = Graph::new();
+    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    let value = [0xA5, 0x17, 0x5A, 0x71, 0x0F, 0xF0, 0x3C, 0xC3];
+    g.add_edge_with(a, label(1), b, &value).unwrap();
+    let mut memory = g.into_memory();
+    assert!(Graph::open_checked(memory.clone()).is_ok());
+    let at = find(&memory, &value).unwrap();
+    flip(&mut memory, at + 7);
+    assert!(Graph::open(memory.clone()).is_ok());
+    assert_eq!(Graph::open_checked(memory).err(), Some(OpenError::Damaged));
+}
+
+#[test]
+fn a_deleted_node_with_edges_is_refused() {
+    let mut g = Graph::new();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    g.add_edge_inner(a, label(1), b).unwrap();
+    let at = g.store.record_at(1);
+    let mut memory = g.into_memory();
+    // Byte 24 of a record is its node's mark: 2 is deleted.
+    memory.write(at + 24, &[2]);
+    assert_eq!(Graph::open_checked(memory).err(), Some(OpenError::Damaged));
+}
+
+#[test]
+fn a_header_that_miscounts_the_edges_is_refused() {
+    let mut g = Graph::new();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    g.add_edge_inner(a, label(1), b).unwrap();
+    let mut memory = g.into_memory();
+    let mut field = [0; 8];
+    // The header's count of directed edges, field 78.
+    memory.read(8 + 8 * 78, &mut field);
+    assert_eq!(u64::from_le_bytes(field), 1);
+    memory.write(8 + 8 * 78, &2_u64.to_le_bytes());
+    assert!(Graph::open_checked(memory).is_err());
+}
+
+#[test]
+fn flipped_bytes_are_refused_or_open_a_right_graph() {
+    let memory = rich().into_memory();
+    let size = memory.size() * 65_536;
+    let mut rng = Rng(0xF11B_0000_0000_0001);
+    let (mut opened, mut refused) = (0_u32, 0_u32);
+    for _ in 0..300 {
+        let mut copy = memory.clone();
+        let at = rng.below(size);
+        flip(&mut copy, at);
+        match Graph::open_checked(copy) {
+            Ok(g) => {
+                opened += 1;
+                // What opens is a graph: every node's neighbours read back without fault.
+                for v in 0..g.node_count_inner() {
+                    let v = node(u32::try_from(v).unwrap());
+                    for l in 0..12 {
+                        let _ = g.degree_inner(v, label(l), Direction::Outgoing);
+                    }
+                }
+                let _ = g.edge_count_inner();
+            }
+            Err(_) => refused += 1,
+        }
+    }
+    assert!(
+        refused > 50 && opened > 0,
+        "{refused} refused, {opened} opened"
+    );
 }

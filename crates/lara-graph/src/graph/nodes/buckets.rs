@@ -1,0 +1,641 @@
+//! Checking every node's record, list of heads and buckets, for a graph opened with nothing
+//! saved: each node's heads are tidy, each bucket right, and no two take a byte, nor a bucket a
+//! byte of a list.
+
+use super::sides::{Recount, Sides};
+#[cfg(verus_keep_ghost)]
+use super::sides::{held_as, marked};
+use crate::bucket::Head;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::{Bucket, Place, in_place, sits};
+#[cfg(verus_keep_ghost)]
+use crate::edge::Direction;
+#[cfg(verus_keep_ghost)]
+use crate::graph::count::{in_state, loops};
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::counted::{lemma_half_rows, terms, widths};
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::{
+    Edge, alive, apart, bucket_at, gone, half, half_at, is_at, labeled, lemma_row_same,
+    lemma_rows_lens, lemma_rows_same, lemma_sits, listed_at, mark_of, mirror, node_ok, row, set_at,
+    undirected_ok, width_at,
+};
+use crate::labels::Labels;
+#[cfg(verus_keep_ghost)]
+use crate::node::NodeState;
+use crate::record::Record;
+#[cfg(verus_keep_ghost)]
+use crate::record::{bytes_at, entry_ok, held, lemma_place, places, tidy, width_for};
+#[cfg(verus_keep_ghost)]
+use crate::store::NODE_RECORD;
+use crate::store::memory::Memory;
+use crate::store::{Marks, Store};
+use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use vstd::multiset::Multiset;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// Node `n`'s bucket `i`, its heads `hs`.
+pub(in crate::graph) open spec fn bucket_of<M: Memory>(store: &Store<M>, hs: Seq<Head>, n: int, i: int) -> Bucket {
+    Bucket::of(places(store, n)[i], hs[i])
+}
+
+/// Node `n`, its heads `hs`, is right on its own: tidy, each bucket right, the buckets apart
+/// from each other and from the node's list.
+pub(in crate::graph) open spec fn node_right<M: Memory>(store: &Store<M>, labels: &Labels, hs: Seq<Head>, n: int) -> bool {
+    &&& tidy(store, labels, n, hs)
+    &&& forall|i: int| 0 <= i < hs.len() ==> #[trigger] bucket_of(store, hs, n, i).ok(store, n, width_for(labels, hs[i]))
+    &&& forall|i: int, j: int, x: nat| 0 <= i < hs.len() && 0 <= j < hs.len() && i != j
+        && #[trigger] bucket_of(store, hs, n, i).set_in(store).contains(x)
+        ==> !#[trigger] bucket_of(store, hs, n, j).set_in(store).contains(x)
+    &&& forall|i: int, x: nat| 0 <= i < hs.len() && #[trigger] bucket_of(store, hs, n, i).set_in(store).contains(x)
+        ==> !listed_at(store, n, x as int)
+}
+
+/// Every byte node `n`'s list and buckets take, its heads `hs`, is in a unit `before` had not
+/// taken and `after` has.
+pub(in crate::graph) open spec fn taken_anew<M: Memory>(store: &Store<M>, hs: Seq<Head>, n: int, before: Marks, after: Marks) -> bool {
+    &&& forall|a: int| #[trigger] listed_at(store, n, a) ==> !before.taken(a / 16) && after.taken(a / 16)
+    &&& forall|i: int, x: nat| 0 <= i < hs.len() && #[trigger] bucket_of(store, hs, n, i).set_in(store).contains(x)
+        ==> !before.taken(x as int / 16) && after.taken(x as int / 16)
+}
+
+/// Every byte the lists and buckets of the nodes with heads `all` take is in a unit `marks` took.
+pub(in crate::graph) open spec fn held_in<M: Memory>(store: &Store<M>, all: Seq<Seq<Head>>, marks: Marks) -> bool {
+    &&& forall|m: int, a: int| 0 <= m < all.len() && #[trigger] listed_at(store, m, a) ==> marks.taken(a / 16)
+    &&& forall|m: int, i: int, x: nat| is_at(all, m, i) && #[trigger] set_at(store, all, m, i).contains(x)
+        ==> marks.taken(x as int / 16)
+}
+
+/// What node `n`'s buckets, its heads `hs`, add to the half of direction `d`, each a term.
+pub(super) open spec fn part<M: Memory>(store: &Store<M>, labels: &Labels, hs: Seq<Head>, n: int, d: Direction) -> spec_fn(int, int) -> Multiset<Edge> {
+    |m: int, j: int| held_as(store, labels, bucket_of(store, hs, n, j), n, d)
+}
+
+/// A node more adds its buckets' edges to each half.
+proof fn lemma_half_push<M: Memory>(store: &Store<M>, labels: &Labels, all: Seq<Seq<Head>>, hs: Seq<Head>, d: Direction)
+    ensures
+        half(store, labels, all.push(hs), d)
+            == half(store, labels, all, d).add(row(part(store, labels, hs, all.len() as int, d), all.len() as int, hs.len() as int)),
+{
+    let n = all.len() as int;
+    let next = all.push(hs);
+    let f = terms(store, labels, all, d);
+    let g = terms(store, labels, next, d);
+    lemma_half_rows(store, labels, all, d);
+    lemma_half_rows(store, labels, next, d);
+    assert forall|m: int, j: int| 0 <= m < n && 0 <= j < widths(next)(m) implies #[trigger] g(m, j) == f(m, j) by {
+        assert(next[m] == all[m]);
+    }
+    lemma_rows_same(g, f, widths(next), n);
+    assert forall|m: int| 0 <= m < n implies #[trigger] widths(next)(m) == widths(all)(m) by {
+        assert(next[m] == all[m]);
+    }
+    lemma_rows_lens(f, widths(next), widths(all), n);
+    let p = part(store, labels, hs, n, d);
+    assert forall|j: int| 0 <= j < hs.len() implies #[trigger] g(n, j) == p(n, j) by {
+        assert(next[n] == hs);
+        Bucket::lemma_of(places(store, n)[j], hs[j]);
+        assert(bucket_at(store, next, n, j) == bucket_of(store, hs, n, j));
+    }
+    lemma_row_same(g, p, n, hs.len() as int);
+    assert(widths(next)(n) == hs.len());
+}
+
+/// Bucket `j` of node `n`, its heads `hs`, checked from `m.1` to `m.2`, is apart from the ones
+/// before it, which took their bytes from `m.0` on.
+proof fn lemma_bucket_taken<M: Memory>(store: &Store<M>, hs: Seq<Head>, n: int, j: int, m: (Marks, Marks, Marks))
+    requires
+        0 <= j < hs.len(),
+        m.1.grew(&m.0),
+        m.2.grew(&m.1),
+        forall|x: nat| #[trigger] bucket_of(store, hs, n, j).set_in(store).contains(x)
+            ==> !m.1.taken(x as int / 16) && m.2.taken(x as int / 16),
+        forall|k: int, x: nat| 0 <= k < j && #[trigger] bucket_of(store, hs, n, k).set_in(store).contains(x)
+            ==> !m.0.taken(x as int / 16) && m.1.taken(x as int / 16),
+        forall|k: int, l: int, x: nat| 0 <= k < j && 0 <= l < j && k != l
+            && #[trigger] bucket_of(store, hs, n, k).set_in(store).contains(x)
+            ==> !#[trigger] bucket_of(store, hs, n, l).set_in(store).contains(x),
+    ensures
+        m.2.grew(&m.0),
+        forall|k: int, x: nat| 0 <= k < j + 1 && #[trigger] bucket_of(store, hs, n, k).set_in(store).contains(x)
+            ==> !m.0.taken(x as int / 16) && m.2.taken(x as int / 16),
+        forall|k: int, l: int, x: nat| 0 <= k < j + 1 && 0 <= l < j + 1 && k != l
+            && #[trigger] bucket_of(store, hs, n, k).set_in(store).contains(x)
+            ==> !#[trigger] bucket_of(store, hs, n, l).set_in(store).contains(x),
+{
+    let (m0, before, after) = m;
+    after.lemma_grown(&before, &m0);
+    assert forall|k: int, x: nat| 0 <= k < j + 1 && #[trigger] bucket_of(store, hs, n, k).set_in(store).contains(x)
+        implies !m0.taken(x as int / 16) && after.taken(x as int / 16) by {
+        if k == j {
+            if m0.taken(x as int / 16) {
+                before.lemma_grown(&m0, &m0);
+            }
+        }
+    }
+    assert forall|k: int, l: int, x: nat| 0 <= k < j + 1 && 0 <= l < j + 1 && k != l
+        && #[trigger] bucket_of(store, hs, n, k).set_in(store).contains(x)
+        implies !#[trigger] bucket_of(store, hs, n, l).set_in(store).contains(x) by {
+        if k == j && bucket_of(store, hs, n, l).set_in(store).contains(x) {
+            assert(before.taken(x as int / 16));
+        } else if l == j && bucket_of(store, hs, n, l).set_in(store).contains(x) {
+            assert(before.taken(x as int / 16));
+        }
+    }
+}
+
+/// Node `at.1`'s bucket `at.2`, its heads `at.0`, taken by the sides `s.1` to `s.2`, adds its
+/// term to their rows since `s.0`.
+proof fn lemma_part_step<M: Memory>(store: &Store<M>, labels: &Labels, at: (Seq<Head>, int, int), s: (Sides, Sides, Sides))
+    requires
+        0 <= at.2,
+        forall|d: Direction| #[trigger] s.1.side(d) == s.0.side(d).add(row(part(store, labels, at.0, at.1, d), at.1, at.2)),
+        forall|d: Direction| #[trigger] s.2.side(d)
+            == s.1.side(d).add(held_as(store, labels, bucket_of(store, at.0, at.1, at.2), at.1, d)),
+    ensures
+        forall|d: Direction| #[trigger] s.2.side(d) == s.0.side(d).add(row(part(store, labels, at.0, at.1, d), at.1, at.2 + 1)),
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    let (hs, n, j) = at;
+    assert forall|d: Direction| #[trigger] s.2.side(d) == s.0.side(d).add(row(part(store, labels, hs, n, d), n, j + 1)) by {
+        let p = part(store, labels, hs, n, d);
+        assert(row(p, n, j + 1) == row(p, n, j).add(p(n, j)));
+        assert(s.0.side(d).add(row(p, n, j)).add(p(n, j)) =~= s.0.side(d).add(row(p, n, j + 1)));
+    }
+}
+
+/// The sides of every node's buckets agreeing, the graph's halves do.
+proof fn lemma_agreed<M: Memory>(store: &Store<M>, labels: &Labels, all: Seq<Seq<Head>>, sides: Sides)
+    requires
+        forall|d: Direction| #[trigger] sides.side(d) == half(store, labels, all, d),
+        sides.marks_of().len() == store.nodes(),
+        forall|k: int| 0 <= k < store.nodes() ==> #[trigger] sides.marks_of()[k] == mark_of(store, k),
+        sides.side(Direction::Outgoing) == sides.side(Direction::Incoming),
+        forall|x: Edge| #[trigger] sides.side(Direction::Undirected).count(x)
+            == sides.side(Direction::Undirected).count(mirror(x)),
+        forall|d: Direction, x: Edge| d != Direction::Incoming && #[trigger] sides.side(d).count(x) > 0 ==> {
+            &&& x.0 < sides.marks_of().len() && x.2 < sides.marks_of().len()
+            &&& NodeState::of_mark(sides.marks_of()[x.0 as int]) != NodeState::Deleted
+            &&& NodeState::of_mark(sides.marks_of()[x.2 as int]) != NodeState::Deleted
+        },
+    ensures
+        half(store, labels, all, Direction::Outgoing) == half(store, labels, all, Direction::Incoming),
+        alive(store, half(store, labels, all, Direction::Outgoing)),
+        undirected_ok(store, half(store, labels, all, Direction::Undirected)),
+{
+    let o = half(store, labels, all, Direction::Outgoing);
+    let u = half(store, labels, all, Direction::Undirected);
+    assert(o == sides.side(Direction::Outgoing));
+    assert(u == sides.side(Direction::Undirected));
+    assert forall|x: Edge| #[trigger] o.count(x) > 0 implies !gone(store, x.0 as int) && !gone(store, x.2 as int) by {
+        assert(sides.side(Direction::Outgoing).count(x) > 0);
+    }
+    assert forall|x: Edge| #[trigger] u.count(x) > 0
+        implies !gone(store, x.0 as int) && !gone(store, x.2 as int) && x.0 < store.nodes() && x.2 < store.nodes() by {
+        assert(sides.side(Direction::Undirected).count(x) > 0);
+    }
+}
+
+/// The marks of the first `k` nodes count as many in a state as the nodes are.
+proof fn lemma_marked<M: Memory>(store: &Store<M>, marks: Seq<u8>, k: nat, state: NodeState)
+    requires
+        k <= marks.len(),
+        forall|j: int| 0 <= j < k ==> #[trigger] marks[j] == mark_of(store, j),
+    ensures
+        marked(marks, k as int, state) == in_state(store, k, state),
+    decreases k,
+{
+    if k > 0 {
+        lemma_marked(store, marks, (k - 1) as nat, state);
+        assert(marks[k - 1] == mark_of(store, k - 1));
+    }
+}
+
+/// A node more, its heads `hs` right, its labels used and its rows taken by the sides from
+/// `s.0` to `s.1`, keeps every node right, labeled and its rows taken.
+proof fn lemma_node_push<M: Memory>(store: &Store<M>, labels: &Labels, all: Seq<Seq<Head>>, hs: Seq<Head>, s: (Sides, Sides))
+    requires
+        forall|m: int| 0 <= m < all.len() ==> #[trigger] node_right(store, labels, all[m], m),
+        node_right(store, labels, hs, all.len() as int),
+        labeled(labels, all),
+        forall|j: int| 0 <= j < hs.len() ==> labels.used((#[trigger] hs[j]).spec_key().label_of()),
+        forall|d: Direction| #[trigger] s.0.side(d) == half(store, labels, all, d),
+        forall|d: Direction| #[trigger] s.1.side(d)
+            == s.0.side(d).add(row(part(store, labels, hs, all.len() as int, d), all.len() as int, hs.len() as int)),
+        s.0.marks_of().len() == all.len(),
+        forall|k: int| 0 <= k < all.len() ==> #[trigger] s.0.marks_of()[k] == mark_of(store, k),
+        s.1.marks_of() == s.0.marks_of().push(mark_of(store, all.len() as int)),
+    ensures
+        forall|m: int| 0 <= m < all.len() + 1 ==> #[trigger] node_right(store, labels, all.push(hs)[m], m),
+        labeled(labels, all.push(hs)),
+        forall|d: Direction| #[trigger] s.1.side(d) == half(store, labels, all.push(hs), d),
+        s.1.marks_of().len() == all.len() + 1,
+        forall|k: int| 0 <= k < all.len() + 1 ==> #[trigger] s.1.marks_of()[k] == mark_of(store, k),
+{
+    let n = all.len() as int;
+    let next = all.push(hs);
+    assert forall|d: Direction| #[trigger] s.1.side(d) == half(store, labels, next, d) by {
+        lemma_half_push(store, labels, all, hs, d);
+    }
+    assert forall|k: int| 0 <= k < n + 1 implies #[trigger] s.1.marks_of()[k] == mark_of(store, k) by {
+        if k < n {
+            assert(s.1.marks_of()[k] == s.0.marks_of()[k]);
+        }
+    }
+    assert forall|m: int, i: int| is_at(next, m, i) implies #[trigger] labels.used(next[m][i].spec_key().label_of()) by {
+        if m < n {
+            assert(next[m] == all[m]);
+            assert(is_at(all, m, i));
+        } else {
+            assert(next[m] == hs);
+            assert(labels.used(hs[i].spec_key().label_of()));
+        }
+    }
+    assert forall|m: int| 0 <= m < n + 1 implies #[trigger] node_right(store, labels, next[m], m) by {
+        if m < n {
+            assert(next[m] == all[m]);
+        }
+    }
+}
+
+/// What grown marks took they still take.
+proof fn lemma_held_grown<M: Memory>(store: &Store<M>, all: Seq<Seq<Head>>, before: Marks, after: Marks)
+    requires
+        held_in(store, all, before),
+        after.grew(&before),
+    ensures
+        held_in(store, all, after),
+{
+    after.lemma_grown(&before, &before);
+}
+
+/// A node right on its own, whose bytes were all untaken before its check, is apart from the
+/// nodes before it, whose bytes were taken then.
+proof fn lemma_apart_push<M: Memory>(store: &Store<M>, labels: &Labels, all: Seq<Seq<Head>>, hs: Seq<Head>, before: Marks, after: Marks)
+    requires
+        apart(store, all),
+        held_in(store, all, before),
+        node_right(store, labels, hs, all.len() as int),
+        taken_anew(store, hs, all.len() as int, before, after),
+        after.grew(&before),
+    ensures
+        apart(store, all.push(hs)),
+        held_in(store, all.push(hs), after),
+{
+    let n = all.len() as int;
+    let next = all.push(hs);
+    assert(next[n] == hs);
+    assert forall|m: int| 0 <= m < n implies #[trigger] next[m] == all[m] by {}
+    assert forall|m: int, i: int| is_at(next, m, i) implies #[trigger] set_at(store, next, m, i)
+        == if m == n { bucket_of(store, hs, n, i).set_in(store) } else { set_at(store, all, m, i) } by {
+        if m < n {
+            assert(next[m] == all[m]);
+        }
+    }
+    assert forall|n1: int, i1: int, n2: int, i2: int, x: nat|
+        is_at(next, n1, i1) && is_at(next, n2, i2) && (n1 != n2 || i1 != i2)
+            && #[trigger] set_at(store, next, n1, i1).contains(x)
+        implies !#[trigger] set_at(store, next, n2, i2).contains(x) by {
+        if n1 < n && n2 < n {
+            assert(is_at(all, n1, i1) && is_at(all, n2, i2));
+        } else if n1 < n && set_at(store, next, n2, i2).contains(x) {
+            assert(is_at(all, n1, i1));
+            assert(before.taken(x as int / 16));
+        } else if n2 < n && set_at(store, next, n2, i2).contains(x) {
+            assert(is_at(all, n2, i2));
+            assert(before.taken(x as int / 16));
+        }
+    }
+    assert forall|n1: int, i1: int, n2: int, x: nat|
+        is_at(next, n1, i1) && 0 <= n2 < next.len() && #[trigger] set_at(store, next, n1, i1).contains(x)
+        implies !#[trigger] listed_at(store, n2, x as int) by {
+        if n1 < n && n2 < n {
+            assert(is_at(all, n1, i1));
+        } else if n1 < n && listed_at(store, n2, x as int) {
+            assert(is_at(all, n1, i1));
+            assert(before.taken(x as int / 16));
+        } else if n2 < n && listed_at(store, n2, x as int) {
+            assert(before.taken(x as int / 16));
+        }
+    }
+    assert forall|n1: int, n2: int, x: int|
+        0 <= n1 < next.len() && 0 <= n2 < next.len() && n1 != n2 && #[trigger] listed_at(store, n1, x)
+        implies !#[trigger] listed_at(store, n2, x) by {
+        if n1 == n && listed_at(store, n2, x) {
+            assert(before.taken(x / 16));
+        } else if n2 == n && listed_at(store, n2, x) {
+            assert(before.taken(x / 16));
+        }
+    }
+    after.lemma_grown(&before, &before);
+    assert forall|m: int, i: int, x: nat| is_at(next, m, i) && #[trigger] set_at(store, next, m, i).contains(x)
+        implies after.taken(x as int / 16) by {
+        if m < n {
+            assert(is_at(all, m, i));
+        }
+    }
+}
+
+/// A node right on its own is right in the graph.
+proof fn lemma_node_ok<M: Memory>(store: &Store<M>, labels: &Labels, all: Seq<Seq<Head>>, n: int)
+    requires
+        0 <= n < all.len(),
+        node_right(store, labels, all[n], n),
+    ensures
+        node_ok(store, labels, all, n),
+{
+    assert forall|i: int| 0 <= i < all[n].len()
+        implies #[trigger] bucket_at(store, all, n, i).ok(store, n, width_at(labels, all, n, i)) by {
+        assert(bucket_at(store, all, n, i) == bucket_of(store, all[n], n, i));
+    }
+}
+
+/// The bucket a tidy node's record holds at its place `i` is the one its heads say: its head
+/// sits there, fits it and is laid out for its label's width, and its place is in the node's
+/// list.
+proof fn lemma_held<M: Memory>(store: &Store<M>, labels: &Labels, hs: Seq<Head>, n: int, i: int, b: Bucket)
+    requires
+        store.wf(),
+        tidy(store, labels, n, hs),
+        n <= u32::MAX,
+        0 <= i < hs.len(),
+        b.place_of() == places(store, n)[i],
+        held(store, n, b),
+    ensures
+        b == bucket_of(store, hs, n, i),
+        b.head_of() == hs[i],
+        sits(store, n, b.place_of()),
+        b.place_of() matches Place::Record { .. } ==> store.record_bytes(n).len() == NODE_RECORD,
+        b.head_of().fits(b.place_of().slot_of()),
+        b.head_of().laid(b.place_of().slot_of(), width_for(labels, hs[i])),
+        forall|x: int| #[trigger] in_place(b.place_of(), x) ==> listed_at(store, n, x),
+{
+    assert(entry_ok(store, labels, n, hs, i));
+    lemma_place(store, labels, n, hs, i);
+    lemma_sits(store, labels, hs, n, i);
+    let place = places(store, n)[i];
+    Head::lemma_unique(b.head_of(), hs[i], place.slot_of(), bytes_at(store, n, place));
+    b.lemma_parts();
+}
+
+} // verus!
+
+/// Node `n`'s heads, if its record names a list and heads that are right, each bucket is right,
+/// and every byte they take is the graph's, in a unit none took before in `marks`, which takes
+/// it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        old(marks).spares(store.owned()),
+        n < store.nodes(),
+        old(sides).wf(),
+    ensures
+        final(marks).spares(store.owned()),
+        final(marks).grew(old(marks)),
+        r matches Some(hs) ==> {
+            &&& node_right(store, labels, hs@, n as int)
+            &&& taken_anew(store, hs@, n as int, *old(marks), *final(marks))
+            &&& final(sides).wf()
+            &&& final(sides).marks_of() == old(sides).marks_of().push(mark_of(store, n as int))
+            &&& forall|d: Direction| #[trigger] final(sides).side(d)
+                == old(sides).side(d).add(row(part(store, labels, hs@, n as int, d), n as int, hs@.len() as int))
+            &&& forall|j: int| 0 <= j < hs@.len() ==> labels.used((#[trigger] hs@[j]).spec_key().label_of())
+        },
+))]
+#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "a node's number fits a `u32` (proved); Verus has no `u32::try_from`"
+)]
+fn buckets_checked<M: Memory>(
+    store: &Store<M>,
+    labels: &Labels,
+    marks: &mut Marks,
+    sides: &mut Sides,
+    n: u64,
+) -> Option<Vec<Head>> {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost m0 = *marks;
+        let ghost s0 = *sides;
+        store.lemma_most_nodes();
+    }
+    let record = Record::read(store, n as u32)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        record.lemma_mark(store);
+    }
+    sides.note(record.mark());
+    let heads = record.checked(store, labels, marks)?;
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost node = n as int;
+        let ghost hs = heads@;
+        let ghost m1 = *marks;
+        let ghost s1 = *sides;
+        record.lemma_heads(store, labels, hs);
+        record.lemma_count(store);
+    }
+    let len = record.len();
+    let mut i: u32 = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= len,
+            len == hs.len(),
+            heads@ == hs,
+            record.read_from(store),
+            record.lists_owned(store),
+            record.node_of() == node,
+            record.count() == hs.len(),
+            tidy(store, labels, node, hs),
+            marks.spares(store.owned()),
+            marks.grew(&m1),
+            m1.grew(&m0),
+            forall|a: int| #[trigger] listed_at(store, node, a) ==> !m0.taken(a / 16) && m1.taken(a / 16),
+            forall|j: int| 0 <= j < i ==> #[trigger] bucket_of(store, hs, node, j).ok(store, node, width_for(labels, hs[j])),
+            forall|j: int, x: nat| 0 <= j < i && #[trigger] bucket_of(store, hs, node, j).set_in(store).contains(x)
+                ==> !m1.taken(x as int / 16) && marks.taken(x as int / 16),
+            forall|j: int, k: int, x: nat| 0 <= j < i && 0 <= k < i && j != k
+                && #[trigger] bucket_of(store, hs, node, j).set_in(store).contains(x)
+                ==> !#[trigger] bucket_of(store, hs, node, k).set_in(store).contains(x),
+            sides.wf(),
+            sides.marks_of() == s1.marks_of(),
+            forall|d: Direction| #[trigger] sides.side(d) == s1.side(d).add(row(part(store, labels, hs, node, d), node, i as int)),
+            forall|j: int| 0 <= j < i ==> labels.used((#[trigger] hs[j]).spec_key().label_of()),
+        decreases hs.len() - i,
+    ))]
+    while i < len {
+        let bucket = record.nth(store, i)?;
+        let width = labels.width(bucket.key().label());
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost j = i as int;
+            Bucket::lemma_of(places(store, node)[j], hs[j]);
+            assert(held(store, node, Bucket::of(places(store, node)[j], hs[j])));
+            lemma_held(store, labels, hs, node, j, bucket);
+            let ghost before = *marks;
+            marks.lemma_grown(&m1, &m1);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node));
+        let ok = bucket.checked(store, width, marks);
+        if !ok {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                marks.lemma_grown(&before, &m1);
+            }
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            lemma_bucket_taken(store, hs, node, j, (m1, before, *marks));
+            let ghost had = *sides;
+        }
+        if !sides.take(store, labels, &bucket, n as u32) {
+            return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_part_step(store, labels, (hs, node, j), (s1, had, *sides));
+        }
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        marks.lemma_grown(&m1, &m0);
+        assert forall|k: int, x: nat| 0 <= k < hs.len() && #[trigger] bucket_of(store, hs, node, k).set_in(store).contains(x)
+            implies !listed_at(store, node, x as int) && !m0.taken(x as int / 16) && marks.taken(x as int / 16) by {
+            if m0.taken(x as int / 16) {
+                m1.lemma_grown(&m0, &m0);
+            }
+        }
+    }
+    Some(heads)
+}
+
+/// Whether every node's record, list of heads and buckets are right, and no two take a byte,
+/// taking the units of the bytes they take in `marks`; the nodes' heads, when they are.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with -> all: Ghost<Seq<Seq<Head>>>
+    requires
+        store.wf(),
+        old(marks).spares(store.owned()),
+    ensures
+        final(marks).spares(store.owned()),
+        final(marks).grew(old(marks)),
+        r is Some ==> {
+            &&& all@.len() == store.nodes()
+            &&& forall|n: int| 0 <= n < all@.len() ==> #[trigger] node_ok(store, labels, all@, n)
+            &&& apart(store, all@)
+            &&& labeled(labels, all@)
+            &&& half(store, labels, all@, Direction::Outgoing) == half(store, labels, all@, Direction::Incoming)
+            &&& alive(store, half(store, labels, all@, Direction::Outgoing))
+            &&& undirected_ok(store, half(store, labels, all@, Direction::Undirected))
+        },
+        r matches Some(c) ==> {
+            &&& c.0.0 == half(store, labels, all@, Direction::Outgoing).len()
+            &&& c.0.1 == half(store, labels, all@, Direction::Undirected).len()
+            &&& c.0.2 == loops(half(store, labels, all@, Direction::Undirected))
+            &&& c.1.0 == in_state(store, store.nodes(), NodeState::Deleting)
+            &&& c.1.1 == in_state(store, store.nodes(), NodeState::Deleted)
+        },
+))]
+#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    expect(unused_variables, reason = "the proofs keep each node's heads")
+)]
+pub(in crate::graph) fn nodes_checked<M: Memory>(
+    store: &Store<M>,
+    labels: &Labels,
+    marks: &mut Marks,
+) -> Option<Recount> {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost m0 = *marks;
+        let ghost mut all: Seq<Seq<Head>> = Seq::empty();
+    }
+    let mut sides = Sides::new();
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        broadcast use vstd::multiset::group_multiset_axioms;
+        assert forall|d: Direction| #[trigger] sides.side(d) == half(store, labels, all, d) by {
+            assert(half(store, labels, all, d) =~= Multiset::<Edge>::empty());
+        }
+    }
+    let count = store.node_count();
+    let mut n: u64 = 0;
+    let mut ok = true;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            n <= count,
+            count == store.nodes(),
+            all.len() == n,
+            marks.spares(store.owned()),
+            marks.grew(&m0),
+            forall|m: int| 0 <= m < n ==> #[trigger] node_right(store, labels, all[m], m),
+            apart(store, all),
+            held_in(store, all, *marks),
+            sides.wf(),
+            forall|d: Direction| #[trigger] sides.side(d) == half(store, labels, all, d),
+            sides.marks_of().len() == n,
+            forall|k: int| 0 <= k < n ==> #[trigger] sides.marks_of()[k] == mark_of(store, k),
+            labeled(labels, all),
+        decreases count - n,
+    ))]
+    while n < count {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *marks;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost had = sides;
+        }
+        let Some(heads) = buckets_checked(store, labels, marks, &mut sides, n) else {
+            ok = false;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                marks.lemma_grown(&before, &m0);
+            }
+            break;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            marks.lemma_grown(&before, &m0);
+            lemma_apart_push(store, labels, all, heads@, before, *marks);
+            lemma_node_push(store, labels, all, heads@, (had, sides));
+            all = all.push(heads@);
+        }
+        n += 1;
+    }
+    let mut found = None;
+    if ok {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost had = sides;
+        }
+        found = sides.agree();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if found is Some {
+                assert forall|m: int| 0 <= m < all.len() implies #[trigger] node_ok(store, labels, all, m) by {
+                    lemma_node_ok(store, labels, all, m);
+                }
+                lemma_agreed(store, labels, all, had);
+                lemma_marked(store, had.marks_of(), store.nodes(), NodeState::Deleting);
+                lemma_marked(store, had.marks_of(), store.nodes(), NodeState::Deleted);
+            }
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(|= Ghost(all));
+    found
+}

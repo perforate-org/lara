@@ -89,7 +89,7 @@ proof fn lemma_row_swap(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, 
 }
 
 /// Rows of equal terms are equal.
-proof fn lemma_row_same(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, n: int, k: int)
+pub(super) proof fn lemma_row_same(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, int) -> Multiset<Edge>, n: int, k: int)
     requires
         forall|j: int| 0 <= j < k ==> #[trigger] f(n, j) == g(n, j),
     ensures
@@ -2686,7 +2686,7 @@ pub(super) open spec fn carried<M: Memory>(after: &Store<M>, before: &Store<M>, 
 }
 
 /// A tidy node's place `j` is one a head sits at.
-proof fn lemma_sits<M: Memory>(store: &Store<M>, labels: &Labels, hn: Seq<Head>, n: int, j: int)
+pub(super) proof fn lemma_sits<M: Memory>(store: &Store<M>, labels: &Labels, hn: Seq<Head>, n: int, j: int)
     requires
         store.wf(),
         tidy(store, labels, n, hn),
@@ -3234,7 +3234,7 @@ proof fn lemma_row_put(f: spec_fn(int, int) -> Multiset<Edge>, g: spec_fn(int, i
 }
 
 /// Rows of the same lengths sum the same.
-proof fn lemma_rows_lens(f: spec_fn(int, int) -> Multiset<Edge>, a: spec_fn(int) -> int, b: spec_fn(int) -> int, k: int)
+pub(super) proof fn lemma_rows_lens(f: spec_fn(int, int) -> Multiset<Edge>, a: spec_fn(int) -> int, b: spec_fn(int) -> int, k: int)
     requires
         forall|m: int| 0 <= m < k ==> #[trigger] a(m) == b(m),
     ensures

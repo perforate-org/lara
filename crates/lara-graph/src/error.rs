@@ -116,6 +116,10 @@ pub enum OpenError {
     NotAGraph,
     /// The header's fields contradict each other or the memory's size.
     Corrupt,
+    /// [`crate::Graph::open_checked`] found the graph's bytes past the header inconsistent: a
+    /// record, bucket, label list or index that is not right, two parts that share bytes, or an
+    /// edge held at one end and not the other.
+    Damaged,
     /// The memory holds a graph of another layout version, the one given.
     UnsupportedVersion(u8),
     /// [`crate::Graph::init`] found the memory empty and could not format it.
@@ -127,6 +131,7 @@ impl fmt::Display for OpenError {
         match self {
             Self::NotAGraph => f.write_str("the memory does not hold a graph"),
             Self::Corrupt => f.write_str("the graph's header is corrupt"),
+            Self::Damaged => f.write_str("the graph's bytes are inconsistent"),
             Self::UnsupportedVersion(version) => {
                 write!(
                     f,

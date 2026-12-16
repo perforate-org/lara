@@ -17,7 +17,15 @@ use vstd::resource::Loc;
 use vstd::resource::map::GhostSubmap;
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, range};
+use super::Store;
+#[cfg(verus_keep_ghost)]
+use super::bytes::owned;
+#[cfg(verus_keep_ghost)]
+use super::memory::Memory;
+#[cfg(verus_keep_ghost)]
+use super::span::{Span, bytes_of, range};
+#[cfg(verus_keep_ghost)]
+use super::{same_but_owned, shrunk};
 
 /// Bytes per bit: every extent the store hands out starts and ends at a multiple of it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -27,10 +35,16 @@ pub(crate) const UNIT: u64 = 16;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const WORD_BYTES: u64 = 1024;
 
+/// A bit for each unit of a memory, set once the unit is taken.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Marks {
+    words: Vec<u64>,
+}
+
 /// The bits of the units taken, and the piece of the memory no token covers yet.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Claims {
-    words: Vec<u64>,
+    marks: Marks,
     #[cfg(verus_keep_ghost)]
     rest: Tracked<GhostSubmap<nat, u8>>,
 }
@@ -110,15 +124,95 @@ proof fn lemma_units(start: nat, len: nat, a: nat)
         requires start % 16 == 0, len % 16 == 0;
 }
 
-impl Claims {
-    /// Whether unit `u` is taken.
+impl Marks {
+    /// Whether unit `u` is taken: none past the memory is.
     pub(crate) closed spec fn taken(&self, u: int) -> bool {
-        bit(self.words@[u / 64], (u % 64) as u64)
+        &&& 0 <= u < self.words@.len() * 64
+        &&& bit(self.words@[u / 64], (u % 64) as u64)
     }
 
     /// The bytes covered: the memory's.
     pub(crate) closed spec fn len(&self) -> nat {
         (self.words@.len() * WORD_BYTES) as nat
+    }
+
+    /// The bytes covered are whole units.
+    pub(crate) proof fn lemma_len(&self)
+        ensures
+            self.len() % 16 == 0,
+    {
+    }
+
+    /// Every byte of the memory whose unit is not taken is in `map`.
+    pub(crate) open spec fn spares(&self, map: Map<nat, u8>) -> bool {
+        forall|a: nat| a < self.len() && !#[trigger] self.taken(a as int / 16) ==> map.dom().contains(a)
+    }
+
+    /// Units stay taken.
+    pub(crate) open spec fn grew(&self, before: &Marks) -> bool {
+        &&& self.len() == before.len()
+        &&& forall|u: int| 0 <= u < before.len() / 16 && #[trigger] before.taken(u) ==> self.taken(u)
+    }
+
+    /// Units taken before are taken still, and marks grown from grown marks grew.
+    pub(crate) proof fn lemma_grown(&self, mid: &Marks, before: &Marks)
+        requires
+            self.grew(mid),
+            mid.grew(before),
+        ensures
+            self.grew(before),
+            forall|u: int| #[trigger] mid.taken(u) ==> self.taken(u),
+            forall|u: int| #[trigger] before.taken(u) ==> self.taken(u),
+    {
+    }
+}
+
+/// What a step of a checked open leaves of `before` and `first`: the store well formed and the
+/// same but for fewer bytes of its own, each untaken unit still its own, and the marks grown.
+pub(crate) open spec fn narrowed<M: Memory>(store: &Store<M>, before: &Store<M>, marks: &Marks, first: &Marks) -> bool {
+    &&& store.wf()
+    &&& same_but_owned(store, before)
+    &&& shrunk(store, before)
+    &&& marks.spares(store.owned())
+    &&& marks.grew(first)
+}
+
+/// Steps one after another narrow as much.
+pub(crate) proof fn lemma_narrowed<M: Memory>(s2: &Store<M>, s1: &Store<M>, s0: &Store<M>, m2: &Marks, m1: &Marks, m0: &Marks)
+    requires
+        narrowed(s2, s1, m2, m1),
+        narrowed(s1, s0, m1, m0),
+    ensures
+        narrowed(s2, s0, m2, m0),
+{
+    assert forall|a: nat| #[trigger] s2.owned().dom().contains(a) implies s0.owned().dom().contains(a)
+        && s2.owned()[a] == s0.owned()[a] by {
+        assert(s1.owned().dom().contains(a));
+    }
+    assert forall|u: int| 0 <= u < m0.len() / 16 && #[trigger] m0.taken(u) implies m2.taken(u) by {
+        assert(m1.taken(u));
+    }
+}
+
+/// A store and marks narrow themselves.
+pub(crate) proof fn lemma_narrowed_same<M: Memory>(store: &Store<M>, marks: &Marks)
+    requires
+        store.wf(),
+        marks.spares(store.owned()),
+    ensures
+        narrowed(store, store, marks, marks),
+{
+}
+
+impl Claims {
+    /// Whether unit `u` is taken.
+    pub(crate) closed spec fn taken(&self, u: int) -> bool {
+        self.marks.taken(u)
+    }
+
+    /// The bytes covered: the memory's.
+    pub(crate) closed spec fn len(&self) -> nat {
+        self.marks.len()
     }
 
     /// The authority the tokens are pieces of.
@@ -143,19 +237,16 @@ impl Claims {
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-impl Claims {
-    /// Nothing taken of a memory of `len` bytes, whose token is `whole`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(whole): Tracked<Span>
+impl Marks {
+    /// Nothing taken of a memory of `len` bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
-            whole.start() == 0,
-            whole.bytes().len() == len,
             len % WORD_BYTES == 0,
         ensures
-            r.wf(),
-            r.id() == whole.id(),
             r.len() == len,
+            forall|u: int| 0 <= u < len / 16 ==> !#[trigger] r.taken(u),
     ))]
-    pub(crate) fn new(len: u64) -> Self {
+    fn new(len: u64) -> Self {
         let count = len / WORD_BYTES;
         let mut words: Vec<u64> = Vec::new();
         let mut i: u64 = 0;
@@ -170,6 +261,85 @@ impl Claims {
             words.push(0);
             i += 1;
         }
+        let r = Self { words };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_words();
+            assert forall|u: int| 0 <= u < len / 16 implies !#[trigger] r.taken(u) by {
+                assert(u / 64 < count) by (nonlinear_arith) requires 0 <= u < len / 16, len == count * 1024;
+                assert(u % 64 < 64);
+                assert(r.words@[u / 64] == 0);
+            }
+        }
+        r
+    }
+
+    /// Takes the `len` bytes at `offset` unless they are not whole units of the memory or some
+    /// are taken already: then nothing is taken. No bytes are always free to take.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(map): Ghost<Map<nat, u8>>
+        requires
+            old(self).spares(map),
+        ensures
+            final(self).len() == old(self).len(),
+            final(self).spares(map),
+            r ==> owned(map, offset as int, len as int),
+            !r || len == 0 ==> *final(self) == *old(self),
+            r && len > 0 ==> {
+                &&& offset % 16 == 0
+                &&& len % 16 == 0
+                &&& offset + len <= old(self).len()
+                &&& forall|u: int| offset / 16 <= u < (offset + len) / 16 ==> !#[trigger] old(self).taken(u)
+                &&& forall|u: int| 0 <= u < old(self).len() / 16 ==>
+                    #[trigger] final(self).taken(u) == (old(self).taken(u) || offset / 16 <= u < (offset + len) / 16)
+            },
+    ))]
+    #[expect(clippy::as_conversions, reason = "a vector's length fits a u64")]
+    pub(crate) fn mark(&mut self, offset: u64, len: u64) -> bool {
+        let units = Self::units(self.words.len() as u64, offset, len);
+        match units {
+            Some((first, last)) => {
+                if self.free(first, last) {
+                    #[cfg(verus_keep_ghost)]
+                    proof_decl! {
+                        let ghost before = *self;
+                    }
+                    self.take(first, last);
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        assert forall|a: nat| offset <= a < offset + len implies #[trigger] map.dom().contains(a) by {
+                            lemma_units(offset as nat, len as nat, a);
+                            assert(!before.taken(a as int / 16));
+                        }
+                        assert forall|a: nat| a < self.len() && !#[trigger] self.taken(a as int / 16) implies map.dom().contains(a) by {
+                            assert(a / 16 < self.words@.len() * 64) by (nonlinear_arith)
+                                requires a < self.words@.len() * 1024;
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            None => len == 0,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Claims {
+    /// Nothing taken of a memory of `len` bytes, whose token is `whole`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(whole): Tracked<Span>
+        requires
+            whole.start() == 0,
+            whole.bytes().len() == len,
+            len % WORD_BYTES == 0,
+        ensures
+            r.wf(),
+            r.id() == whole.id(),
+            r.len() == len,
+    ))]
+    pub(crate) fn new(len: u64) -> Self {
+        let marks = Marks::new(len);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked (Ghost(_start), Ghost(_len), map) = whole.into_parts();
@@ -177,18 +347,15 @@ impl Claims {
         #[cfg(verus_keep_ghost_body)]
         proof_with! {rest: Tracked(map)}
         let r = Self {
-            words,
+            marks,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             rest: erased!(Tracked),
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            lemma_words();
             assert forall|a: nat| #[trigger] r.rest@@.dom().contains(a) <==> (a < r.len() && !r.taken(a as int / 16)) by {
                 if a < r.len() {
-                    assert(a / 16 / 64 < count) by (nonlinear_arith) requires a < count * 1024;
-                    assert((a / 16) % 64 < 64);
-                    assert(r.words@[a as int / 16 / 64] == 0);
+                    assert(a / 16 < len / 16) by (nonlinear_arith) requires a < len, len % 1024 == 0;
                 }
             }
         }
@@ -214,13 +381,7 @@ impl Claims {
                 }
             },
     ))]
-    #[expect(clippy::as_conversions, reason = "a vector's length fits a u64")]
     pub(crate) fn claim(&mut self, offset: u64, len: u64) -> bool {
-        let units = Self::units(self.words.len() as u64, offset, len);
-        let free = match units {
-            Some((first, last)) => self.free(first, last),
-            None => len == 0,
-        };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked nothing = self.rest.borrow().empty();
@@ -228,35 +389,42 @@ impl Claims {
             let tracked mut span = Span::of(nothing, offset as nat, 0);
             let ghost before = *self;
         }
-        if let (Some((first, last)), true) = (units, free) {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.rest@@));
+        let free = self.marks.mark(offset, len);
+        if free && len > 0 {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let s = range(offset as nat, len as nat);
                 assert forall|a: nat| s.contains(a) implies #[trigger] self.rest@@.dom().contains(a) by {
                     lemma_units(offset as nat, len as nat, a);
+                    assert(!before.taken(a as int / 16));
                 }
                 let tracked piece = self.rest.borrow_mut().split(s);
                 span = Span::of(piece, offset as nat, len as nat);
-            }
-            self.take(first, last);
-            #[cfg(verus_keep_ghost)]
-            proof! {
                 assert forall|a: nat| #[trigger] self.rest@@.dom().contains(a) <==> (a < self.len() && !self.taken(a as int / 16)) by {
                     lemma_units(offset as nat, len as nat, a);
                     assert(before.rest@@.dom().contains(a) <==> (a < before.len() && !before.taken(a as int / 16)));
                     if a < self.len() {
-                        assert(a / 16 < self.words@.len() * 64) by (nonlinear_arith)
-                            requires a < self.words@.len() * 1024;
-                        assert(self.taken(a as int / 16) == (before.taken(a as int / 16) || first <= a / 16 < last));
+                        assert(a / 16 < self.len() / 16) by (nonlinear_arith)
+                            requires a < self.len(), self.len() % 16 == 0;
                     }
                 }
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|u: int| 0 <= u < before.len() / 16 && #[trigger] before.taken(u) implies self.taken(u) by {
             }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(span));
         free
     }
+}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Marks {
     /// The units `[first, last)` of the `len` bytes at `offset`, if they are whole units within
     /// a memory of `words` words of bits, and at least one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -362,7 +530,6 @@ impl Claims {
             old(self).words@.len() <= usize::MAX,
         ensures
             final(self).words@.len() == old(self).words@.len(),
-            final(self).rest == old(self).rest,
             forall|u: int| 0 <= u < final(self).words@.len() * 64 ==>
                 #[trigger] final(self).taken(u) == (old(self).taken(u) || first <= u < last),
     ))]
@@ -383,7 +550,6 @@ impl Claims {
                 last <= self.words@.len() * 64,
                 self.words@.len() == old(self).words@.len(),
                 old(self).words@.len() <= usize::MAX,
-                self.rest == old(self).rest,
                 forall|v: int| 0 <= v < self.words@.len() * 64 ==>
                     #[trigger] self.taken(v) == (old(self).taken(v) || first <= v < u),
             decreases last - u,
@@ -440,29 +606,28 @@ impl Claims {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Claims {
-    /// Gives up the claims, returning the bytes no token covers: once every structure has
-    /// claimed what it owns, what the graph owns.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with -> rest: Tracked<GhostSubmap<nat, u8>>
+    /// Gives up the claims, returning the bytes no token covers, once every structure has
+    /// claimed what it owns what the graph owns, and the units taken.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> rest: Tracked<GhostSubmap<nat, u8>>
+        requires
+            self.wf(),
         ensures
             rest@.id() == self.id(),
+            r.len() == self.len(),
+            forall|u: int| #[trigger] r.taken(u) == self.taken(u),
+            forall|a: nat| #[trigger] rest@@.dom().contains(a) <==> (a < r.len() && !r.taken(a as int / 16)),
     ))]
-    #[cfg_attr(
-        not(verus_keep_ghost),
-        expect(
-            clippy::unused_self,
-            reason = "it gives up the claims; the rest is ghost"
-        )
-    )]
-    pub(crate) fn into_rest(self) {
+    pub(crate) fn into_marks(self) -> Marks {
         #[cfg(verus_keep_ghost)]
-        let Self { rest, .. } = self;
+        let Self { marks, rest } = self;
+        #[cfg(not(verus_keep_ghost))]
+        let Self { marks } = self;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked rest = rest.get();
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(rest));
-        #[cfg(verus_keep_ghost)]
-        {}
+        marks
     }
 }

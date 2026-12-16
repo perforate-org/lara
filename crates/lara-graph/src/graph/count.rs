@@ -398,6 +398,35 @@ impl Tally {
         (tally, Mark::Clean)
     }
 
+    /// The tally and mark of the counts a memory's header keeps, `fields` and `nodes` as
+    /// [`Self::stored`] gives them, when they are the counts the graph's nodes and buckets were
+    /// found to hold, `found`: unless the header marks them stale.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(t) ==> t.0.holds(found.0.0 as nat, found.0.1 as nat, found.0.2 as nat)
+                && t.0.counts((found.1.0 as nat, found.1.1 as nat)),
+    ))]
+    pub(crate) fn checked(
+        fields: (u64, u64, u64, u64),
+        nodes: (u64, u64),
+        found: ((u64, u64, u64), (u64, u64)),
+    ) -> Option<(Self, Mark)> {
+        let (edges, census) = found;
+        let counted = fields.0 == edges.0 && fields.1 == edges.1 && fields.2 == edges.2;
+        let censused = nodes.0 == census.0 && nodes.1 == census.1;
+        if fields.3 == 0 && !(counted && censused) {
+            None
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(
+                Ghost((edges.0 as nat, edges.1 as nat, edges.2 as nat)),
+                Ghost((census.0 as nat, census.1 as nat))
+            );
+            let read = Self::read(fields, nodes);
+            Some(read)
+        }
+    }
+
     /// The tally once a node leaves state `from` for state `to`; unknown should a count pass a
     /// `u64`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(were): Ghost<(nat, nat)>

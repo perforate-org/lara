@@ -1,0 +1,379 @@
+//! Checking a node's record and its heads, for an open that takes nothing on trust.
+
+use super::extent::rank;
+use super::packed::{List, checked_list};
+use super::tree::{TREE, checked_tree};
+#[cfg(verus_keep_ghost)]
+use super::tree::{leaf_count, lemma_start};
+#[cfg(verus_keep_ghost)]
+use super::*;
+use super::{HINTS, LIST, Record};
+use crate::bucket::Head;
+use crate::labels::Labels;
+use crate::store::le;
+use crate::store::memory::Memory;
+use crate::store::{Marks, Store};
+use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+/// Where a right record's heads are: in a packed list, or not.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+enum Laid {
+    /// In the packed list.
+    Packed(List),
+    /// In the record or a tree.
+    Unpacked,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Record {
+    /// The node's heads, if its record names a list or tree the graph owns apart from all
+    /// taken before in `marks`, which takes it, and heads there laid out for their labels'
+    /// widths, rising by key, as the list's hints or the tree's directory name them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.read_from(store),
+            old(marks).spares(store.owned()),
+        ensures
+            final(marks).spares(store.owned()),
+            final(marks).grew(old(marks)),
+            r matches Some(heads) ==> {
+                &&& tidy(store, labels, self.node_of(), heads@)
+                &&& forall|a: int| #[trigger] in_list(store.owned(), store.record_bytes(self.node_of()), a)
+                    ==> !old(marks).taken(a / 16) && final(marks).taken(a / 16)
+            },
+    ))]
+    pub(crate) fn checked<M: Memory>(
+        &self,
+        store: &Store<M>,
+        labels: &Labels,
+        marks: &mut Marks,
+    ) -> Option<Vec<Head>> {
+        let list = self.checked_lists(store, marks)?;
+        let heads = self.checked_heads(store, labels)?;
+        let tree = self.shape() == LIST && self.bytes[2] == TREE;
+        if tree {
+            self.checked_ranks(store, &heads)?;
+        }
+        if let Laid::Packed(listed) = list {
+            self.checked_hints(store, listed, &heads)?;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_read(store);
+            lemma_tidy(store, labels, self.node_of(), heads@);
+        }
+        Some(heads)
+    }
+
+    /// Takes the list or tree the record names in `marks`, if it is right: the packed list, if
+    /// that is what it names.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.read_from(store),
+            old(marks).spares(store.owned()),
+        ensures
+            final(marks).spares(store.owned()),
+            final(marks).grew(old(marks)),
+            r matches Some(list) ==> {
+                &&& self.lists_owned(store)
+                &&& list_ok(store, store.record_bytes(self.node_of()))
+                &&& forall|a: int| #[trigger] in_list(store.owned(), store.record_bytes(self.node_of()), a)
+                    ==> !old(marks).taken(a / 16) && final(marks).taken(a / 16)
+                &&& (list matches Laid::Packed(l) ==> {
+                    &&& is_packed(self.bytes@)
+                    &&& list_ext(store.owned(), self.bytes@) == l.ext(store)
+                    &&& len_of(self.bytes@) == l.count as int
+                    &&& l.right(store)
+                    &&& forall|j: int| 0 <= j < l.count ==> #[trigger] hint_in(self.bytes@, list_ext(store.owned(), self.bytes@), len_of(self.bytes@), j) == l.hint_of(store, j)
+                })
+                &&& (list is Unpacked ==> !is_packed(self.bytes@))
+            },
+    ))]
+    fn checked_lists<M: Memory>(&self, store: &Store<M>, marks: &mut Marks) -> Option<Laid> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_read(store);
+        }
+        let shape = self.shape();
+        if shape != LIST {
+            return Some(Laid::Unpacked);
+        }
+        if self.bytes[2] == TREE {
+            let n = checked_tree(store, marks, self.dir(), self.leaves())?;
+            if n != self.total() {
+                return None;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let rb = store.record_bytes(self.node_of());
+                assert(is_tree(rb));
+                assert(dir_of(store.owned(), rb) == dir_bytes(store.owned(), base_of(rb)));
+                assert(list_ok(store, rb));
+                assert(list_ok(store, self.bytes@));
+                assert forall|a: int| #[trigger] in_list(store.owned(), rb, a)
+                    implies !old(marks).taken(a / 16) && marks.taken(a / 16) by {
+                    assert(in_tree(store.owned(), base_of(rb), leaves_of(rb), a));
+                }
+            }
+            return Some(Laid::Unpacked);
+        }
+        let listed = checked_list(store, marks, &self.bytes)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_named_ok(store, listed, self.bytes@, self.at);
+            let (base, size) = (listed.base as int, size_of(listed.class.id()) as int);
+            assert forall|a: int| #[trigger] in_list(store.owned(), self.bytes@, a)
+                implies base / 16 <= a / 16 < (base + size) / 16 by {
+                assert(base / 16 <= a / 16 < (base + size) / 16) by (nonlinear_arith)
+                    requires base <= a < base + size, base % 16 == 0, size % 16 == 0;
+            }
+            let rb = store.record_bytes(self.node_of());
+            assert(list_ok(store, rb));
+            assert(self.lists_owned(store));
+            assert forall|a: int| #[trigger] in_list(store.owned(), rb, a)
+                implies !old(marks).taken(a / 16) && marks.taken(a / 16) by {
+                assert(in_list(store.owned(), self.bytes@, a));
+                assert(base / 16 <= a / 16 < (base + size) / 16);
+                let len = old(marks).len() as int;
+                assert((base + size) / 16 <= len / 16) by (nonlinear_arith)
+                    requires base + size <= len;
+            }
+        }
+        Some(Laid::Packed(listed))
+    }
+
+    /// The heads at the record's places, if each is laid out for its label's width and they
+    /// rise by key.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.read_from(store),
+            self.lists_owned(store),
+        ensures
+            r matches Some(heads) ==> {
+                &&& heads@.len() == places(store, self.node_of()).len()
+                &&& forall|j: int| 0 <= j < heads@.len() ==> #[trigger] entry_ok(store, labels, self.node_of(), heads@, j)
+                &&& ordered(heads@)
+                &&& is_tree(self.bytes@) ==> heads@.len() == total_of(self.bytes@)
+                &&& is_packed(self.bytes@) ==> heads@.len() == len_of(self.bytes@)
+            },
+    ))]
+    fn checked_heads<M: Memory>(&self, store: &Store<M>, labels: &Labels) -> Option<Vec<Head>> {
+        let count = self.len();
+        let mut heads: Vec<Head> = Vec::new();
+        let mut i: u32 = 0;
+        let mut last: u32 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                store.wf(),
+                self.read_from(store),
+                self.lists_owned(store),
+                i <= count,
+                count as int == self.count(),
+                heads@.len() == i,
+                forall|j: int| 0 <= j < i ==> #[trigger] entry_ok(store, labels, self.node_of(), heads@, j),
+                ordered(heads@),
+                i > 0 ==> last as int == rank_of(heads@[i - 1].spec_key()),
+            decreases count - i,
+        ))]
+        while i < count {
+            let b = self.nth(store, i)?;
+            let key = b.key();
+            let width = labels.width(key.label());
+            if !b.laid(width) {
+                return None;
+            }
+            let r = rank(key);
+            if i > 0 && r <= last {
+                return None;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost before = heads@;
+            }
+            heads.push(b.head());
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let node = self.node_of();
+                assert(heads@ == before.push(b.head_of()));
+                assert forall|j: int| 0 <= j <= i implies #[trigger] entry_ok(store, labels, node, heads@, j) by {
+                    if j < i {
+                        assert(heads@[j] == before[j]);
+                        assert(entry_ok(store, labels, node, before, j));
+                    } else {
+                        assert(heads@[j] == b.head_of());
+                        assert(places(store, node)[j] == b.place_of());
+                    }
+                }
+                assert forall|x: int, y: int| 0 <= x < y < heads@.len()
+                    implies #[trigger] rank_of(heads@[x].spec_key()) < #[trigger] rank_of(heads@[y].spec_key()) by {
+                    if y < i {
+                        assert(heads@[x] == before[x] && heads@[y] == before[y]);
+                    } else if x < i - 1 {
+                        assert(heads@[x] == before[x] && heads@[i - 1] == before[i - 1]);
+                        assert(rank_of(before[x].spec_key()) < rank_of(before[i - 1].spec_key()));
+                    }
+                }
+            }
+            last = r;
+            i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_read(store);
+            let rb = store.record_bytes(self.node_of());
+            if is_tree(rb) {
+                lemma_start(dir_of(store.owned(), rb), leaves_of(rb), leaves_of(rb));
+            }
+        }
+        Some(heads)
+    }
+
+    /// Whether the tree's directory names the rank of each leaf's first head.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.read_from(store),
+            is_tree(self.bytes@),
+            list_ok(store, store.record_bytes(self.node_of())),
+            heads@.len() == total_of(self.bytes@),
+        ensures
+            r is Some ==> ranks_named(store, self.node_of(), heads@),
+    ))]
+    #[expect(clippy::as_conversions, reason = "a leaf's count, a byte, widens")]
+    fn checked_ranks<M: Memory>(&self, store: &Store<M>, heads: &[Head]) -> Option<()> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_read(store);
+        }
+        let dir = self.dir();
+        let leaves = self.leaves();
+        let mut k: u16 = 0;
+        let mut s: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                store.wf(),
+                k <= leaves,
+                dir as int == base_of(self.bytes@),
+                leaves as int == leaves_of(self.bytes@),
+                dir_ok(store, dir as int, leaves as int),
+                s as int == start(dir_bytes(store.owned(), dir as int), k as int),
+                forall|q: int| 0 <= q < k ==> #[trigger] leaf_rank(dir_bytes(store.owned(), dir as int), q)
+                    == rank_of(heads@[start(dir_bytes(store.owned(), dir as int), q)].spec_key()),
+            decreases leaves - k,
+        ))]
+        while k < leaves {
+            let mut w = [0u8; 4];
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let d = dir_bytes(store.owned(), dir as int);
+                lemma_start(d, k as int, k as int + 1);
+            }
+            store.read(dir + 8 * u64::from(k), &mut w);
+            let word = le::u32_at(&w, 0);
+            let h = heads.get(s)?;
+            if word & 0xFF_FFFF != rank(h.key()) {
+                return None;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let d = dir_bytes(store.owned(), dir as int);
+                assert(w@ =~= window(d, 8 * k as int, 4));
+                assert(window(w@, 0, 4) =~= w@);
+                assert((word & 0xFF_FFFF) as int == leaf_rank(d, k as int));
+                assert((word >> 24) as int == leaf_count(d, k as int));
+            }
+            s = s.checked_add((word >> 24) as usize)?;
+            k += 1;
+        }
+        Some(())
+    }
+
+    /// Whether the packed list's hints are those of the heads' ranks.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.read_from(store),
+            is_packed(self.bytes@),
+            list_ext(store.owned(), self.bytes@) == listed.ext(store),
+            len_of(self.bytes@) == listed.count as int,
+            listed.right(store),
+            forall|j: int| 0 <= j < listed.count ==> #[trigger] hint_in(self.bytes@, list_ext(store.owned(), self.bytes@), len_of(self.bytes@), j) == listed.hint_of(store, j),
+            heads@.len() == listed.count as int,
+        ensures
+            r is Some ==> ranks_named(store, self.node_of(), heads@),
+    ))]
+    #[expect(clippy::as_conversions, reason = "a rank's and a hint word's low byte")]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        expect(clippy::unused_self, reason = "only the proofs read the record")
+    )]
+    fn checked_hints<M: Memory>(
+        &self,
+        store: &Store<M>,
+        listed: List,
+        heads: &[Head],
+    ) -> Option<()> {
+        let count = usize::from(listed.count);
+        let mut j: usize = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                store.wf(),
+                j <= count,
+                count == heads@.len(),
+                count == listed.count as int,
+                listed.right(store),
+                forall|q: int| 0 <= q < j ==> #[trigger] listed.hint_of(store, q) == hint_of(heads@[q].spec_key()),
+            decreases count - j,
+        ))]
+        while j < count {
+            let h = heads.get(j)?;
+            let r = rank(h.key());
+            let want = (r & 0xff) as u8;
+            let have = if j < HINTS {
+                ((listed.hints >> (8 * j as u64)) & 0xff) as u8
+            } else {
+                let at = count + j - HINTS;
+                if at >= usize::from(listed.used) {
+                    return None;
+                }
+                let mut one = [0u8; 1];
+                store.read(listed.base + at as u64, &mut one);
+                one[0]
+            };
+            if have != want {
+                return None;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(r & 0xff == r % 256) by (bit_vector);
+                assert(heads@[j as int] == *h);
+                assert(want == hint_of(heads@[j as int].spec_key()));
+                if j < HINTS {
+                    assert(have == listed.hint_at(j as int));
+                } else {
+                    assert(have == listed.ext(store)[count + j - HINTS]);
+                }
+                assert(listed.hint_of(store, j as int) == have);
+            }
+            j += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_read(store);
+            let rb = store.record_bytes(self.node_of());
+            assert forall|j: int| 0 <= j < len_of(rb)
+                implies #[trigger] hint_in(rb, list_ext(store.owned(), rb), len_of(rb), j) == hint_of(heads@[j].spec_key()) by {
+                assert(hint_in(self.bytes@, list_ext(store.owned(), self.bytes@), len_of(self.bytes@), j) == listed.hint_of(store, j));
+                if j < HINTS {
+                    assert(record_hint(self.bytes@, j) == record_hint(rb, j));
+                }
+            }
+        }
+        Some(())
+    }
+}
