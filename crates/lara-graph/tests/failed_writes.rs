@@ -1,9 +1,10 @@
-//! A write of an edge's value that fails changes nothing: the label's width, declared by the
-//! first value written under it, is not left declared by a value that was not written.
+//! A write of a value that fails changes nothing: the width of an edge label or a property,
+//! declared by the first value written under it, is not left declared by a value that was not
+//! written.
 
 use lara_graph::low_level::{LowLevel, LowLevelMut, Width};
 use lara_graph::memory::Memory;
-use lara_graph::{EdgeLabel, Error, Graph, NodeId};
+use lara_graph::{EdgeLabel, Error, Graph, NodeId, Property};
 
 const SCORE: EdgeLabel<u64> = EdgeLabel::new(3);
 const SCORE_AS_U32: EdgeLabel<u32> = EdgeLabel::new(3);
@@ -206,4 +207,52 @@ fn a_first_value_that_finds_no_memory_leaves_the_label_as_it_was() {
     assert!(matches!(failed, Err(Error::OutOfMemory(_))), "{failed:?}");
     assert_eq!(kind(&graph), ValueKind::Custom);
     assert_eq!(width(&graph), Width::none());
+}
+
+const LEVEL: Property<u32> = Property::new(4);
+const LEVEL_AS_U64: Property<u64> = Property::new(4);
+
+/// A first value refused for a deleted node leaves the property free for values of any type.
+#[test]
+fn a_first_property_of_a_deleted_node_declares_nothing() {
+    let mut graph = Graph::new();
+    let gone = graph.add_node().unwrap();
+    let kept = graph.add_node().unwrap();
+    graph.remove_node(gone).unwrap();
+    assert_eq!(graph.set_property(gone, LEVEL, 1), Err(Error::Deleted));
+    graph.set_property(kept, LEVEL_AS_U64, 2).unwrap();
+    assert_eq!(graph.property(kept, LEVEL_AS_U64), Ok(Some(2)));
+    assert_eq!(graph.property(kept, LEVEL), Err(Error::WrongWidth));
+}
+
+/// A first value that finds no memory leaves the property free for values of any type.
+#[test]
+fn a_first_property_that_finds_no_memory_declares_nothing() {
+    let mut graph = Graph::new_in(Capped {
+        inner: lara_graph::memory::HeapMemory::default(),
+        cap: u64::MAX,
+    })
+    .unwrap();
+    let v = graph.add_node().unwrap();
+    let mut memory = graph.into_memory();
+    memory.cap = memory.size();
+    let mut graph = Graph::open(memory).unwrap();
+    // Declare properties far apart until one finds no pages for its column.
+    let refused = (0..=u16::MAX).step_by(256).find_map(|column| {
+        let property = Property::<u32>::new(column);
+        match graph.set_property(v, property, 1) {
+            Ok(()) => None,
+            Err(error) => Some((column, error)),
+        }
+    });
+    let Some((column, error)) = refused else {
+        panic!("the memory never ran out");
+    };
+    assert!(matches!(error, Error::OutOfMemory(_)), "{error:?}");
+    let mut memory = graph.into_memory();
+    memory.cap = u64::MAX;
+    let mut graph = Graph::open(memory).unwrap();
+    let wider = Property::<u64>::new(column);
+    graph.set_property(v, wider, 2).unwrap();
+    assert_eq!(graph.property(v, wider), Ok(Some(2)));
 }

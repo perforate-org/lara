@@ -14,11 +14,10 @@ use crate::node::NodeState;
 use crate::node::columns::{Column, MAX_COLUMN_WIDTH};
 use crate::node::label::NodeLabel;
 use crate::store::memory::Memory;
-use crate::store::spell;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::convert::Infallible;
-use core::ops::{Bound, ControlFlow, RangeBounds};
+use core::ops::{ControlFlow, RangeBounds};
 
 impl<M: Memory> Graph<M> {
     /// The ids of the nodes that are not deleted, ascending, as `petgraph` names them.
@@ -77,10 +76,13 @@ impl<M: Memory> Graph<M> {
         property: Property<V>,
         value: V,
     ) -> Result<(), Error> {
-        if let Some(width) = self.undeclared(v, property)? {
-            self.declare_column_kind(property.column(), width, V::KIND)?;
+        let bytes = value.to_sortable_bytes();
+        match self.undeclared(v, property)? {
+            Some(width) => {
+                self.set_first_value(v, property.column(), (width, V::KIND), bytes.as_ref())
+            }
+            None => self.set_node_value(v, property.column(), bytes.as_ref()),
         }
-        self.set_node_value(v, property.column(), value.to_sortable_bytes().as_ref())
     }
 
     /// Takes away `v`'s value of `property`, returning it.
@@ -130,26 +132,14 @@ impl<M: Memory> Graph<M> {
         if !matches!(self.kept_as(property, width), Ok(None)) {
             return found.into_iter();
         }
-        let low = match range.start_bound() {
-            Bound::Unbounded => Some(filled::<V>(0)),
-            Bound::Included(low) => Some(low.to_sortable_bytes()),
-            Bound::Excluded(low) => after(low.to_sortable_bytes()),
-        };
-        let high = match range.end_bound() {
-            Bound::Unbounded => Some(filled::<V>(u8::MAX)),
-            Bound::Included(high) => Some(high.to_sortable_bytes()),
-            Bound::Excluded(high) => before(high.to_sortable_bytes()),
-        };
-        let (Some(low), Some(high)) = (low, high) else {
-            return found.into_iter();
-        };
-        if low.as_ref() > high.as_ref() {
-            return found.into_iter();
-        }
-        let _ = self.visit_node_values_in(
+        let low = range.start_bound().map(Value::to_sortable_bytes);
+        let high = range.end_bound().map(Value::to_sortable_bytes);
+        let _ = self.visit_node_values_within(
             property.column(),
-            None,
-            (low.as_ref(), high.as_ref()),
+            (
+                low.as_ref().map(AsRef::as_ref),
+                high.as_ref().map(AsRef::as_ref),
+            ),
             |v, bytes| {
                 let mut kept = V::Bytes::default();
                 kept.as_mut().copy_from_slice(bytes);
@@ -255,21 +245,4 @@ fn sortable_width<V: Value>() -> Result<u8, Error> {
         .ok()
         .filter(|width| (1..=MAX_COLUMN_WIDTH).contains(width))
         .ok_or(Error::WrongWidth)
-}
-
-/// `V`'s bytes, each `byte`: the least or the greatest value.
-fn filled<V: Value>(byte: u8) -> V::Bytes {
-    let mut bytes = V::Bytes::default();
-    bytes.as_mut().fill(byte);
-    bytes
-}
-
-/// The bytes just after `bytes`, as big-endian numbers; none after the greatest.
-fn after<B: AsMut<[u8]>>(mut bytes: B) -> Option<B> {
-    spell::step(bytes.as_mut(), spell::Way::Up).then_some(bytes)
-}
-
-/// The bytes just before `bytes`, as big-endian numbers; none before the least.
-fn before<B: AsMut<[u8]>>(mut bytes: B) -> Option<B> {
-    spell::step(bytes.as_mut(), spell::Way::Down).then_some(bytes)
 }

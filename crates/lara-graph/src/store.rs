@@ -642,6 +642,7 @@ impl<M: Memory> Store<M> {
         ensures
             final(self).wf(),
             r is Ok ==> final(self).spare() >= count,
+            old(self).spare() >= count ==> r is Ok,
             final(self).spare() >= old(self).spare(),
             final(self).id() == old(self).id(),
             final(self).owned() == old(self).owned(),
@@ -880,6 +881,7 @@ impl<M: Memory> Store<M> {
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
             r >= PAGE,
             r % 16 == 0,
+            r + size_of(class.id()) <= MAX_PAGES * PAGE,
             class.id() == SLAB_CLASSES ==> r % PAGE == 0,
             extent@.id() == old(self).id(),
             extent@.start() == r,
@@ -900,6 +902,9 @@ impl<M: Memory> Store<M> {
             assert forall|f: int| field::NODES <= f < field::NODE_ROOTS + nodes::ROOTS implies #[trigger] self.header.value(f)
                 == before.value(f) by {}
             self.nodes.lemma_keeps(&before, &self.header);
+            class.lemma_valid();
+            self.bytes.within(&extent);
+            self.pages.lemma_backed(&self.header, &self.bytes);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(|= Tracked(extent));

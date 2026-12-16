@@ -17,16 +17,39 @@ use crate::graph::model::mark_of;
 use crate::node::NodeState;
 use crate::node::columns::{Column, MAX_COLUMN_WIDTH, number};
 #[cfg(verus_keep_ghost)]
-use crate::node::postings::{aside_kept, visited};
+use crate::node::postings::{aside_kept, lemma_none, visited};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::be;
-use core::ops::ControlFlow;
+use core::ops::{Bound, ControlFlow};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// Whether `range` holds `v`, both compared as big-endian numbers.
+pub(crate) open spec fn holds_value(range: (Bound<&[u8]>, Bound<&[u8]>), v: Seq<u8>) -> bool {
+    &&& match range.0 {
+        Bound::Included(end) => be(end@) <= be(v),
+        Bound::Excluded(end) => be(end@) < be(v),
+        Bound::Unbounded => true,
+    }
+    &&& match range.1 {
+        Bound::Included(end) => be(v) <= be(end@),
+        Bound::Excluded(end) => be(v) < be(end@),
+        Bound::Unbounded => true,
+    }
+}
+
+/// Whether `end` is open or `width` bytes wide.
+pub(crate) open spec fn fits(end: Bound<&[u8]>, width: int) -> bool {
+    match end {
+        Bound::Included(e) => e@.len() == width,
+        Bound::Excluded(e) => e@.len() == width,
+        Bound::Unbounded => true,
+    }
+}
 
 impl<M: Memory> Graph<M> {
     /// The width of `column`'s values, or 0 while it is undeclared.
@@ -37,6 +60,21 @@ impl<M: Memory> Graph<M> {
     /// Node `v`'s value in `column`, if it has one.
     pub closed spec fn value_of(&self, v: NodeId, column: Column) -> Option<Seq<u8>> {
         if v.number() < 0x1_0000_0000 { self.columns.value(column.number() as int, v.number() as int) } else { None }
+    }
+
+    /// A node's value in `column`, if it has one, is as wide as the column, and spells no
+    /// number past a `u128`.
+    proof fn lemma_values_narrow(&self, column: Column, n: int)
+        requires
+            self.inv(),
+            0 <= n < 0x1_0000_0000,
+        ensures
+            self.value_of(NodeId::numbered(n as u32), column) matches Some(v)
+                ==> v.len() == self.column_width_of(column) && be(v) <= u128::MAX,
+    {
+        self.lemma_columns_held();
+        NodeId::lemma_number(n as u32);
+        self.columns.lemma_wide(&self.store, column.number() as int, n);
     }
 
     /// The graph is `before` but for its columns: the same nodes, edges and labels.
@@ -356,6 +394,98 @@ impl<M: Memory> Graph<M> {
         set
     }
 
+    /// Declares `column`, which has no width yet, as `shape`, its width and kind, and gives `v`
+    /// the value `value` in it: both or neither. The pages both need are made sure of first, so
+    /// that nothing after the declaration can fail.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] for a width of 0 or past [`MAX_COLUMN_WIDTH`] or a `value` not as
+    /// wide, [`Error::ColumnWidthConflict`] when `column` is declared already,
+    /// [`Error::UnknownNode`], [`Error::Deleted`] when `v` is deleted, [`Error::OutOfMemory`] or
+    /// [`Error::AddressSpaceExhausted`] when there is no room. Nothing changes then: `column`
+    /// stays undeclared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).same_but_columns(old(self)),
+            forall|c: Column| c != column ==> #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
+            forall|c: Column, n: NodeId| c != column || n != v ==> #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
+            r is Ok ==> final(self).column_width_of(column) == shape.0 as u32,
+            r is Ok ==> final(self).value_of(v, column) == Some(value@),
+            r is Ok ==> old(self).state(v) != NodeState::Deleted,
+            r is Err ==> final(self).revalued(old(self), v, column),
+            r is Err ==> final(self).value_of(v, column) == old(self).value_of(v, column),
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        reason = "a slice's length; Verus has no `u64::try_from`"
+    )]
+    pub(crate) fn set_first_value(
+        &mut self,
+        v: NodeId,
+        column: Column,
+        shape: (u8, ValueKind),
+        value: &[u8],
+    ) -> Result<(), Error> {
+        let (width, kind) = shape;
+        if width == 0 || width > MAX_COLUMN_WIDTH {
+            return Err(Error::WrongWidth);
+        }
+        self.labelable(v)?;
+        let n = self.known(v)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_columns_held();
+        }
+        if self.columns.width(&self.store, column.id()) != 0 {
+            return Err(Error::ColumnWidthConflict);
+        }
+        if value.len() as u64 != u64::from(width) {
+            return Err(Error::WrongWidth);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+            self.lemma_columns_held();
+        }
+        let ensured = self.store.ensure(7);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_columns_moved(&before);
+            if ensured is Err {
+                assert forall|c: Column, m: NodeId| c != column || m != v implies #[trigger] self.value_of(m, c) == before.value_of(m, c) by {}
+            }
+        }
+        ensured?;
+        self.columns.declare(
+            &mut self.store,
+            column.id(),
+            u32::from(width),
+            u32::from(kind.tag()),
+        );
+        let set = self.columns.set(&mut self.store, column.id(), n, value);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_columns_moved(&before);
+            assert forall|c: Column| c != column implies #[trigger] self.column_width_of(c) == before.column_width_of(c) by {
+                Column::lemma_numbered(c, column);
+            }
+            assert forall|c: Column, m: NodeId| c != column || m != v implies #[trigger] self.value_of(m, c) == before.value_of(m, c) by {
+                if m.number() < 0x1_0000_0000 {
+                    if c == column {
+                        NodeId::lemma_numbered(m, v);
+                    } else {
+                        Column::lemma_numbered(c, column);
+                    }
+                }
+            }
+        }
+        set
+    }
+
     /// Takes away `v`'s value in `column`; whether it had one.
     ///
     /// # Errors
@@ -577,6 +707,99 @@ impl<M: Memory> Graph<M> {
                 == Some(values@[i]) by {
                 NodeId::lemma_number(log@[i]);
                 assert(from <= log@[i] < 0x1_0000_0000);
+            }
+        }
+        Ok(r)
+    }
+
+    /// As [`Self::visit_node_values_in`], from the first node, for the values `range` holds,
+    /// compared as there: each end is as wide as the column, kept or passed, or open.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UndeclaredColumn`], or [`Error::WrongWidth`] when an end is not as wide as the
+    /// column.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>, Tracked(values): Tracked<&mut Ghost<Seq<Seq<u8>>>>
+        requires
+            self.inv(),
+            old(log)@.len() == 0,
+            old(values)@.len() == 0,
+            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+        ensures
+            r matches Ok(stop) ==> visited(final(log)@, |n: int| n < 0x1_0000_0000
+                && match self.value_of(NodeId::numbered(n as u32), column) {
+                    Some(v) => holds_value(range, v),
+                    None => false,
+                },
+                0, 0x1_0000_0000, stop is Some),
+            r is Ok ==> final(values)@.len() == final(log)@.len() && forall|i: int| 0 <= i < final(log)@.len()
+                ==> #[trigger] self.value_of(NodeId::numbered(final(log)@[i]), column) == Some(final(values)@[i]),
+            r == Err::<Option<B>, Error>(Error::UndeclaredColumn) <==> self.column_width_of(column) == 0,
+            r == Err::<Option<B>, Error>(Error::WrongWidth) <==> self.column_width_of(column) != 0
+                && !(fits(range.0, self.column_width_of(column) as int) && fits(range.1, self.column_width_of(column) as int)),
+    ))]
+    pub(crate) fn visit_node_values_within<B>(
+        &self,
+        column: Column,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+        mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Result<Option<B>, Error> {
+        let Some(width) = self.column_width(column) else {
+            return Err(Error::UndeclaredColumn);
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            self.lemma_columns_held();
+            self.columns.lemma_narrow(&self.store, column.number() as int);
+            let ghost c = column.number() as int;
+            let ghost marked = |n: int| n < 0x1_0000_0000
+                && match self.value_of(NodeId::numbered(n as u32), column) {
+                    Some(v) => holds_value(range, v),
+                    None => false,
+                };
+        }
+        let wide = usize::from(width);
+        let low = match range.0 {
+            Bound::Included(end) if end.len() == wide => Some(number(end)),
+            Bound::Excluded(end) if end.len() == wide => number(end).checked_add(1),
+            Bound::Unbounded => Some(0),
+            Bound::Included(_) | Bound::Excluded(_) => return Err(Error::WrongWidth),
+        };
+        let high = match range.1 {
+            Bound::Included(end) if end.len() == wide => Some(number(end)),
+            Bound::Excluded(end) if end.len() == wide => number(end).checked_sub(1),
+            Bound::Unbounded => Some(u128::MAX),
+            Bound::Included(_) | Bound::Excluded(_) => return Err(Error::WrongWidth),
+        };
+        let (Some(low), Some(high)) = (low, high) else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                lemma_none(marked, 0);
+                assert forall|n: int| 0 <= n < 0x1_0000_0000 implies !#[trigger] marked(n) by {
+                    self.lemma_values_narrow(column, n);
+                }
+            }
+            return Ok(None);
+        };
+        let bounds = (low, high);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(log), Tracked(values));
+        let r = self
+            .columns
+            .visit(&self.store, column.id(), 0, bounds, &mut f);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let a = |n: int| self.columns.holds_in(c, n, bounds.0 as int, bounds.1 as int);
+            assert forall|n: int| 0 <= n < 0x1_0000_0000 implies #[trigger] a(n) == marked(n) by {
+                NodeId::lemma_number(n as u32);
+                self.lemma_values_narrow(column, n);
+            }
+            lemma_visited_agree(log@, a, marked, 0, 0x1_0000_0000, r is Some);
+            assert forall|i: int| 0 <= i < log@.len() implies #[trigger] self.value_of(NodeId::numbered(log@[i]), column)
+                == Some(values@[i]) by {
+                NodeId::lemma_number(log@[i]);
+                assert(0 <= log@[i] < 0x1_0000_0000);
             }
         }
         Ok(r)

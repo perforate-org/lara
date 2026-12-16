@@ -411,6 +411,7 @@ impl Pages {
             final(self).wf(header, final(bytes)),
             final(bytes).id() == old(bytes).id(),
             r is Ok ==> final(self).spare() >= count,
+            old(self).spare() >= count ==> r is Ok,
             final(self).spare() >= old(self).spare(),
     ))]
     #[cfg_attr(

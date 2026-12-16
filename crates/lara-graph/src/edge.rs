@@ -1,6 +1,7 @@
 //! What names a bucket of edges: a label, a direction, and the width of the values its edges
 //! carry.
 
+use core::ops::Bound;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -34,6 +35,42 @@ impl NodeId {
     #[must_use]
     pub(crate) const fn id(self) -> u32 {
         self.0
+    }
+
+    /// The first and last node `range` holds, both kept, or none when it holds no node.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r matches Some(ends) ==> ends.0.number() <= ends.1.number(),
+            r matches Some(ends) ==> forall|n: u32| #[trigger] Self::holds(range, n)
+                <==> ends.0.number() <= n <= ends.1.number(),
+            r is None ==> forall|n: u32| !#[trigger] Self::holds(range, n),
+    ))]
+    pub(crate) fn ends(range: (Bound<Self>, Bound<Self>)) -> Option<(Self, Self)> {
+        let first = match range.0 {
+            Bound::Included(v) => v.0,
+            Bound::Excluded(v) => {
+                if v.0 == u32::MAX {
+                    return None;
+                }
+                v.0 + 1
+            }
+            Bound::Unbounded => 0,
+        };
+        let last = match range.1 {
+            Bound::Included(v) => v.0,
+            Bound::Excluded(v) => {
+                if v.0 == 0 {
+                    return None;
+                }
+                v.0 - 1
+            }
+            Bound::Unbounded => u32::MAX,
+        };
+        if first <= last {
+            Some((Self(first), Self(last)))
+        } else {
+            None
+        }
     }
 }
 
@@ -518,6 +555,20 @@ impl NodeId {
         ensures
             #[trigger] Self::numbered(n).number() == n,
     {
+    }
+
+    /// Whether `range` holds the node numbered `n`.
+    pub open spec fn holds(range: (Bound<Self>, Bound<Self>), n: u32) -> bool {
+        &&& match range.0 {
+            Bound::Included(v) => v.number() <= n,
+            Bound::Excluded(v) => v.number() < n,
+            Bound::Unbounded => true,
+        }
+        &&& match range.1 {
+            Bound::Included(v) => n <= v.number(),
+            Bound::Excluded(v) => n < v.number(),
+            Bound::Unbounded => true,
+        }
     }
 }
 
