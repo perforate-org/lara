@@ -88,6 +88,7 @@ impl<'a> Edge<'a> {
             r.target_of() == target,
             r.value_of() is None,
             r.direction_of() == Direction::Outgoing,
+            r == Self::plain(source, label, target),
     ))]
     #[must_use]
     pub(crate) const fn new_inner(source: NodeId, label: Label, target: NodeId) -> Self {
@@ -478,6 +479,19 @@ impl<'a> Edge<'a> {
     /// [`Direction::Undirected`] for an undirected edge, else [`Direction::Outgoing`].
     pub closed spec fn direction_of(self) -> Direction {
         self.direction
+    }
+
+    /// The directed edge from `source` to `target` by `label` that carries no value of its own.
+    pub closed spec fn plain(source: NodeId, label: Label, target: NodeId) -> Self {
+        Edge { source, label, target, value: None, direction: Direction::Outgoing }
+    }
+
+    /// A plain edge carries no value of its own.
+    pub proof fn lemma_plain(source: NodeId, label: Label, target: NodeId)
+        ensures
+            Self::plain(source, label, target).value_of() is None,
+            Self::plain(source, label, target).direction_of() == Direction::Outgoing,
+    {
     }
 }
 

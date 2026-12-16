@@ -10,6 +10,7 @@ use super::{EdgeLabel, Value, read_into, values_of, width_of};
 use crate::edge::{Direction, Edge, Label, NodeId, ValueKind, Width};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
+use crate::graph::bulk::Plain;
 use crate::neighbors::Neighbors;
 use crate::store::memory::{HeapMemory, Memory};
 use alloc::vec;
@@ -199,18 +200,23 @@ impl<M: Memory> Graph<M> {
     where
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
     {
-        let edges = self.edges_with_nodes(edges)?;
+        let edges = self.edges_with_nodes(edges, Edge::new_inner)?;
         self.add_edges(&edges)
     }
 
-    /// The edges of `edges`, after adding the nodes they name that the graph lacks. When those
-    /// nodes cannot be added, the error names the first edge that names the highest of them.
-    fn edges_with_nodes<I>(&mut self, edges: I) -> Result<Vec<Edge<'static>>, BatchError>
+    /// The edges of `edges`, each as `make` makes one of its source, label and target, after
+    /// adding the nodes they name that the graph lacks. When those nodes cannot be added, the
+    /// error names the first edge that names the highest of them.
+    fn edges_with_nodes<I, E>(
+        &mut self,
+        edges: I,
+        make: impl Fn(NodeId, Label, NodeId) -> E,
+    ) -> Result<Vec<E>, BatchError>
     where
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
     {
         let mut top: Option<(u32, usize)> = None;
-        let edges: Vec<Edge<'static>> = edges
+        let edges: Vec<E> = edges
             .into_iter()
             .enumerate()
             .map(|(index, (a, b, label))| {
@@ -218,7 +224,7 @@ impl<M: Memory> Graph<M> {
                 if top.is_none_or(|(t, _)| high > t) {
                     top = Some((high, index));
                 }
-                Edge::new_inner(a, label.label(), b)
+                make(a, label.label(), b)
             })
             .collect();
         if let Some((top, index)) = top {
@@ -583,8 +589,9 @@ impl Graph<HeapMemory> {
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
     {
         let mut graph = Self::new();
-        let edges = graph.edges_with_nodes(edges)?;
-        graph.bulk_load(&edges)?;
+        // Plain edges, twelve bytes each: the load keeps them beside the halves it sorts.
+        let edges = graph.edges_with_nodes(edges, Plain::new)?;
+        graph.load_plain(&edges)?;
         Ok(graph)
     }
 }
