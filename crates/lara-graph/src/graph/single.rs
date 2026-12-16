@@ -13,15 +13,18 @@ use crate::bucket::read::pick;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::picked::{lemma_picked_count, picked};
 use crate::bucket::{Bucket, Removed, Spot, Want};
-use crate::edge::{Direction, Key, Label, NodeId};
+use crate::edge::{Direction, Key, Label, NodeId, ValueKind, Width};
 use crate::error::Error;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::lemma_states_kept;
 use crate::graph::count::link_counts;
 #[cfg(verus_keep_ghost)]
 use crate::graph::count::{lemma_loops_remove, lemma_loops_swap, lemma_pair_removed, looped};
+use crate::labels::Entry;
 #[cfg(verus_keep_ghost)]
 use crate::node::NodeState;
+#[cfg(verus_keep_ghost)]
+use crate::record::same_front;
 use crate::store::memory::Memory;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -32,6 +35,20 @@ use vstd::prelude::*;
 /// Out-buckets this small are searched without reading the target's record.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const SMALL_SIDE: u32 = 32;
+
+/// Which write [`Graph::put_first`] makes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+pub(crate) enum Put {
+    /// Adds an edge.
+    Add,
+    /// Adds an undirected edge.
+    AddUndirected,
+    /// Sets the value of an edge.
+    Set,
+    /// Sets the value of an undirected edge.
+    SetUndirected,
+}
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -315,6 +332,236 @@ impl<M: Memory> Graph<M> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
+    /// Declares that `label`'s edges carry values of `width` bytes (none until declared) and of
+    /// `kind`. Raw bytes declared at the width the label has leave its kind as it is, and a
+    /// label edges were added under keeps its kind.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::LabelInUse`] when edges of `label` were added with another width,
+    /// [`Error::OutOfMemory`] when the label table needs a page the memory cannot hold.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            r is Ok ==> final(self).width_of(label) == width,
+            r is Err ==> final(self).width_of(label) == old(self).width_of(label),
+            forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            r is Ok ==> final(self).label_ready(label),
+            r is Err || old(self).label_used(label) ==> final(self).entry_of(label) == old(self).entry_of(label),
+            forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            forall|l: Label| #[trigger] final(self).label_used(l) == old(self).label_used(l),
+            final(self).nodes() == old(self).nodes(),
+            final(self).undirected() == old(self).undirected(),
+            final(self).keeps_nodes(old(self)),
+    ))]
+    pub(crate) fn declare_kind(
+        &mut self,
+        label: Label,
+        width: Width,
+        kind: ValueKind,
+    ) -> Result<(), Error> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = self.store;
+            let ghost l0 = self.labels;
+        }
+        let declared = self.labels.declare(&mut self.store, label, width, kind);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let heads = self.heads@;
+            assert forall|n: int| 0 <= n < s0.nodes() implies same_front(#[trigger] self.store.record_bytes(n), s0.record_bytes(n)) by {
+                assert(self.store.record_bytes(n) == s0.record_bytes(n));
+            }
+            lemma_store_kept(&self.store, &s0, &l0, heads);
+            assert forall|m: int, j: int| is_at(heads, m, j)
+                implies #[trigger] width_at(&self.labels, heads, m, j) == width_at(&l0, heads, m, j) by {
+                assert(l0.used(heads[m][j].spec_key().label_of()));
+            }
+            lemma_labels_kept(&self.store, &self.labels, &l0, heads);
+            assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] self.labels.used(heads[n][i].spec_key().label_of()) by {
+                assert(l0.used(heads[n][i].spec_key().label_of()));
+            }
+            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {}
+            lemma_alive_same((&self.store, &self.labels, heads), (&s0, &l0, heads));
+            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
+            lemma_states_kept(&self.store, &s0);
+        }
+        declared
+    }
+
+    /// Puts back what `label`'s byte in the label table said when `entry` was taken of it, no
+    /// edges of it having been added since: the edges stay as they are.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).inv(),
+            old(self).labels.ready(label),
+            !old(self).label_used(label),
+            entry.byte() & 0x80u8 == 0,
+        ensures
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            final(self).entry_of(label) == entry.byte(),
+            forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            forall|l: Label| #[trigger] final(self).label_used(l) == old(self).label_used(l),
+    ))]
+    fn restore_label(&mut self, label: Label, entry: Entry) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s0 = self.store;
+            let ghost l0 = self.labels;
+        }
+        self.labels.restore(&mut self.store, label, entry);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let heads = self.heads@;
+            assert forall|n: int| 0 <= n < s0.nodes() implies same_front(#[trigger] self.store.record_bytes(n), s0.record_bytes(n)) by {
+                assert(self.store.record_bytes(n) == s0.record_bytes(n));
+            }
+            lemma_store_kept(&self.store, &s0, &l0, heads);
+            assert forall|m: int, j: int| is_at(heads, m, j)
+                implies #[trigger] width_at(&self.labels, heads, m, j) == width_at(&l0, heads, m, j) by {
+                assert(l0.used(heads[m][j].spec_key().label_of()));
+                assert(heads[m][j].spec_key().label_of() != label);
+            }
+            lemma_labels_kept(&self.store, &self.labels, &l0, heads);
+            assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] self.labels.used(heads[n][i].spec_key().label_of()) by {
+                assert(l0.used(heads[n][i].spec_key().label_of()));
+            }
+            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {}
+            lemma_alive_same((&self.store, &self.labels, heads), (&s0, &l0, heads));
+            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
+            lemma_states_kept(&self.store, &s0);
+        }
+    }
+
+    /// Writes `value` on the edges between `ends.0` and `ends.2` of label `ends.1` by `put`,
+    /// through the core write `put` names: no edge is there to set under a label none were added
+    /// under.
+    ///
+    /// # Errors
+    ///
+    /// The core write's.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            !old(self).label_used(ends.1) ==> {
+                &&& forall|l: Label| l != ends.1 ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l)
+                &&& forall|l: Label| old(self).label_ready(l) ==> #[trigger] final(self).label_ready(l)
+                &&& !final(self).label_used(ends.1) ==> final(self).entry_of(ends.1) == old(self).entry_of(ends.1)
+            },
+    ))]
+    pub(crate) fn put_core(
+        &mut self,
+        ends: (NodeId, Label, NodeId),
+        value: &[u8],
+        put: Put,
+    ) -> Result<bool, Error> {
+        let (a, label, b) = ends;
+        match put {
+            Put::Add => match self.add_edge_with(a, label, b, value) {
+                Ok(()) => Ok(true),
+                Err(e) => Err(e),
+            },
+            Put::AddUndirected => match self.add_undirected_edge_with(a, label, b, value) {
+                Ok(()) => Ok(true),
+                Err(e) => Err(e),
+            },
+            // No edge of a label none were added under is there to set.
+            Put::Set if self.labels.is_used(label) => self.set_edge_value_inner(a, label, b, value),
+            Put::SetUndirected if self.labels.is_used(label) => {
+                self.set_undirected_edge_value_inner(a, label, b, value)
+            }
+            Put::Set | Put::SetUndirected => Ok(false),
+        }
+    }
+
+    /// Writes `value` on the edges between `ends.0` and `ends.2` of label `ends.1` by `put`, as the
+    /// label's first value: declares the label's values of `typed.0` bytes and of kind `typed.1`
+    /// first. When no value is left under the label after, as when the write fails or finds no
+    /// edge, the label is put back as it was: a write that fails changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongKind`] when the label keeps another kind, and the errors of declaring the
+    /// label and of `put`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            old(self).label_used(ends.1) && r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            !old(self).label_used(ends.1) && (r is Err || !final(self).label_used(ends.1))
+                ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+    ))]
+    pub(crate) fn put_first(
+        &mut self,
+        ends: (NodeId, Label, NodeId),
+        value: &[u8],
+        typed: (Width, ValueKind),
+        put: Put,
+    ) -> Result<bool, Error> {
+        let label = ends.1;
+        let entry = self.labels.entry(label);
+        let unused = !self.labels.is_used(label);
+        self.declare_kind(label, typed.0, typed.1)?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost typed_as = *self;
+            assert(self.label_ready(label));
+        }
+        let written = if self.labels.kind(label) == typed.1 {
+            self.put_core(ends, value, put)
+        } else {
+            Err(Error::WrongKind)
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.labels.lemma_entry_used(label);
+            typed_as.labels.lemma_entry_used(label);
+            old(self).labels.lemma_entry_used(label);
+            if unused && written is Err {
+                assert(self.entry_of(label) == typed_as.entry_of(label));
+                assert(typed_as.label_used(label) == old(self).label_used(label));
+                assert(!self.label_used(label));
+            }
+        }
+        if unused && !self.labels.is_used(label) {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost mid = *self;
+                assert(typed_as.label_ready(label));
+                assert(self.label_ready(label));
+                assert(forall|l: Label| #[trigger] mid.entry_of(l) == typed_as.entry_of(l));
+            }
+            self.restore_label(label, entry);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|l: Label| #[trigger] self.entry_of(l) == old(self).entry_of(l) by {
+                    if l != label {
+                        assert(self.entry_of(l) == mid.entry_of(l));
+                        assert(typed_as.entry_of(l) == old(self).entry_of(l));
+                    }
+                }
+            }
+        }
+        written
+    }
+
     /// Whether there is an edge from `source` to `target`.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
@@ -968,6 +1215,7 @@ impl<M: Memory> Graph<M> {
             r != Ok::<bool, Error>(true) ==> final(self).edges() == old(self).edges(),
             final(self).undirected() == old(self).undirected(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]
@@ -1030,6 +1278,7 @@ impl<M: Memory> Graph<M> {
             r != Ok::<bool, Error>(true) ==> final(self).undirected() == old(self).undirected(),
             final(self).edges() == old(self).edges(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             final(self).keeps_nodes(old(self)),
             final(self).nodes() == old(self).nodes(),
     ))]

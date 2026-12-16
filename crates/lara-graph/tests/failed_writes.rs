@@ -133,3 +133,77 @@ fn a_first_value_is_refused_as_an_edge_without_one_is() {
     assert_eq!(graph.set_edge_value(a, b, SCORE, 1), Err(Error::LabelInUse));
     assert!(undeclared(&graph, SCORE));
 }
+
+/// A memory on the heap that refuses to grow past a cap the test sets.
+struct Capped {
+    inner: lara_graph::memory::HeapMemory,
+    cap: u64,
+}
+
+impl Memory for Capped {
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    fn grow(&mut self, pages: u64) -> Result<u64, lara_graph::memory::GrowFailed> {
+        if self.inner.size() + pages > self.cap {
+            return Err(lara_graph::memory::GrowFailed::new(
+                self.inner.size(),
+                pages,
+            ));
+        }
+        self.inner.grow(pages)
+    }
+
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        self.inner.read(offset, buf);
+    }
+
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        self.inner.write(offset, buf);
+    }
+}
+
+/// A value of no bytes, of a kind of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mark;
+
+impl lara_graph::Value for Mark {
+    type Bytes = [u8; 0];
+
+    fn to_bytes(&self) -> Self::Bytes {
+        []
+    }
+
+    fn from_bytes(_: &Self::Bytes) -> Self {
+        Self
+    }
+}
+
+const MARKED: EdgeLabel<Mark> = EdgeLabel::new(5);
+const MARKED_AS_U64: EdgeLabel<u64> = EdgeLabel::new(5);
+
+/// A label of a kind of its own and no width keeps both when its first value finds no memory.
+#[test]
+fn a_first_value_that_finds_no_memory_leaves_the_label_as_it_was() {
+    use lara_graph::ValueKind;
+    let mut graph = Graph::new_in(Capped {
+        inner: lara_graph::memory::HeapMemory::default(),
+        cap: u64::MAX,
+    })
+    .unwrap();
+    graph.declare_label(MARKED).unwrap();
+    let a = graph.add_node().unwrap();
+    let b = graph.add_node().unwrap();
+    let kind = |graph: &Graph<Capped>| LowLevel::new(graph).kind(MARKED);
+    let width = |graph: &Graph<Capped>| LowLevel::new(graph).width(MARKED);
+    assert_eq!(kind(&graph), ValueKind::Custom);
+    // Fill the memory: the next edge needs pages it cannot have.
+    let mut memory = graph.into_memory();
+    memory.cap = memory.size();
+    let mut graph = Graph::open(memory).unwrap();
+    let failed = graph.add_edge_with_value(a, b, MARKED_AS_U64, 7);
+    assert!(matches!(failed, Err(Error::OutOfMemory(_))), "{failed:?}");
+    assert_eq!(kind(&graph), ValueKind::Custom);
+    assert_eq!(width(&graph), Width::none());
+}

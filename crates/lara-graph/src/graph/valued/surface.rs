@@ -11,6 +11,7 @@ use crate::edge::{Direction, Edge, Label, NodeId, ValueKind, Width};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::graph::bulk::Plain;
+use crate::graph::single::Put;
 use crate::neighbors::Neighbors;
 use crate::node::NodeState;
 use crate::store::memory::{HeapMemory, Memory};
@@ -19,23 +20,34 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
 
-/// A core method that writes an edge's value: `(a, label, b, value)`, in the proofs' order.
-type Write<G, R> = fn(&mut G, NodeId, Label, NodeId, &[u8]) -> Result<R, Error>;
-
-/// Whether a label's values were of a write's type before it, or the write declared it.
+/// Whether a label's values are of a write's type already, or the write's value is the label's
+/// first and declares them.
 #[derive(Clone, Copy)]
 enum Typed {
-    /// The label's values were of the width and kind already.
+    /// The label's values are of the width and kind already.
     Already,
-    /// The write declared the width and kind, for its value as the label's first: the label's
-    /// values were raw bytes of this width until then.
+    /// The value is the label's first, of this width: the label's values are of no width, or
+    /// raw bytes of this one.
     First(Width),
 }
 
-/// What a write of a label's first value checks before it declares the label's width and kind:
-/// `(a, b, label)`. An error, or `Some` answer, is the write's own without writing: a write that
-/// cannot land then declares nothing, so takes no page for a label past the table's first.
-type Ready<G, V, R> = fn(&G, NodeId, NodeId, EdgeLabel<V>) -> Result<Option<R>, Error>;
+/// What a write answers, from what [`Graph::put_first`] answers: whether it wrote a value.
+trait Answer: Sized {
+    /// The answer to a write that `put_first` made.
+    fn of(written: Result<bool, Error>) -> Result<Self, Error>;
+}
+
+impl Answer for () {
+    fn of(written: Result<bool, Error>) -> Result<Self, Error> {
+        written.map(|_| ())
+    }
+}
+
+impl Answer for bool {
+    fn of(written: Result<bool, Error>) -> Result<Self, Error> {
+        written
+    }
+}
 
 /// A core method that reads an edge's value into a buffer: `(a, label, b, out)`.
 type Read<G> = fn(&G, NodeId, Label, NodeId, &mut [u8]) -> Result<bool, Error>;
@@ -177,7 +189,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<(), Error> {
-        self.write(a, b, label, value, (Self::takes_edge, Self::add_edge_with))
+        self.write((a, b, label, value), Put::Add)
     }
 
     /// Adds an undirected edge between `a` and `b` carrying `value`.
@@ -192,13 +204,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<(), Error> {
-        self.write(
-            a,
-            b,
-            label,
-            value,
-            (Self::takes_edge, Self::add_undirected_edge_with),
-        )
+        self.write((a, b, label, value), Put::AddUndirected)
     }
 
     /// Adds each `(a, b, label)` edge in order, adding nodes first as `petgraph` does: as many as
@@ -412,13 +418,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<bool, Error> {
-        self.write(
-            a,
-            b,
-            label,
-            value,
-            (Self::has_edge_to_set, Self::set_edge_value_inner),
-        )
+        self.write((a, b, label, value), Put::Set)
     }
 
     /// Sets the value of an undirected edge between `a` and `b`, at both of its ends, returning
@@ -434,16 +434,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<bool, Error> {
-        self.write(
-            a,
-            b,
-            label,
-            value,
-            (
-                Self::has_undirected_edge_to_set,
-                Self::set_undirected_edge_value_inner,
-            ),
-        )
+        self.write((a, b, label, value), Put::SetUndirected)
     }
 
     /// The nodes at the other end of `a`'s edges of `label` in `direction`, each with its edge's
@@ -471,7 +462,17 @@ impl<M: Memory> Graph<M> {
     /// width or kind, [`Error::LabelInUse`] when edges of it were added without values, and
     /// [`Error::OutOfMemory`] when the label table needs a page the memory cannot hold.
     pub fn declare_label<V: Value>(&mut self, label: EdgeLabel<V>) -> Result<(), Error> {
-        self.typed(label, self.width(label.label())).map(|_| ())
+        match self.typed(label, self.width(label.label()))? {
+            Typed::Already => Ok(()),
+            Typed::First(want) => {
+                self.declare_kind(label.label(), want, V::KIND)?;
+                if self.kind(label.label()) == V::KIND {
+                    Ok(())
+                } else {
+                    Err(Error::WrongKind)
+                }
+            }
+        }
     }
 
     /// Declares that `label`'s edges carry values of `width` bytes (none until declared), as
@@ -491,84 +492,54 @@ impl<M: Memory> Graph<M> {
         V::KIND == ValueKind::RawBytes || self.kind(label.label()) == V::KIND
     }
 
-    /// Writes `value` through `core` once `label`'s values are `V`'s width, asking `ready` first
-    /// when it is the label's first value: what [`Self::add_edge_with_value`],
-    /// [`Self::set_edge_value`] and their undirected twins share.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "a value is taken as petgraph takes a weight"
-    )]
-    fn write<V: Value, R>(
+    /// Writes the value of the edges between `a` and `b` of `label` by `put`: through the core
+    /// write when `label`'s values are `V`'s already, else as the label's first value, asking
+    /// [`Self::ready`] first when the label has no width. What [`Self::add_edge_with_value`],
+    /// [`Self::set_edge_value`] and their undirected twins share; [`Graph::put_first`], which
+    /// the proofs cover, puts the label back as it was when the write fails.
+    fn write<V: Value, R: Answer>(
         &mut self,
-        a: NodeId,
-        b: NodeId,
-        label: EdgeLabel<V>,
-        value: V,
-        (ready, core): (Ready<Self, V, R>, Write<Self, R>),
+        (a, b, label, value): (NodeId, NodeId, EdgeLabel<V>, V),
+        put: Put,
     ) -> Result<R, Error> {
         let have = self.width(label.label());
         if have == Width::none() {
             width_of::<V>().ok_or(Error::WrongWidth)?;
-            if let Some(answer) = ready(self, a, b, label)? {
-                return Ok(answer);
+            if let Some(found) = self.ready((a, b, label.label()), put)? {
+                return R::of(Ok(found));
             }
         }
-        let typed = self.typed(label, have)?;
-        let written = core(self, a, label.label(), b, value.to_bytes().as_ref());
-        if let Typed::First(was) = typed {
-            self.untype(label.label(), was);
-        }
-        written
+        let bytes = value.to_bytes();
+        let ends = (a, label.label(), b);
+        R::of(match self.typed(label, have)? {
+            Typed::Already => self.put_core(ends, bytes.as_ref(), put),
+            Typed::First(want) => self.put_first(ends, bytes.as_ref(), (want, V::KIND), put),
+        })
     }
 
-    /// Fails as adding an edge between `a` and `b` does for want of ends that take edges: an end
-    /// is not a node, or is deleted, or else being deleted.
-    fn takes_edge<V>(&self, a: NodeId, b: NodeId, _: EdgeLabel<V>) -> Result<Option<()>, Error> {
-        let ends = (self.node_state(a)?, self.node_state(b)?);
-        match ends {
-            (NodeState::Live, NodeState::Live) => Ok(None),
-            (NodeState::Deleted, _) | (_, NodeState::Deleted) => Err(Error::Deleted),
-            _ => Err(Error::Deleting),
-        }
-    }
-
-    /// No edge from `a` to `b` of `label` to set a value of, when there is none: setting one finds
-    /// nothing.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the shape of `Ready`, whose check for adding fails"
-    )]
-    fn has_edge_to_set<V>(
+    /// What a write by `put` of a label's first value checks before it declares the label's
+    /// width and kind. An error, or `Some` answer, is the write's own without writing: a write
+    /// that cannot land then declares nothing, so takes no page for a label past the table's
+    /// first. Adding an edge fails for want of ends that take edges (an end is not a node, or is
+    /// deleted, or else being deleted); setting a value finds nothing without an edge to set.
+    fn ready(
         &self,
-        a: NodeId,
-        b: NodeId,
-        label: EdgeLabel<V>,
+        (a, b, label): (NodeId, NodeId, Label),
+        put: Put,
     ) -> Result<Option<bool>, Error> {
-        Ok((!self.contains_edge(a, b, label)).then_some(false))
-    }
-
-    /// As [`Self::has_edge_to_set`], for an undirected edge between `a` and `b`.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the shape of `Ready`, whose check for adding fails"
-    )]
-    fn has_undirected_edge_to_set<V>(
-        &self,
-        a: NodeId,
-        b: NodeId,
-        label: EdgeLabel<V>,
-    ) -> Result<Option<bool>, Error> {
-        Ok((!self.contains_undirected_edge(a, b, label)).then_some(false))
-    }
-
-    /// Takes back the width and kind [`Self::typed`] declared for a first value, unless that
-    /// value was written: a label with edges keeps them, as declaring another width is refused
-    /// and raw bytes of its width leave its kind, so a write that failed leaves the label as it
-    /// `was`, raw bytes of that width.
-    fn untype(&mut self, label: Label, was: Width) {
-        self.declare_width(label, Width::none()).unwrap_or(());
-        if was != Width::none() {
-            self.declare_width(label, was).unwrap_or(());
+        match put {
+            Put::Add | Put::AddUndirected => {
+                let ends = (self.node_state(a)?, self.node_state(b)?);
+                match ends {
+                    (NodeState::Live, NodeState::Live) => Ok(None),
+                    (NodeState::Deleted, _) | (_, NodeState::Deleted) => Err(Error::Deleted),
+                    _ => Err(Error::Deleting),
+                }
+            }
+            Put::Set => Ok((!self.contains_edge_inner(a, label, b)).then_some(false)),
+            Put::SetUndirected => {
+                Ok((!self.contains_undirected_edge_inner(a, label, b)).then_some(false))
+            }
         }
     }
 
@@ -588,23 +559,22 @@ impl<M: Memory> Graph<M> {
         read_into(|out| core(self, a, label.label(), b, out))
     }
 
-    /// Makes `label`'s values `V`'s width and kind: declares them at the first value written,
-    /// also over raw bytes of that width declared without edges, and fails when the label's
-    /// values are of another width or kind. Raw bytes are written under any kind of their
-    /// width, which the label keeps.
-    /// `have` is the label's width.
-    fn typed<V: Value>(&mut self, label: EdgeLabel<V>, have: Width) -> Result<Typed, Error> {
+    /// Whether `label`'s values, of width `have`, are `V`'s already, or a value of `V` would be
+    /// the label's first: when the label has no width, or raw bytes of `V`'s width declared
+    /// without edges. Raw bytes are written under any kind of their width, which the label
+    /// keeps.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] or [`Error::WrongKind`] when the label's values are of another width
+    /// or kind.
+    fn typed<V: Value>(&self, label: EdgeLabel<V>, have: Width) -> Result<Typed, Error> {
         let want = width_of::<V>().ok_or(Error::WrongWidth)?;
         let kind = self.kind(label.label());
         if have == want && (kind == V::KIND || V::KIND == ValueKind::RawBytes) {
             Ok(Typed::Already)
         } else if have == Width::none() || (have == want && kind == ValueKind::RawBytes) {
-            self.declare_kind(label.label(), want, V::KIND)?;
-            if self.kind(label.label()) == V::KIND {
-                Ok(Typed::First(have))
-            } else {
-                Err(Error::WrongKind)
-            }
+            Ok(Typed::First(want))
         } else if have == want {
             Err(Error::WrongKind)
         } else {

@@ -4,7 +4,7 @@ use crate::bucket::read::room::Buffer;
 use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Spot};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, Held, numbers, ordered, targets};
-use crate::edge::{Direction, Key, Label, NodeId, ValueKind, Width};
+use crate::edge::{Direction, Key, Label, NodeId, Width};
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 use crate::error::LoadError;
 use crate::error::{Error, OpenError};
@@ -309,6 +309,21 @@ impl<M: Memory> Graph<M> {
     /// The width of `label`'s values.
     pub closed spec fn width_of(&self, label: Label) -> Width {
         self.labels.width_of(label)
+    }
+
+    /// All the label table says of `label`: its width, its kind and whether edges were added.
+    pub(crate) closed spec fn entry_of(&self, label: Label) -> u8 {
+        self.labels.entry_of(label)
+    }
+
+    /// Whether edges of `label` were added, so that its width is fixed.
+    pub(crate) closed spec fn label_used(&self, label: Label) -> bool {
+        self.labels.used(label)
+    }
+
+    /// Whether `label`'s byte in the label table has a place.
+    pub(crate) closed spec fn label_ready(&self, label: Label) -> bool {
+        self.labels.ready(label)
     }
 
     /// Where node `node` is in its life.
@@ -1131,6 +1146,9 @@ impl<M: Memory> Graph<M> {
             final(self).undirected() == old(self).undirected(),
             value@.len() != old(self).width_of(label).size() ==> r == Err::<(), Error>(Error::WrongWidth),
             source.number() >= old(self).nodes() || target.number() >= old(self).nodes() ==> r is Err,
+            r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            r is Ok ==> final(self).label_used(label) && forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            forall|l: Label| old(self).label_ready(l) ==> #[trigger] final(self).label_ready(l),
             final(self).keeps_nodes(old(self)),
             old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
     ))]
@@ -1217,6 +1235,9 @@ impl<M: Memory> Graph<M> {
             r is Err ==> final(self).undirected() == old(self).undirected(),
             value@.len() != old(self).width_of(label).size() ==> r == Err::<(), Error>(Error::WrongWidth),
             a.number() >= old(self).nodes() || b.number() >= old(self).nodes() ==> r is Err,
+            r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            r is Ok ==> final(self).label_used(label) && forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            forall|l: Label| old(self).label_ready(l) ==> #[trigger] final(self).label_ready(l),
             final(self).keeps_nodes(old(self)),
             old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
     ))]
@@ -1297,6 +1318,9 @@ impl<M: Memory> Graph<M> {
             r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
             value@.len() != old(self).width_of(ends.1).size() ==> r == Err::<usize, Error>(Error::WrongWidth),
             ends.0.number() >= old(self).nodes() || ends.2.number() >= old(self).nodes() ==> r is Err,
+            r is Err ==> forall|l: Label| #[trigger] final(self).labels.entry_of(l) == old(self).labels.entry_of(l),
+            r is Ok ==> final(self).labels.used(ends.1) && forall|l: Label| l != ends.1 ==> #[trigger] final(self).labels.entry_of(l) == old(self).labels.entry_of(l),
+            forall|l: Label| old(self).labels.ready(l) ==> #[trigger] final(self).labels.ready(l),
             final(self).keeps_nodes(old(self)),
             old(self).state(ends.0) != NodeState::Live || old(self).state(ends.2) != NodeState::Live ==> r is Err,
             r is Ok && parallel is Skip ==> final(values)@ == old(values)@,
@@ -1508,60 +1532,6 @@ impl<M: Memory> Graph<M> {
         bucket
     }
 
-    /// Declares that `label`'s edges carry values of `width` bytes (none until declared) and of
-    /// `kind`. Raw bytes declared at the width the label has leave its kind as it is, and a
-    /// label edges were added under keeps its kind.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::LabelInUse`] when edges of `label` were added with another width,
-    /// [`Error::OutOfMemory`] when the label table needs a page the memory cannot hold.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            final(self).edges() == old(self).edges(),
-            r is Ok ==> final(self).width_of(label) == width,
-            r is Err ==> final(self).width_of(label) == old(self).width_of(label),
-            forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).keeps_nodes(old(self)),
-    ))]
-    pub(crate) fn declare_kind(
-        &mut self,
-        label: Label,
-        width: Width,
-        kind: ValueKind,
-    ) -> Result<(), Error> {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost s0 = self.store;
-            let ghost l0 = self.labels;
-        }
-        let declared = self.labels.declare(&mut self.store, label, width, kind);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let heads = self.heads@;
-            assert forall|n: int| 0 <= n < s0.nodes() implies same_front(#[trigger] self.store.record_bytes(n), s0.record_bytes(n)) by {
-                assert(self.store.record_bytes(n) == s0.record_bytes(n));
-            }
-            lemma_store_kept(&self.store, &s0, &l0, heads);
-            assert forall|m: int, j: int| is_at(heads, m, j)
-                implies #[trigger] width_at(&self.labels, heads, m, j) == width_at(&l0, heads, m, j) by {
-                assert(l0.used(heads[m][j].spec_key().label_of()));
-            }
-            lemma_labels_kept(&self.store, &self.labels, &l0, heads);
-            assert forall|n: int, i: int| is_at(heads, n, i) implies #[trigger] self.labels.used(heads[n][i].spec_key().label_of()) by {
-                assert(l0.used(heads[n][i].spec_key().label_of()));
-            }
-            assert forall|m: int| 0 <= m < s0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&s0, m) && tail_of(&self.store, m) == tail_of(&s0, m) by {}
-            lemma_alive_same((&self.store, &self.labels, heads), (&s0, &l0, heads));
-            lemma_rise_same(&self.store, &s0, self.spills@, &self.postings);
-            lemma_states_kept(&self.store, &s0);
-        }
-        declared
-    }
-
     /// Makes sure `label`'s byte in the label table has a place, changing nothing the graph
     /// shows.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1580,7 +1550,8 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             area_grown(&final(self).store, &old(self).store),
             forall|l: Label| #[trigger] final(self).labels.width_of(l) == old(self).labels.width_of(l),
-            forall|l: Label| #[trigger] final(self).labels.used(l) == old(self).labels.used(l),
+            forall|l: Label| #[trigger] final(self).label_used(l) == old(self).label_used(l),
+            forall|l: Label| #[trigger] final(self).labels.entry_of(l) == old(self).labels.entry_of(l),
             r is Ok ==> final(self).labels.ready(label),
             forall|l: Label| old(self).labels.ready(l) ==> #[trigger] final(self).labels.ready(l),
     ))]
@@ -1840,7 +1811,7 @@ impl<M: Memory> Graph<M> {
             sound(&old(self).store, &old(self).labels, old(self).heads@),
             old(self).scratch.ready(),
             labeled(&old(self).labels, old(self).heads@),
-            old(self).labels.used(key.label_of()),
+            old(self).label_used(key.label_of()),
             at.1.read_from(&old(self).store),
             at.1.node_of() == at.0.number(),
             found matches Some(b) ==> has_key(old(self).heads@, at.1.node_of(), key)
