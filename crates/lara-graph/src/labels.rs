@@ -131,6 +131,24 @@ fn width_of_kind(low: u8) -> Width {
     }
 }
 
+/// All a label's byte says of it, taken to be put back: its width and kind, for a label no edges
+/// of were added.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+pub(crate) struct Entry(u8);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Entry {
+    /// The byte taken.
+    pub(crate) closed spec fn byte(self) -> u8 {
+        self.0
+    }
+}
+
+} // verus!
+
 /// The label table, held in the heap and written through.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) struct Labels {
@@ -221,9 +239,21 @@ impl Labels {
         if b & !USED < WIDTHS * KINDS { Width::of_size((b & !USED) % WIDTHS) } else { Width::of_size(0) }
     }
 
+    /// All `label`'s byte says of it: its width, its kind and whether edges of it were added.
+    pub(crate) closed spec fn entry_of(&self, label: Label) -> u8 {
+        self.byte_at(label.number() as int)
+    }
+
     /// Whether edges of `label` were added, so that its width is fixed.
     pub(crate) closed spec fn used(&self, label: Label) -> bool {
         self.byte_at(label.number() as int) & USED != 0
+    }
+
+    /// Whether edges of `label` were added is in what its byte says.
+    pub(crate) proof fn lemma_entry_used(&self, label: Label)
+        ensures
+            self.used(label) <==> self.entry_of(label) & 0x80u8 != 0,
+    {
     }
 
     /// Page `k`, taken, holds its token, which holds the page's bytes.
@@ -905,6 +935,7 @@ impl Labels {
             r is Ok ==> final(self).ready(label),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|l: Label| #[trigger] final(self).used(l) == old(self).used(l),
+            forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
@@ -948,6 +979,7 @@ impl Labels {
             r is Ok ==> final(self).ready(label),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|l: Label| #[trigger] final(self).used(l) == old(self).used(l),
+            forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
     ))]
     #[cold]
@@ -1065,6 +1097,9 @@ impl Labels {
             forall|l: Label| old(self).used(l) ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|l: Label| #[trigger] final(self).used(l) == old(self).used(l),
+            r is Ok ==> final(self).ready(label),
+            r is Err || old(self).used(label) ==> final(self).entry_of(label) == old(self).entry_of(label),
+            forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
     ))]
     pub(crate) fn declare<M: Memory>(
@@ -1123,6 +1158,11 @@ impl Labels {
             Width::lemma_of_size(width.size());
             assert(self.byte_at(label.number() as int) == bits);
             assert(Width::of_size(width.size()) == width);
+            assert forall|l: Label| l != label implies #[trigger] self.entry_of(l) == old(self).entry_of(l) by {
+                Label::lemma_numbered(l, label);
+                assert(self.byte_at(l.number() as int) == mid.byte_at(l.number() as int));
+                assert(mid.entry_of(l) == old(self).entry_of(l));
+            }
             assert forall|l: Label| l != label implies #[trigger] self.width_of(l) == old(self).width_of(l) by {
                 Label::lemma_numbered(l, label);
                 assert(self.byte_at(l.number() as int) == mid.byte_at(l.number() as int));
@@ -1151,6 +1191,53 @@ impl Labels {
         Ok(())
     }
 
+    /// What `label`'s byte says of it, to put back with [`Self::restore`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.byte() == self.entry_of(label),
+            r.byte() & 0x80u8 == 0 <==> !self.used(label),
+    ))]
+    pub(crate) fn entry(&self, label: Label) -> Entry {
+        Entry(self.byte(label))
+    }
+
+    /// Puts back what `label`'s byte said when `entry` was taken of it, no edges of it having
+    /// been added since.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+            old(self).wf(),
+            old(self).at(old(store).id()),
+            old(self).ready(label),
+            !old(self).used(label),
+            entry.byte() & 0x80u8 == 0,
+        ensures
+            area_written(final(store), old(store)),
+            final(self).wf(),
+            final(self).at(final(store).id()),
+            final(self).entry_of(label) == entry.byte(),
+            forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            forall|l: Label| #[trigger] final(self).used(l) == old(self).used(l),
+            forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
+    ))]
+    pub(crate) fn restore<M: Memory>(&mut self, store: &mut Store<M>, label: Label, entry: Entry) {
+        self.set(store, label, entry.0);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|l: Label| l != label implies #[trigger] self.entry_of(l) == old(self).entry_of(l) by {
+                Label::lemma_numbered(l, label);
+            }
+            assert forall|l: Label| l != label implies #[trigger] self.width_of(l) == old(self).width_of(l) by {
+                Label::lemma_numbered(l, label);
+            }
+            assert forall|l: Label| #[trigger] self.used(l) == old(self).used(l) by {
+                Label::lemma_numbered(l, label);
+            }
+            assert forall|l: Label| old(self).ready(l) implies #[trigger] self.ready(l) by {}
+        }
+    }
+
     /// Records that edges of `label` were added, fixing its width.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
@@ -1165,6 +1252,7 @@ impl Labels {
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             forall|l: Label| l != label ==> #[trigger] final(self).used(l) == old(self).used(l),
             final(self).used(label),
+            forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
     ))]
     pub(crate) fn use_label<M: Memory>(&mut self, store: &mut Store<M>, label: Label) {
@@ -1183,6 +1271,9 @@ impl Labels {
                     Label::lemma_numbered(l, label);
                 }
                 assert forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l) by {
+                    Label::lemma_numbered(l, label);
+                }
+                assert forall|l: Label| l != label implies #[trigger] self.entry_of(l) == old(self).entry_of(l) by {
                     Label::lemma_numbered(l, label);
                 }
             }
