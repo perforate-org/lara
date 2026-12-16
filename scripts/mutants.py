@@ -1,0 +1,150 @@
+"""Splits the crate's mutants between the tests and the proofs, and checks the proofs' share.
+
+A mutant inside a function Verus verifies against a specification (one with `verus_spec` and not
+`external`) is for the proofs to reject, and the tests need not reach it; every other mutant is
+for the tests.
+
+    python3 scripts/mutants.py split
+        Writes target/mutants/tests.toml, .cargo/mutants.toml with the proofs' share excluded,
+        for `cargo mutants --config`.
+    python3 scripts/mutants.py proved COUNT SEED
+        Applies COUNT mutants of the proofs' share, picked by SEED, one at a time, and verifies
+        the module of each: a mutant the proofs accept is missed, and the run fails.
+"""
+
+import json
+import random
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+CRATE = "lara-graph"
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "target" / "mutants"
+VERUS = ["sh", "scripts/verus-0.2026.10.18", "cargo", "verus", "focus", "-p", CRATE,
+         "--features", "verus", "--", "--triggers-mode", "silent", "--verify-module"]
+RESULTS = re.compile(r"verification results:: (\d+) verified, (\d+) errors")
+
+
+def mutants():
+    """Every mutant cargo-mutants makes of the crate, with its diff."""
+    listed = subprocess.run(
+        ["cargo", "mutants", "-p", CRATE, "--list", "--json"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )
+    return json.loads(listed.stdout)
+
+
+def proved(mutant, sources):
+    """Whether the mutant lies in a function the proofs verify against a specification."""
+    function = mutant["function"]
+    if not function:
+        return False
+    path = mutant["file"]
+    if path not in sources:
+        sources[path] = (ROOT / path).read_text().split("\n")
+    span = function["span"]
+    head = []
+    for line in sources[path][span["start"]["line"] - 1:span["end"]["line"]]:
+        head.append(line)
+        if re.search(r"\bfn\s", line):
+            break
+    return any("verus_spec" in line for line in head) and not any(
+        "external" in line for line in head
+    )
+
+
+def share():
+    """The mutants for the tests and those for the proofs."""
+    sources = {}
+    tests, proofs = [], []
+    for mutant in mutants():
+        (proofs if proved(mutant, sources) else tests).append(mutant)
+    return tests, proofs
+
+
+def toml_string(text):
+    """`text` as a TOML basic string."""
+    return json.dumps(text)
+
+
+def split():
+    """Writes the tests' configuration: the base one, the proofs' lines excluded."""
+    tests, proofs = share()
+    lines = {}
+    for mutant in proofs:
+        lines.setdefault(mutant["file"], set()).add(mutant["span"]["start"]["line"])
+    base = tomllib.loads((ROOT / ".cargo" / "mutants.toml").read_text())
+    exclude = list(base.pop("exclude_re", []))
+    for path, numbers in sorted(lines.items()):
+        alternatives = "|".join(str(n) for n in sorted(numbers))
+        exclude.append(f"^{re.escape(path)}:({alternatives}):")
+    out = []
+    for key, value in base.items():
+        if isinstance(value, list):
+            out.append(f"{key} = [{', '.join(toml_string(v) for v in value)}]")
+        elif isinstance(value, bool):
+            out.append(f"{key} = {str(value).lower()}")
+        else:
+            out.append(f"{key} = {toml_string(value)}")
+    out.append("exclude_re = [")
+    out.extend(f"    {toml_string(pattern)}," for pattern in exclude)
+    out.append("]")
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "tests.toml").write_text("\n".join(out) + "\n")
+    print(f"{len(tests)} mutants for the tests, {len(proofs)} for the proofs")
+
+
+def module(path):
+    """The module a source file of the crate holds."""
+    relative = Path(path).relative_to(f"crates/{CRATE}/src").with_suffix("")
+    return "::".join(relative.parts)
+
+
+def verify(mutant):
+    """Verifies the module of `mutant` applied: caught, missed, or unviable."""
+    path = ROOT / mutant["file"]
+    original = path.read_text()
+    try:
+        subprocess.run(["patch", "--quiet", str(path)], input=mutant["diff"],
+                       cwd=ROOT, check=True, text=True)
+        run = subprocess.run(VERUS + [module(mutant["file"])], cwd=ROOT,
+                             capture_output=True, text=True)
+    finally:
+        path.write_text(original)
+    found = RESULTS.search(run.stdout + run.stderr)
+    if not found:
+        return "unviable"
+    return "caught" if int(found.group(2)) > 0 else "missed"
+
+
+def check(count, seed):
+    """Verifies `count` mutants of the proofs' share picked by `seed`; fails on a missed one."""
+    _, proofs = share()
+    picked = random.Random(seed).sample(proofs, min(count, len(proofs)))
+    outcomes = {}
+    for mutant in picked:
+        outcome = verify(mutant)
+        outcomes.setdefault(outcome, []).append(mutant["name"])
+        print(f"{outcome:9} {mutant['name']}", flush=True)
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "proved.json").write_text(json.dumps(outcomes, indent=1))
+    print({outcome: len(names) for outcome, names in outcomes.items()})
+    return 1 if outcomes.get("missed") else 0
+
+
+def main(args):
+    """Runs the command `args` names."""
+    if args[:1] == ["split"]:
+        split()
+        return 0
+    if len(args) == 3 and args[0] == "proved":
+        return check(int(args[1]), args[2])
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

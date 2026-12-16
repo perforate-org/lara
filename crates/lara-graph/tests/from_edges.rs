@@ -61,3 +61,22 @@ fn a_graph_from_edges_names_the_edge_that_cannot_be_added() {
     let error = Graph::from_edges([(near, near, label), (near, far, label)]).unwrap_err();
     assert_eq!(error.index(), 1);
 }
+
+/// Nodes past the last id cannot be added: the error names the first edge that names the
+/// highest node, and nothing is added.
+#[test]
+fn edges_past_the_last_node_id_add_nothing() {
+    let mut graph = Graph::new();
+    graph.add_nodes(2).unwrap();
+    let last = NodeId::new(u32::MAX);
+    let edges = [
+        (NodeId::new(0), NodeId::new(1), EdgeLabel::new(0)),
+        (NodeId::new(0), last, EdgeLabel::new(0)),
+        (last, NodeId::new(1), EdgeLabel::new(0)),
+    ];
+    let failed = graph.extend_with_edges(edges).unwrap_err();
+    assert_eq!(failed.index(), 1);
+    assert_eq!(failed.error(), lara_graph::Error::NodeIdsExhausted);
+    assert_eq!(graph.node_count(), 2);
+    assert_eq!(graph.edge_count(), 0);
+}

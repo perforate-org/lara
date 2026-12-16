@@ -213,3 +213,40 @@ fn a_chain_sorts_and_a_removed_node_stands_alone() {
     graph.remove_node(id(20)).unwrap();
     assert_eq!(connected_components(View::undirected(&graph, CHAIN)), 3);
 }
+
+#[test]
+fn a_visit_map_forgets_a_node_unvisited() {
+    use petgraph::visit::{VisitMap, Visitable};
+    let graph = nodes();
+    let view = View::directed(&graph, CHAIN);
+    let mut map = view.visit_map();
+    for n in [0, 1, 63, 64, 130] {
+        assert!(!map.is_visited(&id(n)));
+        assert!(map.visit(id(n)));
+        assert!(!map.visit(id(n)));
+        assert!(map.is_visited(&id(n)));
+    }
+    assert!(map.unvisit(id(64)));
+    assert!(!map.unvisit(id(64)));
+    assert!(!map.is_visited(&id(64)));
+    assert!(map.is_visited(&id(63)));
+    assert!(map.is_visited(&id(1)));
+    assert!(map.is_visited(&id(0)));
+    assert!(!map.unvisit(id(2)));
+    assert!(!map.is_visited(&id(2)));
+    assert!(map.is_visited(&id(130)));
+}
+
+#[test]
+fn iterators_show_what_they_walk() {
+    use petgraph::visit::IntoNodeIdentifiers;
+    let mut graph = nodes();
+    graph.add_edge(id(0), id(1), CHAIN).unwrap();
+    let view = View::directed(&graph, CHAIN);
+    let shown = format!("{view:?}");
+    assert!(shown.starts_with("View {"), "{shown}");
+    let nodes = format!("{:?}", view.node_identifiers());
+    assert!(nodes.starts_with("NodeIdentifiers {"), "{nodes}");
+    let edges = format!("{:?}", view.edge_references());
+    assert!(edges.starts_with("EdgeReferences {"), "{edges}");
+}
