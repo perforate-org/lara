@@ -172,8 +172,10 @@ verus! {
 proof fn lemma_low(byte: u8)
     ensures
         byte & !USED < 128,
+        byte & !USED == byte & 0x7fu8,
 {
     assert(byte & !0x80u8 < 128) by (bit_vector);
+    assert(byte & !0x80u8 == byte & 0x7fu8) by (bit_vector);
 }
 
 /// Where page `k`'s labels start.
@@ -237,6 +239,11 @@ impl Labels {
     pub(crate) closed spec fn width_of(&self, label: Label) -> Width {
         let b = self.byte_at(label.number() as int);
         if b & !USED < WIDTHS * KINDS { Width::of_size((b & !USED) % WIDTHS) } else { Width::of_size(0) }
+    }
+
+    /// The kind of `label`'s values: raw bytes until another is declared.
+    pub(crate) open spec fn kind_of(&self, label: Label) -> ValueKind {
+        ValueKind::tagged(((self.entry_of(label) & 0x7fu8) / 17) as u8)
     }
 
     /// All `label`'s byte says of it: its width, its kind and whether edges of it were added.
@@ -475,16 +482,17 @@ impl Labels {
     }
 
     /// The kind of `label`'s values: raw bytes until another is declared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.kind_of(label),
+    ))]
     pub(crate) fn kind(&self, label: Label) -> ValueKind {
         let low = self.byte(label) & !USED;
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_low(self.byte_at(label.number() as int));
         }
-        match ValueKind::of_tag(kinds_in(low)) {
-            Some(kind) => kind,
-            None => ValueKind::RawBytes,
-        }
+        ValueKind::of_tag(kinds_in(low))
     }
 
     /// `label`'s byte.
@@ -1099,6 +1107,8 @@ impl Labels {
             forall|l: Label| #[trigger] final(self).used(l) == old(self).used(l),
             r is Ok ==> final(self).ready(label),
             r is Err || old(self).used(label) ==> final(self).entry_of(label) == old(self).entry_of(label),
+            r is Ok && !old(self).used(label) ==> final(self).kind_of(label)
+                == if kind == ValueKind::RawBytes && old(self).width_of(label) == width { old(self).kind_of(label) } else { kind },
             forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             forall|l: Label| old(self).ready(l) ==> #[trigger] final(self).ready(l),
     ))]
@@ -1121,6 +1131,11 @@ impl Labels {
             assert(0u8 & 0x80u8 == 0) by (bit_vector);
         }
         if byte & USED != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(mid.entry_of(label) == old(self).entry_of(label));
+                assert(old(self).used(label));
+            }
             return if self.width(label).bytes() == width.bytes() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -1151,6 +1166,11 @@ impl Labels {
             assert(bits & USED == 0 && bits & !USED == bits) by (bit_vector)
                 requires bits <= 101u8;
             assert(bits % WIDTHS == width.size());
+            assert(bits / WIDTHS == tag) by (nonlinear_arith)
+                requires bits == 17 * tag + width.size(), width.size() <= 16, tag < 6;
+            if matches!(kind, ValueKind::RawBytes) && mid.width_of(label) == width {
+                assert(Width::of_size(width.size()) == width);
+            }
         }
         self.set(store, label, bits);
         #[cfg(verus_keep_ghost)]
@@ -1186,6 +1206,13 @@ impl Labels {
             }
             assert forall|l: Label| old(self).ready(l) implies #[trigger] self.ready(l) by {
                 assert(mid.ready(l));
+            }
+            assert(mid.entry_of(label) == old(self).entry_of(label));
+            lemma_low(bits);
+            assert(self.entry_of(label) == bits);
+            assert(self.kind_of(label) == ValueKind::tagged(tag));
+            if matches!(kind, ValueKind::RawBytes) && old(self).width_of(label) == width {
+                assert(old(self).kind_of(label) == ValueKind::tagged(((byte & !USED) / WIDTHS) as u8));
             }
         }
         Ok(())
@@ -1250,6 +1277,7 @@ impl Labels {
             final(self).wf(),
             final(self).at(final(store).id()),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            forall|l: Label| #[trigger] final(self).kind_of(l) == old(self).kind_of(l),
             forall|l: Label| l != label ==> #[trigger] final(self).used(l) == old(self).used(l),
             final(self).used(label),
             forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
@@ -1272,6 +1300,11 @@ impl Labels {
                 }
                 assert forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l) by {
                     Label::lemma_numbered(l, label);
+                }
+                assert forall|l: Label| #[trigger] self.kind_of(l) == old(self).kind_of(l) by {
+                    Label::lemma_numbered(l, label);
+                    lemma_low(byte);
+                    lemma_low(marked);
                 }
                 assert forall|l: Label| l != label implies #[trigger] self.entry_of(l) == old(self).entry_of(l) by {
                     Label::lemma_numbered(l, label);

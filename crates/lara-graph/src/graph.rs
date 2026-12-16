@@ -4,6 +4,8 @@ use crate::bucket::read::room::Buffer;
 use crate::bucket::{Bucket, PAGES_PER_EDGE, Scratch, Spot};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{Head, Held, numbers, ordered, targets};
+#[cfg(verus_keep_ghost)]
+use crate::edge::ValueKind;
 use crate::edge::{Direction, Key, Label, NodeId, Width};
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 use crate::error::LoadError;
@@ -314,6 +316,11 @@ impl<M: Memory> Graph<M> {
     /// All the label table says of `label`: its width, its kind and whether edges were added.
     pub(crate) closed spec fn entry_of(&self, label: Label) -> u8 {
         self.labels.entry_of(label)
+    }
+
+    /// The kind of `label`'s values: raw bytes until another is declared.
+    pub(crate) open spec fn kind_of(&self, label: Label) -> ValueKind {
+        ValueKind::tagged(((self.entry_of(label) & 0x7fu8) / 17) as u8)
     }
 
     /// Whether edges of `label` were added, so that its width is fixed.
@@ -1148,6 +1155,7 @@ impl<M: Memory> Graph<M> {
             source.number() >= old(self).nodes() || target.number() >= old(self).nodes() ==> r is Err,
             r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             r is Ok ==> final(self).label_used(label) && forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            r is Ok ==> final(self).kind_of(label) == old(self).kind_of(label),
             forall|l: Label| old(self).label_ready(l) ==> #[trigger] final(self).label_ready(l),
             final(self).keeps_nodes(old(self)),
             old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
@@ -1237,6 +1245,7 @@ impl<M: Memory> Graph<M> {
             a.number() >= old(self).nodes() || b.number() >= old(self).nodes() ==> r is Err,
             r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             r is Ok ==> final(self).label_used(label) && forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
+            r is Ok ==> final(self).kind_of(label) == old(self).kind_of(label),
             forall|l: Label| old(self).label_ready(l) ==> #[trigger] final(self).label_ready(l),
             final(self).keeps_nodes(old(self)),
             old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
@@ -1320,6 +1329,7 @@ impl<M: Memory> Graph<M> {
             ends.0.number() >= old(self).nodes() || ends.2.number() >= old(self).nodes() ==> r is Err,
             r is Err ==> forall|l: Label| #[trigger] final(self).labels.entry_of(l) == old(self).labels.entry_of(l),
             r is Ok ==> final(self).labels.used(ends.1) && forall|l: Label| l != ends.1 ==> #[trigger] final(self).labels.entry_of(l) == old(self).labels.entry_of(l),
+            r is Ok ==> final(self).labels.kind_of(ends.1) == old(self).labels.kind_of(ends.1),
             forall|l: Label| old(self).labels.ready(l) ==> #[trigger] final(self).labels.ready(l),
             final(self).keeps_nodes(old(self)),
             old(self).state(ends.0) != NodeState::Live || old(self).state(ends.2) != NodeState::Live ==> r is Err,
@@ -1940,7 +1950,6 @@ impl<M: Memory> Graph<M> {
 
 mod bulk;
 mod count;
-mod pair;
 #[cfg(verus_keep_ghost)]
 pub use adjacency::ascending;
 #[cfg(verus_keep_ghost)]
@@ -1958,6 +1967,7 @@ mod remove;
 mod single;
 #[cfg(test)]
 mod tests;
+mod typed;
 // Unverified, like a caller: the proofs neither cover nor rely on it.
 #[cfg(not(verus_keep_ghost))]
 mod valued;

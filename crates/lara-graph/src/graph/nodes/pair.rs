@@ -1,11 +1,6 @@
 //! A node's packed list of two heads laid in its record once both fit there, so that one read
 //! finds either bucket.
 
-use super::Graph;
-#[cfg(verus_keep_ghost)]
-use super::model::relisted::lemma_relisted;
-#[cfg(verus_keep_ghost)]
-use super::model::*;
 use crate::bucket::Bucket;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
@@ -14,6 +9,11 @@ use crate::edge::Direction;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Key;
 use crate::edge::NodeId;
+use crate::graph::Graph;
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::relisted::lemma_relisted;
+#[cfg(verus_keep_ghost)]
+use crate::graph::model::*;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{places, relisted, room_of};
@@ -29,7 +29,7 @@ verus! {
 impl<M: Memory> Graph<M> {
     /// [`Self::put_half`] from its parts, proved apart from where they are, where the solver
     /// may not put them together.
-    pub(super) proof fn lemma_put_half(g: &Self, before: &Self, n: int, key: Key, e: (u32, Seq<u8>))
+    pub(in crate::graph) proof fn lemma_put_half(g: &Self, before: &Self, n: int, key: Key, e: (u32, Seq<u8>))
         requires
             g.spills == before.spills,
             g.postings == before.postings,
@@ -73,7 +73,12 @@ impl<M: Memory> Graph<M> {
             room_of(final(self).store.record_bytes(node.number() as int)) == room_of(old(self).store.record_bytes(node.number() as int)),
             final(self).heads@[node.number() as int].len() == old(self).heads@[node.number() as int].len(),
     ))]
-    pub(super) fn pair_heads(&mut self, node: NodeId, bucket: &Bucket, edges_were: Option<u64>) {
+    pub(in crate::graph) fn pair_heads(
+        &mut self,
+        node: NodeId,
+        bucket: &Bucket,
+        edges_were: Option<u64>,
+    ) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost n = node.number() as int;
