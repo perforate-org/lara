@@ -238,6 +238,7 @@ pub struct GrowFailed {
     requested_pages: u64,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl GrowFailed {
     /// Reports a failed request for `requested_pages` more pages on a backend of `current_pages`.
     #[must_use]

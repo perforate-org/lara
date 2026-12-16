@@ -8,8 +8,12 @@
 //! the view's bytes, a write in bounds changes them and nothing else, and growing appends zeros
 //! or, failing, changes nothing. They, and that no code but the store writes the memory while
 //! a store holds it, are all the store's proofs rest on.
-//! One more function, `one_page`, takes on trust that a new [`HeapMemory`] grows by its first
-//! page, which is what lets `Graph::new` return a graph rather than a `Result`.
+//! One more function, `one_page`, takes a new [`HeapMemory`] of one page of zeros.
+//!
+//! In verification builds [`Memory`] states the same promises on its methods, over the
+//! memory's own view, and [`HeapMemory`] is proved to keep them. What stays trusted is that
+//! `view` is that view, so that each function here restates its method's promise, and that a
+//! memory other than [`HeapMemory`] keeps them.
 //!
 //! # The rest: proved
 //!
@@ -249,17 +253,14 @@ fn write_at<M: Memory>(memory: &mut M, offset: u64, data: &[u8]) {
     memory.write(offset, data);
 }
 
-/// A heap memory of one page of zeros: [`HeapMemory`] grows by appending zeros, and one page
-/// fits any address space.
+/// A heap memory of one page of zeros.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         view(&r) == Seq::new(MEMORY_PAGE as nat, |_i: int| 0u8),
 ))]
 pub(crate) fn one_page() -> HeapMemory {
-    let mut memory = HeapMemory::new();
-    let _grown = memory.grow(1);
-    memory
+    HeapMemory::one_page()
 }
 
 // Proved from the contract.
