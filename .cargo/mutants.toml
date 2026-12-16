@@ -1,0 +1,7 @@
+# cargo-mutants (`just mutants`, and the Mutants workflow every night): which tests catch a
+# change to the code. The tests run in release, where the whole suite takes seconds.
+test_tool = "nextest"
+profile = "release"
+additional_cargo_args = ["--all-features"]
+# The examples and benches are not the library.
+exclude_globs = ["examples/**", "benches/**"]

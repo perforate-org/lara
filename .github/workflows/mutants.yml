@@ -1,0 +1,39 @@
+# Mutation testing every night: each of 16 jobs tests a sixteenth of the crate's mutants (about
+# four hours each) and fails on a mutant no test catches. Each job keeps its report as an artifact.
+name: Mutants
+
+on:
+  schedule:
+    # 02:00 in Japan.
+    - cron: "0 17 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: mutants
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants:
+    name: Mutants (shard ${{ matrix.shard }}/16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-mutants,cargo-nextest
+      - run: just mutants ${{ matrix.shard }}/16
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: mutants.out
