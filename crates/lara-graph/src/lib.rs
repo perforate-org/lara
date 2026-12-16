@@ -15,6 +15,17 @@
 //! `Graph::save` replaces the file whole, so a crash leaves the old snapshot or the new one, and
 //! `Graph::load` reads it back. A `FileMemory` instead reads and writes a file in place
 //! (`Graph::open_file`, `Graph::flush`): no load or save, but not crash-safe.
+//!
+//! # Features
+//!
+//! The crate depends on no other crate, with the default features and with
+//! `default-features = false` (`no_std` + `alloc`). Only an optional feature pulls one in:
+//!
+//! - `std` (default): snapshots in a file (`Graph::save`, `Graph::load`) and `FileMemory`;
+//! - `mmap`: `MmapMemory`, a memory that maps a file, through memmap2;
+//! - `petgraph`: a label's edges as a petgraph graph, for petgraph's algorithms;
+//! - `ic-stable-structures`: every ic-stable-structures memory is a [`memory::Memory`];
+//! - `verus`: for the proofs only (`just verus`), through a pinned vstd.
 
 #![no_std]
 // Verus reads loop invariants from attributes on loops (`just verus`).
