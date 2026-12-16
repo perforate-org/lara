@@ -19,6 +19,8 @@ use crate::node::columns::{Column, MAX_COLUMN_WIDTH, number};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::{aside_kept, visited};
 use crate::store::memory::Memory;
+#[cfg(verus_keep_ghost)]
+use crate::store::spell::be;
 use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -502,15 +504,37 @@ impl<M: Memory> Graph<M> {
     ///
     /// [`Error::UndeclaredColumn`], or [`Error::WrongWidth`] when a bound is not as wide as the
     /// column.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>, Tracked(values): Tracked<&mut Ghost<Seq<Seq<u8>>>>
+        requires
+            self.inv(),
+            old(log)@.len() == 0,
+            old(values)@.len() == 0,
+            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+        ensures
+            r matches Ok(stop) ==> visited(final(log)@, |n: int| n < 0x1_0000_0000
+                && match self.value_of(NodeId::numbered(n as u32), column) {
+                    Some(v) => be(bounds.0@) <= be(v) && be(v) <= be(bounds.1@),
+                    None => false,
+                },
+                match after { Some(v) => v.number() + 1, None => 0 }, 0x1_0000_0000, stop is Some),
+            r is Ok ==> final(values)@.len() == final(log)@.len() && forall|i: int| 0 <= i < final(log)@.len()
+                ==> #[trigger] self.value_of(NodeId::numbered(final(log)@[i]), column) == Some(final(values)@[i]),
+            r == Err::<Option<B>, Error>(Error::UndeclaredColumn) <==> self.column_width_of(column) == 0,
+            r == Err::<Option<B>, Error>(Error::WrongWidth) <==> self.column_width_of(column) != 0
+                && (bounds.0@.len() != self.column_width_of(column) || bounds.1@.len() != self.column_width_of(column)),
+    ))]
     pub(crate) fn visit_node_values_in<B>(
         &self,
         column: Column,
         after: Option<NodeId>,
-        (low, high): (&[u8], &[u8]),
+        bounds: (&[u8], &[u8]),
         mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Result<Option<B>, Error> {
-        let width = self.column_width(column).ok_or(Error::UndeclaredColumn)?;
+        let (low, high) = bounds;
+        let Some(width) = self.column_width(column) else {
+            return Err(Error::UndeclaredColumn);
+        };
         if low.len() != usize::from(width) || high.len() != usize::from(width) {
             return Err(Error::WrongWidth);
         }
@@ -518,10 +542,44 @@ impl<M: Memory> Graph<M> {
             Some(v) => u64::from(v.id()) + 1,
             None => 0,
         };
-        let bounds = (number(low), number(high));
-        Ok(self
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_columns_held();
+            self.columns.lemma_narrow(&self.store, column.number() as int);
+        }
+        let range = (number(low), number(high));
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(log), Tracked(values));
+        let r = self
             .columns
-            .visit(&self.store, column.id(), from, bounds, &mut f))
+            .visit(&self.store, column.id(), from, range, &mut f);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let c = column.number() as int;
+            let a = |n: int| self.columns.holds_in(c, n, range.0 as int, range.1 as int);
+            let b = |n: int| n < 0x1_0000_0000
+                && match self.value_of(NodeId::numbered(n as u32), column) {
+                    Some(v) => be(low@) <= be(v) && be(v) <= be(high@),
+                    None => false,
+                };
+            assert forall|n: int| from <= n < 0x1_0000_0000 implies #[trigger] a(n) == b(n) by {
+                NodeId::lemma_number(n as u32);
+            }
+            lemma_visited_agree(log@, a, b, from as int, 0x1_0000_0000, r is Some);
+            let spec_from = match after { Some(v) => v.number() + 1, None => 0 };
+            if spec_from > from {
+                if log@.len() > 0 {
+                    assert(from <= log@[0] < 0x1_0000_0000);
+                }
+                assert(log@ =~= Seq::<u32>::empty());
+            }
+            assert forall|i: int| 0 <= i < log@.len() implies #[trigger] self.value_of(NodeId::numbered(log@[i]), column)
+                == Some(values@[i]) by {
+                NodeId::lemma_number(log@[i]);
+                assert(from <= log@[i] < 0x1_0000_0000);
+            }
+        }
+        Ok(r)
     }
 
     /// `v`'s number, when it is a node of the graph.

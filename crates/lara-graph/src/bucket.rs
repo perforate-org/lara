@@ -45,6 +45,8 @@ pub(crate) mod read;
 #[cfg(verus_keep_ghost)]
 pub use read::ascend::{kept, rising_from};
 #[cfg(verus_keep_ghost)]
+pub(crate) use read::first::has_target;
+#[cfg(verus_keep_ghost)]
 pub use read::{numbers, ordered, targets};
 mod run;
 mod search;

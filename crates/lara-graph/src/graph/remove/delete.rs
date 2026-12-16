@@ -65,6 +65,12 @@ impl<M: Memory> Graph<M> {
         &&& shrunk_at(self.undirected(), before.undirected(), node.number())
     }
 
+    /// How many halves of edges the graph holds: each directed edge once, each undirected one
+    /// from each end, a self-loop once. Deleting a node's edges brings it down.
+    pub open spec fn held_halves(&self) -> nat {
+        self.edges().len() + self.undirected().len()
+    }
+
     /// No edge, directed or undirected, has `node` at an end.
     pub open spec fn bare(&self, node: NodeId) -> bool {
         &&& none_at(self.edges(), node.number())
@@ -150,8 +156,7 @@ impl<M: Memory> Graph<M> {
     /// edges in steps, as on the IC, where a message has an instruction limit, takes those two
     /// calls instead.
     ///
-    /// The proofs show that when it returns, `v` is deleted; that it returns rests on each step
-    /// removing edges, which they do not yet show.
+    /// Each step removes at least one edge, so it returns, and then `v` is deleted.
     ///
     /// # Errors
     ///
@@ -170,7 +175,6 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> forall|c: Column| #[trigger] final(self).value_of(v, c) is None,
             v.number() >= old(self).nodes() ==> r == Err::<(), Error>(Error::UnknownNode),
     ))]
-    #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
     pub fn remove_node(&mut self, v: NodeId) -> Result<(), Error> {
         self.begin_delete(v)?;
         #[cfg(verus_keep_ghost)]
@@ -187,6 +191,7 @@ impl<M: Memory> Graph<M> {
             self.drained(old(self), v),
             v.number() < self.nodes(),
             self.state(v) == NodeState::Deleting,
+        decreases self.held_halves(),
         ))]
         loop {
             #[cfg(verus_keep_ghost)]
@@ -232,6 +237,8 @@ impl<M: Memory> Graph<M> {
             forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
                 ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
             r == Ok::<Progress, Error>(Progress::Remaining) ==> final(self).state(v) == NodeState::Deleting,
+            r == Ok::<Progress, Error>(Progress::Remaining) && budget > 0
+                ==> final(self).held_halves() < old(self).held_halves(),
             r is Err ==> final(self).edges() == old(self).edges() && final(self).state(v) == old(self).state(v),
             v.number() >= old(self).nodes() ==> r == Err::<Progress, Error>(Error::UnknownNode),
             v.number() < old(self).nodes() && old(self).state(v) != NodeState::Deleting
@@ -265,6 +272,9 @@ impl<M: Memory> Graph<M> {
             v.number() < self.nodes(),
             self.state(v) == NodeState::Deleting,
             old(self).state(v) == NodeState::Deleting,
+            left <= budget,
+            self.held_halves() <= old(self).held_halves(),
+            left < budget ==> self.held_halves() < old(self).held_halves(),
         decreases left,
         ))]
         loop {
@@ -297,6 +307,14 @@ impl<M: Memory> Graph<M> {
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost mid = *self;
+                Key::lemma_of(key.label_of(), key.direction_of());
+                Bucket::lemma_of(places(&self.store, n)[j], self.heads@[n][j]);
+                assert(key == self.heads@[n][j].spec_key());
+                assert(key_at(self.heads@, n, key) == j);
+                assert(width == self.labels.width_of(key.label_of()));
+                assert(bucket == bucket_at(&self.store, self.heads@, n, key_at(self.heads@, n, key)));
+                reveal(Graph::finds);
+                assert(self.finds((v, Key::of(key.label_of(), key.direction_of()), others@.last())));
             }
             left = self.remove_listed(v, (key.label(), key.direction()), &others, left);
             if !bucket.in_head() {
@@ -318,6 +336,7 @@ impl<M: Memory> Graph<M> {
             old(self).state(v) == NodeState::Deleting,
             others@.len() > 0,
             left > 0,
+            old(self).finds((v, Key::of(key.0, key.1), others@.last())),
         ensures
             final(self).spills == old(self).spills,
             final(self).postings == old(self).postings,
@@ -329,6 +348,7 @@ impl<M: Memory> Graph<M> {
             final(self).drained(old(self), v),
             final(self).state(v) == NodeState::Deleting,
             r < left,
+            final(self).held_halves() < old(self).held_halves(),
     ))]
     fn remove_listed(
         &mut self,
@@ -365,10 +385,14 @@ impl<M: Memory> Graph<M> {
             self.spills == old(self).spills,
             self.postings == old(self).postings,
             self.columns == old(self).columns,
+            self.held_halves() <= old(self).held_halves(),
+            k > 0 ==> self.held_halves() < old(self).held_halves(),
+            k == 0 ==> spots.1 is None && self.finds((v, key, others@.last())),
         invariant_except_break
             left > 0,
         ensures
             left < left0,
+            self.held_halves() < old(self).held_halves(),
         decreases others@.len() - k,
         ))]
         while k < others.len() {
