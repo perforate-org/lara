@@ -97,14 +97,21 @@ semver:
 miri:
     cargo +nightly miri test -p {{crate}} --test clone --test failed_writes --test value_kinds
 
-# Mutation testing: does a test fail when the code changes? `.cargo/mutants.toml` sets how the
-# tests run (`cargo install --locked cargo-mutants cargo-nextest`). The whole crate has about
-# 9000 mutants at about half a minute each, so CI splits them over 16 jobs every night;
-# `just mutants 0/16` runs one such shard here, and `just mutants` all of them. A mutant can
-# allocate without end, so each process may hold no more than 8 GiB of address space: such a
+# Mutation testing: does a test fail, or a proof, when the code changes? `scripts/mutants.py`
+# splits the crate's mutants: those in a function Verus verifies against a specification are the
+# proofs' (about 8000), the others the tests' (about 700). `.cargo/mutants.toml` sets how the tests
+# run (`cargo install --locked cargo-mutants cargo-nextest`), at about half a minute a mutant;
+# `just mutants 0/4` runs one of CI's four shards here, and `just mutants` all of them. A mutant
+# can allocate without end, so each process may hold no more than 8 GiB of address space: such a
 # mutant fails its tests, instead of taking the machine down (which stopped CI's runners).
 mutants shard="0/1":
-    ulimit -v 8388608 && cargo mutants -p {{crate}} --shard {{shard}}
+    python3 -B scripts/mutants.py split
+    ulimit -v 8388608 && cargo mutants -p {{crate}} --config target/mutants/tests.toml --shard {{shard}}
+
+# The proofs' share, checked by sample: `count` mutants picked by `seed`, each applied and its
+# module verified, at about a minute and a half each (needs the Verus stack, as `just verus`).
+mutants-proved count="30" seed="0":
+    python3 -B scripts/mutants.py proved {{count}} {{seed}}
 
 # Paper parts (`paper/`): numbers, tables and listings are read from the repository, so the root
 # is the repository. `just paper watch` recompiles on every change, including a new canbench run.

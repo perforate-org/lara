@@ -1,5 +1,7 @@
-# Mutation testing every night: each of 16 jobs tests a sixteenth of the crate's mutants (about
-# four hours each) and fails on a mutant no test catches. Each job keeps its report as an artifact.
+# Mutation testing every night, split by `scripts/mutants.py`: the mutants of the functions Verus
+# verifies are for the proofs, the rest for the tests. Four jobs test the tests' share, about an
+# hour and a half each; one verifies a sample of 30 of the proofs' share, a different one every
+# night. Each fails on a mutant nothing catches, and keeps its report as an artifact.
 name: Mutants
 
 on:
@@ -16,14 +18,14 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  mutants:
-    name: Mutants (shard ${{ matrix.shard }}/16)
+  tests:
+    name: Mutants for the tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -31,9 +33,32 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just,cargo-mutants,cargo-nextest
-      - run: just mutants ${{ matrix.shard }}/16
+      - run: just mutants ${{ matrix.shard }}/4
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mutants-${{ matrix.shard }}
           path: mutants.out
+
+  proofs:
+    name: Mutants for the proofs (a sample)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-mutants
+      # The pinned release, as the Verus job in ci.yml has it.
+      - uses: actions/cache@v4
+        with:
+          path: .tools/verus-0.2026.10.18.7d82994
+          key: verus-0.2026.10.18.7d82994-${{ runner.os }}-${{ hashFiles('crates/lara-graph/Cargo.toml') }}
+      - run: sh scripts/setup-verus-stack.sh
+      - run: just mutants-proved 30 ${{ github.run_id }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-proved
+          path: target/mutants/proved.json
