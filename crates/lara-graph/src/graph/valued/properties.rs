@@ -36,11 +36,9 @@ impl<M: Memory> Graph<M> {
     /// [`Error::WrongKind`] when values of another type were written under `property`: of
     /// another width, or as wide and of another kind.
     pub fn property<V: Value>(&self, v: NodeId, property: Property<V>) -> Result<Option<V>, Error> {
-        if self.undeclared(v, property)?.is_some() {
-            return Ok(None);
-        }
+        let shape = self.shape_of::<V>(v)?;
         let mut bytes = V::Bytes::default();
-        let found = self.node_value(v, property.column(), bytes.as_mut())?;
+        let found = self.property_into(v, property.column(), shape, bytes.as_mut())?;
         Ok(found.then(|| V::from_sortable_bytes(&bytes)))
     }
 
@@ -76,13 +74,9 @@ impl<M: Memory> Graph<M> {
         property: Property<V>,
         value: V,
     ) -> Result<(), Error> {
+        let shape = self.shape_of::<V>(v)?;
         let bytes = value.to_sortable_bytes();
-        match self.undeclared(v, property)? {
-            Some(width) => {
-                self.set_first_value(v, property.column(), (width, V::KIND), bytes.as_ref())
-            }
-            None => self.set_node_value(v, property.column(), bytes.as_ref()),
-        }
+        self.put_property(v, property.column(), shape, bytes.as_ref())
     }
 
     /// Takes away `v`'s value of `property`, returning it.
@@ -129,7 +123,10 @@ impl<M: Memory> Graph<M> {
         let Ok(width) = sortable_width::<V>() else {
             return found.into_iter();
         };
-        if !matches!(self.kept_as(property, width), Ok(None)) {
+        if !matches!(
+            self.column_typed(property.column(), (width, V::KIND)),
+            Ok(None)
+        ) {
             return found.into_iter();
         }
         let low = range.start_bound().map(Value::to_sortable_bytes);
@@ -197,7 +194,7 @@ impl<M: Memory> Graph<M> {
     /// [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
     pub fn declare_property<V: Value>(&mut self, property: Property<V>) -> Result<(), Error> {
         let width = sortable_width::<V>()?;
-        match self.kept_as(property, width)? {
+        match self.column_typed(property.column(), (width, V::KIND))? {
             Some(width) => self.declare_column_kind(property.column(), width, V::KIND),
             None => Ok(()),
         }
@@ -209,32 +206,13 @@ impl<M: Memory> Graph<M> {
         self.declare_column_kind(column, width, ValueKind::RawBytes)
     }
 
-    /// Checks that `v` is a node and that `property` holds values of `V`'s width and kind:
-    /// returns the width to declare when no value was written under `property` yet, and none
-    /// otherwise.
-    fn undeclared<V: Value>(&self, v: NodeId, property: Property<V>) -> Result<Option<u8>, Error> {
-        self.known_node(v)?;
-        self.kept_as(property, sortable_width::<V>()?)
-    }
-
-    /// Checks that `property` holds values of `width` bytes and of `V`'s kind, or that `V` is
-    /// raw bytes, which any kind is read as: returns the width to declare when it is not
-    /// declared yet, and none otherwise.
-    fn kept_as<V: Value>(&self, property: Property<V>, width: u8) -> Result<Option<u8>, Error> {
-        match self.column_shape(property.column()) {
-            None => Ok(Some(width)),
-            Some((have, _)) if have != width => Err(Error::WrongWidth),
-            Some((_, kind)) if V::KIND == ValueKind::RawBytes || kind == V::KIND => Ok(None),
-            Some(_) => Err(Error::WrongKind),
-        }
-    }
-
-    /// Fails with [`Error::UnknownNode`] unless `v` is a node.
-    fn known_node(&self, v: NodeId) -> Result<(), Error> {
-        if u64::from(v.id()) < self.node_count_inner() {
-            Ok(())
-        } else {
-            Err(Error::UnknownNode)
+    /// The width and kind of `V`'s values as a property keeps them, for a read or write of
+    /// node `v`'s: an error of `v`'s, which is not a node, before one of `V`'s, which is too wide.
+    fn shape_of<V: Value>(&self, v: NodeId) -> Result<(u8, ValueKind), Error> {
+        match sortable_width::<V>() {
+            Ok(width) => Ok((width, V::KIND)),
+            Err(e) if u64::from(v.id()) < self.node_count_inner() => Err(e),
+            Err(_) => Err(Error::UnknownNode),
         }
     }
 }

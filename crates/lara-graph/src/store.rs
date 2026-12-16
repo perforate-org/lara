@@ -1414,3 +1414,11 @@ impl<M: Memory> Store<M> {
         Ok(first)
     }
 }
+
+#[cfg(test)]
+impl<M: Memory> Store<M> {
+    /// Pages minted.
+    pub(crate) const fn pages_minted(&self) -> u32 {
+        self.pages.minted()
+    }
+}

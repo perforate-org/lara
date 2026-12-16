@@ -247,3 +247,20 @@ fn flipped_bytes_are_refused_or_open_a_right_graph() {
         "{refused} refused, {opened} opened"
     );
 }
+
+/// A head that ranks past a full leaf of a node's tree goes into the next leaf when that has room,
+/// not into a leaf of its own, which would take a page.
+#[test]
+fn heads_past_a_full_leaf_fill_the_next_one() {
+    let mut g = Graph::new();
+    let a = g.add_node().unwrap();
+    let b = g.add_node().unwrap();
+    // Even labels, in order: a full first leaf and a second with room.
+    for l in (0..428).step_by(2) {
+        g.add_edge_with(a, label(l), b, &[]).unwrap();
+    }
+    let pages = g.store.pages_minted();
+    // Past the first leaf's last head and before the second's first.
+    g.add_edge_with(a, label(327), b, &[]).unwrap();
+    assert_eq!(g.store.pages_minted(), pages);
+}

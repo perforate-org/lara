@@ -252,6 +252,11 @@ impl Columns {
         self.cell(c, 0)
     }
 
+    /// The number of column `c`'s values' kind, 0 for raw bytes.
+    pub(crate) open spec fn kind_of(&self, c: int) -> u32 {
+        self.cell(c, 3)
+    }
+
     /// Column `c`'s first index page, or 0.
     pub(crate) open spec fn index_of(&self, c: int) -> u32 {
         self.cell(c, 1)
@@ -310,6 +315,15 @@ impl Columns {
         } else {
             Some(self.vals(c, b).subrange(value_at(w, x), value_at(w, x) + w))
         }
+    }
+
+    /// A column without a width holds no values.
+    pub(crate) proof fn lemma_undeclared(&self, c: int, n: int)
+        requires
+            self.width_of(c) == 0,
+        ensures
+            self.value(c, n) is None,
+    {
     }
 
     /// The root page's offset, or 0.
@@ -418,6 +432,7 @@ impl Columns {
     /// column reaches.
     pub(crate) open spec fn same_view(&self, other: &Self) -> bool {
         &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == other.width_of(c)
+        &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.kind_of(c) == other.kind_of(c)
         &&& forall|c: int, n: int| 0 <= c < 65536 && 0 <= n < 0x1_0000_0000 ==> #[trigger] self.value(c, n) == other.value(c, n)
     }
 
@@ -821,6 +836,7 @@ impl Columns {
         ensures
             r.0 as u32 == self.width_of(column as int),
             r.0 <= 16,
+            r.0 != 0 ==> r.1 == self.kind_of(column as int),
     ))]
     #[expect(
         clippy::as_conversions,
@@ -850,6 +866,7 @@ impl Columns {
             let bytes = page.bytes();
             assert(cell@ =~= bytes.subrange(16 * x, 16 * x + 16));
             assert(window(cell@, 0, 4) =~= bytes.subrange(4 * (4 * x), 4 * (4 * x) + 4));
+            assert(window(cell@, 12, 4) =~= bytes.subrange(4 * (4 * x + 3), 4 * (4 * x + 3) + 4));
         }
         (le::u32_at(&cell, 0) as u8, le::u32_at(&cell, 12))
     }
