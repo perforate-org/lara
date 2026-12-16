@@ -134,3 +134,17 @@ fn column_visit_range_65536() -> BenchResult {
         assert_eq!(black_box(count), 655);
     })
 }
+
+/// 1024 nodes without edges deleted, each with a value: deleting a node takes its values away.
+#[bench(raw)]
+fn column_delete_nodes_1024() -> BenchResult {
+    let (mut g, ids) = filled(1024);
+    bench_fn(|| {
+        for &v in &ids {
+            let mut low = LowLevelMut::new(&mut g);
+            low.begin_delete(v).unwrap_or_else(|e| panic!("begin: {e}"));
+            low.delete_step(v, 0)
+                .unwrap_or_else(|e| panic!("step: {e}"));
+        }
+    })
+}

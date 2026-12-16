@@ -14,6 +14,8 @@ use crate::graph::count::lemma_in_state_has;
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::*;
 use crate::neighbors::Neighbors;
+#[cfg(verus_keep_ghost)]
+use crate::node::columns::Column;
 use crate::node::{NodeState, Progress};
 use crate::record::{MARK, Record};
 #[cfg(verus_keep_ghost)]
@@ -141,7 +143,8 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Deletes `v` and every edge at it in one call:
+    /// Deletes `v` and every edge at it in one call, with its labels and its value of every
+    /// property, which a deleted node does not take again:
     /// [`crate::low_level::LowLevelMut::begin_delete`], then
     /// [`crate::low_level::LowLevelMut::delete_step`] until it is done. Deleting a node of many
     /// edges in steps, as on the IC, where a message has an instruction limit, takes those two
@@ -164,6 +167,7 @@ impl<M: Memory> Graph<M> {
                 ==> #[trigger] final(self).state(n) == old(self).state(n),
             final(self).drained(old(self), v),
             r is Ok ==> final(self).state(v) == NodeState::Deleted && final(self).bare(v),
+            r is Ok ==> forall|c: Column| #[trigger] final(self).value_of(v, c) is None,
             v.number() >= old(self).nodes() ==> r == Err::<(), Error>(Error::UnknownNode),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::exec_allows_no_decreases_clause)]
@@ -203,7 +207,8 @@ impl<M: Memory> Graph<M> {
 
     /// Removes up to `budget` of a deleting node's edges, both halves of each. Between steps the
     /// graph is whole: every edge is at both ends or gone. When `v` has no edges left it is
-    /// [`NodeState::Deleted`] and the step is [`Progress::Done`], with any budget, 0 too.
+    /// [`NodeState::Deleted`], without labels or property values, and the step is
+    /// [`Progress::Done`], with any budget, 0 too.
     ///
     /// # Errors
     ///
@@ -222,6 +227,7 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> v.number() < old(self).nodes() && old(self).state(v) == NodeState::Deleting,
             r == Ok::<Progress, Error>(Progress::Done) ==> final(self).state(v) == NodeState::Deleted
                 && final(self).labels_of(v).len() == 0 && final(self).bare(v),
+            r == Ok::<Progress, Error>(Progress::Done) ==> forall|c: Column| #[trigger] final(self).value_of(v, c) is None,
             r != Ok::<Progress, Error>(Progress::Done) ==> final(self).labels_of(v) == old(self).labels_of(v),
             forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
                 ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
@@ -265,6 +271,7 @@ impl<M: Memory> Graph<M> {
             let Some(bucket) = self.first_full(v) else {
                 self.unlabel(v);
                 self.mark(v, NodeState::Deleting, NodeState::Deleted);
+                self.clear_node_values(v);
                 return Ok(Progress::Done);
             };
             if left == 0 {

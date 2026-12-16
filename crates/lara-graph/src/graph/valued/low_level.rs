@@ -626,7 +626,8 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
 
     /// Removes up to `budget` of a deleting node's edges, both halves of each. Between steps the
     /// graph is whole: every edge is at both ends or gone. When `v` has no edges left it is
-    /// [`NodeState::Deleted`] and the step is [`Progress::Done`], with any budget, 0 too.
+    /// [`NodeState::Deleted`], without labels or property values, and the step is
+    /// [`Progress::Done`], with any budget, 0 too.
     ///
     /// # Errors
     ///
@@ -641,7 +642,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
     ///
     /// # Errors
     ///
-    /// [`Error::WrongWidth`] for a width of 0 or past 8, [`Error::ColumnWidthConflict`] when it
+    /// [`Error::WrongWidth`] for a width of 0 or past 16, [`Error::ColumnWidthConflict`] when it
     /// is declared with another width, [`Error::OutOfMemory`] when its page cannot be held.
     pub fn declare_column<V>(&mut self, property: Property<V>, width: u8) -> Result<(), Error> {
         self.graph.declare_column(property.column(), width)
@@ -651,7 +652,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownNode`], [`Error::UndeclaredColumn`], [`Error::WrongWidth`] when `value` is
+    /// [`Error::UnknownNode`], [`Error::Deleted`] when `v` is deleted, [`Error::UndeclaredColumn`], [`Error::WrongWidth`] when `value` is
     /// not as wide as the property, [`Error::OutOfMemory`], or [`Error::AddressSpaceExhausted`]
     /// when there is no room for it. Nothing changes then.
     pub fn set_node_value<V>(

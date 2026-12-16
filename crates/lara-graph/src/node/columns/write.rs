@@ -203,7 +203,7 @@ impl Columns {
     }
 
     /// The pages of the root and directories are as in `before`, and so are the cells.
-    closed spec fn cells_kept(&self, before: &Self) -> bool {
+    pub(crate) closed spec fn cells_kept(&self, before: &Self) -> bool {
         &&& self.root == before.root
         &&& self.pages@.contains_key(-1) == before.pages@.contains_key(-1)
         &&& self.pages@[-1] == before.pages@[-1]
@@ -1490,6 +1490,7 @@ impl Columns {
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
             final(self).kept_but(old(self), column as int, n as int / 256),
+            final(self).cells_kept(old(self)),
             r == old(self).value(column as int, n as int) is Some,
             forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
                 == if m == n { None } else { old(self).value(column as int, m) },
@@ -1573,6 +1574,195 @@ impl Columns {
         true
     }
 
+    /// Takes away every value of node `n`'s, in each column declared: what deleting it ends
+    /// with. It reads the root page and each directory page once, in one read each, and the
+    /// columns of a directory the root does not name hold no values.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+            old(self).wf(old(store)),
+            n < 0x1_0000_0000,
+        ensures
+            aside_kept(final(store), old(store)),
+            final(store).spare() >= old(store).spare(),
+            final(self).wf(final(store)),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).width_of(c) == old(self).width_of(c),
+            forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000 ==> #[trigger] final(self).value(c, m)
+                == if m == n { None } else { old(self).value(c, m) },
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "a column below 65536; Verus has no `u16::try_from`"
+    )]
+    pub(crate) fn clear_node<M: Memory>(&mut self, store: &mut Store<M>, n: u64) {
+        if self.root == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000 implies #[trigger] self.value(c, m)
+                    == if m == n { None } else { self.value(c, m) } by {
+                    assert(self.dir_id(c / 256) == 0);
+                }
+            }
+            return;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost start = *self;
+            let ghost s0 = *store;
+        }
+        let mut roots = [0; 1024];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.pages.borrow().tracked_borrow(-1)));
+        store.read_aside(self.root, &mut roots);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(roots@ =~= start.root_bytes().subrange(0, 1024));
+        }
+        let mut d: u64 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            d <= 256,
+            n < 0x1_0000_0000,
+            store.wf(),
+            self.wf(store),
+            aside_kept(store, &s0),
+            store.spare() >= s0.spare(),
+            start.wf(&s0),
+            start.root_of() != 0,
+            self.cells_kept(&start),
+            roots@ == start.root_bytes().subrange(0, 1024),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == start.width_of(c),
+            forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000 && m != n
+                ==> #[trigger] self.value(c, m) == start.value(c, m),
+            forall|c: int| 0 <= c < 256 * d ==> #[trigger] self.value(c, n as int) is None,
+        decreases 256 - d,
+        ))]
+        while d < CELLS {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_cells_kept(&start, s0.id());
+                assert(window(roots@, 4 * d as int, 4) =~= start.root_bytes().subrange(4 * d as int, 4 * d + 4));
+            }
+            let dir = le::u32_at(&roots, 4 * (d as usize));
+            if dir == 0 {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|c: int| 0 <= c < 256 * (d + 1) implies #[trigger] self.value(c, n as int) is None by {
+                        if c >= 256 * d {
+                            assert(c / 256 == d);
+                            assert(self.dir_id(c / 256) == 0);
+                        }
+                    }
+                }
+            } else {
+                self.clear_dir(store, (d, dir), n);
+            }
+            d += 1;
+        }
+    }
+
+    /// [`Self::clear_node`]'s step for directory `d`, page `dir`: takes away node `n`'s value in
+    /// each of its columns declared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(store).wf(),
+            old(self).wf(old(store)),
+            n < 0x1_0000_0000,
+            at.0 < 256,
+            at.1 != 0,
+            at.1 == old(self).dir_id(at.0 as int),
+        ensures
+            aside_kept(final(store), old(store)),
+            final(store).spare() >= old(store).spare(),
+            final(self).wf(final(store)),
+            final(self).cells_kept(old(self)),
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] final(self).width_of(c) == old(self).width_of(c),
+            forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000
+                && (m != n || c / 256 != at.0) ==> #[trigger] final(self).value(c, m) == old(self).value(c, m),
+            forall|c: int| 0 <= c < 65536 && c / 256 == at.0 ==> #[trigger] final(self).value(c, n as int) is None,
+    ))]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "a column below 65536; Verus has no `u16::try_from`"
+    )]
+    fn clear_dir<M: Memory>(&mut self, store: &mut Store<M>, at: (u64, u32), n: u64) {
+        let (d, dir) = at;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost start = *self;
+            let ghost s0 = *store;
+            let ghost page = start.pages@[d as int];
+        }
+        let mut cells = [0; 4096];
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(self.dir_page(store.id(), d as int)));
+        store.read_aside(u64::from(dir) * 4096, &mut cells);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(cells@ =~= page.bytes());
+        }
+        let mut x: u64 = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            x <= 256,
+            n < 0x1_0000_0000,
+            d < 256,
+            store.wf(),
+            self.wf(store),
+            aside_kept(store, &s0),
+            store.spare() >= s0.spare(),
+            start.wf(&s0),
+            start.dir_id(d as int) != 0,
+            self.cells_kept(&start),
+            cells@ == page.bytes(),
+            page == start.pages@[d as int],
+            forall|c: int| 0 <= c < 65536 ==> #[trigger] self.width_of(c) == start.width_of(c),
+            forall|c: int, m: int| 0 <= c < 65536 && 0 <= m < 0x1_0000_0000
+                && (m != n || c / 256 != d) ==> #[trigger] self.value(c, m) == start.value(c, m),
+            forall|c: int| 256 * d <= c < 256 * d + x ==> #[trigger] self.value(c, n as int) is None,
+        decreases 256 - x,
+        ))]
+        while x < CELLS {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost c = 256 * d + x;
+                assert(c / 256 == d && c % 256 == x);
+                assert(window(cells@, 16 * x as int, 4) =~= page.bytes().subrange(4 * (4 * x as int), 4 * (4 * x as int) + 4));
+                assert(start.cell(c, 0) == u32_in(page.bytes(), 4 * x as int));
+            }
+            let column = (d * CELLS + x) as u16;
+            if le::u32_at(&cells, 16 * (x as usize)) == 0 {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(self.width_of(c) == 0);
+                }
+            } else {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost before = *self;
+                }
+                self.clear(store, column, n);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|e: int, m: int| 0 <= e < 65536 && 0 <= m < 0x1_0000_0000
+                        && (m != n || e / 256 != d) implies #[trigger] self.value(e, m) == start.value(e, m) by {
+                        if e == c && m / 256 == n / 256 {
+                            assert(self.value(c, m) == before.value(c, m));
+                        } else {
+                            assert(self.value(e, m) == before.value(e, m));
+                        }
+                    }
+                    assert forall|e: int| 256 * d <= e < 256 * d + x implies #[trigger] self.value(e, n as int) is None by {
+                        assert(self.value(e, n as int) == before.value(e, n as int));
+                    }
+                }
+            }
+            x += 1;
+        }
+    }
+
     /// Gives back the head and values of `slot`'s block, which holds no value, and clears its
     /// entry `e` in its table page `table`.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(n): Ghost<u64>
@@ -1590,6 +1780,7 @@ impl Columns {
             final(store).spare() >= old(store).spare(),
             final(self).wf(final(store)),
             final(self).kept_but(old(self), slot.column as int, slot.block as int),
+            final(self).cells_kept(old(self)),
             forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == slot.block ==> #[trigger] final(self).value(slot.column as int, m)
                 == old(self).value(slot.column as int, m),
     ))]

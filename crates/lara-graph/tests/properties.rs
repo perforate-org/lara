@@ -250,3 +250,65 @@ fn a_batch_error_names_the_edge() {
     );
     assert!(core::error::Error::source(&error).is_some());
 }
+
+/// A property whose column lies in the second directory of columns.
+const FAR: Property<u16> = Property::new(300);
+
+#[test]
+fn a_deleted_node_loses_its_values_and_takes_none() {
+    let (mut graph, nodes) = graph_of(3);
+    let (gone, kept) = (nodes[1], nodes[2]);
+    for &v in &nodes {
+        graph.set_property(v, AGE, 30).unwrap();
+        graph.set_property(v, SERIAL, 7).unwrap();
+        graph.set_property(v, FAR, 9).unwrap();
+    }
+    graph.add_edge(gone, kept, KNOWS).unwrap();
+    graph.remove_node(gone).unwrap();
+    assert_eq!(graph.property(gone, AGE), Ok(None));
+    assert_eq!(graph.property(gone, SERIAL), Ok(None));
+    assert_eq!(graph.property(gone, FAR), Ok(None));
+    let aged: Vec<NodeId> = graph.nodes_in_range(AGE, ..).map(|(v, _)| v).collect();
+    assert_eq!(aged, [nodes[0], kept]);
+    assert_eq!(graph.nodes_in_range(FAR, ..).count(), 2);
+    assert_eq!(graph.set_property(gone, AGE, 1), Err(Error::Deleted));
+    assert_eq!(graph.property(gone, AGE), Ok(None));
+    // The others keep theirs.
+    for v in [nodes[0], kept] {
+        assert_eq!(graph.property(v, AGE), Ok(Some(30)));
+        assert_eq!(graph.property(v, SERIAL), Ok(Some(7)));
+        assert_eq!(graph.property(v, FAR), Ok(Some(9)));
+    }
+    // So does a copy read back.
+    let mut bytes = Vec::new();
+    graph.write_to(&mut bytes).unwrap();
+    let read = Graph::read_from(bytes.as_slice()).unwrap();
+    assert_eq!(read.property(gone, FAR), Ok(None));
+    assert_eq!(read.property(kept, FAR), Ok(Some(9)));
+}
+
+#[test]
+fn a_node_being_deleted_keeps_values_until_it_is_deleted() {
+    use lara_graph::low_level::LowLevelMut;
+    use lara_graph::low_level::Progress;
+    let (mut graph, nodes) = graph_of(2);
+    let (v, w) = (nodes[0], nodes[1]);
+    graph.add_edge(v, w, KNOWS).unwrap();
+    LowLevelMut::new(&mut graph).begin_delete(v).unwrap();
+    graph.set_property(v, AGE, 4).unwrap();
+    assert_eq!(graph.property(v, AGE), Ok(Some(4)));
+    assert_eq!(
+        LowLevelMut::new(&mut graph).delete_step(v, 0),
+        Ok(Progress::Remaining)
+    );
+    assert_eq!(graph.property(v, AGE), Ok(Some(4)));
+    assert_eq!(
+        LowLevelMut::new(&mut graph).delete_step(v, 1),
+        Ok(Progress::Done)
+    );
+    assert_eq!(graph.property(v, AGE), Ok(None));
+    assert_eq!(
+        LowLevelMut::new(&mut graph).set_node_value(v, AGE, &[0, 0, 0, 1]),
+        Err(Error::Deleted)
+    );
+}
