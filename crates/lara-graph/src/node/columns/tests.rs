@@ -25,7 +25,7 @@ fn listed(
 #[test]
 fn node_ids_up_to_2_pow_32_find_their_tables_through_the_top_page() {
     let mut store = Store::format(HeapMemory::new()).unwrap();
-    let mut columns = Columns::new();
+    let mut columns = Columns::new(&mut store);
     store.ensure(2).unwrap();
     columns.declare(&mut store, 3, 4, 0);
     store.ensure(2).unwrap();

@@ -364,6 +364,7 @@ impl Columns {
 
     /// Whether every page the columns name is held, of authority `id`.
     pub(crate) closed spec fn pages_ok(&self, id: Loc) -> bool {
+        &&& self.slot_ok(id)
         &&& self.root_ok(id)
         &&& forall|d: int| 0 <= d < 256 ==> #[trigger] self.dir_ok(id, d)
         &&& forall|c: int| 0 <= c < 65536 ==> #[trigger] self.index_ok(id, c)
@@ -494,6 +495,7 @@ impl Columns {
     pub(crate) proof fn lemma_none<M>(&self, store: &Store<M>)
         requires
             self.root_of() == 0,
+            self.slot_ok(store.id()),
         ensures
             self.wf(store),
             forall|c: int| #[trigger] self.width_of(c) == 0,
@@ -692,8 +694,8 @@ held_aside!(
     Columns,
     bodies,
     256,
+    crate::store::GRAPH_ROOTS + 8,
     "Columns of none declared.",
-    "The root page's offset, or 0 while no column is declared, for the store to name.",
     "columns"
 );
 

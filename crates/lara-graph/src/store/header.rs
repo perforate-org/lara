@@ -8,9 +8,13 @@
 //! | 3 | the layout version, 1 |
 //! | 4..8 | zero |
 //! | 8 + 8 i .. 16 + 8 i | field `i` (below [`FIELDS`]), a little-endian `u64` |
+//! | [`GRAPH_ROOTS`].. | the graph's roots: what it holds aside starts from, each a `u64` |
+//! | [`GRAPH_AREA`].. | the graph's label table |
 //!
-//! The rest of the page is unused. A store reads every field when it opens and writes one through
-//! whenever its value changes, so the memory always holds the fields the heap holds.
+//! The rest of the first quarter is unused. A store reads every field when it opens and writes
+//! one through whenever its value changes, so the memory always holds the fields the heap holds.
+//! The store owns the first quarter only: the graph's roots and table are tokens the graph holds,
+//! which no change of the store's own can touch.
 
 use super::bytes::Bytes;
 use crate::error::OpenError;
@@ -62,11 +66,17 @@ pub(crate) const fn named(word: u64) -> Result<(), OpenError> {
 
 /// How many fields the header holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const FIELDS: u64 = 86;
+pub(crate) const FIELDS: u64 = 84;
 
 /// Bytes per page of the store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) const PAGE: u64 = 4096;
+
+/// Where the header page's second quarter starts, past the store's fields: the graph's roots, the
+/// page its node label postings start from at `GRAPH_ROOTS` and the root page of its columns 8
+/// bytes on, each a `u64` and 0 while there is none.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const GRAPH_ROOTS: u64 = 1024;
 
 /// Where the header page's second half starts: the store leaves it to the graph (its label
 /// table).
@@ -84,6 +94,7 @@ pub(crate) const LABEL_LIST: u64 = 1984;
 pub(crate) const LABEL_LIST_LEN: usize = 64;
 
 const _: () = assert!(GRAPH_AREA + LABEL_LIST + 64 == PAGE && LABEL_LIST_LEN == 64);
+const _: () = assert!(8 + 8 * FIELDS <= GRAPH_ROOTS && GRAPH_ROOTS + 16 <= GRAPH_AREA);
 
 /// The header's fields, each a `u64`.
 pub(crate) mod field {
@@ -116,31 +127,25 @@ pub(crate) mod field {
     /// a page, or 0: field `SLAB_PAGES + c`. Those bytes link the class's pages.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
     pub(crate) const SLAB_PAGES: u64 = 64;
-    /// A page the graph holds aside and finds its other such pages from, or 0 when none is.
-    #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const ASIDE_ROOT: u64 = 78;
     /// The graph's directed edges, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const DIRECTED: u64 = 79;
+    pub(crate) const DIRECTED: u64 = 78;
     /// The graph's undirected edges' ends, a self-loop's once, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const ENDS: u64 = 80;
+    pub(crate) const ENDS: u64 = 79;
     /// The graph's undirected self-loops, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const LOOPS: u64 = 81;
+    pub(crate) const LOOPS: u64 = 80;
     /// 0 when the three counts before and the two of [`DELETING`] and [`DELETED`] hold, 1 once
     /// the graph changed since they were written.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const STALE: u64 = 82;
-    /// The root page of the graph's columns, or 0 while none is declared.
-    #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const COLUMN_ROOT: u64 = 83;
+    pub(crate) const STALE: u64 = 81;
     /// The nodes being deleted, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const DELETING: u64 = 84;
+    pub(crate) const DELETING: u64 = 82;
     /// The nodes deleted, when [`STALE`] is 0.
     #[cfg_attr(verus_keep_ghost, verus_verify)]
-    pub(crate) const DELETED: u64 = 85;
+    pub(crate) const DELETED: u64 = 83;
 }
 
 /// Where field `field` lies.
@@ -173,11 +178,11 @@ pub(crate) open spec fn field_at(bytes: Seq<u8>, f: int) -> u64 {
 }
 
 impl Header {
-    /// The token owns the first half of page 0, up to the graph's area, and the bytes of each
+    /// The token owns the first quarter of page 0, up to the graph's roots, and the bytes of each
     /// field hold its value.
     pub(crate) closed spec fn wf(&self) -> bool {
         &&& self.span@.start() == 0
-        &&& self.span@.bytes().len() == GRAPH_AREA
+        &&& self.span@.bytes().len() == GRAPH_ROOTS
         &&& self.values@.len() == FIELDS
         &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] field_at(self.span@.bytes(), f) == self.values@[f]
     }
@@ -203,7 +208,7 @@ impl Header {
         self.same_outside(other, f, f + 1)
     }
 
-    /// A token held beside the header lies past the header's half of page 0.
+    /// A token held beside the header lies past the header's quarter of page 0.
     pub(crate) proof fn apart(tracked &self, tracked other: &mut Span)
         requires
             self.wf(),
@@ -211,7 +216,7 @@ impl Header {
             old(other).bytes().len() > 0,
         ensures
             final(other).same(*old(other)),
-            final(other).start() >= GRAPH_AREA,
+            final(other).start() >= GRAPH_ROOTS,
     {
         other.disjoint(self.span.borrow());
     }
@@ -226,7 +231,7 @@ impl Header {
         requires
             old(bytes).serves(span.id()),
             span.start() == 0,
-            span.bytes().len() == GRAPH_AREA,
+            span.bytes().len() == GRAPH_ROOTS,
         ensures
             final(bytes).kept(old(bytes)),
             r.wf(),
@@ -258,7 +263,7 @@ impl Header {
                 bytes.kept(old(bytes)),
                 span.id() == bytes.id(),
                 span.start() == 0,
-                span.bytes().len() == GRAPH_AREA,
+                span.bytes().len() == GRAPH_ROOTS,
                 forall|f: int| 0 <= f < field ==> #[trigger] field_at(span.bytes(), f) == 0,
             decreases FIELDS - field,
         ))]
@@ -374,7 +379,7 @@ impl Header {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<Span>
         requires
             span.start() == 0,
-            span.bytes().len() == GRAPH_AREA,
+            span.bytes().len() == GRAPH_ROOTS,
         ensures
             r.wf(),
             r.id() == span.id(),

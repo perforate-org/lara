@@ -27,7 +27,9 @@ use crate::store::memory::Durable;
 use crate::store::memory::FileMemory;
 use crate::store::memory::{HeapMemory, Memory, Prefetch};
 #[cfg(verus_keep_ghost)]
-use crate::store::{Saved, Span, is_area, view};
+use crate::store::{GRAPH_AREA, GRAPH_ROOTS};
+#[cfg(verus_keep_ghost)]
+use crate::store::{Saved, Span, is_rest, view};
 use crate::store::{Store, one_page};
 use alloc::vec::Vec;
 use count::{Counts, Mark, Tally, link_counts};
@@ -173,9 +175,7 @@ impl<M> Kept<M> {
         &&& self.tokens == self.labels.tokens()
         &&& labels_rise(&self.store, self.spills)
         &&& indexed(&self.store, self.spills, &self.postings)
-        &&& self.store.aside_root() == self.postings.root_of()
         &&& self.index == self.postings.parts()
-        &&& self.store.column_root() == self.columns.root_of()
         &&& self.values == self.columns.parts()
         &&& self.columns.held(self.store.id())
         &&& self.store.tally_fields().3 == 0 ==> {
@@ -702,18 +702,23 @@ impl<M: Memory> Graph<M> {
             lemma_in_state_same(&store, &before, store.nodes(), NodeState::Deleting);
             lemma_in_state_same(&store, &before, store.nodes(), NodeState::Deleted);
         }
-        let root = store.read_aside_root();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            kept_postings.lemma_slot_of(&before);
+            kept_postings.lemma_slot(before.id());
+            kept_columns.lemma_slot_of(&before);
+            kept_columns.lemma_slot(before.id());
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(index));
-        let postings = Postings::load(root);
+        let postings = Postings::load(&store);
         #[cfg(verus_keep_ghost)]
         proof! {
             postings.lemma_same_parts(&kept_postings, &store);
         }
-        let column_root = store.read_column_root();
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(values));
-        let columns = Columns::load(column_root);
+        let columns = Columns::load(&store);
         #[cfg(verus_keep_ghost)]
         proof! {
             columns.lemma_same_parts(&kept_columns, &store);
@@ -830,20 +835,6 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             lemma_room(&store, &st, &labels, heads@, spills@);
             lemma_rise_same(&store, &st, spills@, &postings);
-            let ghost s1 = store;
-        }
-        store.write_aside_root(postings.root());
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            lemma_room(&store, &s1, &labels, heads@, spills@);
-            lemma_rise_same(&store, &s1, spills@, &postings);
-            let ghost s2 = store;
-        }
-        store.write_column_root(columns.root());
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            lemma_room(&store, &s2, &labels, heads@, spills@);
-            lemma_rise_same(&store, &s2, spills@, &postings);
             let ghost snapshot = store;
             let ghost table = labels;
             assert(half(&snapshot, &labels, heads@, Direction::Outgoing) == half(&s0, &labels, heads@, Direction::Outgoing));
@@ -894,20 +885,30 @@ impl<M: Memory> Graph<M> {
     }
 
     /// The empty graph of the empty `store`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(rest): Tracked<Span>
         requires
             store.wf(),
             store.nodes() == 0,
-            is_area(area, store.id()),
+            is_rest(rest, store.id()),
         ensures
             r.inv() && r.nodes() == 0 && r.edges() == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
     ))]
     fn formatted(mut store: Store<M>) -> Self {
         #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked (roots, area) = rest.split((GRAPH_AREA - GRAPH_ROOTS) as nat);
+            let tracked (index_slot, roots) = roots.split(8);
+            let tracked (column_slot, _) = roots.split(8);
+        }
+        #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(area));
         let labels = Labels::format(&mut store);
-        let postings = Postings::new();
-        let columns = Columns::new();
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(index_slot));
+        let postings = Postings::new(&mut store);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Tracked(column_slot));
+        let columns = Columns::new(&mut store);
         #[cfg(verus_keep_ghost)]
         proof! {
             columns.lemma_none(&store);

@@ -318,6 +318,7 @@ impl Postings {
     pub(crate) proof fn lemma_none<M>(&self, store: &Store<M>)
         requires
             self.root_of() == 0,
+            self.slot_ok(store.id()),
         ensures
             self.wf(store),
             forall|l: int, n: int| !#[trigger] self.has(l, n),
@@ -396,6 +397,7 @@ impl Postings {
 
     /// Whether every page the postings name is held, of authority `id`.
     pub(crate) closed spec fn pages_ok(&self, id: Loc) -> bool {
+        &&& self.slot_ok(id)
         &&& self.root_ok(id)
         &&& forall|d: int| 0 <= d < 1024 ==> #[trigger] self.dir_ok(id, d)
         &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] self.index_ok(id, l)
@@ -638,7 +640,7 @@ held_aside!(
     Postings,
     lists,
     1024,
+    crate::store::GRAPH_ROOTS,
     "Postings of no label, until a node is given one.",
-    "The root page's offset, or 0 while no label has a node, for the store to name.",
     "postings"
 );

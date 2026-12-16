@@ -312,7 +312,7 @@ impl Slabs {
             final(header).wf(),
             final(header).id() == old(header).id(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
-            forall|f: int| field::ASIDE_ROOT <= f < FIELDS ==> #[trigger] final(header).value(f) == old(header).value(f),
+            forall|f: int| field::DIRECTED <= f < FIELDS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() >= old(pages).spare(),
     ))]
     #[expect(
@@ -481,7 +481,7 @@ impl Slabs {
             assert forall|f: int| field::NODES <= f < field::SLAB_HEADS implies #[trigger] header.value(f) == old(header).value(f) by {
                 assert(mid.value(f) == old(header).value(f));
             }
-            assert forall|f: int| field::ASIDE_ROOT <= f < FIELDS implies #[trigger] header.value(f) == old(header).value(f) by {
+            assert forall|f: int| field::DIRECTED <= f < FIELDS implies #[trigger] header.value(f) == old(header).value(f) by {
                 assert(mid.value(f) == old(header).value(f));
             }
         }

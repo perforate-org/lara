@@ -25,7 +25,7 @@ use claims::Claims;
 use header::FIELDS;
 use header::Header;
 use header::field;
-pub(crate) use header::{GRAPH_AREA, PAGE};
+pub(crate) use header::{GRAPH_AREA, GRAPH_ROOTS, PAGE};
 pub(crate) use header::{LABEL_LIST, LABEL_LIST_LEN};
 #[cfg(verus_keep_ghost)]
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
@@ -123,14 +123,20 @@ pub(crate) open spec fn is_area(area: Span, id: Loc) -> bool {
     &&& area.bytes().len() == PAGE - GRAPH_AREA
 }
 
+/// `rest` is the token of what page 0 of a store of authority `id` leaves to the graph, past the
+/// store's fields: the graph's roots, then its area.
+pub(crate) open spec fn is_rest(rest: Span, id: Loc) -> bool {
+    &&& rest.id() == id
+    &&& rest.start() == GRAPH_ROOTS
+    &&& rest.bytes().len() == PAGE - GRAPH_ROOTS
+}
+
 /// `after` is `before` as the graph sees it: the same bytes and records.
 pub(crate) open spec fn same_as<M>(after: &Store<M>, before: &Store<M>) -> bool {
     &&& after.id() == before.id()
     &&& after.spare() >= before.spare()
     &&& after.nodes() == before.nodes()
     &&& after.owned() == before.owned()
-    &&& after.aside_root() == before.aside_root()
-    &&& after.column_root() == before.column_root()
     &&& after.tally_fields() == before.tally_fields()
     &&& after.census_fields() == before.census_fields()
     &&& forall|i: int| #[trigger] after.spec_record_at(i) == before.spec_record_at(i)
@@ -146,16 +152,6 @@ impl<M> Store<M> {
         &&& self.nodes.wf(&self.header)
         &&& self.nodes.settled()
         &&& self.graph@.id() == self.header.id()
-    }
-
-    /// The page the graph holds aside to find its others from, or 0.
-    pub(crate) closed spec fn aside_root(&self) -> u64 {
-        self.header.value(field::ASIDE_ROOT as int)
-    }
-
-    /// The root page of the graph's columns, or 0.
-    pub(crate) closed spec fn column_root(&self) -> u64 {
-        self.header.value(field::COLUMN_ROOT as int)
     }
 
     /// The graph's counts of its edges as the header holds them: directed edges, undirected
@@ -261,7 +257,7 @@ impl<M: Memory> Store<M> {
     /// when the memory holds more bytes than page ids reach.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> area: Tracked<Span>
         ensures
-            r matches Ok(store) ==> store.wf() && store.nodes() == 0 && is_area(area@, store.id()),
+            r matches Ok(store) ==> store.wf() && store.nodes() == 0 && is_rest(area@, store.id()),
     ))]
     pub(crate) fn format(memory: M) -> Result<Self, Error> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
@@ -311,7 +307,7 @@ impl<M: Memory> Store<M> {
         requires
             view(&memory) == Seq::new(MEMORY_PAGE as nat, |_i: int| 0u8),
         ensures
-            r.wf() && r.nodes() == 0 && is_area(area@, r.id()),
+            r.wf() && r.nodes() == 0 && is_rest(area@, r.id()),
     ))]
     pub(crate) fn format_page(memory: M) -> Self {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
@@ -335,7 +331,7 @@ impl<M: Memory> Store<M> {
             bytes.backed() <= MAX_PAGES * PAGE,
             contents is Zeros ==> forall|k: int| 0 <= k < whole.bytes().len() ==> #[trigger] whole.bytes()[k] == 0,
         ensures
-            r.wf() && r.nodes() == 0 && is_area(area@, r.id()),
+            r.wf() && r.nodes() == 0 && is_rest(area@, r.id()),
     ))]
     fn lay(mut bytes: Bytes<M>, contents: Contents) -> Self {
         #[cfg(verus_keep_ghost)]
@@ -346,7 +342,7 @@ impl<M: Memory> Store<M> {
             assert forall|k: int| contents is Zeros && 0 <= k < rest.bytes().len() implies #[trigger] rest.bytes()[k] == 0 by {
                 assert(rest.bytes()[k] == whole.bytes()[k + PAGE]);
             }
-            let tracked (first, area) = first.split(GRAPH_AREA as nat);
+            let tracked (first, area) = first.split(GRAPH_ROOTS as nat);
             let tracked nothing = first.empty();
             let tracked (_, _, graph) = nothing.into_parts();
         }
@@ -482,7 +478,7 @@ impl<M: Memory> Store<M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let tracked (first, _) = first.split(GRAPH_AREA as nat);
+            let tracked (first, _) = first.split(GRAPH_ROOTS as nat);
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let header = Header::adopt();
@@ -839,69 +835,6 @@ impl<M: Memory> Store<M> {
         self.nodes.write_record(&mut self.bytes, at, from, data);
     }
 
-    /// The page the graph holds aside to find its others from, or 0 when none is.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.wf(),
-        ensures
-            r == self.aside_root(),
-    ))]
-    pub(crate) fn read_aside_root(&self) -> u64 {
-        self.header.get(&self.bytes, field::ASIDE_ROOT)
-    }
-
-    /// Names `page` as the one the graph finds its pages held aside from.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires
-            old(self).wf(),
-        ensures
-            final(self).wf(),
-            final(self).id() == old(self).id(),
-            final(self).spare() == old(self).spare(),
-            final(self).owned() == old(self).owned(),
-            final(self).nodes() == old(self).nodes(),
-            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
-            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
-            final(self).aside_root() == page,
-            final(self).tally_fields() == old(self).tally_fields(),
-            final(self).census_fields() == old(self).census_fields(),
-    ))]
-    pub(crate) fn write_aside_root(&mut self, page: u64) {
-        self.write_field(field::ASIDE_ROOT, page);
-    }
-
-    /// The root page of the graph's columns, or 0 while none is declared.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.wf(),
-        ensures
-            r == self.column_root(),
-    ))]
-    pub(crate) fn read_column_root(&self) -> u64 {
-        self.header.get(&self.bytes, field::COLUMN_ROOT)
-    }
-
-    /// Names `page` as the root page of the graph's columns.
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        requires
-            old(self).wf(),
-        ensures
-            final(self).wf(),
-            final(self).id() == old(self).id(),
-            final(self).spare() == old(self).spare(),
-            final(self).owned() == old(self).owned(),
-            final(self).nodes() == old(self).nodes(),
-            forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
-            forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
-            final(self).column_root() == page,
-            final(self).aside_root() == old(self).aside_root(),
-            final(self).tally_fields() == old(self).tally_fields(),
-            final(self).census_fields() == old(self).census_fields(),
-    ))]
-    pub(crate) fn write_column_root(&mut self, page: u64) {
-        self.write_field(field::COLUMN_ROOT, page);
-    }
-
     /// The graph's counts of its edges as the header holds them ([`Self::write_tally`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
@@ -931,7 +864,6 @@ impl<M: Memory> Store<M> {
             final(self).nodes() == old(self).nodes(),
             forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
-            final(self).aside_root() == old(self).aside_root(),
             final(self).tally_fields() == fields,
             final(self).census_fields() == nodes,
     ))]
@@ -970,7 +902,6 @@ impl<M: Memory> Store<M> {
             final(self).nodes() == old(self).nodes(),
             forall|i: int| #[trigger] final(self).spec_record_at(i) == old(self).spec_record_at(i),
             forall|i: int| #[trigger] final(self).record_bytes(i) == old(self).record_bytes(i),
-            final(self).aside_root() == old(self).aside_root(),
             final(self).tally_fields().3 == 1,
             final(self).census_fields() == old(self).census_fields(),
     ))]
@@ -978,12 +909,12 @@ impl<M: Memory> Store<M> {
         self.write_field(field::STALE, 1);
     }
 
-    /// Writes `value` to `f`, one of the fields the header keeps for the graph: its aside root or
-    /// the counts of its edges.
+    /// Writes `value` to `f`, one of the fields the header keeps for the graph: the counts of its
+    /// edges and nodes.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(self).wf(),
-            field::ASIDE_ROOT <= f < FIELDS,
+            field::DIRECTED <= f < FIELDS,
         ensures
             final(self).wf(),
             final(self).id() == old(self).id(),
@@ -1084,6 +1015,8 @@ impl<M: Memory> Store<M> {
             final(span).id() == old(span).id(),
             final(span).start() == old(span).start(),
             final(span).bytes() == written(old(span).bytes(), offset - old(span).start(), data@),
+            final(self).tally_fields() == old(self).tally_fields(),
+            final(self).census_fields() == old(self).census_fields(),
     ))]
     pub(crate) fn write_aside(&mut self, offset: u64, data: &[u8]) {
         #[cfg(verus_keep_ghost)]

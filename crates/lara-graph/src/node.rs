@@ -3,12 +3,46 @@
 
 /// The handles of an index kept on pages held aside, a root page's offset and two maps of
 /// tokens, `pages` and `$rest`, the root's `$dirs` directories among the pages: making one
-/// empty, naming its root, giving its tokens up and back, and lending a directory's.
+/// empty, naming its root, giving its tokens up and back, and lending a directory's. The root's
+/// offset is kept at `$slot` of page 0, whose token is the pages' at key -2: written through
+/// whenever the root changes, so the memory always names it.
 macro_rules! held_aside {
-    ($name:ident, $rest:ident, $dirs:literal, $empty:literal, $root:literal, $what:literal) => {
+    ($name:ident, $rest:ident, $dirs:literal, $slot:expr, $empty:literal, $what:literal) => {
         #[cfg(verus_keep_ghost)]
         verus! {
             impl $name {
+                /// Whether the pages hold, at key -2, the token of the root's slot in page 0, of
+                /// authority `id`, and it holds the root.
+                pub(crate) closed spec fn slot_ok(&self, id: Loc) -> bool {
+                    &&& self.pages@.contains_key(-2)
+                    &&& self.pages@[-2].id() == id
+                    &&& self.pages@[-2].start() == $slot
+                    &&& self.pages@[-2].bytes().len() == 8
+                    &&& crate::store::le::u64_of(self.pages@[-2].bytes()) == self.root
+                }
+
+                /// The tokens given up hold the root's slot, which holds the root.
+                pub(crate) proof fn lemma_slot(&self, id: Loc)
+                    requires
+                        self.slot_ok(id),
+                    ensures
+                        self.parts().0.contains_key(-2),
+                        self.parts().0[-2].id() == id,
+                        self.parts().0[-2].start() == $slot,
+                        self.parts().0[-2].bytes().len() == 8,
+                        crate::store::le::u64_of(self.parts().0[-2].bytes()) == self.root_of(),
+                {
+                }
+
+                /// Whatever holds holds its root's slot.
+                pub(crate) proof fn lemma_slot_of<M>(&self, store: &Store<M>)
+                    requires
+                        self.wf(store),
+                    ensures
+                        self.slot_ok(store.id()),
+                {
+                }
+
                 /// The token of the page of directory `d`, which the root names.
                 proof fn dir_page(tracked &self, id: Loc, d: int) -> (tracked r: &Span)
                     requires
@@ -28,13 +62,42 @@ macro_rules! held_aside {
         #[cfg_attr(verus_keep_ghost, verus_verify)]
         impl $name {
             #[doc = $empty]
-            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            #[doc = ""]
+            #[doc = "Writes 0 to the root's slot, `slot` its token."]
+            #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(slot): Tracked<Span>
+                requires
+                    old(store).wf(),
+                    slot.id() == old(store).id(),
+                    slot.start() == $slot,
+                    slot.bytes().len() == 8,
                 ensures
+                    crate::node::aside::aside_kept(final(store), old(store)),
+                    final(store).spare() == old(store).spare(),
+                    final(store).tally_fields() == old(store).tally_fields(),
+                    final(store).census_fields() == old(store).census_fields(),
                     r.root_of() == 0,
+                    r.slot_ok(final(store).id()),
             ))]
-            pub(crate) fn new() -> Self {
+            pub(crate) fn new<M: Memory>(store: &mut Store<M>) -> Self {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let tracked mut slot = slot;
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Tracked(&mut slot));
+                store.write_aside($slot, &le::u64_to(0));
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    le::lemma_u64();
+                    assert(slot.bytes() =~= crate::store::le::u64_bytes(0));
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let tracked mut pages = Map::tracked_empty();
+                    pages.tracked_insert(-2, slot);
+                }
                 #[cfg(verus_keep_ghost_body)]
-                proof_with! {pages: Tracked(Map::tracked_empty()), $rest: Tracked(Map::tracked_empty())}
+                proof_with! {pages: Tracked(pages), $rest: Tracked(Map::tracked_empty())}
                 Self {
                     root: 0,
                     #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
@@ -44,13 +107,38 @@ macro_rules! held_aside {
                 }
             }
 
-            #[doc = $root]
-            #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+            /// Names `root` as the root page, writing it through to its slot in page 0.
+            #[cfg_attr(verus_keep_ghost, verus_spec(
+                requires
+                    old(store).wf(),
+                    old(self).slot_ok(old(store).id()),
                 ensures
-                    r == self.root_of(),
+                    crate::node::aside::aside_kept(final(store), old(store)),
+                    final(store).spare() == old(store).spare(),
+                    final(store).tally_fields() == old(store).tally_fields(),
+                    final(store).census_fields() == old(store).census_fields(),
+                    final(self).root_of() == root,
+                    final(self).slot_ok(final(store).id()),
+                    final(self).pages@ == old(self).pages@.insert(-2, final(self).pages@[-2]),
+                    final(self).$rest@ == old(self).$rest@,
             ))]
-            pub(crate) const fn root(&self) -> u64 {
-                self.root
+            fn name_root<M: Memory>(&mut self, store: &mut Store<M>, root: u64) {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost was = self.pages@;
+                    let tracked mut slot = self.pages.borrow_mut().tracked_remove(-2);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Tracked(&mut slot));
+                store.write_aside($slot, &le::u64_to(root));
+                self.root = root;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    le::lemma_u64();
+                    assert(slot.bytes() =~= crate::store::le::u64_bytes(root));
+                    self.pages.borrow_mut().tracked_insert(-2, slot);
+                    assert(self.pages@ =~= was.insert(-2, slot));
+                }
             }
 
             #[doc = concat!("Gives up the ", $what, " for the graph to save, with their tokens.")]
@@ -76,15 +164,27 @@ macro_rules! held_aside {
                 ()
             }
 
-            #[doc = concat!("The ", $what, " of root `root`, given back their tokens.")]
+            #[doc = concat!("The ", $what, " given back their tokens, of the root their slot in page 0 names.")]
             #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(parts): Tracked<(Map<int, Span>, Map<int, Span>)>
+                requires
+                    store.wf(),
+                    parts.0.contains_key(-2),
+                    parts.0[-2].id() == store.id(),
+                    parts.0[-2].start() == $slot,
+                    parts.0[-2].bytes().len() == 8,
                 ensures
-                    r.root_of() == root,
+                    r.root_of() == crate::store::le::u64_of(parts.0[-2].bytes()),
                     r.parts() == parts,
             ))]
-            pub(crate) fn load(root: u64) -> Self {
+            pub(crate) fn load<M: Memory>(store: &Store<M>) -> Self {
+                let mut eight = [0; 8];
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Tracked(parts.0.tracked_borrow(-2)));
+                store.read_aside($slot, &mut eight);
+                let root = le::u64_from(eight);
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
+                    assert(eight@ =~= parts.0[-2].bytes());
                     let tracked (pages, rest) = parts;
                 }
                 #[cfg(verus_keep_ghost_body)]
