@@ -24,13 +24,16 @@ settled, but may still change before a release; see [Persistent layout](#persist
 lara-graph = { git = "https://github.com/perforate-org/lara" }
 ```
 
-| feature | default | adds |
-|---|---|---|
-| `std` | yes | `Graph::save` and `Graph::load` (snapshots in a file), `FileMemory` and `Graph::open_file` |
-| `mmap` | | `memory::MmapMemory`, a memory that maps a file (memmap2) |
-| `petgraph` | | a label's edges as a petgraph graph, for petgraph's algorithms |
-| `ic-stable-structures` | | every ic-stable-structures memory is a lara-graph memory |
-| `verus` | | for the proofs only (`just verus`); pulls a pinned `vstd` |
+lara-graph depends on no other crate: not with the default features, and not with
+`default-features = false` (`no_std` + `alloc`). Only an optional feature pulls one in.
+
+| feature | default | adds | pulls in |
+|---|---|---|---|
+| `std` | yes | `Graph::save` and `Graph::load` (snapshots in a file), `FileMemory` and `Graph::open_file` | nothing |
+| `mmap` | | `memory::MmapMemory`, a memory that maps a file | memmap2 |
+| `petgraph` | | a label's edges as a petgraph graph, for petgraph's algorithms | petgraph |
+| `ic-stable-structures` | | every ic-stable-structures memory is a lara-graph memory | ic-stable-structures |
+| `verus` | | for the proofs only (`just verus`) | a pinned `vstd` |
 
 The minimum supported Rust version is 1.88 (edition 2024), checked in CI.
 
