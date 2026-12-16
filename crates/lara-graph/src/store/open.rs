@@ -76,7 +76,11 @@ fn check_fields(fields: &Fields, len: u64) -> Result<Checked, OpenError> {
     let aside =
         |at: u64| at == 0 || ((1..minted).contains(&(at / PAGE)) && at.is_multiple_of(PAGE));
     let asides = [field::ASIDE_ROOT, field::COLUMN_ROOT];
-    if !slabs_ok || !asides.iter().all(|&f| aside(get(fields, f))) || nodes > MAX_NODES {
+    if !slabs_ok
+        || !asides.iter().all(|&f| aside(get(fields, f)))
+        || nodes > MAX_NODES
+        || !counts_ok(fields, nodes)
+    {
         return Err(OpenError::Corrupt);
     }
     let node_pages = nodes.div_ceil(PER_PAGE);
@@ -92,6 +96,24 @@ fn check_fields(fields: &Fields, len: u64) -> Result<Checked, OpenError> {
         tables,
         node_pages,
     })
+}
+
+/// Whether the counts `fields` keep of the graph's `nodes` nodes and of its edges can hold: the
+/// mark that says whether they hold is 0 or 1, and where it is 0 no more nodes are deleting or
+/// deleted than there are, and no more undirected self-loops than undirected ends. The graph
+/// takes a count it reads as true, so one that cannot be would make its live node count
+/// underflow.
+fn counts_ok(fields: &Fields, nodes: u64) -> bool {
+    match get(fields, field::STALE) {
+        0 => {
+            get(fields, field::DELETING)
+                .checked_add(get(fields, field::DELETED))
+                .is_some_and(|gone| gone <= nodes)
+                && get(fields, field::LOOPS) <= get(fields, field::ENDS)
+        }
+        1 => true,
+        _ => false,
+    }
 }
 
 /// The first `count` root pages that `fields` name, 0 past them; an error when one is not a page

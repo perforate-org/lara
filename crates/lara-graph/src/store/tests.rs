@@ -2,7 +2,7 @@
 //! of its own, with the store reopened along the way.
 
 use super::Store;
-use super::header::PAGE;
+use super::header::{PAGE, field};
 use super::nodes::PER_PAGE;
 use super::slabs::{Class, SLAB_CLASSES};
 use crate::error::GrowFailed;
@@ -415,6 +415,42 @@ fn a_checked_open_accepts_what_the_store_wrote() {
     let (memory, _, _) = with_free_lists();
     let store = Store::open_checked(memory).unwrap();
     assert_eq!(store.node_count(), 1);
+}
+
+#[test]
+fn opening_refuses_counts_that_cannot_hold() {
+    let set = |memory: &mut HeapMemory, f: u64, value: u64| {
+        memory.write(field_at(f), &value.to_le_bytes());
+    };
+    // More nodes deleting and deleted than there are (one).
+    let (mut memory, _, _) = with_free_lists();
+    set(&mut memory, field::DELETING, 1);
+    set(&mut memory, field::DELETED, 1);
+    refused(memory);
+    let (mut memory, _, _) = with_free_lists();
+    set(&mut memory, field::DELETED, u64::MAX);
+    set(&mut memory, field::DELETING, 2);
+    refused(memory);
+    // More undirected self-loops than ends.
+    let (mut memory, _, _) = with_free_lists();
+    set(&mut memory, field::LOOPS, 1);
+    refused(memory);
+    // A mark that is neither 0 nor 1.
+    let (mut memory, _, _) = with_free_lists();
+    set(&mut memory, field::STALE, 2);
+    refused(memory);
+    // Counts marked as not holding are not read.
+    let (mut memory, _, _) = with_free_lists();
+    set(&mut memory, field::STALE, 1);
+    set(&mut memory, field::DELETED, 5);
+    set(&mut memory, field::LOOPS, 1);
+    assert!(Store::open_checked(memory).is_ok());
+    // Counts that can hold are accepted.
+    let (mut memory, _, _) = with_free_lists();
+    set(&mut memory, field::DELETED, 1);
+    set(&mut memory, field::ENDS, 1);
+    set(&mut memory, field::LOOPS, 1);
+    assert!(Store::open_checked(memory).is_ok());
 }
 
 #[test]
