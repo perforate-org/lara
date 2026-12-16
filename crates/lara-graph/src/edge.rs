@@ -345,10 +345,20 @@ pub(crate) const KINDS: u8 = 6;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl ValueKind {
+    /// Whether `self` is `other`: `==`, which the proofs see through.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == (self == other),
+    ))]
+    pub(crate) const fn is(self, other: Self) -> bool {
+        self.tag() == other.tag()
+    }
+
     /// The number the kind is kept as.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r < KINDS,
+            Self::tagged(r) == self,
     ))]
     pub(crate) const fn tag(self) -> u8 {
         match self {
@@ -361,16 +371,19 @@ impl ValueKind {
         }
     }
 
-    /// The kind kept as `tag`, if there is one.
-    pub(crate) const fn of_tag(tag: u8) -> Option<Self> {
+    /// The kind kept as `tag`: raw bytes for a tag no kind has.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == Self::tagged(tag),
+    ))]
+    pub(crate) const fn of_tag(tag: u8) -> Self {
         match tag {
-            0 => Some(Self::RawBytes),
-            1 => Some(Self::Bool),
-            2 => Some(Self::Unsigned),
-            3 => Some(Self::Signed),
-            4 => Some(Self::Float),
-            5 => Some(Self::Custom),
-            _ => None,
+            1 => Self::Bool,
+            2 => Self::Unsigned,
+            3 => Self::Signed,
+            4 => Self::Float,
+            5 => Self::Custom,
+            _ => Self::RawBytes,
         }
     }
 }
@@ -557,6 +570,21 @@ impl NodeId {
     {
     }
 
+}
+
+impl ValueKind {
+    /// The kind kept as `tag`: raw bytes for a tag no kind has.
+    pub open spec fn tagged(tag: u8) -> Self {
+        if tag == 1 { Self::Bool }
+        else if tag == 2 { Self::Unsigned }
+        else if tag == 3 { Self::Signed }
+        else if tag == 4 { Self::Float }
+        else if tag == 5 { Self::Custom }
+        else { Self::RawBytes }
+    }
+}
+
+impl NodeId {
     /// Whether `range` holds the node numbered `n`.
     pub open spec fn holds(range: (Bound<Self>, Bound<Self>), n: u32) -> bool {
         &&& match range.0 {

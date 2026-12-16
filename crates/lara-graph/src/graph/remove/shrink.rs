@@ -333,6 +333,7 @@ impl<M: Memory> Graph<M> {
     /// The graph is right, with the edges, nodes, label widths and postings it had `before`:
     /// only how its store holds them changed.
     pub(in crate::graph) open spec fn tidied(&self, before: &Self) -> bool {
+        &&& self.labels == before.labels
         &&& self.spills == before.spills
         &&& self.postings == before.postings
         &&& self.columns == before.columns

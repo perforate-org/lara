@@ -11,6 +11,7 @@ mod columns;
 mod index;
 mod inline;
 mod open;
+mod pair;
 mod sides;
 mod spill;
 mod visit;
