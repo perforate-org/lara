@@ -307,3 +307,46 @@ fn a_missing_file_is_an_io_error() {
     let refused = Graph::load(saved_path("missing"));
     assert!(matches!(refused, Err(LoadError::Io(e)) if e.kind() == io::ErrorKind::NotFound));
 }
+
+/// The bytes of a graph saved with one edge whose value is changed at one end only: whole pages,
+/// with a sound header, that [`Graph::open`] would take on trust.
+fn damaged() -> Vec<u8> {
+    let mut g = Graph::new();
+    g.declare_width(label(1), Width::new(8).unwrap()).unwrap();
+    let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+    let value = [0xA5, 0x17, 0x5A, 0x71, 0x0F, 0xF0, 0x3C, 0xC3];
+    g.add_edge_with(a, label(1), b, &value).unwrap();
+    let mut bytes = Vec::new();
+    g.write_to(&mut bytes).unwrap();
+    let at = bytes
+        .windows(value.len())
+        .position(|window| window == value)
+        .unwrap();
+    *bytes.get_mut(at + 7).unwrap() ^= 0xFF;
+    assert!(Graph::open(HeapMemory::read_from(bytes.as_slice()).unwrap()).is_ok());
+    bytes
+}
+
+#[test]
+fn a_damaged_snapshot_is_refused() {
+    let refused = Graph::read_from(damaged().as_slice());
+    assert!(matches!(refused, Err(LoadError::Open(OpenError::Damaged))));
+    let path = saved_path("damaged");
+    fs::write(&path, damaged()).unwrap();
+    assert!(matches!(
+        Graph::load(&path),
+        Err(LoadError::Open(OpenError::Damaged))
+    ));
+    fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_damaged_file_is_refused() {
+    let path = scratch("damaged");
+    fs::write(&path, damaged()).unwrap();
+    assert!(matches!(
+        Graph::open_file(&path),
+        Err(LoadError::Open(OpenError::Damaged))
+    ));
+    fs::remove_file(&path).unwrap();
+}

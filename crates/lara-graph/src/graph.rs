@@ -577,14 +577,15 @@ impl Graph {
 
     /// The graph [`Self::save`] saved to the file at `path`.
     ///
-    /// The file is taken on trust, as [`Self::open`] takes a memory: its header is checked.
+    /// The file is checked through, as [`Self::open_checked`] checks a memory: a file comes from
+    /// outside the graph, and may have been damaged or made by something else.
     ///
     /// # Errors
     ///
     /// [`LoadError::Io`] when the file cannot be read or is not whole pages, and
     /// [`LoadError::Open`] when its bytes are not a graph's.
     pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, LoadError> {
-        Self::open(HeapMemory::load(path).map_err(LoadError::Io)?).map_err(LoadError::Open)
+        Self::open_checked(HeapMemory::load(path).map_err(LoadError::Io)?).map_err(LoadError::Open)
     }
 
     /// The graph [`Self::write_to`] wrote to `input`, read to its end.
@@ -593,22 +594,28 @@ impl Graph {
     ///
     /// As [`Self::load`].
     pub fn read_from(input: impl std::io::Read) -> Result<Self, LoadError> {
-        Self::open(HeapMemory::read_from(input).map_err(LoadError::Io)?).map_err(LoadError::Open)
+        Self::open_checked(HeapMemory::read_from(input).map_err(LoadError::Io)?)
+            .map_err(LoadError::Open)
     }
 }
 
 /// A graph in a file, read and written in place ([`FileMemory`]): not crash-safe.
 #[cfg(all(feature = "std", any(unix, windows), not(verus_keep_ghost)))]
 impl Graph<FileMemory> {
-    /// The graph the file at `path` holds, or an empty one in a new or empty file
-    /// ([`Self::init`]).
+    /// The graph the file at `path` holds, checked through as [`Self::open_checked`] checks a
+    /// memory, or an empty one in a new or empty file.
     ///
     /// # Errors
     ///
     /// [`LoadError::Io`] when the file cannot be opened or is not whole pages, and
-    /// [`LoadError::Open`] when it holds something else or cannot be formatted.
+    /// [`LoadError::Open`] when it holds something else, is damaged, or cannot be formatted.
     pub fn open_file(path: impl AsRef<std::path::Path>) -> Result<Self, LoadError> {
-        Self::init(FileMemory::open(path).map_err(LoadError::Io)?).map_err(LoadError::Open)
+        let memory = FileMemory::open(path).map_err(LoadError::Io)?;
+        if memory.size() == 0 {
+            Self::create_in(memory).map_err(|failed| LoadError::Open(OpenError::Format(failed)))
+        } else {
+            Self::open_checked(memory).map_err(LoadError::Open)
+        }
     }
 }
 
