@@ -11,8 +11,8 @@ use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, PageId, Store, le};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
-    Span, agrees, bytes_of, lemma_written_inside, lemma_written_outside, range, same_but_owned, shrunk,
-    written,
+    Span, agrees, bytes_of, lemma_written_inside, lemma_written_outside, range, same_but_owned,
+    shrunk, written,
 };
 use alloc::vec;
 use alloc::vec::Vec;

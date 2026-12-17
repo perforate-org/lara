@@ -29,9 +29,7 @@ use crate::store::le::{u16_of, window};
 use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{
-    Span, agrees, lemma_narrowed, lemma_narrowed_same, narrowed, size_of,
-};
+use crate::store::{Span, agrees, lemma_narrowed, lemma_narrowed_same, narrowed, size_of};
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
 #[cfg(verus_keep_ghost)]
