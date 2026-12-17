@@ -162,11 +162,9 @@ pub use graph::LabelEdges;
 pub use graph::ascending;
 #[cfg(verus_keep_ghost)]
 pub use graph::labels_of;
-#[cfg(not(verus_keep_ghost))]
 pub use graph::low_level;
-#[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
+#[cfg(feature = "petgraph")]
 pub use graph::petgraph;
-#[cfg(not(verus_keep_ghost))]
 pub use graph::{EdgeLabel, Property, Value};
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]

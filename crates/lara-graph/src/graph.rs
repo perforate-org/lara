@@ -1976,11 +1976,8 @@ mod single;
 mod tests;
 mod typed;
 // Unverified, like a caller: the proofs neither cover nor rely on it.
-#[cfg(not(verus_keep_ghost))]
 mod valued;
-#[cfg(not(verus_keep_ghost))]
 pub use valued::low_level;
-#[cfg(all(feature = "petgraph", not(verus_keep_ghost)))]
+#[cfg(feature = "petgraph")]
 pub use valued::petgraph;
-#[cfg(not(verus_keep_ghost))]
 pub use valued::{EdgeLabel, Property, Value};
