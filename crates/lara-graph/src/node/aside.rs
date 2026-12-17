@@ -230,6 +230,154 @@ pub(crate) proof fn lemma_took_bytes(owned: Map<nat, u8>, contents: Seq<u8>, off
     assert(bytes_of(owned, offset, len) =~= contents.subrange(offset as int, (offset + len) as int));
 }
 
+/// The tokens of an index's pages, but their root's slot in page 0 (key -2), under `(0, key)`,
+/// and of its other tokens under `(1, key)`.
+pub(crate) closed spec fn joined(pages: Map<int, Span>, lists: Map<int, Span>) -> Map<(int, int), Span> {
+    Map::new(
+        pages.dom().remove(-2).map(|k: int| (0int, k)).union(lists.dom().map(|k: int| (1int, k))),
+        |k: (int, int)| if k.0 == 0 { pages[k.1] } else { lists[k.1] },
+    )
+}
+
+/// What [`joined`] holds: each page's token but the slot's, and each other.
+pub(crate) proof fn lemma_joined(pages: Map<int, Span>, lists: Map<int, Span>)
+    ensures
+        forall|k: (int, int)| #[trigger] joined(pages, lists).contains_key(k)
+            <==> (k.0 == 0 && k.1 != -2 && pages.contains_key(k.1)) || (k.0 == 1 && lists.contains_key(k.1)),
+        forall|k: int| k != -2 && pages.contains_key(k) ==> #[trigger] joined(pages, lists)[(0int, k)] == pages[k],
+        forall|k: int| lists.contains_key(k) ==> #[trigger] joined(pages, lists)[(1int, k)] == lists[k],
+{
+    broadcast use Set::lemma_map_contains;
+    let (f, g) = (|k: int| (0int, k), |k: int| (1int, k));
+    assert forall|k: (int, int)| #[trigger] joined(pages, lists).contains_key(k)
+        <==> (k.0 == 0 && k.1 != -2 && pages.contains_key(k.1)) || (k.0 == 1 && lists.contains_key(k.1)) by {
+        if k.0 == 0 && k.1 != -2 && pages.contains_key(k.1) {
+            assert(pages.dom().remove(-2).contains(k.1) && k == f(k.1));
+        }
+        if k.0 == 1 && lists.contains_key(k.1) {
+            assert(lists.dom().contains(k.1) && k == g(k.1));
+        }
+    }
+    assert forall|k: int| k != -2 && pages.contains_key(k) implies #[trigger] joined(pages, lists)[(0int, k)] == pages[k] by {
+        assert(pages.dom().remove(-2).contains(k) && (0int, k) == f(k));
+    }
+    assert forall|k: int| lists.contains_key(k) implies #[trigger] joined(pages, lists)[(1int, k)] == lists[k] by {
+        assert(lists.dom().contains(k) && (1int, k) == g(k));
+    }
+}
+
+/// Whether an index holding tokens `parts`, with marks `marks`, can take the tokens `kept`
+/// holds: what it holds is where and what `kept`'s is; `kept`'s tokens share no unit, and each
+/// not yet taken lies in units untaken holding what memory bytes `contents` do.
+pub(crate) open spec fn held_left(
+    parts: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: Marks,
+    contents: Seq<u8>,
+) -> bool {
+    &&& within(parts.0, kept.0)
+    &&& within(parts.1, kept.1)
+    &&& apart(joined(kept.0, kept.1))
+    &&& free_of(joined(kept.0, kept.1), joined(parts.0, parts.1).dom(), marks, contents)
+}
+
+/// Tokens `new` are `old` with `kept`'s token under `key`, which `old` lacked, set aside from
+/// bytes `owned`.
+pub(crate) open spec fn took_one(
+    old: (Map<int, Span>, Map<int, Span>),
+    new: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    owned: Map<nat, u8>,
+    key: (int, int),
+) -> bool {
+    let t = joined(kept.0, kept.1)[key];
+    let n = if key.0 == 0 { new.0[key.1] } else { new.1[key.1] };
+    &&& key.0 == 0 ==> key.1 != -2 && !old.0.contains_key(key.1) && new.1 == old.1
+        && new.0 == old.0.insert(key.1, new.0[key.1])
+    &&& key.0 == 1 ==> !old.1.contains_key(key.1) && new.0 == old.0
+        && new.1 == old.1.insert(key.1, new.1[key.1])
+    &&& key.0 == 0 || key.0 == 1
+    &&& joined(kept.0, kept.1).contains_key(key)
+    &&& n.id() == t.id()
+    &&& n.start() == t.start()
+    &&& n.bytes() == bytes_of(owned, t.start(), t.bytes().len())
+    &&& t.bytes().len() > 0
+    &&& crate::store::owned(owned, t.start() as int, t.bytes().len() as int)
+}
+
+/// A token `kept` holds and `parts` has yet to take lies in units untaken, holding what memory
+/// bytes `contents` do.
+pub(crate) proof fn lemma_held_free(
+    parts: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: Marks,
+    contents: Seq<u8>,
+    key: (int, int),
+)
+    requires
+        held_left(parts, kept, marks, contents),
+        joined(kept.0, kept.1).contains_key(key),
+        !joined(parts.0, parts.1).contains_key(key),
+    ensures
+        free_token(joined(kept.0, kept.1)[key], marks, contents),
+{
+}
+
+/// Taking `kept`'s token under `key`, set aside from bytes `owned` that agree with memory bytes
+/// `contents` as marks went from `marks.0` to `marks.1`, leaves what is left.
+pub(crate) proof fn lemma_held_took(
+    old: (Map<int, Span>, Map<int, Span>),
+    new: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: (Marks, Marks),
+    contents: Seq<u8>,
+    owned: Map<nat, u8>,
+    key: (int, int),
+)
+    requires
+        held_left(old, kept, marks.0, contents),
+        took_one(old, new, kept, owned, key),
+        agrees(owned, contents),
+        marks.1.len() == marks.0.len(),
+        forall|u: int| 0 <= u < marks.0.len() / 16 ==> #[trigger] marks.1.taken(u)
+            == (marks.0.taken(u) || in_token(joined(kept.0, kept.1)[key], u)),
+    ensures
+        held_left(new, kept, marks.1, contents),
+        took_within(marks.0, marks.1, joined(kept.0, kept.1)),
+{
+    lemma_joined(new.0, new.1);
+    lemma_joined(old.0, old.1);
+    lemma_joined(kept.0, kept.1);
+    let t = joined(kept.0, kept.1)[key];
+    assert(joined(new.0, new.1).dom() =~= joined(old.0, old.1).dom().insert(key));
+    lemma_took_bytes(owned, contents, t.start(), t.bytes().len());
+    assert(free_token(t, marks.0, contents));
+    lemma_take(joined(kept.0, kept.1), joined(old.0, old.1).dom(), marks.0, marks.1, contents, key);
+    if key.0 == 0 {
+        assert forall|k: int| #[trigger] new.0.contains_key(k) implies {
+            &&& kept.0.contains_key(k)
+            &&& new.0[k].id() == kept.0[k].id()
+            &&& new.0[k].start() == kept.0[k].start()
+            &&& new.0[k].bytes() == kept.0[k].bytes()
+        } by {
+            if k != key.1 {
+                assert(old.0.contains_key(k));
+            }
+        }
+    } else {
+        assert forall|k: int| #[trigger] new.1.contains_key(k) implies {
+            &&& kept.1.contains_key(k)
+            &&& new.1[k].id() == kept.1[k].id()
+            &&& new.1[k].start() == kept.1[k].start()
+            &&& new.1[k].bytes() == kept.1[k].bytes()
+        } by {
+            if k != key.1 {
+                assert(old.1.contains_key(k));
+            }
+        }
+    }
+}
+
 } // verus!
 
 /// Word `i` of page `page`, held aside with the token `span`.
