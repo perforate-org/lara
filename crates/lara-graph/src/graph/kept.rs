@@ -58,7 +58,13 @@ impl<M: Memory> Kept<M> {
             forall|t: int, k: int, a: nat| held(maps(self), self.saved.id(), t, k) && !in_page_zero(t, k)
                 && #[trigger] reach(maps(self)[t], k).contains(a) ==> PAGE <= a,
             forall|a: nat| #[trigger] self.saved.owned().dom().contains(a) ==> PAGE <= a,
+            self.store.read_from(view(memory)),
+            self.store.model().2.2 == self.saved.model().2.2,
+            self.store.owned() == self.saved.owned(),
+            self.store.id() == self.saved.id(),
     {
+        let ghost kept_saved = self.saved;
+        let ghost kept_store = self.store;
         self.saved.lemma_id(&self.store, view(memory));
         self.labels.lemma_page_zero(self.store.id());
         self.postings.lemma_slot_of(&self.store);
@@ -106,6 +112,7 @@ impl<M: Memory> Kept<M> {
             lemma_grows(gs, t, s, a);
         }
         saved.lemma_stored(contents, into);
+        kept_saved.lemma_was_read(&kept_store, contents);
         assert forall|t: int, k: int, a: nat| held(ms, id, t, k) && #[trigger] reach(ms[t], k).contains(a) implies {
             &&& GRAPH_ROOTS <= a < contents.len()
             &&& contents[a as int] == ms[t][k].bytes()[a - ms[t][k].start()]

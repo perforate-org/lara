@@ -160,6 +160,8 @@ impl Saved {
             self.read_from(contents),
         ensures
             store.read_from(contents),
+            store.model().2.2 == self.model().2.2,
+            store.owned() == self.owned(),
     {
         store.nodes.lemma_same_read(&self.nodes, contents);
     }
@@ -318,6 +320,21 @@ impl<M: Memory> Store<M> {
         self.bytes.contents()
     }
 
+    /// The token of the bytes the graph owns.
+    pub(crate) closed spec fn owned_token(&self) -> GhostSubmap<nat, u8> {
+        self.graph@
+    }
+
+    /// The token of the bytes the graph owns is of the store's authority, and holds them.
+    pub(crate) proof fn lemma_owned_token(&self)
+        requires
+            self.wf(),
+        ensures
+            self.owned_token().id() == self.id(),
+            self.owned_token()@ == self.owned(),
+    {
+    }
+
     /// The node records and the header's fields are what `contents` holds.
     pub(crate) closed spec fn read_from(&self, contents: Seq<u8>) -> bool {
         &&& self.nodes.records_in(contents)
@@ -335,15 +352,15 @@ impl<M: Memory> Store<M> {
         self.header.lemma_read(&self.bytes);
     }
 
-    /// Two stores of one model whose records and fields are what `contents` holds have as many
-    /// nodes, each placed and held alike, and the same counts.
+    /// Two stores of the same node pages whose records and fields are what `contents` holds have
+    /// as many nodes, each placed and held alike, and the same counts.
     pub(crate) proof fn lemma_read_alike(&self, other: &Self, contents: Seq<u8>)
         requires
             self.wf(),
             other.wf(),
             self.read_from(contents),
             other.read_from(contents),
-            self.model() == other.model(),
+            self.model().2.2 == other.model().2.2,
         ensures
             self.nodes() == other.nodes(),
             forall|i: int| 0 <= i < self.nodes() ==> #[trigger] self.spec_record_at(i) == other.spec_record_at(i)

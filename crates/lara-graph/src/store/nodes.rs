@@ -1256,6 +1256,7 @@ impl Nodes {
             other.records_in(contents),
         ensures
             self.records_in(contents),
+            self.model().2 == other.model().2,
     {
         assert(self.model().2 =~= other.model().2);
         assert forall|i: int| 0 <= i < self.count implies #[trigger] self.spec_record_at(i) == record_place(self.model().2, i) by {
@@ -1267,8 +1268,8 @@ impl Nodes {
         }
     }
 
-    /// Two tables of one model under headers counting as many nodes, both held as `contents`
-    /// holds them, have as many records and place and hold each alike.
+    /// Two tables of the same node pages under headers counting as many nodes, both held as
+    /// `contents` holds them, have as many records and place and hold each alike.
     pub(crate) proof fn lemma_read_alike(&self, other: &Nodes, a: &Header, b: &Header, contents: Seq<u8>)
         requires
             self.wf(a),
@@ -1276,7 +1277,7 @@ impl Nodes {
             a.value(field::NODES as int) == b.value(field::NODES as int),
             self.records_in(contents),
             other.records_in(contents),
-            self.model() == other.model(),
+            self.model().2 == other.model().2,
         ensures
             self.spec_len() == other.spec_len(),
             forall|i: int| 0 <= i < self.spec_len() ==> #[trigger] self.spec_record_at(i) == other.spec_record_at(i)

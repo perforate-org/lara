@@ -532,6 +532,23 @@ impl Labels {
         }
     }
 
+    /// Tables that say the same of every label give each the same width, and both or neither
+    /// say edges of it were added.
+    pub(crate) proof fn lemma_same_entries(&self, other: &Self)
+        requires
+            forall|l: Label| #[trigger] self.entry_of(l) == other.entry_of(l),
+        ensures
+            forall|l: Label| #[trigger] self.width_of(l) == other.width_of(l),
+            forall|l: Label| #[trigger] self.used(l) == other.used(l),
+    {
+        assert forall|l: Label| #[trigger] self.width_of(l) == other.width_of(l) by {
+            assert(self.entry_of(l) == other.entry_of(l));
+        }
+        assert forall|l: Label| #[trigger] self.used(l) == other.used(l) by {
+            assert(self.entry_of(l) == other.entry_of(l));
+        }
+    }
+
     /// A unit of a page the table's area lists lies in that page's token.
     pub(crate) proof fn lemma_table_unit(&self, id: Loc, u: int) -> (k: int)
         requires
