@@ -154,6 +154,14 @@ pub(crate) open spec fn is_area(area: Span, id: Loc) -> bool {
     &&& area.bytes().len() == PAGE - GRAPH_AREA
 }
 
+/// `gap` is the token of the graph's roots of a store of authority `id` past the two it uses: held
+/// so that no other token of the graph can lie in page 0.
+pub(crate) open spec fn is_gap(gap: Span, id: Loc) -> bool {
+    &&& gap.id() == id
+    &&& gap.start() == GRAPH_ROOTS + 16
+    &&& gap.bytes().len() == GRAPH_AREA - GRAPH_ROOTS - 16
+}
+
 /// `rest` is the token of what page 0 of a store of authority `id` leaves to the graph, past the
 /// store's fields: the graph's roots, then its area.
 pub(crate) open spec fn is_rest(rest: Span, id: Loc) -> bool {

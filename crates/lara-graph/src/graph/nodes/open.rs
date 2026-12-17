@@ -58,11 +58,11 @@ impl<M: Memory> Graph<M> {
             let ghost m0 = marks;
             let tracked (roots, area) = rest.split((GRAPH_AREA - GRAPH_ROOTS) as nat);
             let tracked (index_slot, roots) = roots.split(8);
-            let tracked (column_slot, _) = roots.split(8);
+            let tracked (column_slot, gap) = roots.split(8);
             let tracked mut spills = Map::<int, Span>::tracked_empty();
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(area), Ghost(contents));
+        proof_with!(Tracked(area), Tracked(gap), Ghost(contents));
         let Some(labels) = Labels::checked(&mut store, &mut marks) else {
             return Err(OpenError::Damaged);
         };
