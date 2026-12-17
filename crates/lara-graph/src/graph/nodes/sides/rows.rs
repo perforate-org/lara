@@ -146,6 +146,203 @@ pub(in crate::graph::nodes) open spec fn marked(marks: Seq<u8>, k: int, state: N
     if k <= 0 { 0 } else { marked(marks, k - 1, state) + one_in(marks[k - 1], state) }
 }
 
+/// Edge `x` comes no later than `y`: by where they start and end, their labels, and their
+/// values, by length and then as numbers, as [`Row::ahead`] orders rows.
+pub(in crate::graph::nodes) open spec fn precedes(x: Edge, y: Edge) -> bool {
+    if x.0 != y.0 {
+        x.0 < y.0
+    } else if x.2 != y.2 {
+        x.2 < y.2
+    } else if x.1.number() != y.1.number() {
+        x.1.number() < y.1.number()
+    } else if x.3.len() != y.3.len() {
+        x.3.len() < y.3.len()
+    } else {
+        be(x.3) <= be(y.3)
+    }
+}
+
+/// The rows of `s` from `lo` to `hi` come in order.
+pub(in crate::graph::nodes) open spec fn run_up(s: Seq<Row>, lo: int, hi: int) -> bool {
+    forall|i: int, j: int| lo <= i <= j < hi ==> precedes(#[trigger] edge(s[i]), #[trigger] edge(s[j]))
+}
+
+/// The rows of `s` come in order.
+pub(in crate::graph::nodes) open spec fn ascending(s: Seq<Row>) -> bool {
+    run_up(s, 0, s.len() as int)
+}
+
+/// Where run `k` of the runs ending at `ends` starts.
+spec fn run_start(ends: Seq<usize>, k: int) -> int {
+    if k == 0 { 0 } else { ends[k - 1] as int }
+}
+
+/// Each run of `s`, ending at `ends`, comes in order.
+spec fn runs_up(s: Seq<Row>, ends: Seq<usize>) -> bool {
+    forall|k: int| 0 <= k < ends.len() ==> run_up(s, run_start(ends, k), #[trigger] ends[k] as int)
+}
+
+/// Of two edges, one comes no later than the other; each comes no later than itself.
+proof fn lemma_precedes_total(x: Edge, y: Edge)
+    ensures
+        precedes(x, y) || precedes(y, x),
+        precedes(x, x),
+{
+}
+
+/// Coming no later is transitive.
+proof fn lemma_precedes_trans(x: Edge, y: Edge, z: Edge)
+    requires
+        precedes(x, y),
+        precedes(y, z),
+    ensures
+        precedes(x, z),
+{
+}
+
+/// Edges that each come no later than the other are the same.
+proof fn lemma_precedes_same(x: Edge, y: Edge)
+    requires
+        precedes(x, y),
+        precedes(y, x),
+    ensures
+        x == y,
+{
+    Label::lemma_numbered(x.1, y.1);
+    lemma_be_order(x.3, y.3);
+}
+
+/// Rows in order between `lo` and `hi` stay so in rows that start with them.
+proof fn lemma_run_kept(s: Seq<Row>, t: Seq<Row>, lo: int, hi: int)
+    requires
+        run_up(s, lo, hi),
+        0 <= lo,
+        0 <= hi <= s.len() <= t.len(),
+        t.take(s.len() as int) == s,
+    ensures
+        run_up(t, lo, hi),
+{
+    assert forall|i: int, j: int| lo <= i <= j < hi implies precedes(#[trigger] edge(t[i]), #[trigger] edge(t[j])) by {
+        assert(t.take(s.len() as int)[i] == t[i] && t.take(s.len() as int)[j] == t[j]);
+    }
+}
+
+/// Rows `dst` from `d` on, merged so far from runs of `src` up to `at.0` of the first, which
+/// ends at `at.1`, and `at.2` of the second, which ends at `at.3`: they come in order, the last
+/// no later than any row left in either run.
+spec fn merged(src: Seq<Row>, dst: Seq<Row>, d: int, at: (int, int, int, int)) -> bool {
+    &&& run_up(dst, d, dst.len() as int)
+    &&& dst.len() > d ==> {
+        &&& forall|i: int| at.0 <= i < at.1 ==> precedes(edge(dst.last()), #[trigger] edge(src[i]))
+        &&& forall|j: int| at.2 <= j < at.3 ==> precedes(edge(dst.last()), #[trigger] edge(src[j]))
+    }
+}
+
+/// Taking the first row left of either run, the one of the first if it comes no later or the
+/// second is spent, keeps the merge [`merged`].
+proof fn lemma_merge_step(src: Seq<Row>, dst: Seq<Row>, d: int, at: (int, int, int, int), left: bool)
+    requires
+        rows_ok(src),
+        0 <= d <= dst.len(),
+        0 <= at.0 <= at.1 <= at.2 <= at.3 <= src.len(),
+        at.0 < at.1 || at.2 < at.3,
+        run_up(src, at.0, at.1),
+        run_up(src, at.2, at.3),
+        merged(src, dst, d, at),
+        left ==> at.0 < at.1 && (at.2 < at.3 ==> precedes(edge(src[at.0]), edge(src[at.2]))),
+        !left ==> at.2 < at.3 && (at.0 < at.1 ==> !precedes(edge(src[at.0]), edge(src[at.2]))),
+    ensures
+        merged(src, dst.push(if left { src[at.0] } else { src[at.2] }), d,
+            if left { (at.0 + 1, at.1, at.2, at.3) } else { (at.0, at.1, at.2 + 1, at.3) }),
+{
+    let r = if left { src[at.0] } else { src[at.2] };
+    let next = dst.push(r);
+    let x = edge(r);
+    lemma_precedes_total(x, x);
+    if !left && at.0 < at.1 {
+        lemma_precedes_total(edge(src[at.0]), x);
+    }
+    assert(next.last() == r);
+    assert forall|i: int, j: int| d <= i <= j < next.len() implies precedes(#[trigger] edge(next[i]), #[trigger] edge(next[j])) by {
+        if j < dst.len() {
+            assert(next[i] == dst[i] && next[j] == dst[j]);
+        } else if i < dst.len() {
+            assert(next[i] == dst[i]);
+            assert(precedes(edge(dst[i]), edge(dst.last())));
+            lemma_precedes_trans(edge(dst[i]), edge(dst.last()), x);
+        }
+    }
+    let at2 = if left { (at.0 + 1, at.1, at.2, at.3) } else { (at.0, at.1, at.2 + 1, at.3) };
+    assert forall|i: int| at2.0 <= i < at2.1 implies precedes(x, #[trigger] edge(src[i])) by {
+        if left {
+            assert(precedes(x, edge(src[i])));
+        } else {
+            lemma_precedes_trans(x, edge(src[at.0]), edge(src[i]));
+        }
+    }
+    assert forall|j: int| at2.2 <= j < at2.3 implies precedes(x, #[trigger] edge(src[j])) by {
+        if left {
+            lemma_precedes_trans(x, edge(src[at.2]), edge(src[j]));
+        } else {
+            assert(precedes(x, edge(src[j])));
+        }
+    }
+}
+
+/// Rows in order, the first `k` of them are.
+proof fn lemma_ascending_take(s: Seq<Row>, k: int)
+    requires
+        ascending(s),
+        0 <= k <= s.len(),
+    ensures
+        ascending(s.take(k)),
+{
+    assert forall|i: int, j: int| 0 <= i <= j < k implies precedes(#[trigger] edge(s.take(k)[i]), #[trigger] edge(s.take(k)[j])) by {
+        assert(s.take(k)[i] == s[i] && s.take(k)[j] == s[j]);
+    }
+}
+
+/// Rows in order that hold the same edges are the same edges one by one.
+pub(in crate::graph::nodes) proof fn lemma_ascending_same(a: Seq<Row>, b: Seq<Row>)
+    requires
+        ascending(a),
+        ascending(b),
+        edges(a) == edges(b),
+    ensures
+        a.len() == b.len(),
+        forall|k: int| 0 <= k < a.len() ==> edge(#[trigger] a[k]) == edge(b[k]),
+    decreases a.len(),
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    lemma_edges_len(a);
+    lemma_edges_len(b);
+    if a.len() > 0 {
+        let n = a.len() - 1;
+        let (x, y) = (edge(a.last()), edge(b.last()));
+        assert(edges(a).count(x) > 0);
+        lemma_edges_has(b, x);
+        let i = choose|i: int| 0 <= i < b.len() && edge(#[trigger] b[i]) == x;
+        assert(precedes(edge(b[i]), edge(b[n])));
+        assert(edges(b).count(y) > 0);
+        lemma_edges_has(a, y);
+        let j = choose|j: int| 0 <= j < a.len() && edge(#[trigger] a[j]) == y;
+        assert(precedes(edge(a[j]), edge(a[n])));
+        lemma_precedes_same(x, y);
+        assert(edges(a.drop_last()) =~= edges(a).remove(x));
+        assert(edges(b.drop_last()) =~= edges(b).remove(y));
+        lemma_ascending_take(a, n);
+        lemma_ascending_take(b, n);
+        assert(a.drop_last() =~= a.take(n));
+        assert(b.drop_last() =~= b.take(n));
+        lemma_ascending_same(a.drop_last(), b.drop_last());
+        assert forall|k: int| 0 <= k < a.len() implies edge(#[trigger] a[k]) == edge(b[k]) by {
+            if k < n {
+                assert(a.drop_last()[k] == a[k] && b.drop_last()[k] == b[k]);
+            }
+        }
+    }
+}
+
 /// The rows hold as many edges as they are.
 pub(super) proof fn lemma_edges_len(rows: Seq<Row>)
     ensures
@@ -208,6 +405,10 @@ impl Row {
     }
 
     /// Whether `self` comes no later than `other`: by their ends, label and value.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            row_ok(*self) && row_ok(*other) ==> r == precedes(edge(*self), edge(*other)),
+    ))]
     fn ahead(&self, other: &Self) -> bool {
         if self.from != other.from {
             return self.from < other.from;
@@ -230,7 +431,7 @@ impl Row {
             row_ok(*self),
             row_ok(*other),
         ensures
-            r ==> edge(*self) == edge(*other),
+            r <==> edge(*self) == edge(*other),
     ))]
     fn same(&self, other: &Self) -> bool {
         let ends = self.from == other.from && self.to == other.to;
@@ -252,7 +453,7 @@ impl Row {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         edges(r@) == edges(rows@),
-        rows_ok(rows@) ==> rows_ok(r@),
+        rows_ok(rows@) ==> rows_ok(r@) && ascending(r@),
 ))]
 pub(in crate::graph::nodes) fn sorted(rows: Vec<Row>) -> Vec<Row> {
     let n = rows.len();
@@ -264,12 +465,18 @@ pub(in crate::graph::nodes) fn sorted(rows: Vec<Row>) -> Vec<Row> {
             src@.len() == n,
             ends_of(ends@, n as int),
             edges(src@) == edges(rows@),
-            rows_ok(rows@) ==> rows_ok(src@),
+            rows_ok(rows@) ==> rows_ok(src@) && runs_up(src@, ends@),
         decreases ends@.len(),
     ))]
     while ends.len() > 1 {
         ends = pass(&src, &ends, &mut dst);
         core::mem::swap(&mut src, &mut dst);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if rows_ok(rows@) && ends@.len() == 1 {
+            assert(run_up(src@, run_start(ends@, 0), ends@[0] as int));
+        }
     }
     src
 }
@@ -306,6 +513,7 @@ spec fn ends_of(ends: Seq<usize>, n: int) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         ends_of(r@, rows@.len() as int),
+        rows_ok(rows@) ==> runs_up(rows@, r@),
 ))]
 #[expect(
     clippy::indexing_slicing,
@@ -318,20 +526,85 @@ fn rises(rows: &[Row]) -> Vec<usize> {
         return ends;
     }
     let mut k: usize = 1;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_precedes_total(edge(rows@[0]), edge(rows@[0]));
+    }
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             1 <= k <= n == rows@.len(),
             forall|j: int| 0 <= j < ends@.len() ==> #[trigger] ends@[j] < k,
             forall|a: int, b: int| 0 <= a <= b < ends@.len() ==> #[trigger] ends@[a] <= #[trigger] ends@[b],
+            rows_ok(rows@) ==> runs_up(rows@, ends@),
+            rows_ok(rows@) ==> run_up(rows@, run_start(ends@, ends@.len() as int), k as int),
         decreases n - k,
     ))]
     while k < n {
-        if !rows[k - 1].ahead(&rows[k]) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = ends@;
+            let ghost cur = run_start(was, was.len() as int);
+            if was.len() > 0 {
+                assert(was[was.len() - 1] < k);
+            }
+        }
+        let up = rows[k - 1].ahead(&rows[k]);
+        if !up {
             ends.push(k);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if rows_ok(rows@) {
+                let last = edge(rows@[k as int]);
+                lemma_precedes_total(last, last);
+                if up {
+                    assert forall|i: int, j: int| cur <= i <= j < k + 1
+                        implies precedes(#[trigger] edge(rows@[i]), #[trigger] edge(rows@[j])) by {
+                        if j == k && i < k {
+                            lemma_precedes_trans(edge(rows@[i]), edge(rows@[k - 1]), last);
+                        }
+                    }
+                } else {
+                    assert(ends@ == was.push(k));
+                    assert forall|q: int| 0 <= q < ends@.len() implies run_up(rows@, run_start(ends@, q), #[trigger] ends@[q] as int) by {
+                        if q < was.len() {
+                            assert(ends@[q] == was[q]);
+                            assert(run_up(rows@, run_start(was, q), was[q] as int));
+                            if q > 0 {
+                                assert(ends@[q - 1] == was[q - 1]);
+                            }
+                        } else if q > 0 {
+                            assert(ends@[q - 1] == was[q - 1]);
+                        }
+                    }
+                    assert(run_start(ends@, ends@.len() as int) == k);
+                }
+            }
         }
         k += 1;
     }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost was = ends@;
+    }
     ends.push(n);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if rows_ok(rows@) {
+            assert(ends@ == was.push(n));
+            assert forall|q: int| 0 <= q < ends@.len() implies run_up(rows@, run_start(ends@, q), #[trigger] ends@[q] as int) by {
+                if q < was.len() {
+                    assert(ends@[q] == was[q]);
+                    assert(run_up(rows@, run_start(was, q), was[q] as int));
+                    if q > 0 {
+                        assert(ends@[q - 1] == was[q - 1]);
+                    }
+                } else if q > 0 {
+                    assert(ends@[q - 1] == was[q - 1]);
+                }
+            }
+        }
+    }
     ends
 }
 
@@ -348,6 +621,7 @@ fn rises(rows: &[Row]) -> Vec<usize> {
         rows_ok(src@) ==> rows_ok(final(dst)@),
         ends_of(r@, src@.len() as int),
         r@.len() < ends@.len(),
+        rows_ok(src@) && runs_up(src@, ends@) ==> runs_up(final(dst)@, r@),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
 #[expect(
@@ -358,6 +632,7 @@ fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost n = src@.len();
+        let ghost good = rows_ok(src@) && runs_up(src@, ends@);
     }
     let len = ends.len();
     dst.clear();
@@ -385,6 +660,9 @@ fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
             next@.len() > 0 ==> next@.last() == lo,
             forall|j: int| 0 <= j < next@.len() ==> #[trigger] next@[j] <= lo,
             forall|a: int, b: int| 0 <= a <= b < next@.len() ==> #[trigger] next@[a] <= #[trigger] next@[b],
+            good == (rows_ok(src@) && runs_up(src@, ends@)),
+            good ==> runs_up(dst@, next@),
+            next@.len() == 0 ==> lo == 0,
         decreases len - k,
     ))]
     while k < len {
@@ -413,6 +691,16 @@ fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
             assert(ends@[k0] <= n);
             assert(lo <= mid <= hi <= n);
         }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost had = dst@;
+            if good {
+                assert(run_up(src@, run_start(ends@, k0), ends@[k0] as int));
+                if k0 + 1 < len {
+                    assert(run_up(src@, run_start(ends@, k0 + 1), ends@[k0 + 1] as int));
+                }
+            }
+        }
         merge(src, (lo, mid, hi), dst);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -431,6 +719,21 @@ fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
                     assert(next@[a] == was[a] && next@[b] == was[b]);
                 } else if a < was.len() {
                     assert(next@[a] == was[a]);
+                }
+            }
+            if good {
+                assert forall|q: int| 0 <= q < next@.len() implies run_up(dst@, run_start(next@, q), #[trigger] next@[q] as int) by {
+                    if q < was.len() {
+                        assert(next@[q] == was[q]);
+                        assert(run_up(had, run_start(was, q), was[q] as int));
+                        assert(was[q] <= lo);
+                        if q > 0 {
+                            assert(next@[q - 1] == was[q - 1]);
+                        }
+                        lemma_run_kept(had, dst@, run_start(was, q), was[q] as int);
+                    } else if q > 0 {
+                        assert(next@[q - 1] == was[q - 1]);
+                    }
                 }
             }
         }
@@ -455,6 +758,9 @@ fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
             .add(edges(src@.subrange(run.0 as int, run.1 as int)))
             .add(edges(src@.subrange(run.1 as int, run.2 as int))),
         rows_ok(src@) && rows_ok(old(dst)@) ==> rows_ok(final(dst)@),
+        final(dst)@.take(old(dst)@.len() as int) == old(dst)@,
+        rows_ok(src@) && run_up(src@, run.0 as int, run.1 as int) && run_up(src@, run.1 as int, run.2 as int)
+            ==> run_up(final(dst)@, old(dst)@.len() as int, final(dst)@.len() as int),
 ))]
 #[expect(
     clippy::indexing_slicing,
@@ -467,6 +773,8 @@ fn merge(src: &[Row], run: (usize, usize, usize), dst: &mut Vec<Row>) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost d0 = dst@;
+        let ghost good = rows_ok(src@) && run_up(src@, lo as int, mid as int) && run_up(src@, mid as int, hi as int);
+        assert(dst@.take(d0.len() as int) =~= d0);
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -475,6 +783,9 @@ fn merge(src: &[Row], run: (usize, usize, usize), dst: &mut Vec<Row>) {
             edges(dst@) == edges(d0).add(edges(src@.subrange(lo as int, i as int)))
                 .add(edges(src@.subrange(mid as int, j as int))),
             rows_ok(src@) && rows_ok(d0) ==> rows_ok(dst@),
+            dst@.take(d0.len() as int) == d0,
+            good == (rows_ok(src@) && run_up(src@, lo as int, mid as int) && run_up(src@, mid as int, hi as int)),
+            good ==> merged(src@, dst@, d0.len() as int, (i as int, mid as int, j as int, hi as int)),
         decreases (mid - i) + (hi - j),
     ))]
     while i < mid || j < hi {
@@ -485,6 +796,13 @@ fn merge(src: &[Row], run: (usize, usize, usize), dst: &mut Vec<Row>) {
         let left = j >= hi || (i < mid && src[i].ahead(&src[j]));
         let r = if left { src[i] } else { src[j] };
         dst.push(r);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(dst@.take(d0.len() as int) =~= before.take(d0.len() as int));
+            if good {
+                lemma_merge_step(src@, before, d0.len() as int, (i as int, mid as int, j as int, hi as int), left);
+            }
+        }
         #[cfg(verus_keep_ghost)]
         proof! {
             broadcast use vstd::multiset::group_multiset_axioms;
@@ -517,12 +835,20 @@ fn merge(src: &[Row], run: (usize, usize, usize), dst: &mut Vec<Row>) {
         rows_ok(b@),
     ensures
         r ==> edges(a@) == edges(b@),
+        ascending(a@) && ascending(b@) && edges(a@) == edges(b@) ==> r,
 ))]
 #[expect(
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
 )]
 pub(in crate::graph::nodes) fn same(a: &[Row], b: &[Row]) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost alike = ascending(a@) && ascending(b@) && edges(a@) == edges(b@);
+        if alike {
+            lemma_ascending_same(a@, b@);
+        }
+    }
     if a.len() != b.len() {
         return false;
     }
@@ -533,6 +859,8 @@ pub(in crate::graph::nodes) fn same(a: &[Row], b: &[Row]) -> bool {
             rows_ok(a@),
             rows_ok(b@),
             forall|l: int| 0 <= l < k ==> edge(#[trigger] a@[l]) == edge(b@[l]),
+            alike == (ascending(a@) && ascending(b@) && edges(a@) == edges(b@)),
+            alike ==> forall|l: int| 0 <= l < a@.len() ==> edge(#[trigger] a@[l]) == edge(b@[l]),
         decreases a@.len() - k,
     ))]
     while k < a.len() {
