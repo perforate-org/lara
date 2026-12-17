@@ -1,0 +1,32 @@
+# Fuzzing (`cargo +nightly fuzz run <target>`, `just fuzz`): a graph's bytes damaged at random
+# and opened, then read and written. A workspace of its own: it builds on nightly with the
+# sanitizers, outside the library's gate.
+[package]
+name = "lara-graph-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+lara-graph = { path = "../crates/lara-graph" }
+libfuzzer-sys = "0.4"
+
+[workspace]
+
+[[bin]]
+name = "open_checked"
+path = "fuzz_targets/open_checked.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open"
+path = "fuzz_targets/open.rs"
+test = false
+doc = false
+bench = false

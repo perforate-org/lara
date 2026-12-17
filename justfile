@@ -110,6 +110,13 @@ mutants shard="0/1":
     -ulimit -v 8388608 && cargo mutants -p {{crate}} --config target/mutants/tests.toml --shard {{shard}}
     python3 -B scripts/mutants.py judge
 
+# Fuzzing (`fuzz/`, needs nightly and `cargo install cargo-fuzz`): `target` (open_checked or
+# open) for `seconds`. Without sanitizers: the library's only unsafe code is the memory seam,
+# which Miri checks, and they slow each run about threefold. A failing input lands in
+# fuzz/artifacts; `cargo +nightly fuzz run <target> <file>` runs it again.
+fuzz target="open_checked" seconds="60":
+    cd fuzz && cargo +nightly fuzz run {{target}} -O -s none -- -max_total_time={{seconds}} -rss_limit_mb=2048 -malloc_limit_mb=1024 -len_control=0 -max_len=4096 -timeout=10
+
 # The proofs' share, checked by sample: `count` mutants picked by `seed`, each applied and its
 # module verified, at about a minute and a half each (needs the Verus stack, as `just verus`).
 mutants-proved count="30" seed="0":
