@@ -5,7 +5,7 @@
 
 use super::Row;
 #[cfg(verus_keep_ghost)]
-use super::{edge, edges, lemma_edges_concat, lemma_edges_push, row_ok, rows_ok};
+use super::{edge, edges, lemma_edges_concat, lemma_edges_in, lemma_edges_push, row_ok, rows_ok};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::Edge;
 use alloc::vec;
@@ -214,6 +214,8 @@ proof fn lemma_starts_rise(start: Seq<usize>, top: int, a: int, b: int)
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r matches Some(s) ==> edges(s@) == edges(rows@) && (rows_ok(rows@) ==> rows_ok(s@)),
+        nodes < usize::MAX && (forall|x: Edge| #[trigger] edges(rows@).count(x) > 0 ==> x.0 < nodes)
+            ==> r is Some,
 ))]
 pub(in crate::graph::nodes) fn grouped(rows: Vec<Row>, nodes: usize) -> Option<Vec<Row>> {
     let Some(&first) = rows.first() else {
@@ -221,6 +223,14 @@ pub(in crate::graph::nodes) fn grouped(rows: Vec<Row>, nodes: usize) -> Option<V
     };
     if nodes == usize::MAX {
         return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if forall|x: Edge| #[trigger] edges(rows@).count(x) > 0 ==> x.0 < nodes {
+            assert forall|k: int| 0 <= k < rows@.len() implies #[trigger] rows@[k].from < nodes by {
+                lemma_edges_in(rows@, k);
+            }
+        }
     }
     let mut start = starts(&rows, nodes)?;
     let mut to: Vec<Row> = Vec::new();
@@ -250,6 +260,7 @@ pub(in crate::graph::nodes) fn grouped(rows: Vec<Row>, nodes: usize) -> Option<V
             &&& forall|k: int| 0 <= k < rows@.len() ==> #[trigger] rows@[k].from < nodes
             &&& forall|u: int| 0 <= u <= nodes ==> #[trigger] start@[u] == below(rows@, u)
         },
+        (forall|k: int| 0 <= k < rows@.len() ==> #[trigger] rows@[k].from < nodes) ==> r is Some,
 ))]
 #[expect(
     clippy::indexing_slicing,

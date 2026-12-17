@@ -64,6 +64,20 @@ proof fn lemma_mirrored_insert(m: Multiset<Edge>, n: Multiset<Edge>, e: Edge)
     }
 }
 
+/// The mirrors of edges held as often as their own mirrors are those edges.
+proof fn lemma_mirrors_alike(m: Multiset<Edge>, n: Multiset<Edge>)
+    requires
+        mirrored(m, n),
+        forall|x: Edge| #[trigger] m.count(x) == m.count(mirror(x)),
+    ensures
+        n == m,
+{
+    assert forall|x: Edge| #[trigger] n.count(x) == m.count(x) by {
+        assert(m.count(x) == m.count(mirror(x)));
+    }
+    assert(n =~= m);
+}
+
 } // verus!
 
 /// Whether an edge's rows are kept from its other end too: those of an undirected edge are.
@@ -257,6 +271,21 @@ impl Sides {
         self.marks@
     }
 
+    /// What the sides of a graph the library wrote hold: the out-buckets the edges the
+    /// in-buckets hold, the undirected edges each as often as its mirror, every edge with both
+    /// ends among the nodes and neither deleted, and fewer nodes than `usize` counts.
+    pub(super) open spec fn fits(self) -> bool {
+        &&& self.side(Direction::Outgoing) == self.side(Direction::Incoming)
+        &&& forall|x: Edge| #[trigger] self.side(Direction::Undirected).count(x)
+            == self.side(Direction::Undirected).count(mirror(x))
+        &&& forall|d: Direction, x: Edge| d != Direction::Incoming && #[trigger] self.side(d).count(x) > 0 ==> {
+            &&& x.0 < self.marks_of().len() && x.2 < self.marks_of().len()
+            &&& NodeState::of_mark(self.marks_of()[x.0 as int]) != NodeState::Deleted
+            &&& NodeState::of_mark(self.marks_of()[x.2 as int]) != NodeState::Deleted
+        }
+        &&& self.marks_of().len() < usize::MAX
+    }
+
     /// Every row spells its value, and the mirrors are those of the undirected edges.
     pub(super) closed spec fn wf(self) -> bool {
         &&& rows_ok(self.out@)
@@ -419,6 +448,7 @@ impl Sides {
                 &&& c.1.0 == marked(self.marks_of(), self.marks_of().len() as int, NodeState::Deleting)
                 &&& c.1.1 == marked(self.marks_of(), self.marks_of().len() as int, NodeState::Deleted)
             },
+            self.fits() ==> r is Some,
     ))]
     #[expect(
         clippy::as_conversions,
@@ -436,6 +466,13 @@ impl Sides {
         // The out-rows and the undirected ones come grouped by the node they start at, the
         // in-rows and the mirrors by the node they end at: group those by where they start too.
         let nodes = marks.len();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost fits = self.fits();
+            if fits {
+                lemma_mirrors_alike(edges(both@), edges(mirrors@));
+            }
+        }
         let out = sorted(out);
         let into = sorted(grouped(into, nodes)?);
         if !same(&out, &into) || !alive(&out, &marks) {

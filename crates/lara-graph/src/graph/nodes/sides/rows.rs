@@ -70,6 +70,21 @@ pub(in crate::graph::nodes) proof fn lemma_edges_push(rows: Seq<Row>, r: Row)
     assert(rows.push(r).drop_last() =~= rows);
 }
 
+/// Each row's edge is among the edges of the rows.
+pub(in crate::graph::nodes) proof fn lemma_edges_in(rows: Seq<Row>, k: int)
+    requires
+        0 <= k < rows.len(),
+    ensures
+        edges(rows).count(edge(rows[k])) > 0,
+    decreases rows.len(),
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    if k < rows.len() - 1 {
+        lemma_edges_in(rows.drop_last(), k);
+        assert(rows.drop_last()[k] == rows[k]);
+    }
+}
+
 /// Rows one after another hold the edges of each.
 proof fn lemma_edges_concat(a: Seq<Row>, b: Seq<Row>)
     ensures
@@ -881,7 +896,7 @@ pub(in crate::graph::nodes) fn same(a: &[Row], b: &[Row]) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        r ==> forall|x: Edge| #[trigger] edges(rows@).count(x) > 0 ==> {
+        r <==> forall|x: Edge| #[trigger] edges(rows@).count(x) > 0 ==> {
             &&& x.0 < marks@.len() && x.2 < marks@.len()
             &&& NodeState::of_mark(marks@[x.0 as int]) != NodeState::Deleted
             &&& NodeState::of_mark(marks@[x.2 as int]) != NodeState::Deleted
@@ -906,6 +921,10 @@ pub(in crate::graph::nodes) fn alive(rows: &[Row], marks: &[u8]) -> bool {
     ))]
     while k < rows.len() {
         let r = rows[k];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_edges_in(rows@, k as int);
+        }
         let (Some(&from), Some(&to)) = (marks.get(r.from as usize), marks.get(r.to as usize))
         else {
             return false;
