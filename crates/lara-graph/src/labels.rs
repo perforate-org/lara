@@ -20,8 +20,8 @@ use crate::store::memory::Memory;
 use crate::store::{GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, Marks, PAGE, PageId, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
-    Span, agrees, is_area, is_gap, lemma_narrowed, reach, lemma_narrowed_same, lemma_written_inside,
-    lemma_written_outside, narrowed, written,
+    Span, agrees, is_area, is_gap, lemma_narrowed, lemma_narrowed_same, lemma_written_inside,
+    lemma_written_outside, narrowed, reach, written,
 };
 use alloc::vec;
 use alloc::vec::Vec;

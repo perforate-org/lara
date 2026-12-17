@@ -32,9 +32,9 @@ use vstd::prelude::*;
 use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, agrees, gather_all, lemma_written_inside, range, reach, take};
-#[cfg(verus_keep_ghost)]
 use super::claims::in_unit;
+#[cfg(verus_keep_ghost)]
+use super::span::{Span, agrees, gather_all, lemma_written_inside, range, reach, take};
 #[cfg(verus_keep_ghost)]
 use vstd::modes::tracked_swap;
 #[cfg(verus_keep_ghost)]

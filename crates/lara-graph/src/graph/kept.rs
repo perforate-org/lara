@@ -4,7 +4,10 @@
 
 use super::Kept;
 use crate::store::memory::Memory;
-use crate::store::{GRAPH_AREA, GRAPH_ROOTS, PAGE, Span, agrees, gather_map, in_unit, minted_in, parts_unit, reach, stored, view};
+use crate::store::{
+    GRAPH_AREA, GRAPH_ROOTS, PAGE, Span, agrees, gather_map, in_unit, minted_in, parts_unit, reach,
+    stored, view,
+};
 use vstd::prelude::*;
 
 verus! {

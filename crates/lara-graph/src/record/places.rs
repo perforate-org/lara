@@ -2,6 +2,8 @@
 //! the node's buckets.
 
 use super::*;
+pub(crate) use crate::record::tree::lemma_submap;
+use crate::record::tree::{dir_bytes, leaf_base, leaf_count, leaves_ok};
 use vstd::prelude::*;
 
 verus! {
@@ -352,8 +354,8 @@ pub(crate) proof fn lemma_list_owned<M: Memory>(store: &Store<M>, rb: Seq<u8>)
             let dir = base_of(rb);
             let d = dir_of(store.owned(), rb);
             if !(dir <= a < dir + PAGE) {
-                let j = choose|j: int| 0 <= j < leaves_of(rb) && #[trigger] tree::leaf_base(d, j) <= a < tree::leaf_base(d, j) + PAGE;
-                assert(tree::leaf_count(d, j) >= 1);
+                let j = choose|j: int| 0 <= j < leaves_of(rb) && #[trigger] leaf_base(d, j) <= a < leaf_base(d, j) + PAGE;
+                assert(leaf_count(d, j) >= 1);
                 assert(store.owned().dom().contains(a as nat));
             } else {
                 assert(store.owned().dom().contains(a as nat));
@@ -516,12 +518,12 @@ pub(crate) proof fn lemma_list_held<M: Memory>(after: &Store<M>, before: &Store<
             assert(in_list(before.owned(), rb, a as int));
         }
         assert forall|k: int| 0 <= k < n implies {
-            &&& 1 <= #[trigger] tree::leaf_count(d, k) <= MOST
-            &&& tree::leaf_base(d, k) != dir
-            &&& owned(after.owned(), tree::leaf_base(d, k), PAGE as int)
+            &&& 1 <= #[trigger] leaf_count(d, k) <= MOST
+            &&& leaf_base(d, k) != dir
+            &&& owned(after.owned(), leaf_base(d, k), PAGE as int)
         } by {
-            assert(tree::leaf_count(d, k) >= 1);
-            assert forall|a: nat| tree::leaf_base(d, k) <= a < tree::leaf_base(d, k) + PAGE implies #[trigger] after.owned().dom().contains(a) by {
+            assert(leaf_count(d, k) >= 1);
+            assert forall|a: nat| leaf_base(d, k) <= a < leaf_base(d, k) + PAGE implies #[trigger] after.owned().dom().contains(a) by {
                 assert(before.owned().dom().contains(a));
                 assert(tree::in_leaves(d, n, a as int));
                 assert(in_list(before.owned(), rb, a as int));
@@ -540,6 +542,64 @@ pub(crate) proof fn lemma_list_held<M: Memory>(after: &Store<M>, before: &Store<
 pub(crate) open spec fn same_front(a: Seq<u8>, b: Seq<u8>) -> bool {
     &&& a.len() == b.len()
     &&& forall|k: int| 0 <= k < RECORD ==> #[trigger] a[k] == b[k]
+}
+
+/// A store that owns what `before` did, as it was, and more, reads the same places and list off
+/// a record whose list `before` owns.
+pub(crate) proof fn lemma_widened<M: Memory>(after: &Store<M>, before: &Store<M>, bytes: Seq<u8>)
+    requires
+        before.owned() <= after.owned(),
+        list_ok(before, bytes),
+    ensures
+        list_ok(after, bytes),
+        forall|at: u64| #[trigger] places_of(bytes, at, after.owned()) == places_of(bytes, at, before.owned()),
+        forall|x: int| #[trigger] in_list(after.owned(), bytes, x) == in_list(before.owned(), bytes, x),
+        list_ext(after.owned(), bytes) == list_ext(before.owned(), bytes) || !(shape_of(bytes) == LIST && !is_tree(bytes)),
+        is_tree(bytes) ==> dir_of(after.owned(), bytes) == dir_of(before.owned(), bytes),
+{
+    let (a, b) = (after.owned(), before.owned());
+    lemma_submap(a, b);
+    if is_tree(bytes) {
+        let dir = base_of(bytes);
+        assert(dir_ok(before, dir, leaves_of(bytes)));
+        assert(owned(b, dir, PAGE as int));
+        assert forall|i: int| 0 <= i < PAGE implies #[trigger] dir_bytes(a, dir)[i] == dir_bytes(b, dir)[i] by {
+            let x = (dir + i) as nat;
+            assert(b.dom().contains(x));
+            assert(a[x] == b[x]);
+        }
+        assert(dir_bytes(a, dir) =~= dir_bytes(b, dir));
+        assert(dir_of(a, bytes) == dir_of(b, bytes));
+        let d = dir_bytes(b, dir);
+        assert(leaves_ok(b, dir, d, leaves_of(bytes)));
+        assert forall|k: int| 0 <= k < leaves_of(bytes) implies owned(a, #[trigger] leaf_base(d, k), PAGE as int) by {
+            assert(1 <= leaf_count(d, k));
+            assert(owned(b, leaf_base(d, k), PAGE as int));
+            assert forall|i: nat| leaf_base(d, k) <= i < leaf_base(d, k) + PAGE implies #[trigger] a.dom().contains(i) by {
+                assert(b.dom().contains(i));
+            }
+        }
+        assert(owned(a, dir, PAGE as int)) by {
+            assert forall|i: nat| dir <= i < dir + PAGE implies #[trigger] a.dom().contains(i) by {
+                assert(b.dom().contains(i));
+            }
+        }
+    } else if shape_of(bytes) == LIST {
+        let size = size_of(bytes[2] as int);
+        assert(owned(b, list_base(bytes), size as int));
+        assert forall|i: int| 0 <= i < size implies #[trigger] bytes_of(a, list_base(bytes) as nat, size as nat)[i]
+            == bytes_of(b, list_base(bytes) as nat, size as nat)[i] by {
+            let x = (list_base(bytes) + i) as nat;
+            assert(b.dom().contains(x));
+            assert(a[x] == b[x]);
+        }
+        assert(bytes_of(a, list_base(bytes) as nat, size as nat) =~= bytes_of(b, list_base(bytes) as nat, size as nat));
+        assert(owned(a, list_base(bytes), size as int)) by {
+            assert forall|i: nat| list_base(bytes) <= i < list_base(bytes) + size implies #[trigger] a.dom().contains(i) by {
+                assert(b.dom().contains(i));
+            }
+        }
+    }
 }
 
 /// Records that agree in their first [`RECORD`] bytes name the same places and list, and hold
