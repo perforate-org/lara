@@ -442,13 +442,26 @@ impl Labels {
         self.spans@.insert(-1, self.area@)
     }
 
+    /// The tokens of the graph's area and of the roots it leaves are the table's.
+    pub(crate) proof fn lemma_page_zero(&self, id: Loc)
+        requires
+            self.wf(),
+            self.at(id),
+        ensures
+            self.tokens().contains_key(-1),
+            is_area(self.tokens()[-1], id),
+            self.tokens().contains_key(-2),
+            is_gap(self.tokens()[-2], id),
+    {
+    }
+
     /// The table is left to read back in `marks` when every byte of its pages is free there and
     /// no two pages share one.
     pub(crate) proof fn lemma_table_left(&self, id: Loc, marks: Marks)
         requires
             self.wf(),
             self.at(id),
-            forall|k: int, a: nat| self.tokens().contains_key(k) && self.tokens()[k].id() == id && k != -1
+            forall|k: int, a: nat| self.tokens().contains_key(k) && self.tokens()[k].id() == id && k >= 0
                 && #[trigger] reach(self.tokens(), k).contains(a) ==> marks.free_at(a as int),
             forall|j: int, k: int| self.tokens().contains_key(j) && self.tokens().contains_key(k) && j != k
                 && self.tokens()[j].id() == id && self.tokens()[k].id() == id

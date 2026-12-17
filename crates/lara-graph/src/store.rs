@@ -110,6 +110,16 @@ impl Saved {
         self.auth.id()
     }
 
+    /// What `store` saved is of the memory's authority.
+    pub(crate) proof fn lemma_id<M: Memory>(self, store: &Store<M>, bytes: Seq<u8>)
+        requires
+            self.holds(bytes),
+            self.was(store),
+        ensures
+            self.id() == store.id(),
+    {
+    }
+
     /// Nothing yet of the memory the store gave back.
     pub(crate) proof fn empty(tracked &self) -> (tracked r: GhostSubmap<nat, u8>)
         ensures

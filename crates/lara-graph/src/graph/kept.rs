@@ -4,7 +4,7 @@
 
 use super::Kept;
 use crate::store::memory::Memory;
-use crate::store::{GRAPH_ROOTS, Span, agrees, gather_map, in_unit, minted_in, parts_unit, reach, stored, view};
+use crate::store::{GRAPH_AREA, GRAPH_ROOTS, PAGE, Span, agrees, gather_map, in_unit, minted_in, parts_unit, reach, stored, view};
 use vstd::prelude::*;
 
 verus! {
@@ -20,6 +20,13 @@ pub(super) open spec fn held(maps: Seq<Map<int, Span>>, id: vstd::resource::Loc,
     &&& 0 <= t < maps.len()
     &&& maps[t].contains_key(k)
     &&& maps[t][k].id() == id
+}
+
+/// Map `t`'s token under `k` is one of those page 0 holds: the label table's area or the roots it
+/// leaves, or the postings' or columns' root slot.
+pub(super) open spec fn in_page_zero(t: int, k: int) -> bool {
+    ||| t == 0 && (k == -1 || k == -2)
+    ||| (t == 2 || t == 4) && k == -2
 }
 
 impl<M: Memory> Kept<M> {
@@ -43,7 +50,16 @@ impl<M: Memory> Kept<M> {
             },
             forall|t: int, k: int, s: int, j: int| held(maps(self), self.saved.id(), t, k) && held(maps(self), self.saved.id(), s, j)
                 && (t != s || k != j) ==> #[trigger] reach(maps(self)[t], k).disjoint(#[trigger] reach(maps(self)[s], j)),
+            forall|t: int, k: int, a: nat| held(maps(self), self.saved.id(), t, k) && !in_page_zero(t, k)
+                && #[trigger] reach(maps(self)[t], k).contains(a) ==> PAGE <= a,
+            forall|a: nat| #[trigger] self.saved.owned().dom().contains(a) ==> PAGE <= a,
     {
+        self.saved.lemma_id(&self.store, view(memory));
+        self.labels.lemma_page_zero(self.store.id());
+        self.postings.lemma_slot_of(&self.store);
+        self.postings.lemma_slot(self.store.id());
+        self.columns.lemma_slot_of(&self.store);
+        self.columns.lemma_slot(self.store.id());
         let ghost contents = view(memory);
         let ghost ms = maps(self);
         let ghost id = self.saved.id();
@@ -111,6 +127,41 @@ impl<M: Memory> Kept<M> {
                     if reach(ms[t], k).contains(a) {
                         assert(gs[t].dom().disjoint(reach(ms[t], k)));
                     }
+                }
+            }
+        }
+        assert(held(ms, id, 0, -1) && held(ms, id, 0, -2) && held(ms, id, 2, -2) && held(ms, id, 4, -2));
+        assert forall|a: nat| GRAPH_ROOTS <= a < PAGE implies {
+            ||| #[trigger] reach(ms[0], -1).contains(a)
+            ||| reach(ms[0], -2).contains(a)
+            ||| reach(ms[2], -2).contains(a)
+            ||| reach(ms[4], -2).contains(a)
+        } by {
+            assert(GRAPH_AREA == 2048 && GRAPH_ROOTS == 1024);
+        }
+        assert forall|t: int, k: int, a: nat| held(ms, id, t, k) && !in_page_zero(t, k)
+            && #[trigger] reach(ms[t], k).contains(a) implies PAGE <= a by {
+            if a < PAGE {
+                assert(GRAPH_ROOTS <= a);
+                if reach(ms[0], -1).contains(a) {
+                    assert(reach(ms[t], k).disjoint(reach(ms[0], -1)));
+                } else if reach(ms[0], -2).contains(a) {
+                    assert(reach(ms[t], k).disjoint(reach(ms[0], -2)));
+                } else if reach(ms[2], -2).contains(a) {
+                    assert(reach(ms[t], k).disjoint(reach(ms[2], -2)));
+                } else {
+                    assert(reach(ms[t], k).disjoint(reach(ms[4], -2)));
+                }
+            }
+        }
+        assert forall|a: nat| #[trigger] owned.dom().contains(a) implies PAGE <= a by {
+            if a < PAGE {
+                assert(GRAPH_ROOTS <= a);
+                if reach(ms[0], -1).contains(a) {
+                } else if reach(ms[0], -2).contains(a) {
+                } else if reach(ms[2], -2).contains(a) {
+                } else {
+                    assert(reach(ms[4], -2).contains(a));
                 }
             }
         }
