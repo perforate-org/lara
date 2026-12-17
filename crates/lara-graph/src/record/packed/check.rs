@@ -7,25 +7,9 @@ use crate::bucket::{FULL, NAME};
 #[cfg(verus_keep_ghost)]
 use crate::record::is_packed;
 #[cfg(verus_keep_ghost)]
-use crate::record::{lemma_front_bytes, list_ok, packed_ok, record_size, used_of};
+use crate::record::{lemma_front_bytes, lemma_offset_grows, list_ok, record_size, used_of};
 use crate::store::{Marks, PAGE, SLAB_CLASSES};
 use alloc::vec;
-
-#[cfg(verus_keep_ghost)]
-verus! {
-
-/// Offsets never fall below the sizes and hints before the heads.
-proof fn lemma_offset_grows(ext: Seq<u8>, count: int, i: int)
-    ensures
-        offset_in(ext, count, i) >= prefix_of(count),
-    decreases i,
-{
-    if i > 0 {
-        lemma_offset_grows(ext, count, i - 1);
-    }
-}
-
-} // verus!
 
 /// The packed list a record's `bytes` name, if it is right in `store`, its extent taken in
 /// `marks`: none when its extent is not one the graph owns apart from all taken before, or when

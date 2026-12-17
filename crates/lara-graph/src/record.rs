@@ -228,6 +228,17 @@ pub(crate) open spec fn offset_in(ext: Seq<u8>, count: int, i: int) -> int
     if i <= 0 { prefix_of(count) } else { offset_in(ext, count, i - 1) + ext[i - 1] }
 }
 
+/// Offsets never fall below the sizes and hints before the heads.
+pub(crate) proof fn lemma_offset_grows(ext: Seq<u8>, count: int, i: int)
+    ensures
+        offset_in(ext, count, i) >= prefix_of(count),
+    decreases i,
+{
+    if i > 0 {
+        lemma_offset_grows(ext, count, i - 1);
+    }
+}
+
 /// The hint at head `j` of the packed list of `count` a record's `bytes` name, its extent `ext`.
 pub(crate) open spec fn hint_in(bytes: Seq<u8>, ext: Seq<u8>, count: int, j: int) -> u8 {
     if j < HINTS { record_hint(bytes, j) } else { ext[count + j - HINTS] }

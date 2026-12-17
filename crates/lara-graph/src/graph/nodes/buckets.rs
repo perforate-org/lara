@@ -433,6 +433,8 @@ fn buckets_checked<M: Memory>(
         record.lemma_mark(store);
     }
     sides.note(record.mark());
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(arbitrary()));
     let heads = record.checked(store, labels, marks)?;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
