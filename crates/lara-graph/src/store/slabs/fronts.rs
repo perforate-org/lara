@@ -97,6 +97,16 @@ impl Fronts {
         &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] self.class_wf(header, c)
     }
 
+    /// Every class's pages with front bytes, in order.
+    pub(crate) closed spec fn lists(&self) -> Seq<Seq<u64>> {
+        self.lists@
+    }
+
+    /// Whether unit `u` lies in front bytes the fronts hold.
+    pub(crate) closed spec fn covers(&self, u: int) -> bool {
+        exists|k: int| 0 <= k < SLAB_CLASSES && covered(#[trigger] self.lists@[k], k, u)
+    }
+
     /// Whether `page` is one of class `c`'s pages.
     pub(crate) closed spec fn holds(&self, c: int, page: u64) -> bool {
         self.lists@[c].contains(page)
@@ -1073,6 +1083,58 @@ proof fn lemma_spared_on(claims: Claims, before: Claims, model: Seq<u64>, c: int
     }
 }
 
+/// `lists` are the lists of pages with front bytes of every class a store left in `contents`
+/// under `header`, no page on two of them, and none of their units taken in `claims`.
+pub(crate) open spec fn left(lists: Seq<Seq<u64>>, header: &Header, contents: Seq<u8>, claims: Claims) -> bool {
+    &&& lists.len() == SLAB_CLASSES
+    &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> {
+        &&& lies(#[trigger] lists[c], c, contents)
+        &&& spared_from(claims, lists[c], c, 0)
+        &&& header.value(field::SLAB_PAGES + c) == (if lists[c].len() > 0 { lists[c][0] } else { 0 })
+    }
+    &&& forall|c: int, d: int, i: int, j: int| #![trigger lists[c][i], lists[d][j]]
+        0 <= c < d < SLAB_CLASSES && 0 <= i < lists[c].len() && 0 <= j < lists[d].len() ==> lists[c][i] != lists[d][j]
+}
+
+/// Taking the front bytes of class `c`'s pages leaves those of the classes after it untaken.
+proof fn lemma_left_on(claims: Claims, before: Claims, lists: Seq<Seq<u64>>, header: &Header, contents: Seq<u8>, c: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+        lists.len() == SLAB_CLASSES,
+        forall|d: int| 0 <= d < SLAB_CLASSES ==> lies(#[trigger] lists[d], d, contents),
+        forall|d: int| c <= d < SLAB_CLASSES ==> spared_from(before, #[trigger] lists[d], d, 0),
+        forall|d: int, e: int, i: int, j: int| #![trigger lists[d][i], lists[e][j]]
+            0 <= d < e < SLAB_CLASSES && 0 <= i < lists[d].len() && 0 <= j < lists[e].len() ==> lists[d][i] != lists[e][j],
+        contents.len() == before.len(),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u) || covered(lists[c], c, u),
+    ensures
+        forall|d: int| c < d < SLAB_CLASSES ==> spared_from(claims, #[trigger] lists[d], d, 0),
+{
+    assert forall|d: int| c < d < SLAB_CLASSES implies spared_from(claims, #[trigger] lists[d], d, 0) by {
+        reveal(spared_from);
+        assert forall|j: int, u: int| #![trigger lists[d][j], claims.taken(u)]
+            0 <= j < lists[d].len() && lists[d][j] / 16 <= u < (lists[d][j] + front_of(d)) / 16 implies !claims.taken(u) by {
+            lemma_lies(lists[d], d, contents, j);
+            lemma_front(d);
+            lemma_front(c);
+            let a = lists[d][j] as int;
+            assert(u < before.len() / 16) by (nonlinear_arith)
+                requires u < (a + front_of(d)) / 16, a + 4096 <= before.len(), front_of(d) < 4096;
+            assert(spared_from(before, lists[d], d, 0));
+            if covered(lists[c], c, u) {
+                reveal(covered);
+                let i = choose|i: int| 0 <= i < lists[c].len() && #[trigger] lists[c][i] / 16 <= u < (lists[c][i] + front_of(c)) / 16;
+                lemma_lies(lists[c], c, contents, i);
+                let b = lists[c][i] as int;
+                assert(lists[c][i] != lists[d][j]);
+                assert(false) by (nonlinear_arith)
+                    requires a % 4096 == 0, b % 4096 == 0, a != b, front_of(c) < 4096, front_of(d) < 4096,
+                        a / 16 <= u < (a + front_of(d)) / 16, b / 16 <= u < (b + front_of(c)) / 16;
+            }
+        }
+    }
+}
+
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -1081,12 +1143,15 @@ impl Fronts {
     /// taking each front's token from `claims`. `None` when a class whose extents tile a page
     /// names a page, or a list names a page twice, the header, bytes held elsewhere, a page
     /// before that is not the one before, or does not end.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(model): Ghost<Seq<Seq<u64>>>
         requires
             checking(header, bytes, old(claims)),
         ensures
             final(claims).grew(old(claims)),
             r matches Some(fronts) ==> fronts.wf(header),
+            r matches Some(fronts) ==> forall|u: int| 0 <= u < old(claims).len() / 16 && #[trigger] final(claims).taken(u)
+                ==> old(claims).taken(u) || fronts.covers(u),
+            left(model, header, bytes.contents(), *old(claims)) ==> (r matches Some(fronts) && fronts.lists() == model),
     ))]
     pub(crate) fn check<M: Memory>(
         bytes: &Bytes<M>,
@@ -1095,6 +1160,12 @@ impl Fronts {
     ) -> Option<Self> {
         let mut fronts = Self::empty();
         let mut c: u8 = 0;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost start = *claims;
+            let ghost ok = left(model, header, bytes.contents(), start);
+            bytes.lemma_contents();
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 c <= SLAB_CLASSES,
@@ -1107,6 +1178,13 @@ impl Fronts {
                 forall|k: int| 0 <= k < c ==> #[trigger] fronts.class_wf(header, k),
                 forall|k: int| c <= k < SLAB_CLASSES ==> #[trigger] fronts.lists@[k] == Seq::<u64>::empty(),
                 forall|key: (int, u64)| #[trigger] fronts.tokens@.contains_key(key) ==> 0 <= key.0 < c,
+                start == *old(claims),
+                claims.len() == start.len(),
+                ok == left(model, header, bytes.contents(), start),
+                forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) ==> start.taken(u)
+                    || exists|k: int| 0 <= k < c && covered(#[trigger] fronts.lists@[k], k, u),
+                ok ==> forall|k: int| 0 <= k < c ==> #[trigger] fronts.lists@[k] == model[k],
+                ok ==> forall|d: int| c <= d < SLAB_CLASSES ==> spared_from(*claims, #[trigger] model[d], d, 0),
             decreases SLAB_CLASSES - c,
         ))]
         while c < SLAB_CLASSES {
@@ -1114,13 +1192,32 @@ impl Fronts {
             proof_decl! {
                 let ghost before = fronts;
             }
-            #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(Seq::empty())))]
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost was = *claims;
+                let ghost m = if ok { model[c as int] } else { Seq::empty() };
+            }
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(m)))]
             let read = fronts.check_class(bytes, header, claims, Class(c));
             if !read {
                 return None;
             }
             #[cfg(verus_keep_ghost)]
             proof! {
+                let ci = c as int;
+                assert forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) implies start.taken(u)
+                    || exists|k: int| 0 <= k < ci + 1 && covered(#[trigger] fronts.lists@[k], k, u) by {
+                    if !was.taken(u) {
+                        assert(covered(fronts.lists@[ci], ci, u));
+                    } else if !start.taken(u) {
+                        let k = choose|k: int| 0 <= k < ci && covered(#[trigger] before.lists@[k], k, u);
+                        assert(fronts.lists@[k] == before.lists@[k]);
+                    }
+                }
+                if ok {
+                    bytes.lemma_contents();
+                    lemma_left_on(*claims, was, model, header, bytes.contents(), ci);
+                }
                 assert forall|k: int| 0 <= k < c implies #[trigger] fronts.class_wf(header, k) by {
                     assert(before.class_wf(header, k));
                     let l = fronts.lists@[k];
@@ -1132,6 +1229,12 @@ impl Fronts {
                 }
             }
             c += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if ok {
+                assert(fronts.lists@ =~= model);
+            }
         }
         Some(fronts)
     }

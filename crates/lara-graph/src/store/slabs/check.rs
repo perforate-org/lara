@@ -289,7 +289,9 @@ impl Slabs {
             }
             c += 1;
         }
-        match Fronts::check(bytes, header, claims) {
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(Seq::empty())))]
+        let fronts = Fronts::check(bytes, header, claims);
+        match fronts {
             Some(fronts) => {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
