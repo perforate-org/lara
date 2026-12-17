@@ -1,6 +1,6 @@
-//! What a store saved of its slabs is there to read again, for the proofs: [`Slabs::gather`]
+//! What a store saved of its slabs is there to read again, for the proofs: `Slabs::gather`
 //! gives every token the slabs hold to one piece of the memory, and from what that piece holds
-//! follows what [`Slabs::check`] needs to read the slabs back.
+//! follows what `Slabs::check` needs to read the slabs back.
 
 #[cfg(verus_keep_ghost)]
 use super::super::claims::{Claims, in_extents};
