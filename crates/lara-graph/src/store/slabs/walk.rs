@@ -107,6 +107,7 @@ impl Slabs {
         &&& pages.wf(header, bytes)
         &&& header.wf()
         &&& header.id() == before.1.id()
+        &&& header.named() == before.1.named()
         &&& forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] header.value(f) == before.1.value(f)
         &&& pages.spare() >= before.0.spare()
     }

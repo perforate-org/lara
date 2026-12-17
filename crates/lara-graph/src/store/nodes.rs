@@ -431,6 +431,7 @@ impl Nodes {
             final(self).settled(),
             final(self).wf(final(header)),
             final(header).wf(),
+            final(header).named() == old(header).named(),
             final(pages).wf(final(header), final(bytes)),
             final(bytes).kept(old(bytes)),
             final(pages).spare() + old(self).spec_needs() == old(pages).spare(),

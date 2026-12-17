@@ -100,6 +100,7 @@ impl Saved {
     pub(crate) closed spec fn holds(self, bytes: Seq<u8>) -> bool {
         &&& self.auth@ == bytes::as_map(bytes)
         &&& self.header.wf()
+        &&& self.header.named()
         &&& self.header.id() == self.auth.id()
         &&& self.pages.inner_wf(&self.header, bytes.len())
         &&& self.slabs.wf(&self.header)
@@ -167,6 +168,7 @@ impl<M: Memory> Store<M> {
     /// Every part agrees with the header and the memory.
     pub(crate) closed spec fn wf(&self) -> bool {
         &&& self.header.wf()
+        &&& self.header.named()
         &&& self.pages.wf(&self.header, &self.bytes)
         &&& self.slabs.wf(&self.header)
         &&& self.nodes.wf(&self.header)

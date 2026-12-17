@@ -187,6 +187,11 @@ impl Header {
         &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] field_at(self.span@.bytes(), f) == self.values@[f]
     }
 
+    /// Whether the header's first eight bytes name this format ([`MAGIC`]).
+    pub(crate) closed spec fn named(&self) -> bool {
+        u64_of(self.span@.bytes().subrange(0, 8)) == MAGIC
+    }
+
     /// The value of field `f`.
     pub(crate) closed spec fn value(&self, f: int) -> u64 {
         self.values@[f]
@@ -197,9 +202,11 @@ impl Header {
         self.span@.id()
     }
 
-    /// Whether every field outside `[from, to)` holds what it holds in `other`.
+    /// Whether every field outside `[from, to)` holds what it holds in `other`, and the header
+    /// names the format as `other` does.
     pub(crate) open spec fn same_outside(&self, other: &Header, from: int, to: int) -> bool {
         &&& self.id() == other.id()
+        &&& self.named() == other.named()
         &&& forall|f: int| 0 <= f < FIELDS && !(from <= f < to) ==> #[trigger] self.value(f) == other.value(f)
     }
 
@@ -236,6 +243,7 @@ impl Header {
             final(bytes).kept(old(bytes)),
             r.wf(),
             r.id() == old(bytes).id(),
+            r.named(),
             forall|f: int| 0 <= f < FIELDS ==> #[trigger] r.value(f) == 0,
     ))]
     pub(crate) fn format<M: Memory>(bytes: &mut Bytes<M>) -> Self {
@@ -264,6 +272,7 @@ impl Header {
                 span.id() == bytes.id(),
                 span.start() == 0,
                 span.bytes().len() == GRAPH_ROOTS,
+                u64_of(span.bytes().subrange(0, 8)) == MAGIC,
                 forall|f: int| 0 <= f < field ==> #[trigger] field_at(span.bytes(), f) == 0,
             decreases FIELDS - field,
         ))]
@@ -282,6 +291,7 @@ impl Header {
                 assert(data.len() == 8);
                 assert(u64_of(data) == 0);
                 lemma_written_inside(before, 8 + 8 * field, data);
+                lemma_written_outside(before, 8 + 8 * field, data, 0, 8);
                 assert(span.at(8 + 8 * field, 8) == data);
                 assert forall|f: int| 0 <= f < field + 1 implies #[trigger] field_at(span.bytes(), f) == 0 by {
                     if f < field {
@@ -339,6 +349,7 @@ impl Header {
             lemma_u64();
             let data = u64_bytes(value);
             lemma_written_inside(before, 8 + 8 * field, data);
+            lemma_written_outside(before, 8 + 8 * field, data, 0, 8);
             assert forall|f: int| 0 <= f < FIELDS implies #[trigger] field_at(self.span@.bytes(), f) == self.values@[f] by {
                 if f != field {
                     assert(field_at(before, f) == was[f]);
@@ -400,10 +411,12 @@ impl Header {
     }
 
     /// The first eight bytes of the header, which name the format ([`MAGIC`]).
-    #[cfg_attr(verus_keep_ghost, verus_spec(
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.wf(),
             bytes.serves(self.id()),
+        ensures
+            self.named() <==> r == MAGIC,
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),
@@ -415,7 +428,12 @@ impl Header {
     pub(crate) fn magic<M: Memory>(&self, bytes: &Bytes<M>) -> u64 {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.span.borrow()));
-        bytes.read_u64(0)
+        let word = bytes.read_u64(0);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(self.span@.at(0, 8) == self.span@.bytes().subrange(0, 8));
+        }
+        word
     }
 
     /// The value of `field`, read from the memory.

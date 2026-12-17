@@ -622,6 +622,7 @@ impl Slabs {
         &&& pages.wf(header, bytes)
         &&& header.wf()
         &&& header.id() == header_before.id()
+        &&& header.named() == header_before.named()
         &&& forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] header.value(f) == header_before.value(f)
         &&& pages.spare() + 1 >= pages_before.spare()
     }
@@ -1454,6 +1455,7 @@ impl Slabs {
             final(self).wf(final(header)),
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
+            final(header).named() == old(header).named(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() + 1 == old(pages).spare(),
             final(self).bumps[class.id()] != 0,
@@ -1613,6 +1615,7 @@ impl Slabs {
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
             final(header).id() == old(header).id(),
+            final(header).named() == old(header).named(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() >= old(pages).spare(),
     ))]
