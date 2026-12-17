@@ -94,7 +94,7 @@ impl<M: Memory> Graph<M> {
             let ghost s3 = store;
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(column_slot));
+        proof_with!(Tracked(column_slot), Ghost(arbitrary()), Ghost(contents));
         let Some(columns) = Columns::checked(&mut store, &mut marks) else {
             return Err(OpenError::Damaged);
         };

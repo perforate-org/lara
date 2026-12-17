@@ -10,7 +10,10 @@ use super::{
 };
 use crate::node::aside;
 #[cfg(verus_keep_ghost)]
-use crate::node::aside::bit_in;
+use crate::node::aside::{
+    bit_in, held_from, held_left, joined, lemma_held_from, lemma_held_page, lemma_held_took,
+    lemma_joined, lemma_took_trans, took_within, within,
+};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::page_at;
 #[cfg(verus_keep_ghost)]
@@ -21,7 +24,7 @@ use crate::store::le::window;
 use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{lemma_narrowed, lemma_narrowed_same, narrowed};
+use crate::store::{agrees, lemma_narrowed, lemma_narrowed_same, narrowed};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -48,6 +51,123 @@ pub(crate) open spec fn under(k: int, c: int, i: int) -> bool {
 }
 
 impl Columns {
+    /// The tokens the columns hold but their root's slot's, as [`joined`] keys them.
+    pub(crate) closed spec fn held_tokens(&self) -> Map<(int, int), Span> {
+        joined(self.pages@, self.bodies@)
+    }
+
+    /// Whether columns checked so far, with marks `marks`, can take what the columns `kept` hold:
+    /// the same root, what they hold where and as [`held_left`] says, and `kept` holds, of
+    /// authority `id`, every page and body it names.
+    pub(crate) closed spec fn left_of(&self, kept: &Self, id: Loc, marks: Marks, contents: Seq<u8>) -> bool {
+        &&& self.root == kept.root
+        &&& held_left((self.pages@, self.bodies@), (kept.pages@, kept.bodies@), marks, contents)
+        &&& kept.held(id)
+    }
+
+    /// Whether columns `kept` could be taken by columns checked from nothing, with marks `marks`,
+    /// given the token `slot` of their root's slot.
+    pub(crate) closed spec fn left_for(kept: &Self, slot: Span, id: Loc, marks: Marks, contents: Seq<u8>) -> bool {
+        &&& held_from((kept.pages@, kept.bodies@), slot, marks, contents)
+        &&& kept.held(id)
+    }
+
+    /// The columns hold none of the pages [`touched`] names.
+    spec fn fresh(&self, dlo: int, dhi: int, lo: int, hi: int) -> bool {
+        forall|k: int| #[trigger] touched(k, dlo, dhi, lo, hi) ==> !self.pages@.contains_key(k)
+    }
+
+    /// Columns of `kept`'s root that hold the root page where `kept` does name the same
+    /// directories and declare as many columns.
+    proof fn lemma_dirs_alike(&self, kept: &Self)
+        requires
+            self.root == kept.root,
+            within(self.pages@, kept.pages@),
+            self.root != 0 ==> self.pages@.contains_key(-1),
+        ensures
+            forall|d: int| #[trigger] self.dir_id(d) == kept.dir_id(d),
+            self.declared_to() == kept.declared_to(),
+    {
+        if self.root != 0 {
+            assert(self.root_bytes() == kept.root_bytes());
+        }
+    }
+
+    /// ... and, holding column `c`'s directory page where `kept` does, the same cell; holding its
+    /// top page too, the same index pages.
+    proof fn lemma_cells_alike(&self, kept: &Self, c: int)
+        requires
+            self.root == kept.root,
+            within(self.pages@, kept.pages@),
+            self.root != 0 ==> self.pages@.contains_key(-1),
+            self.dir_id(c / 256) != 0 ==> self.pages@.contains_key(c / 256),
+        ensures
+            forall|k: int| #[trigger] self.cell(c, k) == kept.cell(c, k),
+            self.top_of(c) != 0 ==> self.pages@.contains_key(top_key(c))
+                ==> forall|i: int| #[trigger] self.index_at(c, i) == kept.index_at(c, i),
+    {
+        self.lemma_dirs_alike(kept);
+        assert forall|k: int| #[trigger] self.cell(c, k) == kept.cell(c, k) by {
+            assert(self.dir_id(c / 256) == kept.dir_id(c / 256));
+        }
+        assert forall|i: int| (self.top_of(c) != 0 ==> self.pages@.contains_key(top_key(c)))
+            implies #[trigger] self.index_at(c, i) == kept.index_at(c, i) by {
+            assert(self.cell(c, 1) == kept.cell(c, 1));
+            assert(self.cell(c, 2) == kept.cell(c, 2));
+        }
+    }
+
+    /// ... and, holding column `c`'s index page `i` too, the same tables under it.
+    proof fn lemma_tables_alike(&self, kept: &Self, c: int, i: int)
+        requires
+            forall|u: int| #[trigger] self.index_at(c, u) == kept.index_at(c, u),
+            within(self.pages@, kept.pages@),
+            self.index_at(c, i) != 0 ==> self.pages@.contains_key(index_key(c, i)),
+        ensures
+            forall|t: int| t / 1024 == i ==> #[trigger] self.table_of(c, t) == kept.table_of(c, t),
+    {
+        assert forall|t: int| t / 1024 == i implies #[trigger] self.table_of(c, t) == kept.table_of(c, t) by {
+            assert(self.index_at(c, i) == kept.index_at(c, i));
+        }
+    }
+
+    /// Columns of `kept`'s root holding every page they name where `kept` does read what `kept`
+    /// does: the same widths, kinds, index and table pages, and entries.
+    proof fn lemma_read_alike(&self, kept: &Self, id: Loc)
+        requires
+            self.root == kept.root,
+            within(self.pages@, kept.pages@),
+            self.pages_ok(id),
+        ensures
+            self.declared_to() == kept.declared_to(),
+            forall|c: int, k: int| 0 <= c < 65536 ==> #[trigger] self.cell(c, k) == kept.cell(c, k),
+            forall|c: int, i: int| 0 <= c < 65536 && 0 <= i < 32 ==> #[trigger] self.index_at(c, i) == kept.index_at(c, i),
+            forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 32768 ==> #[trigger] self.table_of(c, t) == kept.table_of(c, t),
+            forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 ==> #[trigger] self.entry(c, b) == kept.entry(c, b),
+    {
+        self.lemma_dirs_alike(kept);
+        assert forall|c: int, k: int| 0 <= c < 65536 implies #[trigger] self.cell(c, k) == kept.cell(c, k) by {
+            assert(self.dir_ok(id, c / 256));
+            self.lemma_cells_alike(kept, c);
+        }
+        assert forall|c: int, i: int| 0 <= c < 65536 && 0 <= i < 32 implies #[trigger] self.index_at(c, i) == kept.index_at(c, i) by {
+            assert(self.dir_ok(id, c / 256));
+            assert(self.index_ok(id, c));
+            self.lemma_cells_alike(kept, c);
+        }
+        assert forall|c: int, t: int| 0 <= c < 65536 && 0 <= t < 32768 implies #[trigger] self.table_of(c, t) == kept.table_of(c, t) by {
+            assert(self.dir_ok(id, c / 256));
+            assert(self.index_ok(id, c));
+            self.lemma_cells_alike(kept, c);
+            assert(self.index_page_ok(id, c, t / 1024));
+            self.lemma_tables_alike(kept, c, t / 1024);
+        }
+        assert forall|c: int, b: int| 0 <= c < 65536 && 0 <= b < 0x100_0000 implies #[trigger] self.entry(c, b) == kept.entry(c, b) by {
+            assert(self.table_of(c, b / 512) == kept.table_of(c, b / 512));
+            assert(self.table_ok(id, c, b / 512));
+        }
+    }
+
     /// Whether column `c`'s cell is as [`Self::index_ok`] says, and the column is declared only
     /// below `declared`.
     spec fn declared_ok(&self, id: Loc, c: int, declared: int) -> bool {
@@ -931,10 +1051,11 @@ impl Columns {
     /// The columns of a store opened with nothing saved, given the token of their root's slot
     /// in page 0, once every page, head and block of values is taken from the store's own bytes
     /// and each value lies between its head's bounds.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(slot): Tracked<Span>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(slot): Tracked<Span>, Ghost(kept): Ghost<Columns>, Ghost(contents): Ghost<Seq<u8>>
         requires
             old(store).wf(),
             old(marks).spares(old(store).owned()),
+            agrees(old(store).owned(), contents),
             slot.id() == old(store).id(),
             slot.start() == crate::store::GRAPH_ROOTS + 8,
             slot.bytes().len() == 8,
@@ -970,6 +1091,8 @@ impl Columns {
             let ghost s1 = *store;
             let ghost m1 = *marks;
         }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(kept), Ghost(contents));
         let ok = columns.bodies_checked(store, marks);
         #[cfg(verus_keep_ghost)]
         proof! {

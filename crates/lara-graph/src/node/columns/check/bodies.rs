@@ -5,14 +5,16 @@ use super::super::{Columns, number};
 #[cfg(verus_keep_ghost)]
 use super::super::{at_of, be_at, body_key, bounded, extent_as, floor_at, value_at, values_key};
 #[cfg(verus_keep_ghost)]
-use crate::node::aside::bit_in;
+use crate::node::aside::{
+    bit_in, lemma_held_free, lemma_held_took, lemma_joined, lemma_took_trans, took_within,
+};
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
 use crate::store::memory::Memory;
 use crate::store::{Class, Marks, PAGE, SLAB_CLASSES, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{lemma_narrowed, lemma_narrowed_same, narrowed};
+use crate::store::{agrees, lemma_narrowed, lemma_narrowed_same, narrowed};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -28,8 +30,8 @@ pub(crate) open spec fn blocks(k: int, lo: int, hi: int) -> bool {
     ||| values_key(0, lo) <= k < values_key(0, hi)
 }
 
-/// Whether `head` and `vals`, prefixes of a head and its values, bound the values as
-/// [`bounded`] asks of the whole.
+/// Prefixes `head` and `some` of a head and its values, holding the bitmap, bounds and values,
+/// bound the values as [`bounded`] asks of the whole just when the whole does.
 proof fn lemma_bounded_prefix(head: Seq<u8>, body: Seq<u8>, some: Seq<u8>, vals: Seq<u8>, w: int)
     requires
         1 <= w <= 16,
@@ -37,18 +39,17 @@ proof fn lemma_bounded_prefix(head: Seq<u8>, body: Seq<u8>, some: Seq<u8>, vals:
         head == body.subrange(0, 40 + 2 * w),
         256 * w <= vals.len(),
         some == vals.subrange(0, 256 * w),
-        bounded(head, some, w),
     ensures
-        bounded(body, vals, w),
+        bounded(head, some, w) == bounded(body, vals, w),
 {
     assert(head.subrange(40, 40 + w) =~= body.subrange(40, 40 + w));
     assert(head.subrange(40 + w, 40 + 2 * w) =~= body.subrange(40 + w, 40 + 2 * w));
-    assert forall|x: int| 0 <= x < 256 && #[trigger] bit_in(body, x) implies {
-        &&& be_at(body, floor_at(w), w) <= be_at(vals, value_at(w, x), w)
-        &&& be_at(vals, value_at(w, x), w) <= be_at(body, floor_at(w) + w, w)
-    } by {
+    assert(be_at(head, floor_at(w), w) == be_at(body, floor_at(w), w));
+    assert(be_at(head, floor_at(w) + w, w) == be_at(body, floor_at(w) + w, w));
+    assert forall|x: int| #![trigger bit_in(body, x)] #![trigger bit_in(head, x)] 0 <= x < 256
+        implies bit_in(body, x) == bit_in(head, x)
+        && be_at(some, value_at(w, x), w) == be_at(vals, value_at(w, x), w) by {
         assert(head[x / 8] == body[x / 8]);
-        assert(bit_in(head, x));
         assert(x * w + w <= 256 * w) by (nonlinear_arith)
             requires 0 <= x < 256, 1 <= w <= 16;
         assert(some.subrange(x * w, x * w + w) =~= vals.subrange(x * w, x * w + w));
@@ -62,6 +63,11 @@ impl Columns {
         &&& self.pages@ == old.pages@
         &&& forall|k: int| #![trigger self.bodies@.contains_key(k)] #![trigger self.bodies@[k]] !blocks(k, lo, hi)
             ==> self.bodies@.contains_key(k) == old.bodies@.contains_key(k) && self.bodies@[k] == old.bodies@[k]
+    }
+
+    /// The columns hold no head or values of the blocks [`blocks`] names.
+    pub(super) open spec fn bodies_fresh(&self, lo: int, hi: int) -> bool {
+        forall|k: int| #[trigger] blocks(k, lo, hi) ==> !self.bodies@.contains_key(k)
     }
 
     /// Bodies kept are kept over a wider stretch, and one after another.
@@ -210,6 +216,7 @@ impl Columns {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r matches Some((at, size)) ==> at == at_of(e) && extent_as(e, size as int) && need <= size,
+        forall|len: int| extent_as(e, len) && need <= len ==> r is Some,
 ))]
 #[expect(
     clippy::as_conversions,
@@ -243,7 +250,7 @@ fn extent(e: u64, need: u64) -> Option<(u64, u64)> {
         head@.len() == 40 + 2 * width,
         vals@.len() == 256 * width,
     ensures
-        r ==> bounded(head@, vals@, width as int),
+        r == bounded(head@, vals@, width as int),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 #[expect(
@@ -294,6 +301,10 @@ fn values_bounded(head: &[u8], vals: &[u8], width: u64) -> bool {
             }
             let v = number(value);
             if v < floor || v > ceiling {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(bit_in(head@, x as int));
+                }
                 return false;
             }
         }
@@ -306,10 +317,12 @@ fn values_bounded(head: &[u8], vals: &[u8], width: u64) -> bool {
 impl Columns {
     /// Takes column `col.0`'s head of block `b`, its entry `e`, and the values the head names from
     /// `store`'s own bytes, and checks each value the head marks lies between its bounds.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Columns>, Ghost(contents): Ghost<Seq<u8>>
         requires
             old(store).wf(),
             old(marks).spares(old(store).owned()),
+            old(self).pages_ok(old(store).id()),
+            agrees(old(store).owned(), contents),
             b < 0x100_0000,
             e != 0,
             e == old(self).entry(col.0 as int, b as int),
@@ -319,6 +332,12 @@ impl Columns {
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).bodies_kept(old(self), body_key(col.0 as int, b as int), body_key(col.0 as int, b as int) + 1),
             r ==> final(self).body_ok(final(store).id(), col.0 as int, b as int),
+            old(self).left_of(&kept, old(store).id(), *old(marks), contents)
+                && old(self).bodies_fresh(body_key(col.0 as int, b as int), body_key(col.0 as int, b as int) + 1) ==> {
+                &&& r
+                &&& final(self).left_of(&kept, old(store).id(), *final(marks), contents)
+                &&& took_within(*old(marks), *final(marks), kept.held_tokens())
+            },
     ))]
     #[expect(
         clippy::as_conversions,
@@ -349,7 +368,17 @@ impl Columns {
             let ghost m0 = *marks;
             let ghost p0 = *self;
             let ghost key = body_key(c as int, b as int);
+            let ghost vkey = values_key(c as int, b as int);
             lemma_narrowed_same(store, marks);
+            let ghost left = p0.left_of(&kept, id, m0, contents) && p0.bodies_fresh(key, key + 1);
+            if left {
+                p0.lemma_read_alike(&kept, id);
+                assert(kept.body_ok(id, c as int, b as int));
+                assert(blocks(key, key, key + 1) && blocks(vkey, key, key + 1));
+                lemma_joined(p0.pages@, p0.bodies@);
+                lemma_joined(kept.pages@, kept.bodies@);
+                lemma_held_free((p0.pages@, p0.bodies@), (kept.pages@, kept.bodies@), m0, contents, (1int, key));
+            }
         }
         let Some((at, size)) = extent(e, 40 + 2 * width) else {
             return false;
@@ -359,6 +388,13 @@ impl Columns {
         let taken = store.set_aside(marks, at, size);
         if !taken {
             return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if left {
+                lemma_joined(self.pages@, self.bodies@);
+                lemma_held_took((p0.pages@, p0.bodies@), (self.pages@, self.bodies@), (kept.pages@, kept.bodies@), (m0, *marks), contents, s0.owned(), (1int, key));
+            }
         }
         let mut room = [0; 72];
         let (head, _) = room.split_at_mut((40 + 2 * width) as usize);
@@ -373,6 +409,15 @@ impl Columns {
             assert(window(head@, 32, 8) =~= body.subrange(32, 40));
             let ghost s1 = *store;
             let ghost m1 = *marks;
+            let ghost p1 = *self;
+            if left {
+                assert(self.bodies@.contains_key(key));
+                assert(self.bodies@[key].bytes() == kept.bodies@[key].bytes());
+                assert(self.body(c as int, b as int) == kept.body(c as int, b as int));
+                assert(ve == kept.vals_entry(c as int, b as int));
+                assert(!self.bodies@.contains_key(vkey));
+                lemma_held_free((self.pages@, self.bodies@), (kept.pages@, kept.bodies@), m1, contents, (1int, vkey));
+            }
         }
         let Some((from, size)) = extent(ve, 256 * width) else {
             return false;
@@ -389,6 +434,16 @@ impl Columns {
         }
         if !taken {
             return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if left {
+                lemma_joined(self.pages@, self.bodies@);
+                lemma_held_took((p1.pages@, p1.bodies@), (self.pages@, self.bodies@), (kept.pages@, kept.bodies@), (m1, *marks), contents, s1.owned(), (1int, vkey));
+                lemma_took_trans(m0, m1, *marks, kept.held_tokens());
+                assert(self.bodies@.contains_key(vkey));
+                assert(self.vals(c as int, b as int) == kept.vals(c as int, b as int));
+            }
         }
         let mut room = [0; 4096];
         let (vals, _) = room.split_at_mut((256 * width) as usize);
@@ -414,17 +469,16 @@ impl Columns {
         let ok = values_bounded(head, vals, width);
         #[cfg(verus_keep_ghost)]
         proof! {
-            if ok {
-                lemma_bounded_prefix(head@, body, vals@, self.vals(c as int, b as int), width as int);
-            }
+            lemma_bounded_prefix(head@, body, vals@, self.vals(c as int, b as int), width as int);
         }
         ok
     }
 
     /// Takes the heads and values of column `col.0`'s blocks table page `page.0`, `page.1`,
     /// names, as [`Self::block_checked`] does.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Columns>, Ghost(contents): Ghost<Seq<u8>>
         requires
+            agrees(old(store).owned(), contents),
             old(store).wf(),
             old(marks).spares(old(store).owned()),
             old(self).pages_ok(old(store).id()),
@@ -437,6 +491,12 @@ impl Columns {
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).bodies_kept(old(self), body_key(col.0 as int, 512 * page.0), body_key(col.0 as int, 512 * page.0 + 512)),
             r ==> forall|b: int| 512 * page.0 <= b < 512 * page.0 + 512 ==> #[trigger] final(self).body_ok(final(store).id(), col.0 as int, b),
+            old(self).left_of(&kept, old(store).id(), *old(marks), contents)
+                && old(self).bodies_fresh(body_key(col.0 as int, 512 * page.0), body_key(col.0 as int, 512 * page.0 + 512)) ==> {
+                &&& r
+                &&& final(self).left_of(&kept, old(store).id(), *final(marks), contents)
+                &&& took_within(*old(marks), *final(marks), kept.held_tokens())
+            },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     fn table_bodies<M: Memory>(
@@ -458,6 +518,7 @@ impl Columns {
             let ghost hi = body_key(col, 512 * t + 512);
             lemma_narrowed_same(store, marks);
             assert(self.bodies_kept(&p0, lo, lo));
+            let ghost left = p0.left_of(&kept, id, m0, contents) && p0.bodies_fresh(lo, hi);
         }
         let mut k: u64 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -470,6 +531,9 @@ impl Columns {
                 table == self.table_of(col, t as int),
                 width == self.width_of(col),
                 forall|b: int| 512 * t <= b < 512 * t + k ==> #[trigger] self.body_ok(id, col, b),
+                left ==> self.left_of(&kept, id, *marks, contents),
+                left ==> took_within(m0, *marks, kept.held_tokens()),
+                left ==> self.bodies_fresh(body_key(col, 512 * t + k), hi),
             decreases 512 - k,
         ))]
         while k < 512 {
@@ -483,7 +547,14 @@ impl Columns {
                     let ghost m1 = *marks;
                     let ghost p1 = *self;
                     let ghost g = body_key(col, 512 * t + k);
+                    if left {
+                        assert forall|j: int| #[trigger] blocks(j, g, g + 1) implies !self.bodies@.contains_key(j) by {
+                            assert(blocks(j, g, hi));
+                        }
+                    }
                 }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(kept), Ghost(contents));
                 let ok = self.block_checked(store, marks, (c, width), 512 * t + k, e);
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -500,6 +571,13 @@ impl Columns {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_bodies_kept(&p1, id, g, g + 1);
+                    if left {
+                        lemma_took_trans(m0, m1, *marks, kept.held_tokens());
+                        assert forall|j: int| #[trigger] blocks(j, g + 1, hi) implies !self.bodies@.contains_key(j) by {
+                            assert(blocks(j, g, hi));
+                            assert(!blocks(j, g, g + 1));
+                        }
+                    }
                     assert forall|b: int| 512 * t <= b < 512 * t + k + 1 implies #[trigger] self.body_ok(id, col, b) by {
                         if b < 512 * t + k {
                             assert(p1.body_ok(id, col, b));
@@ -510,6 +588,19 @@ impl Columns {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     assert(self.body_ok(id, col, 512 * t + k));
+                    if left {
+                        let g = body_key(col, 512 * t + k);
+                        assert forall|j: int| #[trigger] blocks(j, g + 1, hi) implies !self.bodies@.contains_key(j) by {
+                            assert(blocks(j, g, hi));
+                        }
+                    }
+                }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(body_key(col, 512 * t + k + 1) == body_key(col, 512 * t + k) + 1);
+                if left {
+                    assert(self.bodies_fresh(body_key(col, 512 * t + k) + 1, hi));
                 }
             }
             k += 1;
@@ -518,8 +609,9 @@ impl Columns {
     }
 
     /// Takes the heads and values of column `col.0`'s blocks under its index page `i`, `index`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Columns>, Ghost(contents): Ghost<Seq<u8>>
         requires
+            agrees(old(store).owned(), contents),
             old(store).wf(),
             old(marks).spares(old(store).owned()),
             old(self).pages_ok(old(store).id()),
@@ -532,6 +624,12 @@ impl Columns {
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).bodies_kept(old(self), body_key(col.0 as int, 0x8_0000 * i), body_key(col.0 as int, 0x8_0000 * i + 0x8_0000)),
             r ==> forall|b: int| 0x8_0000 * i <= b < 0x8_0000 * i + 0x8_0000 ==> #[trigger] final(self).body_ok(final(store).id(), col.0 as int, b),
+            old(self).left_of(&kept, old(store).id(), *old(marks), contents)
+                && old(self).bodies_fresh(body_key(col.0 as int, 0x8_0000 * i), body_key(col.0 as int, 0x8_0000 * i + 0x8_0000)) ==> {
+                &&& r
+                &&& final(self).left_of(&kept, old(store).id(), *final(marks), contents)
+                &&& took_within(*old(marks), *final(marks), kept.held_tokens())
+            },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     fn index_bodies<M: Memory>(
@@ -554,6 +652,7 @@ impl Columns {
             let ghost hi = body_key(col, 0x8_0000 * i + 0x8_0000);
             lemma_narrowed_same(store, marks);
             assert(self.bodies_kept(&p0, lo, lo));
+            let ghost left = p0.left_of(&kept, id, m0, contents) && p0.bodies_fresh(lo, hi);
         }
         let mut j: u64 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -566,6 +665,9 @@ impl Columns {
                 index == self.index_at(col, i as int),
                 width == self.width_of(col),
                 forall|b: int| 0x8_0000 * i <= b < 0x8_0000 * i + 512 * j ==> #[trigger] self.body_ok(id, col, b),
+                left ==> self.left_of(&kept, id, *marks, contents),
+                left ==> took_within(m0, *marks, kept.held_tokens()),
+                left ==> self.bodies_fresh(body_key(col, 0x8_0000 * i + 512 * j), hi),
             decreases 1024 - j,
         ))]
         while j < 1024 {
@@ -584,7 +686,15 @@ impl Columns {
                     let ghost m1 = *marks;
                     let ghost p1 = *self;
                     let ghost g = body_key(col, 512 * t);
+                    if left {
+                        assert(g == body_key(col, 0x8_0000 * i + 512 * j));
+                        assert forall|x: int| #[trigger] blocks(x, g, g + 512) implies !self.bodies@.contains_key(x) by {
+                            assert(blocks(x, g, hi));
+                        }
+                    }
                 }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(kept), Ghost(contents));
                 let ok = self.table_bodies(store, marks, (c, width), (t, table));
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -601,6 +711,13 @@ impl Columns {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_bodies_kept(&p1, id, g, g + 512);
+                    if left {
+                        lemma_took_trans(m0, m1, *marks, kept.held_tokens());
+                        assert forall|x: int| #[trigger] blocks(x, g + 512, hi) implies !self.bodies@.contains_key(x) by {
+                            assert(blocks(x, g, hi));
+                            assert(!blocks(x, g, g + 512));
+                        }
+                    }
                     assert forall|b: int| 0x8_0000 * i <= b < 0x8_0000 * i + 512 * (j + 1) implies #[trigger] self.body_ok(id, col, b) by {
                         if b < 0x8_0000 * i + 512 * j {
                             assert(p1.body_ok(id, col, b));
@@ -611,7 +728,17 @@ impl Columns {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_tables_none(id, col, t as int, t + 1);
+                    if left {
+                        let g = body_key(col, 0x8_0000 * i + 512 * j);
+                        assert forall|x: int| #[trigger] blocks(x, g + 512, hi) implies !self.bodies@.contains_key(x) by {
+                            assert(blocks(x, g, hi));
+                        }
+                    }
                 }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(body_key(col, 0x8_0000 * i + 512 * (j + 1)) == body_key(col, 0x8_0000 * i + 512 * j) + 512);
             }
             j += 1;
         }
@@ -620,8 +747,9 @@ impl Columns {
 
     /// Takes the heads and values of column `col.0`'s blocks, its width `col.1`, its first index
     /// page `index` and its top page `top`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Columns>, Ghost(contents): Ghost<Seq<u8>>
         requires
+            agrees(old(store).owned(), contents),
             old(store).wf(),
             old(marks).spares(old(store).owned()),
             old(self).pages_ok(old(store).id()),
@@ -633,6 +761,12 @@ impl Columns {
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).bodies_kept(old(self), body_key(col.0 as int, 0), body_key(col.0 as int, 0x100_0000)),
             r ==> forall|b: int| 0 <= b < 0x100_0000 ==> #[trigger] final(self).body_ok(final(store).id(), col.0 as int, b),
+            old(self).left_of(&kept, old(store).id(), *old(marks), contents)
+                && old(self).bodies_fresh(body_key(col.0 as int, 0), body_key(col.0 as int, 0x100_0000)) ==> {
+                &&& r
+                &&& final(self).left_of(&kept, old(store).id(), *final(marks), contents)
+                &&& took_within(*old(marks), *final(marks), kept.held_tokens())
+            },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     #[expect(
@@ -659,6 +793,7 @@ impl Columns {
             let ghost hi = body_key(col, 0x100_0000);
             lemma_narrowed_same(store, marks);
             assert(self.bodies_kept(&p0, lo, lo));
+            let ghost left = p0.left_of(&kept, id, m0, contents) && p0.bodies_fresh(lo, hi);
         }
         let mut i: u64 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -672,6 +807,9 @@ impl Columns {
                 index == self.index_of(col),
                 top == self.top_of(col),
                 forall|b: int| 0 <= b < 0x8_0000 * i ==> #[trigger] self.body_ok(id, col, b),
+                left ==> self.left_of(&kept, id, *marks, contents),
+                left ==> took_within(m0, *marks, kept.held_tokens()),
+                left ==> self.bodies_fresh(body_key(col, 0x8_0000 * i), hi),
             decreases 32 - i,
         ))]
         while i < 32 {
@@ -690,7 +828,14 @@ impl Columns {
                     let ghost m1 = *marks;
                     let ghost p1 = *self;
                     let ghost g = body_key(col, 0x8_0000 * i);
+                    if left {
+                        assert forall|x: int| #[trigger] blocks(x, g, g + 0x8_0000) implies !self.bodies@.contains_key(x) by {
+                            assert(blocks(x, g, hi));
+                        }
+                    }
                 }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(kept), Ghost(contents));
                 let ok = self.index_bodies(store, marks, (c, width), i, page);
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -707,6 +852,13 @@ impl Columns {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_bodies_kept(&p1, id, g, g + 0x8_0000);
+                    if left {
+                        lemma_took_trans(m0, m1, *marks, kept.held_tokens());
+                        assert forall|x: int| #[trigger] blocks(x, g + 0x8_0000, hi) implies !self.bodies@.contains_key(x) by {
+                            assert(blocks(x, g, hi));
+                            assert(!blocks(x, g, g + 0x8_0000));
+                        }
+                    }
                     assert forall|b: int| 0 <= b < 0x8_0000 * (i + 1) implies #[trigger] self.body_ok(id, col, b) by {
                         if b < 0x8_0000 * i {
                             assert(p1.body_ok(id, col, b));
@@ -717,7 +869,17 @@ impl Columns {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_index_none(id, col, i as int);
+                    if left {
+                        let g = body_key(col, 0x8_0000 * i);
+                        assert forall|x: int| #[trigger] blocks(x, g + 0x8_0000, hi) implies !self.bodies@.contains_key(x) by {
+                            assert(blocks(x, g, hi));
+                        }
+                    }
                 }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(body_key(col, 0x8_0000 * (i + 1)) == body_key(col, 0x8_0000 * i) + 0x8_0000);
             }
             i += 1;
         }
@@ -725,8 +887,9 @@ impl Columns {
     }
 
     /// Takes the heads and values of every column's blocks, once the pages are taken.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Columns>, Ghost(contents): Ghost<Seq<u8>>
         requires
+            agrees(old(store).owned(), contents),
             old(store).wf(),
             old(marks).spares(old(store).owned()),
             old(self).pages_ok(old(store).id()),
@@ -735,6 +898,12 @@ impl Columns {
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).root_of() == old(self).root_of(),
             r ==> final(self).held(final(store).id()),
+            old(self).left_of(&kept, old(store).id(), *old(marks), contents)
+                && old(self).bodies_fresh(0, 0x100_0000_0000) ==> {
+                &&& r
+                &&& final(self).left_of(&kept, old(store).id(), *final(marks), contents)
+                &&& took_within(*old(marks), *final(marks), kept.held_tokens())
+            },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     pub(super) fn bodies_checked<M: Memory>(
@@ -750,6 +919,7 @@ impl Columns {
             let ghost p0 = *self;
             lemma_narrowed_same(store, marks);
             assert(self.bodies_kept(&p0, 0, 0));
+            let ghost left = p0.left_of(&kept, id, m0, contents) && p0.bodies_fresh(0, 0x100_0000_0000);
         }
         let mut c: u64 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -761,6 +931,9 @@ impl Columns {
                 self.pages_ok(id),
                 self.top_ok(),
                 forall|d: int, b: int| 0 <= d < c && 0 <= b < 0x100_0000 ==> #[trigger] self.body_ok(id, d, b),
+                left ==> self.left_of(&kept, id, *marks, contents),
+                left ==> took_within(m0, *marks, kept.held_tokens()),
+                left ==> self.bodies_fresh(body_key(c as int, 0), 0x100_0000_0000),
             decreases 65536 - c,
         ))]
         while c < 65536 {
@@ -787,6 +960,12 @@ impl Columns {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_width_none(id, c as int);
+                    if left {
+                        let g = body_key(c as int, 0);
+                        assert forall|x: int| #[trigger] blocks(x, g + 0x100_0000, 0x100_0000_0000) implies !self.bodies@.contains_key(x) by {
+                            assert(blocks(x, g, 0x100_0000_0000));
+                        }
+                    }
                 }
             } else {
                 let (index, top) = self.read_pages(store, dir, column);
@@ -796,7 +975,14 @@ impl Columns {
                     let ghost m1 = *marks;
                     let ghost p1 = *self;
                     let ghost g = body_key(c as int, 0);
+                    if left {
+                        assert forall|x: int| #[trigger] blocks(x, g, g + 0x100_0000) implies !self.bodies@.contains_key(x) by {
+                            assert(blocks(x, g, 0x100_0000_0000));
+                        }
+                    }
                 }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(kept), Ghost(contents));
                 let ok = self.column_bodies(store, marks, (column, u64::from(width)), index, top);
                 #[cfg(verus_keep_ghost)]
                 proof! {
@@ -809,6 +995,13 @@ impl Columns {
                 proof! {
                     self.lemma_bodies_trans(&p1, &p0, (g, g + 0x100_0000), (0, g + 0x100_0000));
                     self.lemma_bodies_kept(&p1, id, g, g + 0x100_0000);
+                    if left {
+                        lemma_took_trans(m0, m1, *marks, kept.held_tokens());
+                        assert forall|x: int| #[trigger] blocks(x, g + 0x100_0000, 0x100_0000_0000) implies !self.bodies@.contains_key(x) by {
+                            assert(blocks(x, g, 0x100_0000_0000));
+                            assert(!blocks(x, g, g + 0x100_0000));
+                        }
+                    }
                     assert forall|d: int, b: int| 0 <= d < c + 1 && 0 <= b < 0x100_0000 implies #[trigger] self.body_ok(id, d, b) by {
                         if d < c {
                             assert(p1.body_ok(id, d, b));
@@ -817,6 +1010,10 @@ impl Columns {
                         }
                     }
                 }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(body_key(c + 1, 0) == body_key(c as int, 0) + 0x100_0000);
             }
             c += 1;
         }
