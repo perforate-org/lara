@@ -12,6 +12,10 @@ use crate::record::width_for;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::{be, lemma_be_order};
 use alloc::vec::Vec;
+
+mod group;
+
+pub(in crate::graph::nodes) use group::grouped;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]
@@ -242,7 +246,8 @@ impl Row {
     }
 }
 
-/// `rows` sorted by [`Row::ahead`]: the same rows.
+/// `rows` sorted by [`Row::ahead`]: the same rows. A merge sort that starts from the runs the
+/// rows already rise in, so rows that come nearly in order sort in a pass or two.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
@@ -251,69 +256,192 @@ impl Row {
 ))]
 pub(in crate::graph::nodes) fn sorted(rows: Vec<Row>) -> Vec<Row> {
     let n = rows.len();
+    let mut ends = rises(&rows);
     let mut src = rows;
     let mut dst: Vec<Row> = Vec::with_capacity(n);
-    let mut width: usize = 1;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             src@.len() == n,
+            ends_of(ends@, n as int),
             edges(src@) == edges(rows@),
             rows_ok(rows@) ==> rows_ok(src@),
-            1 <= width,
-        decreases n - width,
+        decreases ends@.len(),
     ))]
-    while width < n {
-        pass(&src, width, &mut dst);
+    while ends.len() > 1 {
+        ends = pass(&src, &ends, &mut dst);
         core::mem::swap(&mut src, &mut dst);
-        if width >= n - width {
-            break;
-        }
-        width *= 2;
     }
     src
 }
 
-/// One pass of the sort: merges each two runs of `width` rows of `src` into `dst`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The rows of `s` up to `hi` are those up to `lo`, those from `lo` to `mid`, and those from
+/// `mid` to `hi`.
+proof fn lemma_take_runs(s: Seq<Row>, lo: int, mid: int, hi: int)
     requires
-        1 <= width < src@.len(),
+        0 <= lo <= mid <= hi <= s.len(),
+    ensures
+        edges(s.take(hi)) == edges(s.take(lo)).add(edges(s.subrange(lo, mid))).add(edges(s.subrange(mid, hi))),
+{
+    assert(s.take(hi) =~= s.take(lo) + s.subrange(lo, mid) + s.subrange(mid, hi));
+    lemma_edges_concat(s.take(lo) + s.subrange(lo, mid), s.subrange(mid, hi));
+    lemma_edges_concat(s.take(lo), s.subrange(lo, mid));
+}
+
+/// `ends` end runs that cover `n` rows: they rise, the last at `n`, and there are some when
+/// there are rows.
+spec fn ends_of(ends: Seq<usize>, n: int) -> bool {
+    &&& ends.len() == 0 ==> n == 0
+    &&& ends.len() > 0 ==> ends.last() == n
+    &&& forall|k: int| 0 <= k < ends.len() ==> #[trigger] ends[k] <= n
+    &&& forall|a: int, b: int| 0 <= a <= b < ends.len() ==> #[trigger] ends[a] <= #[trigger] ends[b]
+}
+
+} // verus!
+
+/// Where each run of `rows` that rises by [`Row::ahead`] ends.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        ends_of(r@, rows@.len() as int),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+fn rises(rows: &[Row]) -> Vec<usize> {
+    let n = rows.len();
+    let mut ends: Vec<usize> = Vec::new();
+    if n == 0 {
+        return ends;
+    }
+    let mut k: usize = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            1 <= k <= n == rows@.len(),
+            forall|j: int| 0 <= j < ends@.len() ==> #[trigger] ends@[j] < k,
+            forall|a: int, b: int| 0 <= a <= b < ends@.len() ==> #[trigger] ends@[a] <= #[trigger] ends@[b],
+        decreases n - k,
+    ))]
+    while k < n {
+        if !rows[k - 1].ahead(&rows[k]) {
+            ends.push(k);
+        }
+        k += 1;
+    }
+    ends.push(n);
+    ends
+}
+
+/// One pass of the merge sort: `src`'s runs, ending at `ends`, merged two by two onto `dst`.
+/// Returns where the merged runs end.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        ends_of(ends@, src@.len() as int),
+        ends@.len() > 1,
     ensures
         final(dst)@.len() == src@.len(),
         edges(final(dst)@) == edges(src@),
         rows_ok(src@) ==> rows_ok(final(dst)@),
+        ends_of(r@, src@.len() as int),
+        r@.len() < ends@.len(),
 ))]
-fn pass(src: &[Row], width: usize, dst: &mut Vec<Row>) {
-    let n = src.len();
+#[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
+#[expect(
+    clippy::indexing_slicing,
+    reason = "Verus proves the indices in bounds"
+)]
+fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost n = src@.len();
+    }
+    let len = ends.len();
     dst.clear();
+    let mut next: Vec<usize> = Vec::new();
     let mut lo: usize = 0;
+    let mut k: usize = 0;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(src@.take(0) =~= Seq::<Row>::empty());
+        assert(dst@ =~= Seq::<Row>::empty());
+    }
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
+            n == src@.len(),
+            len == ends@.len(),
+            len > 1,
+            ends_of(ends@, n as int),
+            k <= len,
+            next@.len() * 2 == k || (k == len && next@.len() * 2 == k + 1),
+            lo as int == (if k == 0 { 0 } else { ends@[k - 1] as int }),
             lo <= n,
-            src@.len() == n,
-            1 <= width < n,
             dst@.len() == lo,
             edges(dst@) == edges(src@.take(lo as int)),
             rows_ok(src@) ==> rows_ok(dst@),
-        decreases n - lo,
+            next@.len() > 0 ==> next@.last() == lo,
+            forall|j: int| 0 <= j < next@.len() ==> #[trigger] next@[j] <= lo,
+            forall|a: int, b: int| 0 <= a <= b < next@.len() ==> #[trigger] next@[a] <= #[trigger] next@[b],
+        decreases len - k,
     ))]
-    while lo < n {
-        let mid = if n - lo > width { lo + width } else { n };
-        let hi = if n - mid > width { mid + width } else { n };
+    while k < len {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost k0 = k as int;
+        }
+        let mid = ends[k];
+        k += 1;
+        let hi = if k < len {
+            let end = ends[k];
+            k += 1;
+            end
+        } else {
+            mid
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if k0 > 0 {
+                assert(ends@[k0 - 1] <= ends@[k0]);
+            }
+            if k0 + 1 < len {
+                assert(ends@[k0] <= ends@[k0 + 1]);
+                assert(ends@[k0 + 1] <= n);
+            }
+            assert(ends@[k0] <= n);
+            assert(lo <= mid <= hi <= n);
+        }
         merge(src, (lo, mid, hi), dst);
         #[cfg(verus_keep_ghost)]
         proof! {
-            let s = src@;
-            assert(s.take(hi as int) =~= s.take(lo as int) + s.subrange(lo as int, mid as int) + s.subrange(mid as int, hi as int));
-            lemma_edges_concat(s.take(lo as int) + s.subrange(lo as int, mid as int), s.subrange(mid as int, hi as int));
-            lemma_edges_concat(s.take(lo as int), s.subrange(lo as int, mid as int));
+            lemma_take_runs(src@, lo as int, mid as int, hi as int);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost was = next@;
+        }
+        next.push(hi);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(next@ == was.push(hi));
+            assert forall|a: int, b: int| 0 <= a <= b < next@.len() implies #[trigger] next@[a] <= #[trigger] next@[b] by {
+                if b < was.len() {
+                    assert(next@[a] == was[a] && next@[b] == was[b]);
+                } else if a < was.len() {
+                    assert(next@[a] == was[a]);
+                }
+            }
         }
         lo = hi;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert(lo == n);
         assert(src@.take(n as int) =~= src@);
     }
+    next
 }
 
 /// Merges `src`'s rows from `run.0` to `run.1` and from `run.1` to `run.2` onto `dst`.
@@ -514,4 +642,39 @@ pub(super) fn loops_in(rows: &[Row]) -> u64 {
         assert(rows@.take(k as int) =~= rows@);
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Sorting keeps every row and leaves them in the order of [`Row::ahead`], from rows in
+        /// any order, or in runs that already rise.
+        #[test]
+        fn sorts_every_row_in_order(
+            drawn in proptest::collection::vec((0_u32..6, 0_u32..6, 0_u16..3, any::<u8>()), 0..120),
+            rising in any::<bool>(),
+        ) {
+            let mut drawn = drawn;
+            if rising {
+                let half = drawn.len() / 2;
+                drawn[..half].sort_unstable();
+                drawn[half..].sort_unstable();
+            }
+            let given: Vec<Row> = drawn
+                .iter()
+                .map(|&(from, to, label, value)| Row::new(from, to, Label::new(label), 1, u128::from(value)))
+                .collect();
+            let mut want: Vec<_> = drawn.iter().map(|&(f, t, l, v)| (f, t, l, u128::from(v))).collect();
+            want.sort_unstable();
+            let sorted = sorted(given);
+            let got: Vec<_> = sorted.iter().map(|r| (r.from, r.to, r.label.id(), r.value)).collect();
+            prop_assert_eq!(got, want);
+            for pair in sorted.windows(2) {
+                prop_assert!(pair[0].ahead(&pair[1]));
+            }
+        }
+    }
 }
