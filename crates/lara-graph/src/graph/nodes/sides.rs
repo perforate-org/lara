@@ -33,7 +33,7 @@ mod rows;
 
 #[cfg(verus_keep_ghost)]
 pub(super) use rows::marked;
-use rows::{Row, alive, loops_in, same, sorted};
+use rows::{Row, alive, grouped, loops_in, same, sorted};
 #[cfg(verus_keep_ghost)]
 use rows::{edge, edges, lemma_edges_len, lemma_edges_push, mirrored, row_ok, rows_ok};
 
@@ -433,13 +433,16 @@ impl Sides {
             marks,
             ..
         } = self;
+        // The out-rows and the undirected ones come grouped by the node they start at, the
+        // in-rows and the mirrors by the node they end at: group those by where they start too.
+        let nodes = marks.len();
         let out = sorted(out);
-        let into = sorted(into);
+        let into = sorted(grouped(into, nodes)?);
         if !same(&out, &into) || !alive(&out, &marks) {
             return None;
         }
         let both = sorted(both);
-        let mirrors = sorted(mirrors);
+        let mirrors = sorted(grouped(mirrors, nodes)?);
         if !same(&both, &mirrors) || !alive(&both, &marks) {
             return None;
         }
