@@ -80,7 +80,7 @@ impl<M: Memory> Graph<M> {
         }
         let postings = if rise {
             #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(index_slot));
+            proof_with!(Tracked(index_slot), Ghost(arbitrary()), Ghost(contents));
             let checked = Postings::checked(&mut store, &mut marks);
             checked
         } else {

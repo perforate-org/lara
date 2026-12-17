@@ -14,7 +14,7 @@ use alloc::vec;
 impl Postings {
     /// Takes the list or bitmap of label `label`'s chunk `c`, whose entry `e` counts some offsets,
     /// from `store`'s own bytes, and checks it holds as many as `e` counts.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Postings>, Ghost(contents): Ghost<Seq<u8>>
         requires
             old(store).wf(),
             old(marks).spares(old(store).owned()),
@@ -22,7 +22,14 @@ impl Postings {
             c < 131072,
             e == old(self).entry(label as int, c as int),
             count_of(e) != 0,
+            agrees(old(store).owned(), contents),
         ensures
+            old(self).left_of(&kept, old(store).id(), *old(marks), contents)
+                && !old(self).lists@.contains_key(list_key(label as int, c as int)) ==> {
+                &&& r
+                &&& final(self).left_of(&kept, old(store).id(), *final(marks), contents)
+                &&& took_within(*old(marks), *final(marks), kept.held_tokens())
+            },
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).root == old(self).root,
             final(self).pages == old(self).pages,
@@ -59,6 +66,16 @@ impl Postings {
             assert(e >> 20 == e / 0x10_0000) by (bit_vector);
             assert(e >> 20 < 0x1000_0000_0000) by (bit_vector);
         }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost key = list_key(label as int, c as int);
+            let ghost id = store.id();
+            let ghost (s0, m0, p0) = (*store, *marks, *self);
+            let ghost left = p0.left_of(&kept, id, m0, contents) && !p0.lists@.contains_key(key);
+            if left {
+                p0.lemma_kept_list(&kept, id, label as int, c as int, m0, contents);
+            }
+        }
         let at = (e >> 20) * 16;
         let size = if class == BITMAP {
             if at % PAGE != 0 {
@@ -83,14 +100,18 @@ impl Postings {
             size
         };
         #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost key = list_key(label as int, c as int);
-        }
-        #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.lists.borrow_mut()), Ghost(key));
         let taken = store.set_aside(marks, at, size);
         if !taken {
             return false;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if left {
+                lemma_joined(self.pages@, self.lists@);
+                lemma_joined(kept.pages@, kept.lists@);
+                self.lemma_took(&p0, &kept, id, (m0, *marks), contents, s0.owned(), (1, key));
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -107,6 +128,13 @@ impl Postings {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
+            if left {
+                let bytes = self.lists@[key].bytes();
+                assert(bytes == kept.lists@[key].bytes());
+                if class == BITMAP {
+                    assert(held_set(e, bytes) =~= marked_below(|y: int| bit_in(bytes, y), CHUNK as int));
+                }
+            }
             if ok {
                 let bytes = self.lists@[key].bytes();
                 if class == BITMAP {
@@ -128,7 +156,7 @@ impl Postings {
             span.start() == at,
             span.bytes().len() == PAGE,
         ensures
-            r ==> marked_below(|y: int| bit_in(span.bytes(), y), CHUNK as int).len() == count,
+            r == (marked_below(|y: int| bit_in(span.bytes(), y), CHUNK as int).len() == count),
     ))]
     #[expect(
         clippy::indexing_slicing,
@@ -197,8 +225,8 @@ impl Postings {
             count <= 2048,
             2 * count <= span.bytes().len(),
         ensures
-            r ==> rising(listed(span.bytes(), count as nat)),
-            r ==> forall|j: int| 0 <= j < count ==> (#[trigger] listed(span.bytes(), count as nat)[j]) < CHUNK,
+            r == (rising(listed(span.bytes(), count as nat))
+                && forall|j: int| 0 <= j < count ==> (#[trigger] listed(span.bytes(), count as nat)[j]) < CHUNK),
     ))]
     fn list_counted<M: Memory>(store: &Store<M>, at: u64, count: u64) -> bool {
         #[expect(
@@ -206,30 +234,35 @@ impl Postings {
             clippy::cast_possible_truncation,
             reason = "at most 2048 (proved); Verus has no `usize::try_from`"
         )]
-        let count = count as usize;
-        let mut front = vec![0; 2 * count];
+        let len = count as usize;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(len as int == count as int);
+        }
+        let mut front = vec![0; 2 * len];
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(span));
         store.read_aside(at, &mut front);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost ls = listed(span.bytes(), count as nat);
-            assert(front@ =~= span.bytes().subrange(0, 2 * count as int));
+            assert(front@ =~= span.bytes().subrange(0, 2 * len as int));
         }
         let mut i: usize = 0;
         let mut last: u16 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
-                i <= count,
-                front@ == span.bytes().subrange(0, 2 * count as int),
+                i <= len,
+                len as int == count as int,
+                front@ == span.bytes().subrange(0, 2 * len as int),
                 ls == listed(span.bytes(), count as nat),
                 2 * count <= span.bytes().len(),
                 forall|a: int, b: int| 0 <= a < b < i ==> ls[a] < ls[b],
                 forall|j: int| 0 <= j < i ==> #[trigger] ls[j] < CHUNK,
                 i > 0 ==> last == ls[i - 1],
-            decreases count - i,
+            decreases len - i,
         ))]
-        while i < count {
+        while i < len {
             let v = le::u16_at(&front, 2 * i);
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -237,6 +270,20 @@ impl Postings {
                 assert(v == ls[i as int]);
             }
             if u64::from(v) >= CHUNK || (i > 0 && v <= last) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(ls.len() == count);
+                    if i > 0 && v <= last {
+                        assert(!rising(ls)) by {
+                            assert(!(ls[i - 1] < ls[i as int]));
+                        }
+                    } else {
+                        assert(!(ls[i as int] < CHUNK));
+                    }
+                    assert(ls == listed(span.bytes(), count as nat));
+                    assert(!(rising(listed(span.bytes(), count as nat))
+                        && forall|j: int| 0 <= j < count ==> (#[trigger] listed(span.bytes(), count as nat)[j]) < CHUNK));
+                }
                 return false;
             }
             last = v;
@@ -250,11 +297,12 @@ impl Postings {
 impl Postings {
     /// Takes the lists and bitmaps of label `label`'s table `page.0`, on page `page.1`, from
     /// `store`'s own bytes; returns `sum` and as many nodes as they hold more.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Postings>, Ghost(contents): Ghost<Seq<u8>>
         requires
             old(store).wf(),
             old(marks).spares(old(store).owned()),
             old(self).pages_ok(old(store).id()),
+            agrees(old(store).owned(), contents),
             page.0 < 256,
             page.1 != 0,
             page.1 == old(self).table_id(label as int, page.0 as int),
@@ -270,6 +318,13 @@ impl Postings {
                 ==> #[trigger] final(self).has(m, n) == old(self).has(m, n),
             r matches Some(s) ==> held_below(final(self), label as int, CHUNK * 512 * (page.0 + 1)).len() == s,
             r is Some ==> forall|c: int| 0 <= c < 512 * (page.0 + 1) ==> #[trigger] final(self).list_ok(final(store).id(), label as int, c),
+            old(self).left_of(&kept, old(store).id(), *old(marks), contents)
+                && old(self).lists_below(list_key(label as int, 512 * page.0)) ==> {
+                &&& r is Some
+                &&& final(self).left_of(&kept, old(store).id(), *final(marks), contents)
+                &&& took_within(*old(marks), *final(marks), kept.held_tokens())
+                &&& final(self).lists_below(list_key(label as int, 512 * (page.0 + 1)))
+            },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     fn table_checked<M: Memory>(
@@ -291,6 +346,7 @@ impl Postings {
             lemma_narrowed_same(store, marks);
             assert(CHUNK * (512 * t + 0) == CHUNK * 512 * t) by (nonlinear_arith);
             lemma_at_most(|n: int| self.has(l, n), CHUNK * 512 * t);
+            let ghost left = p0.left_of(&kept, id, m0, contents) && p0.lists_below(list_key(l, 512 * t));
         }
         let mut sum = sum;
         let mut i: u64 = 0;
@@ -308,6 +364,9 @@ impl Postings {
                 held_below(self, l, CHUNK * (512 * t + i)).len() == sum,
                 sum <= CHUNK * (512 * t + i),
                 forall|c: int| 0 <= c < 512 * t + i ==> #[trigger] self.list_ok(id, l, c),
+                left ==> self.left_of(&kept, id, *marks, contents),
+                left ==> took_within(m0, *marks, kept.held_tokens()),
+                left ==> self.lists_below(list_key(l, 512 * t + i)),
             decreases ENTRIES - i,
         ))]
         while i < ENTRIES {
@@ -331,10 +390,21 @@ impl Postings {
                     let ghost p1 = *self;
                     assert(count_of(e) == e & 0xffff) by (bit_vector);
                 }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(kept), Ghost(contents));
                 let ok = self.chunk_checked(store, marks, label, c, e);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     lemma_narrowed(store, &s1, &s0, marks, &m1, &m0);
+                    if left {
+                        assert(!p1.lists@.contains_key(list_key(l, c as int)));
+                        lemma_took_trans(m0, m1, *marks, kept.held_tokens());
+                        assert forall|k: int| #[trigger] self.lists@.contains_key(k) implies k < list_key(l, 512 * t + i + 1) by {
+                            if k != list_key(l, c as int) {
+                                assert(p1.lists@.contains_key(k));
+                            }
+                        }
+                    }
                 }
                 if !ok {
                     return None;
@@ -371,11 +441,12 @@ impl Postings {
 
     /// Takes the lists and bitmaps of label `label` from `store`'s own bytes, and checks its cell
     /// counts the nodes they hold.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Postings>, Ghost(contents): Ghost<Seq<u8>>
         requires
             old(store).wf(),
             old(marks).spares(old(store).owned()),
             old(self).pages_ok(old(store).id()),
+            agrees(old(store).owned(), contents),
         ensures
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).root == old(self).root,
@@ -386,6 +457,13 @@ impl Postings {
                 ==> #[trigger] final(self).has(m, n) == old(self).has(m, n),
             r ==> held_below(final(self), label as int, 0x1_0000_0000).len() == final(self).spec_count(label as int),
             r ==> forall|c: int| 0 <= c < 131072 ==> #[trigger] final(self).list_ok(final(store).id(), label as int, c),
+            old(self).left_of(&kept, old(store).id(), *old(marks), contents)
+                && old(self).lists_below(list_key(label as int, 0)) ==> {
+                &&& r
+                &&& final(self).left_of(&kept, old(store).id(), *final(marks), contents)
+                &&& took_within(*old(marks), *final(marks), kept.held_tokens())
+                &&& final(self).lists_below(list_key(label + 1, 0))
+            },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     fn label_checked<M: Memory>(
@@ -403,6 +481,7 @@ impl Postings {
             let ghost p0 = *self;
             lemma_narrowed_same(store, marks);
             assert(held_below(self, l, 0) =~= Set::<int>::empty());
+            let ghost left = p0.left_of(&kept, id, m0, contents) && p0.lists_below(list_key(l, 0));
         }
         let dir = self.dir(&*store, u64::from(label) / CELLS);
         let mut sum: u64 = 0;
@@ -420,6 +499,9 @@ impl Postings {
                 forall|m: int, n: int| 0 <= n < 0x1_0000_0000 && m != l ==> #[trigger] self.has(m, n) == p0.has(m, n),
                 held_below(self, l, CHUNK * 512 * t).len() == sum,
                 forall|c: int| 0 <= c < 512 * t ==> #[trigger] self.list_ok(id, l, c),
+                left ==> self.left_of(&kept, id, *marks, contents),
+                left ==> took_within(m0, *marks, kept.held_tokens()),
+                left ==> self.lists_below(list_key(l, 512 * t)),
             decreases 256 - t,
         ))]
         while t < 256 {
@@ -451,10 +533,18 @@ impl Postings {
                     let ghost m1 = *marks;
                     let ghost p1 = *self;
                 }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(kept), Ghost(contents));
                 let more = self.table_checked(store, marks, label, (t, table), sum);
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     lemma_narrowed(store, &s1, &s0, marks, &m1, &m0);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if left {
+                        lemma_took_trans(m0, m1, *marks, kept.held_tokens());
+                    }
                 }
                 match more {
                     Some(s) => sum = s,
@@ -472,17 +562,21 @@ impl Postings {
         proof! {
             assert(CHUNK * 512 * 256 == 0x1_0000_0000);
             assert(self.cell(l, 0) == self.spec_count(l));
+            if left {
+                self.lemma_label_alike(&kept, id, l);
+            }
         }
         sum == u64::from(count)
     }
 
     /// Takes every label's lists and bitmaps from `store`'s own bytes, and checks each cell
     /// counts the nodes they hold.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Postings>, Ghost(contents): Ghost<Seq<u8>>
         requires
             old(store).wf(),
             old(marks).spares(old(store).owned()),
             old(self).pages_ok(old(store).id()),
+            agrees(old(store).owned(), contents),
         ensures
             narrowed(final(store), old(store), final(marks), old(marks)),
             final(self).root == old(self).root,
@@ -490,6 +584,11 @@ impl Postings {
             r ==> final(self).wf(final(store)),
             r ==> forall|l: int| 0 <= l < 65536
                 ==> #[trigger] held_below(final(self), l, 0x1_0000_0000).len() == final(self).spec_count(l),
+            old(self).left_of(&kept, old(store).id(), *old(marks), contents) && old(self).lists_below(0) ==> {
+                &&& r
+                &&& final(self).left_of(&kept, old(store).id(), *final(marks), contents)
+                &&& took_within(*old(marks), *final(marks), kept.held_tokens())
+            },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     pub(super) fn lists_checked<M: Memory>(
@@ -504,6 +603,7 @@ impl Postings {
             let ghost m0 = *marks;
             let ghost p0 = *self;
             lemma_narrowed_same(store, marks);
+            let ghost left = p0.left_of(&kept, id, m0, contents) && p0.lists_below(0);
         }
         let mut label: u32 = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -516,6 +616,9 @@ impl Postings {
                 self.pages_ok(id),
                 forall|l: int, c: int| 0 <= l < label && 0 <= c < 131072 ==> #[trigger] self.list_ok(id, l, c),
                 forall|l: int| 0 <= l < label ==> #[trigger] held_below(self, l, 0x1_0000_0000).len() == self.spec_count(l),
+                left ==> self.left_of(&kept, id, *marks, contents),
+                left ==> took_within(m0, *marks, kept.held_tokens()),
+                left ==> self.lists_below(list_key(label as int, 0)),
             decreases 65536 - label,
         ))]
         while label < 65536 {
@@ -525,6 +628,8 @@ impl Postings {
                 let ghost m1 = *marks;
                 let ghost p1 = *self;
             }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(kept), Ghost(contents));
             #[expect(
                 clippy::as_conversions,
                 clippy::cast_possible_truncation,
@@ -534,6 +639,9 @@ impl Postings {
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_narrowed(store, &s1, &s0, marks, &m1, &m0);
+                if left {
+                    lemma_took_trans(m0, m1, *marks, kept.held_tokens());
+                }
             }
             if !ok {
                 return false;

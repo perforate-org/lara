@@ -15,7 +15,8 @@ use super::{
 use crate::node::aside;
 #[cfg(verus_keep_ghost)]
 use crate::node::aside::{
-    apart, bit_in, free_of, free_token, in_token, lemma_take, lemma_took_bytes, took_within, within,
+    apart, bit_in, free_of, free_token, in_token, lemma_take, lemma_took_bytes, lemma_took_trans,
+    took_within, within,
 };
 #[cfg(verus_keep_ghost)]
 use crate::node::label::rising;
@@ -229,6 +230,67 @@ impl Postings {
         &&& kept.pages_ok(id)
         &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] kept.list_ok(id, l, c)
         &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] held_below(kept, l, 0x1_0000_0000).len() == kept.spec_count(l)
+    }
+
+    /// Postings that hold, where `kept` does, what it does, and hold each list of label `l`, say
+    /// what `kept` says of it: the same nodes and count.
+    proof fn lemma_label_alike(&self, kept: &Self, id: Loc, l: int)
+        requires
+            self.root == kept.root,
+            within(self.pages@, kept.pages@),
+            within(self.lists@, kept.lists@),
+            self.pages_ok(id),
+            0 <= l < 65536,
+            forall|c: int| 0 <= c < 131072 ==> #[trigger] self.list_ok(id, l, c),
+        ensures
+            held_below(self, l, 0x1_0000_0000) == held_below(kept, l, 0x1_0000_0000),
+            self.spec_count(l) == kept.spec_count(l),
+    {
+        self.lemma_read_alike(kept, id);
+        assert forall|n: int| 0 <= n < 0x1_0000_0000 implies #[trigger] self.has(l, n) == kept.has(l, n) by {
+            let c = n / CHUNK as int;
+            assert(self.entry(l, c) == kept.entry(l, c));
+            assert(self.list_ok(id, l, c));
+            if count_of(self.entry(l, c)) != 0 {
+                assert(self.lists@.contains_key(list_key(l, c)));
+            }
+        }
+        assert(held_below(self, l, 0x1_0000_0000) =~= held_below(kept, l, 0x1_0000_0000));
+        assert(self.cell(l, 0) == kept.cell(l, 0));
+    }
+
+    /// Every list the postings hold is keyed below `k`.
+    spec fn lists_below(&self, k: int) -> bool {
+        forall|j: int| #[trigger] self.lists@.contains_key(j) ==> j < k
+    }
+
+    /// Postings left to take what `kept` holds, whose pages are all held, find label `l`'s list of
+    /// chunk `c`, which they have yet to take, where `kept` holds it: as their entry says, in units
+    /// untaken.
+    proof fn lemma_kept_list(&self, kept: &Self, id: Loc, l: int, c: int, marks: Marks, contents: Seq<u8>)
+        requires
+            self.left_of(kept, id, marks, contents),
+            !self.lists@.contains_key(list_key(l, c)),
+            self.pages_ok(id),
+            0 <= l < 65536,
+            0 <= c < 131072,
+            count_of(self.entry(l, c)) != 0,
+        ensures
+            kept.entry(l, c) == self.entry(l, c),
+            kept.lists@.contains_key(list_key(l, c)),
+            kept.lists@[list_key(l, c)].id() == id,
+            kept.lists@[list_key(l, c)].start() == at_of(self.entry(l, c)),
+            kept_as(self.entry(l, c), kept.lists@[list_key(l, c)].bytes()),
+            held_set(self.entry(l, c), kept.lists@[list_key(l, c)].bytes()).len() == count_of(self.entry(l, c)),
+            marks.fits(at_of(self.entry(l, c)), kept.lists@[list_key(l, c)].bytes().len() as int),
+    {
+        self.lemma_read_alike(kept, id);
+        assert(kept.list_ok(id, l, c));
+        lemma_joined(self.pages@, self.lists@);
+        lemma_joined(kept.pages@, kept.lists@);
+        let key = (1int, list_key(l, c));
+        assert(!self.held_tokens().dom().contains(key));
+        assert(free_token(kept.held_tokens()[key], marks, contents));
     }
 
     /// Taking `kept`'s token under `key` into `self`, set aside from bytes `owned` that agree with
@@ -1013,10 +1075,11 @@ impl Postings {
     /// The postings of a store opened with nothing saved, given the token of their root's slot
     /// in page 0, once every page, list and bitmap is taken from the store's own bytes and each
     /// label's cell counts the nodes it holds.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(slot): Tracked<Span>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(slot): Tracked<Span>, Ghost(kept): Ghost<Postings>, Ghost(contents): Ghost<Seq<u8>>
         requires
             old(store).wf(),
             old(marks).spares(old(store).owned()),
+            agrees(old(store).owned(), contents),
             slot.id() == old(store).id(),
             slot.start() == crate::store::GRAPH_ROOTS,
             slot.bytes().len() == 8,
@@ -1058,6 +1121,8 @@ impl Postings {
             let ghost s1 = *store;
             let ghost m1 = *marks;
         }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(kept), Ghost(contents));
         let ok = postings.lists_checked(store, marks);
         #[cfg(verus_keep_ghost)]
         proof! {
