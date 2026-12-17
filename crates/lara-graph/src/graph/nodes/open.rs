@@ -10,8 +10,6 @@ use crate::graph::Graph;
 use crate::graph::Kept;
 use crate::graph::count::Tally;
 #[cfg(verus_keep_ghost)]
-use crate::graph::kept::steps::{lemma_labels_read, lemma_opened};
-#[cfg(verus_keep_ghost)]
 use crate::graph::kept::{lemma_opening, maps};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::{lemma_rise_same, mark_of, tail_of};
@@ -23,7 +21,12 @@ use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{GRAPH_AREA, GRAPH_ROOTS, PAGE, Span, lemma_narrowed, view};
 #[cfg(verus_keep_ghost)]
+use saved::{lemma_labels_read, lemma_opened};
+#[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+mod saved;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {

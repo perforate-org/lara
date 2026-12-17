@@ -1,9 +1,10 @@
 //! The steps of a checked open of a memory a graph saved: each check finds what the graph left
 //! where it left it, free, and takes only its own.
 
-use super::left::{holds_unit, left_free, lemma_left_free, lemma_left_start, took_in};
-use super::{Kept, held, in_page_zero, maps};
 use crate::edge::Label;
+use crate::graph::Kept;
+use crate::graph::kept::left::{holds_unit, left_free, lemma_left_free, lemma_left_start, took_in};
+use crate::graph::kept::{held, in_page_zero, maps};
 use crate::labels::{TABLE_PAGES, in_table, table_byte, table_left};
 use crate::store::memory::Memory;
 use crate::store::{GRAPH_AREA, Marks, PAGE, Span, Store, minted_in, parts_unit, reach, view};
@@ -14,7 +15,7 @@ verus! {
 /// A store opened from memory `memory` a graph saved, with marks `m0`, holds the saved store's
 /// nodes, leaves free every token the graph kept past page 0 and every byte it owned, and leaves
 /// the label table to read back from page 0's area token `area`.
-pub(in crate::graph) proof fn lemma_opened<M: Memory>(k: Kept<M>, memory: &M, s0: &Store<M>, m0: Marks, area: Span)
+pub(super) proof fn lemma_opened<M: Memory>(k: Kept<M>, memory: &M, s0: &Store<M>, m0: Marks, area: Span)
     requires
         k.holds(memory),
         k.apart_in(view(memory)),
@@ -71,7 +72,7 @@ pub(in crate::graph) proof fn lemma_opened<M: Memory>(k: Kept<M>, memory: &M, s0
 
 /// The label table read back from a memory a graph saved says of every label what the graph's
 /// did, and leaves free every token past it and every byte the graph owned.
-pub(in crate::graph) proof fn lemma_labels_read<M: Memory>(
+pub(super) proof fn lemma_labels_read<M: Memory>(
     k: Kept<M>,
     memory: &M,
     m0: Marks,
