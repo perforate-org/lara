@@ -1958,6 +1958,8 @@ impl<M: Memory> Graph<M> {
 mod bulk;
 mod count;
 #[cfg(verus_keep_ghost)]
+mod kept;
+#[cfg(verus_keep_ghost)]
 pub use adjacency::ascending;
 #[cfg(verus_keep_ghost)]
 pub use count::{looped, loops, pairs};

@@ -362,19 +362,18 @@ pub(crate) proof fn gather_all<K>(tracked map: Map<K, Span>, keys: Seq<K>, track
     }
 }
 
-/// Gives the bytes of every token of `map`, all of `into`'s authority, to `into`, which held
-/// none of them.
+/// Gives the bytes of every token of `map` of `into`'s authority to `into`, which held none of
+/// them.
 #[verifier::spinoff_prover]
 pub(crate) proof fn gather_map<K>(tracked map: Map<K, Span>, tracked into: &mut GhostSubmap<nat, u8>)
-    requires
-        forall|k: K| #[trigger] map.contains_key(k) ==> map[k].id() == old(into).id(),
     ensures
         final(into).id() == old(into).id(),
-        forall|k: K| #[trigger] map.contains_key(k) ==> old(into)@.dom().disjoint(reach(map, k)),
+        forall|k: K| #[trigger] map.contains_key(k) && map[k].id() == old(into).id() ==> old(into)@.dom().disjoint(reach(map, k)),
         forall|k: K, j: K| map.contains_key(k) && map.contains_key(j) && k != j
+            && map[k].id() == old(into).id() && map[j].id() == old(into).id()
             ==> #[trigger] reach(map, k).disjoint(#[trigger] reach(map, j)),
         forall|a: nat| #[trigger] old(into)@.dom().contains(a) ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
-        forall|k: K, a: nat| map.contains_key(k) && #[trigger] reach(map, k).contains(a)
+        forall|k: K, a: nat| map.contains_key(k) && map[k].id() == old(into).id() && #[trigger] reach(map, k).contains(a)
             ==> final(into)@.dom().contains(a) && final(into)@[a] == map[k].bytes()[a - map[k].start()],
     decreases map.dom().len(),
 {
@@ -382,22 +381,22 @@ pub(crate) proof fn gather_map<K>(tracked map: Map<K, Span>, tracked into: &mut 
     if map.dom().len() != 0 {
         let ghost k = map.dom().choose();
         let ghost first = into@;
+        let ghost id = into.id();
         let tracked mut others = map;
         let tracked span = others.tracked_remove(k);
         assert(others.dom() == map.dom().remove(k));
-        assert forall|j: K| #[trigger] others.contains_key(j) implies others[j].id() == into.id() by {
-            assert(map.contains_key(j));
-        }
         gather_map(others, into);
         let ghost mid = into@;
-        span.gather(into);
-        assert forall|j: K| #[trigger] map.contains_key(j) implies first.dom().disjoint(reach(map, j)) by {
+        if span.id() == id {
+            span.gather(into);
+        }
+        assert forall|j: K| #[trigger] map.contains_key(j) && map[j].id() == id implies first.dom().disjoint(reach(map, j)) by {
             if j != k {
                 assert(others.contains_key(j));
                 assert(reach(map, j) == reach(others, j));
             }
         }
-        assert forall|i: K, j: K| map.contains_key(i) && map.contains_key(j) && i != j
+        assert forall|i: K, j: K| map.contains_key(i) && map.contains_key(j) && i != j && map[i].id() == id && map[j].id() == id
             implies #[trigger] reach(map, i).disjoint(#[trigger] reach(map, j)) by {
             if i != k && j != k {
                 assert(reach(map, i) == reach(others, i));
@@ -414,7 +413,7 @@ pub(crate) proof fn gather_map<K>(tracked map: Map<K, Span>, tracked into: &mut 
                 }
             }
         }
-        assert forall|j: K, a: nat| map.contains_key(j) && #[trigger] reach(map, j).contains(a)
+        assert forall|j: K, a: nat| map.contains_key(j) && map[j].id() == id && #[trigger] reach(map, j).contains(a)
             implies into@.dom().contains(a) && into@[a] == map[j].bytes()[a - map[j].start()] by {
             if j != k {
                 assert(others.contains_key(j));

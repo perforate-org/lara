@@ -59,7 +59,7 @@ use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::Span;
 #[cfg(verus_keep_ghost)]
-pub(crate) use span::{bytes_of, range};
+pub(crate) use span::{bytes_of, gather_map, range, reach};
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::{lemma_written_inside, lemma_written_outside, written};
 
@@ -108,6 +108,15 @@ impl Saved {
     /// The authority of the memory the store gave back.
     pub(crate) closed spec fn id(self) -> Loc {
         self.auth.id()
+    }
+
+    /// Nothing yet of the memory the store gave back.
+    pub(crate) proof fn empty(tracked &self) -> (tracked r: GhostSubmap<nat, u8>)
+        ensures
+            r.id() == self.id(),
+            r@ == Map::<nat, u8>::empty(),
+    {
+        self.auth.empty()
     }
 
     /// The bytes the graph owned of the store's own when it gave the memory back.
