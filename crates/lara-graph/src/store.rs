@@ -670,6 +670,7 @@ impl<M: Memory> Store<M> {
                 &&& marks.len() == view(&memory).len()
                 &&& marks.len() % 16 == 0
                 &&& PAGE <= marks.len()
+                &&& marks.len() <= u64::MAX
                 &&& store.read_from(view(&memory))
             },
             stored(view(&memory), model) ==> (r matches Ok((store, marks)) && store.model() == model

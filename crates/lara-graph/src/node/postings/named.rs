@@ -55,6 +55,13 @@ impl Postings {
                 ==> whole_units(self.named().parts().0[k]),
             forall|k: int| #[trigger] self.named().parts().1.contains_key(k)
                 ==> whole_units(self.named().parts().1[k]),
+            self.named().pages_ok(store.id()),
+            forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072
+                ==> #[trigger] self.named().list_ok(store.id(), l, c),
+            forall|k: int| #[trigger] self.named().parts().0.contains_key(k)
+                ==> self.named().parts().0[k].id() == store.id(),
+            forall|k: int| #[trigger] self.named().parts().1.contains_key(k)
+                ==> self.named().parts().1[k].id() == store.id(),
     {
         let n = self.named();
         let id = store.id();
@@ -154,7 +161,9 @@ impl Postings {
             }
         }
         assert(n.pages_ok(id));
-        assert forall|k: int| #[trigger] n.pages@.contains_key(k) && k != -2 implies whole_units(n.pages@[k]) by {
+        assert(n.slot_ok(id));
+        assert forall|k: int| #[trigger] n.pages@.contains_key(k) && k != -2
+            implies whole_units(n.pages@[k]) && n.pages@[k].id() == id by {
             assert(self.names_page(k));
             if k == -1 {
             } else if 0 <= k < 1024 {
@@ -170,7 +179,7 @@ impl Postings {
             }
             assert((n.pages@[k].start() as int) % (PAGE as int) == 0 ==> n.pages@[k].start() % 16 == 0);
         }
-        assert forall|k: int| #[trigger] n.lists@.contains_key(k) implies whole_units(n.lists@[k]) by {
+        assert forall|k: int| #[trigger] n.lists@.contains_key(k) implies whole_units(n.lists@[k]) && n.lists@[k].id() == id by {
             assert(self.names_list(k));
             let (l, c) = (k / 131072, k % 131072);
             assert(list_key(l, c) == k);

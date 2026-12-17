@@ -56,6 +56,24 @@ impl Columns {
         joined(self.pages@, self.bodies@)
     }
 
+    /// The tokens held are the parts' but the root's slot's.
+    pub(crate) proof fn lemma_held_tokens(&self)
+        ensures
+            self.held_tokens() == joined(self.parts().0, self.parts().1),
+    {
+    }
+
+    /// Columns `kept` that hold their root's slot and every token apart and free, of authority
+    /// `id`, can be taken by columns checked from nothing.
+    pub(crate) proof fn lemma_left_for(kept: &Self, slot: Span, id: Loc, marks: Marks, contents: Seq<u8>)
+        requires
+            held_from(kept.parts(), slot, marks, contents),
+            kept.held(id),
+        ensures
+            Self::left_for(kept, slot, id, marks, contents),
+    {
+    }
+
     /// Whether columns checked so far, with marks `marks`, can take what the columns `kept` hold:
     /// the same root, what they hold where and as [`held_left`] says, and `kept` holds, of
     /// authority `id`, every page and body it names.

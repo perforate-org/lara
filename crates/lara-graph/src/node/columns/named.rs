@@ -54,6 +54,10 @@ impl Columns {
                 ==> whole_units(self.named().parts().0[k]),
             forall|k: int| #[trigger] self.named().parts().1.contains_key(k)
                 ==> whole_units(self.named().parts().1[k]),
+            forall|k: int| #[trigger] self.named().parts().0.contains_key(k)
+                ==> self.named().parts().0[k].id() == id,
+            forall|k: int| #[trigger] self.named().parts().1.contains_key(k)
+                ==> self.named().parts().1[k].id() == id,
     {
         let n = self.named();
         assert(n.pages@.dom() == self.pages@.dom().filter(|k: int| self.names_page(k)));
@@ -174,7 +178,8 @@ impl Columns {
                 assert(self.width_of(c) == 0);
             }
         }
-        assert forall|k: int| #[trigger] n.pages@.contains_key(k) && k != -2 implies whole_units(n.pages@[k]) by {
+        assert forall|k: int| #[trigger] n.pages@.contains_key(k) && k != -2
+            implies whole_units(n.pages@[k]) && n.pages@[k].id() == id by {
             assert(self.names_page(k));
             if k == -1 {
             } else if 0 <= k < 256 {
@@ -194,7 +199,7 @@ impl Columns {
             }
             assert((n.pages@[k].start() as int) % (PAGE as int) == 0 ==> n.pages@[k].start() % 16 == 0);
         }
-        assert forall|k: int| #[trigger] n.bodies@.contains_key(k) implies whole_units(n.bodies@[k]) by {
+        assert forall|k: int| #[trigger] n.bodies@.contains_key(k) implies whole_units(n.bodies@[k]) && n.bodies@[k].id() == id by {
             assert(self.names_body(k));
             if k < 0x100_0000_0000 {
                 let (c, b) = (k / 0x100_0000, k % 0x100_0000);

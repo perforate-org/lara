@@ -180,6 +180,26 @@ impl Postings {
         joined(self.pages@, self.lists@)
     }
 
+    /// The tokens held are the parts' but the root's slot's.
+    pub(crate) proof fn lemma_held_tokens(&self)
+        ensures
+            self.held_tokens() == joined(self.parts().0, self.parts().1),
+    {
+    }
+
+    /// Postings `kept` that hold their root's slot and every token apart and free, of authority
+    /// `id` and as many as they count, can be taken by postings checked from nothing.
+    pub(crate) proof fn lemma_left_for(kept: &Self, slot: Span, id: Loc, marks: Marks, contents: Seq<u8>)
+        requires
+            held_from(kept.parts(), slot, marks, contents),
+            kept.pages_ok(id),
+            forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] kept.list_ok(id, l, c),
+            forall|l: int| 0 <= l < 65536 ==> #[trigger] held_below(kept, l, 0x1_0000_0000).len() == kept.spec_count(l),
+        ensures
+            Self::left_for(kept, slot, id, marks, contents),
+    {
+    }
+
     /// Whether postings checked so far, with marks `marks`, can take what the postings `kept`
     /// hold: the same root; what they hold is where and what `kept`'s is; `kept`'s tokens share
     /// no unit, and each not yet taken lies in units untaken holding what memory bytes `contents`

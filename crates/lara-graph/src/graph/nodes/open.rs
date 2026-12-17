@@ -23,10 +23,14 @@ use crate::store::{GRAPH_AREA, GRAPH_ROOTS, PAGE, Span, lemma_narrowed, view};
 #[cfg(verus_keep_ghost)]
 use saved::{lemma_labels_read, lemma_opened, lemma_spills_left, lemma_spills_took, spills_as};
 #[cfg(verus_keep_ghost)]
+use taken::{index_as, lemma_index_left, lemma_index_took, lemma_values_left, values_as};
+#[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 mod saved;
+#[cfg(verus_keep_ghost)]
+mod taken;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
@@ -73,6 +77,7 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             let ghost s0 = store;
             let ghost m0 = marks;
+            let ghost whole = rest.bytes();
             let tracked (roots, area) = rest.split((GRAPH_AREA - GRAPH_ROOTS) as nat);
             let tracked (index_slot, roots) = roots.split(8);
             let tracked (column_slot, gap) = roots.split(8);
@@ -112,14 +117,20 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             let ghost s2 = store;
             let ghost m2 = marks;
+            let ghost kp = index_as(k, &s2, index_slot);
+            let ghost kc_slot = column_slot;
             if ok {
                 assert(rise);
                 lemma_spills_took(k, &mem, &s1, m1, m2);
+                assert(index_slot.bytes() =~= contents.subrange(GRAPH_ROOTS as int, GRAPH_ROOTS + 8));
+                assert(column_slot.bytes() =~= contents.subrange(GRAPH_ROOTS + 8, GRAPH_ROOTS + 16));
+                assert(s2.nodes() == k.store.nodes());
+                lemma_index_left(k, &mem, &s2, m2, index_slot);
             }
         }
         let postings = if rise {
             #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(index_slot), Ghost(arbitrary()), Ghost(contents));
+            proof_with!(Tracked(index_slot), Ghost(kp), Ghost(contents));
             let checked = Postings::checked(&mut store, &mut marks);
             checked
         } else {
@@ -131,12 +142,26 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s3 = store;
+            let ghost m3 = marks;
+            let ghost kc = values_as(k, &s3, kc_slot);
+            if ok {
+                lemma_index_took(k, &mem, m2, m3, 2, k.postings.named().parts(), kp.parts(), s2.id());
+                lemma_values_left(k, &mem, &s3, m3, kc_slot);
+            }
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(column_slot), Ghost(arbitrary()), Ghost(contents));
+        proof_with!(Tracked(column_slot), Ghost(kc), Ghost(contents));
         let Some(columns) = Columns::checked(&mut store, &mut marks) else {
             return Err(OpenError::Damaged);
         };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s4 = store;
+            let ghost m4 = marks;
+            if ok {
+                lemma_index_took(k, &mem, m3, m4, 4, k.columns.named().parts(), kc.parts(), s3.id());
+            }
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(arbitrary()) => Ghost(all)))]
         let found = super::buckets::nodes_checked(&store, &labels, &mut marks);
         let Some((edges, census)) = found else {
