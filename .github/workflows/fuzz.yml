@@ -1,0 +1,43 @@
+# Fuzzing every night (`fuzz/`): a graph's bytes damaged at random, opened, read and written.
+# `open_checked` must open only right graphs, which no read or write then breaks; `open`, on
+# trust, may panic on bytes it did not write, but must not hang, take memory without end or
+# fault. Each target runs ten minutes; a failing input is kept as an artifact.
+name: Fuzz
+
+on:
+  schedule:
+    # 03:30 in Japan, after the mutants start.
+    - cron: "30 18 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [open_checked, open]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-fuzz
+      - run: just fuzz ${{ matrix.target }} 600
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts
