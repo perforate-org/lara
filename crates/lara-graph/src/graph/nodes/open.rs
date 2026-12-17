@@ -6,7 +6,13 @@
 use crate::bucket::Head;
 use crate::error::OpenError;
 use crate::graph::Graph;
+#[cfg(verus_keep_ghost)]
+use crate::graph::Kept;
 use crate::graph::count::Tally;
+#[cfg(verus_keep_ghost)]
+use crate::graph::kept::steps::{lemma_labels_read, lemma_opened};
+#[cfg(verus_keep_ghost)]
+use crate::graph::kept::{lemma_opening, maps};
 #[cfg(verus_keep_ghost)]
 use crate::graph::model::{lemma_rise_same, mark_of, tail_of};
 use crate::labels::Labels;
@@ -15,7 +21,7 @@ use crate::node::postings::Postings;
 use crate::store::Store;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
-use crate::store::{GRAPH_AREA, GRAPH_ROOTS, Span, lemma_narrowed, view};
+use crate::store::{GRAPH_AREA, GRAPH_ROOTS, PAGE, Span, lemma_narrowed, view};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -36,7 +42,7 @@ impl<M: Memory> Graph<M> {
     /// [`OpenError::NotAGraph`], [`OpenError::Corrupt`] and [`OpenError::UnsupportedVersion`]
     /// as [`Self::open`] returns them, and [`OpenError::Damaged`] when anything past the header
     /// is not right.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(kept): Tracked<Option<Kept<M>>>
         ensures
             r matches Ok(g) ==> g.inv(),
     ))]
@@ -48,8 +54,16 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost contents = view(&memory);
+            let ghost mem = memory;
+            let tracked given = lemma_opening(kept, &memory);
+            let ghost k = given@.0;
+            let ghost ok = given@.1;
+            let ghost ms = maps(k);
+            let ghost id0 = k.saved.id();
+            let ghost owned0 = k.saved.owned();
+            let ghost model = k.saved.model();
         }
-        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(arbitrary()) => Tracked(rest)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(model) => Tracked(rest)))]
         let opened = Store::open_checked(memory);
         let (mut store, mut marks) = opened?;
         #[cfg(verus_keep_ghost)]
@@ -60,6 +74,10 @@ impl<M: Memory> Graph<M> {
             let tracked (index_slot, roots) = roots.split(8);
             let tracked (column_slot, gap) = roots.split(8);
             let tracked mut spills = Map::<int, Span>::tracked_empty();
+            if ok {
+                assert(area.bytes() =~= contents.subrange(GRAPH_AREA as int, PAGE as int));
+                lemma_opened(k, &mem, &s0, m0, area);
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(area), Tracked(gap), Ghost(contents));
@@ -70,6 +88,9 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             let ghost s1 = store;
             let ghost m1 = marks;
+            if ok {
+                lemma_labels_read(k, &mem, m0, m1, area, &labels);
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut spills), Ghost(arbitrary()), Ghost(contents));

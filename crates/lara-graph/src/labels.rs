@@ -500,11 +500,12 @@ impl Labels {
 
     /// A table whose pages' tokens hold what memory bytes `contents` do says of each label what
     /// one read back from `contents` by its area would.
-    pub(crate) proof fn lemma_read_back(&self, contents: Seq<u8>)
+    pub(crate) proof fn lemma_read_back(&self, id: Loc, contents: Seq<u8>)
         requires
             self.wf(),
-            forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.tokens().contains_key(k)
-                ==> self.tokens()[k].end() <= contents.len()
+            self.at(id),
+            forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.tokens().contains_key(k) && self.tokens()[k].id() == id
+                && self.tokens()[k].bytes().len() > 0 ==> self.tokens()[k].end() <= contents.len()
                 && self.tokens()[k].bytes() == contents.subrange(self.tokens()[k].start() as int, self.tokens()[k].end() as int),
         ensures
             forall|l: Label| #[trigger] self.entry_of(l) == table_byte(self.tokens()[-1].bytes(), contents, l.number() as int),

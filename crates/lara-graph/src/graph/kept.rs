@@ -10,7 +10,8 @@ use crate::store::{
 };
 use vstd::prelude::*;
 
-mod left;
+pub(super) mod left;
+pub(super) mod steps;
 
 verus! {
 
@@ -35,6 +36,33 @@ pub(super) open spec fn in_page_zero(t: int, k: int) -> bool {
 }
 
 impl<M: Memory> Kept<M> {
+    /// What the memory bytes `contents` the graph saved hold of it: what its store saved, and
+    /// every token the graph kept of it past the store's fields, outside its parts' units and the
+    /// bytes the graph owned of the store's own, apart from every other, and holding what the
+    /// memory does.
+    pub(super) open spec fn apart_in(self, contents: Seq<u8>) -> bool {
+        &&& stored(contents, self.saved.model())
+        &&& agrees(self.saved.owned(), contents)
+        &&& forall|a: nat| #[trigger] self.saved.owned().dom().contains(a) ==> GRAPH_ROOTS <= a
+        &&& forall|a: nat, u: int| #[trigger] self.saved.owned().dom().contains(a) && #[trigger] in_unit(u, a)
+            ==> !parts_unit(self.saved.model(), minted_in(contents), u)
+        &&& forall|t: int, k: int, a: nat| held(maps(self), self.saved.id(), t, k) && #[trigger] reach(maps(self)[t], k).contains(a) ==> {
+            &&& GRAPH_ROOTS <= a < contents.len()
+            &&& contents[a as int] == maps(self)[t][k].bytes()[a - maps(self)[t][k].start()]
+            &&& !self.saved.owned().dom().contains(a)
+            &&& forall|u: int| #[trigger] in_unit(u, a) ==> !parts_unit(self.saved.model(), minted_in(contents), u)
+        }
+        &&& forall|t: int, k: int, s: int, j: int| held(maps(self), self.saved.id(), t, k) && held(maps(self), self.saved.id(), s, j)
+            && (t != s || k != j) ==> #[trigger] reach(maps(self)[t], k).disjoint(#[trigger] reach(maps(self)[s], j))
+        &&& forall|t: int, k: int, a: nat| held(maps(self), self.saved.id(), t, k) && !in_page_zero(t, k)
+            && #[trigger] reach(maps(self)[t], k).contains(a) ==> PAGE <= a
+        &&& forall|a: nat| #[trigger] self.saved.owned().dom().contains(a) ==> PAGE <= a
+        &&& self.store.read_from(contents)
+        &&& self.store.model().2.2 == self.saved.model().2.2
+        &&& self.store.owned() == self.saved.owned()
+        &&& self.store.id() == self.saved.id()
+    }
+
     /// The memory the graph saved holds what its store saved, and every token the graph kept of
     /// it lies past the store's fields, outside its parts' units and the bytes the graph owned of
     /// the store's own, apart from every other, and holding what the memory does.
@@ -42,26 +70,7 @@ impl<M: Memory> Kept<M> {
         requires
             self.holds(memory),
         ensures
-            stored(view(memory), self.saved.model()),
-            agrees(self.saved.owned(), view(memory)),
-            forall|a: nat| #[trigger] self.saved.owned().dom().contains(a) ==> GRAPH_ROOTS <= a,
-            forall|a: nat, u: int| #[trigger] self.saved.owned().dom().contains(a) && #[trigger] in_unit(u, a)
-                ==> !parts_unit(self.saved.model(), minted_in(view(memory)), u),
-            forall|t: int, k: int, a: nat| held(maps(self), self.saved.id(), t, k) && #[trigger] reach(maps(self)[t], k).contains(a) ==> {
-                &&& GRAPH_ROOTS <= a < view(memory).len()
-                &&& view(memory)[a as int] == maps(self)[t][k].bytes()[a - maps(self)[t][k].start()]
-                &&& !self.saved.owned().dom().contains(a)
-                &&& forall|u: int| #[trigger] in_unit(u, a) ==> !parts_unit(self.saved.model(), minted_in(view(memory)), u)
-            },
-            forall|t: int, k: int, s: int, j: int| held(maps(self), self.saved.id(), t, k) && held(maps(self), self.saved.id(), s, j)
-                && (t != s || k != j) ==> #[trigger] reach(maps(self)[t], k).disjoint(#[trigger] reach(maps(self)[s], j)),
-            forall|t: int, k: int, a: nat| held(maps(self), self.saved.id(), t, k) && !in_page_zero(t, k)
-                && #[trigger] reach(maps(self)[t], k).contains(a) ==> PAGE <= a,
-            forall|a: nat| #[trigger] self.saved.owned().dom().contains(a) ==> PAGE <= a,
-            self.store.read_from(view(memory)),
-            self.store.model().2.2 == self.saved.model().2.2,
-            self.store.owned() == self.saved.owned(),
-            self.store.id() == self.saved.id(),
+            self.apart_in(view(memory)),
     {
         let ghost kept_saved = self.saved;
         let ghost kept_store = self.store;
@@ -177,6 +186,26 @@ impl<M: Memory> Kept<M> {
                 }
             }
         }
+    }
+}
+
+/// The graph a checked open of `memory` is given as saved, if any, and whether it holds: then
+/// what [`Kept::apart_in`] says of the memory holds.
+pub(super) proof fn lemma_opening<M: Memory>(tracked kept: Option<Kept<M>>, memory: &M) -> (tracked r: Ghost<(Kept<M>, bool)>)
+    ensures
+        r@.1 == (kept matches Some(w) && w.holds(memory)),
+        r@.1 ==> r@.0.holds(memory) && r@.0.apart_in(view(memory)),
+{
+    match kept {
+        Some(w) => {
+            let ghost g = w;
+            let ghost ok = g.holds(memory);
+            if ok {
+                w.lemma_apart(memory);
+            }
+            Ghost((g, ok))
+        },
+        None => Ghost((arbitrary(), false)),
     }
 }
 

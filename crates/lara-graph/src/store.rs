@@ -668,6 +668,8 @@ impl<M: Memory> Store<M> {
                 &&& area@.bytes() == view(&memory).subrange(GRAPH_ROOTS as int, PAGE as int)
                 &&& agrees(store.owned(), view(&memory))
                 &&& marks.len() == view(&memory).len()
+                &&& marks.len() % 16 == 0
+                &&& PAGE <= marks.len()
                 &&& store.read_from(view(&memory))
             },
             stored(view(&memory), model) ==> (r matches Ok((store, marks)) && store.model() == model
@@ -682,6 +684,9 @@ impl<M: Memory> Store<M> {
         proof! {
             assert(len % claims::WORD_BYTES == 0) by (nonlinear_arith)
                 requires len % 65536 == 0;
+            assert(len % 16 == 0) by (nonlinear_arith)
+                requires len % 65536 == 0;
+            bytes.lemma_contents();
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(whole)))]
         let mut claims = Claims::new(len);

@@ -3,7 +3,7 @@
 //! free for the checks after it.
 
 use super::{held, in_page_zero};
-use crate::store::{Marks, Span, reach};
+use crate::store::{Marks, PAGE, PartsModel, Span, in_unit, parts_unit, reach};
 use vstd::prelude::*;
 use vstd::resource::Loc;
 
@@ -74,6 +74,39 @@ pub(in crate::graph) proof fn lemma_left_free(
                 && #[trigger] holds_unit(ms[s][j], u);
             assert(reach(ms[s], j).contains(a));
         }
+    }
+}
+
+/// A store opened from a memory a graph saved took, past page 0, only its parts' units: every
+/// token the graph kept past page 0, and every byte it owned, lies in no such unit.
+pub(in crate::graph) proof fn lemma_left_start(
+    ms: Seq<Map<int, Span>>,
+    id: Loc,
+    owned: Map<nat, u8>,
+    marks: Marks,
+    model: PartsModel,
+    minted: nat,
+)
+    requires
+        marks.len() % 16 == 0,
+        forall|u: int| 0 <= u < marks.len() / 16 && #[trigger] marks.taken(u) ==> u < 256 || parts_unit(model, minted, u),
+        forall|t: int, k: int, a: nat| held(ms, id, t, k) && !in_page_zero(t, k) && #[trigger] reach(ms[t], k).contains(a)
+            ==> PAGE <= a < marks.len() && forall|u: int| #[trigger] in_unit(u, a) ==> !parts_unit(model, minted, u),
+        forall|a: nat| #[trigger] owned.dom().contains(a)
+            ==> PAGE <= a < marks.len() && forall|u: int| #[trigger] in_unit(u, a) ==> !parts_unit(model, minted, u),
+    ensures
+        left_free(ms, id, owned, 0, marks),
+{
+    assert forall|t: int, k: int, a: nat| 0 <= t && held(ms, id, t, k) && !in_page_zero(t, k)
+        && #[trigger] reach(ms[t], k).contains(a) implies marks.free_at(a as int) by {
+        let u = a as int / 16;
+        assert(in_unit(u, a));
+        assert(u < marks.len() / 16);
+    }
+    assert forall|a: nat| #[trigger] owned.dom().contains(a) implies marks.free_at(a as int) by {
+        let u = a as int / 16;
+        assert(in_unit(u, a));
+        assert(u < marks.len() / 16);
     }
 }
 
