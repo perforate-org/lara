@@ -149,10 +149,12 @@ Not proved, by design:
   or the IC beneath them; tests cover them. They are also the only code with `unsafe`: prefetch hints,
   which read nothing, and mapping a file, which is why `MmapMemory::open` is an `unsafe fn`
   (nothing else may change the file while it is mapped). The rest of the crate denies `unsafe`.
-- What a memory holds when it is opened by `Graph::open`, `Graph::load` or `Graph::init`. They
-  expect a memory that this crate wrote and that nothing else has changed since. They check its
-  header, which is cheap, so a memory holding something else is refused; they do not check every
-  structure in it. Open bytes from an untrusted source with `Graph::open_checked`.
+- What a memory holds when it is opened by `Graph::open` or `Graph::init`. They expect a memory
+  that this crate wrote and that nothing else has changed since, such as a canister's stable
+  memory after an upgrade. They check its header, which is cheap, so a memory holding something
+  else is refused; they do not check every structure in it. Bytes from anywhere else open with
+  `Graph::open_checked`, which checks them through; `Graph::load`, `Graph::read_from` and
+  `Graph::open_file` do so, since a file may have been damaged.
 - Thin layers over the proved operations: the typed values and properties, the petgraph views,
   read buffers and error messages. Types and tests cover them.
 

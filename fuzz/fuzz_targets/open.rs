@@ -1,4 +1,4 @@
-//! Damaged bytes opened on trust ([`Graph::open`], as `load` and `read_from` open a file). Its
+//! Damaged bytes opened on trust ([`Graph::open`], as a canister reopens its stable memory). Its
 //! contract is bytes the graph wrote itself: on others a read may panic, which this target lets
 //! pass. What it looks for is worse: a hang, memory without end, or a fault.
 #![no_main]
