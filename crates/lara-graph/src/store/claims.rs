@@ -254,6 +254,39 @@ impl Claims {
     }
 }
 
+/// Unit `u` lies in one of the `size`-byte extents that start at the offsets on `list`.
+#[verifier::opaque]
+pub(crate) open spec fn in_extents(list: Seq<u64>, size: nat, u: int) -> bool {
+    exists|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + size) / 16
+}
+
+/// What `claims` took since `start` lies in the `size`-byte extents on `list`.
+pub(crate) open spec fn took_only(claims: Claims, start: Claims, list: Seq<u64>, size: nat) -> bool {
+    forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) ==> start.taken(u) || in_extents(list, size, u)
+}
+
+/// Taking the extent at `o` after `list` took only those of `list` and the one at `o`.
+pub(crate) proof fn lemma_took_more(claims: Claims, before: Claims, start: Claims, list: Seq<u64>, size: nat, o: u64)
+    requires
+        took_only(before, start, list, size),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u) || o / 16 <= u < (o + size) / 16,
+        before.len() == start.len(),
+    ensures
+        took_only(claims, start, list.push(o), size),
+{
+    reveal(in_extents);
+    let l2 = list.push(o);
+    assert(l2[list.len() as int] == o);
+    assert forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) implies start.taken(u) || in_extents(l2, size, u) by {
+        if !before.taken(u) {
+            assert(l2[list.len() as int] / 16 <= u < (l2[list.len() as int] + size) / 16);
+        } else if !start.taken(u) {
+            let i = choose|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + size) / 16;
+            assert(l2[i] == list[i]);
+        }
+    }
+}
+
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]

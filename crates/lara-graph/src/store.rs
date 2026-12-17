@@ -9,7 +9,8 @@
 //! precondition, and checks only the header. [`Store::open_checked`] takes nothing on trust: it
 //! cuts every part's tokens from the one token of the whole memory as it reads the free lists and
 //! the node table, refusing any part that overlaps another, so the store it opens is proved well
-//! formed for any bytes the memory holds.
+//! formed for any bytes the memory holds. It refuses nothing a store saved: `Saved::lemma_stored` shows
+//! that the memory a store gave back holds what it needs to open it with the same parts.
 
 use crate::error::{Error, OpenError};
 use crate::store::memory::{Memory, Prefetch};
@@ -17,6 +18,8 @@ use bytes::Bytes;
 pub(crate) mod memory;
 #[cfg(verus_keep_ghost)]
 use bytes::MEMORY_PAGE;
+#[cfg(verus_keep_ghost)]
+use bytes::as_map;
 pub(crate) use bytes::one_page;
 #[cfg(verus_keep_ghost)]
 pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_map, view};
@@ -31,6 +34,10 @@ use header::field;
 pub(crate) use header::{GRAPH_AREA, GRAPH_ROOTS, PAGE};
 pub(crate) use header::{LABEL_LIST, LABEL_LIST_LEN};
 #[cfg(verus_keep_ghost)]
+use header::{MAGIC, field_at};
+#[cfg(verus_keep_ghost)]
+use le::u64_of;
+#[cfg(verus_keep_ghost)]
 pub(crate) use nodes::RECORD_LEN as NODE_RECORD;
 use nodes::{MAX_NODES, Nodes};
 use pages::{Contents, Pages};
@@ -40,6 +47,8 @@ pub(crate) use slabs::SLAB_CLASSES;
 use slabs::Slabs;
 #[cfg(verus_keep_ghost)]
 pub(crate) use slabs::{lemma_sizes_rise, size_of};
+#[cfg(verus_keep_ghost)]
+use span::agrees;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -57,11 +66,10 @@ pub(crate) use span::{lemma_written_inside, lemma_written_outside, written};
 mod bytes;
 mod claims;
 mod header;
-pub(crate) mod le;
+pub(crate) use spell::le;
 mod nodes;
 mod open;
 mod pages;
-mod saved;
 mod slabs;
 mod span;
 pub(crate) mod spell;
@@ -99,7 +107,7 @@ pub(crate) tracked struct Saved {
 impl Saved {
     /// The store's state as it was when it gave back memory holding `bytes`.
     pub(crate) closed spec fn holds(self, bytes: Seq<u8>) -> bool {
-        &&& self.auth@ == bytes::as_map(bytes)
+        &&& self.auth@ == as_map(bytes)
         &&& self.header.wf()
         &&& self.header.named()
         &&& self.header.id() == self.auth.id()
@@ -177,8 +185,8 @@ pub(crate) open spec fn parts_left(model: PartsModel, header: &Header, contents:
 
 /// `header` holds the fields and the name that memory bytes `contents` hold.
 pub(crate) open spec fn reads(header: &Header, contents: Seq<u8>) -> bool {
-    &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] header.value(f) == header::field_at(contents, f)
-    &&& header.named() == (le::u64_of(contents.subrange(0, 8)) == header::MAGIC)
+    &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] header.value(f) == field_at(contents, f)
+    &&& header.named() == (u64_of(contents.subrange(0, 8)) == MAGIC)
 }
 
 /// `claims`, of a memory of `len` bytes, took nothing past page 0.
@@ -192,7 +200,7 @@ pub(crate) open spec fn fresh(claims: Claims, len: nat) -> bool {
 /// tokened.
 pub(crate) open spec fn stored(contents: Seq<u8>, model: PartsModel) -> bool {
     &&& 8 <= contents.len()
-    &&& le::u64_of(contents.subrange(0, 8)) == header::MAGIC
+    &&& u64_of(contents.subrange(0, 8)) == MAGIC
     &&& forall|h: Header, claims: Claims| reads(&h, contents) && fresh(claims, contents.len())
         ==> #[trigger] parts_left(model, &h, contents, claims)
 }
@@ -603,7 +611,7 @@ impl<M: Memory> Store<M> {
             assert(first.bytes() =~= contents.subrange(0, GRAPH_ROOTS as int));
             assert(first.bytes().subrange(0, 8) =~= contents.subrange(0, 8));
             assert forall|f: int| 0 <= f < FIELDS implies
-                header::field_at(first.bytes(), f) == #[trigger] header::field_at(contents, f) by {
+                field_at(first.bytes(), f) == #[trigger] field_at(contents, f) by {
                 assert(first.bytes().subrange(8 + 8 * f, 16 + 8 * f) =~= contents.subrange(8 + 8 * f, 16 + 8 * f));
             }
         }
@@ -1538,6 +1546,98 @@ impl<M: Memory> Store<M> {
         Ok(first)
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Saved {
+    /// What the store saved of its parts: the free list, the slabs' model and the node table's
+    /// model.
+    pub(crate) closed spec fn model(self) -> PartsModel {
+        (self.pages.free_list(), self.slabs.model(), self.nodes.model())
+    }
+
+    /// The memory a store gave back holding `bytes` holds what it saved: [`Store::open_checked`]
+    /// opens it with this model.
+    pub(crate) proof fn lemma_stored(tracked self, bytes: Seq<u8>)
+        requires
+            self.holds(bytes),
+        ensures
+            stored(bytes, self.model()),
+    {
+        let ghost model = self.model();
+        let ghost hd = self.header;
+        let ghost len = bytes.len();
+        let tracked Saved { auth, header, pages, slabs, nodes, .. } = self;
+        let tracked mut into = auth.empty();
+        header.gather(&mut into);
+        let ghost g1 = into@;
+        pages.gather(&hd, len, &mut into);
+        let ghost g2 = into@;
+        slabs.gather(&hd, &mut into);
+        let ghost g3 = into@;
+        assert(g1.dom().contains(0));
+        assert(g2.dom().contains(0));
+        assert(g3.dom().contains(0));
+        nodes.gather(&hd, &mut into);
+        let ghost g4 = into@;
+        into.agree(&auth);
+        assert forall|a: nat| #[trigger] g4.dom().contains(a) implies a < len && bytes[a as int] == g4[a] by {
+            assert(as_map(bytes).dom().contains(a));
+        }
+        assert(agrees(g4, bytes));
+        assert forall|a: nat| #[trigger] g3.dom().contains(a) implies a < len && bytes[a as int] == g3[a] by {
+            assert(g4.dom().contains(a));
+        }
+        assert(agrees(g3, bytes));
+        assert forall|a: nat| #[trigger] g2.dom().contains(a) implies a < len && bytes[a as int] == g2[a] by {
+            assert(g3.dom().contains(a));
+        }
+        assert(agrees(g2, bytes));
+        assert forall|a: nat| #[trigger] g1.dom().contains(a) implies a < len && bytes[a as int] == g1[a] by {
+            assert(g2.dom().contains(a));
+        }
+        assert(agrees(g1, bytes));
+        assert(hd.named());
+        let minted = hd.value(field::MINTED as int) as nat;
+        assert forall|u: int| 0 <= u && #[trigger] slabs::unit(model.1, u) implies !pages::unit(model.0, minted, u) by {
+            assert(g3.dom().contains((16 * u) as nat));
+            assert(16 * u < len);
+            assert(u < len / 16) by (nonlinear_arith) requires 16 * u < len, len % 4096 == 0;
+        }
+        assert forall|u: int| 0 <= u && #[trigger] nodes::unit(model.2, u)
+            implies !pages::unit(model.0, minted, u) && !slabs::unit(model.1, u) by {
+            assert(g4.dom().contains((16 * u) as nat));
+            assert(16 * u < len);
+            assert(u < len / 16) by (nonlinear_arith) requires 16 * u < len, len % 4096 == 0;
+            if pages::unit(model.0, minted, u) {
+                assert(g2.dom().contains((16 * u) as nat));
+            }
+        }
+        assert forall|h: Header, claims: Claims| reads(&h, bytes) && fresh(claims, len)
+            implies #[trigger] parts_left(model, &h, bytes, claims) by {
+            assert forall|f: int| 0 <= f < FIELDS implies #[trigger] hd.value(f) == h.value(f) by {
+                assert(hd.value(f) == field_at(bytes, f));
+            }
+            assert(h.value(field::MINTED as int) == hd.value(field::MINTED as int));
+            assert(h.value(field::FREE_COUNT as int) == hd.value(field::FREE_COUNT as int));
+            assert(h.value(field::FREE_HEAD as int) == hd.value(field::FREE_HEAD as int));
+            assert(pages::lies(model.0, minted, bytes));
+            assert forall|u: int| 0 <= u < claims.len() / 16 && model.0.contains((u / 256) as u32)
+                implies !#[trigger] claims.taken(u) by {
+                let i = choose|i: int| 0 <= i < model.0.len() && model.0[i] == (u / 256) as u32;
+                assert(0 < model.0[i]);
+            }
+            assert forall|u: int| minted * 256 <= u < claims.len() / 16 implies !#[trigger] claims.taken(u) by {}
+            assert(pages::left(&h, bytes, claims, model.0));
+            slabs::lemma_same_fields(model.1, &hd, &h, bytes, claims);
+            nodes::lemma_same_fields(model.2, &hd, &h, bytes);
+            nodes::lemma_left_fresh(model.2, &h, bytes, claims);
+        }
+    }
+}
+
+} // verus!
 
 #[cfg(test)]
 impl<M: Memory> Store<M> {

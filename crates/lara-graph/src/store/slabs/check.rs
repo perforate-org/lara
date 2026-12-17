@@ -3,6 +3,8 @@
 
 use super::super::bytes::Bytes;
 use super::super::claims::{Claims, UNIT};
+#[cfg(verus_keep_ghost)]
+use super::super::claims::{in_extents, lemma_took_more, took_only};
 use super::super::header::{Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
 use super::super::span::Span;
@@ -89,9 +91,8 @@ pub(crate) open spec fn rest_of(bump: u64, u: int) -> bool {
 }
 
 /// Unit `u` lies in an extent of class `c` on `list`.
-#[verifier::opaque]
 pub(crate) open spec fn covered(list: Seq<u64>, c: int, u: int) -> bool {
-    exists|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + size_of(c)) / 16
+    in_extents(list, size_of(c), u)
 }
 
 /// No unit of the extents of class `c` on `list` from the `k`-th on is taken in `claims`.
@@ -99,33 +100,6 @@ pub(crate) open spec fn covered(list: Seq<u64>, c: int, u: int) -> bool {
 spec fn spared_from(claims: Claims, list: Seq<u64>, c: int, k: int) -> bool {
     forall|j: int, u: int| #![trigger list[j], claims.taken(u)]
         k <= j < list.len() && list[j] / 16 <= u < (list[j] + size_of(c)) / 16 ==> !claims.taken(u)
-}
-
-/// What `claims` took since `start` lies in the extents of `list`.
-spec fn took_only(claims: Claims, start: Claims, list: Seq<u64>, c: int) -> bool {
-    forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) ==> start.taken(u) || covered(list, c, u)
-}
-
-/// Taking the extent at `o` after `list` took only the extents of `list` and it.
-proof fn lemma_took_more(claims: Claims, before: Claims, start: Claims, list: Seq<u64>, c: int, o: u64)
-    requires
-        took_only(before, start, list, c),
-        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u) || o / 16 <= u < (o + size_of(c)) / 16,
-        before.len() == start.len(),
-    ensures
-        took_only(claims, start, list.push(o), c),
-{
-    reveal(covered);
-    let l2 = list.push(o);
-    assert(l2[list.len() as int] == o);
-    assert forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) implies start.taken(u) || covered(l2, c, u) by {
-        if !before.taken(u) {
-            assert(l2[list.len() as int] / 16 <= u < (l2[list.len() as int] + size_of(c)) / 16);
-        } else if !start.taken(u) {
-            let i = choose|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + size_of(c)) / 16;
-            assert(l2[i] == list[i]);
-        }
-    }
 }
 
 /// Taking the `k`-th extent of `model` leaves the ones after it untaken.
@@ -215,7 +189,7 @@ proof fn lemma_spared(list: Seq<u64>, c: int, claims: Claims)
     ensures
         spared(claims, list, c),
 {
-    reveal(covered);
+    reveal(in_extents);
     assert forall|i: int, u: int| #![trigger list[i], claims.taken(u)]
         0 <= i < list.len() && list[i] / 16 <= u < (list[i] + size_of(c)) / 16 implies !claims.taken(u) by {
         assert(covered(list, c, u));
@@ -355,7 +329,7 @@ pub(crate) proof fn lemma_left_kept(
             assert(u < before.len() / 16) by (nonlinear_arith)
                 requires u < (a + fronts::front_of(d)) / 16, a + 4096 <= before.len(), fronts::front_of(d) < 4096;
             assert(fronts::covered(pages[d], d, u)) by {
-                reveal(fronts::covered);
+                reveal(in_extents);
             }
             assert(unit(model, u));
         }
@@ -399,7 +373,7 @@ proof fn lemma_fronts_on(
             assert(u < was.len() / 16) by (nonlinear_arith)
                 requires u < (a + fronts::front_of(d)) / 16, a + 4096 <= was.len(), fronts::front_of(d) < 4096;
             assert(fronts::covered(pages[d], d, u)) by {
-                reveal(fronts::covered);
+                reveal(in_extents);
             }
             assert(!region(model.0, model.1, c, u));
         }
@@ -484,7 +458,7 @@ proof fn lemma_region_within(list: Seq<u64>, bump: u64, c: int, header: &Header,
         0 <= u < claims.len() / 16,
 {
     if covered(list, c, u) {
-        reveal(covered);
+        reveal(in_extents);
         let i = choose|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + size_of(c)) / 16;
         lemma_lies(list, c, contents, i, i);
         assert(u < claims.len() / 16) by (nonlinear_arith)
@@ -801,6 +775,10 @@ impl Slabs {
         clippy::manual_is_multiple_of,
         reason = "Verus has no specification of `is_multiple_of`"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that a free list left whole is taken back as it was"
+    )]
     fn check_list<M: Memory>(
         &mut self,
         bytes: &Bytes<M>,
@@ -866,7 +844,7 @@ impl Slabs {
                 ok == (lies(model, ci, bytes.contents()) && spared(start, model, ci)
                     && head == (if model.len() > 0 { model[0] } else { 0 })),
                 claims.len() == start.len(),
-                took_only(*claims, start, list, ci),
+                took_only(*claims, start, list, size_of(ci)),
                 ok ==> steps <= model.len(),
                 ok ==> list == model.take(steps as int),
                 ok ==> next == (if steps < model.len() { model[steps as int] } else { 0 }),
@@ -929,7 +907,7 @@ impl Slabs {
                 assert(next / 16 < (next + size) / 16);
                 assert(claims.taken(next as int / 16) && !before.taken(next as int / 16));
                 lemma_walk(list, self.free@, before, *claims, header.id(), ci, next, span);
-                lemma_took_more(*claims, before, start, list, ci, next);
+                lemma_took_more(*claims, before, start, list, size_of(ci), next);
                 if ok {
                     let k = steps as int;
                     assert(model.take(k + 1) =~= model.take(k).push(next));

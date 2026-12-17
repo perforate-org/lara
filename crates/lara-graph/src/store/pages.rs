@@ -34,9 +34,9 @@ use vstd::resource::Loc;
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, agrees, gather_all, lemma_written_inside, range, reach, take};
 #[cfg(verus_keep_ghost)]
-use vstd::resource::map::GhostSubmap;
-#[cfg(verus_keep_ghost)]
 use vstd::modes::tracked_swap;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::map::GhostSubmap;
 
 /// Store pages per page of the memory.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -1108,6 +1108,10 @@ impl Pages {
     #[cfg_attr(
         not(verus_keep_ghost),
         expect(unused_variables, reason = "the proofs read the header")
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that a free list left whole is taken back as it was"
     )]
     fn check_list<M: Memory>(
         &mut self,

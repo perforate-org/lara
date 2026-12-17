@@ -1438,7 +1438,9 @@ fn merge_tail<B>(
             assert forall|e: (u32, Seq<u8>)| #[trigger] log@.to_multiset().count(e)
                 <= log0.to_multiset().count(e) + kept(part, from, e)
                 && (e.0 < log@.last().0 ==> log@.to_multiset().count(e)
-                    == log0.to_multiset().count(e) + kept(part, from, e)) by {}
+                    == log0.to_multiset().count(e) + kept(part, from, e)) by {
+                assert((log0, before, log@).2.to_multiset().count(e) == log@.to_multiset().count(e));
+            }
             assert(stopped_in(part, from, log0, log@));
         }
         ControlFlow::Break(stop)
@@ -1550,7 +1552,9 @@ fn merge_run<B>(
             assert forall|e: (u32, Seq<u8>)| #[trigger] log@.to_multiset().count(e)
                 <= log0.to_multiset().count(e) + kept(part, from, e)
                 && (e.0 < log@.last().0 ==> log@.to_multiset().count(e)
-                    == log0.to_multiset().count(e) + kept(part, from, e)) by {}
+                    == log0.to_multiset().count(e) + kept(part, from, e)) by {
+                assert((log0, before, log@).2.to_multiset().count(e) == log@.to_multiset().count(e));
+            }
             assert(stopped_in(part, from, log0, log@));
         }
         ControlFlow::Break(stop)

@@ -3,11 +3,13 @@
 //! follows what [`Slabs::check`] needs to read the slabs back.
 
 #[cfg(verus_keep_ghost)]
-use super::super::claims::Claims;
+use super::super::claims::{Claims, in_extents};
 #[cfg(verus_keep_ghost)]
 use super::super::header::{FIELDS, Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
-use super::super::span::{Span, agrees, gather_lists, gather_some, lemma_few, range, reach, reach_at};
+use super::super::span::{
+    Span, agrees, gather_lists, gather_some, lemma_few, range, reach, reach_at,
+};
 #[cfg(verus_keep_ghost)]
 use super::check::{carves, covered, left, lies, region, rest_of, unit};
 #[cfg(verus_keep_ghost)]
@@ -29,18 +31,22 @@ verus! {
 spec fn free_held(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id: Loc) -> bool {
     &&& lists.len() == SLAB_CLASSES
     &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> (#[trigger] lists[c]).no_duplicates()
-    &&& forall|c: int, i: int| #![trigger lists[c][i]] 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() ==> {
-        let o = lists[c][i];
-        let t = free[(c, o)];
-        &&& free.contains_key((c, o))
-        &&& t.id() == id
-        &&& o >= PAGE
-        &&& o % 16 == 0
-        &&& t.start() == o
-        &&& t.bytes().len() == size_of(c)
-        &&& link(t) == next_of(lists[c], i)
-        &&& i > 0 ==> back(t) == lists[c][i - 1]
-    }
+    &&& forall|c: int, i: int| #![trigger lists[c][i]] 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len()
+        ==> extent_held(free, id, c, lists[c][i], next_of(lists[c], i), if i > 0 { Some(lists[c][i - 1]) } else { None })
+}
+
+/// The token `free` holds of the free extent at `o` of class `c`, of authority `id`, links on to
+/// `next` and, when `before` names one, back to it.
+spec fn extent_held(free: Map<(int, u64), Span>, id: Loc, c: int, o: u64, next: u64, before: Option<u64>) -> bool {
+    let t = free[(c, o)];
+    &&& free.contains_key((c, o))
+    &&& t.id() == id
+    &&& o >= PAGE
+    &&& o % 16 == 0
+    &&& t.start() == o
+    &&& t.bytes().len() == size_of(c)
+    &&& link(t) == next
+    &&& before matches Some(b) ==> back(t) == b
 }
 
 /// The tokens `carved` hold the rest of the page each class carves, at `bumps`, of authority
@@ -122,7 +128,7 @@ proof fn lemma_covered_at(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id:
         16 * u >= PAGE,
 {
     lemma_page_divides(c);
-    reveal(covered);
+    reveal(in_extents);
     let i = choose|i: int| 0 <= i < lists[c].len() && #[trigger] lists[c][i] / 16 <= u < (lists[c][i] + size_of(c)) / 16;
     let o = lists[c][i];
     assert(o % 16 == 0);
@@ -474,18 +480,8 @@ impl Slabs {
         } by {
             assert(self.class_wf(header, c));
         }
-        assert forall|c: int, i: int| #![trigger lists[c][i]] 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() implies {
-            let o = lists[c][i];
-            let t = free[(c, o)];
-            &&& free.contains_key((c, o))
-            &&& t.id() == id
-            &&& o >= PAGE
-            &&& o % 16 == 0
-            &&& t.start() == o
-            &&& t.bytes().len() == size_of(c)
-            &&& link(t) == next_of(lists[c], i)
-            &&& i > 0 ==> back(t) == lists[c][i - 1]
-        } by {
+        assert forall|c: int, i: int| #![trigger lists[c][i]] 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len()
+            implies extent_held(free, id, c, lists[c][i], next_of(lists[c], i), if i > 0 { Some(lists[c][i - 1]) } else { None }) by {
             assert(self.class_wf(header, c));
             assert(self.entry_wf(id, c, lists[c], i));
             reveal(backs);
