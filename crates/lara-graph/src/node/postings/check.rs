@@ -15,8 +15,9 @@ use super::{
 use crate::node::aside;
 #[cfg(verus_keep_ghost)]
 use crate::node::aside::{
-    apart, bit_in, free_of, held_left, in_token, joined, lemma_held_free, lemma_held_took, lemma_joined,
-    lemma_took_trans, took_one, took_within, within,
+    bit_in, held_from, held_left, in_token, joined, lemma_held_free, lemma_held_from,
+    lemma_held_page, lemma_held_took, lemma_joined, lemma_took_trans, took_one, took_within,
+    within,
 };
 #[cfg(verus_keep_ghost)]
 use crate::node::label::rising;
@@ -273,27 +274,19 @@ impl Postings {
             !self.pages@.contains_key(key),
             key != -2,
             kept.pages@.contains_key(key),
-            kept.pages@[key].id() == id,
             kept.pages@[key].start() == at,
             kept.pages@[key].bytes().len() == PAGE,
         ensures
             marks.fits(at, PAGE as int),
     {
-        lemma_joined(self.pages@, self.lists@);
-        lemma_joined(kept.pages@, kept.lists@);
-        lemma_held_free((self.pages@, self.lists@), (kept.pages@, kept.lists@), marks, contents, (0int, key));
+        lemma_held_page((self.pages@, self.lists@), (kept.pages@, kept.lists@), marks, contents, key, at);
     }
 
     /// Whether postings `kept` could be taken by postings checked from nothing, with marks
     /// `marks`, given the token `slot` of their root's slot: `kept` holds the slot's token where
     /// and as `slot` is, and every other where [`Self::left_of`] says.
     pub(crate) closed spec fn left_for(kept: &Self, slot: Span, id: Loc, marks: Marks, contents: Seq<u8>) -> bool {
-        &&& kept.pages@.contains_key(-2)
-        &&& slot.id() == kept.pages@[-2].id()
-        &&& slot.start() == kept.pages@[-2].start()
-        &&& slot.bytes() == kept.pages@[-2].bytes()
-        &&& apart(kept.held_tokens())
-        &&& free_of(kept.held_tokens(), Set::empty(), marks, contents)
+        &&& held_from((kept.pages@, kept.lists@), slot, marks, contents)
         &&& kept.pages_ok(id)
         &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] kept.list_ok(id, l, c)
         &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] held_below(kept, l, 0x1_0000_0000).len() == kept.spec_count(l)
@@ -313,8 +306,7 @@ impl Postings {
             forall|k: int| #[trigger] self.pages@.contains_key(k) ==> k == -2,
     {
         assert(kept.slot_ok(id));
-        lemma_joined(self.pages@, self.lists@);
-        assert(self.held_tokens().dom() =~= Set::empty());
+        lemma_held_from((self.pages@, self.lists@), (kept.pages@, kept.lists@), marks, contents);
     }
 
     /// Every list the postings hold is keyed below `k`.

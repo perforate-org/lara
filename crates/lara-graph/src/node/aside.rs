@@ -378,6 +378,65 @@ pub(crate) proof fn lemma_held_took(
     }
 }
 
+/// Whether an index holding only its root's slot, `slot`, can take the tokens `kept` holds:
+/// `kept` holds the slot's where and as `slot` is, its tokens share no unit, and each lies in
+/// units untaken in `marks` holding what memory bytes `contents` do.
+pub(crate) open spec fn held_from(
+    kept: (Map<int, Span>, Map<int, Span>),
+    slot: Span,
+    marks: Marks,
+    contents: Seq<u8>,
+) -> bool {
+    &&& kept.0.contains_key(-2)
+    &&& slot.id() == kept.0[-2].id()
+    &&& slot.start() == kept.0[-2].start()
+    &&& slot.bytes() == kept.0[-2].bytes()
+    &&& apart(joined(kept.0, kept.1))
+    &&& free_of(joined(kept.0, kept.1), Set::empty(), marks, contents)
+}
+
+/// An index holding only its root's slot can take what `kept` holds when [`held_from`] says so.
+pub(crate) proof fn lemma_held_from(
+    parts: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: Marks,
+    contents: Seq<u8>,
+)
+    requires
+        held_from(kept, parts.0[-2], marks, contents),
+        parts.0.dom() =~= Set::empty().insert(-2),
+        parts.1.dom() =~= Set::<int>::empty(),
+    ensures
+        held_left(parts, kept, marks, contents),
+{
+    lemma_joined(parts.0, parts.1);
+    assert(joined(parts.0, parts.1).dom() =~= Set::empty());
+}
+
+/// A page `kept` holds at `at`, under `key`, that `parts` has yet to take lies in units untaken.
+pub(crate) proof fn lemma_held_page(
+    parts: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: Marks,
+    contents: Seq<u8>,
+    key: int,
+    at: int,
+)
+    requires
+        held_left(parts, kept, marks, contents),
+        !parts.0.contains_key(key),
+        key != -2,
+        kept.0.contains_key(key),
+        kept.0[key].start() == at,
+        kept.0[key].bytes().len() == PAGE,
+    ensures
+        marks.fits(at, PAGE as int),
+{
+    lemma_joined(parts.0, parts.1);
+    lemma_joined(kept.0, kept.1);
+    lemma_held_free(parts, kept, marks, contents, (0int, key));
+}
+
 } // verus!
 
 /// Word `i` of page `page`, held aside with the token `span`.
