@@ -193,6 +193,7 @@ impl<M: Memory> Kept<M> {
 pub(super) proof fn lemma_opening<M: Memory>(tracked kept: Option<Kept<M>>, memory: &M) -> (tracked r: Ghost<(Kept<M>, bool)>)
     ensures
         r@.1 == (kept matches Some(w) && w.holds(memory)),
+        kept matches Some(w) ==> r@.0 == w,
         r@.1 ==> r@.0.holds(memory) && r@.0.apart_in(view(memory)),
 {
     match kept {

@@ -6,6 +6,8 @@ use crate::graph::Kept;
 use crate::graph::kept::left::{holds_unit, left_free, lemma_left_free, took_in};
 use crate::graph::kept::{held, in_page_zero, maps};
 use crate::graph::model::indexed::{has_label, index_by, indexed, with_label};
+use crate::graph::model::{node_labels, word_of};
+use crate::graph::nodes::inline::is_inline;
 use crate::node::aside::{
     apart, free_of, free_token, held_from, in_some, in_token, joined, lemma_joined, took_within,
     whole_units, within,
@@ -327,6 +329,9 @@ pub(super) proof fn lemma_index_left<M: Memory>(k: Kept<M>, memory: &M, s: &Stor
         named_in(k, k.postings.named().parts(), 2),
         alike(index_as(k, s, slot).parts(), k.postings.named().parts(), s.id()),
         index_as(k, s, slot).held_tokens() == joined(index_as(k, s, slot).parts().0, index_as(k, s, slot).parts().1),
+        forall|l: int| 0 <= l < 65536 ==> #[trigger] held_below(&index_as(k, s, slot), l, 0x1_0000_0000)
+            == held_below(&k.postings, l, 0x1_0000_0000),
+        forall|l: int| 0 <= l < 65536 ==> #[trigger] index_as(k, s, slot).spec_count(l) == k.postings.spec_count(l),
 {
     let contents = view(memory);
     let ms = maps(k);
@@ -355,6 +360,11 @@ pub(super) proof fn lemma_index_left<M: Memory>(k: Kept<M>, memory: &M, s: &Stor
         assert(held_below(&kp, l, 0x1_0000_0000) == held_below(&p, l, 0x1_0000_0000));
         assert(re.spec_count(l) == kp.spec_count(l));
         assert(kp.spec_count(l) == p.spec_count(l));
+    }
+    assert forall|l: int| 0 <= l < 65536 implies #[trigger] held_below(&re, l, 0x1_0000_0000)
+        == held_below(&p, l, 0x1_0000_0000) && re.spec_count(l) == p.spec_count(l) by {
+        assert(held_below(&re, l, 0x1_0000_0000) == held_below(&kp, l, 0x1_0000_0000));
+        assert(re.spec_count(l) == kp.spec_count(l));
     }
     re.lemma_held_tokens();
     Postings::lemma_left_for(&re, slot, s.id(), marks, contents);
@@ -407,6 +417,52 @@ pub(super) proof fn lemma_values_left<M: Memory>(k: Kept<M>, memory: &M, s: &Sto
     lemma_held_from(k, memory, marks, 4, kc.parts(), re.parts(), slot, s.id());
     re.lemma_held_tokens();
     Columns::lemma_left_for(&re, slot, s.id(), marks, contents);
+}
+
+/// Postings that say of every label what a graph's did, over a store whose nodes have the
+/// graph's labels, `spills` holding what the graph's did where they are spilled, say which of its
+/// nodes have each label.
+pub(super) proof fn lemma_index_alike<M: Memory>(k: Kept<M>, memory: &M, p: &Postings, s: &Store<M>, spills: Map<int, Span>)
+    requires
+        k.holds(memory),
+        forall|l: int| 0 <= l < 65536 ==> #[trigger] held_below(p, l, 0x1_0000_0000) == held_below(&k.postings, l, 0x1_0000_0000),
+        forall|l: int| 0 <= l < 65536 ==> #[trigger] p.spec_count(l) == k.postings.spec_count(l),
+        s.nodes() == k.store.nodes(),
+        forall|n: int| 0 <= n < s.nodes() ==> #[trigger] word_of(s, n) == word_of(&k.store, n),
+        forall|n: int| 0 <= n < s.nodes() && !is_inline(#[trigger] word_of(s, n)) ==> spills[n].bytes() == k.spills[n].bytes(),
+    ensures
+        index_by(p, s.nodes(), has_label(s, spills)),
+{
+    let (ks, kp) = (k.store, k.postings);
+    let now = has_label(s, spills);
+    let was = has_label(&ks, k.spills);
+    assert(indexed(&ks, k.spills, &kp));
+    assert forall|n: int, l: int| 0 <= n < s.nodes() implies #[trigger] now(n, l) == was(n, l) by {
+        assert(word_of(s, n) == word_of(&ks, n));
+        if !is_inline(word_of(s, n)) {
+            assert(spills[n].bytes() == k.spills[n].bytes());
+        }
+        assert(node_labels(s, spills, n) == node_labels(&ks, k.spills, n));
+    }
+    assert forall|l: int, n: int| 0 <= l < 65536 && 0 <= n < 0x1_0000_0000
+        implies #[trigger] p.has(l, n) == (n < s.nodes() && now(n, l)) by {
+        assert(held_below(p, l, 0x1_0000_0000).contains(n) == p.has(l, n));
+        assert(held_below(&kp, l, 0x1_0000_0000).contains(n) == kp.has(l, n));
+        assert(kp.has(l, n) == (n < ks.nodes() && was(n, l)));
+        if n < s.nodes() {
+            assert(now(n, l) == was(n, l));
+        }
+    }
+    assert forall|l: int| 0 <= l < 65536 implies #[trigger] p.spec_count(l) as int == with_label(s.nodes(), now, l).len() by {
+        assert(with_label(s.nodes(), now, l) =~= with_label(ks.nodes(), was, l)) by {
+            assert forall|n: int| #[trigger] with_label(s.nodes(), now, l).contains(n) == with_label(ks.nodes(), was, l).contains(n) by {
+                if 0 <= n < s.nodes() {
+                    assert(now(n, l) == was(n, l));
+                }
+            }
+        }
+        assert(kp.spec_count(l) as int == with_label(ks.nodes(), was, l).len());
+    }
 }
 
 } // verus!

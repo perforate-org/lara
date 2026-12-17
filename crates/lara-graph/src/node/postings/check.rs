@@ -239,6 +239,22 @@ impl Postings {
         assert(self.cell(l, 0) == kept.cell(l, 0));
     }
 
+    /// Postings checked to take what `kept` holds, of the store's authority, say of every label
+    /// what `kept` does.
+    pub(crate) proof fn lemma_left_alike<M: Memory>(&self, kept: &Self, store: &Store<M>, marks: Marks, contents: Seq<u8>)
+        requires
+            self.left_of(kept, store.id(), marks, contents),
+            self.wf(store),
+        ensures
+            forall|l: int| 0 <= l < 65536 ==> #[trigger] held_below(self, l, 0x1_0000_0000) == held_below(kept, l, 0x1_0000_0000),
+            forall|l: int| 0 <= l < 65536 ==> #[trigger] self.spec_count(l) == kept.spec_count(l),
+    {
+        assert forall|l: int| 0 <= l < 65536 implies #[trigger] held_below(self, l, 0x1_0000_0000)
+            == held_below(kept, l, 0x1_0000_0000) && self.spec_count(l) == kept.spec_count(l) by {
+            self.lemma_label_alike(kept, store.id(), l);
+        }
+    }
+
     /// Postings of `kept`'s root that hold the root page where `kept` does name the same
     /// directories.
     proof fn lemma_dirs_alike(&self, kept: &Self)

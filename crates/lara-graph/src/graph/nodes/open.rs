@@ -4,16 +4,24 @@
 
 #[cfg(verus_keep_ghost)]
 use crate::bucket::Head;
+#[cfg(verus_keep_ghost)]
+use crate::edge::Direction;
 use crate::error::OpenError;
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
 use crate::graph::Kept;
 use crate::graph::count::Tally;
 #[cfg(verus_keep_ghost)]
+use crate::graph::count::in_state;
+#[cfg(verus_keep_ghost)]
 use crate::graph::kept::{lemma_opening, maps};
 #[cfg(verus_keep_ghost)]
-use crate::graph::model::{lemma_rise_same, mark_of, tail_of};
+use crate::graph::model::{half, lemma_rise_same, mark_of, tail_of, word_of};
+#[cfg(verus_keep_ghost)]
+use crate::graph::nodes::inline::is_inline;
 use crate::labels::Labels;
+#[cfg(verus_keep_ghost)]
+use crate::node::NodeState;
 use crate::node::columns::Columns;
 use crate::node::postings::Postings;
 use crate::store::Store;
@@ -26,7 +34,9 @@ use saved::{
     spills_as,
 };
 #[cfg(verus_keep_ghost)]
-use taken::{index_as, lemma_index_left, lemma_index_took, lemma_values_left, values_as};
+use taken::{
+    index_as, lemma_index_alike, lemma_index_left, lemma_index_took, lemma_values_left, values_as,
+};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -55,6 +65,7 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(kept): Tracked<Option<Kept<M>>>
         ensures
             r matches Ok(g) ==> g.inv(),
+            kept matches Some(k) && k.holds(&memory) && k.nodes() < usize::MAX ==> r is Ok,
     ))]
     #[expect(
         clippy::let_and_return,
@@ -148,6 +159,7 @@ impl<M: Memory> Graph<M> {
             let ghost m3 = marks;
             let ghost kc = values_as(k, &s3, kc_slot);
             if ok {
+                postings.lemma_left_alike(&kp, &s3, m3, contents);
                 lemma_index_took(k, &mem, m2, m3, 2, k.postings.named().parts(), kp.parts(), s2.id());
                 lemma_values_left(k, &mem, &s3, m3, kc_slot);
             }
@@ -179,6 +191,18 @@ impl<M: Memory> Graph<M> {
         let Some((edges, census)) = found else {
             return Err(OpenError::Damaged);
         };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost fine = ok && s4.nodes() < usize::MAX;
+            if fine {
+                assert(store.tally_fields() == k.store.tally_fields());
+                assert(store.census_fields() == k.store.census_fields());
+                assert(half(&store, &labels, k.heads, Direction::Outgoing) == half(&k.store, &k.labels, k.heads, Direction::Outgoing));
+                assert(half(&store, &labels, k.heads, Direction::Undirected) == half(&k.store, &k.labels, k.heads, Direction::Undirected));
+                assert(in_state(&store, store.nodes(), NodeState::Deleting) == in_state(&k.store, k.store.nodes(), NodeState::Deleting));
+                assert(in_state(&store, store.nodes(), NodeState::Deleted) == in_state(&k.store, k.store.nodes(), NodeState::Deleted));
+            }
+        }
         let Some(tally) = Tally::checked(store.read_tally(), store.read_census(), (edges, census))
         else {
             return Err(OpenError::Damaged);
@@ -192,6 +216,18 @@ impl<M: Memory> Graph<M> {
                 assert(store.record_bytes(n) == s2.record_bytes(n));
             }
             lemma_rise_same(&store, &s2, spills, &postings);
+            if fine {
+                assert forall|n: int| 0 <= n < store.nodes() implies #[trigger] word_of(&store, n) == word_of(&k.store, n) by {
+                    assert(store.record_bytes(n) == s0.record_bytes(n));
+                    assert(s0.spec_record_at(n) == k.store.spec_record_at(n));
+                    assert(word_of(&store, n) == word_of(&s1, n));
+                }
+                assert forall|n: int| 0 <= n < store.nodes() && !is_inline(#[trigger] word_of(&store, n))
+                    implies spills[n].bytes() == k.spills[n].bytes() by {
+                    assert(word_of(&store, n) == word_of(&s1, n));
+                }
+                lemma_index_alike(k, &mem, &postings, &store, spills);
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(all), Tracked(spills));

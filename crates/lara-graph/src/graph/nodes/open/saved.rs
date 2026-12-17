@@ -5,6 +5,7 @@ use crate::bucket::Head;
 use crate::edge::Direction;
 use crate::edge::Label;
 use crate::graph::Kept;
+use crate::graph::count::{in_state, lemma_in_state_same};
 use crate::graph::kept::left::{holds_unit, left_free, lemma_left_free, lemma_left_start, took_in};
 use crate::graph::kept::{held, in_page_zero, maps};
 use crate::graph::model::{
@@ -17,6 +18,7 @@ use crate::graph::nodes::check::{in_spill, in_spills, node_left, spills_left};
 use crate::graph::nodes::inline::is_inline;
 use crate::graph::nodes::spill::{class_of, spilled_at};
 use crate::labels::{TABLE_PAGES, in_table, table_byte, table_left};
+use crate::node::NodeState;
 use crate::store::memory::Memory;
 use crate::store::{
     GRAPH_AREA, Marks, PAGE, SLAB_CLASSES, Span, Store, agrees, lemma_rebased, minted_in,
@@ -294,6 +296,8 @@ pub(super) proof fn lemma_nodes_left<M: Memory>(k: Kept<M>, memory: &M, s: &Stor
         forall|l: Label| #[trigger] labels.used(l) == k.labels.used(l),
     ensures
         nodes_left(s, labels, k.heads, marks),
+        forall|d: Direction| #[trigger] half(s, labels, k.heads, d) == half(&k.store, &k.labels, k.heads, d),
+        forall|st: NodeState| #[trigger] in_state(s, s.nodes(), st) == in_state(&k.store, s.nodes(), st),
 {
     let contents = view(memory);
     let (ks, kl, kh) = (k.store, k.labels, k.heads);
@@ -330,6 +334,16 @@ pub(super) proof fn lemma_nodes_left<M: Memory>(k: Kept<M>, memory: &M, s: &Stor
         assert(gone(s, x.2 as int) == gone(&ks, x.2 as int));
     }
     assert(alive(s, out));
+    assert forall|d: Direction| #[trigger] half(s, labels, kh, d) == half(&ks, &kl, kh, d) by {
+        assert(half(s, labels, kh, d) == half(s, &kl, kh, d));
+    }
+    assert forall|st: NodeState| #[trigger] in_state(s, s.nodes(), st) == in_state(&ks, s.nodes(), st) by {
+        assert forall|m: int| 0 <= m < s.nodes() implies NodeState::of_mark(#[trigger] mark_of(s, m))
+            == NodeState::of_mark(mark_of(&ks, m)) by {
+            assert(s.spec_record_at(m) == ks.spec_record_at(m));
+        }
+        lemma_in_state_same(s, &ks, s.nodes(), st);
+    }
     assert(undirected_ok(&ks, und));
     assert forall|x: Edge| #[trigger] und.count(x) > 0 implies !gone(s, x.0 as int) && !gone(s, x.2 as int) by {
         assert(gone(s, x.0 as int) == gone(&ks, x.0 as int));
