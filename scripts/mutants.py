@@ -1,12 +1,17 @@
 """Splits the crate's mutants between the tests and the proofs, and checks the proofs' share.
 
 A mutant inside a function Verus verifies against a specification (one with `verus_spec` and not
-`external`) is for the proofs to reject, and the tests need not reach it; every other mutant is
-for the tests.
+`external`), or of a constant Verus verifies, is for the proofs to reject, and the tests need not
+reach it; every other mutant is for the tests.
 
     python3 scripts/mutants.py split
         Writes target/mutants/tests.toml, .cargo/mutants.toml with the proofs' share excluded,
         for `cargo mutants --config`.
+    python3 scripts/mutants.py judge
+        Reads the outcomes of that run (mutants.out) and fails on a mutant the tests missed or
+        that hung them. cargo-mutants excludes no mutant that deletes a field of a struct
+        expression by name, so such a mutant of the proofs' share runs with the tests; the proofs
+        judge it, and the tests need not.
     python3 scripts/mutants.py proved COUNT SEED
         Applies COUNT mutants of the proofs' share, picked by SEED, one at a time, and verifies
         the module of each. A mutant the proofs accept changes nothing the specifications state,
@@ -43,13 +48,14 @@ def mutants():
 
 
 def proved(mutant, sources):
-    """Whether the mutant lies in a function the proofs verify against a specification."""
-    function = mutant["function"]
-    if not function:
-        return False
+    """Whether the mutant lies in a function the proofs verify against a specification, or in a
+    constant they verify."""
     path = mutant["file"]
     if path not in sources:
         sources[path] = (ROOT / path).read_text().split("\n")
+    function = mutant["function"]
+    if not function:
+        return verified_item(sources[path][:mutant["span"]["start"]["line"] - 1])
     span = function["span"]
     head = []
     for line in sources[path][span["start"]["line"] - 1:span["end"]["line"]]:
@@ -59,6 +65,16 @@ def proved(mutant, sources):
     return any("verus_spec" in line for line in head) and not any(
         "external" in line for line in head
     )
+
+
+def verified_item(above):
+    """Whether `verus_verify` is among the attributes over an item, `above` its lines before."""
+    for line in reversed(above):
+        if not re.match(r"\s*(#\[|///)", line):
+            return False
+        if "verus_verify" in line:
+            return True
+    return False
 
 
 def share():
@@ -148,11 +164,35 @@ def check(count, seed):
     return 1 if outcomes.get("missed") else 0
 
 
+def judge():
+    """Fails on a mutant of the tests' share the tests did not catch, or on a run with none."""
+    outcomes = json.loads((ROOT / "mutants.out" / "outcomes.json").read_text())["outcomes"]
+    proofs = {mutant["name"] for mutant in share()[1]}
+    failed = sum(not judged(outcome, proofs) for outcome in outcomes)
+    return 1 if failed or not outcomes else 0
+
+
+def judged(outcome, proofs):
+    """Whether `outcome` passes: the tests caught its mutant, or the proofs are to."""
+    mutant, summary = outcome["scenario"], outcome["summary"]
+    if mutant == "Baseline":
+        if summary != "Success":
+            print(f"the tests fail unmutated: {summary}")
+        return summary == "Success"
+    if summary in ("CaughtMutant", "Unviable", "Success"):
+        return True
+    name = mutant["Mutant"]["name"]
+    print(f"{'for the proofs: ' if name in proofs else ''}{summary:12} {name}")
+    return name in proofs
+
+
 def main(args):
     """Runs the command `args` names."""
     if args[:1] == ["split"]:
         split()
         return 0
+    if args == ["judge"]:
+        return judge()
     if len(args) == 3 and args[0] == "proved":
         return check(int(args[1]), args[2])
     print(__doc__, file=sys.stderr)

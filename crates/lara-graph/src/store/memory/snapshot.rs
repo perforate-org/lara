@@ -138,3 +138,18 @@ fn sync_directory(path: &Path) -> io::Result<()> {
 fn sync_directory(_: &Path) -> io::Result<()> {
     Ok(())
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// A file named without a directory is in the current one; a missing directory is an error.
+    #[test]
+    fn the_directory_synced_is_the_file_s_own() {
+        assert!(sync_directory(Path::new("graph.lara")).is_ok());
+        assert!(sync_directory(Path::new("/")).is_ok());
+        assert!(sync_directory(&std::env::temp_dir().join("graph.lara")).is_ok());
+        let missing = std::env::temp_dir().join(format!("lara-missing-{}", std::process::id()));
+        assert!(sync_directory(&missing.join("graph.lara")).is_err());
+    }
+}

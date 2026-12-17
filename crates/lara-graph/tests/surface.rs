@@ -5,7 +5,11 @@
     reason = "a test stops at the first thing it did not expect"
 )]
 
-use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId};
+use core::hash::{Hash, Hasher};
+use lara_graph::low_level::LowLevel;
+use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, Property};
+use proptest::prelude::*;
+use std::hash::DefaultHasher;
 
 const ROAD: EdgeLabel = EdgeLabel::new(1);
 const RAIL: EdgeLabel = EdgeLabel::new(2);
@@ -153,8 +157,8 @@ fn a_value_is_read_as_the_type_it_was_written_as() {
     );
 }
 
-const AGE: lara_graph::Property<i32> = lara_graph::Property::new(9);
-const AGE_AS_U64: lara_graph::Property<u64> = lara_graph::Property::new(9);
+const AGE: Property<i32> = Property::new(9);
+const AGE_AS_U64: Property<u64> = Property::new(9);
 
 #[test]
 fn a_property_is_read_as_the_type_it_was_written_as() {
@@ -168,4 +172,53 @@ fn a_property_is_read_as_the_type_it_was_written_as() {
         graph.set_property(n(2), AGE_AS_U64, 1),
         Err(Error::WrongWidth)
     );
+}
+
+#[test]
+fn neighbors_walk_each_once_and_say_how_many_are_left() {
+    let graph = small();
+    let mut walk = graph
+        .neighbors_directed(n(0), ROAD, Direction::Outgoing)
+        .into_iter();
+    assert_eq!(walk.size_hint(), (3, Some(3)));
+    assert!(walk.next().is_some());
+    assert_eq!(walk.len(), 2);
+    // Bounded, so that a walk that never ends fails instead of hanging.
+    assert_eq!(walk.by_ref().take(3).count(), 2);
+    assert_eq!((walk.next(), walk.len()), (None, 0));
+}
+
+#[test]
+fn the_edges_of_a_label_show_which_label() {
+    let graph = small();
+    let mut labels = Vec::new();
+    LowLevel::new(&graph).label_edges(n(0), Direction::Outgoing, &mut labels);
+    let shown: Vec<String> = labels.iter().map(|edges| format!("{edges:?}")).collect();
+    assert_eq!(shown, ["LabelEdges { label: Label(1), .. }"]);
+}
+
+/// A hash of `x`.
+fn hashed(x: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    x.hash(&mut hasher);
+    hasher.finish()
+}
+
+proptest! {
+    /// A label and a property are their number: they compare, hash and show as it.
+    #[test]
+    fn a_label_and_a_property_are_their_number(a in any::<u16>(), b in any::<u16>()) {
+        let (x, y) = (EdgeLabel::<u32>::new(a), EdgeLabel::<u32>::new(b));
+        prop_assert!(x == EdgeLabel::new(a));
+        prop_assert_eq!(x == y, a == b);
+        prop_assert_eq!(x.partial_cmp(&y), Some(a.cmp(&b)));
+        prop_assert_eq!(hashed(x) == hashed(y), hashed(a) == hashed(b));
+        prop_assert_eq!(format!("{x:?}"), format!("EdgeLabel({a})"));
+        let (p, q) = (Property::<u32>::new(a), Property::<u32>::new(b));
+        prop_assert!(p == Property::new(a));
+        prop_assert_eq!(p == q, a == b);
+        prop_assert_eq!(p.partial_cmp(&q), Some(a.cmp(&b)));
+        prop_assert_eq!(hashed(p) == hashed(q), hashed(a) == hashed(b));
+        prop_assert_eq!(format!("{p:?}"), format!("Property({a})"));
+    }
 }

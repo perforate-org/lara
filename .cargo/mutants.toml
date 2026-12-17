@@ -3,6 +3,9 @@
 test_tool = "nextest"
 profile = "release"
 additional_cargo_args = ["--all-features"]
+# A mutant that makes one test fail fast and another hang is caught at the first failure, not
+# timed out on the hang.
+additional_cargo_test_args = ["--max-fail=1:immediate"]
 # The examples and benches are not the library.
 exclude_globs = ["examples/**", "benches/**"]
 # Mutants that change no behaviour a test can see: `Visited` only sizes its words ahead, and
@@ -18,4 +21,30 @@ exclude_re = [
     # a larger buffer than it needs, or takes the general path for one it could read whole.
     "bucket/shrink\\.rs:.*replace Bucket::loose -> bool with true",
     "record/packed/splice\\.rs:216:.*replace \\+ with \\* in splice$",
+    # The same: a hint to fetch memory early, and a list of two heads laid in the record once a
+    # bucket moves its edges out (`Bucket::edges_at`), so that one read finds either.
+    "bucket\\.rs:.*replace Bucket::hint with \\(\\)$",
+    "bucket\\.rs:.* in Bucket::hint$",
+    "bucket\\.rs:.*replace Bucket::edges_at -> Option<u64> with",
+    "store/slabs/walk\\.rs:.*replace < with == in Slabs::owe$",
+    # Kani's harnesses, which the Kani job runs.
+    "replace proofs::\\w+ with \\(\\)$",
+    # Mutants that change nothing: opening checked sorts the rows of each side in an order only
+    # its own rows need agree on, and rows reach it listed alike from either side but for their
+    # ends; `Value for ()` has one value; a walk past `get`'s entry is in bounds anyway;
+    # `drop_bare` looks again whether the bucket is empty; and the bound on the nodes below the
+    # roots' is past what a test can make (2^32 nodes).
+    "nodes/sides/rows\\.rs:(209|212):.*replace < with (<=|>) in Row::ahead$",
+    "nodes/sides/rows\\.rs:(214|215|217|218|220):.* in Row::ahead$",
+    "valued\\.rs:.*replace <impl Value for \\(\\)>::to_bytes -> Self::Bytes with Default::default\\(\\)$",
+    "neighbors\\.rs:.*replace < with <= in <impl Iterator for IntoIter>::next$",
+    "remove/shrink\\.rs:.*(replace == with != in Left::kept|replace Left::is_empty -> bool with true)$",
+    "store/open\\.rs:75:.*replace > with (>=|==) in check_fields$",
+    # No 64-bit target holds more bytes than a u64 counts; and a heap memory holds whole pages
+    # (`from_bytes` refuses others), so a grow has none past them to cut, which the proofs, not
+    # assuming it, still have it do.
+    "store/memory\\.rs:293:.*replace / with % in <impl Memory for HeapMemory>::size$",
+    "store/memory\\.rs:320:.*replace - with \\+ in <impl Memory for HeapMemory>::grow$",
+    # Windows only: the Linux runs do not build them (`in_parts` is tested on its own).
+    "memory/file\\.rs:(162|172):.*replace (read_at|write_at) -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
 ]

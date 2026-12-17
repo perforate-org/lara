@@ -6,8 +6,12 @@
     reason = "sampling each type from the same numbers"
 )]
 
+use super::Spelled;
 use super::numbers::*;
 use alloc::vec::Vec;
+use core::cmp::Ordering;
+use core::fmt::Debug;
+use proptest::prelude::*;
 
 /// Numbers from a xorshift, with the edges of the range.
 fn numbers() -> impl Iterator<Item = u128> {
@@ -104,5 +108,48 @@ fn floats_sort_as_total_cmp_orders_them() {
             f32_sortable(c.to_bits()).cmp(&f32_sortable(d.to_bits()))
         );
         assert_eq!(f32_of_sortable(&f32_sortable(c.to_bits())), c.to_bits());
+    }
+}
+
+/// Each spelling of `a` reads back as `a`, and the sortable bytes of `a` and `b` compare as
+/// `order` says they do.
+fn laws<T: Spelled + Copy + PartialEq + Debug>(a: T, b: T, order: fn(&T, &T) -> Ordering)
+where
+    T::Bytes: Ord + Debug,
+{
+    assert_eq!(T::of_spelled(&a.spelled()), a);
+    assert_eq!(T::of_sortable(&a.sortable()), a);
+    assert_eq!(a.sortable().cmp(&b.sortable()), order(&a, &b));
+}
+
+proptest! {
+    #[test]
+    fn every_type_spells_back_and_sorts(
+        a in any::<u128>(), b in any::<u128>(), t in any::<bool>(), u in any::<bool>(),
+    ) {
+        laws(t, u, bool::cmp);
+        laws(a as u8, b as u8, u8::cmp);
+        laws(a as u16, b as u16, u16::cmp);
+        laws(a as u32, b as u32, u32::cmp);
+        laws(a as u64, b as u64, u64::cmp);
+        laws(a, b, u128::cmp);
+        laws(a as i8, b as i8, i8::cmp);
+        laws(a as i16, b as i16, i16::cmp);
+        laws(a as i32, b as i32, i32::cmp);
+        laws(a as i64, b as i64, i64::cmp);
+        laws(a as i128, b as i128, i128::cmp);
+    }
+
+    /// Compared bit for bit, so that a NaN reads back as itself.
+    #[test]
+    fn floats_spell_back_bit_for_bit_and_sort_by_total_cmp(a in any::<u64>(), b in any::<u64>()) {
+        let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+        prop_assert_eq!(f64::of_spelled(&x.spelled()).to_bits(), a);
+        prop_assert_eq!(f64::of_sortable(&x.sortable()).to_bits(), a);
+        prop_assert_eq!(x.sortable().cmp(&y.sortable()), x.total_cmp(&y));
+        let (c, d) = (f32::from_bits(a as u32), f32::from_bits(b as u32));
+        prop_assert_eq!(f32::of_spelled(&c.spelled()).to_bits(), a as u32);
+        prop_assert_eq!(f32::of_sortable(&c.sortable()).to_bits(), a as u32);
+        prop_assert_eq!(c.sortable().cmp(&d.sortable()), c.total_cmp(&d));
     }
 }

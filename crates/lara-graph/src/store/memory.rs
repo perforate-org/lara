@@ -402,3 +402,38 @@ impl<M: ic_stable_structures::Memory> Memory for M {
         ic_stable_structures::Memory::write(self, offset, buf);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// A heap memory grows by whole pages of zeros and holds what was written where it was.
+        #[test]
+        fn grows_by_whole_pages_and_holds_what_was_written(
+            grows in proptest::collection::vec(0_u64..3, 1..5),
+            writes in proptest::collection::vec((any::<u16>(), any::<u8>()), 0..20),
+        ) {
+            let mut memory = HeapMemory::default();
+            let mut pages = 0;
+            for grow in grows {
+                prop_assert_eq!(memory.grow(grow).unwrap(), pages);
+                pages += grow;
+                prop_assert_eq!(memory.size(), pages);
+                prop_assert_eq!(u64::try_from(memory.as_bytes().len()).unwrap(), pages * PAGE_SIZE);
+            }
+            let mut model = vec![0_u8; usize::try_from(pages * PAGE_SIZE).unwrap()];
+            for (at, byte) in writes {
+                let at = u64::from(at) * 3;
+                memory.write(at, &[byte; 3]);
+                if let Some(held) = model.get_mut(usize::try_from(at).unwrap()..).and_then(|m| m.get_mut(..3)) {
+                    held.fill(byte);
+                }
+            }
+            prop_assert_eq!(memory.as_bytes(), model.as_slice());
+            prop_assert_eq!(memory.slice(0, model.len()), Some(model.as_slice()));
+            prop_assert_eq!(memory.slice(1, model.len()), None);
+        }
+    }
+}

@@ -17,3 +17,7 @@ paper/*.pdf
 
 # The pinned Verus stack (scripts/setup-verus-stack.sh)
 .tools/
+
+# cargo-mutants output (`just mutants`)
+mutants.out/
+mutants.out.old/

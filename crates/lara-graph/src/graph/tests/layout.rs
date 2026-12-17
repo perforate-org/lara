@@ -154,6 +154,34 @@ fn every_graph_it_writes_opens_checked() {
     assert!(Graph::open_checked(Graph::new().into_memory()).is_ok());
 }
 
+/// Opening checked sorts the edges seen from each end alike and compares them, so edges that differ
+/// in one part only (the label, the width of the value, or the value) must sort the same way
+/// whichever end lists them first.
+#[test]
+fn edges_alike_but_for_one_part_open_checked() {
+    let mut g = graph();
+    g.declare_width(label(3), Width::new(8).unwrap()).unwrap();
+    let ends = 6_u32;
+    for _ in 0..ends {
+        g.add_node().unwrap();
+    }
+    let values: [&[u8]; 2] = [&[2; 8], &[1; 8]];
+    for l in [3_u16, 1, 2, 0] {
+        for v in (0..ends).rev() {
+            for u in 0..ends {
+                for value in values {
+                    let width = usize::from(g.width(label(l)).bytes());
+                    let value = value.get(..width).unwrap_or_default();
+                    g.add_edge_with(node(u), label(l), node(v), value).unwrap();
+                }
+            }
+        }
+    }
+    let edges = g.edge_count_inner();
+    let g = Graph::open_checked(g.into_memory()).unwrap();
+    assert_eq!(g.edge_count_inner(), edges);
+}
+
 #[test]
 fn a_graph_built_in_bulk_opens_checked() {
     let mut g = Graph::new();

@@ -121,13 +121,11 @@ fn roots(fields: &Fields, count: u64, minted: u64) -> Result<[u64; ROOTS_LEN], O
     Ok(roots)
 }
 
-/// Refuses `bytes` when the header's fields contradict each other or the memory's size.
+/// Refuses `bytes`, a page or more, when the header's fields contradict each other or the
+/// memory's size.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 pub(super) fn check<M: Memory>(bytes: &Bytes<M>) -> Result<(), OpenError> {
     let len = bytes.len();
-    if len < PAGE {
-        return Err(OpenError::NotAGraph);
-    }
     let mut raw = [0; 8 * FIELDS_LEN];
     bytes.peek(8, &mut raw);
     let mut fields: Fields = [0; FIELDS_LEN];
@@ -204,6 +202,85 @@ fn check_lists<M: Memory>(bytes: &Bytes<M>, checked: &Checked) -> Result<(), Ope
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINTED: u64 = 40;
+
+    /// The fields of a store of `MINTED` pages with no node and nothing freed, which
+    /// [`check_fields`] accepts.
+    fn empty() -> Fields {
+        let mut fields = [0; FIELDS_LEN];
+        fields[0] = MINTED;
+        fields
+    }
+
+    fn with(changes: &[(u64, u64)]) -> Result<Checked, OpenError> {
+        let mut fields = empty();
+        for &(f, value) in changes {
+            fields[usize::try_from(f).unwrap()] = value;
+        }
+        check_fields(&fields, MINTED * PAGE)
+    }
+
+    fn refused(changes: &[(u64, u64)]) -> bool {
+        matches!(with(changes), Err(OpenError::Corrupt))
+    }
+
+    #[test]
+    fn the_free_list_lies_below_the_pages_made() {
+        assert!(with(&[]).is_ok());
+        assert!(
+            with(&[
+                (field::FREE_COUNT, MINTED - 1),
+                (field::FREE_HEAD, MINTED - 1)
+            ])
+            .is_ok()
+        );
+        assert!(refused(&[(field::FREE_COUNT, MINTED)]));
+        assert!(refused(&[(field::FREE_HEAD, MINTED)]));
+        assert!(check_fields(&empty(), MINTED * PAGE - 1).is_err());
+    }
+
+    #[test]
+    fn each_slab_class_keeps_its_offsets_in_the_pages_made() {
+        for class in [1, u64::from(SLAB_CLASSES) - 1] {
+            for f in [field::SLAB_HEADS, field::SLAB_BUMPS, field::SLAB_PAGES] {
+                assert!(with(&[(f + class, PAGE)]).is_ok());
+                assert!(refused(&[(f + class, 8)]), "field {f} of class {class}");
+                assert!(refused(&[(f + class, MINTED * PAGE)]));
+            }
+            assert!(refused(&[(field::SLAB_PAGES + class, PAGE + 16)]));
+            assert!(with(&[(field::SLAB_HEADS + class, PAGE + 16)]).is_ok());
+        }
+    }
+
+    #[test]
+    fn as_many_root_pages_as_there_are_roots_are_read() {
+        let per_root = PER_PAGE * FANOUT * ROOT_FANOUT;
+        let roots: vec::Vec<(u64, u64)> =
+            (0..ROOTS).map(|r| (field::NODE_ROOTS + r, 1 + r)).collect();
+        let full = [&roots[..], &[(field::NODES, ROOTS * per_root)]].concat();
+        let checked = with(&full).unwrap();
+        assert_eq!(checked.root_pages, ROOTS);
+        let past = [&roots[..], &[(field::NODES, ROOTS * per_root + 1)]].concat();
+        assert!(refused(&past));
+        assert!(refused(&[(field::NODES, 1)]), "a node needs a root page");
+        assert!(with(&[(field::NODES, 1), (field::NODE_ROOTS, 1)]).is_ok());
+        assert!(refused(&[(field::NODES, MAX_NODES + 1)]));
+    }
+
+    #[test]
+    fn counts_that_cannot_hold_are_refused() {
+        assert!(refused(&[(field::DELETING, 1)]));
+        assert!(refused(&[(field::LOOPS, 1)]));
+        assert!(with(&[(field::LOOPS, 1), (field::ENDS, 1)]).is_ok());
+        assert!(with(&[(field::DELETING, 1), (field::STALE, 1)]).is_ok());
+        assert!(refused(&[(field::STALE, 2)]));
+    }
 }
 
 #[cfg(kani)]
