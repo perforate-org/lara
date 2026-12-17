@@ -136,6 +136,9 @@ the others.
   checks every structure, that no two share a byte, that each edge is held at both of its ends,
   and that the label index and the header's counts agree with the nodes. It reads the whole
   graph, about 0.3 to 0.8 µs per edge natively;
+- `Graph::open_checked` opens every memory that `Graph::into_memory` gave back, as long as nothing
+  changed it since: the check never refuses a graph this crate wrote (fewer than `usize::MAX`
+  nodes, which a 64-bit target always has);
 - values are encoded as bytes that sort in the same order as the values (integers, floats in
   `total_cmp` order, `bool`).
 
