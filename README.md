@@ -156,7 +156,9 @@ Not proved, by design:
   `Graph::open_checked`, which checks them through; `Graph::load`, `Graph::read_from` and
   `Graph::open_file` do so, since a file may have been damaged.
 - Thin layers over the proved operations: the typed values and properties, the petgraph views,
-  read buffers and error messages. Types and tests cover them.
+  read buffers and error messages. Types and tests cover them. They reach the proved operations
+  as any caller does: each operation they call asks only for the graph's invariant, which every
+  proved operation keeps, so they cannot lead one to break it.
 
 ## Limits
 

@@ -940,11 +940,11 @@ impl<M: Memory> Graph<M> {
     ///
     /// # Errors
     ///
-    /// [`Error::UnknownNode`] when `v` is not a node, and [`Self::column_typed`]'s.
+    /// [`Error::UnknownNode`] when `v` is not a node, [`Error::WrongWidth`] when `out` is not
+    /// `shape.0` bytes long, and [`Self::column_typed`]'s.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
-            old(out)@.len() == shape.0,
         ensures
             r == Ok::<bool, Error>(true) ==> {
                 &&& Some(final(out)@) == self.value_of(v, column)
@@ -961,6 +961,10 @@ impl<M: Memory> Graph<M> {
         out: &mut [u8],
     ) -> Result<bool, Error> {
         self.known(v)?;
+        // The caller sizes `out` from a type of its own, which no proof covers.
+        if out.len() != usize::from(shape.0) {
+            return Err(Error::WrongWidth);
+        }
         if self.column_typed(column, shape)?.is_some() {
             #[cfg(verus_keep_ghost)]
             proof! {

@@ -8,7 +8,6 @@
     reason = "Verus proves each cast keeps the number: the types differ per instance, and `try_from` has no specification"
 )]
 
-#[cfg(not(verus_keep_ghost))]
 use super::Spelled;
 #[cfg(verus_keep_ghost)]
 use super::{be, key32, key64, le, lemma_bound, lemma_widths, room};
@@ -210,7 +209,6 @@ float! {
 /// Implements [`Spelled`] for a number type with its proved spellings.
 macro_rules! spelled {
     ($($t:ty: $le:ident, $of_le:ident, $be:ident, $of_be:ident;)*) => {$(
-        #[cfg(not(verus_keep_ghost))]
         impl Spelled for $t {
             type Bytes = [u8; core::mem::size_of::<$t>()];
 
@@ -250,7 +248,6 @@ spelled! {
 /// bytes, sorted by the proved keys, which order the floats as `total_cmp` does.
 macro_rules! spelled_float {
     ($($t:ty: $le:ident, $of_le:ident, $sortable:ident, $of_sortable:ident;)*) => {$(
-        #[cfg(not(verus_keep_ghost))]
         impl Spelled for $t {
             type Bytes = [u8; core::mem::size_of::<$t>()];
 

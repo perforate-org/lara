@@ -312,3 +312,57 @@ fn a_node_being_deleted_keeps_values_until_it_is_deleted() {
         Err(Error::Deleted)
     );
 }
+
+/// A value whose bytes change length each time they are made: no sound type does that, but
+/// nothing in the [`Value`](lara_graph::Value) trait stops a caller's.
+#[derive(Debug, PartialEq)]
+struct Shifting(u32);
+
+/// [`Shifting`]'s bytes: four long, then eight, by turns.
+struct Shifty(Vec<u8>);
+
+static MADE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+impl Default for Shifty {
+    fn default() -> Self {
+        let made = MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        Self(vec![0; if made.is_multiple_of(2) { 4 } else { 8 }])
+    }
+}
+
+impl AsRef<[u8]> for Shifty {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsMut<[u8]> for Shifty {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.0
+    }
+}
+
+impl lara_graph::Value for Shifting {
+    type Bytes = Shifty;
+
+    fn to_bytes(&self) -> Self::Bytes {
+        Shifty(self.0.to_be_bytes().to_vec())
+    }
+
+    fn from_bytes(bytes: &Self::Bytes) -> Self {
+        Self(bytes.0.iter().fold(0, |n, b| n << 8 | u32::from(*b)))
+    }
+}
+
+/// Reading a property into bytes of another width than the property's is refused, not trusted:
+/// the width comes from the caller's type, which no proof covers.
+#[test]
+fn bytes_that_change_width_are_refused() {
+    let (mut graph, nodes) = graph_of(1);
+    let shifting: Property<Shifting> = Property::new(9);
+    for _ in 0..4 {
+        let _ = graph.set_property(nodes[0], shifting, Shifting(7));
+        let read = graph.property(nodes[0], shifting);
+        assert!(matches!(read, Ok(_) | Err(Error::WrongWidth)), "{read:?}");
+    }
+}
