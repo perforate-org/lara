@@ -44,8 +44,13 @@ use vstd::resource::Loc;
 use super::span::{Span, lemma_written_inside, lemma_written_outside, take};
 
 mod check;
+#[cfg(verus_keep_ghost)]
+pub(super) use check::{left, lemma_left_kept, unit};
 mod counts;
 mod fronts;
+mod gather;
+#[cfg(verus_keep_ghost)]
+pub(super) use gather::lemma_same_fields;
 mod tally;
 mod unlink;
 mod walk;
@@ -622,6 +627,7 @@ impl Slabs {
         &&& pages.wf(header, bytes)
         &&& header.wf()
         &&& header.id() == header_before.id()
+        &&& header.named() == header_before.named()
         &&& forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] header.value(f) == header_before.value(f)
         &&& pages.spare() + 1 >= pages_before.spare()
     }
@@ -705,6 +711,45 @@ impl Slabs {
         &&& self.counts.wf()
         &&& tallied(self.counted(), self.seen@, self.counts, self.fronts)
         &&& self.walk_wf()
+    }
+
+    /// What the slabs read: every class's free list and where it carves, and every class's
+    /// pages with front bytes.
+    pub(crate) closed spec fn model(&self) -> (Seq<Seq<u64>>, Seq<u64>, Seq<Seq<u64>>) {
+        (self.lists@, self.bumps@, self.fronts.lists())
+    }
+
+    /// Whether unit `u` lies in what the slabs hold: a free extent, the rest of a page a class
+    /// carves, or a page's front bytes.
+    pub(crate) closed spec fn holds_unit(&self, u: int) -> bool {
+        ||| exists|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(self.lists@, self.bumps@, c, u)
+        ||| self.fronts.covers(u)
+    }
+
+    /// A unit lies in what the slabs hold exactly when it lies in what their model names.
+    pub(crate) proof fn lemma_holds_unit(&self, u: int)
+        ensures
+            self.holds_unit(u) == unit(self.model(), u),
+    {
+        self.fronts.lemma_covers(u);
+        let m = self.model();
+        assert(m.0 == self.lists@ && m.1 == self.bumps@ && m.2 == self.fronts.lists());
+        if exists|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(self.lists@, self.bumps@, c, u) {
+            let c = choose|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(self.lists@, self.bumps@, c, u);
+            assert(check::region(m.0, m.1, c, u));
+        }
+        if exists|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(m.0, m.1, c, u) {
+            let c = choose|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(m.0, m.1, c, u);
+            assert(check::region(self.lists@, self.bumps@, c, u));
+        }
+        if self.fronts.covers(u) {
+            let k = choose|k: int| 0 <= k < SLAB_CLASSES && #[trigger] fronts::covered(self.fronts.lists()[k], k, u);
+            assert(fronts::covered(m.2[k], k, u));
+        }
+        if exists|d: int| 0 <= d < SLAB_CLASSES && #[trigger] fronts::covered(m.2[d], d, u) {
+            let d = choose|d: int| 0 <= d < SLAB_CLASSES && #[trigger] fronts::covered(m.2[d], d, u);
+            assert(fronts::covered(self.fronts.lists()[d], d, u));
+        }
     }
 
     /// The part of each class's free list that the counts count: its first extents, as many as
@@ -1454,6 +1499,7 @@ impl Slabs {
             final(self).wf(final(header)),
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
+            final(header).named() == old(header).named(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() + 1 == old(pages).spare(),
             final(self).bumps[class.id()] != 0,
@@ -1613,6 +1659,7 @@ impl Slabs {
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
             final(header).id() == old(header).id(),
+            final(header).named() == old(header).named(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() >= old(pages).spare(),
     ))]

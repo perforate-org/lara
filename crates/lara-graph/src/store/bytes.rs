@@ -31,7 +31,7 @@ use vstd::resource::Loc;
 use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, bytes_of, changes, range, written};
+use super::span::{Span, agrees, bytes_of, changes, range, written};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{u32_bytes, u32_of, u64_bytes, u64_of};
 
@@ -304,6 +304,14 @@ impl<M: Memory> Bytes<M> {
         view(&self.memory)
     }
 
+    /// The memory holds as many bytes as it is long.
+    pub(crate) proof fn lemma_contents(&self)
+        ensures
+            self.contents().len() == self.backed(),
+            self.wf() ==> self.backed() <= u64::MAX,
+    {
+    }
+
     /// Well formed, and the memory of authority `id`.
     pub(crate) open spec fn serves(&self, id: Loc) -> bool {
         self.wf() && self.id() == id
@@ -345,7 +353,7 @@ impl<M: Memory> Bytes<M> {
     }
 
     /// A span of this memory covering `[offset, offset + len)` holds the memory's bytes there.
-    proof fn lemma_holds(tracked &self, tracked span: &Span, offset: int, len: int)
+    pub(crate) proof fn lemma_holds(tracked &self, tracked span: &Span, offset: int, len: int)
         requires
             self.wf(),
             span.id() == self.id(),
@@ -353,7 +361,7 @@ impl<M: Memory> Bytes<M> {
             len > 0,
         ensures
             offset + len <= self.backed(),
-            span.at(offset, len) == view(&self.memory).subrange(offset, offset + len),
+            span.at(offset, len) == self.contents().subrange(offset, offset + len),
     {
         span.agree(self.auth.borrow());
         let v = view(&self.memory);
@@ -402,6 +410,21 @@ impl<M: Memory> Bytes<M> {
             assert(self.auth@@.contains_key((offset + i) as nat));
         }
         assert(bytes_of(region@, offset as nat, len as nat) =~= v.subrange(offset, offset + len));
+    }
+
+    /// A region of this memory holds the memory's bytes.
+    pub(crate) proof fn lemma_agrees(tracked &self, tracked region: &GhostSubmap<nat, u8>)
+        requires
+            self.wf(),
+            region.id() == self.id(),
+        ensures
+            agrees(region@, self.contents()),
+    {
+        region.agree(self.auth.borrow());
+        assert forall|a: nat| #[trigger] region@.dom().contains(a) implies a < self.contents().len()
+            && self.contents()[a as int] == region@[a] by {
+            assert(self.auth@@.contains_key(a));
+        }
     }
 }
 

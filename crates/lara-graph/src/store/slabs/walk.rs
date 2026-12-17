@@ -107,6 +107,7 @@ impl Slabs {
         &&& pages.wf(header, bytes)
         &&& header.wf()
         &&& header.id() == before.1.id()
+        &&& header.named() == before.1.named()
         &&& forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] header.value(f) == before.1.value(f)
         &&& pages.spare() >= before.0.spare()
     }
@@ -561,6 +562,9 @@ impl Slabs {
             old(self).done@ == Seq::new(SLAB_CLASSES as nat, |_c: int| 0int),
         ensures
             final(self).wf(header),
+            final(self).lists == old(self).lists,
+            final(self).bumps == old(self).bumps,
+            final(self).fronts == old(self).fronts,
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),

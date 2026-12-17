@@ -32,9 +32,11 @@ use vstd::prelude::*;
 use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, lemma_written_inside, take};
+use super::span::{Span, agrees, gather_all, lemma_written_inside, range, reach, take};
 #[cfg(verus_keep_ghost)]
 use vstd::modes::tracked_swap;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::map::GhostSubmap;
 
 /// Store pages per page of the memory.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -160,6 +162,95 @@ impl PageId {
 /// The page that follows the `i`-th of free list `list`, or 0 after the last.
 pub(crate) open spec fn next_of(list: Seq<u32>, i: int) -> u32 {
     if i + 1 < list.len() { list[i + 1] } else { 0 }
+}
+
+/// `list` is a free list a store left in `contents` with `minted` pages minted: distinct pages,
+/// each minted and not the header, each naming the next in its first bytes.
+pub(crate) open spec fn lies(list: Seq<u32>, minted: nat, contents: Seq<u8>) -> bool {
+    &&& list.no_duplicates()
+    &&& forall|i: int| 0 <= i < list.len() ==> {
+        let p = #[trigger] list[i];
+        &&& 0 < p < minted
+        &&& u32_of(contents.subrange(p * PAGE, p * PAGE + 4)) == next_of(list, i)
+    }
+}
+
+/// No unit of the pages in `list` is taken in `claims`.
+pub(crate) open spec fn spared(claims: Claims, list: Seq<u32>) -> bool {
+    forall|u: int| 0 <= u < claims.len() / 16 && list.contains((u / 256) as u32) ==> !#[trigger] claims.taken(u)
+}
+
+/// What [`Pages::check`] needs to read the pages a store left: the header's page fields as it
+/// wrote them, with `list` its free list, and none of the pages past those minted or on the
+/// list taken.
+pub(crate) open spec fn left(header: &Header, contents: Seq<u8>, claims: Claims, list: Seq<u32>) -> bool {
+    let minted = header.value(field::MINTED as int);
+    &&& 1 <= minted
+    &&& minted * PAGE <= contents.len() <= MAX_PAGES * PAGE
+    &&& header.value(field::FREE_COUNT as int) == list.len()
+    &&& header.value(field::FREE_HEAD as int) == (if list.len() > 0 { list[0] } else { 0 })
+    &&& lies(list, minted as nat, contents)
+    &&& spared(claims, list)
+    &&& forall|u: int| minted * 256 <= u < claims.len() / 16 ==> !#[trigger] claims.taken(u)
+}
+
+/// Unit `u` lies in a page that the allocator left with free list `list` and `minted` pages
+/// minted holds: one not yet minted, or one on the list.
+pub(crate) open spec fn unit(list: Seq<u32>, minted: nat, u: int) -> bool {
+    u / 256 >= minted || list.contains((u / 256) as u32)
+}
+
+/// Units below those of page `minted` lie in pages below it.
+proof fn lemma_page_of(u: int, minted: nat)
+    requires
+        u >= 0,
+    ensures
+        (minted * PAGE) / 16 == minted * 256,
+        u / 256 < minted <==> u < minted * 256,
+{
+    assert((minted * PAGE) / 16 == minted * 256) by (nonlinear_arith);
+    assert(u / 256 < minted <==> u < minted * 256) by (nonlinear_arith) requires u >= 0;
+}
+
+/// The pages past those minted are whole untaken units of the memory, when none of their units
+/// is taken.
+proof fn lemma_fresh_fits(claims: Claims, minted: nat, backed: nat)
+    requires
+        minted < backed,
+        claims.len() == backed * PAGE,
+        backed * PAGE <= u64::MAX,
+        forall|u: int| minted * 256 <= u < claims.len() / 16 ==> !#[trigger] claims.taken(u),
+    ensures
+        claims.fits(minted * PAGE, (backed - minted) * PAGE),
+{
+    assert(claims.len() / 16 == backed * 256 && (minted * PAGE) / 16 == minted * 256
+        && (minted * PAGE + (backed - minted) * PAGE) / 16 == backed * 256) by (nonlinear_arith)
+        requires claims.len() == backed * 4096, minted < backed;
+    assert((minted * PAGE) % 16 == 0 && ((backed - minted) * PAGE) % 16 == 0
+        && minted * PAGE + (backed - minted) * PAGE == backed * PAGE) by (nonlinear_arith)
+        requires minted < backed;
+}
+
+/// Taking the pages past those minted leaves the minted pages of `list` untaken.
+proof fn lemma_still_spared(start: Claims, claims: Claims, list: Seq<u32>, minted: nat)
+    requires
+        spared(start, list),
+        claims.len() == start.len(),
+        start.len() <= MAX_PAGES * PAGE,
+        forall|i: int| 0 <= i < list.len() ==> #[trigger] list[i] < minted,
+        forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) ==> start.taken(u) || u >= minted * 256,
+    ensures
+        spared(claims, list),
+{
+    assert forall|u: int| 0 <= u < claims.len() / 16 && list.contains((u / 256) as u32)
+        implies !#[trigger] claims.taken(u) by {
+        let j = choose|j: int| 0 <= j < list.len() && list[j] == (u / 256) as u32;
+        assert(u / 256 <= u32::MAX) by (nonlinear_arith)
+            requires 0 <= u < claims.len() / 16, claims.len() <= 0xFFFF_FFFF * 4096;
+        assert(list[j] < minted);
+        lemma_page_of(u, minted);
+        assert(!start.taken(u));
+    }
 }
 
 /// The page a free page's first bytes name.
@@ -292,6 +383,88 @@ impl Pages {
         }
     }
 
+    /// Gives every token of the allocator to `into`, which held none of their bytes: the free
+    /// pages and those not yet minted. Any memory holding what `into` then holds holds the free
+    /// list as the allocator left it.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn gather(tracked self, header: &Header, backed: nat, tracked into: &mut GhostSubmap<nat, u8>)
+        requires
+            self.inner_wf(header, backed),
+            old(into).id() == header.id(),
+        ensures
+            final(into).id() == old(into).id(),
+            forall|a: nat| #[trigger] old(into)@.dom().contains(a)
+                ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
+            forall|u: int| 0 <= u < backed / 16 && #[trigger] unit(self.free_list(), header.value(field::MINTED as int) as nat, u)
+                ==> final(into)@.dom().contains((16 * u) as nat) && !old(into)@.dom().contains((16 * u) as nat),
+            forall|contents: Seq<u8>| contents.len() == backed && agrees(final(into)@, contents)
+                ==> #[trigger] lies(self.free_list(), header.value(field::MINTED as int) as nat, contents),
+            1 <= header.value(field::MINTED as int),
+            header.value(field::MINTED as int) * PAGE <= backed <= MAX_PAGES * PAGE,
+            backed % (PAGE as nat) == 0,
+            header.value(field::FREE_COUNT as int) == self.free_list().len(),
+            header.value(field::FREE_HEAD as int) == (if self.free_list().len() > 0 { self.free_list()[0] } else { 0 }),
+    {
+        assert(backed % (PAGE as nat) == 0) by (nonlinear_arith) requires backed == self.backed * 4096;
+        assert(self.minted * PAGE <= backed <= MAX_PAGES * PAGE) by (nonlinear_arith)
+            requires backed == self.backed * 4096, self.minted <= self.backed <= MAX_PAGES;
+        let ghost (list, minted, top) = (self.list@, self.minted as nat, self.backed as nat);
+        let ghost (free, span) = (self.free@, self.fresh@);
+        let ghost first = into@;
+        let tracked Pages { free: map, fresh, .. } = self;
+        let tracked map = map.get();
+        let tracked fresh = fresh.get();
+        assert forall|i: int| 0 <= i < list.len() implies #[trigger] map.contains_key(list[i]) && map[list[i]].id() == into.id() by {
+            assert(list.contains(list[i]));
+        }
+        gather_all(map, list, into);
+        let ghost mid = into@;
+        fresh.gather(into);
+        assert forall|i: int| 0 <= i < list.len() implies #[trigger] reach(free, list[i]) == range((list[i] * PAGE) as nat, PAGE as nat) by {}
+        assert forall|u: int| 0 <= u < backed / 16 && #[trigger] unit(list, minted, u)
+            implies into@.dom().contains((16 * u) as nat) && !first.dom().contains((16 * u) as nat) by {
+            let a = (16 * u) as nat;
+            if u / 256 >= minted {
+                assert(span.start() <= a < span.end()) by (nonlinear_arith)
+                    requires u / 256 >= minted, 0 <= u < backed / 16, span.start() == minted * 4096,
+                        span.end() == top * 4096, backed == top * 4096, a == 16 * u;
+                assert(range(span.start(), span.bytes().len()).contains(a));
+            } else {
+                let i = choose|i: int| 0 <= i < list.len() && list[i] == (u / 256) as u32;
+                assert(list[i] * PAGE <= a < list[i] * PAGE + PAGE) by (nonlinear_arith)
+                    requires list[i] == u / 256, a == 16 * u, u >= 0;
+                assert(reach(free, list[i]).contains(a));
+            }
+        }
+        assert forall|contents: Seq<u8>| contents.len() == backed && agrees(into@, contents)
+            implies #[trigger] lies(list, minted, contents) by {
+            assert forall|i: int| 0 <= i < list.len() implies {
+                let p = #[trigger] list[i];
+                &&& 0 < p < minted
+                &&& u32_of(contents.subrange(p * PAGE, p * PAGE + 4)) == next_of(list, i)
+            } by {
+                let p = list[i];
+                let at = (p * PAGE) as nat;
+                assert(reach(free, p).contains(at));
+                assert(into@.dom().contains(at));
+                if p >= minted {
+                    assert(span.start() <= at < span.end()) by (nonlinear_arith)
+                        requires p >= minted, at == p * 4096, at < backed, span.start() == minted * 4096,
+                            span.end() == top * 4096, backed == top * 4096;
+                    assert(range(span.start(), span.bytes().len()).contains(at));
+                    assert(mid.dom().contains(at));
+                }
+                assert forall|k: int| 0 <= k < 4 implies #[trigger] contents.subrange(p * PAGE, p * PAGE + 4)[k]
+                    == free[p].bytes().take(4)[k] by {
+                    let b = (at + k) as nat;
+                    assert(reach(free, p).contains(b));
+                    assert(into@.dom().contains(b));
+                }
+                assert(contents.subrange(p * PAGE, p * PAGE + 4) =~= free[p].bytes().take(4));
+            }
+        }
+    }
+
     /// The allocator stays well formed under a header whose page fields are the same, over a
     /// memory written outside its pages.
     pub(crate) proof fn lemma_keeps<M: Memory>(&self, a: &Header, b: &Header, x: &Bytes<M>, y: &Bytes<M>)
@@ -315,6 +488,35 @@ impl Pages {
             self.wf(header, bytes),
         ensures
             bytes.backed() <= MAX_PAGES * PAGE,
+    {
+    }
+
+    /// What [`Self::check_list`] needs to read `model`, the free list a store left: the list
+    /// lies in the memory as the fields say, and none of its pages is taken.
+    spec fn walks<M: Memory>(&self, model: Seq<u32>, bytes: &Bytes<M>, claims: Claims) -> bool {
+        &&& self.minted * PAGE <= bytes.backed()
+        &&& lies(model, self.minted as nat, bytes.contents())
+        &&& self.free_count == model.len()
+        &&& self.free_head == (if model.len() > 0 { model[0] } else { 0 })
+        &&& spared(claims, model)
+    }
+
+    /// Whether unit `u` lies in a page the allocator holds: free, or not yet minted.
+    pub(crate) closed spec fn holds_unit(&self, u: int) -> bool {
+        u / 256 >= self.minted || self.list@.contains((u / 256) as u32)
+    }
+
+    /// The free list, in order.
+    pub(crate) closed spec fn free_list(&self) -> Seq<u32> {
+        self.list@
+    }
+
+    /// A unit lies in a page the allocator holds exactly when [`unit`] names it.
+    pub(crate) proof fn lemma_holds_unit(&self, header: &Header, backed: nat, u: int)
+        requires
+            self.inner_wf(header, backed),
+        ensures
+            self.holds_unit(u) == unit(self.free_list(), header.value(field::MINTED as int) as nat, u),
     {
     }
 
@@ -769,7 +971,7 @@ impl Pages {
     /// list, taking from `claims` the token of every free page and of the pages not yet minted.
     /// `None` when the fields contradict the memory's size, or the list names a page twice, the
     /// header, a page past those minted, or does not end where its length says.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(list): Ghost<Seq<u32>>
         requires
             header.wf(),
             bytes.serves(header.id()),
@@ -779,6 +981,9 @@ impl Pages {
         ensures
             final(claims).grew(old(claims)),
             r matches Some(pages) ==> pages.inner_wf(header, bytes.backed()),
+            r matches Some(pages) ==> forall|u: int| 0 <= u < old(claims).len() / 16 && #[trigger] final(claims).taken(u)
+                ==> old(claims).taken(u) || pages.holds_unit(u),
+            left(header, bytes.contents(), *old(claims), list) ==> (r matches Some(pages) && pages.free_list() == list),
     ))]
     #[expect(
         clippy::as_conversions,
@@ -790,6 +995,10 @@ impl Pages {
         header: &Header,
         claims: &mut Claims,
     ) -> Option<Self> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            bytes.lemma_contents();
+        }
         let len = bytes.len();
         let backed = len / PAGE;
         let minted = header.get(bytes, field::MINTED);
@@ -802,6 +1011,13 @@ impl Pages {
         proof! {
             assert(len == backed * PAGE) by (nonlinear_arith)
                 requires len % 65536 == 0, backed == len / 4096;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost start = *claims;
+            if left(header, bytes.contents(), *claims, list) && backed > minted {
+                lemma_fresh_fits(*claims, minted as nat, backed as nat);
+            }
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(fresh)))]
         let claimed = claims.claim(minted * PAGE, (backed - minted) * PAGE);
@@ -823,9 +1039,21 @@ impl Pages {
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             fresh: erased!(Tracked),
         };
-        if pages.check_list(bytes, header, claims) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if left(header, bytes.contents(), start, list) {
+                lemma_still_spared(start, *claims, list, minted as nat);
+            }
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(list)))]
+        let listed = pages.check_list(bytes, header, claims);
+        if listed {
             #[cfg(verus_keep_ghost)]
             proof! {
+                assert forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u)
+                    implies start.taken(u) || pages.holds_unit(u) by {
+                    lemma_page_of(u, minted as nat);
+                }
                 assert forall|k: int| 0 <= k < pages.fresh@.bytes().len() && pages.clean * PAGE <= pages.fresh@.start() + k
                     implies #[trigger] pages.fresh@.bytes()[k] == 0 by {
                     assert(pages.fresh@.start() + k < backed * PAGE);
@@ -840,7 +1068,7 @@ impl Pages {
     /// Reads the free list into the allocator, which holds none of it yet, taking each page's
     /// token from `claims`; false when it names a page twice, the header, a page held elsewhere,
     /// or does not end where its length says.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(model): Ghost<Seq<u32>>
         requires
             header.wf(),
             bytes.serves(header.id()),
@@ -858,6 +1086,9 @@ impl Pages {
             final(self).free_count == old(self).free_count,
             final(self).fresh == old(self).fresh,
             final(self).clean == old(self).clean,
+            r ==> forall|u: int| 0 <= u < old(claims).len() / 16 && #[trigger] final(claims).taken(u)
+                ==> old(claims).taken(u) || final(self).list@.contains((u / 256) as u32),
+            old(self).walks(model, bytes, *old(claims)) ==> r && final(self).list@ == model,
             r ==> {
                 let l = final(self).list@;
                 &&& l.len() == final(self).free_count
@@ -878,6 +1109,10 @@ impl Pages {
         not(verus_keep_ghost),
         expect(unused_variables, reason = "the proofs read the header")
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that a free list left whole is taken back as it was"
+    )]
     fn check_list<M: Memory>(
         &mut self,
         bytes: &Bytes<M>,
@@ -893,6 +1128,11 @@ impl Pages {
         }
         let mut next = free_head;
         let mut i: u64 = 0;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost ok = self.walks(model, bytes, *claims);
+            let ghost start = *claims;
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 header.wf(),
@@ -914,6 +1154,14 @@ impl Pages {
                 i > 0 ==> list[0] == free_head,
                 i > 0 ==> link(free[list[i - 1]]) == next,
                 walked(list, free, *claims, header.id()),
+                start == *old(claims),
+                ok == old(self).walks(model, bytes, start),
+                forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u)
+                    ==> start.taken(u) || list.contains((u / 256) as u32),
+                ok ==> list == model.take(i as int),
+                ok ==> next == (if i < model.len() { model[i as int] } else { 0 }),
+                ok ==> forall|j: int, u: int| #![trigger claims.taken(u), model[j]]
+                    i <= j < model.len() && 0 <= u < start.len() / 16 && u / 256 == model[j] ==> !claims.taken(u),
             decreases free_count - i,
         ))]
         while i < free_count {
@@ -923,11 +1171,30 @@ impl Pages {
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost before = *claims;
+                if ok {
+                    let p = model[i as int];
+                    assert(0 < p < self.minted);
+                    assert((next * PAGE) % 16 == 0 && (next * PAGE + PAGE) / 16 == next * 256 + 256
+                        && (next * PAGE) / 16 == next * 256 && next * PAGE + PAGE <= self.minted * PAGE) by (nonlinear_arith)
+                        requires next == p, p < self.minted;
+                    assert forall|u: int| (next * PAGE) / 16 <= u < (next * PAGE + PAGE) / 16 implies !#[trigger] claims.taken(u) by {
+                        assert(u / 256 == next) by (nonlinear_arith) requires next * 256 <= u < next * 256 + 256;
+                        assert(u < start.len() / 16) by (nonlinear_arith)
+                            requires u < next * 256 + 256, next * 4096 + 4096 <= self.minted * 4096,
+                                self.minted * 4096 <= start.len();
+                        assert(u / 256 == model[i as int]);
+                    }
+                    assert(claims.fits((next * PAGE) as int, PAGE as int));
+                }
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
             let claimed = claims.claim(next * PAGE, PAGE);
             if !claimed {
                 return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                bytes.lemma_holds(&span, (next * PAGE) as int, 4);
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Tracked(&span));
@@ -940,6 +1207,27 @@ impl Pages {
                     requires p == next, p * 4096 + 4096 <= before.len();
                 assert(claims.taken(p * 256) && !before.taken(p * 256));
                 lemma_walk(list, free, before, *claims, header.id(), p, span);
+                assert forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u)
+                    implies start.taken(u) || list.push(p).contains((u / 256) as u32) by {
+                    if !before.taken(u) {
+                        assert(u / 256 == next) by (nonlinear_arith)
+                            requires next * 256 <= u < (next * 4096 + 4096) / 16, (next * 4096 + 4096) / 16 == next * 256 + 256;
+                        assert(list.push(p)[list.len() as int] == p);
+                    } else if !start.taken(u) {
+                        let j = choose|j: int| 0 <= j < list.len() && list[j] == (u / 256) as u32;
+                        assert(list.push(p)[j] == list[j]);
+                    }
+                }
+                if ok {
+                    assert(model.take(i + 1) == model.take(i as int).push(p));
+                    assert(after == next_of(model, i as int));
+                    assert forall|j: int, u: int| #![trigger claims.taken(u), model[j]]
+                        i + 1 <= j < model.len() && 0 <= u < start.len() / 16 && u / 256 == model[j]
+                        implies !claims.taken(u) by {
+                        assert(model[j] != model[i as int]);
+                        assert(!before.taken(u));
+                    }
+                }
                 list = list.push(p);
                 free.tracked_insert(p, span);
             }
@@ -948,6 +1236,9 @@ impl Pages {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            if ok {
+                assert(model.take(model.len() as int) =~= model);
+            }
             self.list = Ghost(list);
             tracked_swap(self.free.borrow_mut(), &mut free);
             if next == 0 {

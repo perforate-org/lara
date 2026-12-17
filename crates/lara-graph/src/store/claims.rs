@@ -143,6 +143,16 @@ impl Marks {
     {
     }
 
+    /// Whether the `len` bytes at `offset` are whole units of the memory, none taken.
+    pub(crate) open spec fn fits(&self, offset: int, len: int) -> bool {
+        &&& offset >= 0
+        &&& offset % 16 == 0
+        &&& len % 16 == 0
+        &&& offset + len <= self.len()
+        &&& offset + len <= u64::MAX
+        &&& forall|u: int| offset / 16 <= u < (offset + len) / 16 ==> !#[trigger] self.taken(u)
+    }
+
     /// Every byte of the memory whose unit is not taken is in `map`.
     pub(crate) open spec fn spares(&self, map: Map<nat, u8>) -> bool {
         forall|a: nat| a < self.len() && !#[trigger] self.taken(a as int / 16) ==> map.dom().contains(a)
@@ -225,12 +235,55 @@ impl Claims {
         forall|a: nat| #[trigger] self.rest@@.dom().contains(a) <==> (a < self.len() && !self.taken(a as int / 16))
     }
 
+    /// Whether the `len` bytes at `offset` are whole units of the memory, none taken.
+    pub(crate) open spec fn fits(&self, offset: int, len: int) -> bool {
+        &&& offset >= 0
+        &&& offset % 16 == 0
+        &&& len % 16 == 0
+        &&& offset + len <= self.len()
+        &&& offset + len <= u64::MAX
+        &&& forall|u: int| offset / 16 <= u < (offset + len) / 16 ==> !#[trigger] self.taken(u)
+    }
+
     /// Units stay taken.
     pub(crate) open spec fn grew(&self, before: &Claims) -> bool {
         &&& self.wf()
         &&& self.id() == before.id()
         &&& self.len() == before.len()
         &&& forall|u: int| 0 <= u < before.len() / 16 && #[trigger] before.taken(u) ==> self.taken(u)
+    }
+}
+
+/// Unit `u` lies in one of the `size`-byte extents that start at the offsets on `list`.
+#[verifier::opaque]
+pub(crate) open spec fn in_extents(list: Seq<u64>, size: nat, u: int) -> bool {
+    exists|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + size) / 16
+}
+
+/// What `claims` took since `start` lies in the `size`-byte extents on `list`.
+pub(crate) open spec fn took_only(claims: Claims, start: Claims, list: Seq<u64>, size: nat) -> bool {
+    forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) ==> start.taken(u) || in_extents(list, size, u)
+}
+
+/// Taking the extent at `o` after `list` took only those of `list` and the one at `o`.
+pub(crate) proof fn lemma_took_more(claims: Claims, before: Claims, start: Claims, list: Seq<u64>, size: nat, o: u64)
+    requires
+        took_only(before, start, list, size),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u) || o / 16 <= u < (o + size) / 16,
+        before.len() == start.len(),
+    ensures
+        took_only(claims, start, list.push(o), size),
+{
+    reveal(in_extents);
+    let l2 = list.push(o);
+    assert(l2[list.len() as int] == o);
+    assert forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) implies start.taken(u) || in_extents(l2, size, u) by {
+        if !before.taken(u) {
+            assert(l2[list.len() as int] / 16 <= u < (l2[list.len() as int] + size) / 16);
+        } else if !start.taken(u) {
+            let i = choose|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + size) / 16;
+            assert(l2[i] == list[i]);
+        }
     }
 }
 
@@ -283,6 +336,7 @@ impl Marks {
             final(self).len() == old(self).len(),
             final(self).spares(map),
             r ==> owned(map, offset as int, len as int),
+            len == 0 || old(self).fits(offset as int, len as int) ==> r,
             !r || len == 0 ==> *final(self) == *old(self),
             r && len > 0 ==> {
                 &&& offset % 16 == 0
@@ -337,6 +391,7 @@ impl Claims {
             r.wf(),
             r.id() == whole.id(),
             r.len() == len,
+            forall|u: int| 0 <= u < len / 16 ==> !#[trigger] r.taken(u),
     ))]
     pub(crate) fn new(len: u64) -> Self {
         let marks = Marks::new(len);
@@ -370,6 +425,9 @@ impl Claims {
             old(self).wf(),
         ensures
             final(self).grew(old(self)),
+            len == 0 || old(self).fits(offset as int, len as int) ==> r,
+            forall|u: int| 0 <= u < old(self).len() / 16 && #[trigger] final(self).taken(u)
+                ==> old(self).taken(u) || (r && offset / 16 <= u < (offset + len) / 16),
             r ==> {
                 &&& span@.id() == old(self).id()
                 &&& span@.start() == offset
@@ -388,6 +446,12 @@ impl Claims {
             assert(nothing@.dom() =~= range(offset as nat, 0));
             let tracked mut span = Span::of(nothing, offset as nat, 0);
             let ghost before = *self;
+            if self.fits(offset as int, len as int) {
+                assert forall|u: int| offset / 16 <= u < (offset + len) / 16 implies !#[trigger] self.marks.taken(u) by {
+                    assert(!self.taken(u));
+                }
+                assert(self.marks.fits(offset as int, len as int));
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(self.rest@@));
@@ -438,6 +502,8 @@ impl Marks {
                 &&& last <= words * 64
                 &&& offset + len <= words * WORD_BYTES
             },
+            offset % 16 == 0 && len % 16 == 0 && len > 0 && offset + len <= words * WORD_BYTES
+                && offset + len <= u64::MAX ==> r is Some,
     ))]
     #[expect(
         clippy::manual_is_multiple_of,

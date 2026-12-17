@@ -40,6 +40,7 @@ verus! {
 pub(crate) open spec fn swept_but(header: &Header, before: &Header, c: int) -> bool {
     &&& header.wf()
     &&& header.id() == before.id()
+    &&& header.named() == before.named()
     &&& forall|f: int| 3 <= f < FIELDS && f != field::SLAB_HEADS + c && f != field::SLAB_PAGES + c
         ==> #[trigger] header.value(f) == before.value(f)
 }
@@ -201,6 +202,7 @@ impl Slabs {
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
             final(header).id() == old(header).id(),
+            final(header).named() == old(header).named(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() >= old(pages).spare(),
     ))]
@@ -311,6 +313,7 @@ impl Slabs {
             final(pages).wf(final(header), final(bytes)),
             final(header).wf(),
             final(header).id() == old(header).id(),
+            final(header).named() == old(header).named(),
             forall|f: int| field::NODES <= f < field::SLAB_HEADS ==> #[trigger] final(header).value(f) == old(header).value(f),
             forall|f: int| field::DIRECTED <= f < FIELDS ==> #[trigger] final(header).value(f) == old(header).value(f),
             final(pages).spare() >= old(pages).spare(),
