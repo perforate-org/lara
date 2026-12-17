@@ -143,6 +143,16 @@ impl Marks {
     {
     }
 
+    /// Whether the `len` bytes at `offset` are whole units of the memory, none taken.
+    pub(crate) open spec fn fits(&self, offset: int, len: int) -> bool {
+        &&& offset >= 0
+        &&& offset % 16 == 0
+        &&& len % 16 == 0
+        &&& offset + len <= self.len()
+        &&& offset + len <= u64::MAX
+        &&& forall|u: int| offset / 16 <= u < (offset + len) / 16 ==> !#[trigger] self.taken(u)
+    }
+
     /// Every byte of the memory whose unit is not taken is in `map`.
     pub(crate) open spec fn spares(&self, map: Map<nat, u8>) -> bool {
         forall|a: nat| a < self.len() && !#[trigger] self.taken(a as int / 16) ==> map.dom().contains(a)
@@ -225,6 +235,11 @@ impl Claims {
         forall|a: nat| #[trigger] self.rest@@.dom().contains(a) <==> (a < self.len() && !self.taken(a as int / 16))
     }
 
+    /// Whether the `len` bytes at `offset` are whole units of the memory, none taken.
+    pub(crate) closed spec fn fits(&self, offset: int, len: int) -> bool {
+        self.marks.fits(offset, len)
+    }
+
     /// Units stay taken.
     pub(crate) open spec fn grew(&self, before: &Claims) -> bool {
         &&& self.wf()
@@ -283,6 +298,7 @@ impl Marks {
             final(self).len() == old(self).len(),
             final(self).spares(map),
             r ==> owned(map, offset as int, len as int),
+            len == 0 || old(self).fits(offset as int, len as int) ==> r,
             !r || len == 0 ==> *final(self) == *old(self),
             r && len > 0 ==> {
                 &&& offset % 16 == 0
@@ -370,6 +386,7 @@ impl Claims {
             old(self).wf(),
         ensures
             final(self).grew(old(self)),
+            len == 0 || old(self).fits(offset as int, len as int) ==> r,
             r ==> {
                 &&& span@.id() == old(self).id()
                 &&& span@.start() == offset
@@ -438,6 +455,8 @@ impl Marks {
                 &&& last <= words * 64
                 &&& offset + len <= words * WORD_BYTES
             },
+            offset % 16 == 0 && len % 16 == 0 && len > 0 && offset + len <= words * WORD_BYTES
+                && offset + len <= u64::MAX ==> r is Some,
     ))]
     #[expect(
         clippy::manual_is_multiple_of,

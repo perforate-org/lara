@@ -418,38 +418,11 @@ fn a_checked_open_accepts_what_the_store_wrote() {
 }
 
 #[test]
-fn opening_refuses_counts_that_cannot_hold() {
-    let set = |memory: &mut HeapMemory, f: u64, value: u64| {
-        memory.write(field_at(f), &value.to_le_bytes());
-    };
-    // More nodes deleting and deleted than there are (one).
+fn a_checked_open_leaves_the_counts_to_the_graph() {
+    // The store does not read the graph's counts: the graph checks them against its buckets.
     let (mut memory, _, _) = with_free_lists();
-    set(&mut memory, field::DELETING, 1);
-    set(&mut memory, field::DELETED, 1);
-    refused(memory);
-    let (mut memory, _, _) = with_free_lists();
-    set(&mut memory, field::DELETED, u64::MAX);
-    set(&mut memory, field::DELETING, 2);
-    refused(memory);
-    // More undirected self-loops than ends.
-    let (mut memory, _, _) = with_free_lists();
-    set(&mut memory, field::LOOPS, 1);
-    refused(memory);
-    // A mark that is neither 0 nor 1.
-    let (mut memory, _, _) = with_free_lists();
-    set(&mut memory, field::STALE, 2);
-    refused(memory);
-    // Counts marked as not holding are not read.
-    let (mut memory, _, _) = with_free_lists();
-    set(&mut memory, field::STALE, 1);
-    set(&mut memory, field::DELETED, 5);
-    set(&mut memory, field::LOOPS, 1);
-    assert!(Store::open_checked(memory).is_ok());
-    // Counts that can hold are accepted.
-    let (mut memory, _, _) = with_free_lists();
-    set(&mut memory, field::DELETED, 1);
-    set(&mut memory, field::ENDS, 1);
-    set(&mut memory, field::LOOPS, 1);
+    memory.write(field_at(field::STALE), &2_u64.to_le_bytes());
+    memory.write(field_at(field::LOOPS), &1_u64.to_le_bytes());
     assert!(Store::open_checked(memory).is_ok());
 }
 

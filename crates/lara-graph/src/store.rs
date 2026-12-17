@@ -542,7 +542,6 @@ impl<M: Memory> Store<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let header = Header::adopt();
         header::named(header.magic(&bytes))?;
-        open::check(&bytes)?;
         let (pages, slabs, nodes) =
             Self::check_parts(&bytes, &header, &mut claims).ok_or(OpenError::Corrupt)?;
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(graph)))]

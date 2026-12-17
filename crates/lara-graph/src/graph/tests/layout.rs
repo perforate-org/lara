@@ -246,6 +246,31 @@ fn a_header_that_miscounts_the_edges_is_refused() {
 }
 
 #[test]
+fn a_header_whose_counts_cannot_hold_is_refused() {
+    // Header fields 79 to 83: undirected ends and self-loops, the mark that the counts hold, and
+    // the nodes deleting and deleted.
+    let at = |field: u64| 8 + 8 * field;
+    let opened = |changes: &[(u64, u64)]| {
+        let mut g = Graph::new();
+        let (a, b) = (g.add_node().unwrap(), g.add_node().unwrap());
+        g.add_edge_inner(a, label(1), b).unwrap();
+        let mut memory = g.into_memory();
+        for &(field, value) in changes {
+            memory.write(at(field), &value.to_le_bytes());
+        }
+        Graph::open_checked(memory)
+    };
+    assert!(opened(&[]).is_ok());
+    // More nodes deleting and deleted than there are, and more self-loops than ends.
+    assert!(opened(&[(82, 1), (83, 2)]).is_err());
+    assert!(opened(&[(83, u64::MAX), (82, 2)]).is_err());
+    assert!(opened(&[(80, 1)]).is_err());
+    // Counts marked as not holding are not read: the graph counts again.
+    let g = opened(&[(81, 1), (83, 5), (80, 1)]).unwrap();
+    assert_eq!(g.edge_count_inner(), 1);
+}
+
+#[test]
 fn flipped_bytes_are_refused_or_open_a_right_graph() {
     let memory = rich().into_memory();
     let size = memory.size() * 65_536;
