@@ -811,6 +811,10 @@ impl Labels {
             table_left(area.bytes(), *old(marks)) ==> r is Some,
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the table a graph left is read back"
+    )]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     pub(crate) fn checked<M: Memory>(store: &mut Store<M>, marks: &mut Marks) -> Option<Self> {
         #[cfg(verus_keep_ghost)]

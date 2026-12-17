@@ -90,6 +90,10 @@ pub(in crate::graph) open spec fn spills_left<M: Memory>(store: &Store<M>, kept:
             && !is_inline(#[trigger] word_of(old(store), n)) ==> final(spills)[n].bytes() == kept[n].bytes(),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of the lines are the proof that the labels a graph left are read back"
+)]
 pub(in crate::graph) fn spills_checked<M: Memory>(store: &mut Store<M>, marks: &mut Marks) -> bool {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
