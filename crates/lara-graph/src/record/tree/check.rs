@@ -7,7 +7,7 @@ use crate::record::MOST;
 use crate::store::Marks;
 use crate::store::le;
 #[cfg(verus_keep_ghost)]
-use crate::store::owned;
+use crate::store::{anew, owned};
 use alloc::vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -111,6 +111,8 @@ proof fn lemma_unit_outside(offset: int, len: int, a: int)
         dir_ok(store, dir as int, leaves as int)
             && (forall|a: int| #[trigger] in_tree(store.owned(), dir as int, leaves as int, a) ==> old(marks).free_at(a))
             ==> r is Some,
+        r is Some ==> forall|a: int| #[trigger] anew(*old(marks), *final(marks), a)
+            ==> in_tree(store.owned(), dir as int, leaves as int, a),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 #[expect(
@@ -157,6 +159,14 @@ pub(in crate::record) fn checked<M: Memory>(
     store.read(dir, &mut page);
     #[cfg(verus_keep_ghost)]
     proof! {
+        before.lemma_len();
+        assert forall|a: int| #[trigger] anew(before, *marks, a) implies dir <= a < dir + PAGE by {
+            assert(a / 16 < before.len() / 16) by (nonlinear_arith)
+                requires 0 <= a < before.len(), before.len() % 16 == 0;
+            if !(dir <= a < dir + PAGE) {
+                lemma_unit_outside(dir as int, PAGE as int, a);
+            }
+        }
         assert(page@ == d);
         if left {
             assert forall|j: int, a: int| 0 <= j < leaves && #[trigger] leaf_base(d, j) <= a < leaf_base(d, j) + PAGE
@@ -197,6 +207,7 @@ pub(in crate::record) fn checked<M: Memory>(
             left ==> dir_ok(store, dir as int, leaves as int),
             left ==> forall|j: int, a: int| k <= j < leaves && #[trigger] leaf_base(d, j) <= a < leaf_base(d, j) + PAGE
                 ==> #[trigger] marks.free_at(a),
+            forall|a: int| #[trigger] anew(before, *marks, a) ==> dir <= a < dir + PAGE || in_leaves(d, k as int, a),
         decreases leaves - k,
     ))]
     while k < leaves {
@@ -247,6 +258,26 @@ pub(in crate::record) fn checked<M: Memory>(
             assert(number == leaf_page(d, k as int));
             assert(base as int == leaf_base(d, k as int));
             lemma_leaf_taken(d, k as int, before, was, *marks);
+            before.lemma_len();
+            assert forall|a: int| #[trigger] anew(before, *marks, a)
+                implies dir <= a < dir + PAGE || in_leaves(d, k + 1, a) by {
+                assert(a / 16 < before.len() / 16) by (nonlinear_arith)
+                    requires 0 <= a < before.len(), before.len() % 16 == 0;
+                if was.taken(a / 16) {
+                    assert(anew(before, was, a));
+                    if in_leaves(d, k as int, a) {
+                        let j = choose|j: int| 0 <= j < k && #[trigger] leaf_base(d, j) <= a < leaf_base(d, j) + PAGE;
+                        assert(leaf_base(d, j) <= a < leaf_base(d, j) + PAGE);
+                    }
+                } else {
+                    assert(base % PAGE == 0) by (nonlinear_arith)
+                        requires base == number * 4096;
+                    if !(base <= a < base + PAGE) {
+                        lemma_unit_outside(base as int, PAGE as int, a);
+                    }
+                    assert(leaf_base(d, k as int) <= a < leaf_base(d, k as int) + PAGE);
+                }
+            }
             if left {
                 assert forall|j: int, a: int| k + 1 <= j < leaves && #[trigger] leaf_base(d, j) <= a < leaf_base(d, j) + PAGE
                     implies #[trigger] marks.free_at(a) by {

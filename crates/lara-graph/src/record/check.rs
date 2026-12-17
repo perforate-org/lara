@@ -10,6 +10,8 @@ use super::*;
 use super::{HINTS, LIST, Record};
 use crate::bucket::Head;
 use crate::labels::Labels;
+#[cfg(verus_keep_ghost)]
+use crate::store::anew;
 use crate::store::le;
 use crate::store::memory::Memory;
 use crate::store::{Marks, Store};
@@ -75,6 +77,8 @@ impl Record {
                 && (forall|a: int| #[trigger] in_list(store.owned(), store.record_bytes(self.node_of()), a)
                     ==> old(marks).free_at(a))
                 ==> (r matches Some(heads) && heads@ == kept),
+            r is Some ==> forall|a: int| #[trigger] anew(*old(marks), *final(marks), a)
+                ==> in_list(store.owned(), store.record_bytes(self.node_of()), a),
     ))]
     pub(crate) fn checked<M: Memory>(
         &self,
@@ -133,6 +137,8 @@ impl Record {
                 && (forall|a: int| #[trigger] in_list(store.owned(), store.record_bytes(self.node_of()), a)
                     ==> old(marks).free_at(a))
                 ==> r is Some,
+            r is Some ==> forall|a: int| #[trigger] anew(*old(marks), *final(marks), a)
+                ==> in_list(store.owned(), store.record_bytes(self.node_of()), a),
     ))]
     fn checked_lists<M: Memory>(&self, store: &Store<M>, marks: &mut Marks) -> Option<Laid> {
         #[cfg(verus_keep_ghost)]
@@ -180,6 +186,9 @@ impl Record {
                     implies !old(marks).taken(a / 16) && marks.taken(a / 16) by {
                     assert(in_tree(store.owned(), base_of(rb), leaves_of(rb), a));
                 }
+                assert forall|a: int| #[trigger] anew(*old(marks), *marks, a) implies in_list(store.owned(), rb, a) by {
+                    assert(in_tree(store.owned(), base_of(rb), leaves_of(rb), a));
+                }
             }
             return Some(Laid::Unpacked);
         }
@@ -212,6 +221,15 @@ impl Record {
                 let len = old(marks).len() as int;
                 assert((base + size) / 16 <= len / 16) by (nonlinear_arith)
                     requires base + size <= len;
+            }
+            old(marks).lemma_len();
+            assert forall|a: int| #[trigger] anew(*old(marks), *marks, a) implies in_list(store.owned(), rb, a) by {
+                let len = old(marks).len() as int;
+                assert(a / 16 < len / 16) by (nonlinear_arith)
+                    requires 0 <= a < len, len % 16 == 0;
+                assert(base <= a < base + size) by (nonlinear_arith)
+                    requires base % 16 == 0, size % 16 == 0, base / 16 <= a / 16 < (base + size) / 16, 0 <= a;
+                assert(in_list(store.owned(), self.bytes@, a));
             }
         }
         Some(Laid::Packed(listed))
