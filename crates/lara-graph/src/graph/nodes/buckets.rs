@@ -26,10 +26,10 @@ use crate::node::NodeState;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
 use crate::record::{bytes_at, entry_ok, held, in_list, lemma_place, places, tidy, width_for};
-#[cfg(verus_keep_ghost)]
-use crate::store::{NODE_RECORD, anew};
 use crate::store::memory::Memory;
 use crate::store::{Marks, Store};
+#[cfg(verus_keep_ghost)]
+use crate::store::{NODE_RECORD, anew};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
@@ -781,7 +781,7 @@ fn buckets_checked<M: Memory>(
 /// Whether every node's record, list of heads and buckets are right, and no two take a byte,
 /// taking the units of the bytes they take in `marks`; the nodes' heads, when they are.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with -> all: Ghost<Seq<Seq<Head>>>
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(kept): Ghost<Seq<Seq<Head>>> -> all: Ghost<Seq<Seq<Head>>>
     requires
         store.wf(),
         old(marks).spares(store.owned()),
@@ -804,6 +804,11 @@ fn buckets_checked<M: Memory>(
             &&& c.1.0 == in_state(store, store.nodes(), NodeState::Deleting)
             &&& c.1.1 == in_state(store, store.nodes(), NodeState::Deleted)
         },
+        nodes_left(store, labels, kept, *old(marks)) ==> {
+            &&& r is Some
+            &&& all@ == kept
+            &&& forall|a: int| #[trigger] anew(*old(marks), *final(marks), a) ==> held_below(store, kept, kept.len() as int, a)
+        },
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 #[cfg_attr(
@@ -819,6 +824,10 @@ pub(in crate::graph) fn nodes_checked<M: Memory>(
     proof_decl! {
         let ghost m0 = *marks;
         let ghost mut all: Seq<Seq<Head>> = Seq::empty();
+        let ghost left = nodes_left(store, labels, kept, m0);
+        if left {
+            assert(kept.take(0) =~= all);
+        }
     }
     let mut sides = Sides::new();
     #[cfg(verus_keep_ghost)]
@@ -846,6 +855,13 @@ pub(in crate::graph) fn nodes_checked<M: Memory>(
             sides.marks_of().len() == n,
             forall|k: int| 0 <= k < n ==> #[trigger] sides.marks_of()[k] == mark_of(store, k),
             labeled(labels, all),
+            left == nodes_left(store, labels, kept, m0),
+            left ==> all == kept.take(n as int),
+            left ==> forall|m: int, a: int| n <= m < kept.len() && #[trigger] listed_at(store, m, a) ==> marks.free_at(a),
+            left ==> forall|m: int, i: int, x: nat| n <= m < kept.len() && is_at(kept, m, i)
+                && #[trigger] set_at(store, kept, m, i).contains(x) ==> marks.free_at(x as int),
+            left ==> forall|a: int| #[trigger] anew(m0, *marks, a) ==> held_below(store, kept, n as int, a),
+            ok,
         decreases count - n,
     ))]
     while n < count {
@@ -858,17 +874,47 @@ pub(in crate::graph) fn nodes_checked<M: Memory>(
             let ghost had = sides;
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(arbitrary()));
+        proof! {
+            if left {
+                assert forall|a: int| #[trigger] listed_at(store, n as int, a) implies before.free_at(a) by {}
+                assert forall|i: int, x: nat| 0 <= i < kept[n as int].len() && #[trigger] set_at(store, kept, n as int, i).contains(x)
+                    implies before.free_at(x as int) by {
+                    assert(is_at(kept, n as int, i));
+                }
+                lemma_node_left(store, labels, kept, n as int, before);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(if left { kept[n as int] } else { arbitrary() }));
         let Some(heads) = buckets_checked(store, labels, marks, &mut sides, n) else {
             ok = false;
             #[cfg(verus_keep_ghost)]
             proof! {
                 marks.lemma_grown(&before, &m0);
+                assert(!left);
             }
             break;
         };
         #[cfg(verus_keep_ghost)]
         proof! {
+            if left {
+                assert(heads@ == kept[n as int]);
+                assert(forall|a: int| #[trigger] anew(before, *marks, a) ==> node_holds(store, kept[n as int], n as int, a));
+                lemma_later_free(store, labels, kept, n as int, before, *marks);
+                let ghost mk = *marks;
+                assert forall|a: int| #[trigger] anew(m0, mk, a) implies held_below(store, kept, n as int + 1, a) by {
+                    if before.taken(a / 16) {
+                        assert(anew(m0, before, a));
+                        assert(held_below(store, kept, n as int, a));
+                        let k = choose|k: int| 0 <= k < n && #[trigger] node_holds(store, kept[k], k, a);
+                        assert(node_holds(store, kept[k], k, a));
+                    } else {
+                        assert(anew(before, mk, a));
+                        assert(node_holds(store, kept[n as int], n as int, a));
+                    }
+                }
+                assert(all.push(heads@) =~= kept.take(n + 1));
+            }
             marks.lemma_grown(&before, &m0);
             lemma_apart_push(store, labels, all, heads@, before, *marks);
             lemma_node_push(store, labels, all, heads@, (had, sides));
@@ -882,6 +928,13 @@ pub(in crate::graph) fn nodes_checked<M: Memory>(
         proof_decl! {
             let ghost had = sides;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if left {
+                assert(all =~= kept);
+                lemma_fits(store, labels, kept, sides);
+            }
+        }
         found = sides.agree();
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -892,6 +945,12 @@ pub(in crate::graph) fn nodes_checked<M: Memory>(
                 lemma_agreed(store, labels, all, had);
                 lemma_marked(store, had.marks_of(), store.nodes(), NodeState::Deleting);
                 lemma_marked(store, had.marks_of(), store.nodes(), NodeState::Deleted);
+            }
+            if left {
+                assert(found is Some);
+                assert(all == kept);
+                assert(n == kept.len());
+                assert(forall|a: int| #[trigger] anew(m0, *marks, a) ==> held_below(store, kept, kept.len() as int, a));
             }
         }
     }

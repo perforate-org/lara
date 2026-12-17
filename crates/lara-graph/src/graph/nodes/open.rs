@@ -98,7 +98,7 @@ impl<M: Memory> Graph<M> {
         let Some(columns) = Columns::checked(&mut store, &mut marks) else {
             return Err(OpenError::Damaged);
         };
-        #[cfg_attr(verus_keep_ghost, verus_spec(with => Ghost(all)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(arbitrary()) => Ghost(all)))]
         let found = super::buckets::nodes_checked(&store, &labels, &mut marks);
         let Some((edges, census)) = found else {
             return Err(OpenError::Damaged);
