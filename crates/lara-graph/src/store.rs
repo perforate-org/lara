@@ -105,6 +105,16 @@ pub(crate) tracked struct Saved {
 }
 
 impl Saved {
+    /// The authority of the memory the store gave back.
+    pub(crate) closed spec fn id(self) -> Loc {
+        self.auth.id()
+    }
+
+    /// The bytes the graph owned of the store's own when it gave the memory back.
+    pub(crate) closed spec fn owned(self) -> Map<nat, u8> {
+        self.graph@
+    }
+
     /// The store's state as it was when it gave back memory holding `bytes`.
     pub(crate) closed spec fn holds(self, bytes: Seq<u8>) -> bool {
         &&& self.auth@ == as_map(bytes)
@@ -1599,16 +1609,30 @@ impl Saved {
 
     /// The memory a store gave back holding `bytes` holds what it saved: [`Store::open_checked`]
     /// opens it with this model.
-    pub(crate) proof fn lemma_stored(tracked self, bytes: Seq<u8>)
+    ///
+    /// `others`, the bytes the graph held of the same memory, hold what the memory does, past the
+    /// store's fields and in no unit of its parts.
+    pub(crate) proof fn lemma_stored(tracked self, bytes: Seq<u8>, tracked others: GhostSubmap<nat, u8>)
         requires
             self.holds(bytes),
+            others.id() == self.id(),
         ensures
             stored(bytes, self.model()),
+            agrees(others@, bytes),
+            agrees(self.owned(), bytes),
+            others@.dom().disjoint(self.owned().dom()),
+            forall|a: nat| #[trigger] others@.dom().contains(a) ==> GRAPH_ROOTS <= a,
+            forall|a: nat| #[trigger] self.owned().dom().contains(a) ==> GRAPH_ROOTS <= a,
+            forall|a: nat, u: int| #[trigger] others@.dom().contains(a) && #[trigger] in_unit(u, a)
+                ==> !parts_unit(self.model(), minted_in(bytes), u),
+            forall|a: nat, u: int| #[trigger] self.owned().dom().contains(a) && #[trigger] in_unit(u, a)
+                ==> !parts_unit(self.model(), minted_in(bytes), u),
     {
         let ghost model = self.model();
         let ghost hd = self.header;
         let ghost len = bytes.len();
-        let tracked Saved { auth, header, pages, slabs, nodes, .. } = self;
+        let ghost mine = self.owned();
+        let tracked Saved { auth, header, pages, slabs, nodes, graph } = self;
         let tracked mut into = auth.empty();
         header.gather(&mut into);
         let ghost g1 = into@;
@@ -1621,9 +1645,30 @@ impl Saved {
         assert(g3.dom().contains(0));
         nodes.gather(&hd, &mut into);
         let ghost g4 = into@;
+        let ghost theirs = others@;
+        into.combine(others);
+        let ghost g5 = into@;
+        into.combine(graph);
+        let ghost g6 = into@;
         into.agree(&auth);
-        assert forall|a: nat| #[trigger] g4.dom().contains(a) implies a < len && bytes[a as int] == g4[a] by {
+        assert forall|a: nat| #[trigger] g6.dom().contains(a) implies a < len && bytes[a as int] == g6[a] by {
             assert(as_map(bytes).dom().contains(a));
+        }
+        assert(agrees(mine, bytes)) by {
+            assert forall|a: nat| #[trigger] mine.dom().contains(a) implies a < len && bytes[a as int] == mine[a] by {
+                assert(g6.dom().contains(a));
+            }
+        }
+        assert forall|a: nat| #[trigger] g5.dom().contains(a) implies a < len && bytes[a as int] == g5[a] by {
+            assert(g6.dom().contains(a));
+        }
+        assert(agrees(theirs, bytes)) by {
+            assert forall|a: nat| #[trigger] theirs.dom().contains(a) implies a < len && bytes[a as int] == theirs[a] by {
+                assert(g5.dom().contains(a));
+            }
+        }
+        assert forall|a: nat| #[trigger] g4.dom().contains(a) implies a < len && bytes[a as int] == g4[a] by {
+            assert(g5.dom().contains(a));
         }
         assert(agrees(g4, bytes));
         assert forall|a: nat| #[trigger] g3.dom().contains(a) implies a < len && bytes[a as int] == g3[a] by {
@@ -1652,6 +1697,49 @@ impl Saved {
             assert(u < len / 16) by (nonlinear_arith) requires 16 * u < len, len % 4096 == 0;
             if pages::unit(model.0, minted, u) {
                 assert(g2.dom().contains((16 * u) as nat));
+            }
+        }
+        assert forall|a: nat| #[trigger] mine.dom().contains(a) implies GRAPH_ROOTS <= a by {
+            if a < GRAPH_ROOTS {
+                assert(g1.dom().contains(a));
+                assert(g5.dom().contains(a));
+            }
+        }
+        assert forall|a: nat, u: int| #[trigger] mine.dom().contains(a) && #[trigger] in_unit(u, a)
+            implies !parts_unit(model, minted, u) by {
+            assert(a < len);
+            assert(0 <= u < len / 16) by (nonlinear_arith) requires 16 * u <= a < 16 * u + 16, a < len, len % 4096 == 0;
+            if pages::unit(model.0, minted, u) {
+                assert(g2.dom().contains(a));
+                assert(g5.dom().contains(a));
+            } else if slabs::unit(model.1, u) {
+                assert(g3.dom().contains(a));
+                assert(g5.dom().contains(a));
+            } else if nodes::unit(model.2, u) {
+                assert(g5.dom().contains(a));
+            }
+        }
+        assert forall|a: nat| #[trigger] theirs.dom().contains(a) implies GRAPH_ROOTS <= a by {
+            if a < GRAPH_ROOTS {
+                assert(g1.dom().contains(a));
+                assert(g4.dom().contains(a));
+            }
+        }
+        assert(minted_in(bytes) == minted) by {
+            assert(hd.value(field::MINTED as int) == field_at(bytes, field::MINTED as int));
+        }
+        assert forall|a: nat, u: int| #[trigger] theirs.dom().contains(a) && #[trigger] in_unit(u, a)
+            implies !parts_unit(model, minted, u) by {
+            assert(a < len);
+            assert(0 <= u < len / 16) by (nonlinear_arith) requires 16 * u <= a < 16 * u + 16, a < len, len % 4096 == 0;
+            if pages::unit(model.0, minted, u) {
+                assert(g2.dom().contains(a));
+                assert(g4.dom().contains(a));
+            } else if slabs::unit(model.1, u) {
+                assert(g3.dom().contains(a));
+                assert(g4.dom().contains(a));
+            } else if nodes::unit(model.2, u) {
+                assert(g4.dom().contains(a));
             }
         }
         assert forall|h: Header, claims: Claims| reads(&h, bytes) && fresh(claims, len)
