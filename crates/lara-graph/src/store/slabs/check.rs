@@ -14,6 +14,8 @@ use super::{
     back, backs, checking, extent_of, lemma_backs_same, lemma_page_divides, lemma_sizes_rise, link,
     next_of, size_of,
 };
+#[cfg(verus_keep_ghost)]
+use crate::store::le::u64_of;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -22,6 +24,137 @@ use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// `list` is a free list of class `c` a store left in `contents`: extents past the header,
+/// apart from each other and fewer than the memory has units, each naming the next and, but the
+/// first, the one before.
+#[verifier::opaque]
+pub(crate) open spec fn lies(list: Seq<u64>, c: int, contents: Seq<u8>) -> bool {
+    &&& list.len() < contents.len() / 16
+    &&& forall|i: int| 0 <= i < list.len() ==> {
+        let o = #[trigger] list[i];
+        &&& o >= PAGE
+        &&& o % 16 == 0
+        &&& o + size_of(c) <= contents.len()
+        &&& u64_of(contents.subrange(o as int, o + 8)) == next_of(list, i)
+        &&& i > 0 ==> u64_of(contents.subrange(o + 8, o + 16)) == list[i - 1]
+    }
+    &&& forall|i: int, j: int| #![trigger list[i], list[j]]
+        0 <= i < j < list.len() ==> list[i] + size_of(c) <= list[j] || list[j] + size_of(c) <= list[i]
+}
+
+/// No unit of the extents of class `c` on `list` is taken in `claims`.
+pub(crate) open spec fn spared(claims: Claims, list: Seq<u64>, c: int) -> bool {
+    forall|i: int, u: int| #![trigger list[i], claims.taken(u)]
+        0 <= i < list.len() && list[i] / 16 <= u < (list[i] + size_of(c)) / 16 ==> !claims.taken(u)
+}
+
+/// What `lies` says of entry `i` of `list`, and of it and entry `j`.
+proof fn lemma_lies(list: Seq<u64>, c: int, contents: Seq<u8>, i: int, j: int)
+    requires
+        lies(list, c, contents),
+        0 <= i < list.len(),
+        0 <= j < list.len(),
+    ensures
+        list.len() < contents.len() / 16,
+        list[i] >= PAGE,
+        list[i] % 16 == 0,
+        list[i] + size_of(c) <= contents.len(),
+        u64_of(contents.subrange(list[i] as int, list[i] + 8)) == next_of(list, i),
+        i > 0 ==> u64_of(contents.subrange(list[i] + 8, list[i] + 16)) == list[i - 1],
+        i != j ==> list[i] + size_of(c) <= list[j] || list[j] + size_of(c) <= list[i],
+{
+    reveal(lies);
+    if i > j {
+        assert(list[j] + size_of(c) <= list[i] || list[i] + size_of(c) <= list[j]);
+    }
+}
+
+/// Unit `u` lies in an extent of class `c` on `list`.
+#[verifier::opaque]
+pub(crate) open spec fn covered(list: Seq<u64>, c: int, u: int) -> bool {
+    exists|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + size_of(c)) / 16
+}
+
+/// No unit of the extents of class `c` on `list` from the `k`-th on is taken in `claims`.
+#[verifier::opaque]
+spec fn spared_from(claims: Claims, list: Seq<u64>, c: int, k: int) -> bool {
+    forall|j: int, u: int| #![trigger list[j], claims.taken(u)]
+        k <= j < list.len() && list[j] / 16 <= u < (list[j] + size_of(c)) / 16 ==> !claims.taken(u)
+}
+
+/// What `claims` took since `start` lies in the extents of `list`.
+spec fn took_only(claims: Claims, start: Claims, list: Seq<u64>, c: int) -> bool {
+    forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) ==> start.taken(u) || covered(list, c, u)
+}
+
+/// Taking the extent at `o` after `list` took only the extents of `list` and it.
+proof fn lemma_took_more(claims: Claims, before: Claims, start: Claims, list: Seq<u64>, c: int, o: u64)
+    requires
+        took_only(before, start, list, c),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u) || o / 16 <= u < (o + size_of(c)) / 16,
+        before.len() == start.len(),
+    ensures
+        took_only(claims, start, list.push(o), c),
+{
+    reveal(covered);
+    let l2 = list.push(o);
+    assert(l2[list.len() as int] == o);
+    assert forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) implies start.taken(u) || covered(l2, c, u) by {
+        if !before.taken(u) {
+            assert(l2[list.len() as int] / 16 <= u < (l2[list.len() as int] + size_of(c)) / 16);
+        } else if !start.taken(u) {
+            let i = choose|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + size_of(c)) / 16;
+            assert(l2[i] == list[i]);
+        }
+    }
+}
+
+/// Taking the `k`-th extent of `model` leaves the ones after it untaken.
+proof fn lemma_spared_on(claims: Claims, before: Claims, model: Seq<u64>, c: int, k: int, contents: Seq<u8>)
+    requires
+        0 <= c < SLAB_CLASSES,
+        0 <= k < model.len(),
+        lies(model, c, contents),
+        contents.len() == before.len(),
+        spared_from(before, model, c, k),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u)
+            || model[k] / 16 <= u < (model[k] + size_of(c)) / 16,
+        model[k] + size_of(c) <= before.len(),
+    ensures
+        spared_from(claims, model, c, k + 1),
+{
+    reveal(spared_from);
+    assert forall|j: int, u: int| #![trigger model[j], claims.taken(u)]
+        k + 1 <= j < model.len() && model[j] / 16 <= u < (model[j] + size_of(c)) / 16 implies !claims.taken(u) by {
+        lemma_lies(model, c, contents, j, k);
+        lemma_lies(model, c, contents, k, j);
+        assert(u < before.len() / 16) by (nonlinear_arith)
+            requires u < (model[j] + size_of(c)) / 16, model[j] + size_of(c) <= before.len();
+        if model[k] / 16 <= u < (model[k] + size_of(c)) / 16 {
+            lemma_apart(model[j], model[k], c, u);
+        }
+        assert(!before.taken(u));
+    }
+}
+
+/// Extents of class `c` at `a` and `b`, 16-byte aligned, that do not overlap have no unit in
+/// common.
+proof fn lemma_apart(a: u64, b: u64, c: int, u: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+        a % 16 == 0,
+        b % 16 == 0,
+        a + size_of(c) <= b || b + size_of(c) <= a,
+        a / 16 <= u < (a + size_of(c)) / 16,
+    ensures
+        !(b / 16 <= u < (b + size_of(c)) / 16),
+{
+    lemma_page_divides(c);
+    let n = size_of(c) as int;
+    assert(!(b / 16 <= u < (b + n) / 16)) by (nonlinear_arith)
+        requires a % 16 == 0, b % 16 == 0, n % 16 == 0, a + n <= b || b + n <= a, a / 16 <= u < (a + n) / 16;
+}
 
 /// Entry `j` of class `c`'s free list read so far: an extent taken in `claims`, whose token is
 /// in `free`, of authority `id`, linked to the next entry.
@@ -196,6 +329,7 @@ impl Slabs {
         proof_decl! {
             let ghost before = *self;
         }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(Seq::empty())))]
         let listed = self.check_list(bytes, header, claims, class, head);
         if !listed {
             return false;
@@ -250,7 +384,7 @@ impl Slabs {
 
     /// Reads class `class`'s free list, from `head`, into the slabs, taking each extent's token
     /// from `claims`; false when it names bytes held elsewhere or the header, or does not end.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(model): Ghost<Seq<u64>>
         requires
             class.slab(),
             checking(header, bytes, old(claims)),
@@ -266,6 +400,11 @@ impl Slabs {
             final(self).bumps == old(self).bumps,
             final(self).carved == old(self).carved,
             forall|key: (int, u64)| #[trigger] final(self).free@.contains_key(key) ==> 0 <= key.0 <= class.id(),
+            r ==> forall|u: int| 0 <= u < old(claims).len() / 16 && #[trigger] final(claims).taken(u) ==> old(claims).taken(u)
+                || covered(final(self).lists@[class.id()], class.id(), u),
+            lies(model, class.id(), bytes.contents()) && spared(*old(claims), model, class.id())
+                && head == (if model.len() > 0 { model[0] } else { 0 })
+                ==> r && final(self).lists@[class.id()] == model,
             r ==> {
                 let l = final(self).lists@[class.id()];
                 &&& l.no_duplicates()
@@ -308,6 +447,17 @@ impl Slabs {
         let mut next = head;
         let mut prior: u64 = 0;
         let mut steps: u64 = 0;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost start = *claims;
+            let ghost ok = lies(model, ci, bytes.contents()) && spared(start, model, ci)
+                && head == (if model.len() > 0 { model[0] } else { 0 });
+            lemma_page_divides(ci);
+            bytes.lemma_contents();
+            if ok {
+                reveal(spared_from);
+            }
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 ci == class.id(),
@@ -334,9 +484,27 @@ impl Slabs {
                 steps > 0 ==> link(self.free@[(ci, list[steps - 1])]) == next,
                 steps > 0 ==> list[steps - 1] == prior,
                 walked(list, self.free@, *claims, header.id(), ci),
+                start == *old(claims),
+                size_of(ci) % 16 == 0,
+                limit == bytes.backed() / 16,
+                ok == (lies(model, ci, bytes.contents()) && spared(start, model, ci)
+                    && head == (if model.len() > 0 { model[0] } else { 0 })),
+                claims.len() == start.len(),
+                took_only(*claims, start, list, ci),
+                ok ==> steps <= model.len(),
+                ok ==> list == model.take(steps as int),
+                ok ==> next == (if steps < model.len() { model[steps as int] } else { 0 }),
+                ok ==> spared_from(*claims, model, ci, steps as int),
             decreases limit - steps,
         ))]
         while next != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                bytes.lemma_contents();
+                if ok {
+                    lemma_lies(model, ci, bytes.contents(), steps as int, steps as int);
+                }
+            }
             if steps == limit || next < PAGE || next % 16 != 0 {
                 return false;
             }
@@ -344,11 +512,26 @@ impl Slabs {
             proof_decl! {
                 let ghost before = *claims;
                 lemma_page_divides(ci);
+                if ok {
+                    reveal(spared_from);
+                    lemma_lies(model, ci, bytes.contents(), steps as int, steps as int);
+                    let o = model[steps as int];
+                    assert(o + size <= claims.len());
+                    assert forall|u: int| next / 16 <= u < (next + size) / 16 implies !#[trigger] claims.taken(u) by {
+                        assert(model[steps as int] == next);
+                    }
+                    assert(claims.fits(next as int, size as int));
+                }
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
             let claimed = claims.claim(next, size);
             if !claimed {
                 return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                bytes.lemma_holds(&span, next as int, 8);
+                bytes.lemma_holds(&span, next + 8, 8);
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Tracked(&span));
@@ -370,6 +553,14 @@ impl Slabs {
                 assert(next / 16 < (next + size) / 16);
                 assert(claims.taken(next as int / 16) && !before.taken(next as int / 16));
                 lemma_walk(list, self.free@, before, *claims, header.id(), ci, next, span);
+                lemma_took_more(*claims, before, start, list, ci, next);
+                if ok {
+                    let k = steps as int;
+                    assert(model.take(k + 1) =~= model.take(k).push(next));
+                    lemma_lies(model, ci, bytes.contents(), k, k);
+                    assert(after == next_of(model, k));
+                    lemma_spared_on(*claims, before, model, ci, k, bytes.contents());
+                }
                 list = list.push(next);
                 self.free.borrow_mut().tracked_insert((ci, next), span);
             }
@@ -379,6 +570,12 @@ impl Slabs {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            if ok {
+                if steps < model.len() {
+                    lemma_lies(model, ci, bytes.contents(), steps as int, steps as int);
+                }
+                assert(model.take(model.len() as int) =~= model);
+            }
             reveal(walked);
             self.lists = Ghost(self.lists@.update(ci, list));
             let l = self.lists@[ci];
@@ -500,8 +697,26 @@ impl Slabs {
             proof! {
                 assert(saved.class_wf(header, c as int));
             }
-            heads[usize::from(c)] = header.get(bytes, field::SLAB_HEADS + u64::from(c));
-            bumps[usize::from(c)] = header.get(bytes, field::SLAB_BUMPS + u64::from(c));
+            let head = header.get(bytes, field::SLAB_HEADS + u64::from(c));
+            let bump = header.get(bytes, field::SLAB_BUMPS + u64::from(c));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(head == saved.heads[c as int] && bump == saved.bumps[c as int]);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost (h0, b0) = (heads, bumps);
+            }
+            heads[usize::from(c)] = head;
+            bumps[usize::from(c)] = bump;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|k: int| 0 <= k < c + 1 implies #[trigger] heads[k] == saved.heads[k] && bumps[k] == saved.bumps[k] by {
+                    if k < c {
+                        assert(heads[k] == h0[k] && bumps[k] == b0[k]);
+                    }
+                }
+            }
             c += 1;
         }
         #[cfg(verus_keep_ghost)]

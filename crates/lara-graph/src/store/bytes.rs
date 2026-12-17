@@ -304,6 +304,14 @@ impl<M: Memory> Bytes<M> {
         view(&self.memory)
     }
 
+    /// The memory holds as many bytes as it is long.
+    pub(crate) proof fn lemma_contents(&self)
+        ensures
+            self.contents().len() == self.backed(),
+            self.wf() ==> self.backed() <= u64::MAX,
+    {
+    }
+
     /// Well formed, and the memory of authority `id`.
     pub(crate) open spec fn serves(&self, id: Loc) -> bool {
         self.wf() && self.id() == id
