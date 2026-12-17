@@ -354,26 +354,32 @@ pub(crate) proof fn lemma_held_took(
     assert(free_token(t, marks.0, contents));
     lemma_take(joined(kept.0, kept.1), joined(old.0, old.1).dom(), marks.0, marks.1, contents, key);
     if key.0 == 0 {
-        assert forall|k: int| #[trigger] new.0.contains_key(k) implies {
-            &&& kept.0.contains_key(k)
-            &&& new.0[k].id() == kept.0[k].id()
-            &&& new.0[k].start() == kept.0[k].start()
-            &&& new.0[k].bytes() == kept.0[k].bytes()
-        } by {
-            if k != key.1 {
-                assert(old.0.contains_key(k));
-            }
-        }
+        lemma_within_insert(old.0, new.0, kept.0, key.1);
     } else {
-        assert forall|k: int| #[trigger] new.1.contains_key(k) implies {
-            &&& kept.1.contains_key(k)
-            &&& new.1[k].id() == kept.1[k].id()
-            &&& new.1[k].start() == kept.1[k].start()
-            &&& new.1[k].bytes() == kept.1[k].bytes()
-        } by {
-            if k != key.1 {
-                assert(old.1.contains_key(k));
-            }
+        lemma_within_insert(old.1, new.1, kept.1, key.1);
+    }
+}
+
+/// Tokens within `kept`, with one more where and as `kept` holds it, are within `kept`.
+proof fn lemma_within_insert(old: Map<int, Span>, new: Map<int, Span>, kept: Map<int, Span>, key: int)
+    requires
+        within(old, kept),
+        new == old.insert(key, new[key]),
+        kept.contains_key(key),
+        new[key].id() == kept[key].id(),
+        new[key].start() == kept[key].start(),
+        new[key].bytes() == kept[key].bytes(),
+    ensures
+        within(new, kept),
+{
+    assert forall|k: int| #[trigger] new.contains_key(k) implies {
+        &&& kept.contains_key(k)
+        &&& new[k].id() == kept[k].id()
+        &&& new[k].start() == kept[k].start()
+        &&& new[k].bytes() == kept[k].bytes()
+    } by {
+        if k != key {
+            assert(old.contains_key(k));
         }
     }
 }

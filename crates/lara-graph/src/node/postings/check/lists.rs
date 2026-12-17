@@ -130,6 +130,8 @@ impl Postings {
         proof! {
             if left {
                 let bytes = self.lists@[key].bytes();
+                assert(self.lists@.contains_key(key));
+                assert(within(self.lists@, kept.lists@));
                 assert(bytes == kept.lists@[key].bytes());
                 if class == BITMAP {
                     assert(held_set(e, bytes) =~= marked_below(|y: int| bit_in(bytes, y), CHUNK as int));

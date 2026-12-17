@@ -513,13 +513,9 @@ impl Columns {
         let ((c, width), (t, table)) = (col, page);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost id = store.id();
-            let ghost s0 = *store;
-            let ghost m0 = *marks;
-            let ghost p0 = *self;
+            let ghost (id, s0, m0, p0) = (store.id(), *store, *marks, *self);
             let ghost col = c as int;
-            let ghost lo = body_key(col, 512 * t);
-            let ghost hi = body_key(col, 512 * t + 512);
+            let ghost (lo, hi) = (body_key(col, 512 * t), body_key(col, 512 * t + 512));
             lemma_narrowed_same(store, marks);
             assert(self.bodies_kept(&p0, lo, lo));
             let ghost left = p0.left_of(&kept, id, m0, contents) && p0.bodies_fresh(lo, hi);
@@ -636,10 +632,6 @@ impl Columns {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "most of the lines are the proof that the check takes what was saved"
-    )]
     fn index_bodies<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -651,13 +643,9 @@ impl Columns {
         let (c, width) = col;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost id = store.id();
-            let ghost s0 = *store;
-            let ghost m0 = *marks;
-            let ghost p0 = *self;
+            let ghost (id, s0, m0, p0) = (store.id(), *store, *marks, *self);
             let ghost col = c as int;
-            let ghost lo = body_key(col, 0x8_0000 * i);
-            let ghost hi = body_key(col, 0x8_0000 * i + 0x8_0000);
+            let ghost (lo, hi) = (body_key(col, 0x8_0000 * i), body_key(col, 0x8_0000 * i + 0x8_0000));
             lemma_narrowed_same(store, marks);
             assert(self.bodies_kept(&p0, lo, lo));
             let ghost left = p0.left_of(&kept, id, m0, contents) && p0.bodies_fresh(lo, hi);

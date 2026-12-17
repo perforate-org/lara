@@ -258,6 +258,39 @@ impl Postings {
         }
     }
 
+    /// The postings, which hold over `old`'s pages just more of directory `d` and its labels, hold
+    /// none past them where `old` held none from them on.
+    proof fn lemma_past_dir(&self, old: &Self, d: int)
+        requires
+            0 <= d < 1024,
+            old.fresh(d, 1024, 64 * d, 65536),
+            self.pages_kept(old, d, d + 1, 64 * d, 64 * d + 64),
+        ensures
+            self.fresh(d + 1, 1024, 64 * d + 64, 65536),
+    {
+        assert forall|k: int| #[trigger] touched(k, d + 1, 1024, 64 * d + 64, 65536) implies !self.pages@.contains_key(k) by {
+            assert(touched(k, d, 1024, 64 * d, 65536));
+            assert(!touched(k, d, d + 1, 64 * d, 64 * d + 64));
+        }
+    }
+
+    /// Holding none of the pages [`touched`] names, the postings hold none of those of fewer
+    /// directories and labels.
+    proof fn lemma_fresh_within(&self, wide: (int, int, int, int), narrow: (int, int, int, int))
+        requires
+            self.fresh(wide.0, wide.1, wide.2, wide.3),
+            wide.0 <= narrow.0,
+            narrow.1 <= wide.1,
+            wide.2 <= narrow.2,
+            narrow.3 <= wide.3,
+        ensures
+            self.fresh(narrow.0, narrow.1, narrow.2, narrow.3),
+    {
+        assert forall|k: int| #[trigger] touched(k, narrow.0, narrow.1, narrow.2, narrow.3) implies !self.pages@.contains_key(k) by {
+            assert(touched(k, wide.0, wide.1, wide.2, wide.3));
+        }
+    }
+
     /// The postings hold none of the pages [`touched`] names.
     spec fn fresh(&self, dlo: int, dhi: int, lo: int, hi: int) -> bool {
         forall|k: int| #[trigger] touched(k, dlo, dhi, lo, hi) ==> !self.pages@.contains_key(k)
@@ -573,7 +606,11 @@ impl Postings {
         ensures
             forall|l: int| 64 * d <= l < 64 * d + 64 ==> #[trigger] self.index_ok(id, l),
             forall|l: int, t: int| 64 * d <= l < 64 * d + 64 && 0 <= t < 256 ==> #[trigger] self.table_ok(id, l, t),
+            self.fresh(d, 1024, 64 * d, 65536) ==> self.fresh(d + 1, 1024, 64 * d + 64, 65536),
     {
+        if self.fresh(d, 1024, 64 * d, 65536) {
+            self.lemma_fresh_within((d, 1024, 64 * d, 65536), (d + 1, 1024, 64 * d + 64, 65536));
+        }
         assert forall|l: int| 64 * d <= l < 64 * d + 64 implies #[trigger] self.index_ok(id, l) by {
             assert(l / 64 == d);
             assert(self.cell(l, INDEX as int) == 0);
@@ -963,8 +1000,7 @@ impl Postings {
                 lemma_joined(self.pages@, self.lists@);
                 lemma_joined(kept.pages@, kept.lists@);
                 self.lemma_took(&p0, &kept, id, (m0, *marks), contents, s0.owned(), (0, d as int));
-                assert forall|k: int| #[trigger] touched(k, d as int, d as int, 64 * d, 64 * d + 64)
-                    implies !self.pages@.contains_key(k) by {
+                assert forall|k: int| #[trigger] touched(k, d as int, d as int, 64 * d, 64 * d + 64) implies !self.pages@.contains_key(k) by {
                     assert(touched(k, d as int, d + 1, 64 * d, 64 * d + 64));
                 }
             }
@@ -1019,10 +1055,7 @@ impl Postings {
                 let ghost l = label as int;
                 assert(l / 64 == d);
                 if left {
-                    assert forall|k: int| #[trigger] touched(k, d as int, d as int, l, l + 1)
-                        implies !self.pages@.contains_key(k) by {
-                        assert(touched(k, d as int, d as int, 64 * d + j, 64 * d + 64));
-                    }
+                    self.lemma_fresh_within((d as int, d as int, 64 * d + j, 64 * d + 64), (d as int, d as int, l, l + 1));
                 }
             }
             #[cfg(verus_keep_ghost)]
@@ -1190,10 +1223,7 @@ impl Postings {
             #[cfg(verus_keep_ghost)]
             proof! {
                 if left {
-                    assert forall|k: int| #[trigger] touched(k, d as int, d + 1, 64 * d, 64 * d + 64)
-                        implies !self.pages@.contains_key(k) by {
-                        assert(touched(k, d as int, 1024, 64 * d, 65536));
-                    }
+                    self.lemma_fresh_within((d as int, 1024, 64 * d, 65536), (d as int, d + 1, 64 * d, 64 * d + 64));
                 }
             }
             if dir != 0 {
@@ -1216,11 +1246,7 @@ impl Postings {
                     self.lemma_dir_taken(&p2, &p1, id, d as int);
                     if left {
                         lemma_took_trans(m0, m2, *marks, kept.held_tokens());
-                        assert forall|k: int| #[trigger] touched(k, d + 1, 1024, 64 * d + 64, 65536)
-                            implies !self.pages@.contains_key(k) by {
-                            assert(touched(k, d as int, 1024, 64 * d, 65536));
-                            assert(!touched(k, d as int, d + 1, 64 * d, 64 * d + 64));
-                        }
+                        self.lemma_past_dir(&p2, d as int);
                     }
                 }
             } else {
@@ -1228,12 +1254,6 @@ impl Postings {
                 proof! {
                     self.lemma_kept_trans(self, &p1, (0, d as int, 0, 64 * d), (0, d + 1, 0, 64 * d + 64));
                     self.lemma_dir_none(id, d as int);
-                    if left {
-                        assert forall|k: int| #[trigger] touched(k, d + 1, 1024, 64 * d + 64, 65536)
-                            implies !self.pages@.contains_key(k) by {
-                            assert(touched(k, d as int, 1024, 64 * d, 65536));
-                        }
-                    }
                 }
             }
             d += 1;
