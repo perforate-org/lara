@@ -5,7 +5,7 @@
 #[cfg(verus_keep_ghost)]
 use super::super::claims::Claims;
 #[cfg(verus_keep_ghost)]
-use super::super::header::{Header, PAGE, field};
+use super::super::header::{FIELDS, Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
 use super::super::span::{Span, agrees, gather_lists, gather_some, lemma_few, range, reach, reach_at};
 #[cfg(verus_keep_ghost)]
@@ -419,6 +419,25 @@ proof fn lemma_class_left(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, car
         if covered(lists[c], c, u) && rest_of(bumps[c], u) {
             lemma_covered_apart(free, lists, carved, bumps, id, one, two, three, c, u);
         }
+    }
+}
+
+/// What the slabs left under a header they left under any header of the same fields.
+pub(crate) proof fn lemma_same_fields(model: (Seq<Seq<u64>>, Seq<u64>, Seq<Seq<u64>>), a: &Header, b: &Header, contents: Seq<u8>, claims: Claims)
+    requires
+        forall|f: int| 0 <= f < FIELDS ==> #[trigger] a.value(f) == b.value(f),
+        left(model, a, contents, claims),
+    ensures
+        left(model, b, contents, claims),
+{
+    assert forall|c: int| 0 <= c < SLAB_CLASSES implies super::check::class_left(#[trigger] model.0[c], model.1[c], c, b, contents, claims) by {
+        assert(super::check::class_left(model.0[c], model.1[c], c, a, contents, claims));
+        assert(a.value(field::SLAB_HEADS + c) == b.value(field::SLAB_HEADS + c));
+        assert(a.value(field::SLAB_BUMPS + c) == b.value(field::SLAB_BUMPS + c));
+    }
+    assert forall|c: int| 0 <= c < SLAB_CLASSES implies #[trigger] b.value(field::SLAB_PAGES + c)
+        == (if model.2[c].len() > 0 { model.2[c][0] } else { 0 }) by {
+        assert(a.value(field::SLAB_PAGES + c) == b.value(field::SLAB_PAGES + c));
     }
 }
 

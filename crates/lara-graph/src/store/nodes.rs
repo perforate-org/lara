@@ -16,6 +16,8 @@
 use super::bytes::Bytes;
 use super::claims::Claims;
 use super::header::{Header, PAGE, field};
+#[cfg(verus_keep_ghost)]
+use super::header::FIELDS;
 use super::pages::{MAX_PAGES, PAGE_LEN, PageId, Pages};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u32, u32_bytes, u32_of};
@@ -402,6 +404,7 @@ pub(crate) open spec fn shaped(model: (Seq<nat>, Seq<nat>, Seq<nat>), header: &H
     &&& count <= pages.len() * PER_PAGE < count + PER_PAGE
     &&& pages.len() <= tables.len() * FANOUT < pages.len() + FANOUT
     &&& tables.len() <= roots.len() * ROOT_FANOUT < tables.len() + ROOT_FANOUT
+    &&& roots.len() <= ROOTS
     &&& forall|i: int| 0 <= i < roots.len() ==> #[trigger] header.value(field::NODE_ROOTS + i) == roots[i]
     &&& numbered(roots)
     &&& numbered(tables)
@@ -421,6 +424,22 @@ pub(crate) open spec fn laid_in(model: (Seq<nat>, Seq<nat>, Seq<nat>), header: &
     &&& within(roots, contents.len())
     &&& within(tables, contents.len())
     &&& within(pages, contents.len())
+}
+
+/// What the table is under a header is what it is under any header of the same fields.
+pub(crate) proof fn lemma_same_fields(model: (Seq<nat>, Seq<nat>, Seq<nat>), a: &Header, b: &Header, contents: Seq<u8>)
+    requires
+        forall|f: int| 0 <= f < FIELDS ==> #[trigger] a.value(f) == b.value(f),
+        shaped(model, a),
+        laid_in(model, a, contents),
+    ensures
+        shaped(model, b),
+        laid_in(model, b, contents),
+{
+    assert(a.value(field::NODES as int) == b.value(field::NODES as int));
+    assert forall|i: int| 0 <= i < model.0.len() implies #[trigger] b.value(field::NODE_ROOTS + i) == model.0[i] by {
+        assert(a.value(field::NODE_ROOTS + i) == b.value(field::NODE_ROOTS + i));
+    }
 }
 
 /// The pages `ids`, distinct and past the header within the memory, are untaken by claims that

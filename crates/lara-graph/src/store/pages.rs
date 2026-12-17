@@ -399,7 +399,15 @@ impl Pages {
                 ==> final(into)@.dom().contains((16 * u) as nat) && !old(into)@.dom().contains((16 * u) as nat),
             forall|contents: Seq<u8>| contents.len() == backed && agrees(final(into)@, contents)
                 ==> #[trigger] lies(self.free_list(), header.value(field::MINTED as int) as nat, contents),
+            1 <= header.value(field::MINTED as int),
+            header.value(field::MINTED as int) * PAGE <= backed <= MAX_PAGES * PAGE,
+            backed % (PAGE as nat) == 0,
+            header.value(field::FREE_COUNT as int) == self.free_list().len(),
+            header.value(field::FREE_HEAD as int) == (if self.free_list().len() > 0 { self.free_list()[0] } else { 0 }),
     {
+        assert(backed % (PAGE as nat) == 0) by (nonlinear_arith) requires backed == self.backed * 4096;
+        assert(self.minted * PAGE <= backed <= MAX_PAGES * PAGE) by (nonlinear_arith)
+            requires backed == self.backed * 4096, self.minted <= self.backed <= MAX_PAGES;
         let ghost (list, minted, top) = (self.list@, self.minted as nat, self.backed as nat);
         let ghost (free, span) = (self.free@, self.fresh@);
         let ghost first = into@;
