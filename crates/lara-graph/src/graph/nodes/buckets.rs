@@ -455,7 +455,7 @@ pub(in crate::graph) open spec fn nodes_left<M: Memory>(store: &Store<M>, labels
 }
 
 /// An edge a half holds starts at one of the nodes, or, in the in-half, ends at one.
-proof fn lemma_half_ends<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction, x: Edge)
+pub(in crate::graph) proof fn lemma_half_ends<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, d: Direction, x: Edge)
     requires
         heads.len() <= u32::MAX + 1,
         half(store, labels, heads, d).count(x) > 0,

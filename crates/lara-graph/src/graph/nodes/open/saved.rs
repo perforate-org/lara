@@ -1,11 +1,18 @@
 //! The steps of a checked open of a memory a graph saved: each check finds what the graph left
 //! where it left it, free, and takes only its own.
 
+use crate::bucket::Head;
+use crate::edge::Direction;
 use crate::edge::Label;
 use crate::graph::Kept;
 use crate::graph::kept::left::{holds_unit, left_free, lemma_left_free, lemma_left_start, took_in};
 use crate::graph::kept::{held, in_page_zero, maps};
-use crate::graph::model::{labels_at, word_of, word_ok};
+use crate::graph::model::{
+    Edge, alive, gone, half, is_at, labeled, labels_at, lemma_labels_kept, lemma_listed_owned,
+    lemma_set_owned, lemma_store_kept, listed_at, mark_of, set_at, sound, undirected_ok, whole,
+    width_at, word_of, word_ok,
+};
+use crate::graph::nodes::buckets::{lemma_half_ends, nodes_left};
 use crate::graph::nodes::check::{in_spill, in_spills, node_left, spills_left};
 use crate::graph::nodes::inline::is_inline;
 use crate::graph::nodes::spill::{class_of, spilled_at};
@@ -266,6 +273,82 @@ pub(super) proof fn lemma_spills_took<M: Memory>(k: Kept<M>, memory: &M, s1: &St
     }
     assert(took_in(ms, id, m1, m2, 1, 2));
     lemma_left_free(ms, id, k.saved.owned(), m1, m2, 1, 2);
+}
+
+/// A store opened again from a memory a graph saved, past its index and columns, with the label
+/// table read back, holds the graph's nodes as it did, their lists and buckets left free.
+pub(super) proof fn lemma_nodes_left<M: Memory>(k: Kept<M>, memory: &M, s: &Store<M>, marks: Marks, labels: &crate::labels::Labels)
+    requires
+        k.holds(memory),
+        k.apart_in(view(memory)),
+        left_free(maps(k), k.saved.id(), k.saved.owned(), 6, marks),
+        s.wf(),
+        marks.spares(s.owned()),
+        agrees(s.owned(), view(memory)),
+        s.nodes() == k.store.nodes(),
+        s.nodes() < usize::MAX,
+        forall|i: int| 0 <= i < s.nodes() ==> #[trigger] s.spec_record_at(i) == k.store.spec_record_at(i)
+            && s.record_bytes(i) == k.store.record_bytes(i),
+        labels.wf(),
+        forall|l: Label| #[trigger] labels.width_of(l) == k.labels.width_of(l),
+        forall|l: Label| #[trigger] labels.used(l) == k.labels.used(l),
+    ensures
+        nodes_left(s, labels, k.heads, marks),
+{
+    let contents = view(memory);
+    let (ks, kl, kh) = (k.store, k.labels, k.heads);
+    assert(whole(&ks, &kl, kh));
+    assert forall|a: nat| #[trigger] ks.owned().dom().contains(a)
+        implies s.owned().dom().contains(a) && s.owned()[a] == ks.owned()[a] by {
+        assert(marks.free_at(a as int));
+    }
+    assert(ks.owned() <= s.owned());
+    assert forall|i: int| 0 <= i < ks.nodes() implies #[trigger] s.spec_record_at(i) == ks.spec_record_at(i) by {}
+    assert forall|i: int| 0 <= i < ks.nodes() implies #[trigger] crate::record::same_front(s.record_bytes(i), ks.record_bytes(i)) by {
+        assert(s.spec_record_at(i) == ks.spec_record_at(i));
+    }
+    lemma_store_kept(s, &ks, &kl, kh);
+    assert forall|m: int, j: int| is_at(kh, m, j) implies #[trigger] width_at(labels, kh, m, j) == width_at(&kl, kh, m, j) by {}
+    lemma_labels_kept(s, labels, &kl, kh);
+    let out = half(s, labels, kh, Direction::Outgoing);
+    let und = half(s, labels, kh, Direction::Undirected);
+    assert(out == half(&ks, &kl, kh, Direction::Outgoing));
+    assert(half(s, labels, kh, Direction::Incoming) == half(&ks, &kl, kh, Direction::Incoming));
+    assert(und == half(&ks, &kl, kh, Direction::Undirected));
+    assert forall|n: int, i: int| is_at(kh, n, i) implies #[trigger] labels.used(kh[n][i].spec_key().label_of()) by {
+        assert(kl.used(kh[n][i].spec_key().label_of()));
+    }
+    assert(labeled(labels, kh));
+    assert forall|n: int| 0 <= n < ks.nodes() implies #[trigger] gone(s, n) == gone(&ks, n) by {
+        assert(s.spec_record_at(n) == ks.spec_record_at(n));
+        assert(mark_of(s, n) == mark_of(&ks, n));
+    }
+    assert forall|x: Edge| #[trigger] out.count(x) > 0 implies !gone(s, x.0 as int) && !gone(s, x.2 as int) by {
+        lemma_half_ends(s, labels, kh, Direction::Outgoing, x);
+        lemma_half_ends(s, labels, kh, Direction::Incoming, x);
+        assert(gone(s, x.0 as int) == gone(&ks, x.0 as int));
+        assert(gone(s, x.2 as int) == gone(&ks, x.2 as int));
+    }
+    assert(alive(s, out));
+    assert(undirected_ok(&ks, und));
+    assert forall|x: Edge| #[trigger] und.count(x) > 0 implies !gone(s, x.0 as int) && !gone(s, x.2 as int) by {
+        assert(gone(s, x.0 as int) == gone(&ks, x.0 as int));
+        assert(gone(s, x.2 as int) == gone(&ks, x.2 as int));
+    }
+    assert(undirected_ok(s, und));
+    assert(sound(s, labels, kh));
+    assert(whole(s, labels, kh));
+    assert forall|m: int, a: int| 0 <= m < kh.len() && #[trigger] listed_at(s, m, a) implies marks.free_at(a) by {
+        assert(listed_at(&ks, m, a));
+        lemma_listed_owned(&ks, &kl, kh, m, a);
+        assert(ks.owned().dom().contains(a as nat));
+    }
+    assert forall|m: int, i: int, x: nat| is_at(kh, m, i) && #[trigger] set_at(s, kh, m, i).contains(x)
+        implies marks.free_at(x as int) by {
+        assert(set_at(&ks, kh, m, i).contains(x));
+        lemma_set_owned(&ks, &kl, kh, m, i);
+        assert(ks.owned().dom().contains(x));
+    }
 }
 
 } // verus!

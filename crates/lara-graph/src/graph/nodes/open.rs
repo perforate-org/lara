@@ -21,7 +21,10 @@ use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{GRAPH_AREA, GRAPH_ROOTS, PAGE, Span, lemma_narrowed, view};
 #[cfg(verus_keep_ghost)]
-use saved::{lemma_labels_read, lemma_opened, lemma_spills_left, lemma_spills_took, spills_as};
+use saved::{
+    lemma_labels_read, lemma_nodes_left, lemma_opened, lemma_spills_left, lemma_spills_took,
+    spills_as,
+};
 #[cfg(verus_keep_ghost)]
 use taken::{index_as, lemma_index_left, lemma_index_took, lemma_values_left, values_as};
 #[cfg(verus_keep_ghost)]
@@ -160,9 +163,18 @@ impl<M: Memory> Graph<M> {
             let ghost m4 = marks;
             if ok {
                 lemma_index_took(k, &mem, m3, m4, 4, k.columns.named().parts(), kc.parts(), s3.id());
+                if s4.nodes() < usize::MAX {
+                    assert forall|i: int| 0 <= i < s4.nodes() implies #[trigger] s4.spec_record_at(i)
+                        == k.store.spec_record_at(i) && s4.record_bytes(i) == k.store.record_bytes(i) by {
+                        assert(s4.spec_record_at(i) == s0.spec_record_at(i));
+                        assert(s4.record_bytes(i) == s0.record_bytes(i));
+                        assert(s0.spec_record_at(i) == k.store.spec_record_at(i));
+                    }
+                    lemma_nodes_left(k, &mem, &s4, m4, &labels);
+                }
             }
         }
-        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(arbitrary()) => Ghost(all)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(k.heads) => Ghost(all)))]
         let found = super::buckets::nodes_checked(&store, &labels, &mut marks);
         let Some((edges, census)) = found else {
             return Err(OpenError::Damaged);

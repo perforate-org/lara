@@ -1407,7 +1407,7 @@ proof fn lemma_edit_sound<M: Memory>(after: &Store<M>, before: &Store<M>, labels
 }
 
 /// The bytes a right bucket takes are the graph's.
-proof fn lemma_set_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, j: int)
+pub(super) proof fn lemma_set_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, j: int)
     requires
         sound(store, labels, heads),
         is_at(heads, m, j),
@@ -1419,7 +1419,7 @@ proof fn lemma_set_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Se
 }
 
 /// The bytes of a node's list are the graph's.
-proof fn lemma_listed_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, x: int)
+pub(super) proof fn lemma_listed_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, x: int)
     requires
         sound(store, labels, heads),
         0 <= m < heads.len(),
@@ -2368,7 +2368,14 @@ pub(super) proof fn lemma_store_kept<M: Memory>(after: &Store<M>, before: &Store
         forall|d: Direction| #[trigger] half(after, labels, heads, d) == half(before, labels, heads, d),
         forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] roomy_kept(after, before, heads, heads, m, j)
             && bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j),
+        forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] set_at(after, heads, m, j) == set_at(before, heads, m, j),
+        forall|m: int, x: int| 0 <= m < heads.len() ==> #[trigger] listed_at(after, m, x) == listed_at(before, m, x),
 {
+    assert forall|m: int, x: int| 0 <= m < heads.len() implies #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
+        assert(after.spec_record_at(m) == before.spec_record_at(m));
+        assert(same_front(after.record_bytes(m), before.record_bytes(m)));
+        lemma_kept_record(after, before, labels, heads, m);
+    }
     assert forall|m: int| 0 <= m < heads.len() implies #[trigger] places(after, m) == places(before, m)
         && same_front(after.record_bytes(m), before.record_bytes(m)) by {
         assert(same_front(after.record_bytes(m), before.record_bytes(m)));
