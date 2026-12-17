@@ -13,7 +13,9 @@ use super::super::header::{Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
 use super::super::le::{lemma_u64, u64_bytes, u64_of};
 #[cfg(verus_keep_ghost)]
-use super::super::span::{Span, lemma_written_inside, lemma_written_outside};
+use super::super::span::{Span, agrees, gather_lists, lemma_few, range, lemma_written_inside, lemma_written_outside, reach_at};
+#[cfg(verus_keep_ghost)]
+use vstd::resource::map::GhostSubmap;
 use super::{Class, SLAB_CLASSES};
 #[cfg(verus_keep_ghost)]
 use super::{checking, lemma_page_divides, lemma_prepended_has, link, next_of, size_of};
@@ -64,6 +66,188 @@ pub(super) proof fn lemma_front(c: int)
     lemma_page_divides(c);
 }
 
+/// The tokens `tokens` hold the front bytes of every page on `lists`, of authority `id`.
+spec fn fronts_held(tokens: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id: Loc) -> bool {
+    &&& lists.len() == SLAB_CLASSES
+    &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> (#[trigger] lists[c]).no_duplicates() && (front_of(c) == 0 ==> lists[c].len() == 0)
+    &&& forall|c: int, i: int| #![trigger lists[c][i]] 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() ==> {
+        let p = lists[c][i];
+        let t = tokens[(c, p)];
+        &&& tokens.contains_key((c, p))
+        &&& t.id() == id
+        &&& p >= PAGE
+        &&& p % PAGE == 0
+        &&& t.start() == p
+        &&& t.bytes().len() == front_of(c)
+        &&& link(t) == back_of(lists[c], i)
+        &&& on(t) == next_of(lists[c], i)
+    }
+}
+
+/// What gathering the front tokens `tokens` from `first` to `all` tells, as [`gather_lists`]
+/// says it.
+spec fn fronts_gathered(tokens: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, first: Map<nat, u8>, all: Map<nat, u8>) -> bool {
+    &&& forall|c: int, i: int| 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() ==> first.dom().disjoint(#[trigger] reach_at(tokens, lists, c, i))
+    &&& forall|c: int, i: int, d: int, j: int| 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() && 0 <= d < SLAB_CLASSES && 0 <= j < lists[d].len()
+        && (c != d || i != j) ==> #[trigger] reach_at(tokens, lists, c, i).disjoint(#[trigger] reach_at(tokens, lists, d, j))
+    &&& forall|c: int, i: int, a: nat| 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() && #[trigger] reach_at(tokens, lists, c, i).contains(a)
+        ==> all.dom().contains(a) && all[a] == tokens[(c, lists[c][i])].bytes()[a - tokens[(c, lists[c][i])].start()]
+}
+
+/// Each unit of the gathered fronts is new in `all`.
+proof fn lemma_fronts_units(tokens: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id: Loc, first: Map<nat, u8>, all: Map<nat, u8>)
+    requires
+        fronts_held(tokens, lists, id),
+        fronts_gathered(tokens, lists, first, all),
+    ensures
+        forall|d: int, u: int| 0 <= d < SLAB_CLASSES && #[trigger] covered(lists[d], d, u)
+            ==> all.dom().contains((16 * u) as nat) && !first.dom().contains((16 * u) as nat),
+{
+    assert forall|d: int, u: int| 0 <= d < SLAB_CLASSES && #[trigger] covered(lists[d], d, u)
+        implies all.dom().contains((16 * u) as nat) && !first.dom().contains((16 * u) as nat) by {
+        reveal(covered);
+        let i = choose|i: int| 0 <= i < lists[d].len() && #[trigger] lists[d][i] / 16 <= u < (lists[d][i] + front_of(d)) / 16;
+        let p = lists[d][i];
+        assert(p % PAGE == 0);
+        lemma_front(d);
+        assert(p <= 16 * u < p + front_of(d)) by (nonlinear_arith)
+            requires p / 16 <= u < (p + front_of(d)) / 16, p % 4096 == 0, front_of(d) % 16 == 0;
+        assert(reach_at(tokens, lists, d, i).contains((16 * u) as nat));
+    }
+}
+
+/// Pages of two classes with fronts are distinct.
+proof fn lemma_fronts_apart(tokens: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id: Loc, first: Map<nat, u8>, all: Map<nat, u8>)
+    requires
+        fronts_held(tokens, lists, id),
+        fronts_gathered(tokens, lists, first, all),
+    ensures
+        forall|c: int, d: int, i: int, j: int| #![trigger lists[c][i], lists[d][j]]
+            0 <= c < d < SLAB_CLASSES && 0 <= i < lists[c].len() && 0 <= j < lists[d].len() ==> lists[c][i] != lists[d][j],
+{
+    assert forall|c: int, d: int, i: int, j: int| #![trigger lists[c][i], lists[d][j]]
+        0 <= c < d < SLAB_CLASSES && 0 <= i < lists[c].len() && 0 <= j < lists[d].len() implies lists[c][i] != lists[d][j] by {
+        lemma_front(c);
+        lemma_front(d);
+        assert(reach_at(tokens, lists, c, i).contains(lists[c][i] as nat));
+        assert(reach_at(tokens, lists, c, i).disjoint(reach_at(tokens, lists, d, j)));
+        if lists[c][i] == lists[d][j] {
+            assert(reach_at(tokens, lists, d, j).contains(lists[c][i] as nat));
+        }
+    }
+}
+
+/// Entry `i` of class `c`'s pages lies within a memory of whole pages holding what `all` does,
+/// its front naming the pages before and after it.
+#[verifier::spinoff_prover]
+proof fn lemma_front_entry(tokens: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id: Loc, c: int, i: int, first: Map<nat, u8>, all: Map<nat, u8>, contents: Seq<u8>)
+    requires
+        0 <= c < SLAB_CLASSES,
+        0 <= i < lists[c].len(),
+        fronts_held(tokens, lists, id),
+        fronts_gathered(tokens, lists, first, all),
+        contents.len() % (PAGE as nat) == 0,
+        agrees(all, contents),
+    ensures
+        ({
+            let p = lists[c][i];
+            &&& p + PAGE <= contents.len()
+            &&& u64_of(contents.subrange(p as int, p + 8)) == back_of(lists[c], i)
+            &&& u64_of(contents.subrange(p + 8, p + 16)) == next_of(lists[c], i)
+        }),
+{
+    let len = contents.len();
+    lemma_front(c);
+    let p = lists[c][i];
+    let t = tokens[(c, p)];
+    assert(t.bytes().len() >= 16);
+    assert(reach_at(tokens, lists, c, i).contains(p as nat));
+    assert(p < len);
+    assert(p + PAGE <= len) by (nonlinear_arith) requires p < len, p % 4096 == 0, len % 4096 == 0;
+    assert forall|k: int| 0 <= k < 16 implies contents[p + k] == #[trigger] t.bytes()[k] by {
+        assert(reach_at(tokens, lists, c, i).contains((p + k) as nat));
+    }
+    assert forall|k: int| 0 <= k < 8 implies #[trigger] contents.subrange(p as int, p + 8)[k] == t.bytes().take(8)[k] by {
+        assert(contents[p + k] == t.bytes()[k]);
+    }
+    assert forall|k: int| 0 <= k < 8 implies #[trigger] contents.subrange(p + 8, p + 16)[k] == t.bytes().subrange(8, 16)[k] by {
+        assert(contents[p + (8 + k)] == t.bytes()[8 + k]);
+    }
+    assert(contents.subrange(p as int, p + 8) =~= t.bytes().take(8));
+    assert(contents.subrange(p + 8, p + 16) =~= t.bytes().subrange(8, 16));
+}
+
+/// Class `c` has fewer pages than the memory, of whole pages, has.
+#[verifier::spinoff_prover]
+proof fn lemma_front_few(list: Seq<u64>, len: nat)
+    requires
+        list.no_duplicates(),
+        PAGE <= len,
+        forall|i: int| 0 <= i < list.len() ==> #[trigger] list[i] >= PAGE && list[i] % PAGE == 0 && list[i] + PAGE <= len,
+    ensures
+        list.len() < len / (PAGE as nat),
+{
+    if list.len() > 0 {
+        let pages = Seq::new(list.len(), |i: int| list[i] as int / 4096);
+        assert(pages.no_duplicates()) by {
+            assert forall|i: int, j: int| 0 <= i < j < list.len() implies pages[i] != pages[j] by {
+                assert(list[i] != list[j]);
+                assert(list[i] as int / 4096 != list[j] as int / 4096) by (nonlinear_arith)
+                    requires list[i] != list[j], list[i] % 4096 == 0, list[j] % 4096 == 0;
+            }
+        }
+        assert forall|i: int| 0 <= i < pages.len() implies 1 <= #[trigger] pages[i] < len / 4096 by {
+            assert(1 <= list[i] as int / 4096 < len / 4096) by (nonlinear_arith)
+                requires list[i] >= 4096, list[i] + 4096 <= len;
+        }
+        assert(1 <= len / 4096) by (nonlinear_arith) requires len >= 4096;
+        lemma_few(pages, 1, len as int / 4096);
+    } else {
+        assert(len / 4096 >= 1) by (nonlinear_arith) requires len >= 4096;
+    }
+}
+
+/// Class `c`'s pages lie as their list says in any memory of whole pages holding what `all`
+/// does, and are untaken by claims that took nothing past page 0.
+#[verifier::spinoff_prover]
+proof fn lemma_front_left(tokens: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id: Loc, c: int, first: Map<nat, u8>, all: Map<nat, u8>, contents: Seq<u8>, claims: Claims)
+    requires
+        0 <= c < SLAB_CLASSES,
+        fronts_held(tokens, lists, id),
+        fronts_gathered(tokens, lists, first, all),
+        PAGE <= contents.len() && contents.len() % (PAGE as nat) == 0,
+        agrees(all, contents),
+        claims.len() == contents.len(),
+        forall|u: int| 0 <= u < claims.len() / 16 && #[trigger] claims.taken(u) ==> u < 256,
+    ensures
+        lies(lists[c], c, contents),
+        spared_from(claims, lists[c], c, 0),
+{
+    let list = lists[c];
+    let len = contents.len();
+    lemma_front(c);
+    assert forall|i: int| 0 <= i < list.len() implies {
+        let p = #[trigger] list[i];
+        &&& p >= PAGE
+        &&& p % PAGE == 0
+        &&& p + PAGE <= len
+        &&& u64_of(contents.subrange(p as int, p + 8)) == back_of(list, i)
+        &&& u64_of(contents.subrange(p + 8, p + 16)) == next_of(list, i)
+    } by {
+        assert(lists[c][i] == list[i]);
+        lemma_front_entry(tokens, lists, id, c, i, first, all, contents);
+    }
+    lemma_front_few(list, len);
+    reveal(lies);
+    reveal(spared_from);
+    assert forall|j: int, u: int| #![trigger list[j], claims.taken(u)]
+        0 <= j < list.len() && list[j] / 16 <= u < (list[j] + front_of(c)) / 16 implies !claims.taken(u) by {
+        assert(256 <= u < len / 16) by (nonlinear_arith)
+            requires list[j] / 16 <= u < (list[j] + front_of(c)) / 16, list[j] >= 4096, front_of(c) < 4096,
+                list[j] + 4096 <= len;
+    }
+}
+
 impl Fronts {
     /// Entry `i` of `list`, class `c`'s pages, is a page whose front's token is held and names
     /// the pages before and after it.
@@ -95,6 +279,68 @@ impl Fronts {
     pub(crate) closed spec fn wf(&self, header: &Header) -> bool {
         &&& self.lists@.len() == SLAB_CLASSES
         &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] self.class_wf(header, c)
+    }
+
+    /// Gives the token of every page's front bytes to `into`, which held none of their bytes.
+    /// Any memory, of whole pages, holding what `into` then holds holds the fronts, for claims
+    /// that took nothing past page 0.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn gather(tracked self, header: &Header, tracked into: &mut GhostSubmap<nat, u8>)
+        requires
+            self.wf(header),
+            old(into).id() == header.id(),
+        ensures
+            final(into).id() == old(into).id(),
+            forall|a: nat| #[trigger] old(into)@.dom().contains(a)
+                ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
+            forall|d: int, u: int| 0 <= d < SLAB_CLASSES && #[trigger] covered(self.lists()[d], d, u)
+                ==> final(into)@.dom().contains((16 * u) as nat) && !old(into)@.dom().contains((16 * u) as nat),
+            forall|contents: Seq<u8>, claims: Claims| PAGE <= contents.len() && contents.len() % (PAGE as nat) == 0 && agrees(final(into)@, contents)
+                && claims.len() == contents.len()
+                && (forall|u: int| 0 <= u < claims.len() / 16 && #[trigger] claims.taken(u) ==> u < 256)
+                ==> #[trigger] left(self.lists(), header, contents, claims),
+    {
+        let ghost (lists, tokens, id) = (self.lists@, self.tokens@, header.id());
+        assert forall|c: int| 0 <= c < SLAB_CLASSES implies (#[trigger] lists[c]).no_duplicates() && (front_of(c) == 0 ==> lists[c].len() == 0) by {
+            assert(self.class_wf(header, c));
+        }
+        assert forall|c: int, i: int| #![trigger lists[c][i]] 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() implies {
+            let p = lists[c][i];
+            let t = tokens[(c, p)];
+            &&& tokens.contains_key((c, p))
+            &&& t.id() == id
+            &&& p >= PAGE
+            &&& p % PAGE == 0
+            &&& t.start() == p
+            &&& t.bytes().len() == front_of(c)
+            &&& link(t) == back_of(lists[c], i)
+            &&& on(t) == next_of(lists[c], i)
+        } by {
+            assert(self.class_wf(header, c));
+            assert(self.entry_wf(id, c, lists[c], i));
+        }
+        assert(fronts_held(tokens, lists, id));
+        let ghost first = into@;
+        let tracked Fronts { tokens: map, .. } = self;
+        let tracked map = map.get();
+        gather_lists(map, lists, SLAB_CLASSES as int, into);
+        let ghost all = into@;
+        assert(fronts_gathered(tokens, lists, first, all));
+        lemma_fronts_units(tokens, lists, id, first, all);
+        lemma_fronts_apart(tokens, lists, id, first, all);
+        assert forall|contents: Seq<u8>, claims: Claims| PAGE <= contents.len() && contents.len() % (PAGE as nat) == 0 && agrees(all, contents)
+            && claims.len() == contents.len()
+            && (forall|u: int| 0 <= u < claims.len() / 16 && #[trigger] claims.taken(u) ==> u < 256)
+            implies #[trigger] left(lists, header, contents, claims) by {
+            assert forall|c: int| 0 <= c < SLAB_CLASSES implies {
+                &&& lies(#[trigger] lists[c], c, contents)
+                &&& spared_from(claims, lists[c], c, 0)
+                &&& header.value(field::SLAB_PAGES + c) == (if lists[c].len() > 0 { lists[c][0] } else { 0 })
+            } by {
+                assert(self.class_wf(header, c));
+                lemma_front_left(tokens, lists, id, c, first, all, contents, claims);
+            }
+        }
     }
 
     /// Every class's pages with front bytes, in order.

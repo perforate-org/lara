@@ -482,6 +482,21 @@ pub(crate) proof fn gather_lists(tracked map: Map<(int, u64), Span>, lists: Seq<
     }
 }
 
+/// Distinct numbers in `[lo, hi)` are at most `hi - lo`.
+pub(crate) proof fn lemma_few(s: Seq<int>, lo: int, hi: int)
+    requires
+        s.no_duplicates(),
+        lo <= hi,
+        forall|i: int| 0 <= i < s.len() ==> lo <= #[trigger] s[i] < hi,
+    ensures
+        s.len() <= hi - lo,
+{
+    s.unique_seq_to_set();
+    vstd::set_lib::lemma_int_range(lo, hi);
+    assert(s.to_set().subset_of(vstd::set_lib::set_int_range(lo, hi)));
+    vstd::set_lib::lemma_len_subset(s.to_set(), vstd::set_lib::set_int_range(lo, hi));
+}
+
 /// Takes the token out of `slot`, leaving an empty one.
 pub(crate) proof fn take(tracked slot: &mut Span) -> (tracked r: Span)
     ensures
