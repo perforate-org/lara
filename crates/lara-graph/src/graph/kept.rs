@@ -10,6 +10,8 @@ use crate::store::{
 };
 use vstd::prelude::*;
 
+mod left;
+
 verus! {
 
 /// The token maps a graph kept: its label table's, its labels' spills, its postings' pages and

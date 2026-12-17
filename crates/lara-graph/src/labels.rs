@@ -498,6 +498,62 @@ impl Labels {
         }
     }
 
+    /// A table whose pages' tokens hold what memory bytes `contents` do says of each label what
+    /// one read back from `contents` by its area would.
+    pub(crate) proof fn lemma_read_back(&self, contents: Seq<u8>)
+        requires
+            self.wf(),
+            forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.tokens().contains_key(k)
+                ==> self.tokens()[k].end() <= contents.len()
+                && self.tokens()[k].bytes() == contents.subrange(self.tokens()[k].start() as int, self.tokens()[k].end() as int),
+        ensures
+            forall|l: Label| #[trigger] self.entry_of(l) == table_byte(self.tokens()[-1].bytes(), contents, l.number() as int),
+    {
+        let area = self.area@.bytes();
+        let (bytes, pages, spans) = (self.bytes@, self.pages@, self.spans@);
+        assert forall|j: int| 0 <= j < TABLE_PAGES implies #[trigger] pages[j] == listed(area, j) by {}
+        assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] pages[j] != 0
+            implies pages[j] * PAGE + PAGE <= contents.len()
+            && spans[j].bytes() == contents.subrange(pages[j] * PAGE, pages[j] * PAGE + PAGE) by {
+            assert(self.page_ok(j));
+            assert(self.tokens()[j] == spans[j]);
+            assert(self.tokens().contains_key(j));
+        }
+        assert(filled(bytes, pages, spans, TABLE_PAGES as int, area.subrange(0, HEAD as int))) by {
+            assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] pages[j] != 0 implies {
+                &&& start_of(j) + PER_PAGE <= bytes.len()
+                &&& bytes.subrange(start_of(j), start_of(j) + PER_PAGE) == spans[j].bytes()
+            } by {
+                assert(self.page_ok(j));
+            }
+        }
+        assert forall|l: Label| #[trigger] self.entry_of(l) == table_byte(area, contents, l.number() as int) by {
+            lemma_table_byte(bytes, pages, spans, area, contents, l.number() as int);
+        }
+    }
+
+    /// A unit of a page the table's area lists lies in that page's token.
+    pub(crate) proof fn lemma_table_unit(&self, id: Loc, u: int) -> (k: int)
+        requires
+            self.wf(),
+            self.at(id),
+            in_table(self.tokens()[-1].bytes(), TABLE_PAGES as int, u),
+        ensures
+            0 <= k < TABLE_PAGES,
+            self.tokens().contains_key(k),
+            self.tokens()[k].id() == id,
+            self.tokens()[k].start() <= 16 * u,
+            16 * u + 16 <= self.tokens()[k].end(),
+    {
+        let area = self.area@.bytes();
+        let j = choose|j: int| 0 <= j < TABLE_PAGES && #[trigger] listed(area, j) != 0
+            && listed(area, j) * 256 <= u < listed(area, j) * 256 + 256;
+        assert(listed(area, j) == self.pages@[j]);
+        assert(self.page_ok(j));
+        assert(self.tokens()[j] == self.spans@[j]);
+        j
+    }
+
     /// The graph's area still holds the table once one of the header's labels is written to both.
     proof fn lemma_set_head(&self, before: &Labels, n: int, data: Seq<u8>)
         requires
