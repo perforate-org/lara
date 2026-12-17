@@ -231,6 +231,7 @@ impl Nodes {
                 ==> final(into)@.dom().contains(a) && !old(into)@.dom().contains(a),
             shaped(self.model(), header),
             forall|contents: Seq<u8>| agrees(final(into)@, contents) ==> #[trigger] laid_in(self.model(), header, contents),
+            forall|contents: Seq<u8>| agrees(final(into)@, contents) ==> #[trigger] self.records_in(contents),
     {
         let ghost (roots, tables, pages) = (self.roots@, self.tables@, self.pages@);
         let ghost (rs, ts, ps) = (self.root_spans@, self.table_spans@, self.page_spans@);
@@ -333,6 +334,30 @@ impl Nodes {
             lemma_listed(rs, roots, ROOT_FANOUT as int, tables, contents);
             lemma_listed(ts, tables, FANOUT as int, pages, contents);
             lemma_blank(ps, pages, count, contents);
+        }
+        assert forall|contents: Seq<u8>| agrees(three, contents) implies #[trigger] self.records_in(contents) by {
+            assert forall|i: int| 0 <= i < count implies #[trigger] self.spec_record_at(i) == record_place(model.2, i) by {
+                self.lemma_record(header, i, 0, RECORD as int);
+            }
+            assert forall|i: int| 0 <= i < count implies #[trigger] self.record_bytes(i)
+                == contents.subrange(record_place(model.2, i), record_place(model.2, i) + RECORD) by {
+                self.lemma_record(header, i, 0, RECORD as int);
+                let j = i / PER_PAGE as int;
+                let at = (i % PER_PAGE as int) * RECORD as int;
+                assert(0 <= at && at + RECORD <= PAGE) by (nonlinear_arith)
+                    requires at == (i % PER_PAGE as int) * RECORD as int, 0 <= i;
+                assert(ps.contains_key(j));
+                assert(model.2[j] == pages[j].id());
+                assert(record_place(model.2, i) == pages[j].id() * PAGE + at);
+                assert(three.dom().contains((pages[j].id() * PAGE + 4095) as nat));
+                assert forall|k: int| 0 <= k < RECORD implies #[trigger] self.record_bytes(i)[k]
+                    == contents.subrange(record_place(model.2, i), record_place(model.2, i) + RECORD)[k] by {
+                    let a = (pages[j].id() * PAGE + (at + k)) as nat;
+                    assert(three.dom().contains(a));
+                    assert(three[a] == ps[j].bytes()[at + k]);
+                }
+                assert(self.record_bytes(i) =~= contents.subrange(record_place(model.2, i), record_place(model.2, i) + RECORD));
+            }
         }
     }
 }

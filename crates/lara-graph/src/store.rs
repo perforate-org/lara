@@ -147,6 +147,23 @@ impl Saved {
         &&& self.graph.id() == self.auth.id()
     }
 
+    /// The node records and the header's fields saved are what `contents` holds.
+    pub(crate) closed spec fn read_from(self, contents: Seq<u8>) -> bool {
+        &&& self.nodes.records_in(contents)
+        &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] self.header.value(f) == field_at(contents, f)
+    }
+
+    /// The store whose state was saved has the records and fields saved.
+    pub(crate) proof fn lemma_was_read<M: Memory>(self, store: &Store<M>, contents: Seq<u8>)
+        requires
+            self.was(store),
+            self.read_from(contents),
+        ensures
+            store.read_from(contents),
+    {
+        store.nodes.lemma_same_read(&self.nodes, contents);
+    }
+
     /// What `store` saved: its header, allocator and node table, and the graph's bytes.
     pub(crate) closed spec fn was<M>(self, store: &Store<M>) -> bool {
         &&& self.header == store.header
@@ -294,6 +311,54 @@ impl<M: Memory> Store<M> {
     /// beside the counts of its edges.
     pub(crate) closed spec fn census_fields(&self) -> (u64, u64) {
         (self.header.value(field::DELETING as int), self.header.value(field::DELETED as int))
+    }
+
+    /// What the store's memory holds.
+    pub(crate) closed spec fn contents(&self) -> Seq<u8> {
+        self.bytes.contents()
+    }
+
+    /// The node records and the header's fields are what `contents` holds.
+    pub(crate) closed spec fn read_from(&self, contents: Seq<u8>) -> bool {
+        &&& self.nodes.records_in(contents)
+        &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] self.header.value(f) == field_at(contents, f)
+    }
+
+    /// The store's node records and fields are what its memory holds.
+    pub(crate) proof fn lemma_read(tracked &self)
+        requires
+            self.wf(),
+        ensures
+            self.read_from(self.contents()),
+    {
+        self.nodes.lemma_read(&self.header, &self.bytes);
+        self.header.lemma_read(&self.bytes);
+    }
+
+    /// Two stores of one model whose records and fields are what `contents` holds have as many
+    /// nodes, each placed and held alike, and the same counts.
+    pub(crate) proof fn lemma_read_alike(&self, other: &Self, contents: Seq<u8>)
+        requires
+            self.wf(),
+            other.wf(),
+            self.read_from(contents),
+            other.read_from(contents),
+            self.model() == other.model(),
+        ensures
+            self.nodes() == other.nodes(),
+            forall|i: int| 0 <= i < self.nodes() ==> #[trigger] self.spec_record_at(i) == other.spec_record_at(i)
+                && self.record_bytes(i) == other.record_bytes(i),
+            self.tally_fields() == other.tally_fields(),
+            self.census_fields() == other.census_fields(),
+    {
+        assert(self.header.value(field::NODES as int) == other.header.value(field::NODES as int));
+        self.nodes.lemma_read_alike(&other.nodes, &self.header, &other.header, contents);
+        assert(self.header.value(field::DIRECTED as int) == other.header.value(field::DIRECTED as int));
+        assert(self.header.value(field::ENDS as int) == other.header.value(field::ENDS as int));
+        assert(self.header.value(field::LOOPS as int) == other.header.value(field::LOOPS as int));
+        assert(self.header.value(field::STALE as int) == other.header.value(field::STALE as int));
+        assert(self.header.value(field::DELETING as int) == other.header.value(field::DELETING as int));
+        assert(self.header.value(field::DELETED as int) == other.header.value(field::DELETED as int));
     }
 
     /// Whether the graph owns the `len` bytes at `offset`.
@@ -586,6 +651,7 @@ impl<M: Memory> Store<M> {
                 &&& area@.bytes() == view(&memory).subrange(GRAPH_ROOTS as int, PAGE as int)
                 &&& agrees(store.owned(), view(&memory))
                 &&& marks.len() == view(&memory).len()
+                &&& store.read_from(view(&memory))
             },
             stored(view(&memory), model) ==> (r matches Ok((store, marks)) && store.model() == model
                 && forall|u: int| 0 <= u < marks.len() / 16 && #[trigger] marks.taken(u)
@@ -658,6 +724,7 @@ impl<M: Memory> Store<M> {
                     <==> (a < marks.len() && !marks.taken(a as int / 16))
                 &&& agrees(store.owned(), bytes.contents())
                 &&& marks.len() == bytes.contents().len()
+                &&& store.read_from(bytes.contents())
             },
             stored(bytes.contents(), model) ==> (r matches Ok((store, marks)) && store.model() == model
                 && forall|u: int| 0 <= u < marks.len() / 16 && #[trigger] marks.taken(u)
@@ -706,6 +773,10 @@ impl<M: Memory> Store<M> {
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             graph: erased!(Tracked),
         };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            store.lemma_read();
+        }
         Ok((store, marks))
     }
 
@@ -1657,6 +1728,7 @@ impl Saved {
                 ==> !parts_unit(self.model(), minted_in(bytes), u),
             forall|a: nat, u: int| #[trigger] self.owned().dom().contains(a) && #[trigger] in_unit(u, a)
                 ==> !parts_unit(self.model(), minted_in(bytes), u),
+            self.read_from(bytes),
     {
         let ghost model = self.model();
         let ghost hd = self.header;
@@ -1701,6 +1773,7 @@ impl Saved {
             assert(g5.dom().contains(a));
         }
         assert(agrees(g4, bytes));
+        assert(nodes.records_in(bytes));
         assert forall|a: nat| #[trigger] g3.dom().contains(a) implies a < len && bytes[a as int] == g3[a] by {
             assert(g4.dom().contains(a));
         }
@@ -1754,6 +1827,9 @@ impl Saved {
                 assert(g1.dom().contains(a));
                 assert(g4.dom().contains(a));
             }
+        }
+        assert forall|f: int| 0 <= f < FIELDS implies #[trigger] hd.value(f) == field_at(bytes, f) by {
+            assert(agrees(g1, bytes));
         }
         assert(minted_in(bytes) == minted) by {
             assert(hd.value(field::MINTED as int) == field_at(bytes, field::MINTED as int));
