@@ -13,6 +13,9 @@ use core::ops::ControlFlow;
 use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, NodeState, Progress, Width};
 use lara_graph::memory::{HeapMemory, Memory, PAGE_SIZE};
 use lara_graph::{Direction, EdgeLabel, Error, Graph, Neighbors, NodeId, NodeLabel, Property};
+use proptest::prelude::*;
+
+use super::draws::{Draws, config, runs};
 
 /// Directed edges carrying four bytes.
 const VALUED: EdgeLabel = EdgeLabel::new(3);
@@ -27,21 +30,9 @@ const NODE_LABELS: [u16; 4] = [0, 1, 70, 300];
 const NODES: usize = 24;
 const NODE_COUNT: u32 = 24;
 
-/// A small xorshift generator: the test is the same on every run.
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        usize::try_from(self.0 % u64::try_from(n).unwrap()).unwrap()
-    }
-
-    /// A value of four bytes, from a few, so that edges share values now and then.
-    fn value(&mut self) -> u32 {
-        u32::try_from(self.below(6)).unwrap() * 0x0101_0101
-    }
+/// A value of four bytes, from a few, so that edges share values now and then.
+fn value(random: &mut Draws) -> u32 {
+    u32::try_from(random.below(6)).unwrap() * 0x0101_0101
 }
 
 /// What the graph should hold.
@@ -157,11 +148,11 @@ fn values_at(edges: &mut BTreeMap<(usize, usize), Vec<u32>>, key: (usize, usize)
 }
 
 /// Adds, sets, replaces or removes an edge between `ends`.
-fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Random, ends: (usize, usize)) {
+fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Draws, ends: (usize, usize)) {
     let (a, b) = (node(ends.0), node(ends.1));
     let live = model.live(ends.0) && model.live(ends.1);
     let mut low = LowLevelMut::new(graph);
-    let (x, y) = (random.value(), random.value());
+    let (x, y) = (value(random), value(random));
     let pair = ordered(ends.0, ends.1);
     match random.below(10) {
         0 | 1 => {
@@ -250,7 +241,7 @@ fn step_edge(graph: &mut Graph, model: &mut Model, random: &mut Random, ends: (u
 }
 
 /// Sets node `v`'s labels or value, or deletes it in steps.
-fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Random, v: usize) {
+fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Draws, v: usize) {
     let mut low = LowLevelMut::new(graph);
     let n = node(v);
     match random.below(6) {
@@ -269,7 +260,7 @@ fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Random, v: usize
             }
         }
         2 | 3 => {
-            let x = random.value();
+            let x = value(random);
             let set = low.set_node_value(n, SCORE, &bytes(x));
             if model.states[v] == NodeState::Deleted {
                 assert_eq!(set, Err(Error::Deleted));
@@ -560,8 +551,7 @@ fn check_all(graph: &Graph, model: &Model) {
     }
 }
 
-fn run(seed: u64, steps: usize) {
-    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+fn run(steps: &[Draws]) {
     let mut graph = Graph::new();
     graph.add_nodes(NODE_COUNT).unwrap();
     {
@@ -578,7 +568,8 @@ fn run(seed: u64, steps: usize) {
         labels: BTreeMap::new(),
         scores: BTreeMap::new(),
     };
-    for k in 1..=steps {
+    for (k, draws) in (1..).zip(steps) {
+        let mut random = *draws;
         let ends = (random.below(NODES), random.below(NODES));
         match random.below(10) {
             0..=5 => step_edge(&mut graph, &mut model, &mut random, ends),
@@ -592,10 +583,12 @@ fn run(seed: u64, steps: usize) {
     check_all(&graph, &model);
 }
 
-#[test]
-fn the_lower_layer_answers_as_the_model_does() {
-    for seed in 0..6 {
-        run(seed, 1200);
+proptest! {
+    #![proptest_config(config(12))]
+
+    #[test]
+    fn the_lower_layer_answers_as_the_model_does(steps in runs(1200)) {
+        run(&steps);
     }
 }
 

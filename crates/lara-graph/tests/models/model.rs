@@ -16,6 +16,9 @@ use alloc::rc::Rc;
 use core::cell::Cell;
 use lara_graph::memory::{GrowFailed, HeapMemory, Memory};
 use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, NodeLabel, Property};
+use proptest::prelude::*;
+
+use super::draws::{Draws, config, runs};
 
 /// Plain edge labels: the first, the last of the header's table and the first past it, one of a
 /// far extension page and the last.
@@ -28,22 +31,6 @@ const UNDIRECTED: [u16; 2] = [7, 2048];
 const NODE_LABELS: [u16; 5] = [0, 1, 63, 64, 4096];
 /// Properties: the first and last of the first directory page, the first past it, and the last.
 const PROPERTIES: [u16; 4] = [0, 255, 256, 65535];
-
-/// A small xorshift generator: the test is the same on every run.
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        usize::try_from(self.0 % u64::try_from(n).unwrap()).unwrap()
-    }
-
-    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
-        of[self.below(of.len())]
-    }
-}
 
 /// What the graph should hold.
 #[derive(Default)]
@@ -145,7 +132,7 @@ fn ordered(one: usize, two: usize) -> (usize, usize) {
 }
 
 /// Applies one random operation to `graph` and `model`, checking what it answers.
-fn step<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Random) {
+fn step<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws) {
     if model.alive.is_empty() || random.below(100) < 4 {
         let count = [1, 2, 5, 6, 32, 33][random.below(6)];
         let added = graph.add_nodes(count);
@@ -169,7 +156,7 @@ fn step<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Random)
 fn step_edge<M: Memory>(
     graph: &mut Graph<M>,
     model: &mut Model,
-    random: &mut Random,
+    random: &mut Draws,
     ends: (usize, usize),
 ) {
     let (from, to) = (node(ends.0), node(ends.1));
@@ -245,7 +232,7 @@ fn step_edge<M: Memory>(
 }
 
 /// Adds or removes one of node `at`'s labels or properties, or removes the node.
-fn step_node<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Random, at: usize) {
+fn step_node<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws, at: usize) {
     let v = node(at);
     let alive = model.alive[at];
     match random.below(7) {
@@ -400,7 +387,7 @@ fn check_all<M: Memory>(graph: &Graph<M>, model: &Model) {
 }
 
 /// The graph copied, or written out and read back.
-fn round_trip(graph: &mut Graph, random: &mut Random) -> Graph {
+fn round_trip(graph: &mut Graph, random: &mut Draws) -> Graph {
     if random.below(2) == 0 {
         graph.clone()
     } else {
@@ -410,11 +397,11 @@ fn round_trip(graph: &mut Graph, random: &mut Random) -> Graph {
     }
 }
 
-fn run(seed: u64, steps: usize) {
-    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+fn run(steps: &[Draws]) {
     let mut graph = Graph::new();
     let mut model = Model::default();
-    for k in 1..=steps {
+    for (k, draws) in (1..).zip(steps) {
+        let mut random = *draws;
         step(&mut graph, &mut model, &mut random);
         if k % 40 == 0 {
             graph = round_trip(&mut graph, &mut random);
@@ -428,8 +415,7 @@ fn run(seed: u64, steps: usize) {
 
 /// As [`run`], in a memory whose cap is raised by a page every 50 steps, and the graph opened
 /// again from its memory instead of copied.
-fn run_capped(seed: u64, steps: usize) {
-    let mut random = Random(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+fn run_capped(steps: &[Draws]) {
     let cap = Rc::new(Cell::new(2));
     let memory = Capped {
         inner: HeapMemory::new(),
@@ -440,8 +426,8 @@ fn run_capped(seed: u64, steps: usize) {
         cap: Some(Rc::clone(&cap)),
         ..Model::default()
     };
-    for k in 1..=steps {
-        step(&mut graph, &mut model, &mut random);
+    for (k, draws) in (1..).zip(steps) {
+        step(&mut graph, &mut model, &mut { *draws });
         if k % 50 == 0 {
             cap.set(cap.get() + 1);
         }
@@ -455,16 +441,20 @@ fn run_capped(seed: u64, steps: usize) {
     check_all(&graph, &model);
 }
 
-#[test]
-fn the_graph_answers_as_the_model_does() {
-    for seed in 0..12 {
-        run(seed, 1500);
+proptest! {
+    #![proptest_config(config(24))]
+
+    #[test]
+    fn the_graph_answers_as_the_model_does(steps in runs(1500)) {
+        run(&steps);
     }
 }
 
-#[test]
-fn a_write_that_runs_out_of_memory_changes_nothing() {
-    for seed in 0..8 {
-        run_capped(seed, 1500);
+proptest! {
+    #![proptest_config(config(16))]
+
+    #[test]
+    fn a_write_that_runs_out_of_memory_changes_nothing(steps in runs(1500)) {
+        run_capped(&steps);
     }
 }
