@@ -43,7 +43,7 @@ pub(crate) open spec fn front_of(c: int) -> nat {
 }
 
 /// The page before the `i`-th of `list`, or 0 before the first.
-spec fn back_of(list: Seq<u64>, i: int) -> u64 {
+pub(crate) open spec fn back_of(list: Seq<u64>, i: int) -> u64 {
     if i > 0 { list[i - 1] } else { 0 }
 }
 
@@ -968,6 +968,111 @@ proof fn lemma_walked_on(
     }
 }
 
+/// `list` is the list of pages with front bytes of class `c` a store left in `contents`:
+/// distinct pages past the header, fewer than the memory has, none at all when the class's
+/// extents tile a page, each front naming the page before and the next.
+#[verifier::opaque]
+pub(crate) open spec fn lies(list: Seq<u64>, c: int, contents: Seq<u8>) -> bool {
+    &&& list.len() < contents.len() / (PAGE as nat)
+    &&& front_of(c) == 0 ==> list.len() == 0
+    &&& list.no_duplicates()
+    &&& forall|i: int| 0 <= i < list.len() ==> {
+        let p = #[trigger] list[i];
+        &&& p >= PAGE
+        &&& p % PAGE == 0
+        &&& p + PAGE <= contents.len()
+        &&& u64_of(contents.subrange(p as int, p + 8)) == back_of(list, i)
+        &&& u64_of(contents.subrange(p + 8, p + 16)) == next_of(list, i)
+    }
+}
+
+/// What `lies` says of entry `i` of `list`.
+proof fn lemma_lies(list: Seq<u64>, c: int, contents: Seq<u8>, i: int)
+    requires
+        lies(list, c, contents),
+        0 <= i < list.len(),
+    ensures
+        list.len() < contents.len() / (PAGE as nat),
+        front_of(c) != 0,
+        list[i] >= PAGE,
+        list[i] % PAGE == 0,
+        list[i] + PAGE <= contents.len(),
+        u64_of(contents.subrange(list[i] as int, list[i] + 8)) == back_of(list, i),
+        u64_of(contents.subrange(list[i] + 8, list[i] + 16)) == next_of(list, i),
+        forall|j: int| 0 <= j < list.len() && j != i ==> #[trigger] list[j] != list[i],
+{
+    reveal(lies);
+}
+
+/// Unit `u` lies in the front bytes of a page of class `c` on `list`.
+#[verifier::opaque]
+pub(crate) open spec fn covered(list: Seq<u64>, c: int, u: int) -> bool {
+    exists|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + front_of(c)) / 16
+}
+
+/// No unit of the front bytes of class `c`'s pages on `list` from the `k`-th on is taken in
+/// `claims`.
+#[verifier::opaque]
+pub(crate) open spec fn spared_from(claims: Claims, list: Seq<u64>, c: int, k: int) -> bool {
+    forall|j: int, u: int| #![trigger list[j], claims.taken(u)]
+        k <= j < list.len() && list[j] / 16 <= u < (list[j] + front_of(c)) / 16 ==> !claims.taken(u)
+}
+
+/// What `claims` took since `start` lies in the front bytes of `list`.
+spec fn took_only(claims: Claims, start: Claims, list: Seq<u64>, c: int) -> bool {
+    forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) ==> start.taken(u) || covered(list, c, u)
+}
+
+/// Taking the front bytes of page `p` after `list` took only those of `list` and of `p`.
+proof fn lemma_took_more(claims: Claims, before: Claims, start: Claims, list: Seq<u64>, c: int, p: u64)
+    requires
+        took_only(before, start, list, c),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u) || p / 16 <= u < (p + front_of(c)) / 16,
+        before.len() == start.len(),
+    ensures
+        took_only(claims, start, list.push(p), c),
+{
+    reveal(covered);
+    let l2 = list.push(p);
+    assert(l2[list.len() as int] == p);
+    assert forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) implies start.taken(u) || covered(l2, c, u) by {
+        if !before.taken(u) {
+            assert(l2[list.len() as int] / 16 <= u < (l2[list.len() as int] + front_of(c)) / 16);
+        } else if !start.taken(u) {
+            let i = choose|i: int| 0 <= i < list.len() && #[trigger] list[i] / 16 <= u < (list[i] + front_of(c)) / 16;
+            assert(l2[i] == list[i]);
+        }
+    }
+}
+
+/// Taking the front bytes of the `k`-th page of `model` leaves those after it untaken.
+proof fn lemma_spared_on(claims: Claims, before: Claims, model: Seq<u64>, c: int, k: int, contents: Seq<u8>)
+    requires
+        0 <= c < SLAB_CLASSES,
+        0 <= k < model.len(),
+        lies(model, c, contents),
+        contents.len() == before.len(),
+        spared_from(before, model, c, k),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u)
+            || model[k] / 16 <= u < (model[k] + front_of(c)) / 16,
+    ensures
+        spared_from(claims, model, c, k + 1),
+{
+    reveal(spared_from);
+    lemma_front(c);
+    lemma_lies(model, c, contents, k);
+    assert forall|j: int, u: int| #![trigger model[j], claims.taken(u)]
+        k + 1 <= j < model.len() && model[j] / 16 <= u < (model[j] + front_of(c)) / 16 implies !claims.taken(u) by {
+        lemma_lies(model, c, contents, j);
+        let (a, b, n) = (model[j] as int, model[k] as int, front_of(c) as int);
+        assert(u < before.len() / 16) by (nonlinear_arith)
+            requires u < (a + n) / 16, a + 4096 <= before.len(), n < 4096;
+        assert(!(b / 16 <= u < (b + n) / 16)) by (nonlinear_arith)
+            requires a % 4096 == 0, b % 4096 == 0, a != b, n < 4096, n >= 0, a / 16 <= u < (a + n) / 16;
+        assert(!before.taken(u));
+    }
+}
+
 } // verus!
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -1009,7 +1114,9 @@ impl Fronts {
             proof_decl! {
                 let ghost before = fronts;
             }
-            if !fronts.check_class(bytes, header, claims, Class(c)) {
+            #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(Seq::empty())))]
+            let read = fronts.check_class(bytes, header, claims, Class(c));
+            if !read {
                 return None;
             }
             #[cfg(verus_keep_ghost)]
@@ -1031,7 +1138,7 @@ impl Fronts {
 
     /// Reads class `class`'s pages into the fronts, which hold none of them yet; false when they
     /// are not as [`Self::check`] needs.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(model): Ghost<Seq<u64>>
         requires
             class.slab(),
             checking(header, bytes, old(claims)),
@@ -1048,6 +1155,11 @@ impl Fronts {
                 &&& final(self).tokens@.contains_key(key) ==> final(self).tokens@[key] == old(self).tokens@[key]
             },
             r ==> final(self).class_wf(header, class.id()),
+            r ==> forall|u: int| 0 <= u < old(claims).len() / 16 && #[trigger] final(claims).taken(u) ==> old(claims).taken(u)
+                || covered(final(self).lists@[class.id()], class.id(), u),
+            lies(model, class.id(), bytes.contents()) && spared_from(*old(claims), model, class.id(), 0)
+                && header.value(field::SLAB_PAGES + class.id()) == (if model.len() > 0 { model[0] } else { 0 })
+                ==> r && final(self).lists@[class.id()] == model,
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),
@@ -1070,6 +1182,17 @@ impl Fronts {
     ) -> bool {
         let head = header.get(bytes, field::SLAB_PAGES + u64::from(class.0));
         let front = PAGE % class.bytes();
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost start = *claims;
+            let ghost ok = lies(model, class.id(), bytes.contents()) && spared_from(start, model, class.id(), 0)
+                && head == (if model.len() > 0 { model[0] } else { 0 });
+            bytes.lemma_contents();
+            if ok && model.len() > 0 {
+                lemma_lies(model, class.id(), bytes.contents(), 0);
+            }
+            reveal(covered);
+        }
         if front == 0 {
             return head == 0;
         }
@@ -1110,20 +1233,58 @@ impl Fronts {
                 steps > 0 ==> back == list[steps - 1],
                 steps > 0 ==> on(self.tokens@[(ci, list[steps - 1])]) == next,
                 walked(list, self.tokens@, *claims, header.id(), ci),
+                start == *old(claims),
+                head == header.value(field::SLAB_PAGES + ci),
+                limit == bytes.backed() / (PAGE as nat),
+                ok == (lies(model, ci, bytes.contents()) && spared_from(start, model, ci, 0)
+                    && head == (if model.len() > 0 { model[0] } else { 0 })),
+                claims.len() == start.len(),
+                took_only(*claims, start, list, ci),
+                ok ==> steps <= model.len(),
+                ok ==> list == model.take(steps as int),
+                ok ==> next == (if steps < model.len() { model[steps as int] } else { 0 }),
+                ok ==> back == back_of(model, steps as int),
+                ok ==> spared_from(*claims, model, ci, steps as int),
             decreases limit - steps,
         ))]
         while next != 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                bytes.lemma_contents();
+                if ok {
+                    lemma_lies(model, ci, bytes.contents(), steps as int);
+                }
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if ok {
+                    assert(model[steps as int] == next);
+                }
+            }
             if steps == limit || next < PAGE || next % PAGE != 0 || next > u64::MAX - PAGE {
                 return false;
             }
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost was = *claims;
+                if ok {
+                    reveal(spared_from);
+                    assert(next + front <= claims.len());
+                    assert forall|u: int| next / 16 <= u < (next + front) / 16 implies !#[trigger] claims.taken(u) by {
+                        assert(model[steps as int] == next);
+                    }
+                    assert(claims.fits(next as int, front as int));
+                }
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
             let claimed = claims.claim(next, front);
             if !claimed {
                 return false;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                bytes.lemma_holds(&span, next as int, 8);
+                bytes.lemma_holds(&span, next + 8, 8);
             }
             #[cfg(verus_keep_ghost)]
             proof_with!(Tracked(&span));
@@ -1141,6 +1302,12 @@ impl Fronts {
                 assert(next / 16 < (next + front) / 16);
                 assert(claims.taken(next as int / 16) && !was.taken(next as int / 16));
                 lemma_walked_on(list, self.tokens@, was, *claims, header.id(), ci, next, back, span);
+                lemma_took_more(*claims, was, start, list, ci, next);
+                if ok {
+                    let k = steps as int;
+                    assert(model.take(k + 1) =~= model.take(k).push(next));
+                    lemma_spared_on(*claims, was, model, ci, k, bytes.contents());
+                }
                 self.tokens.borrow_mut().tracked_insert((ci, next), span);
                 list = list.push(next);
             }
@@ -1150,6 +1317,12 @@ impl Fronts {
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            if ok {
+                if steps < model.len() {
+                    lemma_lies(model, ci, bytes.contents(), steps as int);
+                }
+                assert(model.take(model.len() as int) =~= model);
+            }
             reveal(walked);
             self.lists = Ghost(self.lists@.update(ci, list));
             let l = self.lists@[ci];

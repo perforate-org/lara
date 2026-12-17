@@ -70,6 +70,22 @@ proof fn lemma_lies(list: Seq<u64>, c: int, contents: Seq<u8>, i: int, j: int)
     }
 }
 
+/// Where class `c` carves, `bump`, is as a store left it: nowhere, or past the header with
+/// room for whole extents to the end of its page, which lies in a memory of `len` bytes.
+pub(crate) open spec fn carves(bump: u64, c: int, len: nat) -> bool {
+    bump != 0 ==> {
+        &&& bump >= PAGE
+        &&& bump % 16 == 0
+        &&& (PAGE - bump % PAGE) % (size_of(c) as int) == 0
+        &&& bump + (PAGE - bump % PAGE) <= len
+    }
+}
+
+/// The units of the rest of the page class `c` carves from `bump`, if it carves.
+pub(crate) open spec fn rest_of(bump: u64, u: int) -> bool {
+    bump != 0 && bump / 16 <= u < (bump + (PAGE - bump % PAGE)) / 16
+}
+
 /// Unit `u` lies in an extent of class `c` on `list`.
 #[verifier::opaque]
 pub(crate) open spec fn covered(list: Seq<u64>, c: int, u: int) -> bool {
@@ -607,6 +623,10 @@ impl Slabs {
                 &&& #[trigger] final(self).carved@.contains_key(k) == old(self).carved@.contains_key(k)
                 &&& final(self).carved@.contains_key(k) ==> final(self).carved@[k] == old(self).carved@[k]
             },
+            forall|u: int| 0 <= u < old(claims).len() / 16 && #[trigger] final(claims).taken(u)
+                ==> old(claims).taken(u) || rest_of(bump, u),
+            carves(bump, class.id(), bytes.backed())
+                && (forall|u: int| rest_of(bump, u) ==> !#[trigger] old(claims).taken(u)) ==> r,
             r ==> {
                 &&& (bump == 0 <==> !final(self).carved@.contains_key(class.id()))
                 &&& bump != 0 ==> {
@@ -650,6 +670,18 @@ impl Slabs {
             return false;
         }
         let len = bytes.len();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            bytes.lemma_contents();
+            if carves(bump, class.id(), bytes.backed()) && (forall|u: int| rest_of(bump, u) ==> !#[trigger] claims.taken(u)) {
+                lemma_page_divides(class.id());
+                assert(rest % 16 == 0) by (nonlinear_arith) requires bump % 16 == 0, rest == 4096 - bump % 4096;
+                assert forall|u: int| bump / 16 <= u < (bump + rest) / 16 implies !#[trigger] claims.taken(u) by {
+                    assert(rest_of(bump, u));
+                }
+                assert(claims.fits(bump as int, rest as int));
+            }
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
         let claimed = claims.claim(bump, rest);
         #[cfg(verus_keep_ghost)]
