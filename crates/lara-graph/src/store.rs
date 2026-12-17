@@ -588,7 +588,9 @@ impl<M: Memory> Store<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(Seq::empty())))]
         let pages = Pages::check(bytes, header, claims);
         let pages = pages?;
-        let slabs = Slabs::check(bytes, header, claims)?;
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(arbitrary())))]
+        let slabs = Slabs::check(bytes, header, claims);
+        let slabs = slabs?;
         let nodes = Nodes::check(bytes, header, claims)?;
         Some((pages, slabs, nodes))
     }

@@ -53,7 +53,7 @@ spec fn on(span: Span) -> u64 {
 }
 
 /// Front bytes, where any, are whole units of at least 16 bytes.
-proof fn lemma_front(c: int)
+pub(super) proof fn lemma_front(c: int)
     requires
         0 <= c < SLAB_CLASSES,
     ensures
@@ -997,7 +997,7 @@ pub(crate) open spec fn lies(list: Seq<u64>, c: int, contents: Seq<u8>) -> bool 
 }
 
 /// What `lies` says of entry `i` of `list`.
-proof fn lemma_lies(list: Seq<u64>, c: int, contents: Seq<u8>, i: int)
+pub(super) proof fn lemma_lies(list: Seq<u64>, c: int, contents: Seq<u8>, i: int)
     requires
         lies(list, c, contents),
         0 <= i < list.len(),

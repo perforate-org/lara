@@ -708,6 +708,19 @@ impl Slabs {
         &&& self.walk_wf()
     }
 
+    /// What the slabs read: every class's free list and where it carves, and every class's
+    /// pages with front bytes.
+    pub(crate) closed spec fn model(&self) -> (Seq<Seq<u64>>, Seq<u64>, Seq<Seq<u64>>) {
+        (self.lists@, self.bumps@, self.fronts.lists())
+    }
+
+    /// Whether unit `u` lies in what the slabs hold: a free extent, the rest of a page a class
+    /// carves, or a page's front bytes.
+    pub(crate) closed spec fn holds_unit(&self, u: int) -> bool {
+        ||| exists|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(self.lists@, self.bumps@, c, u)
+        ||| self.fronts.covers(u)
+    }
+
     /// The part of each class's free list that the counts count: its first extents, as many as
     /// the count has got through.
     pub(crate) closed spec fn counted(&self) -> Seq<Seq<u64>> {
