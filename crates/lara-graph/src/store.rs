@@ -158,6 +158,44 @@ pub(crate) open spec fn same_but_owned<M: Memory>(after: &Store<M>, before: &Sto
     &&& forall|i: int| #[trigger] after.record_bytes(i) == before.record_bytes(i)
 }
 
+/// The model of what a store left of its parts: the free list, the slabs' model and the node
+/// table's model.
+pub(crate) type PartsModel = (Seq<u32>, (Seq<Seq<u64>>, Seq<u64>, Seq<Seq<u64>>), (Seq<nat>, Seq<nat>, Seq<nat>));
+
+/// What [`Store::check_parts`] needs to read the parts a store left in `contents`: each as it
+/// wrote it, with `model` naming them, and no unit of one part lying in another.
+pub(crate) open spec fn parts_left(model: PartsModel, header: &Header, contents: Seq<u8>, claims: Claims) -> bool {
+    let minted = header.value(field::MINTED as int) as nat;
+    &&& pages::left(header, contents, claims, model.0)
+    &&& slabs::left(model.1, header, contents, claims)
+    &&& nodes::left(model.2, header, contents, claims)
+    &&& forall|u: int| 0 <= u && #[trigger] slabs::unit(model.1, u) ==> !pages::unit(model.0, minted, u)
+    &&& forall|u: int| 0 <= u && #[trigger] nodes::unit(model.2, u)
+        ==> !pages::unit(model.0, minted, u) && !slabs::unit(model.1, u)
+}
+
+/// `header` holds the fields and the name that memory bytes `contents` hold.
+pub(crate) open spec fn reads(header: &Header, contents: Seq<u8>) -> bool {
+    &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] header.value(f) == header::field_at(contents, f)
+    &&& header.named() == (le::u64_of(contents.subrange(0, 8)) == header::MAGIC)
+}
+
+/// `claims`, of a memory of `len` bytes, took nothing past page 0.
+pub(crate) open spec fn fresh(claims: Claims, len: nat) -> bool {
+    &&& claims.len() == len
+    &&& forall|u: int| 0 <= u < len / 16 && #[trigger] claims.taken(u) ==> u < 256
+}
+
+/// Memory bytes `contents` hold what a store left with parts `model`: the header names the
+/// format, and the parts are there to read however the header and claims that open it are
+/// tokened.
+pub(crate) open spec fn stored(contents: Seq<u8>, model: PartsModel) -> bool {
+    &&& 8 <= contents.len()
+    &&& le::u64_of(contents.subrange(0, 8)) == header::MAGIC
+    &&& forall|h: Header, claims: Claims| reads(&h, contents) && fresh(claims, contents.len())
+        ==> #[trigger] parts_left(model, &h, contents, claims)
+}
+
 /// `after` holds what `before` held of its own bytes, and no more.
 pub(crate) open spec fn shrunk<M: Memory>(after: &Store<M>, before: &Store<M>) -> bool {
     forall|a: nat| #[trigger] after.owned().dom().contains(a) ==> before.owned().dom().contains(a)
@@ -165,6 +203,12 @@ pub(crate) open spec fn shrunk<M: Memory>(after: &Store<M>, before: &Store<M>) -
 }
 
 impl<M: Memory> Store<M> {
+    /// What the store holds of its parts: the free list, the slabs' model and the node table's
+    /// model.
+    pub(crate) closed spec fn model(&self) -> PartsModel {
+        (self.pages.free_list(), self.slabs.model(), self.nodes.model())
+    }
+
     /// Every part agrees with the header and the memory.
     pub(crate) closed spec fn wf(&self) -> bool {
         &&& self.header.wf()
@@ -473,7 +517,7 @@ impl<M: Memory> Store<M> {
     /// free lists or node table name bytes twice, the header, or past the memory.
     /// Beside the store it returns the units its allocators and node table took: the graph owns
     /// every byte of the memory but theirs.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with -> area: Tracked<Span>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(model): Ghost<PartsModel> -> area: Tracked<Span>
         ensures
             r matches Ok((store, marks)) ==> {
                 &&& store.wf()
@@ -481,6 +525,7 @@ impl<M: Memory> Store<M> {
                     <==> (a < marks.len() && !marks.taken(a as int / 16))
                 &&& is_rest(area@, store.id())
             },
+            stored(view(&memory), model) ==> (r matches Ok((store, _)) && store.model() == model),
     ))]
     pub(crate) fn open_checked(memory: M) -> Result<(Self, Marks), OpenError> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
@@ -493,6 +538,13 @@ impl<M: Memory> Store<M> {
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(whole)))]
         let mut claims = Claims::new(len);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            bytes.lemma_contents();
+            if stored(bytes.contents(), model) {
+                assert(claims.fits(0, PAGE as int));
+            }
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(first)))]
         let claimed = claims.claim(0, PAGE);
         #[cfg(verus_keep_ghost)]
@@ -511,7 +563,7 @@ impl<M: Memory> Store<M> {
         )]
         let opened = if claimed {
             #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(head));
+            proof_with!(Tracked(head), Ghost(model));
             let opened = Self::open_claimed(bytes, claims);
             opened
         } else {
@@ -524,14 +576,14 @@ impl<M: Memory> Store<M> {
 
     /// Opens the store in `bytes` as [`Self::open_checked`] does, once `claims` took page 0, whose
     /// fields `first` is the token of.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(first): Tracked<Span>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(first): Tracked<Span>, Ghost(model): Ghost<PartsModel>
         requires
             bytes.serves(first.id()),
             first.start() == 0,
             first.bytes().len() == GRAPH_ROOTS,
             claims.wf(),
             claims.id() == first.id(),
-            claims.len() == bytes.backed(),
+            fresh(claims, bytes.backed()),
         ensures
             r matches Ok((store, marks)) ==> {
                 &&& store.wf()
@@ -539,13 +591,34 @@ impl<M: Memory> Store<M> {
                 &&& forall|a: nat| #[trigger] store.owned().dom().contains(a)
                     <==> (a < marks.len() && !marks.taken(a as int / 16))
             },
+            stored(bytes.contents(), model) ==> (r matches Ok((store, _)) && store.model() == model),
     ))]
     fn open_claimed(bytes: Bytes<M>, mut claims: Claims) -> Result<(Self, Marks), OpenError> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            bytes.lemma_contents();
+            bytes.lemma_holds(&first, 0, GRAPH_ROOTS as int);
+            let contents = bytes.contents();
+            assert(first.bytes() =~= contents.subrange(0, GRAPH_ROOTS as int));
+            assert(first.bytes().subrange(0, 8) =~= contents.subrange(0, 8));
+            assert forall|f: int| 0 <= f < FIELDS implies
+                header::field_at(first.bytes(), f) == #[trigger] header::field_at(contents, f) by {
+                assert(first.bytes().subrange(8 + 8 * f, 16 + 8 * f) =~= contents.subrange(8 + 8 * f, 16 + 8 * f));
+            }
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(first)))]
         let header = Header::adopt();
         header::named(header.magic(&bytes))?;
-        let (pages, slabs, nodes) =
-            Self::check_parts(&bytes, &header, &mut claims).ok_or(OpenError::Corrupt)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if stored(bytes.contents(), model) {
+                assert(reads(&header, bytes.contents()));
+                assert(parts_left(model, &header, bytes.contents(), claims));
+            }
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(model)))]
+        let parts = Self::check_parts(&bytes, &header, &mut claims);
+        let (pages, slabs, nodes) = parts.ok_or(OpenError::Corrupt)?;
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(graph)))]
         let marks = claims.into_marks();
         #[cfg(verus_keep_ghost_body)]
@@ -563,8 +636,8 @@ impl<M: Memory> Store<M> {
     }
 
     /// The page and slab allocators and the node table of a memory opened with nothing saved,
-    /// as [`Self::open_checked`] reads them.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    /// as [`Self::open_checked`] reads them: each as the store left it, when it left them so.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(model): Ghost<PartsModel>
         requires
             header.wf(),
             bytes.serves(header.id()),
@@ -579,19 +652,62 @@ impl<M: Memory> Store<M> {
                 &&& nodes.wf(header)
                 &&& nodes.settled()
             },
+            r matches Some((pages, slabs, nodes)) ==> forall|u: int| 0 <= u < old(claims).len() / 16
+                && #[trigger] final(claims).taken(u)
+                ==> old(claims).taken(u) || pages.holds_unit(u) || slabs.holds_unit(u) || nodes.holds_unit(u),
+            parts_left(model, header, bytes.contents(), *old(claims)) ==> (r matches Some((pages, slabs, nodes)) && {
+                &&& pages.free_list() == model.0
+                &&& slabs.model() == model.1
+                &&& nodes.model() == model.2
+            }),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn check_parts(
         bytes: &Bytes<M>,
         header: &Header,
         claims: &mut Claims,
     ) -> Option<(Pages, Slabs, Nodes)> {
-        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(Seq::empty())))]
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c0 = *claims;
+            let ghost minted = header.value(field::MINTED as int) as nat;
+            let ghost ok = parts_left(model, header, bytes.contents(), *claims);
+            bytes.lemma_contents();
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(model.0)))]
         let pages = Pages::check(bytes, header, claims);
         let pages = pages?;
-        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(arbitrary())))]
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c1 = *claims;
+            if ok {
+                assert forall|u: int| 0 <= u < c0.len() / 16 && #[trigger] c1.taken(u) && slabs::unit(model.1, u)
+                    implies c0.taken(u) by {
+                    pages.lemma_holds_unit(header, bytes.backed(), u);
+                }
+                slabs::lemma_left_kept(model.1, header, bytes.contents(), c0, c1);
+                assert forall|u: int| 0 <= u < c0.len() / 16 && #[trigger] c1.taken(u) && nodes::unit(model.2, u)
+                    implies c0.taken(u) by {
+                    pages.lemma_holds_unit(header, bytes.backed(), u);
+                }
+                nodes::lemma_left_kept(model.2, header, bytes.contents(), c0, c1);
+            }
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(model.1)))]
         let slabs = Slabs::check(bytes, header, claims);
         let slabs = slabs?;
-        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(arbitrary())))]
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost c2 = *claims;
+            if ok {
+                assert forall|u: int| 0 <= u < c1.len() / 16 && #[trigger] c2.taken(u) && nodes::unit(model.2, u)
+                    implies c1.taken(u) by {
+                    slabs.lemma_holds_unit(u);
+                }
+                nodes::lemma_left_kept(model.2, header, bytes.contents(), c1, c2);
+            }
+        }
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(model.2)))]
         let nodes = Nodes::check(bytes, header, claims);
         let nodes = nodes?;
         Some((pages, slabs, nodes))

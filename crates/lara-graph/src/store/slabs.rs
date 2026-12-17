@@ -44,6 +44,8 @@ use vstd::resource::Loc;
 use super::span::{Span, lemma_written_inside, lemma_written_outside, take};
 
 mod check;
+#[cfg(verus_keep_ghost)]
+pub(super) use check::{left, lemma_left_kept, unit};
 mod counts;
 mod fronts;
 mod tally;
@@ -724,7 +726,7 @@ impl Slabs {
     /// A unit lies in what the slabs hold exactly when it lies in what their model names.
     pub(crate) proof fn lemma_holds_unit(&self, u: int)
         ensures
-            self.holds_unit(u) == check::unit(self.model(), u),
+            self.holds_unit(u) == unit(self.model(), u),
     {
         self.fronts.lemma_covers(u);
         let m = self.model();

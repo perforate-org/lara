@@ -394,6 +394,8 @@ impl Header {
         ensures
             r.wf(),
             r.id() == span.id(),
+            forall|f: int| 0 <= f < FIELDS ==> #[trigger] r.value(f) == field_at(span.bytes(), f),
+            r.named() == (u64_of(span.bytes().subrange(0, 8)) == MAGIC),
     ))]
     pub(crate) fn adopt() -> Self {
         #[cfg(verus_keep_ghost)]

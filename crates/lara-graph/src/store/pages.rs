@@ -181,15 +181,21 @@ pub(crate) open spec fn spared(claims: Claims, list: Seq<u32>) -> bool {
 /// What [`Pages::check`] needs to read the pages a store left: the header's page fields as it
 /// wrote them, with `list` its free list, and none of the pages past those minted or on the
 /// list taken.
-pub(crate) open spec fn left<M: Memory>(header: &Header, bytes: &Bytes<M>, claims: Claims, list: Seq<u32>) -> bool {
+pub(crate) open spec fn left(header: &Header, contents: Seq<u8>, claims: Claims, list: Seq<u32>) -> bool {
     let minted = header.value(field::MINTED as int);
     &&& 1 <= minted
-    &&& minted * PAGE <= bytes.backed() <= MAX_PAGES * PAGE
+    &&& minted * PAGE <= contents.len() <= MAX_PAGES * PAGE
     &&& header.value(field::FREE_COUNT as int) == list.len()
     &&& header.value(field::FREE_HEAD as int) == (if list.len() > 0 { list[0] } else { 0 })
-    &&& lies(list, minted as nat, bytes.contents())
+    &&& lies(list, minted as nat, contents)
     &&& spared(claims, list)
     &&& forall|u: int| minted * 256 <= u < claims.len() / 16 ==> !#[trigger] claims.taken(u)
+}
+
+/// Unit `u` lies in a page that the allocator left with free list `list` and `minted` pages
+/// minted holds: one not yet minted, or one on the list.
+pub(crate) open spec fn unit(list: Seq<u32>, minted: nat, u: int) -> bool {
+    u / 256 >= minted || list.contains((u / 256) as u32)
 }
 
 /// Units below those of page `minted` lie in pages below it.
@@ -419,6 +425,15 @@ impl Pages {
     /// The free list, in order.
     pub(crate) closed spec fn free_list(&self) -> Seq<u32> {
         self.list@
+    }
+
+    /// A unit lies in a page the allocator holds exactly when [`unit`] names it.
+    pub(crate) proof fn lemma_holds_unit(&self, header: &Header, backed: nat, u: int)
+        requires
+            self.inner_wf(header, backed),
+        ensures
+            self.holds_unit(u) == unit(self.free_list(), header.value(field::MINTED as int) as nat, u),
+    {
     }
 
     /// Pages that can be taken without growing the memory.
@@ -884,7 +899,7 @@ impl Pages {
             r matches Some(pages) ==> pages.inner_wf(header, bytes.backed()),
             r matches Some(pages) ==> forall|u: int| 0 <= u < old(claims).len() / 16 && #[trigger] final(claims).taken(u)
                 ==> old(claims).taken(u) || pages.holds_unit(u),
-            left(header, bytes, *old(claims), list) ==> (r matches Some(pages) && pages.free_list() == list),
+            left(header, bytes.contents(), *old(claims), list) ==> (r matches Some(pages) && pages.free_list() == list),
     ))]
     #[expect(
         clippy::as_conversions,
@@ -896,6 +911,10 @@ impl Pages {
         header: &Header,
         claims: &mut Claims,
     ) -> Option<Self> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            bytes.lemma_contents();
+        }
         let len = bytes.len();
         let backed = len / PAGE;
         let minted = header.get(bytes, field::MINTED);
@@ -912,7 +931,7 @@ impl Pages {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost start = *claims;
-            if left(header, bytes, *claims, list) && backed > minted {
+            if left(header, bytes.contents(), *claims, list) && backed > minted {
                 lemma_fresh_fits(*claims, minted as nat, backed as nat);
             }
         }
@@ -938,7 +957,7 @@ impl Pages {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            if left(header, bytes, start, list) {
+            if left(header, bytes.contents(), start, list) {
                 lemma_still_spared(start, *claims, list, minted as nat);
             }
         }

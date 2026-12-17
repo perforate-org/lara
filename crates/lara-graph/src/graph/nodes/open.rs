@@ -45,7 +45,7 @@ impl<M: Memory> Graph<M> {
         reason = "`proof_with!` gives the slot only to a `let`"
     )]
     pub fn open_checked(memory: M) -> Result<Self, OpenError> {
-        #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(rest)))]
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(arbitrary()) => Tracked(rest)))]
         let opened = Store::open_checked(memory);
         let (mut store, mut marks) = opened?;
         #[cfg(verus_keep_ghost)]

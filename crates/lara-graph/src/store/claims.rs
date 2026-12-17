@@ -358,6 +358,7 @@ impl Claims {
             r.wf(),
             r.id() == whole.id(),
             r.len() == len,
+            forall|u: int| 0 <= u < len / 16 ==> !#[trigger] r.taken(u),
     ))]
     pub(crate) fn new(len: u64) -> Self {
         let marks = Marks::new(len);
