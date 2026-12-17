@@ -31,7 +31,7 @@ use vstd::resource::Loc;
 use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, bytes_of, changes, range, written};
+use super::span::{Span, agrees, bytes_of, changes, range, written};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{u32_bytes, u32_of, u64_bytes, u64_of};
 
@@ -410,6 +410,21 @@ impl<M: Memory> Bytes<M> {
             assert(self.auth@@.contains_key((offset + i) as nat));
         }
         assert(bytes_of(region@, offset as nat, len as nat) =~= v.subrange(offset, offset + len));
+    }
+
+    /// A region of this memory holds the memory's bytes.
+    pub(crate) proof fn lemma_agrees(tracked &self, tracked region: &GhostSubmap<nat, u8>)
+        requires
+            self.wf(),
+            region.id() == self.id(),
+        ensures
+            agrees(region@, self.contents()),
+    {
+        region.agree(self.auth.borrow());
+        assert forall|a: nat| #[trigger] region@.dom().contains(a) implies a < self.contents().len()
+            && self.contents()[a as int] == region@[a] by {
+            assert(self.auth@@.contains_key(a));
+        }
     }
 }
 

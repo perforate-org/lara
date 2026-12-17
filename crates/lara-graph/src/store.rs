@@ -183,6 +183,19 @@ pub(crate) open spec fn parts_left(model: PartsModel, header: &Header, contents:
         ==> !pages::unit(model.0, minted, u) && !slabs::unit(model.1, u)
 }
 
+/// Unit `u` lies in a part `model` names, in a memory whose header says `minted` pages were
+/// made: a free page, a slab's extent, carving or front, or a page of the node table.
+pub(crate) open spec fn parts_unit(model: PartsModel, minted: nat, u: int) -> bool {
+    ||| pages::unit(model.0, minted, u)
+    ||| slabs::unit(model.1, u)
+    ||| nodes::unit(model.2, u)
+}
+
+/// How many pages the header in memory bytes `contents` says were made.
+pub(crate) open spec fn minted_in(contents: Seq<u8>) -> nat {
+    field_at(contents, field::MINTED as int) as nat
+}
+
 /// `header` holds the fields and the name that memory bytes `contents` hold.
 pub(crate) open spec fn reads(header: &Header, contents: Seq<u8>) -> bool {
     &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] header.value(f) == field_at(contents, f)
@@ -533,8 +546,12 @@ impl<M: Memory> Store<M> {
                 &&& forall|a: nat| #[trigger] store.owned().dom().contains(a)
                     <==> (a < marks.len() && !marks.taken(a as int / 16))
                 &&& is_rest(area@, store.id())
+                &&& agrees(store.owned(), view(&memory))
+                &&& marks.len() == view(&memory).len()
             },
-            stored(view(&memory), model) ==> (r matches Ok((store, _)) && store.model() == model),
+            stored(view(&memory), model) ==> (r matches Ok((store, marks)) && store.model() == model
+                && forall|u: int| 0 <= u < marks.len() / 16 && #[trigger] marks.taken(u)
+                    ==> u < 256 || parts_unit(model, minted_in(view(&memory)), u)),
     ))]
     pub(crate) fn open_checked(memory: M) -> Result<(Self, Marks), OpenError> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(whole)))]
@@ -599,8 +616,12 @@ impl<M: Memory> Store<M> {
                 &&& store.id() == first.id()
                 &&& forall|a: nat| #[trigger] store.owned().dom().contains(a)
                     <==> (a < marks.len() && !marks.taken(a as int / 16))
+                &&& agrees(store.owned(), bytes.contents())
+                &&& marks.len() == bytes.contents().len()
             },
-            stored(bytes.contents(), model) ==> (r matches Ok((store, _)) && store.model() == model),
+            stored(bytes.contents(), model) ==> (r matches Ok((store, marks)) && store.model() == model
+                && forall|u: int| 0 <= u < marks.len() / 16 && #[trigger] marks.taken(u)
+                    ==> u < 256 || parts_unit(model, minted_in(bytes.contents()), u)),
     ))]
     fn open_claimed(bytes: Bytes<M>, mut claims: Claims) -> Result<(Self, Marks), OpenError> {
         #[cfg(verus_keep_ghost)]
@@ -630,6 +651,10 @@ impl<M: Memory> Store<M> {
         let (pages, slabs, nodes) = parts.ok_or(OpenError::Corrupt)?;
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(graph)))]
         let marks = claims.into_marks();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            bytes.lemma_agrees(&graph);
+        }
         #[cfg(verus_keep_ghost_body)]
         proof_with! {graph: Tracked(graph)}
         let store = Self {
@@ -669,6 +694,9 @@ impl<M: Memory> Store<M> {
                 &&& slabs.model() == model.1
                 &&& nodes.model() == model.2
             }),
+            parts_left(model, header, bytes.contents(), *old(claims)) ==> forall|u: int| 0 <= u < old(claims).len() / 16
+                && #[trigger] final(claims).taken(u)
+                ==> old(claims).taken(u) || parts_unit(model, header.value(field::MINTED as int) as nat, u),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn check_parts(
@@ -719,6 +747,17 @@ impl<M: Memory> Store<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(model.2)))]
         let nodes = Nodes::check(bytes, header, claims);
         let nodes = nodes?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if ok {
+                assert forall|u: int| 0 <= u < c0.len() / 16 && #[trigger] claims.taken(u)
+                    implies c0.taken(u) || parts_unit(model, minted, u) by {
+                    pages.lemma_holds_unit(header, bytes.backed(), u);
+                    slabs.lemma_holds_unit(u);
+                    nodes.lemma_holds_unit(u);
+                }
+            }
+        }
         Some((pages, slabs, nodes))
     }
 
@@ -945,6 +984,7 @@ impl<M: Memory> Store<M> {
             shrunk(final(self), old(self)),
             final(marks).spares(final(self).owned()),
             final(marks).grew(old(marks)),
+            old(marks).fits(offset as int, len as int) ==> r,
             !r ==> *final(self) == *old(self) && *final(marks) == *old(marks) && *final(spans) == *old(spans),
             r ==> {
                 &&& old(self).owns(offset as int, len as int)
