@@ -352,6 +352,10 @@ impl Columns {
             reason = "the proofs file the tokens under the column and block"
         )
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
+    )]
     fn block_checked<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -632,6 +636,10 @@ impl Columns {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
+    )]
     fn index_bodies<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -773,6 +781,10 @@ impl Columns {
         clippy::let_and_return,
         reason = "`proof_with!` gives the ghost column only to a `let`"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
+    )]
     fn column_bodies<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -906,6 +918,10 @@ impl Columns {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
+    )]
     pub(super) fn bodies_checked<M: Memory>(
         &mut self,
         store: &mut Store<M>,

@@ -764,6 +764,10 @@ impl Postings {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
+    )]
     fn cell_checked<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -922,6 +926,10 @@ impl Postings {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
+    )]
     fn dir_checked<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -1086,6 +1094,10 @@ impl Postings {
     #[expect(
         clippy::manual_is_multiple_of,
         reason = "Verus has no `is_multiple_of`"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
     )]
     fn pages_checked<M: Memory>(&mut self, store: &mut Store<M>, marks: &mut Marks) -> bool {
         #[cfg(verus_keep_ghost)]

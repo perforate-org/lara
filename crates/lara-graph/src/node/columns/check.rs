@@ -460,6 +460,10 @@ impl Columns {
             reason = "the proofs file the tokens under the column and index page"
         )
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
+    )]
     fn index_checked<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -777,6 +781,10 @@ impl Columns {
         clippy::cast_possible_truncation,
         reason = "indices below 4096; Verus has no `usize::try_from`"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
+    )]
     fn indexes_checked<M: Memory>(
         &mut self,
         store: &mut Store<M>,
@@ -928,6 +936,10 @@ impl Columns {
         clippy::as_conversions,
         clippy::cast_possible_truncation,
         reason = "below 65536; Verus has no `u16::try_from`"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
     )]
     fn dir_checked<M: Memory>(
         &mut self,
@@ -1104,6 +1116,10 @@ impl Columns {
         clippy::as_conversions,
         clippy::cast_possible_truncation,
         reason = "indices below 4096; Verus has no `usize::try_from`"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
     )]
     fn pages_checked<M: Memory>(&mut self, store: &mut Store<M>, marks: &mut Marks) -> bool {
         #[cfg(verus_keep_ghost)]

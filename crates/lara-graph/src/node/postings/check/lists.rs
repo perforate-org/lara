@@ -327,6 +327,10 @@ impl Postings {
             },
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the check takes what was saved"
+    )]
     fn table_checked<M: Memory>(
         &mut self,
         store: &mut Store<M>,
