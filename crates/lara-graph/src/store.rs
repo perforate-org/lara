@@ -59,7 +59,7 @@ use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::Span;
 #[cfg(verus_keep_ghost)]
-pub(crate) use span::{bytes_of, gather_map, range, reach};
+pub(crate) use span::{bytes_of, gather_map, lemma_rebased, range, reach, rebased};
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::{lemma_written_inside, lemma_written_outside, written};
 

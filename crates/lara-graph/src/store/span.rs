@@ -36,6 +36,21 @@ pub(crate) open spec fn bytes_of(map: Map<nat, u8>, start: nat, len: nat) -> Seq
     Seq::new(len, |i: int| map[(start + i) as nat])
 }
 
+/// Token `t` as of the authority of `map`, holding what `map` holds over its range: how a token
+/// a graph saved compares with what a check of the memory opened again takes.
+pub(crate) closed spec fn rebased(t: Span, map: GhostSubmap<nat, u8>) -> Span {
+    Span { start: t.start, len: t.len, map }
+}
+
+/// What [`rebased`] gives.
+pub(crate) proof fn lemma_rebased(t: Span, map: GhostSubmap<nat, u8>)
+    ensures
+        rebased(t, map).id() == map.id(),
+        rebased(t, map).start() == t.start(),
+        rebased(t, map).bytes() == bytes_of(map@, t.start(), t.bytes().len()),
+{
+}
+
 /// Owning bytes `[start, start + len)` of the memory: the piece of the memory's ghost map at
 /// those addresses.
 pub(crate) tracked struct Span {
