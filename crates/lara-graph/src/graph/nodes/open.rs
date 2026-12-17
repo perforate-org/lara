@@ -72,7 +72,7 @@ impl<M: Memory> Graph<M> {
             let ghost m1 = marks;
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&mut spills));
+        proof_with!(Tracked(&mut spills), Ghost(arbitrary()), Ghost(contents));
         let rise = super::check::spills_checked(&mut store, &mut marks);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
