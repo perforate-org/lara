@@ -1,0 +1,382 @@
+//! What a store saved of its slabs is there to read again, for the proofs: [`Slabs::gather`]
+//! gives every token the slabs hold to one piece of the memory, and from what that piece holds
+//! follows what [`Slabs::check`] needs to read the slabs back.
+
+#[cfg(verus_keep_ghost)]
+use super::super::claims::Claims;
+#[cfg(verus_keep_ghost)]
+use super::super::header::{Header, PAGE, field};
+#[cfg(verus_keep_ghost)]
+use super::super::span::{Span, agrees, gather_lists, gather_some, lemma_few, range, reach, reach_at};
+#[cfg(verus_keep_ghost)]
+use super::check::{carves, covered, left, lies, region, rest_of, unit};
+#[cfg(verus_keep_ghost)]
+use super::{SLAB_CLASSES, Slabs, back, backs, fronts, lemma_page_divides, link, next_of, size_of};
+#[cfg(verus_keep_ghost)]
+use crate::store::le::u64_of;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::Loc;
+#[cfg(verus_keep_ghost)]
+use vstd::resource::map::GhostSubmap;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The tokens `free` hold every free extent on `lists`, of authority `id`, each linked to the
+/// next and, but the first, to the one before.
+spec fn free_held(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id: Loc) -> bool {
+    &&& lists.len() == SLAB_CLASSES
+    &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> (#[trigger] lists[c]).no_duplicates()
+    &&& forall|c: int, i: int| #![trigger lists[c][i]] 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() ==> {
+        let o = lists[c][i];
+        let t = free[(c, o)];
+        &&& free.contains_key((c, o))
+        &&& t.id() == id
+        &&& o >= PAGE
+        &&& o % 16 == 0
+        &&& t.start() == o
+        &&& t.bytes().len() == size_of(c)
+        &&& link(t) == next_of(lists[c], i)
+        &&& i > 0 ==> back(t) == lists[c][i - 1]
+    }
+}
+
+/// The tokens `carved` hold the rest of the page each class carves, at `bumps`, of authority
+/// `id`.
+spec fn carved_held(carved: Map<int, Span>, bumps: Seq<u64>, id: Loc) -> bool {
+    &&& bumps.len() == SLAB_CLASSES
+    &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> (bumps[c] == 0 <==> !#[trigger] carved.contains_key(c))
+    &&& forall|c: int| 0 <= c < SLAB_CLASSES && #[trigger] carved.contains_key(c) ==> {
+        let rest = carved[c];
+        &&& rest.id() == id
+        &&& rest.start() == bumps[c]
+        &&& rest.bytes().len() > 0
+        &&& rest.bytes().len() % size_of(c) == 0
+        &&& rest.bytes().len() <= PAGE
+        &&& rest.end() % (PAGE as nat) == 0
+        &&& bumps[c] >= PAGE
+    }
+}
+
+/// What gathering the free extents' tokens from `one` to `two`, then the carved pages' from
+/// `two` to `three`, tells, as [`gather_lists`] and [`gather_some`] say it.
+spec fn gathered(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carved: Map<int, Span>, one: Map<nat, u8>, two: Map<nat, u8>, three: Map<nat, u8>) -> bool {
+    &&& forall|a: nat| #[trigger] one.dom().contains(a) ==> two.dom().contains(a) && two[a] == one[a]
+    &&& forall|a: nat| #[trigger] two.dom().contains(a) ==> three.dom().contains(a) && three[a] == two[a]
+    &&& forall|c: int, i: int| 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() ==> one.dom().disjoint(#[trigger] reach_at(free, lists, c, i))
+    &&& forall|c: int, i: int, d: int, j: int| 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() && 0 <= d < SLAB_CLASSES && 0 <= j < lists[d].len()
+        && (c != d || i != j) ==> #[trigger] reach_at(free, lists, c, i).disjoint(#[trigger] reach_at(free, lists, d, j))
+    &&& forall|c: int, i: int, a: nat| 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() && #[trigger] reach_at(free, lists, c, i).contains(a)
+        ==> two.dom().contains(a) && two[a] == free[(c, lists[c][i])].bytes()[a - free[(c, lists[c][i])].start()]
+    &&& forall|c: int| 0 <= c < SLAB_CLASSES && carved.contains_key(c) ==> two.dom().disjoint(#[trigger] reach(carved, c))
+    &&& forall|c: int, d: int| 0 <= c < SLAB_CLASSES && 0 <= d < SLAB_CLASSES && c != d && carved.contains_key(c) && carved.contains_key(d)
+        ==> #[trigger] reach(carved, c).disjoint(#[trigger] reach(carved, d))
+    &&& forall|c: int, a: nat| 0 <= c < SLAB_CLASSES && carved.contains_key(c) && #[trigger] reach(carved, c).contains(a)
+        ==> three.dom().contains(a)
+}
+
+/// Address `a` lies in a token of class `c`: a free extent's or the carved page's.
+spec fn in_class(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carved: Map<int, Span>, c: int, a: nat) -> bool {
+    ||| exists|i: int| 0 <= i < lists[c].len() && #[trigger] reach_at(free, lists, c, i).contains(a)
+    ||| carved.contains_key(c) && reach(carved, c).contains(a)
+}
+
+/// A whole number of extents of a size of whole units is whole units, and so is what ends a
+/// page with it.
+proof fn lemma_sixteenths(b: int, l: int, s: int)
+    requires
+        l % s == 0,
+        s % 16 == 0,
+        s > 0,
+        l > 0,
+        b >= 0,
+        (b + l) % 4096 == 0,
+    ensures
+        l % 16 == 0,
+        b % 16 == 0,
+{
+    let k = l / s;
+    assert(l == s * k) by (nonlinear_arith) requires l % s == 0, s > 0, k == l / s;
+    let m = s / 16;
+    assert(s == 16 * m) by (nonlinear_arith) requires s % 16 == 0, m == s / 16;
+    assert(l == 16 * (m * k)) by (nonlinear_arith) requires l == s * k, s == 16 * m;
+    assert(l % 16 == 0) by (nonlinear_arith) requires l == 16 * (m * k);
+    let q = (b + l) / 4096;
+    assert(b + l == 4096 * q) by (nonlinear_arith) requires (b + l) % 4096 == 0, q == (b + l) / 4096;
+    assert(b == 16 * (256 * q - m * k)) by (nonlinear_arith) requires b + l == 4096 * q, l == 16 * (m * k);
+    assert(b % 16 == 0) by (nonlinear_arith) requires b == 16 * (256 * q - m * k);
+}
+
+/// The unit of a free extent of class `c` has its address in that extent's token.
+#[verifier::spinoff_prover]
+proof fn lemma_covered_at(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id: Loc, c: int, u: int) -> (i: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+        free_held(free, lists, id),
+        covered(lists[c], c, u),
+    ensures
+        0 <= i < lists[c].len(),
+        reach_at(free, lists, c, i).contains((16 * u) as nat),
+{
+    lemma_page_divides(c);
+    reveal(covered);
+    let i = choose|i: int| 0 <= i < lists[c].len() && #[trigger] lists[c][i] / 16 <= u < (lists[c][i] + size_of(c)) / 16;
+    let o = lists[c][i];
+    assert(o % 16 == 0);
+    assert(o <= 16 * u < o + size_of(c)) by (nonlinear_arith)
+        requires o / 16 <= u < (o + size_of(c)) / 16, o % 16 == 0, size_of(c) % 16 == 0;
+    i
+}
+
+/// The unit of the page class `c` carves has its address in the carved page's token.
+#[verifier::spinoff_prover]
+proof fn lemma_rest_at(carved: Map<int, Span>, bumps: Seq<u64>, id: Loc, c: int, u: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+        carved_held(carved, bumps, id),
+        rest_of(bumps[c], u),
+    ensures
+        carved.contains_key(c),
+        reach(carved, c).contains((16 * u) as nat),
+{
+    lemma_page_divides(c);
+    let b = bumps[c] as int;
+    assert(carved.contains_key(c));
+    let l = carved[c].bytes().len() as int;
+    lemma_sixteenths(b, l, size_of(c) as int);
+    assert(l == 4096 - b % 4096) by (nonlinear_arith)
+        requires (b + l) % 4096 == 0, 0 < l <= 4096, b >= 0;
+    assert(b <= 16 * u < b + l) by (nonlinear_arith)
+        requires b / 16 <= u < (b + (4096 - b % 4096)) / 16, l == 4096 - b % 4096, b % 16 == 0, l % 16 == 0;
+}
+
+/// The carved page of class `c` reaches from its bump to the end of its page, within the
+/// memory.
+#[verifier::spinoff_prover]
+proof fn lemma_carve(carved: Map<int, Span>, bumps: Seq<u64>, id: Loc, c: int, three: Map<nat, u8>, contents: Seq<u8>)
+    requires
+        0 <= c < SLAB_CLASSES,
+        carved_held(carved, bumps, id),
+        carved.contains_key(c),
+        forall|a: nat| reach(carved, c).contains(a) ==> #[trigger] three.dom().contains(a),
+        agrees(three, contents),
+    ensures
+        carved[c].bytes().len() == PAGE - bumps[c] % PAGE,
+        carves(bumps[c], c, contents.len()),
+{
+    let (b, l) = (bumps[c] as int, carved[c].bytes().len() as int);
+    let s = size_of(c) as int;
+    lemma_page_divides(c);
+    assert(l == 4096 - b % 4096) by (nonlinear_arith)
+        requires (b + l) % 4096 == 0, 0 < l <= 4096, b >= 0;
+    lemma_sixteenths(b, l, s);
+    assert(reach(carved, c).contains((b + l - 1) as nat));
+    assert(three.dom().contains((b + l - 1) as nat));
+}
+
+/// A unit of class `c`'s region has its address in a token of the class, new since `one`, and
+/// within the memory.
+#[verifier::spinoff_prover]
+proof fn lemma_region_at(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carved: Map<int, Span>, bumps: Seq<u64>, id: Loc, one: Map<nat, u8>, two: Map<nat, u8>, three: Map<nat, u8>, c: int, u: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+        free_held(free, lists, id),
+        carved_held(carved, bumps, id),
+        gathered(free, lists, carved, one, two, three),
+        region(lists, bumps, c, u),
+    ensures
+        in_class(free, lists, carved, c, (16 * u) as nat),
+        three.dom().contains((16 * u) as nat),
+        !one.dom().contains((16 * u) as nat),
+{
+    let a = (16 * u) as nat;
+    if covered(lists[c], c, u) {
+        let i = lemma_covered_at(free, lists, id, c, u);
+        assert(one.dom().disjoint(reach_at(free, lists, c, i)));
+    } else {
+        lemma_rest_at(carved, bumps, id, c, u);
+        assert(two.dom().disjoint(reach(carved, c)));
+    }
+}
+
+/// No address lies in tokens of two classes, nor in a class's free extent and its carved page.
+#[verifier::spinoff_prover]
+proof fn lemma_in_class_apart(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carved: Map<int, Span>, one: Map<nat, u8>, two: Map<nat, u8>, three: Map<nat, u8>, c: int, d: int, a: nat)
+    requires
+        0 <= c < SLAB_CLASSES,
+        0 <= d < SLAB_CLASSES,
+        c != d,
+        lists.len() == SLAB_CLASSES,
+        gathered(free, lists, carved, one, two, three),
+        in_class(free, lists, carved, c, a),
+        in_class(free, lists, carved, d, a),
+    ensures
+        false,
+{
+    if exists|i: int| 0 <= i < lists[c].len() && #[trigger] reach_at(free, lists, c, i).contains(a) {
+        let i = choose|i: int| 0 <= i < lists[c].len() && #[trigger] reach_at(free, lists, c, i).contains(a);
+        assert(two.dom().contains(a));
+        if exists|j: int| 0 <= j < lists[d].len() && #[trigger] reach_at(free, lists, d, j).contains(a) {
+            let j = choose|j: int| 0 <= j < lists[d].len() && #[trigger] reach_at(free, lists, d, j).contains(a);
+            assert(reach_at(free, lists, c, i).disjoint(reach_at(free, lists, d, j)));
+        } else {
+            assert(two.dom().disjoint(reach(carved, d)));
+        }
+    } else {
+        if exists|j: int| 0 <= j < lists[d].len() && #[trigger] reach_at(free, lists, d, j).contains(a) {
+            let j = choose|j: int| 0 <= j < lists[d].len() && #[trigger] reach_at(free, lists, d, j).contains(a);
+            assert(two.dom().contains(a));
+            assert(two.dom().disjoint(reach(carved, c)));
+        } else {
+            assert(reach(carved, c).disjoint(reach(carved, d)));
+        }
+    }
+}
+
+/// A unit of class `c` is not both in a free extent of the class and in its carved page.
+#[verifier::spinoff_prover]
+proof fn lemma_covered_apart(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carved: Map<int, Span>, bumps: Seq<u64>, id: Loc, one: Map<nat, u8>, two: Map<nat, u8>, three: Map<nat, u8>, c: int, u: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+        free_held(free, lists, id),
+        carved_held(carved, bumps, id),
+        gathered(free, lists, carved, one, two, three),
+        covered(lists[c], c, u),
+        rest_of(bumps[c], u),
+    ensures
+        false,
+{
+    let a = (16 * u) as nat;
+    let i = lemma_covered_at(free, lists, id, c, u);
+    assert(two.dom().contains(a));
+    lemma_rest_at(carved, bumps, id, c, u);
+    assert(two.dom().disjoint(reach(carved, c)));
+}
+
+/// Entry `i` of class `c`'s free list lies within any memory holding what `three` does, linked
+/// as the list says.
+#[verifier::spinoff_prover]
+proof fn lemma_free_entry(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carved: Map<int, Span>, id: Loc, one: Map<nat, u8>, two: Map<nat, u8>, three: Map<nat, u8>, c: int, i: int, contents: Seq<u8>)
+    requires
+        0 <= c < SLAB_CLASSES,
+        0 <= i < lists[c].len(),
+        free_held(free, lists, id),
+        gathered(free, lists, carved, one, two, three),
+        agrees(three, contents),
+    ensures
+        ({
+            let o = lists[c][i];
+            &&& o + size_of(c) <= contents.len()
+            &&& u64_of(contents.subrange(o as int, o + 8)) == next_of(lists[c], i)
+            &&& i > 0 ==> u64_of(contents.subrange(o + 8, o + 16)) == lists[c][i - 1]
+        }),
+{
+    lemma_page_divides(c);
+    let s = size_of(c);
+    let o = lists[c][i];
+    let t = free[(c, o)];
+    assert(s >= 16) by (nonlinear_arith) requires s % 16 == 0, s > 0;
+    assert(reach_at(free, lists, c, i).contains((o + s - 1) as nat));
+    assert(three.dom().contains((o + s - 1) as nat));
+    assert forall|k: int| 0 <= k < 16 implies contents[o + k] == #[trigger] t.bytes()[k] by {
+        assert(reach_at(free, lists, c, i).contains((o + k) as nat));
+        assert(three.dom().contains((o + k) as nat));
+    }
+    assert forall|k: int| 0 <= k < 8 implies #[trigger] contents.subrange(o as int, o + 8)[k] == t.bytes().take(8)[k] by {
+        assert(contents[o + k] == t.bytes()[k]);
+    }
+    assert forall|k: int| 0 <= k < 8 implies #[trigger] contents.subrange(o + 8, o + 16)[k] == t.bytes().subrange(8, 16)[k] by {
+        assert(contents[o + (8 + k)] == t.bytes()[8 + k]);
+    }
+    assert(contents.subrange(o as int, o + 8) =~= t.bytes().take(8));
+    assert(contents.subrange(o + 8, o + 16) =~= t.bytes().subrange(8, 16));
+}
+
+/// Two free extents of class `c` do not overlap.
+#[verifier::spinoff_prover]
+proof fn lemma_free_apart(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carved: Map<int, Span>, id: Loc, one: Map<nat, u8>, two: Map<nat, u8>, three: Map<nat, u8>, c: int)
+    requires
+        0 <= c < SLAB_CLASSES,
+        free_held(free, lists, id),
+        gathered(free, lists, carved, one, two, three),
+    ensures
+        forall|i: int, j: int| #![trigger lists[c][i], lists[c][j]] 0 <= i < j < lists[c].len()
+            ==> lists[c][i] + size_of(c) <= lists[c][j] || lists[c][j] + size_of(c) <= lists[c][i],
+{
+    let list = lists[c];
+    let s = size_of(c);
+    assert forall|i: int, j: int| #![trigger list[i], list[j]]
+        0 <= i < j < list.len() implies list[i] + s <= list[j] || list[j] + s <= list[i] by {
+        assert(reach_at(free, lists, c, i).disjoint(reach_at(free, lists, c, j)));
+        if list[i] <= list[j] < list[i] + s {
+            assert(reach_at(free, lists, c, i).contains(list[j] as nat));
+            assert(reach_at(free, lists, c, j).contains(list[j] as nat));
+        } else if list[j] <= list[i] < list[j] + s {
+            assert(reach_at(free, lists, c, i).contains(list[i] as nat));
+            assert(reach_at(free, lists, c, j).contains(list[i] as nat));
+        }
+    }
+}
+
+/// Class `c`'s free list, distinct extents of whole units past the header within the memory, is
+/// shorter than the memory has units.
+#[verifier::spinoff_prover]
+proof fn lemma_free_few(list: Seq<u64>, s: nat, len: nat)
+    requires
+        list.no_duplicates(),
+        PAGE <= len,
+        s >= 16,
+        forall|i: int| 0 <= i < list.len() ==> #[trigger] list[i] >= PAGE && list[i] % 16 == 0 && list[i] + s <= len,
+    ensures
+        list.len() < len / 16,
+{
+    let units = Seq::new(list.len(), |i: int| list[i] as int / 16);
+    assert(units.no_duplicates()) by {
+        assert forall|i: int, j: int| 0 <= i < j < list.len() implies units[i] != units[j] by {
+            assert(list[i] != list[j]);
+            assert(list[i] as int / 16 != list[j] as int / 16) by (nonlinear_arith)
+                requires list[i] != list[j], list[i] % 16 == 0, list[j] % 16 == 0;
+        }
+    }
+    assert forall|i: int| 0 <= i < units.len() implies 256 <= #[trigger] units[i] < len / 16 by {
+        assert(256 <= list[i] as int / 16 < len / 16) by (nonlinear_arith)
+            requires list[i] >= 4096, list[i] + s <= len, s >= 16;
+    }
+    assert(len / 16 >= 256) by (nonlinear_arith) requires len >= 4096;
+    lemma_few(units, 256, len as int / 16);
+}
+
+/// Class `c`'s free list lies as it says in any memory holding what `three` does.
+#[verifier::spinoff_prover]
+proof fn lemma_class_lies(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carved: Map<int, Span>, id: Loc, one: Map<nat, u8>, two: Map<nat, u8>, three: Map<nat, u8>, c: int, contents: Seq<u8>)
+    requires
+        0 <= c < SLAB_CLASSES,
+        free_held(free, lists, id),
+        gathered(free, lists, carved, one, two, three),
+        PAGE <= contents.len(),
+        agrees(three, contents),
+    ensures
+        lies(lists[c], c, contents),
+{
+    let list = lists[c];
+    lemma_page_divides(c);
+    assert(size_of(c) >= 16) by (nonlinear_arith) requires size_of(c) % 16 == 0, size_of(c) > 0;
+    assert forall|i: int| 0 <= i < list.len() implies {
+        let o = #[trigger] list[i];
+        &&& o >= PAGE
+        &&& o % 16 == 0
+        &&& o + size_of(c) <= contents.len()
+        &&& u64_of(contents.subrange(o as int, o + 8)) == next_of(list, i)
+        &&& i > 0 ==> u64_of(contents.subrange(o + 8, o + 16)) == list[i - 1]
+    } by {
+        assert(lists[c][i] == list[i]);
+        lemma_free_entry(free, lists, carved, id, one, two, three, c, i, contents);
+    }
+    lemma_free_apart(free, lists, carved, id, one, two, three, c);
+    lemma_free_few(list, size_of(c), contents.len());
+    reveal(lies);
+}
+
+} // verus!

@@ -48,6 +48,7 @@ mod check;
 pub(super) use check::{left, lemma_left_kept, unit};
 mod counts;
 mod fronts;
+mod gather;
 mod tally;
 mod unlink;
 mod walk;

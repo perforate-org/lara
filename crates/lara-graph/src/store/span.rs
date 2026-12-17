@@ -482,6 +482,73 @@ pub(crate) proof fn gather_lists(tracked map: Map<(int, u64), Span>, lists: Seq<
     }
 }
 
+/// Gives the bytes of the tokens of `map` at keys below `n` to `into`, which held none of them.
+#[verifier::spinoff_prover]
+pub(crate) proof fn gather_some(tracked map: Map<int, Span>, n: int, tracked into: &mut GhostSubmap<nat, u8>)
+    requires
+        0 <= n,
+        forall|c: int| 0 <= c < n && #[trigger] map.contains_key(c) ==> map[c].id() == old(into).id(),
+    ensures
+        final(into).id() == old(into).id(),
+        forall|a: nat| #[trigger] old(into)@.dom().contains(a) ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
+        forall|c: int| 0 <= c < n && map.contains_key(c) ==> old(into)@.dom().disjoint(#[trigger] reach(map, c)),
+        forall|c: int, d: int| 0 <= c < n && 0 <= d < n && c != d && map.contains_key(c) && map.contains_key(d)
+            ==> #[trigger] reach(map, c).disjoint(#[trigger] reach(map, d)),
+        forall|c: int, a: nat| 0 <= c < n && map.contains_key(c) && #[trigger] reach(map, c).contains(a)
+            ==> final(into)@.dom().contains(a) && final(into)@[a] == map[c].bytes()[a - map[c].start()],
+    decreases n,
+{
+    if n > 0 {
+        let c = n - 1;
+        let ghost first = into@;
+        let tracked mut others = map;
+        if others.contains_key(c) {
+            let tracked span = others.tracked_remove(c);
+            assert forall|d: int| 0 <= d < c && #[trigger] others.contains_key(d) implies others[d].id() == into.id() by {
+                assert(map.contains_key(d));
+            }
+            gather_some(others, c, into);
+            let ghost mid = into@;
+            span.gather(into);
+            assert forall|d: int| 0 <= d < c && map.contains_key(d) implies #[trigger] reach(map, d) == reach(others, d) && others.contains_key(d) by {}
+            assert forall|d: int| 0 <= d < c && map.contains_key(d) implies #[trigger] reach(map, d).subset_of(mid.dom()) by {
+                assert(reach(map, d) == reach(others, d));
+                assert forall|a: nat| reach(map, d).contains(a) implies mid.dom().contains(a) by {
+                    assert(reach(others, d).contains(a));
+                }
+            }
+            assert forall|d: int| 0 <= d < n && map.contains_key(d) implies first.dom().disjoint(#[trigger] reach(map, d)) by {
+                if d < c {
+                    assert(reach(map, d) == reach(others, d));
+                }
+            }
+            assert forall|e: int, d: int| 0 <= e < n && 0 <= d < n && e != d && map.contains_key(e) && map.contains_key(d)
+                implies #[trigger] reach(map, e).disjoint(#[trigger] reach(map, d)) by {
+                if e < c && d < c {
+                    assert(reach(map, e) == reach(others, e));
+                    assert(reach(map, d) == reach(others, d));
+                } else if e == c {
+                    assert(reach(map, d).subset_of(mid.dom()));
+                } else {
+                    assert(reach(map, e).subset_of(mid.dom()));
+                }
+            }
+            assert forall|d: int, a: nat| 0 <= d < n && map.contains_key(d) && #[trigger] reach(map, d).contains(a)
+                implies into@.dom().contains(a) && into@[a] == map[d].bytes()[a - map[d].start()] by {
+                if d < c {
+                    assert(reach(others, d).contains(a));
+                    assert(mid.dom().contains(a));
+                } else {
+                    let x = a - span.start();
+                    assert(into@[(span.start() + x) as nat] == span.bytes()[x]);
+                }
+            }
+        } else {
+            gather_some(others, c, into);
+        }
+    }
+}
+
 /// Distinct numbers in `[lo, hi)` are at most `hi - lo`.
 pub(crate) proof fn lemma_few(s: Seq<int>, lo: int, hi: int)
     requires
