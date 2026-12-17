@@ -30,6 +30,8 @@ mod check;
 mod tests;
 mod visit;
 mod write;
+#[cfg(verus_keep_ghost)]
+mod named;
 
 use crate::node::aside;
 #[cfg(verus_keep_ghost)]
