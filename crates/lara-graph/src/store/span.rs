@@ -167,6 +167,29 @@ impl Span {
         r
     }
 
+    /// Gives the token's bytes to `into`, which held none of them.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn gather(tracked self, tracked into: &mut GhostSubmap<nat, u8>)
+        requires
+            old(into).id() == self.id(),
+        ensures
+            final(into).id() == old(into).id(),
+            old(into)@.dom().disjoint(range(self.start(), self.bytes().len())),
+            final(into)@.dom() == old(into)@.dom() + range(self.start(), self.bytes().len()),
+            forall|a: nat| #[trigger] old(into)@.dom().contains(a) ==> final(into)@[a] == old(into)@[a],
+            forall|i: int| 0 <= i < self.bytes().len()
+                ==> #[trigger] final(into)@[(self.start() + i) as nat] == self.bytes()[i],
+    {
+        let ghost bytes = self.bytes();
+        let tracked (Ghost(start), Ghost(len), map) = self.into_parts();
+        let ghost (before, piece) = (into@, map@);
+        into.combine(map);
+        assert(into@.dom() =~= before.dom() + range(start, len));
+        assert forall|i: int| 0 <= i < len implies #[trigger] into@[(start + i) as nat] == bytes[i] by {
+            assert(piece.contains_key((start + i) as nat));
+        }
+    }
+
     /// Two tokens of one authority held at once do not overlap, unless one is empty.
     pub(crate) proof fn disjoint(tracked &mut self, tracked other: &Span)
         requires
@@ -202,6 +225,7 @@ impl Span {
     }
 
     /// The token's bytes are what the authority holds there.
+    #[verifier::spinoff_prover]
     pub(crate) proof fn agree(tracked &self, tracked auth: &GhostMapAuth<nat, u8>)
         requires
             self.id() == auth.id(),
@@ -217,7 +241,8 @@ impl Span {
             &&& #[trigger] auth@.contains_key((self.start() + i) as nat)
             &&& auth@[(self.start() + i) as nat] == self.bytes()[i]
         } by {
-            assert(self.map@.contains_key((self.start + i) as nat));
+            let a = (self.start + i) as nat;
+            assert(self.map@.contains_key(a));
         }
     }
 
@@ -250,6 +275,86 @@ impl Span {
 /// The map that writes `data` at address `at` (not negative).
 pub(crate) open spec fn changes(at: int, data: Seq<u8>) -> Map<nat, u8> {
     Map::new(Set::<nat>::range(at as nat, (at + data.len()) as nat), |i: nat| data[i - at])
+}
+
+/// The start of each token of `map` at `keys`, and its length.
+pub(crate) open spec fn reach<K>(map: Map<K, Span>, k: K) -> Set<nat> {
+    range(map[k].start(), map[k].bytes().len())
+}
+
+/// Gives the bytes of the tokens of `map` at `keys`, none of the same authority as another, to
+/// `into`, which held none of them.
+#[verifier::spinoff_prover]
+pub(crate) proof fn gather_all<K>(tracked map: Map<K, Span>, keys: Seq<K>, tracked into: &mut GhostSubmap<nat, u8>)
+    requires
+        keys.no_duplicates(),
+        forall|i: int| 0 <= i < keys.len() ==> #[trigger] map.contains_key(keys[i]) && map[keys[i]].id() == old(into).id(),
+    ensures
+        final(into).id() == old(into).id(),
+        forall|i: int| 0 <= i < keys.len() ==> old(into)@.dom().disjoint(#[trigger] reach(map, keys[i])),
+        forall|i: int, j: int| 0 <= i < j < keys.len() ==> #[trigger] reach(map, keys[i]).disjoint(#[trigger] reach(map, keys[j])),
+        forall|a: nat| #[trigger] old(into)@.dom().contains(a) ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
+        forall|i: int, a: nat| 0 <= i < keys.len() && #[trigger] reach(map, keys[i]).contains(a)
+            ==> final(into)@.dom().contains(a) && final(into)@[a] == map[keys[i]].bytes()[a - map[keys[i]].start()],
+    decreases keys.len(),
+{
+    if keys.len() > 0 {
+        let ghost n = keys.len() - 1;
+        let ghost k = keys[n];
+        let ghost rest = keys.take(n);
+        let ghost first = into@;
+        let ghost first_id = into.id();
+        let tracked mut others = map;
+        let tracked span = others.tracked_remove(k);
+        assert(map.contains_key(keys[n]));
+        assert forall|i: int| 0 <= i < rest.len() implies #[trigger] others.contains_key(rest[i]) && others[rest[i]] == map[keys[i]] by {
+            assert(rest[i] == keys[i]);
+            assert(keys[i] != keys[n]);
+            assert(map.contains_key(keys[i]));
+        }
+        assert(rest.no_duplicates()) by {
+            assert forall|i: int, j: int| 0 <= i < j < rest.len() implies rest[i] != rest[j] by {
+                assert(rest[i] == keys[i] && rest[j] == keys[j]);
+            }
+        }
+        assert forall|i: int| 0 <= i < rest.len() implies #[trigger] others[rest[i]].id() == into.id() by {
+            assert(others[rest[i]] == map[keys[i]]);
+            assert(map.contains_key(keys[i]));
+        }
+        gather_all(others, rest, into);
+        let ghost mid = into@;
+        assert(span == map[k]);
+        assert(map.contains_key(keys[n]) && map[keys[n]].id() == first_id);
+        span.gather(into);
+        assert forall|i: int| 0 <= i < n implies #[trigger] reach(map, keys[i]) == reach(others, rest[i]) by {
+            assert(rest[i] == keys[i]);
+        }
+        assert forall|i: int| 0 <= i < keys.len() implies first.dom().disjoint(#[trigger] reach(map, keys[i])) by {
+            if i < n {
+                assert(reach(map, keys[i]) == reach(others, rest[i]));
+            }
+        }
+        assert forall|i: int, j: int| 0 <= i < j < keys.len() implies #[trigger] reach(map, keys[i]).disjoint(#[trigger] reach(map, keys[j])) by {
+            assert(reach(map, keys[i]) == reach(others, rest[i]));
+            if j < n {
+                assert(reach(map, keys[j]) == reach(others, rest[j]));
+            } else {
+                assert forall|a: nat| reach(map, keys[i]).contains(a) implies mid.dom().contains(a) by {
+                    assert(reach(others, rest[i]).contains(a));
+                }
+            }
+        }
+        assert forall|i: int, a: nat| 0 <= i < keys.len() && #[trigger] reach(map, keys[i]).contains(a)
+            implies into@.dom().contains(a) && into@[a] == map[keys[i]].bytes()[a - map[keys[i]].start()] by {
+            if i < n {
+                assert(reach(others, rest[i]).contains(a));
+                assert(mid.dom().contains(a));
+            } else {
+                let x = a - span.start();
+                assert(into@[(span.start() + x) as nat] == span.bytes()[x]);
+            }
+        }
+    }
 }
 
 /// Takes the token out of `slot`, leaving an empty one.
