@@ -227,6 +227,71 @@ pub(crate) open spec fn left(model: (Seq<nat>, Seq<nat>, Seq<nat>), header: &Hea
     &&& apart(tables, pages)
 }
 
+/// Unit `u` lies in a page of the table `model` names.
+pub(crate) open spec fn unit(model: (Seq<nat>, Seq<nat>, Seq<nat>), u: int) -> bool {
+    &&& u >= 0
+    &&& {
+        ||| model.0.contains((u / 256) as nat)
+        ||| model.1.contains((u / 256) as nat)
+        ||| model.2.contains((u / 256) as nat)
+    }
+}
+
+/// The pages `ids` stay untaken while `claims` takes no unit of theirs.
+proof fn lemma_untaken_kept(ids: Seq<nat>, before: Claims, after: Claims)
+    requires
+        untaken(before, ids, 0),
+        after.len() == before.len(),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] after.taken(u) && ids.contains((u / 256) as nat) ==> before.taken(u),
+    ensures
+        untaken(after, ids, 0),
+{
+    reveal(untaken);
+    assert forall|i: int, u: int| #![trigger ids[i], after.taken(u)]
+        0 <= i < ids.len() && ids[i] * 256 <= u < ids[i] * 256 + 256 implies !after.taken(u) by {
+        assert(u < before.len() / 16 && u / 256 == ids[i]) by (nonlinear_arith)
+            requires ids[i] * 256 <= u < ids[i] * 256 + 256, ids[i] * 4096 + 4096 <= before.len();
+        assert(ids.contains((u / 256) as nat));
+        assert(!before.taken(u));
+    }
+}
+
+/// What a store left of its table is still there to read once `after` took only units outside
+/// its pages.
+pub(crate) proof fn lemma_left_kept(model: (Seq<nat>, Seq<nat>, Seq<nat>), header: &Header, contents: Seq<u8>, before: Claims, after: Claims)
+    requires
+        left(model, header, contents, before),
+        after.len() == before.len(),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] after.taken(u) && unit(model, u) ==> before.taken(u),
+    ensures
+        left(model, header, contents, after),
+{
+    lemma_untaken_kept(model.0, before, after);
+    lemma_untaken_kept(model.1, before, after);
+    lemma_untaken_kept(model.2, before, after);
+}
+
+/// A unit lies in one of the pages `list` exactly when its page is one of them.
+proof fn lemma_in_pages(list: Seq<PageId>, u: int)
+    requires
+        u >= 0,
+    ensures
+        in_pages(list, u) == ids_of(list).contains((u / 256) as nat),
+{
+    reveal(in_pages);
+    if in_pages(list, u) {
+        let i = choose|i: int| 0 <= i < list.len() && #[trigger] list[i].id() * 256 <= u < list[i].id() * 256 + 256;
+        assert(u / 256 == list[i].id()) by (nonlinear_arith)
+            requires list[i].id() * 256 <= u < list[i].id() * 256 + 256;
+        assert(ids_of(list)[i] == list[i].id());
+    }
+    if ids_of(list).contains((u / 256) as nat) {
+        let i = choose|i: int| 0 <= i < ids_of(list).len() && ids_of(list)[i] == (u / 256) as nat;
+        assert(list[i].id() * 256 <= u < list[i].id() * 256 + 256) by (nonlinear_arith)
+            requires list[i].id() == u / 256, u >= 0;
+    }
+}
+
 /// Only one multiple of `k` lies in `[a, a + k)`.
 proof fn lemma_one_multiple(a: int, k: int, x: int, y: int)
     requires
@@ -319,6 +384,19 @@ impl Nodes {
     /// Whether unit `u` lies in a page of the table.
     pub(crate) closed spec fn holds_unit(&self, u: int) -> bool {
         in_pages(self.roots@, u) || in_pages(self.tables@, u) || in_pages(self.pages@, u)
+    }
+
+    /// A unit lies in a page of the table exactly when it lies in one its model names.
+    pub(crate) proof fn lemma_holds_unit(&self, u: int)
+        requires
+            u >= 0,
+        ensures
+            self.holds_unit(u) == unit(self.model(), u),
+    {
+        reveal(in_pages);
+        lemma_in_pages(self.roots@, u);
+        lemma_in_pages(self.tables@, u);
+        lemma_in_pages(self.pages@, u);
     }
 
     /// What a checked open took for the table's three levels, one after another, lies in its
@@ -1730,6 +1808,7 @@ impl Nodes {
         clippy::cast_possible_truncation,
         reason = "checked below u32::MAX"
     )]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn check_roots<M: Memory>(
         bytes: &Bytes<M>,
         header: &Header,
@@ -1867,6 +1946,7 @@ impl Nodes {
         clippy::indexing_slicing,
         reason = "Verus proves every index in bounds"
     )]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     fn check_list<M: Memory>(
         bytes: &Bytes<M>,
         claims: &mut Claims,
