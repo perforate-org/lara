@@ -721,6 +721,32 @@ impl Slabs {
         ||| self.fronts.covers(u)
     }
 
+    /// A unit lies in what the slabs hold exactly when it lies in what their model names.
+    pub(crate) proof fn lemma_holds_unit(&self, u: int)
+        ensures
+            self.holds_unit(u) == check::unit(self.model(), u),
+    {
+        self.fronts.lemma_covers(u);
+        let m = self.model();
+        assert(m.0 == self.lists@ && m.1 == self.bumps@ && m.2 == self.fronts.lists());
+        if exists|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(self.lists@, self.bumps@, c, u) {
+            let c = choose|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(self.lists@, self.bumps@, c, u);
+            assert(check::region(m.0, m.1, c, u));
+        }
+        if exists|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(m.0, m.1, c, u) {
+            let c = choose|c: int| 0 <= c < SLAB_CLASSES && #[trigger] check::region(m.0, m.1, c, u);
+            assert(check::region(self.lists@, self.bumps@, c, u));
+        }
+        if self.fronts.covers(u) {
+            let k = choose|k: int| 0 <= k < SLAB_CLASSES && #[trigger] fronts::covered(self.fronts.lists()[k], k, u);
+            assert(fronts::covered(m.2[k], k, u));
+        }
+        if exists|d: int| 0 <= d < SLAB_CLASSES && #[trigger] fronts::covered(m.2[d], d, u) {
+            let d = choose|d: int| 0 <= d < SLAB_CLASSES && #[trigger] fronts::covered(m.2[d], d, u);
+            assert(fronts::covered(self.fronts.lists()[d], d, u));
+        }
+    }
+
     /// The part of each class's free list that the counts count: its first extents, as many as
     /// the count has got through.
     pub(crate) closed spec fn counted(&self) -> Seq<Seq<u64>> {

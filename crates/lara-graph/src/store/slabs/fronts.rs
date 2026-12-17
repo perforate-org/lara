@@ -107,6 +107,21 @@ impl Fronts {
         exists|k: int| 0 <= k < SLAB_CLASSES && covered(#[trigger] self.lists@[k], k, u)
     }
 
+    /// What [`Self::covers`] says.
+    pub(crate) proof fn lemma_covers(&self, u: int)
+        ensures
+            self.covers(u) == exists|k: int| 0 <= k < SLAB_CLASSES && #[trigger] covered(self.lists()[k], k, u),
+    {
+        if self.covers(u) {
+            let k = choose|k: int| 0 <= k < SLAB_CLASSES && covered(#[trigger] self.lists@[k], k, u);
+            assert(covered(self.lists()[k], k, u));
+        }
+        if exists|k: int| 0 <= k < SLAB_CLASSES && #[trigger] covered(self.lists()[k], k, u) {
+            let k = choose|k: int| 0 <= k < SLAB_CLASSES && #[trigger] covered(self.lists()[k], k, u);
+            assert(covered(self.lists@[k], k, u));
+        }
+    }
+
     /// Whether `page` is one of class `c`'s pages.
     pub(crate) closed spec fn holds(&self, c: int, page: u64) -> bool {
         self.lists@[c].contains(page)

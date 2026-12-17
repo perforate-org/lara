@@ -311,6 +311,57 @@ proof fn lemma_walk(
     }
 }
 
+/// Unit `u` lies in what the slabs `model` names: a class's free extent or carved page, or a
+/// page's front bytes.
+pub(crate) open spec fn unit(model: (Seq<Seq<u64>>, Seq<u64>, Seq<Seq<u64>>), u: int) -> bool {
+    ||| exists|c: int| 0 <= c < SLAB_CLASSES && #[trigger] region(model.0, model.1, c, u)
+    ||| exists|d: int| 0 <= d < SLAB_CLASSES && #[trigger] fronts::covered(model.2[d], d, u)
+}
+
+/// What a store left of its slabs is still there to read once `after` took only units outside
+/// them.
+pub(crate) proof fn lemma_left_kept(
+    model: (Seq<Seq<u64>>, Seq<u64>, Seq<Seq<u64>>),
+    header: &Header,
+    contents: Seq<u8>,
+    before: Claims,
+    after: Claims,
+)
+    requires
+        left(model, header, contents, before),
+        after.len() == before.len(),
+        contents.len() == before.len(),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] after.taken(u) && unit(model, u) ==> before.taken(u),
+    ensures
+        left(model, header, contents, after),
+{
+    let (lists, bumps, pages) = model;
+    assert forall|c: int| 0 <= c < SLAB_CLASSES implies class_left(#[trigger] lists[c], bumps[c], c, header, contents, after) by {
+        assert(class_left(lists[c], bumps[c], c, header, contents, before));
+        assert forall|u: int| (covered(lists[c], c, u) || rest_of(bumps[c], u)) implies !#[trigger] after.taken(u) by {
+            lemma_region_within(lists[c], bumps[c], c, header, contents, before, u);
+            assert(region(lists, bumps, c, u));
+            assert(unit(model, u));
+        }
+    }
+    assert forall|d: int| 0 <= d < SLAB_CLASSES implies fronts::spared_from(after, #[trigger] pages[d], d, 0) by {
+        reveal(fronts::spared_from);
+        assert(fronts::spared_from(before, pages[d], d, 0));
+        assert forall|j: int, u: int| #![trigger pages[d][j], after.taken(u)]
+            0 <= j < pages[d].len() && pages[d][j] / 16 <= u < (pages[d][j] + fronts::front_of(d)) / 16 implies !after.taken(u) by {
+            fronts::lemma_lies(pages[d], d, contents, j);
+            fronts::lemma_front(d);
+            let a = pages[d][j] as int;
+            assert(u < before.len() / 16) by (nonlinear_arith)
+                requires u < (a + fronts::front_of(d)) / 16, a + 4096 <= before.len(), fronts::front_of(d) < 4096;
+            assert(fronts::covered(pages[d], d, u)) by {
+                reveal(fronts::covered);
+            }
+            assert(unit(model, u));
+        }
+    }
+}
+
 /// Front bytes of class `d`'s pages that a store left are untaken still once what `claims`
 /// took since `was` lies only where class `c` holds, apart from every front.
 proof fn lemma_fronts_on(
