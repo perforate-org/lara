@@ -405,6 +405,8 @@ impl Tally {
         ensures
             r matches Some(t) ==> t.0.holds(found.0.0 as nat, found.0.1 as nat, found.0.2 as nat)
                 && t.0.counts((found.1.0 as nat, found.1.1 as nat)),
+            (fields.3 == 0 ==> fields.0 == found.0.0 && fields.1 == found.0.1 && fields.2 == found.0.2
+                && nodes.0 == found.1.0 && nodes.1 == found.1.1) ==> r is Some,
     ))]
     pub(crate) fn checked(
         fields: (u64, u64, u64, u64),

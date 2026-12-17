@@ -88,7 +88,7 @@ impl<M: Memory> Graph<M> {
             forall|l: int| 0 <= l < 65536
                 ==> #[trigger] held_below(&self.postings, l, 0x1_0000_0000).len() == self.postings.spec_count(l),
         ensures
-            r ==> index_by(&self.postings, self.store.nodes(), has_label(&self.store, self.spills@)),
+            r <==> index_by(&self.postings, self.store.nodes(), has_label(&self.store, self.spills@)),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     #[expect(
@@ -101,6 +101,7 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost marked = has_label(&self.store, self.spills@);
+            let ghost idx = index_by(&self.postings, self.store.nodes(), marked);
             self.store.lemma_most_nodes();
         }
         let count = self.store.node_count();
@@ -145,6 +146,12 @@ impl<M: Memory> Graph<M> {
                 assert(labels_at(&self.store, self.spills@, n as int));
                 assert(rising(labels));
                 let ghost base = counts@;
+                if idx {
+                    assert forall|i: int| 0 <= i < ls@.len() implies self.postings.has(labels[i] as int, n as int) by {
+                        assert(labels.contains(labels[i]));
+                        assert(marked(n as int, labels[i] as int));
+                    }
+                }
             }
             if !self.labels_checked(&ls, n, &mut counts) {
                 return false;
@@ -198,7 +205,7 @@ impl<M: Memory> Graph<M> {
             r ==> forall|l: int| 0 <= l < 65536 ==> #[trigger] final(counts)@[l]
                 == old(counts)@[l] + if label_numbers(ls@).contains(l as u16) { 1int } else { 0 },
             r ==> forall|l: int| 0 <= l < 65536 ==> #[trigger] final(counts)@[l] <= n + 1,
-            r ==> forall|i: int| 0 <= i < ls@.len() ==> self.postings.has(label_numbers(ls@)[i] as int, n as int),
+            r <==> forall|i: int| 0 <= i < ls@.len() ==> self.postings.has(label_numbers(ls@)[i] as int, n as int),
     ))]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
     #[expect(
@@ -228,6 +235,10 @@ impl<M: Memory> Graph<M> {
         ))]
         while j < ls.len() {
             let label = ls[j].id();
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(labels[j as int] == label);
+            }
             if !self.postings.has_node(&self.store, label, n) {
                 return false;
             }
