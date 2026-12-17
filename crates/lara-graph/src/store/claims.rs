@@ -158,6 +158,33 @@ impl Marks {
         forall|a: nat| a < self.len() && !#[trigger] self.taken(a as int / 16) ==> map.dom().contains(a)
     }
 
+    /// Whether byte `a` is the memory's and its unit untaken.
+    pub(crate) open spec fn free_at(&self, a: int) -> bool {
+        &&& 0 <= a < self.len()
+        &&& !self.taken(a / 16)
+    }
+
+    /// Whole units of bytes each free fit.
+    pub(crate) proof fn lemma_fits(&self, offset: int, len: int)
+        requires
+            offset >= 0,
+            offset % 16 == 0,
+            len % 16 == 0,
+            len > 0,
+            offset + len <= u64::MAX,
+            forall|a: int| offset <= a < offset + len ==> #[trigger] self.free_at(a),
+        ensures
+            self.fits(offset, len),
+    {
+        assert(self.free_at(offset + len - 1));
+        assert forall|u: int| offset / 16 <= u < (offset + len) / 16 implies !#[trigger] self.taken(u) by {
+            assert(offset <= 16 * u < offset + len) by (nonlinear_arith)
+                requires offset / 16 <= u < (offset + len) / 16, offset % 16 == 0, len % 16 == 0, offset >= 0;
+            assert(self.free_at(16 * u));
+            assert((16 * u) / 16 == u);
+        }
+    }
+
     /// Units stay taken.
     pub(crate) open spec fn grew(&self, before: &Marks) -> bool {
         &&& self.len() == before.len()

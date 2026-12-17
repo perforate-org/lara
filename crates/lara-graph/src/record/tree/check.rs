@@ -62,6 +62,33 @@ proof fn lemma_leaf_taken(d: Seq<u8>, k: int, before: Marks, was: Marks, now: Ma
     }
 }
 
+/// A leaf's page and another page at a different offset share no byte.
+proof fn lemma_pages_apart(p: int, y: int, a: int)
+    requires
+        y % PAGE as int == 0,
+        p * PAGE != y,
+        p * PAGE <= a < p * PAGE + PAGE,
+    ensures
+        !(y <= a < y + PAGE),
+{
+    let x = p * PAGE;
+    assert(!(y <= a < y + PAGE)) by (nonlinear_arith)
+        requires x == p * 4096, y % 4096 == 0, x != y, x <= a < x + 4096;
+}
+
+/// A byte outside whole units of `len` bytes at `offset` is outside their units.
+proof fn lemma_unit_outside(offset: int, len: int, a: int)
+    requires
+        offset % 16 == 0,
+        len % 16 == 0,
+        !(offset <= a < offset + len),
+    ensures
+        !(offset / 16 <= a / 16 < (offset + len) / 16),
+{
+    assert(!(offset / 16 <= a / 16 < (offset + len) / 16)) by (nonlinear_arith)
+        requires offset % 16 == 0, len % 16 == 0, !(offset <= a < offset + len);
+}
+
 } // verus!
 
 /// How many heads the tree at `dir` of `leaves` leaves holds, if it is right in `store`, its
@@ -81,6 +108,9 @@ proof fn lemma_leaf_taken(d: Seq<u8>, k: int, before: Marks, was: Marks, now: Ma
             &&& forall|a: int| #[trigger] in_tree(store.owned(), dir as int, leaves as int, a)
                 ==> !old(marks).taken(a / 16) && final(marks).taken(a / 16)
         },
+        dir_ok(store, dir as int, leaves as int)
+            && (forall|a: int| #[trigger] in_tree(store.owned(), dir as int, leaves as int, a) ==> old(marks).free_at(a))
+            ==> r is Some,
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 #[expect(
@@ -102,6 +132,16 @@ pub(in crate::record) fn checked<M: Memory>(
     proof_decl! {
         let ghost map = store.owned();
         let ghost before = *marks;
+        let ghost d = dir_bytes(map, dir as int);
+        let ghost left = dir_ok(store, dir as int, leaves as int)
+            && (forall|a: int| #[trigger] in_tree(map, dir as int, leaves as int, a) ==> before.free_at(a));
+        if left {
+            assert forall|a: int| dir <= a < dir + PAGE implies #[trigger] before.free_at(a) by {
+                assert(in_tree(map, dir as int, leaves as int, a));
+            }
+            store.lemma_bounded(dir as int, PAGE as int);
+            before.lemma_fits(dir as int, PAGE as int);
+        }
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(map));
@@ -112,9 +152,21 @@ pub(in crate::record) fn checked<M: Memory>(
     let mut page = vec![0u8; PAGE as usize];
     store.read(dir, &mut page);
     #[cfg(verus_keep_ghost)]
-    proof_decl! {
-        let ghost d = dir_bytes(map, dir as int);
+    proof! {
         assert(page@ == d);
+        if left {
+            assert forall|j: int, a: int| 0 <= j < leaves && #[trigger] leaf_base(d, j) <= a < leaf_base(d, j) + PAGE
+                implies #[trigger] marks.free_at(a) by {
+                assert(in_leaves(d, leaves as int, a));
+                assert(in_tree(map, dir as int, leaves as int, a));
+                assert(1 <= leaf_count(d, j));
+                lemma_pages_apart(leaf_page(d, j) as int, dir as int, a);
+                lemma_unit_outside(dir as int, PAGE as int, a);
+                before.lemma_len();
+                assert(a / 16 < before.len() / 16) by (nonlinear_arith)
+                    requires 0 <= a < before.len(), before.len() % 16 == 0;
+            }
+        }
     }
     let mut sum: u32 = 0;
     let mut k: u16 = 0;
@@ -138,6 +190,9 @@ pub(in crate::record) fn checked<M: Memory>(
                 ==> !before.taken(a / 16) && #[trigger] marks.taken(a / 16),
             forall|i: int, j: int| 0 <= i < j < k ==> #[trigger] leaf_base(d, i) != #[trigger] leaf_base(d, j),
             forall|j: int| 0 <= j < k ==> #[trigger] leaf_base(d, j) + PAGE <= before.len(),
+            left ==> dir_ok(store, dir as int, leaves as int),
+            left ==> forall|j: int, a: int| k <= j < leaves && #[trigger] leaf_base(d, j) <= a < leaf_base(d, j) + PAGE
+                ==> #[trigger] marks.free_at(a),
         decreases leaves - k,
     ))]
     while k < leaves {
@@ -145,6 +200,14 @@ pub(in crate::record) fn checked<M: Memory>(
         let word = le::u32_at(&page, at);
         let number = le::u32_at(&page, at + 4);
         let count = word >> 24;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(word == leaf_word(d, k as int));
+            assert(number == leaf_page(d, k as int));
+            if left {
+                assert(1 <= leaf_count(d, k as int) <= MOST);
+            }
+        }
         if count == 0 || count > u32::from(MOST) {
             return None;
         }
@@ -155,6 +218,18 @@ pub(in crate::record) fn checked<M: Memory>(
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost was = *marks;
+            assert(word == leaf_word(d, k as int));
+            assert(number == leaf_page(d, k as int));
+            assert(base as int == leaf_base(d, k as int));
+            if left {
+                assert forall|a: int| base <= a < base + PAGE implies #[trigger] was.free_at(a) by {
+                    assert(leaf_base(d, k as int) <= a < leaf_base(d, k as int) + PAGE);
+                }
+                assert(1 <= leaf_count(d, k as int));
+                assert(owned(map, leaf_base(d, k as int), PAGE as int));
+                store.lemma_bounded(base as int, PAGE as int);
+                was.lemma_fits(base as int, PAGE as int);
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(map));
@@ -168,6 +243,20 @@ pub(in crate::record) fn checked<M: Memory>(
             assert(number == leaf_page(d, k as int));
             assert(base as int == leaf_base(d, k as int));
             lemma_leaf_taken(d, k as int, before, was, *marks);
+            if left {
+                assert forall|j: int, a: int| k + 1 <= j < leaves && #[trigger] leaf_base(d, j) <= a < leaf_base(d, j) + PAGE
+                    implies #[trigger] marks.free_at(a) by {
+                    assert(was.free_at(a));
+                    assert(1 <= leaf_count(d, j));
+                    assert(base % PAGE == 0) by (nonlinear_arith)
+                        requires base == number * 4096;
+                    lemma_pages_apart(leaf_page(d, j) as int, base as int, a);
+                    lemma_unit_outside(base as int, PAGE as int, a);
+                    was.lemma_len();
+                    assert(a / 16 < was.len() / 16) by (nonlinear_arith)
+                        requires 0 <= a < was.len(), was.len() % 16 == 0;
+                }
+            }
         }
         sum += count;
         k += 1;
