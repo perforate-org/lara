@@ -170,7 +170,7 @@ impl<M: Memory> LabelEdges<'_, M> {
         from: NodeId,
         mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
-        let width = self.width;
+        let sizes = (self.width, from.id(), u32::MAX);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost n = self.node@;
@@ -178,22 +178,16 @@ impl<M: Memory> LabelEdges<'_, M> {
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(model), Tracked(log));
-        let quick = ascend::visit_inline(&self.bucket, self.store, (width, from.id()), &mut f);
+        let quick = ascend::visit_inline(&self.bucket, self.store, sizes, &mut f);
         if let ascend::Quick::Read(r) = quick {
-            return r;
+            return ascend::broke(r);
         }
         let mut buffer = self.buffer.take();
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(model), Tracked(log));
-        let r = ascend::visit_ascending(
-            &self.bucket,
-            self.store,
-            &mut buffer,
-            (width, from.id()),
-            &mut f,
-        );
+        let r = ascend::visit_ascending(&self.bucket, self.store, &mut buffer, sizes, &mut f);
         self.buffer.put(buffer);
-        r
+        ascend::broke(r)
     }
 }
 
