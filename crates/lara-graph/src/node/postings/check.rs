@@ -250,7 +250,10 @@ impl Postings {
             forall|l: int| 0 <= l < 65536 ==> #[trigger] self.spec_count(l) == kept.spec_count(l),
     {
         assert forall|l: int| 0 <= l < 65536 implies #[trigger] held_below(self, l, 0x1_0000_0000)
-            == held_below(kept, l, 0x1_0000_0000) && self.spec_count(l) == kept.spec_count(l) by {
+            == held_below(kept, l, 0x1_0000_0000) by {
+            self.lemma_label_alike(kept, store.id(), l);
+        }
+        assert forall|l: int| 0 <= l < 65536 implies #[trigger] self.spec_count(l) == kept.spec_count(l) by {
             self.lemma_label_alike(kept, store.id(), l);
         }
     }
