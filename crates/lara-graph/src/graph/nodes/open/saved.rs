@@ -5,9 +5,16 @@ use crate::edge::Label;
 use crate::graph::Kept;
 use crate::graph::kept::left::{holds_unit, left_free, lemma_left_free, lemma_left_start, took_in};
 use crate::graph::kept::{held, in_page_zero, maps};
+use crate::graph::model::{labels_at, word_of, word_ok};
+use crate::graph::nodes::check::{in_spill, in_spills, node_left, spills_left};
+use crate::graph::nodes::inline::is_inline;
+use crate::graph::nodes::spill::{class_of, spilled_at};
 use crate::labels::{TABLE_PAGES, in_table, table_byte, table_left};
 use crate::store::memory::Memory;
-use crate::store::{GRAPH_AREA, Marks, PAGE, Span, Store, minted_in, parts_unit, reach, view};
+use crate::store::{
+    GRAPH_AREA, Marks, PAGE, SLAB_CLASSES, Span, Store, agrees, lemma_rebased, minted_in,
+    parts_unit, reach, rebased, size_of, view,
+};
 use vstd::prelude::*;
 
 verus! {
@@ -129,6 +136,136 @@ pub(super) proof fn lemma_labels_read<M: Memory>(
     }
     assert(took_in(ms, id, m0, m1, 0, 1));
     lemma_left_free(ms, id, k.saved.owned(), m0, m1, 0, 1);
+}
+
+/// The labels' extents a graph kept, as of the authority of the bytes `store` owns: what a check
+/// of the memory opened again takes of them.
+pub(super) open spec fn spills_as<M: Memory>(k: Kept<M>, store: &Store<M>) -> Map<int, Span> {
+    k.spills.map_values(|t: Span| rebased(t, store.owned_token()))
+}
+
+/// A store opened again from a memory a graph saved, past its label table, leaves every node's
+/// labels as the graph did, where nothing took them, each extent within the token the graph kept.
+pub(super) proof fn lemma_spills_left<M: Memory>(k: Kept<M>, memory: &M, s1: &Store<M>, m1: Marks)
+    requires
+        k.holds(memory),
+        k.apart_in(view(memory)),
+        left_free(maps(k), k.saved.id(), k.saved.owned(), 1, m1),
+        s1.wf(),
+        m1.spares(s1.owned()),
+        agrees(s1.owned(), view(memory)),
+        s1.nodes() == k.store.nodes(),
+        forall|i: int| 0 <= i < s1.nodes() ==> #[trigger] s1.record_bytes(i) == k.store.record_bytes(i),
+    ensures
+        spills_left(s1, spills_as(k, s1), m1, view(memory)),
+        forall|n: int, u: int| 0 <= n < s1.nodes() && #[trigger] in_spill(s1, n, u)
+            ==> held(maps(k), k.saved.id(), 1, n) && holds_unit(maps(k)[1][n], u),
+        forall|n: int| 0 <= n < s1.nodes() && !is_inline(#[trigger] word_of(s1, n))
+            ==> spills_as(k, s1)[n].bytes() == k.spills[n].bytes(),
+{
+    let contents = view(memory);
+    let ms = maps(k);
+    let id = k.saved.id();
+    let sp = spills_as(k, s1);
+    s1.lemma_owned_token();
+    assert(ms[1] == k.spills);
+    assert forall|n: int| 0 <= n < s1.nodes() implies {
+        &&& #[trigger] node_left(s1, sp, n, m1, contents)
+        &&& !is_inline(word_of(s1, n)) ==> {
+            &&& held(ms, id, 1, n)
+            &&& sp[n].bytes() == k.spills[n].bytes()
+            &&& k.spills[n].start() == spilled_at(word_of(s1, n))
+            &&& k.spills[n].bytes().len() == size_of(class_of(word_of(s1, n)))
+        }
+    } by {
+        assert(s1.record_bytes(n) == k.store.record_bytes(n));
+        let w = word_of(s1, n);
+        assert(w == word_of(&k.store, n));
+        assert(labels_at(&k.store, k.spills, n));
+        assert(word_ok(k.store.id(), k.spills, n, w));
+        if !is_inline(w) {
+            let t = k.spills[n];
+            let c = class_of(w);
+            assert(held(ms, id, 1, n));
+            let r = rebased(t, s1.owned_token());
+            lemma_rebased(t, s1.owned_token());
+            assert(sp[n] == r);
+            assert forall|a: int| t.start() <= a < t.start() + t.bytes().len() implies {
+                &&& #[trigger] m1.free_at(a)
+                &&& a < contents.len()
+                &&& contents[a] == t.bytes()[a - t.start()]
+                &&& s1.owned().dom().contains(a as nat)
+                &&& s1.owned()[a as nat] == contents[a]
+            } by {
+                assert(reach(ms[1], n).contains(a as nat));
+            }
+            assert(r.bytes() =~= t.bytes()) by {
+                assert forall|i: int| 0 <= i < t.bytes().len() implies #[trigger] r.bytes()[i] == t.bytes()[i] by {
+                    assert(m1.free_at(t.start() + i));
+                }
+            }
+            let at = spilled_at(w);
+            let len = size_of(c);
+            assert(len % 16 == 0 && len > 0 && len <= 4096) by {
+                assert(0 <= c <= SLAB_CLASSES);
+            }
+            assert(at <= 0xffff_ffff_ffff_ffffu64 / 65536 * 16) by (nonlinear_arith)
+                requires at == (w / 65536) as int * 16, w <= 0xffff_ffff_ffff_ffffu64;
+            m1.lemma_fits(at, len as int);
+            assert(m1.free_at(at + len - 1));
+            assert(contents.subrange(at, at + len) =~= t.bytes()) by {
+                assert forall|i: int| 0 <= i < len implies #[trigger] contents.subrange(at, at + len)[i] == t.bytes()[i] by {
+                    assert(m1.free_at(at + i));
+                }
+            }
+        }
+    }
+    assert forall|n: int, m: int, u: int| 0 <= n < s1.nodes() && 0 <= m < s1.nodes() && n != m
+        && #[trigger] in_spill(s1, n, u) implies !#[trigger] in_spill(s1, m, u) by {
+        assert(node_left(s1, sp, n, m1, contents));
+        assert(node_left(s1, sp, m, m1, contents));
+        if in_spill(s1, m, u) {
+            let a = (16 * u) as nat;
+            assert(reach(ms[1], n).contains(a));
+            assert(reach(ms[1], m).contains(a));
+            assert(reach(ms[1], n).disjoint(reach(ms[1], m)));
+        }
+    }
+    assert forall|n: int, u: int| 0 <= n < s1.nodes() && #[trigger] in_spill(s1, n, u)
+        implies held(ms, id, 1, n) && holds_unit(ms[1][n], u) by {
+        assert(node_left(s1, sp, n, m1, contents));
+    }
+    assert forall|n: int| 0 <= n < s1.nodes() && !is_inline(#[trigger] word_of(s1, n))
+        implies sp[n].bytes() == k.spills[n].bytes() by {
+        assert(node_left(s1, sp, n, m1, contents));
+    }
+}
+
+/// Checking the nodes' labels takes only units of the extents the graph kept of them, and so
+/// leaves free every token past them and every byte the graph owned.
+pub(super) proof fn lemma_spills_took<M: Memory>(k: Kept<M>, memory: &M, s1: &Store<M>, m1: Marks, m2: Marks)
+    requires
+        k.apart_in(view(memory)),
+        left_free(maps(k), k.saved.id(), k.saved.owned(), 1, m1),
+        m1.len() % 16 == 0,
+        m2.len() == m1.len(),
+        forall|n: int, u: int| 0 <= n < s1.nodes() && #[trigger] in_spill(s1, n, u)
+            ==> held(maps(k), k.saved.id(), 1, n) && holds_unit(maps(k)[1][n], u),
+        forall|u: int| 0 <= u < m1.len() / 16 && #[trigger] m2.taken(u) ==> m1.taken(u) || in_spills(s1, u),
+    ensures
+        left_free(maps(k), k.saved.id(), k.saved.owned(), 2, m2),
+{
+    let ms = maps(k);
+    let id = k.saved.id();
+    assert forall|u: int| 0 <= u < m1.len() / 16 && #[trigger] m2.taken(u) && !m1.taken(u)
+        implies exists|t: int, j: int| 1 <= t < 2 && held(ms, id, t, j) && !in_page_zero(t, j)
+            && #[trigger] holds_unit(ms[t][j], u) by {
+        assert(in_spills(s1, u));
+        let n = choose|n: int| 0 <= n < s1.nodes() && #[trigger] in_spill(s1, n, u);
+        assert(held(ms, id, 1, n) && !in_page_zero(1, n) && holds_unit(ms[1][n], u));
+    }
+    assert(took_in(ms, id, m1, m2, 1, 2));
+    lemma_left_free(ms, id, k.saved.owned(), m1, m2, 1, 2);
 }
 
 } // verus!

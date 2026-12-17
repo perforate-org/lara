@@ -21,7 +21,7 @@ use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{GRAPH_AREA, GRAPH_ROOTS, PAGE, Span, lemma_narrowed, view};
 #[cfg(verus_keep_ghost)]
-use saved::{lemma_labels_read, lemma_opened};
+use saved::{lemma_labels_read, lemma_opened, lemma_spills_left, lemma_spills_took, spills_as};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -93,14 +93,29 @@ impl<M: Memory> Graph<M> {
             let ghost m1 = marks;
             if ok {
                 lemma_labels_read(k, &mem, m0, m1, area, &labels);
+                assert forall|i: int| 0 <= i < s1.nodes() implies #[trigger] s1.record_bytes(i)
+                    == k.store.record_bytes(i) by {
+                    assert(s1.record_bytes(i) == s0.record_bytes(i));
+                    assert(s0.spec_record_at(i) == k.store.spec_record_at(i));
+                }
+                lemma_spills_left(k, &mem, &s1, m1);
             }
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&mut spills), Ghost(arbitrary()), Ghost(contents));
+        proof_with!(
+            Tracked(&mut spills),
+            Ghost(spills_as(k, &s1)),
+            Ghost(contents)
+        );
         let rise = super::check::spills_checked(&mut store, &mut marks);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s2 = store;
+            let ghost m2 = marks;
+            if ok {
+                assert(rise);
+                lemma_spills_took(k, &mem, &s1, m1, m2);
+            }
         }
         let postings = if rise {
             #[cfg(verus_keep_ghost)]
