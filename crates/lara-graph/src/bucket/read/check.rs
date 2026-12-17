@@ -51,6 +51,9 @@ impl Bucket {
                 &&& forall|x: nat| #[trigger] self.set_in(store).contains(x)
                     ==> !old(marks).taken(x as int / 16) && final(marks).taken(x as int / 16)
             },
+            self.ok(store, node, width)
+                && (forall|x: nat| #[trigger] self.set_in(store).contains(x) ==> old(marks).free_at(x as int))
+                ==> r,
     ))]
     pub(crate) fn checked<M: Memory>(
         &self,
@@ -207,6 +210,9 @@ impl Bucket {
                 &&& forall|x: nat| #[trigger] bucket_set(store, *self).contains(x)
                     ==> !old(marks).taken(x as int / 16) && final(marks).taken(x as int / 16)
             },
+            array_ok(store, self.head_of(), width.size() as int)
+                && (forall|x: nat| #[trigger] bucket_set(store, *self).contains(x) ==> old(marks).free_at(x as int))
+                ==> r,
     ))]
     fn array_checked<M: Memory>(&self, store: &Store<M>, width: Width, marks: &mut Marks) -> bool {
         #[cfg(verus_keep_ghost)]
@@ -216,6 +222,22 @@ impl Bucket {
         let Tier::Array { count, class, at } = self.head.tier else {
             return false;
         };
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost left = array_ok(store, self.head_of(), width.size() as int)
+                && (forall|x: nat| #[trigger] bucket_set(store, *self).contains(x) ==> marks.free_at(x as int));
+            assert(self.head_of() == self.head);
+            class.lemma_valid();
+            if left {
+                let size = size_of(class.id()) as int;
+                assert forall|a: int| at <= a < at + size implies #[trigger] marks.free_at(a) by {
+                    assert(extent_set(self.head_of()).contains(a as nat));
+                    assert(bucket_set(store, *self).contains(a as nat));
+                }
+                store.lemma_bounded(at as int, size);
+                marks.lemma_fits(at as int, size);
+            }
+        }
         if class.index() == SLAB_CLASSES && at % PAGE != 0 {
             return false;
         }
@@ -240,6 +262,17 @@ impl Bucket {
             assert(4 * c <= size) by (nonlinear_arith)
                 requires c <= cap_of(class.id(), w), cap_of(class.id(), w) == room_of(class.id()) / (4 + w),
                     room_of(class.id()) <= size, 0 <= w;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if left {
+                let w = width.size() as int;
+                let edges = array_edges(store, self.head_of(), w);
+                assert(arrays_of(self.head_of(), w).0 == at);
+                assert forall|a: int, b: int| 0 <= a <= b < count implies #[trigger] word_of(store, at + 4 * a) <= #[trigger] word_of(store, at + 4 * b) by {
+                    assert(edges[a].0 == word_of(store, at + 4 * a) && edges[b].0 == word_of(store, at + 4 * b));
+                }
+            }
         }
         let r = ascends(store, at, u32::from(count));
         #[cfg(verus_keep_ghost)]

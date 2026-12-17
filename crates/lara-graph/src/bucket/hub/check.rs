@@ -859,6 +859,9 @@ proof fn lemma_hub_ok<M: Memory>(store: &Store<M>, top: int, count: int, width: 
             &&& forall|x: nat| #[trigger] pages_set(hub_pages(store, top as int)).contains(x)
                 ==> !old(marks).taken(x as int / 16) && final(marks).taken(x as int / 16)
         },
+        hub_ok(store, top as int, count as int, width.size() as int)
+            && (forall|x: nat| #[trigger] pages_set(hub_pages(store, top as int)).contains(x) ==> old(marks).free_at(x as int))
+            ==> r,
 ))]
 pub(in crate::bucket) fn hub_checked<M: Memory>(
     store: &Store<M>,
