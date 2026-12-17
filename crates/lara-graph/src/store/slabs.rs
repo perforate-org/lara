@@ -49,6 +49,8 @@ pub(super) use check::{left, lemma_left_kept, unit};
 mod counts;
 mod fronts;
 mod gather;
+#[cfg(verus_keep_ghost)]
+pub(super) use gather::lemma_same_fields;
 mod tally;
 mod unlink;
 mod walk;

@@ -61,6 +61,7 @@ pub(crate) mod le;
 mod nodes;
 mod open;
 mod pages;
+mod saved;
 mod slabs;
 mod span;
 pub(crate) mod spell;
