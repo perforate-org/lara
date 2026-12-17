@@ -37,6 +37,16 @@ use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+mod halt;
+mod run;
+
+use halt::hand;
+pub(crate) use halt::{Halt, broke};
+#[cfg(verus_keep_ghost)]
+pub(crate) use halt::{beneath, kept_in, lemma_within, rising_within, under};
+#[cfg(verus_keep_ghost)]
+use run::{lemma_emit_stopped, lemma_pushed};
+
 #[cfg(verus_keep_ghost)]
 verus! {
 
@@ -530,6 +540,7 @@ impl Cursor {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
     requires
+        sizes.1 <= sizes.2,
         store.wf(),
         bucket.ok(store, node, model),
         sizes.0 == model.size(),
@@ -538,14 +549,15 @@ impl Cursor {
     ensures
         rising_from(final(log)@, bucket.edges_in(store, model), sizes.1 as int, r is Some),
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        under(final(log)@, sizes.2 as int, r matches Some(Halt::Past)),
 ))]
 pub(crate) fn visit_ascending<M: Memory, B>(
     bucket: &Bucket,
     store: &Store<M>,
     buffer: &mut Vec<u8>,
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> Option<B> {
+) -> Option<Halt<B>> {
     let width = sizes.0;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -583,6 +595,7 @@ pub(crate) fn visit_ascending<M: Memory, B>(
         ordered(targets(log@)),
         forall|i: int| 0 <= i < log@.len() ==> sizes.1 <= #[trigger] log@[i].0 <= cursor.floor(store),
         forall|e: (u32, Seq<u8>)| #[trigger] log@.to_multiset().count(e) == kept(cursor.done(store, model), sizes.1 as int, e),
+        beneath(log@, sizes.2 as int) && sizes.1 <= sizes.2,
         forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
     ensures
         rising_from(log@, bucket_edges(store, *bucket, model), sizes.1 as int, false),
@@ -647,7 +660,7 @@ pub(crate) fn visit_ascending<M: Memory, B>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) enum Quick<B> {
     /// The bucket was inline; the break value, if `f` broke.
-    Read(Option<B>),
+    Read(Option<Halt<B>>),
     /// The bucket's edges lie elsewhere: an array's or a hub's.
     Elsewhere,
 }
@@ -657,6 +670,7 @@ pub(crate) enum Quick<B> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
     requires
+        sizes.1 <= sizes.2,
         store.wf(),
         bucket.ok(store, node, model),
         sizes.0 == model.size(),
@@ -666,6 +680,7 @@ pub(crate) enum Quick<B> {
         r matches Quick::Read(x) ==> rising_from(final(log)@, bucket.edges_in(store, model), sizes.1 as int, x is Some),
         r is Elsewhere ==> final(log)@ == old(log)@,
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        r matches Quick::Read(x) ==> under(final(log)@, sizes.2 as int, x matches Some(Halt::Past)),
 ))]
 #[cfg_attr(
     not(verus_keep_ghost),
@@ -674,7 +689,7 @@ pub(crate) enum Quick<B> {
 pub(crate) fn visit_inline<M: Memory, B>(
     bucket: &Bucket,
     store: &Store<M>,
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
 ) -> Quick<B> {
     let Tier::Inline { count, data } = bucket.head.tier else {
@@ -732,6 +747,7 @@ pub(crate) fn visit_inline<M: Memory, B>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Ghost(bucket): Ghost<Bucket>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
     requires
+        sizes.1 <= sizes.2,
         bucket.ok(store, node, model),
         bucket.place_of().slot_of() == crate::bucket::Slot::Fit(shape.0),
         bucket.head_of().written(crate::bucket::Slot::Fit(shape.0), bytes@),
@@ -743,6 +759,7 @@ pub(crate) fn visit_inline<M: Memory, B>(
     ensures
         rising_from(final(log)@, bucket.edges_in(store, model), sizes.1 as int, r is Some),
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        under(final(log)@, sizes.2 as int, r matches Some(Halt::Past)),
 ))]
 #[cfg_attr(
     not(verus_keep_ghost),
@@ -752,9 +769,9 @@ pub(crate) fn visit_head<M: Memory, B>(
     store: &Store<M>,
     bytes: &[u8; crate::bucket::FULL],
     shape: (u8, usize),
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> Option<B> {
+) -> Option<Halt<B>> {
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_head_bytes(store, node, bucket, model, bytes@, shape.0);
@@ -796,6 +813,7 @@ pub(crate) fn visit_head<M: Memory, B>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
     requires
+        sizes.1 <= sizes.2,
         store.wf(),
         bucket.ok(store, node, model),
         bucket.head_of().tier is Array,
@@ -805,14 +823,15 @@ pub(crate) fn visit_head<M: Memory, B>(
     ensures
         rising_from(final(log)@, bucket.edges_in(store, model), sizes.1 as int, r is Some),
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        under(final(log)@, sizes.2 as int, r matches Some(Halt::Past)),
 ))]
 fn visit_array<M: Memory, B>(
     bucket: &Bucket,
     store: &Store<M>,
     buffer: &mut Vec<u8>,
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> Option<B> {
+) -> Option<Halt<B>> {
     let Tier::Array { count, class, at } = bucket.head.tier else {
         return None;
     };
@@ -917,6 +936,7 @@ fn visit_array<M: Memory, B>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(bounds): Ghost<(int, int)>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
     requires
+        sizes.1 <= sizes.2,
         bytes@.len() == BUFFER,
         chunk.len <= 1024,
         chunk.sorted <= chunk.len,
@@ -931,6 +951,7 @@ fn visit_array<M: Memory, B>(
         ordered(targets(old(log)@)),
         forall|i: int| 0 <= i < old(log)@.len() ==> sizes.1 <= #[trigger] old(log)@[i].0 <= bounds.0,
         forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
+        beneath(old(log)@, sizes.2 as int),
     ensures
         ordered(targets(final(log)@)),
         forall|i: int| 0 <= i < final(log)@.len() ==> sizes.1 <= #[trigger] final(log)@[i].0 <= bounds.1,
@@ -941,13 +962,14 @@ fn visit_array<M: Memory, B>(
             && (e.0 < final(log)@.last().0 ==> final(log)@.to_multiset().count(e)
                 == old(log)@.to_multiset().count(e) + kept(part, sizes.1 as int, e)),
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        under(final(log)@, sizes.2 as int, r matches Some(Halt::Past)),
 ))]
 fn emit_chunk<B>(
     bytes: &[u8],
     chunk: Chunk,
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> Option<B> {
+) -> Option<Halt<B>> {
     let (n, sorted) = (chunk.len, chunk.sorted);
     let width = sizes.0;
     #[cfg(verus_keep_ghost)]
@@ -1270,6 +1292,7 @@ impl Merge<'_> {
         ordered(targets(old(log)@)),
         forall|i: int| 0 <= i < old(log)@.len() ==> sizes.1 <= #[trigger] old(log)@[i].0 <= t,
         forall|u: NodeId, v: &[u8]| call_requires(*old(f), (u, v)),
+        beneath(old(log)@, sizes.2 as int),
     ensures
         ordered(targets(final(log)@)),
         forall|i: int| 0 <= i < final(log)@.len() ==> sizes.1 <= #[trigger] final(log)@[i].0 <= t,
@@ -1280,13 +1303,14 @@ impl Merge<'_> {
             && (e.0 < final(log)@.last().0 ==> final(log)@.to_multiset().count(e)
                 == old(log)@.to_multiset().count(e) + kept(seq![(t, value@)], sizes.1 as int, e)),
         forall|u: NodeId, v: &[u8]| call_requires(*final(f), (u, v)),
+        under(final(log)@, sizes.2 as int, r matches Some(Halt::Past)),
 ))]
 fn emit_edge<B>(
     t: u32,
     value: &[u8],
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> Option<B> {
+) -> Option<Halt<B>> {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost before = log@;
@@ -1308,15 +1332,11 @@ fn emit_edge<B>(
             }
         }
         assert(log@.to_multiset() == before.to_multiset().insert(x));
+        assert(log@.last() == x);
+        assert(log@.drop_last() =~= before);
     }
-    match f(NodeId::new(t), value) {
-        ControlFlow::Break(stop) => {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(log@.last() == x);
-            }
-            Some(stop)
-        }
+    match hand(t, value, sizes.2, f) {
+        ControlFlow::Break(stop) => Some(stop),
         ControlFlow::Continue(()) => None,
     }
 }
@@ -1330,19 +1350,21 @@ fn emit_edge<B>(
         j < pass.tail@.len(),
         i < pass.sorted ==> pass.tail@[j as int].0 < key_of(pass.words@, i),
         forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
+        beneath(old(log)@, sizes.2 as int),
     ensures
         r is Continue ==> merging(part, (pass.words@, pass.values@), sizes.0 as int, pass.tail@, pass.sorted as int, bounds, sizes.1 as int, (log0, final(log)@), next@, (i, j + 1)),
         r is Break ==> stopped_in(part, sizes.1 as int, log0, final(log)@),
         ordered(targets(final(log)@)),
         forall|p: int| 0 <= p < final(log)@.len() ==> sizes.1 <= #[trigger] final(log)@[p].0 <= bounds.1,
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        under(final(log)@, sizes.2 as int, r matches ControlFlow::Break(Halt::Past)),
 ))]
 fn merge_tail<B>(
     pass: Merge<'_>,
     j: usize,
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> ControlFlow<B> {
+) -> ControlFlow<Halt<B>> {
     let (values, tail) = (pass.values, pass.tail);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -1412,6 +1434,12 @@ fn merge_tail<B>(
             }
             assert(log@.last() == log@[log@.len() - 1]);
             lemma_stopped_at(part, (after, rest), (log0, before, log@), done, one, from, t as int);
+            assert(log@.len() > 0);
+            assert forall|e: (u32, Seq<u8>)| #[trigger] log@.to_multiset().count(e)
+                <= log0.to_multiset().count(e) + kept(part, from, e)
+                && (e.0 < log@.last().0 ==> log@.to_multiset().count(e)
+                    == log0.to_multiset().count(e) + kept(part, from, e)) by {}
+            assert(stopped_in(part, from, log0, log@));
         }
         ControlFlow::Break(stop)
     } else {
@@ -1432,10 +1460,12 @@ fn merge_tail<B>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(bounds): Ghost<(int, int)>, Ghost(log0): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(out): Ghost<Seq<usize>>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>> -> next: Ghost<Seq<usize>>
     requires
+        sizes.1 <= sizes.2,
         merging(part, (pass.words@, pass.values@), sizes.0 as int, pass.tail@, pass.sorted as int, bounds, sizes.1 as int, (log0, old(log)@), out, (at.0 as int, at.1 as int)),
         at.0 < pass.sorted,
         at.1 < pass.tail@.len() ==> key_of(pass.words@, at.0 as int) <= pass.tail@[at.1 as int].0,
         forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
+        beneath(old(log)@, sizes.2 as int),
     ensures
         r matches ControlFlow::Continue(end) ==> at.0 < end <= pass.sorted
             && merging(part, (pass.words@, pass.values@), sizes.0 as int, pass.tail@, pass.sorted as int, bounds, sizes.1 as int, (log0, final(log)@), next@, (end as int, at.1 as int)),
@@ -1443,13 +1473,14 @@ fn merge_tail<B>(
         ordered(targets(final(log)@)),
         forall|p: int| 0 <= p < final(log)@.len() ==> sizes.1 <= #[trigger] final(log)@[p].0 <= bounds.1,
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        under(final(log)@, sizes.2 as int, r matches ControlFlow::Break(Halt::Past)),
 ))]
 fn merge_run<B>(
     pass: Merge<'_>,
     at: (usize, usize),
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B, ()>,
-) -> ControlFlow<B, usize> {
+) -> ControlFlow<Halt<B>, usize> {
     let (words, values, sorted, tail) = (pass.words, pass.values, pass.sorted, pass.tail);
     let (i, j) = at;
     let width = sizes.0;
@@ -1558,6 +1589,7 @@ fn merge_run<B>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(bounds): Ghost<(int, int)>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
     requires
+        sizes.1 <= sizes.2,
         words@.len() == 4 * part.len(),
         values@.len() == sizes.0 * part.len(),
         part.len() <= 1024,
@@ -1575,6 +1607,7 @@ fn merge_run<B>(
         ordered(targets(old(log)@)),
         forall|i: int| 0 <= i < old(log)@.len() ==> sizes.1 <= #[trigger] old(log)@[i].0 <= bounds.0,
         forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
+        beneath(old(log)@, sizes.2 as int),
     ensures
         ordered(targets(final(log)@)),
         forall|i: int| 0 <= i < final(log)@.len() ==> sizes.1 <= #[trigger] final(log)@[i].0 <= bounds.1,
@@ -1585,14 +1618,15 @@ fn merge_run<B>(
             && (e.0 < final(log)@.last().0 ==> final(log)@.to_multiset().count(e)
                 == old(log)@.to_multiset().count(e) + kept(part, sizes.1 as int, e)),
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        under(final(log)@, sizes.2 as int, r matches Some(Halt::Past)),
 ))]
 fn emit_merging<B>(
     words: &[u8],
     values: &[u8],
     run: (usize, &[(u32, usize)]),
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> Option<B> {
+) -> Option<Halt<B>> {
     let (sorted, tail) = run;
     let pass = Merge {
         words,
@@ -1630,6 +1664,7 @@ fn emit_merging<B>(
     invariant
         merging(part, (words@, values@), width, tail@, sorted as int, bounds, from, (log0, log@), out, (i as int, j as int)),
         log0 == old(log)@ && width == sizes.0 && from == sizes.1 as int,
+        beneath(log@, sizes.2 as int) && sizes.1 <= sizes.2,
         pass.words@ == words@ && pass.values@ == values@ && pass.sorted == sorted && pass.tail@ == tail@,
         forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
     decreases sorted - i + tail@.len() - j,
@@ -1673,9 +1708,10 @@ fn emit_merging<B>(
     None
 }
 
-/// Calls `f` with each of the `n` edges of `words` and `values` (of `sizes.0` bytes each) to
-/// `sizes.1` or above, until it breaks: those of `part`, which ascend between `bounds`, after
-/// those of `log`, none above the lower bound.
+/// Calls `f` with each of the edges of `words` and `values` (of `sizes.0` bytes each) from
+/// `sizes.1` to `sizes.2`, until it breaks or comes to one past `sizes.2`: those of `part`,
+/// which ascend between `bounds`, after those of `log`, none above the lower bound. The edges
+/// up to `sizes.2` are found first, so the walk through them compares no target with it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(bounds): Ghost<(int, int)>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
     requires
@@ -1683,6 +1719,7 @@ fn emit_merging<B>(
         values@.len() == sizes.0 * part.len(),
         part.len() <= 1024,
         sizes.0 <= 16,
+        sizes.1 <= sizes.2,
         forall|k: int| 0 <= k < part.len() ==> #[trigger] part[k]
             == (key_of(words@, k), values@.subrange(sizes.0 * k, sizes.0 * k + sizes.0)),
         ordered(targets(part)),
@@ -1690,6 +1727,7 @@ fn emit_merging<B>(
         bounds.0 <= bounds.1,
         ordered(targets(old(log)@)),
         forall|i: int| 0 <= i < old(log)@.len() ==> sizes.1 <= #[trigger] old(log)@[i].0 <= bounds.0,
+        beneath(old(log)@, sizes.2 as int),
         forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
     ensures
         ordered(targets(final(log)@)),
@@ -1700,106 +1738,95 @@ fn emit_merging<B>(
             <= old(log)@.to_multiset().count(e) + kept(part, sizes.1 as int, e)
             && (e.0 < final(log)@.last().0 ==> final(log)@.to_multiset().count(e)
                 == old(log)@.to_multiset().count(e) + kept(part, sizes.1 as int, e)),
+        under(final(log)@, sizes.2 as int, r matches Some(Halt::Past)),
         forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
 ))]
 pub(crate) fn emit<B>(
     words: &[u8],
     values: &[u8],
-    sizes: (usize, u32),
+    sizes: (usize, u32, u32),
     f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> Option<B> {
-    let (width, from) = sizes;
-    let mut left = words;
-    let mut rest = values;
+) -> Option<Halt<B>> {
+    let (width, from, till) = sizes;
+    let n = words.len() / 4;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost log0 = log@;
-        let ghost n = part.len() as int;
-        let ghost mut i: int = 0;
-        broadcast use vstd::seq_lib::group_to_multiset_ensures;
-        broadcast use vstd::multiset::group_multiset_axioms;
-        assert(part.take(0) =~= Seq::<(u32, Seq<u8>)>::empty());
-        assert(words@.subrange(0, 4 * n) =~= words@);
-        assert(values@.subrange(0, width * n) =~= values@);
-        assert(width * 0 == 0) by (nonlinear_arith);
-    }
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-    invariant
-        0 <= i <= n <= 1024 && width <= 16 && n == part.len() && width == sizes.0 && from == sizes.1,
-        bounds.0 <= bounds.1 && log0 == old(log)@ && ordered(targets(part)) && ordered(targets(log@)),
-        words@.len() == 4 * n && values@.len() == width * n,
-        left@ == words@.subrange(4 * i, 4 * n) && rest@ == values@.subrange(width * i, width * n),
-        forall|k: int| 0 <= k < n ==> #[trigger] part[k]
-            == (key_of(words@, k), values@.subrange(width * k, width * k + width)),
-        forall|k: int| 0 <= k < n ==> bounds.0 <= #[trigger] part[k].0 <= bounds.1,
-        forall|j: int| 0 <= j < log@.len() ==> from <= #[trigger] log@[j].0 <= bounds.1,
-        forall|j: int, k: int| 0 <= j < log@.len() && i <= k < n ==> #[trigger] log@[j].0 <= #[trigger] part[k].0,
-        forall|e: (u32, Seq<u8>)| #[trigger] log@.to_multiset().count(e)
-            == log0.to_multiset().count(e) + kept(part.take(i), from as int, e),
-        forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
-    ensures
-        i == n,
-    decreases n - i,
-    ))]
-    loop {
-        if left.len() < 4 {
-            break;
+        let ghost w = width as int;
+        assert(n == part.len());
+        assert forall|a: int, b: int| 0 <= a <= b < n implies #[trigger] key_of(words@, a) <= #[trigger] key_of(words@, b) by {
+            assert(targets(part)[a] <= targets(part)[b]);
         }
+    }
+    let m = if n == 0 || merge::key(words, n - 1) <= till {
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(width * i + width <= width * n) by (nonlinear_arith)
-                requires i < n, width >= 0;
-            assert(width * (i + 1) == width * i + width) by (nonlinear_arith);
+            assert forall|a: int| 0 <= a < n implies #[trigger] key_of(words@, a) <= till by {
+                assert(key_of(words@, a) <= key_of(words@, n - 1));
+            }
         }
-        let (word, others) = left.split_at(4);
-        let (value, later) = le::split(rest, width);
-        let t = le::u32_at(word, 0);
+        n
+    } else {
+        merge::first_above(words, n, till)
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_kept_prefix(part, m as int, from as int);
+        assert(part.take(n as int) =~= part);
+        assert(w * m <= w * n) by (nonlinear_arith)
+            requires 0 <= w, m <= n;
+        assert(width * m <= 16 * 1024) by (nonlinear_arith)
+            requires width <= 16, m <= 1024;
+        assert(m > 0 ==> key_of(words@, m - 1) <= till);
+    }
+    if m > 0 {
+        let head = (le::slice(words, 0, m * 4), le::slice(values, 0, width * m));
         #[cfg(verus_keep_ghost)]
         proof_decl! {
-            let ghost before = log@;
-            lemma_key_of(words@, i);
-            assert(word@ =~= words@.subrange(4 * i, 4 * i + 4));
-            assert(window(word@, 0, 4) =~= word@);
-            assert(value@ =~= values@.subrange(width * i, width * i + width));
-            assert(part[i] == (t, value@));
-            assert(part.take(i + 1) =~= part.take(i).push(part[i]));
-            lemma_kept_push(part.take(i), part.take(i + 1), part[i], from as int);
+            let ghost these = part.subrange(0, m as int);
+            assert(these =~= part.take(m as int));
+            assert(width * m == w * m);
+            assert(m * 4 == 4 * m);
+            lemma_run_slices(part, (words@, values@), (head.0@, head.1@), w, (0, m as int));
+            assert(key_of(words@, m - 1) == part[m - 1].0);
         }
-        let flow = if t >= from {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                lemma_pushed(log@, part, i);
-                *log = Ghost(log@.push(part[i]));
-            }
-            f(NodeId::new(t), value)
-        } else {
-            ControlFlow::Continue(())
-        };
         #[cfg(verus_keep_ghost)]
-        proof! {
-            broadcast use vstd::seq_lib::group_to_multiset_ensures;
-            assert forall|e: (u32, Seq<u8>)| #[trigger] log@.to_multiset().count(e)
-                == log0.to_multiset().count(e) + kept(part.take(i + 1), from as int, e) by {
-                assert(before.to_multiset().count(e) == log0.to_multiset().count(e) + kept(part.take(i), from as int, e));
-            }
-            assert(others@ =~= words@.subrange(4 * (i + 1), 4 * n));
-            assert(later@ =~= values@.subrange(width * (i + 1), width * n));
-            i = i + 1;
-        }
-        left = others;
-        rest = later;
-        if let ControlFlow::Break(stop) = flow {
+        proof_with!(Ghost(these), Ghost((bounds.0, key_of(words@, m - 1) as int)), Tracked(log));
+        let r = run::emit_run(head.0, head.1, (width, from), f);
+        if let Some(stop) = r {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(log@ == before.push(part[i - 1]));
-                lemma_emit_stopped(before, log0, part, i, from as int);
+                assert(log@.last() == log@[log@.len() - 1]);
             }
-            return Some(stop);
+            return Some(Halt::Broke(stop));
         }
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(part.take(n) =~= part);
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        assert forall|e: (u32, Seq<u8>)| #[trigger] log@.to_multiset().count(e)
+            == log0.to_multiset().count(e) + kept(part.take(m as int), from as int, e) by {
+            if m == 0 {
+                assert(part.take(0) =~= Seq::<(u32, Seq<u8>)>::empty());
+            }
+        }
+        assert(beneath(log@, till as int));
+    }
+    if m < n {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let before = log@;
+            assert(key_of(words@, m as int) == part[m as int].0);
+            assert forall|j: int, k: int| 0 <= j < before.len() && m <= k < part.len() implies #[trigger] before[j].0 <= #[trigger] part[k].0 by {
+                assert(targets(part)[m as int] <= targets(part)[k]);
+            }
+            lemma_pushed(before, part, m as int);
+            *log = Ghost(before.push(part[m as int]));
+            assert(log@.drop_last() =~= before);
+            assert(part.take(m + 1) =~= part.take(m as int).push(part[m as int]));
+            lemma_emit_stopped(before, log0, part, m + 1, from as int);
+        }
+        return Some(Halt::Past);
     }
     None
 }
@@ -1807,106 +1834,26 @@ pub(crate) fn emit<B>(
 #[cfg(verus_keep_ghost)]
 verus! {
 
-/// An edge `x` coming out after `seen`: [`kept`] gains it, if its target is `from` or above.
-proof fn lemma_kept_push(seen: Seq<(u32, Seq<u8>)>, now: Seq<(u32, Seq<u8>)>, x: (u32, Seq<u8>), from: int)
+/// The edges of `part`, which ascend, up to `m`: none kept more often than in all of them, and
+/// those below edge `m`'s target as often.
+proof fn lemma_kept_prefix(part: Seq<(u32, Seq<u8>)>, m: int, from: int)
     requires
-        now == seen.push(x),
-    ensures
-        forall|e: (u32, Seq<u8>)| #[trigger] kept(now, from, e)
-            == kept(seen, from, e) + if e == x && e.0 >= from { 1nat } else { 0nat },
-{
-    broadcast use vstd::seq_lib::group_to_multiset_ensures;
-    broadcast use vstd::multiset::group_multiset_axioms;
-    assert(now.to_multiset() =~= seen.to_multiset().insert(x));
-    assert forall|e: (u32, Seq<u8>)| #[trigger] kept(now, from, e)
-        == kept(seen, from, e) + if e == x && e.0 >= from { 1nat } else { 0nat } by {
-        if e == x {
-            assert(now.to_multiset().count(e) == seen.to_multiset().count(e) + 1);
-        } else {
-            assert(now.to_multiset().count(e) == seen.to_multiset().count(e));
-        }
-    }
-}
-
-/// `log`, none of whose targets is above those of `part` from `i` on, with edge `i` of `part`
-/// after it: it still ascends, and none of its targets is above those of `part` after `i`.
-proof fn lemma_pushed(log: Seq<(u32, Seq<u8>)>, part: Seq<(u32, Seq<u8>)>, i: int)
-    requires
-        0 <= i < part.len(),
-        ordered(targets(log)),
+        0 <= m <= part.len(),
         ordered(targets(part)),
-        forall|j: int, k: int| 0 <= j < log.len() && i <= k < part.len() ==> #[trigger] log[j].0 <= #[trigger] part[k].0,
     ensures
-        ordered(targets(log.push(part[i]))),
-        forall|j: int, k: int| 0 <= j <= log.len() && i + 1 <= k < part.len()
-            ==> #[trigger] log.push(part[i])[j].0 <= #[trigger] part[k].0,
-{
-    let after = log.push(part[i]);
-    assert forall|a: int, b: int| 0 <= a <= b < after.len() implies #[trigger] targets(after)[a] <= #[trigger] targets(after)[b] by {
-        if b < log.len() {
-            assert(targets(log)[a] <= targets(log)[b]);
-        } else if a < b {
-            assert(log[a].0 <= part[i].0);
-        }
-    }
-    assert forall|j: int, k: int| 0 <= j <= log.len() && i + 1 <= k < part.len() implies #[trigger] after[j].0 <= #[trigger] part[k].0 by {
-        if j < log.len() {
-            assert(log[j].0 <= part[k].0);
-        } else {
-            assert(targets(part)[i] <= targets(part)[k]);
-        }
-    }
-}
-
-/// The walk stopped after edge `i - 1` of `part` came out after `before`: none has come out
-/// more often than `part` holds it after `log0`, and those below its target as often.
-proof fn lemma_emit_stopped(before: Seq<(u32, Seq<u8>)>, log0: Seq<(u32, Seq<u8>)>, part: Seq<(u32, Seq<u8>)>, i: int, from: int)
-    requires
-        0 < i <= part.len(),
-        ordered(targets(part)),
-        part[i - 1].0 >= from,
-        forall|e: (u32, Seq<u8>)| #[trigger] before.to_multiset().count(e)
-            == log0.to_multiset().count(e) + kept(part.take(i - 1), from, e),
-    ensures
-        forall|e: (u32, Seq<u8>)| #[trigger] before.push(part[i - 1]).to_multiset().count(e)
-            <= log0.to_multiset().count(e) + kept(part, from, e)
-            && (e.0 < part[i - 1].0 ==> before.push(part[i - 1]).to_multiset().count(e)
-                == log0.to_multiset().count(e) + kept(part, from, e)),
-{
-    broadcast use vstd::seq_lib::group_to_multiset_ensures;
-    broadcast use vstd::multiset::group_multiset_axioms;
-    let (seen, now) = (part.take(i - 1), part.take(i));
-    assert(now =~= seen.push(part[i - 1]));
-    lemma_kept_push(seen, now, part[i - 1], from);
-    lemma_stopped(part, i, from, part[i - 1]);
-    let log = before.push(part[i - 1]);
-    assert forall|e: (u32, Seq<u8>)| #[trigger] log.to_multiset().count(e)
-        == log0.to_multiset().count(e) + kept(now, from, e) by {
-        assert(kept(now, from, e) == kept(seen, from, e) + if e == part[i - 1] && e.0 >= from { 1nat } else { 0nat });
-    }
-}
-
-/// Once the edges of `part`, which ascend, have come out up to `i`, the last one `last`, those
-/// below its target have all come out, and none has more than all.
-proof fn lemma_stopped(part: Seq<(u32, Seq<u8>)>, i: int, from: int, last: (u32, Seq<u8>))
-    requires
-        0 < i <= part.len(),
-        ordered(targets(part)),
-        last == part[i - 1],
-    ensures
-        forall|e: (u32, Seq<u8>)| #[trigger] kept(part.take(i), from, e) <= kept(part, from, e)
-            && (e.0 < last.0 ==> kept(part.take(i), from, e) == kept(part, from, e)),
+        forall|e: (u32, Seq<u8>)| #[trigger] kept(part.take(m), from, e) <= kept(part, from, e)
+            && (m < part.len() && e.0 < part[m].0 ==> kept(part.take(m), from, e) == kept(part, from, e)),
 {
     broadcast use vstd::seq_lib::group_to_multiset_ensures;
     broadcast use vstd::seq_lib::lemma_multiset_commutative;
     broadcast use vstd::multiset::group_multiset_axioms;
-    let (head, tail) = (part.take(i), part.skip(i));
+    let (head, tail) = (part.take(m), part.skip(m));
     assert(part =~= head + tail);
-    assert forall|e: (u32, Seq<u8>)| e.0 < last.0 implies #[trigger] tail.to_multiset().count(e) == 0 by {
+    assert forall|e: (u32, Seq<u8>)| m < part.len() && e.0 < part[m].0 implies #[trigger] tail.to_multiset().count(e) == 0 by {
         if tail.to_multiset().count(e) > 0 {
             assert(tail.contains(e));
             let j = choose|j: int| 0 <= j < tail.len() && tail[j] == e;
-            assert(targets(part)[i - 1] <= targets(part)[i + j]);
+            assert(targets(part)[m] <= targets(part)[m + j]);
         }
     }
 }

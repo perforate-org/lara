@@ -2,10 +2,9 @@
 //! order of the other end, so a range is read from its first node on and the read stops past its
 //! last one.
 //!
-//! A thin layer over the verified ascending read, which starts at a node and hands out every edge
-//! from it on, in order, until told to stop, and over the verified [`NodeId::ends`], which turns a
-//! range into its first and last node: this layer starts the read at the first and stops it past
-//! the last.
+//! A thin layer over the verified ascending read, which hands out every edge from a first node to
+//! a last one, in order, and stops past the last, and over the verified [`NodeId::ends`], which
+//! turns a range into its first and last node.
 
 use super::{EdgeLabel, Value, values_of};
 use crate::edge::{Direction, Label, NodeId};
@@ -13,6 +12,7 @@ use crate::graph::Graph;
 use crate::store::memory::Memory;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::convert::Infallible;
 use core::ops::{ControlFlow, RangeBounds};
 
 impl<M: Memory> Graph<M> {
@@ -32,12 +32,9 @@ impl<M: Memory> Graph<M> {
         let Some((first, last)) = NodeId::ends(ends) else {
             return;
         };
-        let _ = self.visit_ascending(a, label, direction, first, |other, bytes| {
-            if other > last {
-                return ControlFlow::Break(());
-            }
+        let _ = self.visit_ascending(a, label, direction, (first, last), |other, bytes| {
             f(other, bytes);
-            ControlFlow::Continue(())
+            ControlFlow::<Infallible>::Continue(())
         });
     }
 

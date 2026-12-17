@@ -57,11 +57,29 @@ fn check_label_edges(g: &Graph, u: u32, direction: Direction, want: &[Label]) {
             got.push((t, v.to_vec()));
             ControlFlow::Continue(())
         });
-        g.visit_ascending::<()>(node(u), l, direction, from, |t, v| {
-            alone.push((t, v.to_vec()));
+        g.visit_ascending::<()>(
+            node(u),
+            l,
+            direction,
+            (from, NodeId::new(u32::MAX)),
+            |t, v| {
+                alone.push((t, v.to_vec()));
+                ControlFlow::Continue(())
+            },
+        );
+        assert_eq!(got, alone, "label edges ascending {u} {l:?} {direction:?}");
+        let till = got
+            .len()
+            .checked_sub(2)
+            .and_then(|k| got.get(k))
+            .map_or(from, |e| e.0);
+        let mut within = Vec::new();
+        g.visit_ascending::<()>(node(u), l, direction, (from, till), |t, v| {
+            within.push((t, v.to_vec()));
             ControlFlow::Continue(())
         });
-        assert_eq!(got, alone, "label edges ascending {u} {l:?} {direction:?}");
+        got.retain(|e| e.0 <= till);
+        assert_eq!(got, within, "edges within {u} {l:?} {direction:?}");
     }
 }
 

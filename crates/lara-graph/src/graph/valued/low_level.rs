@@ -152,8 +152,13 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         from: NodeId,
         f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
-        self.graph
-            .visit_ascending(node, label.label(), direction, from, f)
+        self.graph.visit_ascending(
+            node,
+            label.label(),
+            direction,
+            (from, NodeId::new(u32::MAX)),
+            f,
+        )
     }
 
     /// [`Graph::neighbors_directed`] into `out`, cleared first, so that a loop of reads
