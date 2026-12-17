@@ -362,6 +362,126 @@ pub(crate) proof fn gather_all<K>(tracked map: Map<K, Span>, keys: Seq<K>, track
     }
 }
 
+/// The keys of class `c`'s entries on `lists`, in order.
+pub(crate) open spec fn keyed(lists: Seq<Seq<u64>>, c: int) -> Seq<(int, u64)> {
+    Seq::new(lists[c].len(), |i: int| (c, lists[c][i]))
+}
+
+/// The token of entry `i` of class `c` on `lists`, in `map`.
+pub(crate) open spec fn reach_at(map: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, c: int, i: int) -> Set<nat> {
+    reach(map, (c, lists[c][i]))
+}
+
+/// Gives the bytes of the tokens of `map` at every entry of the first `n` classes of `lists`,
+/// each class's entries distinct, to `into`, which held none of them.
+#[verifier::spinoff_prover]
+pub(crate) proof fn gather_lists(tracked map: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, n: int, tracked into: &mut GhostSubmap<nat, u8>)
+    requires
+        0 <= n <= lists.len(),
+        forall|c: int| 0 <= c < n ==> (#[trigger] lists[c]).no_duplicates(),
+        forall|c: int, i: int| #![trigger lists[c][i]] 0 <= c < n && 0 <= i < lists[c].len()
+            ==> map.contains_key((c, lists[c][i])) && map[(c, lists[c][i])].id() == old(into).id(),
+    ensures
+        final(into).id() == old(into).id(),
+        forall|a: nat| #[trigger] old(into)@.dom().contains(a) ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
+        forall|c: int, i: int| 0 <= c < n && 0 <= i < lists[c].len() ==> old(into)@.dom().disjoint(#[trigger] reach_at(map, lists, c, i)),
+        forall|c: int, i: int, d: int, j: int| 0 <= c < n && 0 <= i < lists[c].len() && 0 <= d < n && 0 <= j < lists[d].len()
+            && (c != d || i != j) ==> #[trigger] reach_at(map, lists, c, i).disjoint(#[trigger] reach_at(map, lists, d, j)),
+        forall|c: int, i: int, a: nat| 0 <= c < n && 0 <= i < lists[c].len() && #[trigger] reach_at(map, lists, c, i).contains(a)
+            ==> final(into)@.dom().contains(a) && final(into)@[a] == map[(c, lists[c][i])].bytes()[a - map[(c, lists[c][i])].start()],
+    decreases n,
+{
+    if n > 0 {
+        let c = n - 1;
+        let ghost keys = keyed(lists, c);
+        let ghost first = into@;
+        let ghost id = into.id();
+        assert forall|k: (int, u64)| keys.to_set().contains(k) implies map.dom().contains(k) by {
+            let i = choose|i: int| 0 <= i < keys.len() && keys[i] == k;
+            assert(lists[c][i] == k.1);
+        }
+        let tracked mut others = map;
+        let tracked mine = others.tracked_remove_keys(keys.to_set());
+        assert forall|d: int, i: int| #![trigger lists[d][i]] 0 <= d < c && 0 <= i < lists[d].len()
+            implies others.contains_key((d, lists[d][i])) && others[(d, lists[d][i])] == map[(d, lists[d][i])] by {
+            if keys.to_set().contains((d, lists[d][i])) {
+                let x = choose|x: int| 0 <= x < keys.len() && keys[x] == (d, lists[d][i]);
+            }
+        }
+        gather_lists(others, lists, c, into);
+        let ghost mid = into@;
+        assert(keys.no_duplicates()) by {
+            assert forall|x: int, y: int| 0 <= x < y < keys.len() implies keys[x] != keys[y] by {
+                assert(lists[c][x] != lists[c][y]);
+            }
+        }
+        assert forall|x: int| 0 <= x < keys.len() implies #[trigger] mine.contains_key(keys[x]) && mine[keys[x]].id() == id by {
+            assert(keys[x] == (c, lists[c][x]));
+            assert(keys.to_set().contains(keys[x]));
+        }
+        gather_all(mine, keys, into);
+        assert forall|d: int, i: int| 0 <= d < c && 0 <= i < lists[d].len()
+            implies #[trigger] reach_at(map, lists, d, i) == reach_at(others, lists, d, i) by {
+            assert(others[(d, lists[d][i])] == map[(d, lists[d][i])]);
+        }
+        assert forall|x: int| 0 <= x < keys.len() implies #[trigger] reach(mine, keys[x]) == reach_at(map, lists, c, x) by {
+            assert(keys[x] == (c, lists[c][x]));
+            assert(keys.to_set().contains(keys[x]));
+        }
+        assert forall|d: int, i: int| 0 <= d < n && 0 <= i < lists[d].len()
+            implies first.dom().disjoint(#[trigger] reach_at(map, lists, d, i)) by {
+            if d < c {
+                assert(reach_at(map, lists, d, i) == reach_at(others, lists, d, i));
+            } else {
+                assert(reach(mine, keys[i]) == reach_at(map, lists, c, i));
+                assert(mid.dom().disjoint(reach(mine, keys[i])));
+            }
+        }
+        assert forall|d: int, i: int| 0 <= d < c && 0 <= i < lists[d].len()
+            implies #[trigger] reach_at(map, lists, d, i).subset_of(mid.dom()) by {
+            assert(reach_at(map, lists, d, i) == reach_at(others, lists, d, i));
+            assert forall|a: nat| reach_at(map, lists, d, i).contains(a) implies mid.dom().contains(a) by {
+                assert(reach_at(others, lists, d, i).contains(a));
+            }
+        }
+        assert forall|e: int, i: int, d: int, j: int| 0 <= e < n && 0 <= i < lists[e].len() && 0 <= d < n && 0 <= j < lists[d].len()
+            && (e != d || i != j) implies #[trigger] reach_at(map, lists, e, i).disjoint(#[trigger] reach_at(map, lists, d, j)) by {
+            if e < c && d < c {
+                assert(reach_at(map, lists, e, i) == reach_at(others, lists, e, i));
+                assert(reach_at(map, lists, d, j) == reach_at(others, lists, d, j));
+            } else if e == c && d == c {
+                assert(reach(mine, keys[i]) == reach_at(map, lists, c, i));
+                assert(reach(mine, keys[j]) == reach_at(map, lists, c, j));
+                if i < j {
+                    assert(reach(mine, keys[i]).disjoint(reach(mine, keys[j])));
+                } else {
+                    assert(reach(mine, keys[j]).disjoint(reach(mine, keys[i])));
+                }
+            } else if e == c {
+                assert(reach(mine, keys[i]) == reach_at(map, lists, c, i));
+                assert(mid.dom().disjoint(reach(mine, keys[i])));
+                assert(reach_at(map, lists, d, j).subset_of(mid.dom()));
+            } else {
+                assert(reach(mine, keys[j]) == reach_at(map, lists, c, j));
+                assert(mid.dom().disjoint(reach(mine, keys[j])));
+                assert(reach_at(map, lists, e, i).subset_of(mid.dom()));
+            }
+        }
+        assert forall|d: int, i: int, a: nat| 0 <= d < n && 0 <= i < lists[d].len() && #[trigger] reach_at(map, lists, d, i).contains(a)
+            implies into@.dom().contains(a) && into@[a] == map[(d, lists[d][i])].bytes()[a - map[(d, lists[d][i])].start()] by {
+            if d < c {
+                assert(reach_at(others, lists, d, i).contains(a));
+                assert(mid.dom().contains(a));
+            } else {
+                assert(reach(mine, keys[i]) == reach_at(map, lists, c, i));
+                assert(keys[i] == (c, lists[c][i]));
+                assert(keys.to_set().contains(keys[i]));
+                assert(reach(mine, keys[i]).contains(a));
+            }
+        }
+    }
+}
+
 /// Takes the token out of `slot`, leaving an empty one.
 pub(crate) proof fn take(tracked slot: &mut Span) -> (tracked r: Span)
     ensures
