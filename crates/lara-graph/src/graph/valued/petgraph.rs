@@ -475,3 +475,34 @@ impl VisitMap<NodeId> for Visited {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::collections::BTreeSet;
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Visits and unvisits, nodes past the room made included, agree with a set of nodes.
+        #[test]
+        fn visits_are_a_set_of_nodes(
+            room in 0_usize..200,
+            steps in proptest::collection::vec((any::<bool>(), 0_u32..300), 0..100),
+        ) {
+            let mut visited = Visited::with_room(room);
+            let mut model = BTreeSet::new();
+            for (visit, n) in steps {
+                let node = NodeId::new(n);
+                if visit {
+                    prop_assert_eq!(visited.visit(node), model.insert(n));
+                } else {
+                    prop_assert_eq!(visited.unvisit(node), model.remove(&n));
+                }
+                prop_assert_eq!(visited.is_visited(&node), model.contains(&n));
+            }
+            for n in 0..300 {
+                prop_assert_eq!(visited.is_visited(&NodeId::new(n)), model.contains(&n));
+            }
+        }
+    }
+}

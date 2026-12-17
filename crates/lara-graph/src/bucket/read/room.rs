@@ -100,3 +100,28 @@ impl Buffer {
         self.1.set(lists);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A read takes back the very room the last one put, so that no read allocates it again.
+    #[test]
+    fn the_room_put_back_is_the_room_taken_next() {
+        let buffer = Buffer::new();
+        let room = buffer.take();
+        assert_eq!(room.len(), BUFFER);
+        let mut kept = Vec::with_capacity(3 * BUFFER);
+        kept.extend_from_slice(&[7; 5]);
+        buffer.put(kept);
+        let again = buffer.take();
+        assert_eq!(again, [7; 5]);
+        assert!(again.capacity() >= 3 * BUFFER);
+        buffer.put(again);
+
+        let (mut left, right) = buffer.take_lists();
+        left.push(NodeId::new(4));
+        buffer.put_lists((left, right));
+        assert_eq!(buffer.take_lists().0, [NodeId::new(4)]);
+    }
+}

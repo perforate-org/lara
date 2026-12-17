@@ -177,8 +177,9 @@ fn write_at(file: &File, offset: u64, buf: &[u8]) -> io::Result<()> {
 
 /// Moves `len` bytes from `offset` on by calling `part(done, at)` until it has moved them all:
 /// `part` moves some of the bytes after the first `done`, at `at` in the file, and says how many.
-/// A part of none is `short`.
-#[cfg(windows)]
+/// A part of none is `short`. Tested where it is not used, since only Windows has no call that
+/// moves all the bytes at once.
+#[cfg(any(windows, test))]
 fn in_parts(
     len: usize,
     offset: u64,
@@ -196,4 +197,48 @@ fn in_parts(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Moves `len` bytes in parts of at most `most`, the first interrupted, and says where each
+    /// part started.
+    fn moved(len: usize, most: usize) -> (io::Result<()>, alloc::vec::Vec<(usize, u64)>) {
+        let mut parts = alloc::vec::Vec::new();
+        let mut interrupted = false;
+        let result = in_parts(len, 100, io::ErrorKind::WriteZero, |done, at| {
+            if !interrupted {
+                interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            parts.push((done, at));
+            Ok(most.min(len - done))
+        });
+        (result, parts)
+    }
+
+    #[test]
+    fn bytes_move_in_parts_until_all_have() {
+        let (result, parts) = moved(10, 4);
+        assert!(result.is_ok());
+        assert_eq!(parts, [(0, 100), (4, 104), (8, 108)]);
+        let (result, parts) = moved(0, 4);
+        assert!(result.is_ok() && parts.is_empty());
+    }
+
+    #[test]
+    fn a_part_of_none_or_an_error_stops_the_move() {
+        let (result, parts) = moved(10, 0);
+        assert_eq!(result.map_err(|e| e.kind()), Err(io::ErrorKind::WriteZero));
+        assert_eq!(parts, [(0, 100)]);
+        let failed = in_parts(10, 0, io::ErrorKind::WriteZero, |_, _| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(
+            failed.map_err(|e| e.kind()),
+            Err(io::ErrorKind::PermissionDenied)
+        );
+    }
 }
