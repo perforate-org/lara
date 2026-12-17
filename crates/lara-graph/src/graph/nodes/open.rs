@@ -15,7 +15,7 @@ use crate::node::postings::Postings;
 use crate::store::Store;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
-use crate::store::{GRAPH_AREA, GRAPH_ROOTS, Span, lemma_narrowed};
+use crate::store::{GRAPH_AREA, GRAPH_ROOTS, Span, lemma_narrowed, view};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -45,6 +45,10 @@ impl<M: Memory> Graph<M> {
         reason = "`proof_with!` gives the slot only to a `let`"
     )]
     pub fn open_checked(memory: M) -> Result<Self, OpenError> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost contents = view(&memory);
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(arbitrary()) => Tracked(rest)))]
         let opened = Store::open_checked(memory);
         let (mut store, mut marks) = opened?;
@@ -58,7 +62,7 @@ impl<M: Memory> Graph<M> {
             let tracked mut spills = Map::<int, Span>::tracked_empty();
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(area));
+        proof_with!(Tracked(area), Ghost(contents));
         let Some(labels) = Labels::checked(&mut store, &mut marks) else {
             return Err(OpenError::Damaged);
         };

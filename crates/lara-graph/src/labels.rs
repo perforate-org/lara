@@ -20,7 +20,7 @@ use crate::store::memory::Memory;
 use crate::store::{GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, Marks, PAGE, PageId, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
-    Span, is_area, lemma_narrowed, lemma_narrowed_same, lemma_written_inside,
+    Span, agrees, is_area, lemma_narrowed, lemma_narrowed_same, lemma_written_inside,
     lemma_written_outside, narrowed, written,
 };
 use alloc::vec;
@@ -43,7 +43,7 @@ const _: () = assert!(WIDTHS == MAX_WIDTH + 1 && WIDTHS * KINDS <= USED);
 
 /// Labels whose bytes lie in the header page.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const HEAD: usize = 1984;
+pub(crate) const HEAD: usize = 1984;
 
 /// [`HEAD`], as an offset into the graph's area.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -55,7 +55,7 @@ const PER_PAGE: usize = 4096;
 
 /// Pages the table may take: with the header's, a byte for every `u16`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const TABLE_PAGES: usize = 16;
+pub(crate) const TABLE_PAGES: usize = 16;
 
 /// Bytes listing the table's pages after [`HEAD`]: a little-endian `u32` page id each, 0 for a
 /// page not taken.
@@ -216,6 +216,135 @@ spec fn filled(bytes: Seq<u8>, pages: Seq<u32>, spans: Map<int, Span>, k: int, h
         &&& bytes.subrange(start_of(j), start_of(j) + PER_PAGE) == spans[j].bytes()
     }
     &&& forall|n: int| HEAD <= n < bytes.len() && (page_of(n) >= k || pages[page_of(n)] == 0) ==> #[trigger] bytes[n] == 0
+}
+
+/// Page `k` of the table, as the graph's area `area` lists it: 0 for none.
+pub(crate) open spec fn listed(area: Seq<u8>, k: int) -> u32 {
+    u32_of(area.subrange(HEAD + 4 * k, HEAD + 4 * k + 4))
+}
+
+/// The table's pages, as the graph's area `area` lists them, are distinct and none of their
+/// units is taken in `marks`: what a checked open needs to read back the table a graph left.
+pub(crate) open spec fn table_left(area: Seq<u8>, marks: Marks) -> bool {
+    &&& forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] listed(area, k) != 0
+        ==> marks.fits(listed(area, k) * PAGE, PAGE as int)
+    &&& forall|j: int, k: int| 0 <= j < TABLE_PAGES && 0 <= k < TABLE_PAGES && j != k && #[trigger] listed(area, j) != 0
+        ==> listed(area, j) != #[trigger] listed(area, k)
+}
+
+/// Unit `u` lies in one of the first `k` pages the graph's area `area` lists.
+pub(crate) open spec fn in_table(area: Seq<u8>, k: int, u: int) -> bool {
+    exists|j: int| 0 <= j < k && #[trigger] listed(area, j) != 0 && listed(area, j) * 256 <= u < listed(area, j) * 256 + 256
+}
+
+/// Label `n`'s byte in the table the graph's area `area` names in memory bytes `contents`: the
+/// area's own for the header's labels, the page's for those of a page listed, 0 for others.
+pub(crate) closed spec fn table_byte(area: Seq<u8>, contents: Seq<u8>, n: int) -> u8 {
+    if 0 <= n < HEAD {
+        area[n]
+    } else if HEAD <= n < HEAD + TABLE_PAGES * PER_PAGE && listed(area, page_of(n)) != 0 {
+        contents[listed(area, page_of(n)) * PAGE + (n - start_of(page_of(n)))]
+    } else {
+        0
+    }
+}
+
+/// Taking page `k` the graph's area lists, from marks `m1` to `m2`, takes nothing but what the
+/// pages to `k` hold, from `first` on.
+proof fn lemma_took_page(area: Seq<u8>, marks: (Marks, Marks, Marks), k: int)
+    requires
+        0 <= k < TABLE_PAGES,
+        listed(area, k) != 0,
+        marks.1.len() == marks.0.len(),
+        forall|u: int| 0 <= u < marks.0.len() / 16 && #[trigger] marks.1.taken(u)
+            ==> marks.0.taken(u) || in_table(area, k, u),
+        forall|u: int| 0 <= u < marks.1.len() / 16 ==> #[trigger] marks.2.taken(u)
+            == (marks.1.taken(u) || listed(area, k) * PAGE / 16 <= u < (listed(area, k) * PAGE + PAGE) / 16),
+    ensures
+        forall|u: int| 0 <= u < marks.0.len() / 16 && #[trigger] marks.2.taken(u)
+            ==> marks.0.taken(u) || in_table(area, k + 1, u),
+{
+    let (first, m1, m2) = marks;
+    let id = listed(area, k) as int;
+    assert(id * 4096 / 16 == id * 256 && (id * 4096 + 4096) / 16 == id * 256 + 256) by (nonlinear_arith);
+    assert forall|u: int| 0 <= u < first.len() / 16 && #[trigger] m2.taken(u)
+        implies first.taken(u) || in_table(area, k + 1, u) by {
+        if !m1.taken(u) {
+            assert(listed(area, k) != 0);
+        } else if !first.taken(u) {
+            let j = choose|j: int| 0 <= j < k && #[trigger] listed(area, j) != 0
+                && listed(area, j) * 256 <= u < listed(area, j) * 256 + 256;
+            assert(listed(area, j) != 0);
+        }
+    }
+}
+
+/// Taking page `k` the graph's area lists, from marks `m1` to `m2`, leaves the pages after it
+/// untaken when the table was left whole in `first`.
+proof fn lemma_left_on(area: Seq<u8>, marks: (Marks, Marks, Marks), pages: Seq<u32>, k: int)
+    requires
+        0 <= k < TABLE_PAGES,
+        pages.len() == TABLE_PAGES,
+        forall|j: int| 0 <= j < TABLE_PAGES ==> #[trigger] pages[j] == listed(area, j),
+        listed(area, k) != 0,
+        marks.2.len() == marks.1.len(),
+        table_left(area, marks.0) ==> forall|j: int| k <= j < TABLE_PAGES && #[trigger] pages[j] != 0
+            ==> marks.1.fits(pages[j] * PAGE, PAGE as int),
+        forall|u: int| 0 <= u < marks.1.len() / 16 ==> #[trigger] marks.2.taken(u)
+            == (marks.1.taken(u) || listed(area, k) * PAGE / 16 <= u < (listed(area, k) * PAGE + PAGE) / 16),
+    ensures
+        table_left(area, marks.0) ==> forall|j: int| k + 1 <= j < TABLE_PAGES && #[trigger] pages[j] != 0
+            ==> marks.2.fits(pages[j] * PAGE, PAGE as int),
+{
+    let (first, m1, m2) = marks;
+    if table_left(area, first) {
+        assert forall|j: int| k + 1 <= j < TABLE_PAGES && #[trigger] pages[j] != 0
+            implies m2.fits(pages[j] * PAGE, PAGE as int) by {
+            assert(m1.fits(pages[j] * PAGE, PAGE as int));
+            assert(listed(area, j) != 0);
+            assert(listed(area, j) != listed(area, k));
+            let (a, b) = (listed(area, j) as int, listed(area, k) as int);
+            assert forall|u: int| a * 4096 / 16 <= u < (a * 4096 + 4096) / 16 implies !#[trigger] m2.taken(u) by {
+                assert(a * 4096 / 16 == a * 256 && (a * 4096 + 4096) / 16 == a * 256 + 256) by (nonlinear_arith);
+                assert(b * 4096 / 16 == b * 256 && (b * 4096 + 4096) / 16 == b * 256 + 256) by (nonlinear_arith);
+                assert(!(b * 256 <= u < b * 256 + 256)) by (nonlinear_arith)
+                    requires a * 256 <= u < a * 256 + 256, a != b;
+                assert(u < m1.len() / 16) by (nonlinear_arith)
+                    requires u < a * 256 + 256, a * 4096 + 4096 <= m1.len();
+                assert(!m1.taken(u));
+            }
+        }
+    }
+}
+
+/// Bytes `bytes` filled with the pages `area` lists, as `spans` hold them from `contents`, hold
+/// label `n`'s byte where [`table_byte`] says.
+proof fn lemma_table_byte(bytes: Seq<u8>, pages: Seq<u32>, spans: Map<int, Span>, area: Seq<u8>, contents: Seq<u8>, n: int)
+    requires
+        0 <= n < 65536,
+        HEAD <= area.len(),
+        filled(bytes, pages, spans, TABLE_PAGES as int, area.subrange(0, HEAD as int)),
+        pages.len() == TABLE_PAGES,
+        forall|j: int| 0 <= j < TABLE_PAGES ==> #[trigger] pages[j] == listed(area, j),
+        forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] pages[j] != 0
+            ==> pages[j] * PAGE + PAGE <= contents.len()
+            && spans[j].bytes() == contents.subrange(pages[j] * PAGE, pages[j] * PAGE + PAGE),
+    ensures
+        (if 0 <= n < bytes.len() { bytes[n] } else { 0u8 }) == table_byte(area, contents, n),
+{
+    if n < HEAD {
+        assert(bytes.subrange(0, HEAD as int)[n] == bytes[n]);
+        assert(area.subrange(0, HEAD as int)[n] == area[n]);
+    } else {
+        lemma_page_of(n);
+        let p = page_of(n);
+        assert(pages[p] == listed(area, p));
+        if pages[p] != 0 {
+            let at = n - start_of(p);
+            assert(bytes.subrange(start_of(p), start_of(p) + PER_PAGE)[at] == bytes[n]);
+            assert(spans[p].bytes()[at] == contents[pages[p] * PAGE + at]);
+        }
+    }
 }
 
 /// Labels in page `k` are those whose page is `k`.
@@ -666,14 +795,20 @@ impl Labels {
     /// The table a store opened with nothing saved holds, given the token of its area: each page
     /// the area lists is taken in `marks`, so that it is the graph's apart from all taken before,
     /// and held aside from the bytes the graph owns. None when one is not.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>, Ghost(contents): Ghost<Seq<u8>>
         requires
             old(store).wf(),
             old(marks).spares(old(store).owned()),
             is_area(area, old(store).id()),
+            agrees(old(store).owned(), contents),
         ensures
             narrowed(final(store), old(store), final(marks), old(marks)),
             r matches Some(labels) ==> labels.wf() && labels.at(final(store).id()),
+            r matches Some(labels) ==> forall|l: Label| #[trigger] labels.entry_of(l)
+                == table_byte(area.bytes(), contents, l.number() as int),
+            forall|u: int| 0 <= u < old(marks).len() / 16 && #[trigger] final(marks).taken(u)
+                ==> old(marks).taken(u) || in_table(area.bytes(), TABLE_PAGES as int, u),
+            table_left(area.bytes(), *old(marks)) ==> r is Some,
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
     #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
@@ -692,6 +827,12 @@ impl Labels {
         proof_decl! {
             let ghost head = area.bytes().subrange(0, HEAD as int);
             assert(bytes@.subrange(0, HEAD as int) =~= head);
+            if table_left(area.bytes(), first) {
+                assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] pages@[j] != 0
+                    implies marks.fits(pages@[j] * PAGE, PAGE as int) by {
+                    assert(listed(area.bytes(), j) == pages@[j]);
+                }
+            }
         }
         let mut k: usize = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -704,6 +845,14 @@ impl Labels {
                     ==> #[trigger] pages@[j] == u32_of(area.bytes().subrange(HEAD + 4 * j, HEAD + 4 * j + 4)),
                 k <= TABLE_PAGES,
                 filled(bytes@, pages@, spans, k as int, head),
+                agrees(store.owned(), contents),
+                forall|u: int| 0 <= u < first.len() / 16 && #[trigger] marks.taken(u)
+                    ==> first.taken(u) || in_table(area.bytes(), k as int, u),
+                table_left(area.bytes(), first) ==> forall|j: int| k <= j < TABLE_PAGES && #[trigger] pages@[j] != 0
+                    ==> marks.fits(pages@[j] * PAGE, PAGE as int),
+                forall|j: int| 0 <= j < k && #[trigger] pages@[j] != 0
+                    ==> pages@[j] * PAGE + PAGE <= contents.len()
+                    && spans[j].bytes() == contents.subrange(pages@[j] * PAGE, pages@[j] * PAGE + PAGE),
                 forall|j: int| #[trigger] spans.contains_key(j) ==> 0 <= j < k && pages@[j] != 0,
                 forall|j: int| 0 <= j < k && #[trigger] pages@[j] != 0 ==> {
                     &&& spans.contains_key(j)
@@ -728,9 +877,21 @@ impl Labels {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     lemma_narrowed(store, &s1, &before, marks, &m1, &first);
+                    assert(pages@[k as int] == listed(area.bytes(), k as int));
                 }
                 if !taken {
                     return None;
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_took_page(area.bytes(), (first, m1, *marks), k as int);
+                    lemma_left_on(area.bytes(), (first, m1, *marks), pages@, k as int);
+                    let b = spans[k as int].bytes();
+                    assert(s1.owned().dom().contains((at + PAGE - 1) as nat));
+                    assert forall|i: int| 0 <= i < PAGE implies #[trigger] b[i] == contents[at + i] by {
+                        assert(s1.owned().dom().contains((at + i) as nat));
+                    }
+                    assert(b =~= contents.subrange(at as int, at + PAGE));
                 }
                 let mut page = [0u8; PER_PAGE];
                 #[cfg(verus_keep_ghost)]
@@ -763,6 +924,9 @@ impl Labels {
             assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] r.pages@[j] != 0 implies r.page_ok(j) by {}
             assert(r.written());
             assert(r.wf());
+            assert forall|l: Label| #[trigger] r.entry_of(l) == table_byte(area.bytes(), contents, l.number() as int) by {
+                lemma_table_byte(r.bytes@, pages@, spans, area.bytes(), contents, l.number() as int);
+            }
         }
         Some(r)
     }

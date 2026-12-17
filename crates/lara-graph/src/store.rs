@@ -48,7 +48,7 @@ use slabs::Slabs;
 #[cfg(verus_keep_ghost)]
 pub(crate) use slabs::{lemma_sizes_rise, size_of};
 #[cfg(verus_keep_ghost)]
-use span::agrees;
+pub(crate) use span::agrees;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
