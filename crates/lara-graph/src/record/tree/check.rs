@@ -119,6 +119,10 @@ proof fn lemma_unit_outside(offset: int, len: int, a: int)
     clippy::manual_is_multiple_of,
     reason = "a leaf's index and a page's size widen; Verus has no specification of `is_multiple_of`"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of the lines are the proof that the check takes what was saved"
+)]
 pub(in crate::record) fn checked<M: Memory>(
     store: &Store<M>,
     marks: &mut Marks,
