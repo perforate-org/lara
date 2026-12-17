@@ -200,6 +200,61 @@ pub(crate) open spec fn blank_left(count: nat, pages: Seq<nat>, contents: Seq<u8
         ==> #[trigger] contents[pages.last() * PAGE + x] == 0
 }
 
+/// Pages of two levels of the table share no page.
+pub(crate) open spec fn apart(a: Seq<nat>, b: Seq<nat>) -> bool {
+    forall|i: int, j: int| 0 <= i < a.len() && 0 <= j < b.len() ==> #[trigger] a[i] != #[trigger] b[j]
+}
+
+/// What [`Nodes::check`] needs to read the table a store left in `contents` under `header`: its
+/// root, table and node pages, `model`, as many as its count needs, each level listing the next,
+/// the records past the count blank, no page twice, and none taken in `claims`.
+pub(crate) open spec fn left(model: (Seq<nat>, Seq<nat>, Seq<nat>), header: &Header, contents: Seq<u8>, claims: Claims) -> bool {
+    let (roots, tables, pages) = model;
+    let count = header.value(field::NODES as int);
+    &&& count <= MAX_NODES
+    &&& count <= pages.len() * PER_PAGE < count + PER_PAGE
+    &&& pages.len() <= tables.len() * FANOUT < pages.len() + FANOUT
+    &&& tables.len() <= roots.len() * ROOT_FANOUT < tables.len() + ROOT_FANOUT
+    &&& forall|i: int| 0 <= i < roots.len() ==> #[trigger] header.value(field::NODE_ROOTS + i) == roots[i]
+    &&& listed(tables, roots, ROOT_FANOUT as int, contents)
+    &&& listed(pages, tables, FANOUT as int, contents)
+    &&& blank_left(count as nat, pages, contents)
+    &&& untaken(claims, roots, 0)
+    &&& untaken(claims, tables, 0)
+    &&& untaken(claims, pages, 0)
+    &&& apart(roots, tables)
+    &&& apart(roots, pages)
+    &&& apart(tables, pages)
+}
+
+/// Only one multiple of `k` lies in `[a, a + k)`.
+proof fn lemma_one_multiple(a: int, k: int, x: int, y: int)
+    requires
+        k > 0,
+        x >= 0,
+        y >= 0,
+        a <= x * k < a + k,
+        a <= y * k < a + k,
+    ensures
+        x == y,
+{
+    assert(x == y) by (nonlinear_arith)
+        requires k > 0, x >= 0, y >= 0, a <= x * k < a + k, a <= y * k < a + k;
+}
+
+/// Pages of `list` named `ids_of(list) == ids` are not of `other` when `ids` are apart from it.
+proof fn lemma_apart_of(list: Seq<PageId>, ids: Seq<nat>, other: Seq<nat>)
+    requires
+        ids_of(list) == ids,
+        apart(other, ids) || apart(ids, other),
+    ensures
+        forall|i: int, j: int| 0 <= i < other.len() && 0 <= j < list.len() ==> #[trigger] other[i] != #[trigger] list[j].id(),
+{
+    assert forall|i: int, j: int| 0 <= i < other.len() && 0 <= j < list.len() implies #[trigger] other[i] != #[trigger] list[j].id() by {
+        assert(ids[j] == list[j].id());
+    }
+}
+
 /// Unit `u` lies in one of the pages `list`.
 #[verifier::opaque]
 pub(crate) open spec fn in_pages(list: Seq<PageId>, u: int) -> bool {
@@ -256,6 +311,30 @@ pub(crate) open spec fn named(header: &Header, roots: Seq<PageId>) -> bool {
 }
 
 impl Nodes {
+    /// The root, table and node pages, by number.
+    pub(crate) closed spec fn model(&self) -> (Seq<nat>, Seq<nat>, Seq<nat>) {
+        (ids_of(self.roots@), ids_of(self.tables@), ids_of(self.pages@))
+    }
+
+    /// Whether unit `u` lies in a page of the table.
+    pub(crate) closed spec fn holds_unit(&self, u: int) -> bool {
+        in_pages(self.roots@, u) || in_pages(self.tables@, u) || in_pages(self.pages@, u)
+    }
+
+    /// What a checked open took for the table's three levels, one after another, lies in its
+    /// pages.
+    proof fn lemma_took_three(start: Claims, a: Claims, b: Claims, c: Claims, nodes: &Nodes)
+        requires
+            a.len() == start.len(),
+            b.len() == start.len(),
+            took_only(a, start, nodes.roots@),
+            took_only(b, a, nodes.tables@),
+            took_only(c, b, nodes.pages@),
+        ensures
+            forall|u: int| 0 <= u < start.len() / 16 && #[trigger] c.taken(u) ==> start.taken(u) || nodes.holds_unit(u),
+    {
+    }
+
     /// The table agrees with its tokens, its pages and the header.
     pub(crate) closed spec fn wf(&self, header: &Header) -> bool {
         let (roots, tables, pages) = (self.roots@, self.tables@, self.pages@);
@@ -1402,7 +1481,7 @@ impl Nodes {
     /// header, the table and node pages from the root and table pages, taking each page's token
     /// from `claims`. `None` when there are more nodes than ids reach, or a page is named twice,
     /// is the header, or is held elsewhere.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(model): Ghost<(Seq<nat>, Seq<nat>, Seq<nat>)>
         requires
             header.wf(),
             bytes.serves(header.id()),
@@ -1412,7 +1491,11 @@ impl Nodes {
         ensures
             final(claims).grew(old(claims)),
             r matches Some(nodes) ==> nodes.wf(header) && nodes.settled(),
+            r matches Some(nodes) ==> forall|u: int| 0 <= u < old(claims).len() / 16 && #[trigger] final(claims).taken(u)
+                ==> old(claims).taken(u) || nodes.holds_unit(u),
+            left(model, header, bytes.contents(), *old(claims)) ==> (r matches Some(nodes) && nodes.model() == model),
     ))]
+    #[cfg_attr(verus_keep_ghost, verifier::spinoff_prover)]
     pub(crate) fn check<M: Memory>(
         bytes: &Bytes<M>,
         header: &Header,
@@ -1428,26 +1511,55 @@ impl Nodes {
             let tracked mut root_spans: Map<int, Span> = Map::tracked_empty();
             let tracked mut table_spans: Map<int, Span> = Map::tracked_empty();
             let tracked mut page_spans: Map<int, Span> = Map::tracked_empty();
+            let ghost start = *claims;
+            let ghost ok = left(model, header, bytes.contents(), start);
+            let ghost (want_roots, want_tables, want_pages) = model;
+            if ok {
+                lemma_one_multiple(count as int, PER_PAGE as int, node_pages as int, want_pages.len() as int);
+                lemma_one_multiple(node_pages as int, FANOUT as int, table_pages as int, want_tables.len() as int);
+                lemma_one_multiple(table_pages as int, ROOT_FANOUT as int, root_pages as int, want_roots.len() as int);
+            }
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&mut root_spans), Ghost(arbitrary()));
-        let roots = Self::check_roots(bytes, header, claims, root_pages)?;
+        proof_with!(Tracked(&mut root_spans), Ghost(want_roots));
+        let roots = Self::check_roots(bytes, header, claims, root_pages);
+        let roots = roots?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost after_roots = *claims;
+            if ok {
+                lemma_apart_of(roots@, want_roots, want_tables);
+                lemma_apart_of(roots@, want_roots, want_pages);
+                lemma_untaken_after(*claims, start, roots@, want_tables);
+                lemma_untaken_after(*claims, start, roots@, want_pages);
+            }
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(
             Ghost(*header),
             Tracked(&root_spans),
             Tracked(&mut table_spans),
-            Ghost(arbitrary())
+            Ghost(want_tables)
         );
-        let tables = Self::check_list(bytes, claims, &roots, ROOT_FANOUT, table_pages)?;
+        let tables = Self::check_list(bytes, claims, &roots, ROOT_FANOUT, table_pages);
+        let tables = tables?;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost after_tables = *claims;
+            if ok {
+                lemma_apart_of(tables@, want_tables, want_pages);
+                lemma_untaken_after(*claims, after_roots, tables@, want_pages);
+            }
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(
             Ghost(*header),
             Tracked(&table_spans),
             Tracked(&mut page_spans),
-            Ghost(arbitrary())
+            Ghost(want_pages)
         );
-        let pages = Self::check_list(bytes, claims, &tables, FANOUT, node_pages)?;
+        let pages = Self::check_list(bytes, claims, &tables, FANOUT, node_pages);
+        let pages = pages?;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(*header), Tracked(&page_spans));
         let blank = Self::blank_tail(bytes, count, &pages);
@@ -1461,6 +1573,10 @@ impl Nodes {
             Tracked(page_spans)
         );
         let nodes = Self::assemble(count, roots, tables, pages);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            Self::lemma_took_three(start, after_roots, after_tables, *claims, &nodes);
+        }
         Some(nodes)
     }
 
