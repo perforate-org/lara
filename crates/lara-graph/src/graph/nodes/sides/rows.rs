@@ -197,6 +197,27 @@ spec fn runs_up(s: Seq<Row>, ends: Seq<usize>) -> bool {
     forall|k: int| 0 <= k < ends.len() ==> run_up(s, run_start(ends, k), #[trigger] ends[k] as int)
 }
 
+/// Runs of `s` ending at `was`, each in order, and one more in order up to `end`, are each in
+/// order.
+proof fn lemma_run_ended(s: Seq<Row>, was: Seq<usize>, end: usize)
+    requires
+        runs_up(s, was),
+        run_up(s, run_start(was, was.len() as int), end as int),
+    ensures
+        runs_up(s, was.push(end)),
+{
+    let now = was.push(end);
+    assert forall|q: int| 0 <= q < now.len() implies run_up(s, run_start(now, q), #[trigger] now[q] as int) by {
+        if q < was.len() {
+            assert(now[q] == was[q]);
+            assert(run_up(s, run_start(was, q), was[q] as int));
+        }
+        if q > 0 {
+            assert(now[q - 1] == was[q - 1]);
+        }
+    }
+}
+
 /// Of two edges, one comes no later than the other; each comes no later than itself.
 proof fn lemma_precedes_total(x: Edge, y: Edge)
     ensures
@@ -581,17 +602,7 @@ fn rises(rows: &[Row]) -> Vec<usize> {
                     }
                 } else {
                     assert(ends@ == was.push(k));
-                    assert forall|q: int| 0 <= q < ends@.len() implies run_up(rows@, run_start(ends@, q), #[trigger] ends@[q] as int) by {
-                        if q < was.len() {
-                            assert(ends@[q] == was[q]);
-                            assert(run_up(rows@, run_start(was, q), was[q] as int));
-                            if q > 0 {
-                                assert(ends@[q - 1] == was[q - 1]);
-                            }
-                        } else if q > 0 {
-                            assert(ends@[q - 1] == was[q - 1]);
-                        }
-                    }
+                    lemma_run_ended(rows@, was, k);
                     assert(run_start(ends@, ends@.len() as int) == k);
                 }
             }
@@ -607,17 +618,7 @@ fn rises(rows: &[Row]) -> Vec<usize> {
     proof! {
         if rows_ok(rows@) {
             assert(ends@ == was.push(n));
-            assert forall|q: int| 0 <= q < ends@.len() implies run_up(rows@, run_start(ends@, q), #[trigger] ends@[q] as int) by {
-                if q < was.len() {
-                    assert(ends@[q] == was[q]);
-                    assert(run_up(rows@, run_start(was, q), was[q] as int));
-                    if q > 0 {
-                        assert(ends@[q - 1] == was[q - 1]);
-                    }
-                } else if q > 0 {
-                    assert(ends@[q - 1] == was[q - 1]);
-                }
-            }
+            lemma_run_ended(rows@, was, n);
         }
     }
     ends
@@ -642,6 +643,10 @@ fn rises(rows: &[Row]) -> Vec<usize> {
 #[expect(
     clippy::indexing_slicing,
     reason = "Verus proves the indices in bounds"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of the lines are the proof that a merge pass keeps the rows in order"
 )]
 fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
     #[cfg(verus_keep_ghost)]

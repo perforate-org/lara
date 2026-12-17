@@ -11,6 +11,17 @@ use vstd::resource::map::GhostSubmap;
 
 verus! {
 
+/// A table page's key names its column and place.
+proof fn lemma_table_key(c: int, t: int)
+    requires
+        0 <= c < 65536,
+        0 <= t < 32768,
+    ensures
+        (table_key(c, t) - 0x400_0000) / 32768 == c,
+        (table_key(c, t) - 0x400_0000) % 32768 == t,
+{
+}
+
 impl Columns {
     /// Whether the columns name the page under key `k`: the root's slot, the root, a directory,
     /// an index, top or table page.
@@ -109,9 +120,8 @@ impl Columns {
             assert(n.table_of(c, t) == self.table_of(c, t));
             if self.table_of(c, t) != 0 {
                 assert(self.table_ok(id, c, t));
-                let k = table_key(c, t);
-                assert((k - 0x400_0000) / 32768 == c && (k - 0x400_0000) % 32768 == t);
-                assert(self.names_page(k));
+                lemma_table_key(c, t);
+                assert(self.names_page(table_key(c, t)));
             }
         }
         assert(n.slot_ok(id)) by {

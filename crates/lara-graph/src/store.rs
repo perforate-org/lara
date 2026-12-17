@@ -1831,18 +1831,23 @@ impl Saved {
                 assert(g5.dom().contains(a));
             }
         }
-        assert forall|a: nat, u: int| #[trigger] mine.dom().contains(a) && #[trigger] in_unit(u, a)
+        assert forall|a: nat| #[trigger] g4.dom().contains(a)
+            implies !mine.dom().contains(a) && !theirs.dom().contains(a) by {
+            assert(g5.dom().contains(a));
+        }
+        assert forall|a: nat, u: int| #![trigger in_unit(u, a)]
+            (mine.dom().contains(a) || theirs.dom().contains(a)) && in_unit(u, a)
             implies !parts_unit(model, minted, u) by {
             assert(a < len);
             assert(0 <= u < len / 16) by (nonlinear_arith) requires 16 * u <= a < 16 * u + 16, a < len, len % 4096 == 0;
             if pages::unit(model.0, minted, u) {
                 assert(g2.dom().contains(a));
-                assert(g5.dom().contains(a));
+                assert(g3.dom().contains(a));
             } else if slabs::unit(model.1, u) {
                 assert(g3.dom().contains(a));
-                assert(g5.dom().contains(a));
-            } else if nodes::unit(model.2, u) {
-                assert(g5.dom().contains(a));
+            }
+            if parts_unit(model, minted, u) {
+                assert(g4.dom().contains(a));
             }
         }
         assert forall|a: nat| #[trigger] theirs.dom().contains(a) implies GRAPH_ROOTS <= a by {
@@ -1856,20 +1861,6 @@ impl Saved {
         }
         assert(minted_in(bytes) == minted) by {
             assert(hd.value(field::MINTED as int) == field_at(bytes, field::MINTED as int));
-        }
-        assert forall|a: nat, u: int| #[trigger] theirs.dom().contains(a) && #[trigger] in_unit(u, a)
-            implies !parts_unit(model, minted, u) by {
-            assert(a < len);
-            assert(0 <= u < len / 16) by (nonlinear_arith) requires 16 * u <= a < 16 * u + 16, a < len, len % 4096 == 0;
-            if pages::unit(model.0, minted, u) {
-                assert(g2.dom().contains(a));
-                assert(g4.dom().contains(a));
-            } else if slabs::unit(model.1, u) {
-                assert(g3.dom().contains(a));
-                assert(g4.dom().contains(a));
-            } else if nodes::unit(model.2, u) {
-                assert(g4.dom().contains(a));
-            }
         }
         assert forall|h: Header, claims: Claims| reads(&h, bytes) && fresh(claims, len)
             implies #[trigger] parts_left(model, &h, bytes, claims) by {

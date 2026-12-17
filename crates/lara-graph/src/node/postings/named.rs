@@ -12,6 +12,17 @@ use vstd::resource::map::GhostSubmap;
 
 verus! {
 
+/// A table page's key names its label and place.
+proof fn lemma_table_key(l: int, t: int)
+    requires
+        0 <= l < 65536,
+        0 <= t < 256,
+    ensures
+        (table_key(l, t) - 1024) / 256 == l,
+        (table_key(l, t) - 1024) % 256 == t,
+{
+}
+
 impl Postings {
     /// Whether the postings name the page under key `k`: the root's slot, the root, a directory,
     /// a table or an index page.
@@ -100,9 +111,8 @@ impl Postings {
             assert(n.table_id(l, t) == self.table_id(l, t));
             if self.table_id(l, t) != 0 {
                 assert(self.table_ok(id, l, t));
-                let k = table_key(l, t);
-                assert((k - 1024) / 256 == l && (k - 1024) % 256 == t);
-                assert(self.names_page(k));
+                lemma_table_key(l, t);
+                assert(self.names_page(table_key(l, t)));
             }
         }
         assert forall|l: int, m: int| 0 <= l < 65536 && 0 <= m < 0x1_0000_0000 implies #[trigger] n.has(l, m) == self.has(l, m) by {

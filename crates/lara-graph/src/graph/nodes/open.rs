@@ -71,6 +71,10 @@ impl<M: Memory> Graph<M> {
         clippy::let_and_return,
         reason = "`proof_with!` gives the slot only to a `let`"
     )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that a graph the library saved always opens"
+    )]
     pub fn open_checked(memory: M) -> Result<Self, OpenError> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {

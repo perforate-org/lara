@@ -632,6 +632,10 @@ proof fn lemma_later_free<M: Memory>(store: &Store<M>, labels: &Labels, kept: Se
     clippy::cast_possible_truncation,
     reason = "a node's number fits a `u32` (proved); Verus has no `u32::try_from`"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of the lines are the proof that a node's buckets a graph left are found"
+)]
 fn buckets_checked<M: Memory>(
     store: &Store<M>,
     labels: &Labels,
@@ -814,6 +818,10 @@ fn buckets_checked<M: Memory>(
 #[cfg_attr(
     not(verus_keep_ghost),
     expect(unused_variables, reason = "the proofs keep each node's heads")
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of the lines are the proof that every node a graph left is found"
 )]
 pub(in crate::graph) fn nodes_checked<M: Memory>(
     store: &Store<M>,
