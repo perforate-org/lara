@@ -55,6 +55,8 @@ proof fn lemma_level(spans: Map<int, Span>, list: Seq<PageId>, id: Loc, before: 
         numbered(ids_of(list)),
         forall|u: int| 0 <= u && #[trigger] ids_of(list).contains((u / 256) as nat)
             ==> after.dom().contains((16 * u) as nat) && !before.dom().contains((16 * u) as nat),
+        forall|u: int, a: nat| 0 <= u && #[trigger] ids_of(list).contains((u / 256) as nat) && #[trigger] in_unit(u, a)
+            ==> after.dom().contains(a) && !before.dom().contains(a),
         forall|j: int, k: int| 0 <= j < list.len() && 0 <= k < PAGE
             ==> #[trigger] after.dom().contains((list[j].id() * PAGE + k) as nat),
         forall|j: int, k: int| #![trigger spans[j].bytes()[k]] 0 <= j < list.len() && 0 <= k < PAGE
@@ -87,6 +89,14 @@ proof fn lemma_level(spans: Map<int, Span>, list: Seq<PageId>, id: Loc, before: 
         assert(list[i].id() * PAGE <= 16 * u < list[i].id() * PAGE + PAGE) by (nonlinear_arith)
             requires list[i].id() == u / 256, u >= 0;
         assert(reach(spans, places(n)[i]).contains((16 * u) as nat));
+        assert(before.dom().disjoint(reach(spans, places(n)[i])));
+    }
+    assert forall|u: int, a: nat| 0 <= u && #[trigger] ids.contains((u / 256) as nat) && #[trigger] in_unit(u, a)
+        implies after.dom().contains(a) && !before.dom().contains(a) by {
+        let i = choose|i: int| 0 <= i < n && ids[i] == (u / 256) as nat;
+        assert(list[i].id() * PAGE <= a < list[i].id() * PAGE + PAGE) by (nonlinear_arith)
+            requires list[i].id() == u / 256, u >= 0, 16 * u <= a < 16 * u + 16;
+        assert(reach(spans, places(n)[i]).contains(a));
         assert(before.dom().disjoint(reach(spans, places(n)[i])));
     }
     assert forall|j: int, k: int| 0 <= j < n && 0 <= k < PAGE implies {
@@ -217,6 +227,8 @@ impl Nodes {
                 ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
             forall|u: int| #[trigger] unit(self.model(), u)
                 ==> final(into)@.dom().contains((16 * u) as nat) && !old(into)@.dom().contains((16 * u) as nat),
+            forall|u: int, a: nat| #[trigger] unit(self.model(), u) && #[trigger] in_unit(u, a)
+                ==> final(into)@.dom().contains(a) && !old(into)@.dom().contains(a),
             shaped(self.model(), header),
             forall|contents: Seq<u8>| agrees(final(into)@, contents) ==> #[trigger] laid_in(self.model(), header, contents),
     {
@@ -257,6 +269,13 @@ impl Nodes {
         lemma_apart_levels(model.1, model.2, two);
         assert forall|u: int| #[trigger] unit(model, u)
             implies three.dom().contains((16 * u) as nat) && !first.dom().contains((16 * u) as nat) by {
+            if model.0.contains((u / 256) as nat) {
+            } else if model.1.contains((u / 256) as nat) {
+            } else {
+            }
+        }
+        assert forall|u: int, a: nat| #[trigger] unit(model, u) && #[trigger] in_unit(u, a)
+            implies three.dom().contains(a) && !first.dom().contains(a) by {
             if model.0.contains((u / 256) as nat) {
             } else if model.1.contains((u / 256) as nat) {
             } else {

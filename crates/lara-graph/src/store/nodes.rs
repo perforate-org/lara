@@ -15,7 +15,7 @@
 
 use super::bytes::Bytes;
 #[cfg(verus_keep_ghost)]
-use super::claims::Claims;
+use super::claims::{Claims, in_unit};
 #[cfg(verus_keep_ghost)]
 use super::header::FIELDS;
 use super::header::{Header, PAGE, field};

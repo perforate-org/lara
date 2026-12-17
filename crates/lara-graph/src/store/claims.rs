@@ -728,6 +728,11 @@ impl Claims {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// Byte `a` lies in unit `u`.
+pub(crate) open spec fn in_unit(u: int, a: nat) -> bool {
+    16 * u <= a < 16 * u + 16
+}
+
 /// The unit of byte `x`, which `before` covers, was free in `before` and is taken in `now`.
 pub(crate) open spec fn anew(before: Marks, now: Marks, x: int) -> bool {
     &&& 0 <= x < before.len()
