@@ -345,7 +345,7 @@ impl<M: Memory> Bytes<M> {
     }
 
     /// A span of this memory covering `[offset, offset + len)` holds the memory's bytes there.
-    proof fn lemma_holds(tracked &self, tracked span: &Span, offset: int, len: int)
+    pub(crate) proof fn lemma_holds(tracked &self, tracked span: &Span, offset: int, len: int)
         requires
             self.wf(),
             span.id() == self.id(),
@@ -353,7 +353,7 @@ impl<M: Memory> Bytes<M> {
             len > 0,
         ensures
             offset + len <= self.backed(),
-            span.at(offset, len) == view(&self.memory).subrange(offset, offset + len),
+            span.at(offset, len) == self.contents().subrange(offset, offset + len),
     {
         span.agree(self.auth.borrow());
         let v = view(&self.memory);

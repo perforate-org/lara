@@ -585,7 +585,9 @@ impl<M: Memory> Store<M> {
         header: &Header,
         claims: &mut Claims,
     ) -> Option<(Pages, Slabs, Nodes)> {
-        let pages = Pages::check(bytes, header, claims)?;
+        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(Seq::empty())))]
+        let pages = Pages::check(bytes, header, claims);
+        let pages = pages?;
         let slabs = Slabs::check(bytes, header, claims)?;
         let nodes = Nodes::check(bytes, header, claims)?;
         Some((pages, slabs, nodes))

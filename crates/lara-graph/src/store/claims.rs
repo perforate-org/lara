@@ -236,8 +236,13 @@ impl Claims {
     }
 
     /// Whether the `len` bytes at `offset` are whole units of the memory, none taken.
-    pub(crate) closed spec fn fits(&self, offset: int, len: int) -> bool {
-        self.marks.fits(offset, len)
+    pub(crate) open spec fn fits(&self, offset: int, len: int) -> bool {
+        &&& offset >= 0
+        &&& offset % 16 == 0
+        &&& len % 16 == 0
+        &&& offset + len <= self.len()
+        &&& offset + len <= u64::MAX
+        &&& forall|u: int| offset / 16 <= u < (offset + len) / 16 ==> !#[trigger] self.taken(u)
     }
 
     /// Units stay taken.
@@ -387,6 +392,8 @@ impl Claims {
         ensures
             final(self).grew(old(self)),
             len == 0 || old(self).fits(offset as int, len as int) ==> r,
+            forall|u: int| 0 <= u < old(self).len() / 16 && #[trigger] final(self).taken(u)
+                ==> old(self).taken(u) || (r && offset / 16 <= u < (offset + len) / 16),
             r ==> {
                 &&& span@.id() == old(self).id()
                 &&& span@.start() == offset
@@ -405,6 +412,12 @@ impl Claims {
             assert(nothing@.dom() =~= range(offset as nat, 0));
             let tracked mut span = Span::of(nothing, offset as nat, 0);
             let ghost before = *self;
+            if self.fits(offset as int, len as int) {
+                assert forall|u: int| offset / 16 <= u < (offset + len) / 16 implies !#[trigger] self.marks.taken(u) by {
+                    assert(!self.taken(u));
+                }
+                assert(self.marks.fits(offset as int, len as int));
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(self.rest@@));
