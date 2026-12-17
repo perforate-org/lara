@@ -24,7 +24,7 @@ use crate::store::le::{u32_of, window};
 use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, SLAB_CLASSES, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{owned, size_of};
+use crate::store::{anew, owned, size_of};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -53,7 +53,8 @@ impl Bucket {
             },
             self.ok(store, node, width)
                 && (forall|x: nat| #[trigger] self.set_in(store).contains(x) ==> old(marks).free_at(x as int))
-                ==> r,
+                ==> r && forall|x: int| #[trigger] anew(*old(marks), *final(marks), x)
+                    ==> self.set_in(store).contains(x as nat),
     ))]
     pub(crate) fn checked<M: Memory>(
         &self,
@@ -213,6 +214,7 @@ impl Bucket {
             array_ok(store, self.head_of(), width.size() as int)
                 && (forall|x: nat| #[trigger] bucket_set(store, *self).contains(x) ==> old(marks).free_at(x as int))
                 ==> r,
+            forall|x: int| #[trigger] anew(*old(marks), *final(marks), x) ==> bucket_set(store, *self).contains(x as nat),
     ))]
     fn array_checked<M: Memory>(&self, store: &Store<M>, width: Width, marks: &mut Marks) -> bool {
         #[cfg(verus_keep_ghost)]
@@ -224,6 +226,7 @@ impl Bucket {
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
+            let ghost m0 = *marks;
             let ghost left = array_ok(store, self.head_of(), width.size() as int)
                 && (forall|x: nat| #[trigger] bucket_set(store, *self).contains(x) ==> marks.free_at(x as int));
             assert(self.head_of() == self.head);
@@ -252,6 +255,14 @@ impl Bucket {
         proof! {
             class.lemma_valid();
             store.lemma_bounded(at as int, size as int);
+            m0.lemma_len();
+            assert forall|x: int| #[trigger] anew(m0, *marks, x) implies bucket_set(store, *self).contains(x as nat) by {
+                assert(0 <= x / 16 < m0.len() / 16) by (nonlinear_arith)
+                    requires 0 <= x < m0.len(), m0.len() % 16 == 0;
+                assert(at as int / 16 <= x / 16 < (at + size) as int / 16);
+                assert(at <= x < at + size) by (nonlinear_arith)
+                    requires at % 16 == 0, size % 16 == 0, at as int / 16 <= x / 16 < (at + size) as int / 16, 0 <= x;
+            }
         }
         if u32::from(count) > cap(class, width.len()) {
             return false;

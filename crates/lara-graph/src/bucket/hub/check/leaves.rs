@@ -626,7 +626,8 @@ fn take_table<M: Memory>(
             &&& in_extent(top as int) ==> forall|j: int| 0 <= j < all.len()
                 ==> off_page(top - top % 16, page_end(top as int), #[trigger] all[j].leaf as int)
         },
-        leaves_left(store, top as int, ds, width.size() as int, *old(marks)) ==> r is Some,
+        leaves_left(store, top as int, ds, width.size() as int, *old(marks))
+            ==> r is Some && only(leaf_pages(leaves_of(store, ds)), *old(marks), *final(marks)),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 #[expect(

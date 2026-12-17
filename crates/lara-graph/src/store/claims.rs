@@ -724,3 +724,15 @@ impl Claims {
         marks
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The unit of byte `x`, which `before` covers, was free in `before` and is taken in `now`.
+pub(crate) open spec fn anew(before: Marks, now: Marks, x: int) -> bool {
+    &&& 0 <= x < before.len()
+    &&& !before.taken(x / 16)
+    &&& now.taken(x / 16)
+}
+
+} // verus!

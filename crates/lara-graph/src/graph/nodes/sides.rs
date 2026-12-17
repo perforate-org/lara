@@ -346,7 +346,7 @@ impl Sides {
         ensures
             final(self).wf(),
             final(self).marks_of() == old(self).marks_of(),
-            r ==> labels.used(bucket.head_of().spec_key().label_of()),
+            r <==> labels.used(bucket.head_of().spec_key().label_of()),
             r ==> forall|d: Direction| #[trigger] final(self).side(d)
                 == old(self).side(d).add(held_as(store, labels, *bucket, n as int, d)),
     ))]

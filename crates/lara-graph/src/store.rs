@@ -26,7 +26,7 @@ pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_
 use claims::Claims;
 pub(crate) use claims::Marks;
 #[cfg(verus_keep_ghost)]
-pub(crate) use claims::{lemma_narrowed, lemma_narrowed_same, narrowed};
+pub(crate) use claims::{anew, lemma_narrowed, lemma_narrowed_same, narrowed};
 #[cfg(verus_keep_ghost)]
 use header::FIELDS;
 use header::Header;

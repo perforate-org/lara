@@ -209,4 +209,61 @@ pub(super) proof fn lemma_topped<M: Memory>(store: &Store<M>, top: int, count: i
     }
 }
 
+/// Taking a right hub's top, then just its roots and directories, then just its leaves,
+/// takes just its pages.
+pub(super) proof fn lemma_hub_only<M: Memory>(store: &Store<M>, top: int, count: int, width: int, m: (Marks, Marks, Marks, Marks))
+    requires
+        hub_ok(store, top, count, width),
+        0 <= top,
+        after(m.1, m.0),
+        after(m.2, m.1),
+        after(m.3, m.2),
+        forall|x: int| #[trigger] fresh(m.0, m.1, x) ==> top_span(top).0 <= x < top_span(top).0 + top_span(top).1,
+        only(mids(store, top), m.1, m.2),
+        only(leaf_pages(hub_leaves(store, top)), m.2, m.3),
+    ensures
+        only(hub_pages(store, top), m.0, m.3),
+{
+    let (m0, m1, m2, m3) = m;
+    lemma_hub_shape(store, top, count, width);
+    let pages = hub_pages(store, top);
+    let q = below(store, top);
+    let ls = hub_leaves(store, top);
+    lemma_only_join(mids(store, top), leaf_pages(ls), m1, m2, m3);
+    m0.lemma_len();
+    assert(pages[0] == top);
+    let (start, len) = top_span(top);
+    assert forall|x: int| #[trigger] fresh(m0, m3, x) implies in_pages(pages, x) by {
+        assert(0 <= x / 16 < m0.len() / 16) by (nonlinear_arith)
+            requires 0 <= x < m0.len(), m0.len() % 16 == 0;
+        if m1.taken(x / 16) {
+            assert(fresh(m0, m1, x));
+            assert(start <= x < start + len);
+            if top % PAGE as int == BODY {
+                lemma_not_extent(top);
+                assert(leaf_ok(store, ls[0], width));
+                assert(mids(store, top).len() == 0);
+                assert(q[0] == ls[0].leaf as int);
+                assert(pages[1] == q[0]);
+                if x < top {
+                    assert(page_start(pages[1]) <= x < page_end(pages[1]));
+                } else {
+                    assert(page_start(pages[0]) <= x < page_end(pages[0]));
+                }
+            } else {
+                if in_extent(top) {
+                    lemma_extent_apart(top);
+                } else if top % PAGE as int != 0 {
+                    assert(!directory_ok(store, top));
+                }
+                assert(page_start(pages[0]) <= x < page_end(pages[0]));
+            }
+        } else {
+            assert(fresh(m1, m3, x));
+            let i = choose|i: int| 0 <= i < q.len() && page_start(#[trigger] q[i]) <= x < page_end(q[i]);
+            assert(pages[i + 1] == q[i]);
+        }
+    }
+}
+
 } // verus!

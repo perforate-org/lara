@@ -9,6 +9,8 @@ use super::{Entry, header};
 use crate::bucket::seat::{extent_size, is_extent};
 use crate::bucket::{BODY, DIRECTORY_MAX};
 use crate::edge::Width;
+#[cfg(verus_keep_ghost)]
+pub(in crate::bucket) use crate::store::anew as fresh;
 use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, Store};
 use alloc::vec::Vec;
@@ -23,13 +25,6 @@ verus! {
 /// Byte `x` is one of those the graph holds for the hub page at `p`.
 pub(in crate::bucket) open spec fn in_page(p: int, x: int) -> bool {
     page_start(p) <= x < page_end(p)
-}
-
-/// The unit of byte `x`, which `before` covers, was free in `before` and is taken in `now`.
-pub(in crate::bucket) open spec fn fresh(before: Marks, now: Marks, x: int) -> bool {
-    &&& 0 <= x < before.len()
-    &&& !before.taken(x / 16)
-    &&& now.taken(x / 16)
 }
 
 /// `pages` are apart, and the units of their bytes were free in `before` and are taken in
@@ -1229,7 +1224,8 @@ proof fn lemma_hub_ok<M: Memory>(store: &Store<M>, top: int, count: int, width: 
         },
         hub_ok(store, top as int, count as int, width.size() as int)
             && (forall|x: nat| #[trigger] pages_set(hub_pages(store, top as int)).contains(x) ==> old(marks).free_at(x as int))
-            ==> r,
+            ==> r && forall|x: int| #[trigger] fresh(*old(marks), *final(marks), x)
+                ==> pages_set(hub_pages(store, top as int)).contains(x as nat),
 ))]
 pub(in crate::bucket) fn hub_checked<M: Memory>(
     store: &Store<M>,
@@ -1318,6 +1314,10 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
         }
     }
     #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost dirsed = *marks;
+    }
+    #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(before), Ghost(hs + ds), Ghost(ds));
     let Some(total) = leaves::take_leaves(store, marks, top, &dirs, width) else {
         return false;
@@ -1327,6 +1327,10 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
     proof! {
         if whole {
             lemma_hub_ok(store, t, count as int, width.size() as int, before, *marks);
+        }
+        if left {
+            whole::lemma_hub_only(store, t, count as int, w, (before, topped, dirsed, *marks));
+            lemma_pages_placed(store, t);
         }
     }
     whole
