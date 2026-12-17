@@ -104,6 +104,136 @@ pub(crate) open spec fn entry(span: Span, k: int) -> u32 {
     u32_of(span.bytes().subrange(4 * k, 4 * k + 4))
 }
 
+/// Pages `ids` from the `k`-th on are pages of the memory past the header, at most
+/// [`MAX_PAGES`], distinct, none of whose units is taken in `claims`.
+#[verifier::opaque]
+pub(crate) open spec fn untaken(claims: Claims, ids: Seq<nat>, k: int) -> bool {
+    &&& ids.no_duplicates()
+    &&& forall|i: int| 0 <= i < ids.len() ==> 0 < #[trigger] ids[i] <= MAX_PAGES && ids[i] * PAGE + PAGE <= claims.len()
+    &&& forall|i: int, u: int| #![trigger ids[i], claims.taken(u)]
+        k <= i < ids.len() && ids[i] * 256 <= u < ids[i] * 256 + 256 ==> !claims.taken(u)
+}
+
+/// What `untaken` says of page `i`, and of it and page `j`.
+proof fn lemma_untaken(claims: Claims, ids: Seq<nat>, k: int, i: int, j: int)
+    requires
+        untaken(claims, ids, k),
+        0 <= i < ids.len(),
+        0 <= j < ids.len(),
+    ensures
+        0 < ids[i] <= MAX_PAGES,
+        ids[i] * PAGE + PAGE <= claims.len(),
+        (ids[i] * PAGE) / 16 == ids[i] * 256,
+        (ids[i] * PAGE + PAGE) / 16 == ids[i] * 256 + 256,
+        k <= i ==> forall|u: int| ids[i] * 256 <= u < ids[i] * 256 + 256 ==> !#[trigger] claims.taken(u),
+        i != j ==> ids[i] != ids[j],
+{
+    reveal(untaken);
+    let n = ids[i];
+    assert((n * PAGE) / 16 == n * 256 && (n * PAGE + PAGE) / 16 == n * 256 + 256) by (nonlinear_arith);
+}
+
+/// Taking page `k` of `ids`, and no unit outside it, leaves the pages after it untaken.
+proof fn lemma_untaken_on(claims: Claims, before: Claims, ids: Seq<nat>, k: int)
+    requires
+        untaken(before, ids, k),
+        0 <= k < ids.len(),
+        claims.len() == before.len(),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u)
+            || ids[k] * 256 <= u < ids[k] * 256 + 256,
+    ensures
+        untaken(claims, ids, k + 1),
+{
+    reveal(untaken);
+    assert forall|i: int, u: int| #![trigger ids[i], claims.taken(u)]
+        k + 1 <= i < ids.len() && ids[i] * 256 <= u < ids[i] * 256 + 256 implies !claims.taken(u) by {
+        assert(ids[i] != ids[k]);
+        assert(u < before.len() / 16) by (nonlinear_arith)
+            requires u < ids[i] * 256 + 256, ids[i] * 4096 + 4096 <= before.len();
+        assert(!before.taken(u));
+    }
+}
+
+/// The pages `list` names, by number.
+pub(crate) open spec fn ids_of(list: Seq<PageId>) -> Seq<nat> {
+    list.map_values(|p: PageId| p.id())
+}
+
+/// Pages `parents`, `fanout` entries each, list pages `want` in `contents`.
+pub(crate) open spec fn listed(want: Seq<nat>, parents: Seq<nat>, fanout: int, contents: Seq<u8>) -> bool {
+    forall|j: int| 0 <= j < want.len() ==> {
+        let at = parents[j / fanout] * PAGE + 4 * (j % fanout);
+        u32_of(contents.subrange(at, at + 4)) == #[trigger] want[j]
+    }
+}
+
+/// None of the pages `ids` is taken in `claims` once what it took since `before` lies only in
+/// the pages of `list`, none of them one of `ids`.
+proof fn lemma_untaken_after(claims: Claims, before: Claims, list: Seq<PageId>, ids: Seq<nat>)
+    requires
+        untaken(before, ids, 0),
+        claims.len() == before.len(),
+        took_only(claims, before, list),
+        forall|i: int, j: int| 0 <= i < ids.len() && 0 <= j < list.len() ==> #[trigger] ids[i] != #[trigger] list[j].id(),
+    ensures
+        untaken(claims, ids, 0),
+{
+    reveal(untaken);
+    assert forall|i: int, u: int| #![trigger ids[i], claims.taken(u)]
+        0 <= i < ids.len() && ids[i] * 256 <= u < ids[i] * 256 + 256 implies !claims.taken(u) by {
+        assert(u < before.len() / 16) by (nonlinear_arith)
+            requires u < ids[i] * 256 + 256, ids[i] * 4096 + 4096 <= before.len();
+        if in_pages(list, u) {
+            reveal(in_pages);
+            let j = choose|j: int| 0 <= j < list.len() && #[trigger] list[j].id() * 256 <= u < list[j].id() * 256 + 256;
+            assert(ids[i] != list[j].id());
+            assert(false) by (nonlinear_arith)
+                requires ids[i] != list[j].id(), ids[i] * 256 <= u < ids[i] * 256 + 256,
+                    list[j].id() * 256 <= u < list[j].id() * 256 + 256;
+        }
+    }
+}
+
+/// The records past the `count`th in its page, the last of `pages`, hold zeros in `contents`.
+pub(crate) open spec fn blank_left(count: nat, pages: Seq<nat>, contents: Seq<u8>) -> bool {
+    pages.len() > 0 && count % PER_PAGE as nat != 0 ==> forall|x: int| (count % PER_PAGE as nat) * RECORD <= x < PAGE
+        ==> #[trigger] contents[pages.last() * PAGE + x] == 0
+}
+
+/// Unit `u` lies in one of the pages `list`.
+#[verifier::opaque]
+pub(crate) open spec fn in_pages(list: Seq<PageId>, u: int) -> bool {
+    exists|i: int| 0 <= i < list.len() && #[trigger] list[i].id() * 256 <= u < list[i].id() * 256 + 256
+}
+
+/// What `claims` took since `start` lies in the pages of `list`.
+spec fn took_only(claims: Claims, start: Claims, list: Seq<PageId>) -> bool {
+    forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) ==> start.taken(u) || in_pages(list, u)
+}
+
+/// Taking page `p` after `list` took only the pages of `list` and `p`.
+proof fn lemma_took_more(claims: Claims, before: Claims, start: Claims, list: Seq<PageId>, p: PageId)
+    requires
+        took_only(before, start, list),
+        forall|u: int| 0 <= u < before.len() / 16 && #[trigger] claims.taken(u) ==> before.taken(u)
+            || p.id() * 256 <= u < p.id() * 256 + 256,
+        before.len() == start.len(),
+    ensures
+        took_only(claims, start, list.push(p)),
+{
+    reveal(in_pages);
+    let l2 = list.push(p);
+    assert(l2[list.len() as int] == p);
+    assert forall|u: int| 0 <= u < start.len() / 16 && #[trigger] claims.taken(u) implies start.taken(u) || in_pages(l2, u) by {
+        if !before.taken(u) {
+            assert(l2[list.len() as int].id() * 256 <= u < l2[list.len() as int].id() * 256 + 256);
+        } else if !start.taken(u) {
+            let i = choose|i: int| 0 <= i < list.len() && #[trigger] list[i].id() * 256 <= u < list[i].id() * 256 + 256;
+            assert(l2[i] == list[i]);
+        }
+    }
+}
+
 /// `spans` holds the token of each of `list`'s pages, by position.
 pub(crate) open spec fn held(spans: Map<int, Span>, list: Seq<PageId>, id: Loc) -> bool {
     forall|j: int| 0 <= j < list.len() ==> {
@@ -1300,20 +1430,22 @@ impl Nodes {
             let tracked mut page_spans: Map<int, Span> = Map::tracked_empty();
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(&mut root_spans));
+        proof_with!(Tracked(&mut root_spans), Ghost(arbitrary()));
         let roots = Self::check_roots(bytes, header, claims, root_pages)?;
         #[cfg(verus_keep_ghost)]
         proof_with!(
             Ghost(*header),
             Tracked(&root_spans),
-            Tracked(&mut table_spans)
+            Tracked(&mut table_spans),
+            Ghost(arbitrary())
         );
         let tables = Self::check_list(bytes, claims, &roots, ROOT_FANOUT, table_pages)?;
         #[cfg(verus_keep_ghost)]
         proof_with!(
             Ghost(*header),
             Tracked(&table_spans),
-            Tracked(&mut page_spans)
+            Tracked(&mut page_spans),
+            Ghost(arbitrary())
         );
         let pages = Self::check_list(bytes, claims, &tables, FANOUT, node_pages)?;
         #[cfg(verus_keep_ghost)]
@@ -1347,6 +1479,7 @@ impl Nodes {
         ensures
             r ==> forall|i: int| count <= i < pages@.len() * PER_PAGE ==> #[trigger] spans[i / PER_PAGE as int].bytes()
                 .subrange((i % PER_PAGE as int) * RECORD as int, (i % PER_PAGE as int) * RECORD as int + RECORD as int) == blank(),
+            blank_left(count as nat, ids_of(pages@), bytes.contents()) ==> r,
     ))]
     #[expect(
         clippy::as_conversions,
@@ -1375,11 +1508,29 @@ impl Nodes {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(spans.tracked_borrow(j)));
         bytes.read(last.offset() + from as u64, part);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost ok = blank_left(count as nat, ids_of(pages@), bytes.contents());
+            if ok {
+                let at = last.id() * PAGE + from;
+                bytes.lemma_contents();
+                bytes.lemma_holds(spans.tracked_borrow(j), at, part@.len() as int);
+                assert(part@ == span.at(at, part@.len() as int));
+                assert(part@ == bytes.contents().subrange(at, at + part@.len()));
+                assert(ids_of(pages@).last() == last.id());
+                assert forall|x: int| 0 <= x < part@.len() implies #[trigger] part@[x] == 0 by {
+                    assert(part@[x] == bytes.contents()[at + x]);
+                    assert(bytes.contents()[last.id() * PAGE + (from + x)] == 0);
+                }
+            }
+        }
         let mut k = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 k <= part@.len(),
                 forall|x: int| 0 <= x < k ==> #[trigger] part@[x] == 0,
+                ok == blank_left(count as nat, ids_of(pages@), bytes.contents()),
+                ok ==> forall|x: int| 0 <= x < part@.len() ==> #[trigger] part@[x] == 0,
             decreases part@.len() - k,
         ))]
         while k < part.len() {
@@ -1437,7 +1588,7 @@ impl Nodes {
 
     /// The first `count` root pages the header names, taking each page's token from `claims`
     /// into `spans`, empty; `None` when one cannot be taken.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(spans): Tracked<&mut Map<int, Span>>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(spans): Tracked<&mut Map<int, Span>>, Ghost(want): Ghost<Seq<nat>>
         requires
             header.wf(),
             bytes.serves(header.id()),
@@ -1448,6 +1599,10 @@ impl Nodes {
             *old(spans) == Map::<int, Span>::empty(),
         ensures
             final(claims).grew(old(claims)),
+            r matches Some(roots) ==> took_only(*final(claims), *old(claims), roots@),
+            want.len() == count && untaken(*old(claims), want, 0)
+                && (forall|i: int| 0 <= i < count ==> #[trigger] header.value(field::NODE_ROOTS + i) == want[i])
+                ==> (r matches Some(roots) && ids_of(roots@) == want),
             r matches Some(roots) ==> {
                 &&& roots@.len() == count
                 &&& held(*final(spans), roots@, header.id())
@@ -1467,6 +1622,13 @@ impl Nodes {
     ) -> Option<Vec<PageId>> {
         let mut roots: Vec<PageId> = Vec::new();
         let mut r: u64 = 0;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost start = *claims;
+            let ghost ok = want.len() == count && untaken(start, want, 0)
+                && (forall|i: int| 0 <= i < count ==> #[trigger] header.value(field::NODE_ROOTS + i) == want[i]);
+            reveal(in_pages);
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 header.wf(),
@@ -1479,18 +1641,49 @@ impl Nodes {
                 roots@.len() == r,
                 held(*spans, roots@, header.id()),
                 named(header, roots@),
+                start == *old(claims),
+                claims.len() == start.len(),
+                ok == (want.len() == count && untaken(start, want, 0)
+                    && (forall|i: int| 0 <= i < count ==> #[trigger] header.value(field::NODE_ROOTS + i) == want[i])),
+                took_only(*claims, start, roots@),
+                ok ==> ids_of(roots@) == want.take(r as int),
+                ok ==> untaken(*claims, want, r as int),
             decreases count - r,
         ))]
         while r < count {
             let id = header.get(bytes, field::NODE_ROOTS + r);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if ok {
+                    lemma_untaken(*claims, want, r as int, r as int, r as int);
+                    assert(id == want[r as int]);
+                }
+            }
             if id > MAX_PAGES {
                 return None;
             }
             let page = PageId::new(id as u32);
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost was = *claims;
+                if ok {
+                    assert(claims.fits((id * PAGE) as int, PAGE as int));
+                }
+            }
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
             let claimed = claims.claim(page.offset(), PAGE);
             if !claimed {
                 return None;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert((id * PAGE) / 16 == id * 256 && (id * PAGE + PAGE) / 16 == id * 256 + 256) by (nonlinear_arith);
+                lemma_took_more(*claims, was, start, roots@, page);
+                if ok {
+                    lemma_untaken_on(*claims, was, want, r as int);
+                    assert(ids_of(roots@.push(page)) =~= ids_of(roots@).push(id as nat));
+                    assert(want.take(r + 1) =~= want.take(r as int).push(want[r as int]));
+                }
             }
             #[cfg(verus_keep_ghost)]
             proof_decl! {
@@ -1519,12 +1712,18 @@ impl Nodes {
             }
             r += 1;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if ok {
+                assert(want.take(count as int) =~= want);
+            }
+        }
         Some(roots)
     }
 
     /// The first `count` pages that the pages `parents` list, `fanout` to a page, taking each
     /// page's token from `claims` into `spans`, empty; `None` when one cannot be taken.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>, Tracked(parent_spans): Tracked<&Map<int, Span>>, Tracked(spans): Tracked<&mut Map<int, Span>>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>, Tracked(parent_spans): Tracked<&Map<int, Span>>, Tracked(spans): Tracked<&mut Map<int, Span>>, Ghost(want): Ghost<Seq<nat>>
         requires
             header.wf(),
             bytes.serves(header.id()),
@@ -1542,6 +1741,9 @@ impl Nodes {
                 &&& held(*final(spans), list@, header.id())
                 &&& lists(*parent_spans, fanout as int, list@)
             },
+            r matches Some(list) ==> took_only(*final(claims), *old(claims), list@),
+            listed(want, ids_of(parents@), fanout as int, bytes.contents()) && want.len() == count && untaken(*old(claims), want, 0)
+                ==> (r matches Some(list) && ids_of(list@) == want),
     ))]
     #[expect(
         clippy::as_conversions,
@@ -1558,6 +1760,12 @@ impl Nodes {
     ) -> Option<Vec<PageId>> {
         let mut list: Vec<PageId> = Vec::new();
         let mut j: u64 = 0;
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost start = *claims;
+            let ghost ok = listed(want, ids_of(parents@), fanout as int, bytes.contents()) && want.len() == count && untaken(start, want, 0);
+            reveal(in_pages);
+        }
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 header.wf(),
@@ -1572,6 +1780,12 @@ impl Nodes {
                 list@.len() == j,
                 held(*spans, list@, header.id()),
                 forall|i: int| 0 <= i < j ==> #[trigger] entry(parent_spans[i / fanout as int], i % fanout as int) == list@[i].id(),
+                start == *old(claims),
+                claims.len() == start.len(),
+                ok == (listed(want, ids_of(parents@), fanout as int, bytes.contents()) && want.len() == count && untaken(start, want, 0)),
+                took_only(*claims, start, list@),
+                ok ==> ids_of(list@) == want.take(j as int),
+                ok ==> untaken(*claims, want, j as int),
             decreases count - j,
         ))]
         while j < count {
@@ -1590,14 +1804,31 @@ impl Nodes {
             let id = bytes.read_u32(parent.offset() + 4 * k);
             let page = PageId::new(id);
             #[cfg(verus_keep_ghost)]
-            proof! {
-                let span = parent_spans[t as int];
+            proof_decl! {
+                let ghost span = parent_spans[t as int];
                 assert(span.at(parent.id() * PAGE + 4 * k, 4) == span.bytes().subrange(4 * k, 4 * k + 4));
+                let ghost was = *claims;
+                if ok {
+                    bytes.lemma_holds(parent_spans.tracked_borrow(t as int), parent.id() * PAGE + 4 * k, 4);
+                    assert(id == want[j as int]);
+                    lemma_untaken(*claims, want, j as int, j as int, j as int);
+                    assert(claims.fits((id * PAGE) as int, PAGE as int));
+                }
             }
             #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
             let claimed = claims.claim(page.offset(), PAGE);
             if !claimed {
                 return None;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert((id * PAGE) / 16 == id * 256 && (id * PAGE + PAGE) / 16 == id * 256 + 256) by (nonlinear_arith);
+                lemma_took_more(*claims, was, start, list@, page);
+                if ok {
+                    lemma_untaken_on(*claims, was, want, j as int);
+                    assert(ids_of(list@.push(page)) =~= ids_of(list@).push(id as nat));
+                    assert(want.take(j + 1) =~= want.take(j as int).push(want[j as int]));
+                }
             }
             #[cfg(verus_keep_ghost)]
             proof_decl! {
@@ -1632,6 +1863,9 @@ impl Nodes {
                 implies #[trigger] entry(parent_spans[t], k) == list@[t * fanout + k].id() by {
                 let i = t * fanout + k;
                 vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(i, fanout as int, t, k);
+            }
+            if ok {
+                assert(want.take(count as int) =~= want);
             }
         }
         Some(list)
