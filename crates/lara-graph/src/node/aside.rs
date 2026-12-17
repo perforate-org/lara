@@ -129,6 +129,13 @@ pub(crate) open spec fn in_token(t: Span, u: int) -> bool {
     t.start() / 16 <= u < (t.start() + t.bytes().len()) / 16
 }
 
+/// Token `t` covers whole units, at least one.
+pub(crate) open spec fn whole_units(t: Span) -> bool {
+    &&& t.start() % 16 == 0
+    &&& t.bytes().len() % 16 == 0
+    &&& t.bytes().len() > 0
+}
+
 /// No two tokens of `kept` share a unit.
 pub(crate) open spec fn apart<K>(kept: Map<K, Span>) -> bool {
     forall|a: K, b: K, u: int| #![trigger in_token(kept[a], u), in_token(kept[b], u)]

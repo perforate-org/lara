@@ -40,6 +40,8 @@ pub use visit::visited;
 #[cfg(verus_keep_ghost)]
 pub(crate) use visit::{lemma_broke, lemma_broke_within, lemma_none, lemma_push, lemma_skip};
 mod write;
+#[cfg(verus_keep_ghost)]
+mod named;
 
 use crate::node::aside;
 use crate::store::Store;
