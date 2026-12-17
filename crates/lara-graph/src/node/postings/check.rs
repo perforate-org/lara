@@ -14,7 +14,9 @@ use super::{
 };
 use crate::node::aside;
 #[cfg(verus_keep_ghost)]
-use crate::node::aside::bit_in;
+use crate::node::aside::{
+    apart, bit_in, free_of, free_token, in_token, lemma_take, lemma_took_bytes, took_within, within,
+};
 #[cfg(verus_keep_ghost)]
 use crate::node::label::rising;
 #[cfg(verus_keep_ghost)]
@@ -25,7 +27,9 @@ use crate::store::le::{u16_of, window};
 use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, Store};
 #[cfg(verus_keep_ghost)]
-use crate::store::{Span, lemma_narrowed, lemma_narrowed_same, narrowed, size_of};
+use crate::store::{
+    Span, agrees, bytes_of, lemma_narrowed, lemma_narrowed_same, narrowed, size_of,
+};
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
 #[cfg(verus_keep_ghost)]
@@ -170,7 +174,168 @@ proof fn lemma_list_held(e: u64, bytes: Seq<u8>)
     assert(held_set(e, bytes) =~= marked_below(|y: int| held(e, bytes, y), CHUNK as int));
 }
 
+/// The tokens of postings' pages, but their root's slot in page 0, under `(0, key)`, and of their
+/// lists and bitmaps under `(1, key)`.
+pub(crate) closed spec fn joined(pages: Map<int, Span>, lists: Map<int, Span>) -> Map<(int, int), Span> {
+    Map::new(
+        pages.dom().remove(-2).map(|k: int| (0int, k)).union(lists.dom().map(|k: int| (1int, k))),
+        |k: (int, int)| if k.0 == 0 { pages[k.1] } else { lists[k.1] },
+    )
+}
+
+/// What [`joined`] holds: each page's token but the slot's, and each list's.
+pub(crate) proof fn lemma_joined(pages: Map<int, Span>, lists: Map<int, Span>)
+    ensures
+        forall|k: (int, int)| #[trigger] joined(pages, lists).contains_key(k)
+            <==> (k.0 == 0 && k.1 != -2 && pages.contains_key(k.1)) || (k.0 == 1 && lists.contains_key(k.1)),
+        forall|k: int| k != -2 && pages.contains_key(k) ==> #[trigger] joined(pages, lists)[(0int, k)] == pages[k],
+        forall|k: int| lists.contains_key(k) ==> #[trigger] joined(pages, lists)[(1int, k)] == lists[k],
+{
+    broadcast use Set::lemma_map_contains;
+    let (f, g) = (|k: int| (0int, k), |k: int| (1int, k));
+    assert forall|k: (int, int)| #[trigger] joined(pages, lists).contains_key(k)
+        <==> (k.0 == 0 && k.1 != -2 && pages.contains_key(k.1)) || (k.0 == 1 && lists.contains_key(k.1)) by {
+        if k.0 == 0 && k.1 != -2 && pages.contains_key(k.1) {
+            assert(pages.dom().remove(-2).contains(k.1) && k == f(k.1));
+        }
+        if k.0 == 1 && lists.contains_key(k.1) {
+            assert(lists.dom().contains(k.1) && k == g(k.1));
+        }
+    }
+    assert forall|k: int| k != -2 && pages.contains_key(k) implies #[trigger] joined(pages, lists)[(0int, k)] == pages[k] by {
+        assert(pages.dom().remove(-2).contains(k) && (0int, k) == f(k));
+    }
+    assert forall|k: int| lists.contains_key(k) implies #[trigger] joined(pages, lists)[(1int, k)] == lists[k] by {
+        assert(lists.dom().contains(k) && (1int, k) == g(k));
+    }
+}
+
 impl Postings {
+    /// The tokens the postings hold but their root's slot's, as [`joined`] keys them.
+    pub(crate) closed spec fn held_tokens(&self) -> Map<(int, int), Span> {
+        joined(self.pages@, self.lists@)
+    }
+
+    /// Whether postings checked so far, with marks `marks`, can take what the postings `kept`
+    /// hold: the same root; what they hold is where and what `kept`'s is; `kept`'s tokens share
+    /// no unit, and each not yet taken lies in units untaken holding what memory bytes `contents`
+    /// do; `kept` names, of authority `id`, every page and list it holds, as many as it counts.
+    pub(crate) closed spec fn left_of(&self, kept: &Self, id: Loc, marks: Marks, contents: Seq<u8>) -> bool {
+        &&& self.root == kept.root
+        &&& within(self.pages@, kept.pages@)
+        &&& within(self.lists@, kept.lists@)
+        &&& apart(kept.held_tokens())
+        &&& free_of(kept.held_tokens(), self.held_tokens().dom(), marks, contents)
+        &&& kept.pages_ok(id)
+        &&& forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] kept.list_ok(id, l, c)
+        &&& forall|l: int| 0 <= l < 65536 ==> #[trigger] held_below(kept, l, 0x1_0000_0000).len() == kept.spec_count(l)
+    }
+
+    /// Taking `kept`'s token under `key` into `self`, set aside from bytes `owned` that agree with
+    /// memory bytes `contents` as marks went from `marks.0` to `marks.1`, leaves what is left.
+    proof fn lemma_took(&self, old: &Self, kept: &Self, id: Loc, marks: (Marks, Marks), contents: Seq<u8>, owned: Map<nat, u8>, key: (int, int))
+        requires
+            old.left_of(kept, id, marks.0, contents),
+            self.root == old.root,
+            key.0 == 0 || key.0 == 1,
+            key.0 == 0 ==> key.1 != -2 && !old.pages@.contains_key(key.1) && self.lists == old.lists
+                && self.pages@ == old.pages@.insert(key.1, self.pages@[key.1]),
+            key.0 == 1 ==> !old.lists@.contains_key(key.1) && self.pages == old.pages
+                && self.lists@ == old.lists@.insert(key.1, self.lists@[key.1]),
+            kept.held_tokens().contains_key(key),
+            kept.held_tokens()[key].id() == id,
+            self.held_tokens()[key].id() == id,
+            self.held_tokens()[key].start() == kept.held_tokens()[key].start(),
+            self.held_tokens()[key].bytes() == bytes_of(owned, kept.held_tokens()[key].start(), kept.held_tokens()[key].bytes().len()),
+            kept.held_tokens()[key].bytes().len() > 0,
+            agrees(owned, contents),
+            crate::store::owned(owned, kept.held_tokens()[key].start() as int, kept.held_tokens()[key].bytes().len() as int),
+            marks.1.len() == marks.0.len(),
+            forall|u: int| 0 <= u < marks.0.len() / 16 ==> #[trigger] marks.1.taken(u)
+                == (marks.0.taken(u) || in_token(kept.held_tokens()[key], u)),
+        ensures
+            self.left_of(kept, id, marks.1, contents),
+            took_within(marks.0, marks.1, kept.held_tokens()),
+    {
+        lemma_joined(self.pages@, self.lists@);
+        lemma_joined(old.pages@, old.lists@);
+        lemma_joined(kept.pages@, kept.lists@);
+        let t = kept.held_tokens()[key];
+        assert(self.held_tokens().dom() =~= old.held_tokens().dom().insert(key));
+        lemma_took_bytes(owned, contents, t.start(), t.bytes().len());
+        assert(!old.held_tokens().dom().contains(key));
+        assert(free_token(t, marks.0, contents));
+        lemma_take(kept.held_tokens(), old.held_tokens().dom(), marks.0, marks.1, contents, key);
+        if key.0 == 0 {
+            assert forall|k: int| #[trigger] self.pages@.contains_key(k) implies {
+                &&& kept.pages@.contains_key(k)
+                &&& self.pages@[k].id() == kept.pages@[k].id()
+                &&& self.pages@[k].start() == kept.pages@[k].start()
+                &&& self.pages@[k].bytes() == kept.pages@[k].bytes()
+            } by {
+                if k != key.1 {
+                    assert(old.pages@.contains_key(k));
+                }
+            }
+        } else {
+            assert forall|k: int| #[trigger] self.lists@.contains_key(k) implies {
+                &&& kept.lists@.contains_key(k)
+                &&& self.lists@[k].id() == kept.lists@[k].id()
+                &&& self.lists@[k].start() == kept.lists@[k].start()
+                &&& self.lists@[k].bytes() == kept.lists@[k].bytes()
+            } by {
+                if k != key.1 {
+                    assert(old.lists@.contains_key(k));
+                }
+            }
+        }
+    }
+}
+
+impl Postings {
+    /// Postings of `kept`'s root whose pages, where held, are where and what `kept`'s are, read
+    /// what `kept` does: the same directories, cells, tables and entries.
+    proof fn lemma_read_alike(&self, kept: &Self, id: Loc)
+        requires
+            self.root == kept.root,
+            within(self.pages@, kept.pages@),
+            self.pages_ok(id),
+        ensures
+            forall|d: int| 0 <= d < 1024 ==> #[trigger] self.dir_id(d) == kept.dir_id(d),
+            forall|l: int, k: int| 0 <= l < 65536 ==> #[trigger] self.cell(l, k) == kept.cell(l, k),
+            forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 256 ==> #[trigger] self.table_id(l, t) == kept.table_id(l, t),
+            forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 ==> #[trigger] self.entry(l, c) == kept.entry(l, c),
+    {
+        if self.root != 0 {
+            assert(self.pages@.contains_key(-1));
+            assert(self.root_bytes() == kept.root_bytes());
+        }
+        assert forall|l: int, k: int| 0 <= l < 65536 implies #[trigger] self.cell(l, k) == kept.cell(l, k) by {
+            let d = l / CELLS as int;
+            assert(self.dir_id(d) == kept.dir_id(d));
+            if self.dir_id(d) != 0 {
+                assert(self.dir_ok(id, d));
+                assert(self.pages@.contains_key(d));
+            }
+        }
+        assert forall|l: int, t: int| 0 <= l < 65536 && 0 <= t < 256 implies #[trigger] self.table_id(l, t) == kept.table_id(l, t) by {
+            assert(self.cell(l, 1 + t) == kept.cell(l, 1 + t));
+            assert(self.cell(l, INDEX as int) == kept.cell(l, INDEX as int));
+            if t >= DIRECT && self.cell(l, INDEX as int) != 0 {
+                assert(self.index_ok(id, l));
+                assert(self.pages@.contains_key(index_key(l)));
+            }
+        }
+        assert forall|l: int, c: int| 0 <= l < 65536 && 0 <= c < 131072 implies #[trigger] self.entry(l, c) == kept.entry(l, c) by {
+            let t = c / ENTRIES as int;
+            assert(self.table_id(l, t) == kept.table_id(l, t));
+            if self.table_id(l, t) != 0 {
+                assert(self.table_ok(id, l, t));
+                assert(self.pages@.contains_key(table_key(l, t)));
+            }
+        }
+    }
+
     /// Label `l`'s chunk `c` holds, of the nodes in it, what its list or bitmap does.
     proof fn lemma_chunk_held(&self, l: int, c: int)
         requires
