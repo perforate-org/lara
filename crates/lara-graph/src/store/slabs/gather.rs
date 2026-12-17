@@ -119,6 +119,7 @@ proof fn lemma_covered_at(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, id:
     ensures
         0 <= i < lists[c].len(),
         reach_at(free, lists, c, i).contains((16 * u) as nat),
+        16 * u >= PAGE,
 {
     lemma_page_divides(c);
     reveal(covered);
@@ -140,6 +141,7 @@ proof fn lemma_rest_at(carved: Map<int, Span>, bumps: Seq<u64>, id: Loc, c: int,
     ensures
         carved.contains_key(c),
         reach(carved, c).contains((16 * u) as nat),
+        16 * u >= PAGE,
 {
     lemma_page_divides(c);
     let b = bumps[c] as int;
@@ -190,11 +192,13 @@ proof fn lemma_region_at(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carv
         in_class(free, lists, carved, c, (16 * u) as nat),
         three.dom().contains((16 * u) as nat),
         !one.dom().contains((16 * u) as nat),
+        16 * u >= PAGE,
 {
     let a = (16 * u) as nat;
     if covered(lists[c], c, u) {
         let i = lemma_covered_at(free, lists, id, c, u);
         assert(one.dom().disjoint(reach_at(free, lists, c, i)));
+        assert(two.dom().contains(a));
     } else {
         lemma_rest_at(carved, bumps, id, c, u);
         assert(two.dom().disjoint(reach(carved, c)));
@@ -377,6 +381,170 @@ proof fn lemma_class_lies(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, car
     lemma_free_apart(free, lists, carved, id, one, two, three, c);
     lemma_free_few(list, size_of(c), contents.len());
     reveal(lies);
+}
+
+/// Class `c`'s free list and carved page are as [`left`] needs them in any memory of whole pages
+/// holding what `three` does, for claims that took nothing past page 0.
+#[verifier::spinoff_prover]
+proof fn lemma_class_left(free: Map<(int, u64), Span>, lists: Seq<Seq<u64>>, carved: Map<int, Span>, bumps: Seq<u64>, id: Loc, header: &Header, one: Map<nat, u8>, two: Map<nat, u8>, three: Map<nat, u8>, c: int, contents: Seq<u8>, claims: Claims)
+    requires
+        0 <= c < SLAB_CLASSES,
+        free_held(free, lists, id),
+        carved_held(carved, bumps, id),
+        gathered(free, lists, carved, one, two, three),
+        header.value(field::SLAB_HEADS + c) == (if lists[c].len() > 0 { lists[c][0] } else { 0 }),
+        header.value(field::SLAB_BUMPS + c) == bumps[c],
+        PAGE <= contents.len(),
+        contents.len() % (PAGE as nat) == 0,
+        agrees(three, contents),
+        claims.len() == contents.len(),
+        forall|u: int| 0 <= u < claims.len() / 16 && #[trigger] claims.taken(u) ==> u < 256,
+    ensures
+        super::check::class_left(lists[c], bumps[c], c, header, contents, claims),
+{
+    lemma_class_lies(free, lists, carved, id, one, two, three, c, contents);
+    if bumps[c] != 0 {
+        assert(carved.contains_key(c));
+        assert forall|a: nat| reach(carved, c).contains(a) implies #[trigger] three.dom().contains(a) by {}
+        lemma_carve(carved, bumps, id, c, three, contents);
+    }
+    assert forall|u: int| (covered(lists[c], c, u) || rest_of(bumps[c], u)) implies !#[trigger] claims.taken(u) by {
+        lemma_region_at(free, lists, carved, bumps, id, one, two, three, c, u);
+        assert(three.dom().contains((16 * u) as nat));
+        assert(16 * u < contents.len());
+        assert(256 <= u < claims.len() / 16) by (nonlinear_arith)
+            requires 16 * u < claims.len(), 16 * u >= 4096, claims.len() % 4096 == 0;
+    }
+    assert forall|u: int| !(#[trigger] covered(lists[c], c, u) && rest_of(bumps[c], u)) by {
+        if covered(lists[c], c, u) && rest_of(bumps[c], u) {
+            lemma_covered_apart(free, lists, carved, bumps, id, one, two, three, c, u);
+        }
+    }
+}
+
+impl Slabs {
+    /// Gives every token the slabs hold to `into`, which held none of their bytes: the free
+    /// extents, the pages being carved and the pages' front bytes. Any memory of whole pages
+    /// holding what `into` then holds holds the slabs as their model says, for claims that took
+    /// nothing past page 0.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn gather(tracked self, header: &Header, tracked into: &mut GhostSubmap<nat, u8>)
+        requires
+            self.wf(header),
+            old(into).id() == header.id(),
+        ensures
+            final(into).id() == old(into).id(),
+            forall|a: nat| #[trigger] old(into)@.dom().contains(a)
+                ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
+            forall|u: int| #[trigger] unit(self.model(), u)
+                ==> final(into)@.dom().contains((16 * u) as nat) && !old(into)@.dom().contains((16 * u) as nat),
+            forall|contents: Seq<u8>, claims: Claims| PAGE <= contents.len() && contents.len() % (PAGE as nat) == 0
+                && agrees(final(into)@, contents) && claims.len() == contents.len()
+                && (forall|u: int| 0 <= u < claims.len() / 16 && #[trigger] claims.taken(u) ==> u < 256)
+                ==> #[trigger] left(self.model(), header, contents, claims),
+    {
+        let ghost (lists, bumps, free, carved, id) = (self.lists@, self.bumps@, self.free@, self.carved@, header.id());
+        let ghost fl = self.fronts.lists();
+        let ghost model = self.model();
+        assert(self.laid(header));
+        assert forall|c: int| 0 <= c < SLAB_CLASSES implies {
+            &&& (#[trigger] lists[c]).no_duplicates()
+            &&& header.value(field::SLAB_HEADS + c) == (if lists[c].len() > 0 { lists[c][0] } else { 0 })
+            &&& header.value(field::SLAB_BUMPS + c) == bumps[c]
+            &&& (bumps[c] == 0 <==> !carved.contains_key(c))
+        } by {
+            assert(self.class_wf(header, c));
+        }
+        assert forall|c: int, i: int| #![trigger lists[c][i]] 0 <= c < SLAB_CLASSES && 0 <= i < lists[c].len() implies {
+            let o = lists[c][i];
+            let t = free[(c, o)];
+            &&& free.contains_key((c, o))
+            &&& t.id() == id
+            &&& o >= PAGE
+            &&& o % 16 == 0
+            &&& t.start() == o
+            &&& t.bytes().len() == size_of(c)
+            &&& link(t) == next_of(lists[c], i)
+            &&& i > 0 ==> back(t) == lists[c][i - 1]
+        } by {
+            assert(self.class_wf(header, c));
+            assert(self.entry_wf(id, c, lists[c], i));
+            reveal(backs);
+        }
+        assert(free_held(free, lists, id));
+        assert forall|c: int| 0 <= c < SLAB_CLASSES && #[trigger] carved.contains_key(c) implies {
+            let rest = carved[c];
+            &&& rest.id() == id
+            &&& rest.start() == bumps[c]
+            &&& rest.bytes().len() > 0
+            &&& rest.bytes().len() % size_of(c) == 0
+            &&& rest.bytes().len() <= PAGE
+            &&& rest.end() % (PAGE as nat) == 0
+            &&& bumps[c] >= PAGE
+        } by {
+            assert(self.class_wf(header, c));
+        }
+        assert(bumps.len() == SLAB_CLASSES);
+        assert forall|c: int| 0 <= c < SLAB_CLASSES implies (bumps[c] == 0 <==> !#[trigger] carved.contains_key(c)) by {
+            assert(self.class_wf(header, c));
+        }
+        assert(carved_held(carved, bumps, id));
+        let ghost first = into@;
+        let tracked Slabs { free: fm, carved: cm, fronts, .. } = self;
+        fronts.gather(header, into);
+        let ghost one = into@;
+        let tracked fm = fm.get();
+        gather_lists(fm, lists, SLAB_CLASSES as int, into);
+        let ghost two = into@;
+        let tracked cm = cm.get();
+        gather_some(cm, SLAB_CLASSES as int, into);
+        let ghost three = into@;
+        assert(gathered(free, lists, carved, one, two, three));
+        assert forall|u: int| #[trigger] unit(model, u)
+            implies three.dom().contains((16 * u) as nat) && !first.dom().contains((16 * u) as nat) by {
+            let a = (16 * u) as nat;
+            if exists|c: int| 0 <= c < SLAB_CLASSES && #[trigger] region(lists, bumps, c, u) {
+                let c = choose|c: int| 0 <= c < SLAB_CLASSES && #[trigger] region(lists, bumps, c, u);
+                lemma_region_at(free, lists, carved, bumps, id, one, two, three, c, u);
+                if first.dom().contains(a) {
+                    assert(one.dom().contains(a));
+                }
+            } else {
+                assert(model.2 == fl);
+                let d = choose|d: int| 0 <= d < SLAB_CLASSES && #[trigger] fronts::covered(model.2[d], d, u);
+                assert(one.dom().contains(a));
+                assert(two.dom().contains(a));
+            }
+        }
+        assert forall|contents: Seq<u8>, claims: Claims| PAGE <= contents.len() && contents.len() % (PAGE as nat) == 0
+            && agrees(three, contents) && claims.len() == contents.len()
+            && (forall|u: int| 0 <= u < claims.len() / 16 && #[trigger] claims.taken(u) ==> u < 256)
+            implies #[trigger] left(model, header, contents, claims) by {
+            assert forall|c: int| 0 <= c < SLAB_CLASSES implies super::check::class_left(#[trigger] lists[c], bumps[c], c, header, contents, claims) by {
+                lemma_class_left(free, lists, carved, bumps, id, header, one, two, three, c, contents, claims);
+            }
+            assert forall|c: int, d: int, u: int| #![trigger region(lists, bumps, c, u), region(lists, bumps, d, u)]
+                0 <= c < d < SLAB_CLASSES implies !(region(lists, bumps, c, u) && region(lists, bumps, d, u)) by {
+                if region(lists, bumps, c, u) && region(lists, bumps, d, u) {
+                    lemma_region_at(free, lists, carved, bumps, id, one, two, three, c, u);
+                    lemma_region_at(free, lists, carved, bumps, id, one, two, three, d, u);
+                    lemma_in_class_apart(free, lists, carved, one, two, three, c, d, (16 * u) as nat);
+                }
+            }
+            assert forall|a: nat| #[trigger] one.dom().contains(a) implies a < contents.len() && contents[a as int] == one[a] by {
+                assert(two.dom().contains(a));
+                assert(three.dom().contains(a));
+            }
+            assert(agrees(one, contents));
+            assert(fronts::left(fl, header, contents, claims));
+            assert forall|c: int, d: int, u: int| #![trigger region(lists, bumps, c, u), fronts::covered(fl[d], d, u)]
+                0 <= c < SLAB_CLASSES && 0 <= d < SLAB_CLASSES implies !(region(lists, bumps, c, u) && fronts::covered(fl[d], d, u)) by {
+                if region(lists, bumps, c, u) && fronts::covered(fl[d], d, u) {
+                    lemma_region_at(free, lists, carved, bumps, id, one, two, three, c, u);
+                }
+            }
+        }
+    }
 }
 
 } // verus!
