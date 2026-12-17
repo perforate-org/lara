@@ -20,7 +20,7 @@ use crate::store::memory::Memory;
 use crate::store::{GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, Marks, PAGE, PageId, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
-    Span, agrees, is_area, lemma_narrowed, lemma_narrowed_same, lemma_written_inside,
+    Span, agrees, is_area, lemma_narrowed, reach, lemma_narrowed_same, lemma_written_inside,
     lemma_written_outside, narrowed, written,
 };
 use alloc::vec;
@@ -438,6 +438,49 @@ impl Labels {
     /// The tokens of the table's pages, and at -1 that of the graph's area.
     pub(crate) closed spec fn tokens(&self) -> Map<int, Span> {
         self.spans@.insert(-1, self.area@)
+    }
+
+    /// The table is left to read back in `marks` when every byte of its pages is free there and
+    /// no two pages share one.
+    pub(crate) proof fn lemma_table_left(&self, id: Loc, marks: Marks)
+        requires
+            self.wf(),
+            self.at(id),
+            forall|k: int, a: nat| self.tokens().contains_key(k) && self.tokens()[k].id() == id && k != -1
+                && #[trigger] reach(self.tokens(), k).contains(a) ==> marks.free_at(a as int),
+            forall|j: int, k: int| self.tokens().contains_key(j) && self.tokens().contains_key(k) && j != k
+                && self.tokens()[j].id() == id && self.tokens()[k].id() == id
+                ==> #[trigger] reach(self.tokens(), j).disjoint(#[trigger] reach(self.tokens(), k)),
+        ensures
+            table_left(self.tokens()[-1].bytes(), marks),
+    {
+        let area = self.area@.bytes();
+        assert forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] listed(area, k) != 0
+            implies marks.fits(listed(area, k) * PAGE, PAGE as int) by {
+            assert(listed(area, k) == self.pages@[k]);
+            assert(self.page_ok(k));
+            let p = self.pages@[k] as int;
+            assert(self.tokens()[k] == self.spans@[k]);
+            assert forall|a: int| p * PAGE <= a < p * PAGE + PAGE implies #[trigger] marks.free_at(a) by {
+                assert(reach(self.tokens(), k).contains(a as nat));
+            }
+            marks.lemma_fits(p * PAGE, PAGE as int);
+        }
+        assert forall|j: int, k: int| 0 <= j < TABLE_PAGES && 0 <= k < TABLE_PAGES && j != k && #[trigger] listed(area, j) != 0
+            implies listed(area, j) != #[trigger] listed(area, k) by {
+            assert(listed(area, j) == self.pages@[j]);
+            assert(listed(area, k) == self.pages@[k]);
+            if self.pages@[j] == self.pages@[k] {
+                assert(self.page_ok(j) && self.page_ok(k));
+                assert(self.tokens()[j] == self.spans@[j]);
+                assert(self.tokens()[k] == self.spans@[k]);
+                assert(self.tokens().contains_key(j) && self.tokens().contains_key(k));
+                assert(self.tokens()[j].id() == id && self.tokens()[k].id() == id);
+                assert(reach(self.tokens(), j).disjoint(reach(self.tokens(), k)));
+                assert(reach(self.tokens(), j).contains((self.pages@[j] * PAGE) as nat));
+                assert(reach(self.tokens(), k).contains((self.pages@[j] * PAGE) as nat));
+            }
+        }
     }
 
     /// The graph's area still holds the table once one of the header's labels is written to both.

@@ -565,6 +565,7 @@ impl<M: Memory> Store<M> {
                 &&& forall|a: nat| #[trigger] store.owned().dom().contains(a)
                     <==> (a < marks.len() && !marks.taken(a as int / 16))
                 &&& is_rest(area@, store.id())
+                &&& area@.bytes() == view(&memory).subrange(GRAPH_ROOTS as int, PAGE as int)
                 &&& agrees(store.owned(), view(&memory))
                 &&& marks.len() == view(&memory).len()
             },
@@ -600,6 +601,8 @@ impl<M: Memory> Store<M> {
                 let tracked (fields, tail) = span::take(&mut head).split(GRAPH_ROOTS as nat);
                 head = fields;
                 rest = tail;
+                bytes.lemma_holds(&rest, GRAPH_ROOTS as int, (PAGE - GRAPH_ROOTS) as int);
+                assert(rest.at(GRAPH_ROOTS as int, (PAGE - GRAPH_ROOTS) as int) =~= rest.bytes());
             }
         }
         #[expect(
