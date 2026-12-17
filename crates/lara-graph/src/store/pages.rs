@@ -32,7 +32,9 @@ use vstd::prelude::*;
 use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
-use super::span::{Span, lemma_written_inside, take};
+use super::span::{Span, agrees, gather_all, lemma_written_inside, range, reach, take};
+#[cfg(verus_keep_ghost)]
+use vstd::resource::map::GhostSubmap;
 #[cfg(verus_keep_ghost)]
 use vstd::modes::tracked_swap;
 
@@ -378,6 +380,80 @@ impl Pages {
             &&& self.free@[p].start() == p * PAGE
             &&& self.free@[p].bytes().len() == PAGE
             &&& link(self.free@[p]) == next_of(self.list@, i)
+        }
+    }
+
+    /// Gives every token of the allocator to `into`, which held none of their bytes: the free
+    /// pages and those not yet minted. Any memory holding what `into` then holds holds the free
+    /// list as the allocator left it.
+    #[verifier::spinoff_prover]
+    pub(crate) proof fn gather(tracked self, header: &Header, backed: nat, tracked into: &mut GhostSubmap<nat, u8>)
+        requires
+            self.inner_wf(header, backed),
+            old(into).id() == header.id(),
+        ensures
+            final(into).id() == old(into).id(),
+            forall|a: nat| #[trigger] old(into)@.dom().contains(a)
+                ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
+            forall|u: int| 0 <= u < backed / 16 && #[trigger] unit(self.free_list(), header.value(field::MINTED as int) as nat, u)
+                ==> final(into)@.dom().contains((16 * u) as nat) && !old(into)@.dom().contains((16 * u) as nat),
+            forall|contents: Seq<u8>| contents.len() == backed && agrees(final(into)@, contents)
+                ==> #[trigger] lies(self.free_list(), header.value(field::MINTED as int) as nat, contents),
+    {
+        let ghost (list, minted, top) = (self.list@, self.minted as nat, self.backed as nat);
+        let ghost (free, span) = (self.free@, self.fresh@);
+        let ghost first = into@;
+        let tracked Pages { free: map, fresh, .. } = self;
+        let tracked map = map.get();
+        let tracked fresh = fresh.get();
+        assert forall|i: int| 0 <= i < list.len() implies #[trigger] map.contains_key(list[i]) && map[list[i]].id() == into.id() by {
+            assert(list.contains(list[i]));
+        }
+        gather_all(map, list, into);
+        let ghost mid = into@;
+        fresh.gather(into);
+        assert forall|i: int| 0 <= i < list.len() implies #[trigger] reach(free, list[i]) == range((list[i] * PAGE) as nat, PAGE as nat) by {}
+        assert forall|u: int| 0 <= u < backed / 16 && #[trigger] unit(list, minted, u)
+            implies into@.dom().contains((16 * u) as nat) && !first.dom().contains((16 * u) as nat) by {
+            let a = (16 * u) as nat;
+            if u / 256 >= minted {
+                assert(span.start() <= a < span.end()) by (nonlinear_arith)
+                    requires u / 256 >= minted, 0 <= u < backed / 16, span.start() == minted * 4096,
+                        span.end() == top * 4096, backed == top * 4096, a == 16 * u;
+                assert(range(span.start(), span.bytes().len()).contains(a));
+            } else {
+                let i = choose|i: int| 0 <= i < list.len() && list[i] == (u / 256) as u32;
+                assert(list[i] * PAGE <= a < list[i] * PAGE + PAGE) by (nonlinear_arith)
+                    requires list[i] == u / 256, a == 16 * u, u >= 0;
+                assert(reach(free, list[i]).contains(a));
+            }
+        }
+        assert forall|contents: Seq<u8>| contents.len() == backed && agrees(into@, contents)
+            implies #[trigger] lies(list, minted, contents) by {
+            assert forall|i: int| 0 <= i < list.len() implies {
+                let p = #[trigger] list[i];
+                &&& 0 < p < minted
+                &&& u32_of(contents.subrange(p * PAGE, p * PAGE + 4)) == next_of(list, i)
+            } by {
+                let p = list[i];
+                let at = (p * PAGE) as nat;
+                assert(reach(free, p).contains(at));
+                assert(into@.dom().contains(at));
+                if p >= minted {
+                    assert(span.start() <= at < span.end()) by (nonlinear_arith)
+                        requires p >= minted, at == p * 4096, at < backed, span.start() == minted * 4096,
+                            span.end() == top * 4096, backed == top * 4096;
+                    assert(range(span.start(), span.bytes().len()).contains(at));
+                    assert(mid.dom().contains(at));
+                }
+                assert forall|k: int| 0 <= k < 4 implies #[trigger] contents.subrange(p * PAGE, p * PAGE + 4)[k]
+                    == free[p].bytes().take(4)[k] by {
+                    let b = (at + k) as nat;
+                    assert(reach(free, p).contains(b));
+                    assert(into@.dom().contains(b));
+                }
+                assert(contents.subrange(p * PAGE, p * PAGE + 4) =~= free[p].bytes().take(4));
+            }
         }
     }
 

@@ -26,6 +26,11 @@ pub(crate) open spec fn range(start: nat, len: nat) -> Set<nat> {
     Set::<nat>::range(start, start + len)
 }
 
+/// `contents` holds what `map` holds, at every address `map` holds.
+pub(crate) open spec fn agrees(map: Map<nat, u8>, contents: Seq<u8>) -> bool {
+    forall|a: nat| #[trigger] map.dom().contains(a) ==> a < contents.len() && contents[a as int] == map[a]
+}
+
 /// What `map` holds at the `len` addresses from `start`.
 pub(crate) open spec fn bytes_of(map: Map<nat, u8>, start: nat, len: nat) -> Seq<u8> {
     Seq::new(len, |i: int| map[(start + i) as nat])
