@@ -20,8 +20,8 @@ use crate::store::memory::Memory;
 use crate::store::{GRAPH_AREA, LABEL_LIST, LABEL_LIST_LEN, Marks, PAGE, PageId, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
-    Span, agrees, is_area, lemma_narrowed, lemma_narrowed_same, lemma_written_inside,
-    lemma_written_outside, narrowed, written,
+    Span, agrees, is_area, is_gap, lemma_narrowed, lemma_narrowed_same, lemma_written_inside,
+    lemma_written_outside, narrowed, reach, written,
 };
 use alloc::vec;
 use alloc::vec::Vec;
@@ -410,6 +410,8 @@ impl Labels {
         &&& forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.pages@[k] != 0 ==> self.page_ok(k)
         &&& forall|n: int| HEAD <= n < len && self.pages@[page_of(n)] == 0 ==> #[trigger] self.bytes@[n] == 0
         &&& !self.spans@.contains_key(-1)
+        &&& self.spans@.contains_key(-2)
+        &&& is_gap(self.spans@[-2], self.area@.id())
         &&& self.written()
     }
 
@@ -438,6 +440,136 @@ impl Labels {
     /// The tokens of the table's pages, and at -1 that of the graph's area.
     pub(crate) closed spec fn tokens(&self) -> Map<int, Span> {
         self.spans@.insert(-1, self.area@)
+    }
+
+    /// The tokens of the graph's area and of the roots it leaves are the table's.
+    pub(crate) proof fn lemma_page_zero(&self, id: Loc)
+        requires
+            self.wf(),
+            self.at(id),
+        ensures
+            self.tokens().contains_key(-1),
+            is_area(self.tokens()[-1], id),
+            self.tokens().contains_key(-2),
+            is_gap(self.tokens()[-2], id),
+    {
+    }
+
+    /// The table is left to read back in `marks` when every byte of its pages is free there and
+    /// no two pages share one.
+    pub(crate) proof fn lemma_table_left(&self, id: Loc, marks: Marks)
+        requires
+            self.wf(),
+            self.at(id),
+            forall|k: int, a: nat| self.tokens().contains_key(k) && self.tokens()[k].id() == id && k >= 0
+                && #[trigger] reach(self.tokens(), k).contains(a) ==> marks.free_at(a as int),
+            forall|j: int, k: int| self.tokens().contains_key(j) && self.tokens().contains_key(k) && j != k
+                && self.tokens()[j].id() == id && self.tokens()[k].id() == id
+                ==> #[trigger] reach(self.tokens(), j).disjoint(#[trigger] reach(self.tokens(), k)),
+        ensures
+            table_left(self.tokens()[-1].bytes(), marks),
+    {
+        let area = self.area@.bytes();
+        assert forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] listed(area, k) != 0
+            implies marks.fits(listed(area, k) * PAGE, PAGE as int) by {
+            assert(listed(area, k) == self.pages@[k]);
+            assert(self.page_ok(k));
+            let p = self.pages@[k] as int;
+            assert(self.tokens()[k] == self.spans@[k]);
+            assert forall|a: int| p * PAGE <= a < p * PAGE + PAGE implies #[trigger] marks.free_at(a) by {
+                assert(reach(self.tokens(), k).contains(a as nat));
+            }
+            marks.lemma_fits(p * PAGE, PAGE as int);
+        }
+        assert forall|j: int, k: int| 0 <= j < TABLE_PAGES && 0 <= k < TABLE_PAGES && j != k && #[trigger] listed(area, j) != 0
+            implies listed(area, j) != #[trigger] listed(area, k) by {
+            assert(listed(area, j) == self.pages@[j]);
+            assert(listed(area, k) == self.pages@[k]);
+            if self.pages@[j] == self.pages@[k] {
+                assert(self.page_ok(j) && self.page_ok(k));
+                assert(self.tokens()[j] == self.spans@[j]);
+                assert(self.tokens()[k] == self.spans@[k]);
+                assert(self.tokens().contains_key(j) && self.tokens().contains_key(k));
+                assert(self.tokens()[j].id() == id && self.tokens()[k].id() == id);
+                assert(reach(self.tokens(), j).disjoint(reach(self.tokens(), k)));
+                assert(reach(self.tokens(), j).contains((self.pages@[j] * PAGE) as nat));
+                assert(reach(self.tokens(), k).contains((self.pages@[j] * PAGE) as nat));
+            }
+        }
+    }
+
+    /// A table whose pages' tokens hold what memory bytes `contents` do says of each label what
+    /// one read back from `contents` by its area would.
+    pub(crate) proof fn lemma_read_back(&self, id: Loc, contents: Seq<u8>)
+        requires
+            self.wf(),
+            self.at(id),
+            forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] self.tokens().contains_key(k) && self.tokens()[k].id() == id
+                && self.tokens()[k].bytes().len() > 0 ==> self.tokens()[k].end() <= contents.len()
+                && self.tokens()[k].bytes() == contents.subrange(self.tokens()[k].start() as int, self.tokens()[k].end() as int),
+        ensures
+            forall|l: Label| #[trigger] self.entry_of(l) == table_byte(self.tokens()[-1].bytes(), contents, l.number() as int),
+    {
+        let area = self.area@.bytes();
+        let (bytes, pages, spans) = (self.bytes@, self.pages@, self.spans@);
+        assert forall|j: int| 0 <= j < TABLE_PAGES implies #[trigger] pages[j] == listed(area, j) by {}
+        assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] pages[j] != 0
+            implies pages[j] * PAGE + PAGE <= contents.len()
+            && spans[j].bytes() == contents.subrange(pages[j] * PAGE, pages[j] * PAGE + PAGE) by {
+            assert(self.page_ok(j));
+            assert(self.tokens()[j] == spans[j]);
+            assert(self.tokens().contains_key(j));
+        }
+        assert(filled(bytes, pages, spans, TABLE_PAGES as int, area.subrange(0, HEAD as int))) by {
+            assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] pages[j] != 0 implies {
+                &&& start_of(j) + PER_PAGE <= bytes.len()
+                &&& bytes.subrange(start_of(j), start_of(j) + PER_PAGE) == spans[j].bytes()
+            } by {
+                assert(self.page_ok(j));
+            }
+        }
+        assert forall|l: Label| #[trigger] self.entry_of(l) == table_byte(area, contents, l.number() as int) by {
+            lemma_table_byte(bytes, pages, spans, area, contents, l.number() as int);
+        }
+    }
+
+    /// Tables that say the same of every label give each the same width, and both or neither
+    /// say edges of it were added.
+    pub(crate) proof fn lemma_same_entries(&self, other: &Self)
+        requires
+            forall|l: Label| #[trigger] self.entry_of(l) == other.entry_of(l),
+        ensures
+            forall|l: Label| #[trigger] self.width_of(l) == other.width_of(l),
+            forall|l: Label| #[trigger] self.used(l) == other.used(l),
+    {
+        assert forall|l: Label| #[trigger] self.width_of(l) == other.width_of(l) by {
+            assert(self.entry_of(l) == other.entry_of(l));
+        }
+        assert forall|l: Label| #[trigger] self.used(l) == other.used(l) by {
+            assert(self.entry_of(l) == other.entry_of(l));
+        }
+    }
+
+    /// A unit of a page the table's area lists lies in that page's token.
+    pub(crate) proof fn lemma_table_unit(&self, id: Loc, u: int) -> (k: int)
+        requires
+            self.wf(),
+            self.at(id),
+            in_table(self.tokens()[-1].bytes(), TABLE_PAGES as int, u),
+        ensures
+            0 <= k < TABLE_PAGES,
+            self.tokens().contains_key(k),
+            self.tokens()[k].id() == id,
+            self.tokens()[k].start() <= 16 * u,
+            16 * u + 16 <= self.tokens()[k].end(),
+    {
+        let area = self.area@.bytes();
+        let j = choose|j: int| 0 <= j < TABLE_PAGES && #[trigger] listed(area, j) != 0
+            && listed(area, j) * 256 <= u < listed(area, j) * 256 + 256;
+        assert(listed(area, j) == self.pages@[j]);
+        assert(self.page_ok(j));
+        assert(self.tokens()[j] == self.spans@[j]);
+        j
     }
 
     /// The graph's area still holds the table once one of the header's labels is written to both.
@@ -795,11 +927,12 @@ impl Labels {
     /// The table a store opened with nothing saved holds, given the token of its area: each page
     /// the area lists is taken in `marks`, so that it is the graph's apart from all taken before,
     /// and held aside from the bytes the graph owns. None when one is not.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>, Ghost(contents): Ghost<Seq<u8>>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>, Tracked(gap): Tracked<Span>, Ghost(contents): Ghost<Seq<u8>>
         requires
             old(store).wf(),
             old(marks).spares(old(store).owned()),
             is_area(area, old(store).id()),
+            is_gap(gap, old(store).id()),
             agrees(old(store).owned(), contents),
         ensures
             narrowed(final(store), old(store), final(marks), old(marks)),
@@ -913,6 +1046,11 @@ impl Labels {
             }
             k += 1;
         }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost found = spans;
+            spans.tracked_insert(-2, gap);
+        }
         #[cfg(verus_keep_ghost_body)]
         proof_with! {spans: Tracked(spans), area: Tracked(area)}
         let r = Self {
@@ -925,11 +1063,13 @@ impl Labels {
         };
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] r.pages@[j] != 0 implies r.page_ok(j) by {}
+            assert forall|j: int| 0 <= j < TABLE_PAGES && #[trigger] r.pages@[j] != 0 implies r.page_ok(j) by {
+                assert(found.contains_key(j));
+            }
             assert(r.written());
             assert(r.wf());
             assert forall|l: Label| #[trigger] r.entry_of(l) == table_byte(area.bytes(), contents, l.number() as int) by {
-                lemma_table_byte(r.bytes@, pages@, spans, area.bytes(), contents, l.number() as int);
+                lemma_table_byte(r.bytes@, pages@, found, area.bytes(), contents, l.number() as int);
             }
         }
         Some(r)
@@ -1028,10 +1168,11 @@ impl Labels {
     }
 
     /// An empty table, written to a new store.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(area): Tracked<Span>, Tracked(gap): Tracked<Span>
         requires
             old(store).wf(),
             is_area(area, old(store).id()),
+            is_gap(gap, old(store).id()),
         ensures
             area_written(final(store), old(store)),
             r.wf(),
@@ -1046,8 +1187,13 @@ impl Labels {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(&mut area));
         store.write_aside(GRAPH_AREA, &[0u8; HEAD + LIST]);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let tracked mut spans = Map::<int, Span>::tracked_empty();
+            spans.tracked_insert(-2, gap);
+        }
         #[cfg(verus_keep_ghost_body)]
-        proof_with! {spans: Tracked(Map::tracked_empty()), area: Tracked(area)}
+        proof_with! {spans: Tracked(spans), area: Tracked(area)}
         let r = Self {
             bytes: vec![0; HEAD],
             pages: vec![0; TABLE_PAGES],

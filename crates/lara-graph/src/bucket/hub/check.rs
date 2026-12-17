@@ -9,11 +9,15 @@ use super::{Entry, header};
 use crate::bucket::seat::{extent_size, is_extent};
 use crate::bucket::{BODY, DIRECTORY_MAX};
 use crate::edge::Width;
+#[cfg(verus_keep_ghost)]
+pub(in crate::bucket) use crate::store::anew as fresh;
 use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, Store};
 use alloc::vec::Vec;
 
 mod leaves;
+#[cfg(verus_keep_ghost)]
+mod whole;
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -21,13 +25,6 @@ verus! {
 /// Byte `x` is one of those the graph holds for the hub page at `p`.
 pub(in crate::bucket) open spec fn in_page(p: int, x: int) -> bool {
     page_start(p) <= x < page_end(p)
-}
-
-/// The unit of byte `x`, which `before` covers, was free in `before` and is taken in `now`.
-pub(in crate::bucket) open spec fn fresh(before: Marks, now: Marks, x: int) -> bool {
-    &&& 0 <= x < before.len()
-    &&& !before.taken(x / 16)
-    &&& now.taken(x / 16)
 }
 
 /// `pages` are apart, and the units of their bytes were free in `before` and are taken in
@@ -97,6 +94,210 @@ pub(in crate::bucket) open spec fn ranged<M: Memory>(store: &Store<M>, leaves: S
         &&& leaves[j].fence <= x
         &&& j + 1 < leaves.len() ==> x <= leaves[j + 1].fence
     }
+}
+
+/// `now` took of `before` just the units of the `len` bytes at `offset`, if `took`, else none.
+pub(in crate::bucket) open spec fn took_just(before: Marks, now: Marks, offset: int, len: int, took: bool) -> bool {
+    forall|u: int| 0 <= u < before.len() / 16
+        ==> #[trigger] now.taken(u) == (before.taken(u) || (took && offset / 16 <= u < (offset + len) / 16))
+}
+
+/// The bytes of the aligned page at `p` are free in `marks`.
+pub(in crate::bucket) open spec fn page_free(p: int, marks: Marks) -> bool {
+    forall|x: int| p <= x < p + PAGE ==> #[trigger] marks.free_at(x)
+}
+
+/// `pages` are aligned pages, apart.
+pub(in crate::bucket) open spec fn apart(pages: Seq<int>) -> bool {
+    &&& forall|i: int| 0 <= i < pages.len() ==> 0 <= #[trigger] pages[i] && pages[i] % PAGE as int == 0
+    &&& forall|i: int, j: int| 0 <= i < j < pages.len() ==> #[trigger] pages[i] != #[trigger] pages[j]
+}
+
+/// The bytes of `pages` from the `from`-th on are free in `marks`.
+pub(in crate::bucket) open spec fn free_from(pages: Seq<int>, from: int, marks: Marks) -> bool {
+    forall|i: int, x: int| from <= i < pages.len() && #[trigger] in_page(pages[i], x) ==> marks.free_at(x)
+}
+
+/// Every byte whose unit `now` took of `before` is in one of `pages`.
+pub(in crate::bucket) open spec fn only(pages: Seq<int>, before: Marks, now: Marks) -> bool {
+    forall|x: int| #[trigger] fresh(before, now, x) ==> in_pages(pages, x)
+}
+
+/// Taking just the units of the `len` bytes at `offset`, if any, takes just bytes of them.
+pub(in crate::bucket) proof fn lemma_took_bytes(before: Marks, now: Marks, offset: int, len: int, took: bool)
+    requires
+        0 <= offset,
+        offset % 16 == 0,
+        len % 16 == 0,
+        took_just(before, now, offset, len, took),
+    ensures
+        forall|x: int| #[trigger] fresh(before, now, x) ==> took && offset <= x < offset + len,
+{
+    before.lemma_len();
+    assert forall|x: int| #[trigger] fresh(before, now, x) implies took && offset <= x < offset + len by {
+        assert(0 <= x / 16 < before.len() / 16) by (nonlinear_arith)
+            requires 0 <= x < before.len(), before.len() % 16 == 0;
+        assert(took && offset / 16 <= x / 16 < (offset + len) / 16);
+        assert(offset <= x < offset + len) by (nonlinear_arith)
+            requires offset % 16 == 0, len % 16 == 0, offset / 16 <= x / 16 < (offset + len) / 16, 0 <= offset, 0 <= x;
+    }
+}
+
+/// Taking just the units of the aligned page at `p`, if any, takes only it.
+pub(in crate::bucket) proof fn lemma_only_page(before: Marks, now: Marks, p: int, took: bool)
+    requires
+        0 <= p,
+        p % PAGE as int == 0,
+        took_just(before, now, p, PAGE as int, took),
+    ensures
+        only(seq![p], before, now),
+        forall|x: int| #[trigger] fresh(before, now, x) ==> took,
+{
+    lemma_took_bytes(before, now, p, PAGE as int, took);
+    assert forall|x: int| #[trigger] fresh(before, now, x) implies in_pages(seq![p], x) by {
+        assert(seq![p][0] == p);
+    }
+}
+
+/// Where the bytes [`take_top`] takes for the top at `t` start, and how many: its page, the
+/// page its nook is in, or its extent.
+pub(in crate::bucket) open spec fn top_span(t: int) -> (int, int) {
+    if t % PAGE as int == 0 {
+        (t, PAGE as int)
+    } else if t % PAGE as int == BODY {
+        (t - BODY, PAGE as int)
+    } else {
+        (t - t % 16, extent_len(t % 16))
+    }
+}
+
+/// What [`take_top`] needs to take the top at `t`: it is a right directory whose level, room
+/// and page are as a hub's top's, and its bytes are free in `marks`.
+pub(in crate::bucket) open spec fn top_left<M: Memory>(store: &Store<M>, t: int, marks: Marks) -> bool {
+    let (start, len) = top_span(t);
+    &&& 0 <= t
+    &&& directory_ok(store, t)
+    &&& level_of(word_of(store, t)) <= 2
+    &&& t % PAGE as int != 0 ==> level_of(word_of(store, t)) == 0
+    &&& in_extent(t) ==> dir_max(t) < DIRECTORY_MAX
+    &&& t % PAGE as int == BODY ==> store.owns(t - BODY, PAGE as int) && t - BODY + PAGE <= u64::MAX
+    &&& forall|x: int| start <= x < start + len ==> #[trigger] marks.free_at(x)
+}
+
+/// Taking only `a` then only `b` takes only `a + b`.
+pub(in crate::bucket) proof fn lemma_only_join(a: Seq<int>, b: Seq<int>, before: Marks, mid: Marks, now: Marks)
+    requires
+        only(a, before, mid),
+        only(b, mid, now),
+        after(mid, before),
+        after(now, mid),
+    ensures
+        only(a + b, before, now),
+{
+    before.lemma_len();
+    assert forall|x: int| #[trigger] fresh(before, now, x) implies in_pages(a + b, x) by {
+        assert(0 <= x / 16 < before.len() / 16) by (nonlinear_arith)
+            requires 0 <= x < before.len(), before.len() % 16 == 0;
+        if mid.taken(x / 16) {
+            assert(fresh(before, mid, x));
+            let i = choose|i: int| 0 <= i < a.len() && page_start(#[trigger] a[i]) <= x < page_end(a[i]);
+            assert((a + b)[i] == a[i]);
+        } else {
+            assert(fresh(mid, now, x));
+            let i = choose|i: int| 0 <= i < b.len() && page_start(#[trigger] b[i]) <= x < page_end(b[i]);
+            assert((a + b)[a.len() + i] == b[i]);
+        }
+    }
+}
+
+/// Pages apart, free from the `s`-th on, stay free from the `k`-th on (and the `s`-th) after
+/// only the first `k` were taken.
+pub(in crate::bucket) proof fn lemma_still_free(pages: Seq<int>, s: int, k: int, before: Marks, now: Marks)
+    requires
+        apart(pages),
+        0 <= s,
+        0 <= k <= pages.len(),
+        free_from(pages, s, before),
+        only(pages.take(k), before, now),
+        after(now, before),
+    ensures
+        free_from(pages, if k < s { s } else { k }, now),
+{
+    let from = if k < s { s } else { k };
+    assert forall|i: int, x: int| from <= i < pages.len() && #[trigger] in_page(pages[i], x) implies now.free_at(x) by {
+        assert(before.free_at(x));
+        if now.taken(x / 16) {
+            assert(fresh(before, now, x));
+            let ps = pages.take(k);
+            let j = choose|j: int| 0 <= j < ps.len() && page_start(#[trigger] ps[j]) <= x < page_end(ps[j]);
+            assert(ps[j] == pages[j]);
+            lemma_page_apart(pages[j], pages[i], x);
+        }
+    }
+}
+
+/// The page `k`-th of pages apart, free from the `k`-th on, is free.
+pub(in crate::bucket) proof fn lemma_free_page(pages: Seq<int>, k: int, marks: Marks)
+    requires
+        apart(pages),
+        0 <= k < pages.len(),
+        free_from(pages, k, marks),
+    ensures
+        page_free(pages[k], marks),
+{
+    assert forall|x: int| pages[k] <= x < pages[k] + PAGE implies #[trigger] marks.free_at(x) by {
+        assert(in_page(pages[k], x));
+    }
+}
+
+/// Pages that run as `part` from the `lo`-th of pages apart, free from `s` past there on, are
+/// apart and free from the `s`-th on.
+pub(in crate::bucket) proof fn lemma_part(pages: Seq<int>, lo: int, s: int, part: Seq<int>, marks: Marks)
+    requires
+        apart(pages),
+        0 <= lo,
+        0 <= s,
+        lo + part.len() <= pages.len(),
+        free_from(pages, lo + s, marks),
+        forall|j: int| 0 <= j < part.len() ==> #[trigger] part[j] == pages[lo + j],
+    ensures
+        apart(part),
+        free_from(part, s, marks),
+{
+    assert forall|i: int, j: int| 0 <= i < j < part.len() implies #[trigger] part[i] != #[trigger] part[j] by {
+        assert(pages[lo + i] != pages[lo + j]);
+    }
+    assert forall|i: int, x: int| s <= i < part.len() && #[trigger] in_page(part[i], x) implies marks.free_at(x) by {
+        assert(in_page(pages[lo + i], x));
+    }
+}
+
+/// The pages of the hub under `top` below its top and above its leaves: none under a lone
+/// directory, else its roots and directories.
+pub(in crate::bucket) open spec fn mids<M: Memory>(store: &Store<M>, top: int) -> Seq<int> {
+    (heads(store, top) + dirs(store, top)).skip(1)
+}
+
+/// The roots of the hub under `top` send each target to the right directory, and its roots and
+/// directories are pages of the graph's at their levels.
+pub(in crate::bucket) open spec fn dirs_fine<M: Memory>(store: &Store<M>, top: int) -> bool {
+    &&& level_of(word_of(store, top)) >= 1 ==> root_fine(store, top, true)
+    &&& level_of(word_of(store, top)) == 1 ==> (forall|k: int| 0 <= k < listed(store, top).len()
+        ==> lists_at(store, #[trigger] listed(store, top)[k], 0))
+    &&& level_of(word_of(store, top)) == 2 ==> {
+        &&& forall|k: int| 0 <= k < listed(store, top).len() ==> lists_at(store, #[trigger] listed(store, top)[k], 1)
+        &&& forall|u: int| 0 <= u < listed(store, top).len() ==> root_fine(store, #[trigger] listed(store, top)[u], u == 0)
+        &&& forall|k: int| 0 <= k < groups(store, top).flatten().len()
+            ==> lists_at(store, #[trigger] groups(store, top).flatten()[k], 0)
+    }
+}
+
+/// What [`take_dirs`] needs to take the directories under `top`: they are [`dirs_fine`], apart
+/// and free in `marks`.
+pub(in crate::bucket) open spec fn dirs_left<M: Memory>(store: &Store<M>, top: int, marks: Marks) -> bool {
+    &&& apart(mids(store, top))
+    &&& free_from(mids(store, top), 0, marks)
+    &&& dirs_fine(store, top)
 }
 
 /// Bytes `offset` up to `offset + len` lie in units `offset / 16` up to `(offset + len) / 16`.
@@ -209,6 +410,10 @@ pub(in crate::bucket) proof fn lemma_entries<M: Memory>(store: &Store<M>, d: int
             &&& offset % 16 == 0
             &&& forall|x: int| offset <= x < offset + len ==> #[trigger] fresh(*old(marks), *final(marks), x)
         },
+        took_just(*old(marks), *final(marks), offset as int, len as int, r),
+        store.owns(offset as int, len as int) && offset % 16 == 0 && len % 16 == 0
+            && (forall|x: int| offset <= x < offset + len ==> #[trigger] old(marks).free_at(x))
+            ==> r,
 ))]
 #[cfg_attr(
     not(verus_keep_ghost),
@@ -218,6 +423,11 @@ fn take<M: Memory>(store: &Store<M>, marks: &mut Marks, offset: u64, len: u64) -
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost before = *marks;
+        if store.owns(offset as int, len as int) && offset % 16 == 0 && len % 16 == 0
+            && (forall|x: int| offset <= x < offset + len ==> #[trigger] before.free_at(x)) {
+            store.lemma_bounded(offset as int, len as int);
+            before.lemma_fits(offset as int, len as int);
+        }
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(store.owned()));
@@ -257,6 +467,8 @@ fn take<M: Memory>(store: &Store<M>, marks: &mut Marks, offset: u64, len: u64) -
             &&& kept(pages.push(p as int), before, *final(marks))
             &&& forall|x: int| p <= x < p + PAGE ==> #[trigger] fresh(*old(marks), *final(marks), x)
         },
+        only(seq![p as int], *old(marks), *final(marks)),
+        page_ok(store, p as int) && page_free(p as int, *old(marks)) ==> r,
 ))]
 #[expect(
     clippy::manual_is_multiple_of,
@@ -273,6 +485,7 @@ fn take_page<M: Memory>(store: &Store<M>, marks: &mut Marks, p: u64) -> bool {
     let r = take(store, marks, p, PAGE);
     #[cfg(verus_keep_ghost)]
     proof! {
+        lemma_only_page(mid, *marks, p as int, r);
         lemma_kept_grew(pages, before, mid, *marks);
         if r {
             lemma_not_extent(p as int);
@@ -308,6 +521,8 @@ fn take_page<M: Memory>(store: &Store<M>, marks: &mut Marks, p: u64) -> bool {
             &&& n == count_of(word_of(store, d as int))
             &&& 1 <= n <= DIRECTORY_MAX
         },
+        only(seq![d as int], *old(marks), *final(marks)),
+        lists_at(store, d as int, level) && page_free(d as int, *old(marks)) ==> r is Some,
 ))]
 fn take_dir<M: Memory>(store: &Store<M>, marks: &mut Marks, d: u64, level: u8) -> Option<u32> {
     #[cfg(verus_keep_ghost)]
@@ -315,6 +530,11 @@ fn take_dir<M: Memory>(store: &Store<M>, marks: &mut Marks, d: u64, level: u8) -
     let taken = take_page(store, marks, d);
     if !taken {
         return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_not_extent(d as int);
+        assert(dir_max(d as int) == DIRECTORY_MAX);
     }
     let (n, at) = header(store, d);
     if at != level || n == 0 || n > DIRECTORY_MAX {
@@ -356,6 +576,9 @@ fn take_dir<M: Memory>(store: &Store<M>, marks: &mut Marks, d: u64, level: u8) -
             }
             &&& in_extent(top as int) ==> dir_max(top as int) < DIRECTORY_MAX && level == 0
         },
+        forall|x: int| #[trigger] fresh(*old(marks), *final(marks), x)
+            ==> top_span(top as int).0 <= x < top_span(top as int).0 + top_span(top as int).1,
+        top_left(store, top as int, *old(marks)) ==> r is Some,
 ))]
 #[expect(
     clippy::manual_is_multiple_of,
@@ -376,7 +599,32 @@ fn take_top<M: Memory>(store: &Store<M>, marks: &mut Marks, top: u64) -> Option<
     } else {
         return None;
     };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let t = top as int;
+        assert((start as int, len as int) == top_span(t));
+        assert(start % 16 == 0 && len % 16 == 0) by (nonlinear_arith)
+            requires
+                t % 4096 == 0 ==> start == t && len == 4096,
+                t % 4096 == 4032 ==> start == t - 4032 && len == 4096,
+                t % 4096 != 0 && t % 4096 != 4032 ==> start == t - t % 16
+                    && (len == 2048 || len == 1024 || len == 512 || len == 256 || len == 128);
+        if top_left(store, t, before) {
+            if in_extent(t) {
+                lemma_extent_apart(t);
+            }
+            if top % PAGE == 0 {
+                assert(page_ok(store, t));
+            } else if top % PAGE != BODY {
+                assert(extent_ok(store, t));
+            }
+        }
+    }
     let taken = take(store, marks, start, len);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_took_bytes(before, *marks, start as int, len as int, taken);
+    }
     if !taken {
         return None;
     }
@@ -468,6 +716,11 @@ const fn fence_fits(fence: u32, lead: u32, at: (u32, u32, u32)) -> bool {
             &&& root_fine(store, root as int, at.0 == 0)
             &&& forall|k: int| 0 <= k < listed(store, root as int).len() ==> lists_at(store, #[trigger] listed(store, root as int)[k], at.1)
         },
+        root_fine(store, root as int, at.0 == 0)
+            && apart(listed(store, root as int))
+            && free_from(listed(store, root as int), 0, *old(marks))
+            && (forall|k: int| 0 <= k < listed(store, root as int).len() ==> lists_at(store, #[trigger] listed(store, root as int)[k], at.1))
+            ==> r && only(listed(store, root as int), *old(marks), *final(marks)),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 fn take_listed<M: Memory>(
@@ -484,8 +737,11 @@ fn take_listed<M: Memory>(
         let ghost r = root as int;
         let ghost all = listed(store, r);
         let ghost first = place == 0;
+        let ghost left = root_fine(store, r, first) && apart(all) && free_from(all, 0, *marks)
+            && (forall|k: int| 0 <= k < all.len() ==> lists_at(store, #[trigger] all[k], level));
         lemma_entries(store, r, n as int);
         assert(all.len() == n);
+        assert(all.take(0) =~= Seq::<int>::empty());
     }
     let mut prev: u32 = 0;
     let mut k: u32 = 0;
@@ -503,6 +759,7 @@ fn take_listed<M: Memory>(
             forall|a: int, b: int| 0 <= a <= b < k ==> #[trigger] fence_of(store, r, a) <= #[trigger] fence_of(store, r, b),
             k > 0 ==> prev == fence_of(store, r, k - 1),
             first && k > 0 ==> table(store, r)[0].fence == 0,
+            left ==> only(all.take(k as int), *old(marks), *marks),
         decreases n - k,
     ))]
     while k < n {
@@ -513,6 +770,11 @@ fn take_listed<M: Memory>(
             lemma_fence(store, r, k as int);
             assert(table(store, r)[k as int] == e);
             assert(all[k as int] == e.leaf as int);
+            if left {
+                lemma_still_free(all, 0, k as int, *old(marks), *marks);
+                lemma_free_page(all, k as int, *marks);
+                assert(lists_at(store, all[k as int], level));
+            }
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(before), Ghost(pages + all.take(k as int)));
@@ -523,14 +785,24 @@ fn take_listed<M: Memory>(
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_entries(store, e.leaf as int, 1);
+            if left {
+                lemma_only_join(all.take(k as int), seq![e.leaf as int], *old(marks), mid, *marks);
+                assert(all.take(k + 1) =~= all.take(k as int) + seq![e.leaf as int]);
+            }
         }
         let lead = Entry::read(store, e.leaf, 0);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(table(store, e.leaf as int)[0] == lead);
+            if left && k > 0 {
+                assert(fence_of(store, r, k - 1) <= fence_of(store, r, k as int));
+            }
+        }
         if !fence_fits(e.fence, lead.fence, (k, place, prev)) {
             return false;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(table(store, e.leaf as int)[0] == lead);
             assert(all.take(k + 1) =~= all.take(k as int).push(all[k as int]));
             assert(pages + all.take(k + 1) =~= (pages + all.take(k as int)).push(e.leaf as int));
             assert(ds + all.take(k + 1) =~= (ds + all.take(k as int)).push(e.leaf as int));
@@ -575,6 +847,12 @@ fn take_listed<M: Memory>(
             &&& forall|k: int| 0 <= k < groups(store, top as int).flatten().len()
                 ==> lists_at(store, #[trigger] groups(store, top as int).flatten()[k], 0)
         },
+        (forall|u: int| 0 <= u < heads@.len() ==> root_fine(store, #[trigger] listed(store, top as int)[u], u == 0))
+            && apart(groups(store, top as int).flatten())
+            && free_from(groups(store, top as int).flatten(), 0, *old(marks))
+            && (forall|k: int| 0 <= k < groups(store, top as int).flatten().len()
+                ==> lists_at(store, #[trigger] groups(store, top as int).flatten()[k], 0))
+            ==> r && only(groups(store, top as int).flatten(), *old(marks), *final(marks)),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 #[cfg_attr(
@@ -594,6 +872,13 @@ fn take_groups<M: Memory>(
         let ghost gs = groups(store, t);
         assert(roots(store, t) == listed(store, t));
         assert(gs.len() == heads@.len());
+        let ghost flat = gs.flatten();
+        let ghost left = (forall|u: int| 0 <= u < heads@.len() ==> root_fine(store, #[trigger] listed(store, t)[u], u == 0))
+            && apart(flat) && free_from(flat, 0, *marks)
+            && (forall|k: int| 0 <= k < flat.len() ==> lists_at(store, #[trigger] flat[k], 0));
+        assert(gs.take(0).flatten() =~= Seq::<int>::empty()) by {
+            assert(gs.take(0) =~= Seq::<Seq<int>>::empty());
+        }
     }
     let mut u: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -608,6 +893,7 @@ fn take_groups<M: Memory>(
             forall|j: int| 0 <= j < u ==> root_fine(store, #[trigger] listed(store, t)[j], j == 0),
             forall|k: int| 0 <= k < gs.take(u as int).flatten().len()
                 ==> lists_at(store, #[trigger] gs.take(u as int).flatten()[k], 0),
+            left ==> only(gs.take(u as int).flatten(), *old(marks), *marks),
         decreases heads@.len() - u,
     ))]
     while u < heads.len() {
@@ -619,6 +905,26 @@ fn take_groups<M: Memory>(
             assert(root as int == listed(store, t)[u as int]);
             assert(lists_at(store, root as int, 1));
             assert(gs[u as int] == listed(store, root as int));
+            if left {
+                let g = gs.take(u as int).flatten();
+                let more = gs[u as int];
+                lemma_flat_prefix(gs, u as int);
+                lemma_flat_prefix(gs, u + 1);
+                lemma_flat_push(gs, u as int);
+                assert(flat.take(g.len() as int) =~= g);
+                lemma_still_free(flat, 0, g.len() as int, *old(marks), *marks);
+                assert forall|j: int| 0 <= j < more.len() implies #[trigger] more[j] == flat[g.len() + j] by {
+                    assert(gs.take(u + 1).flatten()[g.len() + j] == more[j]);
+                }
+                lemma_part(flat, g.len() as int, 0, more, *marks);
+                assert forall|j: int| 0 <= j < more.len() implies lists_at(store, #[trigger] more[j], 0) by {
+                    assert(more[j] == flat[g.len() + j]);
+                }
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *marks;
         }
         #[expect(
             clippy::as_conversions,
@@ -642,6 +948,9 @@ fn take_groups<M: Memory>(
             let (g, more) = (gs.take(u as int).flatten(), listed(store, root as int));
             assert(gs.take(u + 1).flatten() == g + more);
             assert(pages + (g + more) =~= (pages + g) + more);
+            if left {
+                lemma_only_join(g, more, *old(marks), mid, *marks);
+            }
             assert forall|k: int| 0 <= k < (g + more).len() implies lists_at(store, #[trigger] (g + more)[k], 0) by {
                 if k >= g.len() {
                     assert((g + more)[k] == more[k - g.len()]);
@@ -688,7 +997,12 @@ fn take_groups<M: Memory>(
                 &&& root_fine(store, listed(store, top as int)[u], u == 0)
             }
         },
+        dirs_left(store, top as int, *old(marks)) ==> r is Some && only(mids(store, top as int), *old(marks), *final(marks)),
 ))]
+#[expect(
+    clippy::too_many_lines,
+    reason = "most of the lines are the proof that the check takes what was saved"
+)]
 fn take_dirs<M: Memory>(
     store: &Store<M>,
     marks: &mut Marks,
@@ -703,6 +1017,12 @@ fn take_dirs<M: Memory>(
         let ghost one = seq![t];
         let ghost none = Seq::<int>::empty();
         let ghost upper = one + listed(store, t);
+        let ghost left = dirs_left(store, t, *marks);
+        let ghost up = listed(store, t);
+        let ghost ms = mids(store, t);
+        let ghost start = *marks;
+        lemma_entries(store, t, count_of(word_of(store, t)) as int);
+        assert(up.len() == count_of(word_of(store, t)));
     }
     let mut dirs = Vec::new();
     if level == 0 {
@@ -711,8 +1031,14 @@ fn take_dirs<M: Memory>(
         proof! {
             assert(hs + ds =~= seq![t]);
             assert(dirs@.len() == 1 && dirs@[0] == top);
+            assert(ms =~= Seq::<int>::empty());
         }
     } else if level == 1 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ms =~= up);
+
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(before), Ghost(one), Ghost(none));
         let fine = take_listed(store, marks, top, (0, 0), &mut dirs);
@@ -727,6 +1053,15 @@ fn take_dirs<M: Memory>(
     } else {
         let mut ups = Vec::new();
         #[cfg(verus_keep_ghost)]
+        proof! {
+            let flat = groups(store, t).flatten();
+            assert(ms =~= up + flat);
+            if left {
+                assert forall|j: int| 0 <= j < up.len() implies #[trigger] up[j] == ms[0 + j] by {}
+                lemma_part(ms, 0, 0, up, *marks);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(before), Ghost(one), Ghost(none));
         let fine = take_listed(store, marks, top, (0, 1), &mut ups);
         if !fine {
@@ -736,12 +1071,40 @@ fn take_dirs<M: Memory>(
         proof! {
             assert(Seq::<int>::empty() + listed(store, t) =~= listed(store, t));
             assert(hs =~= seq![t] + listed(store, t));
+            let flat = groups(store, t).flatten();
+            if left {
+                assert(ms.take(up.len() as int) =~= up);
+                lemma_still_free(ms, 0, up.len() as int, start, *marks);
+                assert forall|j: int| 0 <= j < flat.len() implies #[trigger] flat[j] == ms[up.len() + j] by {}
+                lemma_part(ms, up.len() as int, 0, flat, *marks);
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost mid = *marks;
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(before), Ghost(upper));
         let fine = take_groups(store, marks, top, &ups, &mut dirs);
         if !fine {
             return None;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if left {
+                let gs = groups(store, t);
+                lemma_only_join(up, gs.flatten(), start, mid, *marks);
+                assert(gs.len() == up.len());
+                assert(gs[0] == listed(store, up[0]));
+                assert(lists_at(store, up[0], 1));
+                lemma_entries(store, up[0], count_of(word_of(store, up[0])) as int);
+                lemma_flat_push(gs, 0);
+                lemma_flat_prefix(gs, 1);
+                assert(gs.take(0).flatten() =~= Seq::<int>::empty()) by {
+                    assert(gs.take(0) =~= Seq::<Seq<int>>::empty());
+                }
+                assert(gs.take(1).flatten().len() >= 1);
+            }
         }
     }
     if dirs.is_empty() {
@@ -859,6 +1222,10 @@ proof fn lemma_hub_ok<M: Memory>(store: &Store<M>, top: int, count: int, width: 
             &&& forall|x: nat| #[trigger] pages_set(hub_pages(store, top as int)).contains(x)
                 ==> !old(marks).taken(x as int / 16) && final(marks).taken(x as int / 16)
         },
+        hub_ok(store, top as int, count as int, width.size() as int)
+            && (forall|x: nat| #[trigger] pages_set(hub_pages(store, top as int)).contains(x) ==> old(marks).free_at(x as int))
+            ==> r && forall|x: int| #[trigger] fresh(*old(marks), *final(marks), x)
+                ==> pages_set(hub_pages(store, top as int)).contains(x as nat),
 ))]
 pub(in crate::bucket) fn hub_checked<M: Memory>(
     store: &Store<M>,
@@ -871,6 +1238,25 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
     proof_decl! {
         let ghost before = *marks;
         let ghost t = top as int;
+        let ghost w = width.size() as int;
+        let ghost left = hub_ok(store, t, count as int, w)
+            && (forall|x: nat| #[trigger] pages_set(hub_pages(store, t)).contains(x) ==> before.free_at(x as int));
+        let ghost q = whole::below(store, t);
+        let ghost ms = mids(store, t);
+        let ghost lp = leaf_pages(hub_leaves(store, t));
+        if left {
+            lemma_pages_placed(store, t);
+            assert forall|x: int| #[trigger] in_pages(hub_pages(store, t), x) implies before.free_at(x) by {
+                if x >= 0 {
+                    assert(pages_set(hub_pages(store, t)).contains(x as nat));
+                } else {
+                    let i = choose|i: int| 0 <= i < hub_pages(store, t).len()
+                        && page_start(#[trigger] hub_pages(store, t)[i]) <= x < page_end(hub_pages(store, t)[i]);
+                    assert(hub_pages(store, t)[i] >= 0);
+                }
+            }
+            whole::lemma_top_left(store, t, count as int, w, before);
+        }
     }
     let Some((_, level)) = take_top(store, marks, top) else {
         return false;
@@ -880,6 +1266,14 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
         let ghost topped = *marks;
         let ghost hs = heads(store, t);
         let ghost ds = dirs(store, t);
+        if left {
+            whole::lemma_topped(store, t, count as int, w, before, topped);
+            whole::lemma_hub_shape(store, t, count as int, w);
+            if top % PAGE != BODY {
+                assert forall|j: int| 0 <= j < ms.len() implies #[trigger] ms[j] == q[0 + j] by {}
+                lemma_part(q, 0, 0, ms, topped);
+            }
+        }
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(before));
@@ -906,6 +1300,24 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
         }
     }
     #[cfg(verus_keep_ghost)]
+    proof! {
+        if left {
+            let skip = whole::nook_skip(t);
+            assert(q.take(ms.len() as int) =~= ms);
+            lemma_still_free(q, skip, ms.len() as int, topped, *marks);
+            assert forall|j: int| 0 <= j < lp.len() implies #[trigger] lp[j] == q[ms.len() + j] by {}
+            lemma_part(q, ms.len() as int, skip, lp, *marks);
+            assert(hub_leaves(store, t) == leaves_of(store, ds));
+            if top % PAGE == BODY {
+                assert(hub_leaves(store, t)[0].leaf == t - BODY);
+            }
+        }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost dirsed = *marks;
+    }
+    #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(before), Ghost(hs + ds), Ghost(ds));
     let Some(total) = leaves::take_leaves(store, marks, top, &dirs, width) else {
         return false;
@@ -915,6 +1327,10 @@ pub(in crate::bucket) fn hub_checked<M: Memory>(
     proof! {
         if whole {
             lemma_hub_ok(store, t, count as int, width.size() as int, before, *marks);
+        }
+        if left {
+            whole::lemma_hub_only(store, t, count as int, w, (before, topped, dirsed, *marks));
+            lemma_pages_placed(store, t);
         }
     }
     whole

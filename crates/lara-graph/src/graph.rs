@@ -928,10 +928,10 @@ impl<M: Memory> Graph<M> {
         proof_decl! {
             let tracked (roots, area) = rest.split((GRAPH_AREA - GRAPH_ROOTS) as nat);
             let tracked (index_slot, roots) = roots.split(8);
-            let tracked (column_slot, _) = roots.split(8);
+            let tracked (column_slot, gap) = roots.split(8);
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(area));
+        proof_with!(Tracked(area), Tracked(gap));
         let labels = Labels::format(&mut store);
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(index_slot));
@@ -1957,6 +1957,8 @@ impl<M: Memory> Graph<M> {
 
 mod bulk;
 mod count;
+#[cfg(verus_keep_ghost)]
+mod kept;
 #[cfg(verus_keep_ghost)]
 pub use adjacency::ascending;
 #[cfg(verus_keep_ghost)]

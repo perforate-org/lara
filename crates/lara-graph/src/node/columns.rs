@@ -26,6 +26,8 @@
 //! ```
 
 mod check;
+#[cfg(verus_keep_ghost)]
+mod named;
 #[cfg(test)]
 mod tests;
 mod visit;

@@ -11,17 +11,18 @@ use crate::labels::{Labels, area_grown};
 use crate::node::NodeState;
 use crate::node::label::rising;
 use crate::node::postings::Postings;
+use crate::record::lemma_submap;
 use crate::record::{
     MARK, RECORD, Record, base_of, bytes_at, contents, dir_of, entry_ok, fresh_list, front_kept,
     hint_in, in_list, is_packed, is_tree, kept_apart, lemma_dir_held, lemma_list_held,
     lemma_list_owned, lemma_offsets, lemma_place, lemma_places_apart, lemma_places_kept,
-    lemma_same_front, lemma_tidy, len_of, list_base, list_ext, list_ok, made, made_as, packed_ok,
-    places, prefix_of, room_of, same_front, tidy, width_for,
+    lemma_same_front, lemma_tidy, lemma_widened, len_of, list_base, list_ext, list_ok, made,
+    made_as, packed_ok, places, prefix_of, room_of, same_front, tidy, width_for,
 };
 use crate::store::le::u64_of;
 #[cfg(verus_keep_ghost)]
 use crate::store::memory::Memory;
-use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, Span, Store, size_of};
+use crate::store::{NODE_RECORD, PAGE, SLAB_CLASSES, Span, Store, bytes_of, size_of};
 use indexed::{has_label, indexed, lemma_index_same};
 use vstd::multiset::Multiset;
 use vstd::prelude::*;
@@ -1406,7 +1407,7 @@ proof fn lemma_edit_sound<M: Memory>(after: &Store<M>, before: &Store<M>, labels
 }
 
 /// The bytes a right bucket takes are the graph's.
-proof fn lemma_set_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, j: int)
+pub(super) proof fn lemma_set_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, j: int)
     requires
         sound(store, labels, heads),
         is_at(heads, m, j),
@@ -1418,7 +1419,7 @@ proof fn lemma_set_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Se
 }
 
 /// The bytes of a node's list are the graph's.
-proof fn lemma_listed_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, x: int)
+pub(super) proof fn lemma_listed_owned<M: Memory>(store: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int, x: int)
     requires
         sound(store, labels, heads),
         0 <= m < heads.len(),
@@ -2302,12 +2303,63 @@ proof fn lemma_grown_by<M: Memory>(after: &Store<M>, before: &Store<M>, labels: 
     }
 }
 
+/// Node `m`'s record, the same in front in a store that owns what `before` did and more, names
+/// the same places and list there.
+proof fn lemma_kept_record<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>, m: int)
+    requires
+        sound(before, labels, heads),
+        before.owned() <= after.owned(),
+        0 <= m < heads.len(),
+        after.spec_record_at(m) == before.spec_record_at(m),
+        same_front(after.record_bytes(m), before.record_bytes(m)),
+    ensures
+        places(after, m) == places(before, m),
+        list_ok(after, after.record_bytes(m)),
+        forall|x: int| #[trigger] listed_at(after, m, x) == listed_at(before, m, x),
+        is_tree(after.record_bytes(m)) == is_tree(before.record_bytes(m)),
+        is_packed(after.record_bytes(m)) == is_packed(before.record_bytes(m)),
+        len_of(after.record_bytes(m)) == len_of(before.record_bytes(m)),
+        is_packed(before.record_bytes(m))
+            ==> list_ext(after.owned(), after.record_bytes(m)) == list_ext(before.owned(), before.record_bytes(m)),
+        is_tree(after.record_bytes(m)) ==> dir_of(after.owned(), after.record_bytes(m)) == dir_of(before.owned(), before.record_bytes(m)),
+{
+    let ra = after.record_bytes(m);
+    let rb = before.record_bytes(m);
+    let at = before.spec_record_at(m) as u64;
+    assert(node_ok(before, labels, heads, m));
+    assert(list_ok(before, rb));
+    lemma_same_front(ra, rb, at, before.owned());
+    lemma_same_front(ra, rb, at, after.owned());
+    lemma_widened(after, before, rb);
+    assert(is_tree(ra) == is_tree(rb));
+    assert(list_ext(after.owned(), ra) == list_ext(after.owned(), rb));
+    assert(dir_of(after.owned(), ra) == dir_of(after.owned(), rb));
+    assert(crate::store::le::window(ra, 4, 4) =~= crate::store::le::window(rb, 4, 4));
+    assert(crate::record::total_of(ra) == crate::record::total_of(rb));
+    assert(crate::record::used_of(ra) == crate::record::used_of(rb));
+    assert(forall|j: int| 0 <= j < 8 ==> #[trigger] crate::record::record_size(ra, j) == crate::record::record_size(rb, j));
+    assert(list_ok(after, rb));
+    if is_tree(rb) {
+        assert(list_ok(after, ra));
+    } else if crate::record::shape_of(rb) == crate::record::LIST {
+        assert(list_ext(after.owned(), rb) == list_ext(before.owned(), rb));
+        assert(packed_ok(ra, list_ext(after.owned(), ra)));
+        assert(list_ok(after, ra));
+    } else {
+        assert(list_ok(after, ra));
+    }
+    assert forall|x: int| #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
+        assert(in_list(after.owned(), ra, x) == in_list(after.owned(), rb, x));
+        assert(in_list(after.owned(), rb, x) == in_list(before.owned(), rb, x));
+    }
+}
+
 /// A store that keeps the graph's bytes and the node records holds the same graph.
 pub(super) proof fn lemma_store_kept<M: Memory>(after: &Store<M>, before: &Store<M>, labels: &Labels, heads: Seq<Seq<Head>>)
     requires
         sound(before, labels, heads),
         after.wf(),
-        after.owned() == before.owned(),
+        before.owned() <= after.owned(),
         after.nodes() == before.nodes(),
         forall|i: int| 0 <= i < before.nodes() ==> #[trigger] after.spec_record_at(i) == before.spec_record_at(i),
         forall|i: int| 0 <= i < before.nodes() ==> same_front(#[trigger] after.record_bytes(i), before.record_bytes(i)),
@@ -2316,13 +2368,20 @@ pub(super) proof fn lemma_store_kept<M: Memory>(after: &Store<M>, before: &Store
         forall|d: Direction| #[trigger] half(after, labels, heads, d) == half(before, labels, heads, d),
         forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] roomy_kept(after, before, heads, heads, m, j)
             && bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j),
+        forall|m: int, j: int| is_at(heads, m, j) ==> #[trigger] set_at(after, heads, m, j) == set_at(before, heads, m, j),
+        forall|m: int, x: int| 0 <= m < heads.len() ==> #[trigger] listed_at(after, m, x) == listed_at(before, m, x),
 {
+    assert forall|m: int, x: int| 0 <= m < heads.len() implies #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
+        assert(after.spec_record_at(m) == before.spec_record_at(m));
+        assert(same_front(after.record_bytes(m), before.record_bytes(m)));
+        lemma_kept_record(after, before, labels, heads, m);
+    }
     assert forall|m: int| 0 <= m < heads.len() implies #[trigger] places(after, m) == places(before, m)
         && same_front(after.record_bytes(m), before.record_bytes(m)) by {
         assert(same_front(after.record_bytes(m), before.record_bytes(m)));
         assert(after.spec_record_at(m) == before.spec_record_at(m));
         assert(node_ok(before, labels, heads, m));
-        lemma_same_front(before.record_bytes(m), after.record_bytes(m), before.spec_record_at(m) as u64, before.owned());
+        lemma_kept_record(after, before, labels, heads, m);
     }
     assert forall|m: int, j: int| is_at(heads, m, j) implies {
         &&& #[trigger] bucket_at(after, heads, m, j) == bucket_at(before, heads, m, j)
@@ -2344,12 +2403,26 @@ pub(super) proof fn lemma_store_kept<M: Memory>(after: &Store<M>, before: &Store
     assert forall|m: int| 0 <= m < heads.len() implies #[trigger] node_ok(after, labels, heads, m) by {
         assert(node_ok(before, labels, heads, m));
         assert(places(after, m) == places(before, m));
-        lemma_same_front(before.record_bytes(m), after.record_bytes(m), before.spec_record_at(m) as u64, before.owned());
+        lemma_kept_record(after, before, labels, heads, m);
         assert forall|j: int| 0 <= j < heads[m].len() implies #[trigger] entry_ok(after, labels, m, heads[m], j) by {
             assert(entry_ok(before, labels, m, heads[m], j));
             assert(is_at(heads, m, j));
             lemma_place(before, labels, m, heads[m], j);
-            if let Place::Record { from, slot, .. } = places(before, m)[j] {
+            let place = places(before, m)[j];
+            if let Place::Record { from, slot, .. } = place {
+                assert(bytes_at(after, m, places(after, m)[j]) == bytes_at(before, m, places(before, m)[j]));
+            } else {
+                lemma_submap(after.owned(), before.owned());
+                let (at, size) = match place {
+                    Place::Listed { at } => (at as nat, FULL as nat),
+                    Place::Packed { at, size, .. } => (at as nat, size as nat),
+                    _ => (0nat, 0nat),
+                };
+                assert forall|i: int| 0 <= i < size implies #[trigger] bytes_of(after.owned(), at, size)[i]
+                    == bytes_of(before.owned(), at, size)[i] by {
+                    assert(in_place(place, at + i));
+                }
+                assert(bytes_of(after.owned(), at, size) =~= bytes_of(before.owned(), at, size));
                 assert(bytes_at(after, m, places(after, m)[j]) == bytes_at(before, m, places(before, m)[j]));
             }
         }
@@ -2361,11 +2434,9 @@ pub(super) proof fn lemma_store_kept<M: Memory>(after: &Store<M>, before: &Store
         assert(list_ok(before, rb));
         assert(is_tree(ra) == is_tree(rb));
         assert(crate::record::shape_of(ra) == crate::record::shape_of(rb));
-        assert(list_ext(after.owned(), ra) == list_ext(before.owned(), rb));
-        assert(crate::record::used_of(ra) == crate::record::used_of(rb));
-        assert(forall|j: int| 0 <= j < 8 ==> #[trigger] crate::record::record_size(ra, j) == crate::record::record_size(rb, j));
         assert(list_ok(after, ra));
         if is_packed(rb) {
+            lemma_same_front(ra, rb, before.spec_record_at(m) as u64, after.owned());
             assert(list_ext(after.owned(), ra) == list_ext(before.owned(), rb));
             assert forall|j: int| 0 <= j < len_of(ra)
                 implies #[trigger] hint_in(ra, list_ext(after.owned(), ra), len_of(ra), j) == crate::record::hint_of(heads[m][j].spec_key()) by {
@@ -2376,7 +2447,7 @@ pub(super) proof fn lemma_store_kept<M: Memory>(after: &Store<M>, before: &Store
     }
     assert forall|m: int, x: int| 0 <= m < heads.len() implies #[trigger] listed_at(after, m, x) == listed_at(before, m, x) by {
         assert(node_ok(before, labels, heads, m));
-        lemma_same_front(before.record_bytes(m), after.record_bytes(m), before.spec_record_at(m) as u64, before.owned());
+        lemma_kept_record(after, before, labels, heads, m);
     }
     assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] set_at(after, heads, m, j) == set_at(before, heads, m, j) by {}
     assert forall|m: int, j: int| is_at(heads, m, j) implies #[trigger] roomy_kept(after, before, heads, heads, m, j)

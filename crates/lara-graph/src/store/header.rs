@@ -243,6 +243,31 @@ impl Header {
         }
     }
 
+    /// The memory `bytes` reads holds the header's fields.
+    pub(crate) proof fn lemma_read<M: Memory>(tracked &self, tracked bytes: &Bytes<M>)
+        requires
+            self.wf(),
+            bytes.wf(),
+            bytes.id() == self.id(),
+        ensures
+            forall|f: int| 0 <= f < FIELDS ==> #[trigger] self.value(f) == field_at(bytes.contents(), f),
+    {
+        let tracked span = self.span.borrow();
+        bytes.lemma_holds(span, 0, GRAPH_ROOTS as int);
+        let ghost (own, contents) = (span.bytes(), bytes.contents());
+        bytes.lemma_contents();
+        assert(span.at(0, GRAPH_ROOTS as int) =~= own);
+        assert(own == contents.subrange(0, GRAPH_ROOTS as int));
+        assert forall|f: int| 0 <= f < FIELDS implies #[trigger] self.value(f) == field_at(contents, f) by {
+            assert(field_at(own, f) == self.values@[f]);
+            assert forall|k: int| 0 <= k < 8 implies #[trigger] own.subrange(8 + 8 * f, 16 + 8 * f)[k]
+                == contents.subrange(8 + 8 * f, 16 + 8 * f)[k] by {
+                assert(own[8 + 8 * f + k] == contents[8 + 8 * f + k]);
+            }
+            assert(own.subrange(8 + 8 * f, 16 + 8 * f) =~= contents.subrange(8 + 8 * f, 16 + 8 * f));
+        }
+    }
+
     /// The value of field `f`.
     pub(crate) closed spec fn value(&self, f: int) -> u64 {
         self.values@[f]

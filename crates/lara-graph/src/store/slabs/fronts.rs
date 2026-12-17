@@ -10,7 +10,7 @@
 use super::super::bytes::Bytes;
 use super::super::claims::Claims;
 #[cfg(verus_keep_ghost)]
-use super::super::claims::{in_extents, lemma_took_more, took_only};
+use super::super::claims::{in_extents, in_unit, lemma_took_more, took_only};
 use super::super::header::{Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
 use super::super::le::{lemma_u64, u64_bytes, u64_of};
@@ -111,17 +111,25 @@ proof fn lemma_fronts_units(tokens: Map<(int, u64), Span>, lists: Seq<Seq<u64>>,
     ensures
         forall|d: int, u: int| 0 <= d < SLAB_CLASSES && #[trigger] covered(lists[d], d, u)
             ==> all.dom().contains((16 * u) as nat) && !first.dom().contains((16 * u) as nat),
+        forall|d: int, u: int, a: nat| 0 <= d < SLAB_CLASSES && #[trigger] covered(lists[d], d, u) && #[trigger] in_unit(u, a)
+            ==> all.dom().contains(a) && !first.dom().contains(a),
 {
-    assert forall|d: int, u: int| 0 <= d < SLAB_CLASSES && #[trigger] covered(lists[d], d, u)
-        implies all.dom().contains((16 * u) as nat) && !first.dom().contains((16 * u) as nat) by {
+    assert forall|d: int, u: int, a: nat| 0 <= d < SLAB_CLASSES && #[trigger] covered(lists[d], d, u) && #[trigger] in_unit(u, a)
+        implies all.dom().contains(a) && !first.dom().contains(a) by {
         reveal(in_extents);
         let i = choose|i: int| 0 <= i < lists[d].len() && #[trigger] lists[d][i] / 16 <= u < (lists[d][i] + front_of(d)) / 16;
         let p = lists[d][i];
         assert(p % PAGE == 0);
         lemma_front(d);
-        assert(p <= 16 * u < p + front_of(d)) by (nonlinear_arith)
-            requires p / 16 <= u < (p + front_of(d)) / 16, p % 4096 == 0, front_of(d) % 16 == 0;
-        assert(reach_at(tokens, lists, d, i).contains((16 * u) as nat));
+        assert(p <= a < p + front_of(d)) by (nonlinear_arith)
+            requires p / 16 <= u < (p + front_of(d)) / 16, p % 4096 == 0, front_of(d) % 16 == 0, 16 * u <= a < 16 * u + 16;
+        assert(reach_at(tokens, lists, d, i).contains(a));
+    }
+    assert forall|d: int, u: int| 0 <= d < SLAB_CLASSES && #[trigger] covered(lists[d], d, u)
+        implies all.dom().contains((16 * u) as nat) && !first.dom().contains((16 * u) as nat) by {
+        reveal(in_extents);
+        assert(u >= 0);
+        assert(in_unit(u, (16 * u) as nat));
     }
 }
 
@@ -305,6 +313,8 @@ impl Fronts {
                 ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
             forall|d: int, u: int| 0 <= d < SLAB_CLASSES && #[trigger] covered(self.lists()[d], d, u)
                 ==> final(into)@.dom().contains((16 * u) as nat) && !old(into)@.dom().contains((16 * u) as nat),
+            forall|d: int, u: int, a: nat| 0 <= d < SLAB_CLASSES && #[trigger] covered(self.lists()[d], d, u) && #[trigger] in_unit(u, a)
+                ==> final(into)@.dom().contains(a) && !old(into)@.dom().contains(a),
             forall|contents: Seq<u8>, claims: Claims| PAGE <= contents.len() && contents.len() % (PAGE as nat) == 0 && agrees(final(into)@, contents)
                 && claims.len() == contents.len()
                 && (forall|u: int| 0 <= u < claims.len() / 16 && #[trigger] claims.taken(u) ==> u < 256)

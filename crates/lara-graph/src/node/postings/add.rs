@@ -120,6 +120,7 @@ pub(super) proof fn lemma_one_less(s1: Set<int>, s0: Set<int>, x: int)
 }
 
 /// One offset fewer in an entry: the same class and extent.
+#[verifier::spinoff_prover]
 pub(super) proof fn lemma_one_down(e: u64)
     requires
         count_of(e) >= 1,

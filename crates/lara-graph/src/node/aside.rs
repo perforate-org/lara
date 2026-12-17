@@ -11,8 +11,8 @@ use crate::store::memory::Memory;
 use crate::store::{Marks, PAGE, PageId, Store, le};
 #[cfg(verus_keep_ghost)]
 use crate::store::{
-    Span, bytes_of, lemma_written_inside, lemma_written_outside, range, same_but_owned, shrunk,
-    written,
+    Span, agrees, bytes_of, lemma_written_inside, lemma_written_outside, range, same_but_owned,
+    shrunk, written,
 };
 use alloc::vec;
 use alloc::vec::Vec;
@@ -122,6 +122,332 @@ pub(crate) proof fn lemma_zeroed(bytes: Seq<u8>)
     assert forall|i: int| 0 <= i && 8 * i + 8 <= bytes.len() implies #[trigger] u64_in(bytes, i) == 0 by {
         lemma_zeros(bytes.subrange(8 * i, 8 * i + 8));
     }
+}
+
+/// Unit `u` lies in token `t`.
+pub(crate) open spec fn in_token(t: Span, u: int) -> bool {
+    t.start() / 16 <= u < (t.start() + t.bytes().len()) / 16
+}
+
+/// Token `t` covers whole units, at least one.
+pub(crate) open spec fn whole_units(t: Span) -> bool {
+    &&& t.start() % 16 == 0
+    &&& t.bytes().len() % 16 == 0
+    &&& t.bytes().len() > 0
+}
+
+/// No two tokens of `kept` share a unit.
+pub(crate) open spec fn apart<K>(kept: Map<K, Span>) -> bool {
+    forall|a: K, b: K, u: int| #![trigger in_token(kept[a], u), in_token(kept[b], u)]
+        kept.contains_key(a) && kept.contains_key(b) && a != b && in_token(kept[a], u) ==> !in_token(kept[b], u)
+}
+
+/// Token `t` lies in whole units untaken in `marks`, where memory bytes `contents` hold what it
+/// does.
+pub(crate) open spec fn free_token(t: Span, marks: Marks, contents: Seq<u8>) -> bool {
+    &&& marks.fits(t.start() as int, t.bytes().len() as int)
+    &&& t.end() <= contents.len()
+    &&& t.bytes() == contents.subrange(t.start() as int, t.end() as int)
+}
+
+/// Every token of `kept` but those of `got` is free in `marks`, as [`free_token`] says.
+pub(crate) open spec fn free_of<K>(kept: Map<K, Span>, got: Set<K>, marks: Marks, contents: Seq<u8>) -> bool {
+    forall|k: K| #[trigger] kept.contains_key(k) && !got.contains(k) ==> free_token(kept[k], marks, contents)
+}
+
+/// Every token of `got` sits where the one of `kept` under its key does, holding the same bytes.
+pub(crate) open spec fn within<K>(got: Map<K, Span>, kept: Map<K, Span>) -> bool {
+    forall|k: K| #[trigger] got.contains_key(k) ==> {
+        &&& kept.contains_key(k)
+        &&& got[k].id() == kept[k].id()
+        &&& got[k].start() == kept[k].start()
+        &&& got[k].bytes() == kept[k].bytes()
+    }
+}
+
+/// Unit `u` lies in some token of `kept`.
+pub(crate) open spec fn in_some<K>(kept: Map<K, Span>, u: int) -> bool {
+    exists|k: K| kept.contains_key(k) && #[trigger] in_token(kept[k], u)
+}
+
+/// Marks `after` took, beyond `before`, only units of tokens of `kept`.
+pub(crate) open spec fn took_within<K>(before: Marks, after: Marks, kept: Map<K, Span>) -> bool {
+    &&& after.len() == before.len()
+    &&& forall|u: int| 0 <= u < before.len() / 16 && #[trigger] after.taken(u) ==> before.taken(u) || in_some(kept, u)
+}
+
+/// Taking only units of `kept`'s tokens, one step after another, takes only those.
+pub(crate) proof fn lemma_took_trans<K>(m0: Marks, m1: Marks, m2: Marks, kept: Map<K, Span>)
+    requires
+        took_within(m0, m1, kept),
+        took_within(m1, m2, kept),
+        m1.grew(&m0),
+    ensures
+        took_within(m0, m2, kept),
+{
+}
+
+/// Taking the units of kept token `k`, from marks `before` to `after`, leaves free every other
+/// token of `kept` that was, and takes only units of `kept`'s tokens.
+pub(crate) proof fn lemma_take<K>(kept: Map<K, Span>, got: Set<K>, before: Marks, after: Marks, contents: Seq<u8>, k: K)
+    requires
+        apart(kept),
+        free_of(kept, got, before, contents),
+        kept.contains_key(k),
+        after.len() == before.len(),
+        forall|u: int| 0 <= u < before.len() / 16 ==> #[trigger] after.taken(u) == (before.taken(u) || in_token(kept[k], u)),
+    ensures
+        free_of(kept, got.insert(k), after, contents),
+        took_within(before, after, kept),
+{
+    assert forall|u: int| 0 <= u < before.len() / 16 && #[trigger] after.taken(u) implies before.taken(u) || in_some(kept, u) by {
+        if !before.taken(u) {
+            assert(in_token(kept[k], u));
+        }
+    }
+    assert forall|j: K| #[trigger] kept.contains_key(j) && !got.insert(k).contains(j)
+        implies free_token(kept[j], after, contents) by {
+        let t = kept[j];
+        assert(free_token(t, before, contents));
+        let (a, n) = (t.start() as int, t.bytes().len() as int);
+        assert forall|u: int| a / 16 <= u < (a + n) / 16 implies !#[trigger] after.taken(u) by {
+            assert(in_token(t, u));
+            assert(!in_token(kept[k], u));
+            before.lemma_len();
+            assert(u < before.len() / 16) by (nonlinear_arith)
+                requires u < (a + n) / 16, a + n <= before.len(), before.len() % 16 == 0;
+        }
+    }
+}
+
+/// What a token cut from bytes `owned` that agree with memory bytes `contents` holds, they hold.
+pub(crate) proof fn lemma_took_bytes(owned: Map<nat, u8>, contents: Seq<u8>, offset: nat, len: nat)
+    requires
+        agrees(owned, contents),
+        crate::store::owned(owned, offset as int, len as int),
+        len > 0,
+    ensures
+        offset + len <= contents.len(),
+        bytes_of(owned, offset, len) == contents.subrange(offset as int, (offset + len) as int),
+{
+    assert(owned.dom().contains((offset + len - 1) as nat));
+    assert forall|i: int| 0 <= i < len implies #[trigger] bytes_of(owned, offset, len)[i] == contents[offset + i] by {
+        assert(owned.dom().contains((offset + i) as nat));
+    }
+    assert(bytes_of(owned, offset, len) =~= contents.subrange(offset as int, (offset + len) as int));
+}
+
+/// The tokens of an index's pages, but their root's slot in page 0 (key -2), under `(0, key)`,
+/// and of its other tokens under `(1, key)`.
+pub(crate) closed spec fn joined(pages: Map<int, Span>, lists: Map<int, Span>) -> Map<(int, int), Span> {
+    Map::new(
+        pages.dom().remove(-2).map(|k: int| (0int, k)).union(lists.dom().map(|k: int| (1int, k))),
+        |k: (int, int)| if k.0 == 0 { pages[k.1] } else { lists[k.1] },
+    )
+}
+
+/// What [`joined`] holds: each page's token but the slot's, and each other.
+pub(crate) proof fn lemma_joined(pages: Map<int, Span>, lists: Map<int, Span>)
+    ensures
+        forall|k: (int, int)| #[trigger] joined(pages, lists).contains_key(k)
+            <==> (k.0 == 0 && k.1 != -2 && pages.contains_key(k.1)) || (k.0 == 1 && lists.contains_key(k.1)),
+        forall|k: int| k != -2 && pages.contains_key(k) ==> #[trigger] joined(pages, lists)[(0int, k)] == pages[k],
+        forall|k: int| lists.contains_key(k) ==> #[trigger] joined(pages, lists)[(1int, k)] == lists[k],
+{
+    broadcast use Set::lemma_map_contains;
+    let (f, g) = (|k: int| (0int, k), |k: int| (1int, k));
+    assert forall|k: (int, int)| #[trigger] joined(pages, lists).contains_key(k)
+        <==> (k.0 == 0 && k.1 != -2 && pages.contains_key(k.1)) || (k.0 == 1 && lists.contains_key(k.1)) by {
+        if k.0 == 0 && k.1 != -2 && pages.contains_key(k.1) {
+            assert(pages.dom().remove(-2).contains(k.1) && k == f(k.1));
+        }
+        if k.0 == 1 && lists.contains_key(k.1) {
+            assert(lists.dom().contains(k.1) && k == g(k.1));
+        }
+    }
+    assert forall|k: int| k != -2 && pages.contains_key(k) implies #[trigger] joined(pages, lists)[(0int, k)] == pages[k] by {
+        assert(pages.dom().remove(-2).contains(k) && (0int, k) == f(k));
+    }
+    assert forall|k: int| lists.contains_key(k) implies #[trigger] joined(pages, lists)[(1int, k)] == lists[k] by {
+        assert(lists.dom().contains(k) && (1int, k) == g(k));
+    }
+}
+
+/// Whether an index holding tokens `parts`, with marks `marks`, can take the tokens `kept`
+/// holds: what it holds is where and what `kept`'s is; `kept`'s tokens share no unit, and each
+/// not yet taken lies in units untaken holding what memory bytes `contents` do.
+pub(crate) open spec fn held_left(
+    parts: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: Marks,
+    contents: Seq<u8>,
+) -> bool {
+    &&& within(parts.0, kept.0)
+    &&& within(parts.1, kept.1)
+    &&& apart(joined(kept.0, kept.1))
+    &&& free_of(joined(kept.0, kept.1), joined(parts.0, parts.1).dom(), marks, contents)
+}
+
+/// Tokens `new` are `old` with `kept`'s token under `key`, which `old` lacked, set aside from
+/// bytes `owned`.
+pub(crate) open spec fn took_one(
+    old: (Map<int, Span>, Map<int, Span>),
+    new: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    owned: Map<nat, u8>,
+    key: (int, int),
+) -> bool {
+    let t = joined(kept.0, kept.1)[key];
+    let n = if key.0 == 0 { new.0[key.1] } else { new.1[key.1] };
+    &&& key.0 == 0 ==> key.1 != -2 && !old.0.contains_key(key.1) && new.1 == old.1
+        && new.0 == old.0.insert(key.1, new.0[key.1])
+    &&& key.0 == 1 ==> !old.1.contains_key(key.1) && new.0 == old.0
+        && new.1 == old.1.insert(key.1, new.1[key.1])
+    &&& key.0 == 0 || key.0 == 1
+    &&& joined(kept.0, kept.1).contains_key(key)
+    &&& n.id() == t.id()
+    &&& n.start() == t.start()
+    &&& n.bytes() == bytes_of(owned, t.start(), t.bytes().len())
+    &&& t.bytes().len() > 0
+    &&& crate::store::owned(owned, t.start() as int, t.bytes().len() as int)
+}
+
+/// A token `kept` holds and `parts` has yet to take lies in units untaken, holding what memory
+/// bytes `contents` do.
+pub(crate) proof fn lemma_held_free(
+    parts: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: Marks,
+    contents: Seq<u8>,
+    key: (int, int),
+)
+    requires
+        held_left(parts, kept, marks, contents),
+        joined(kept.0, kept.1).contains_key(key),
+        !joined(parts.0, parts.1).contains_key(key),
+    ensures
+        free_token(joined(kept.0, kept.1)[key], marks, contents),
+{
+}
+
+/// Taking `kept`'s token under `key`, set aside from bytes `owned` that agree with memory bytes
+/// `contents` as marks went from `marks.0` to `marks.1`, leaves what is left.
+pub(crate) proof fn lemma_held_took(
+    old: (Map<int, Span>, Map<int, Span>),
+    new: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: (Marks, Marks),
+    contents: Seq<u8>,
+    owned: Map<nat, u8>,
+    key: (int, int),
+)
+    requires
+        held_left(old, kept, marks.0, contents),
+        took_one(old, new, kept, owned, key),
+        agrees(owned, contents),
+        marks.1.len() == marks.0.len(),
+        forall|u: int| 0 <= u < marks.0.len() / 16 ==> #[trigger] marks.1.taken(u)
+            == (marks.0.taken(u) || in_token(joined(kept.0, kept.1)[key], u)),
+    ensures
+        held_left(new, kept, marks.1, contents),
+        took_within(marks.0, marks.1, joined(kept.0, kept.1)),
+{
+    lemma_joined(new.0, new.1);
+    lemma_joined(old.0, old.1);
+    lemma_joined(kept.0, kept.1);
+    let t = joined(kept.0, kept.1)[key];
+    assert(joined(new.0, new.1).dom() =~= joined(old.0, old.1).dom().insert(key));
+    lemma_took_bytes(owned, contents, t.start(), t.bytes().len());
+    assert(free_token(t, marks.0, contents));
+    lemma_take(joined(kept.0, kept.1), joined(old.0, old.1).dom(), marks.0, marks.1, contents, key);
+    if key.0 == 0 {
+        lemma_within_insert(old.0, new.0, kept.0, key.1);
+    } else {
+        lemma_within_insert(old.1, new.1, kept.1, key.1);
+    }
+}
+
+/// Tokens within `kept`, with one more where and as `kept` holds it, are within `kept`.
+proof fn lemma_within_insert(old: Map<int, Span>, new: Map<int, Span>, kept: Map<int, Span>, key: int)
+    requires
+        within(old, kept),
+        new == old.insert(key, new[key]),
+        kept.contains_key(key),
+        new[key].id() == kept[key].id(),
+        new[key].start() == kept[key].start(),
+        new[key].bytes() == kept[key].bytes(),
+    ensures
+        within(new, kept),
+{
+    assert forall|k: int| #[trigger] new.contains_key(k) implies {
+        &&& kept.contains_key(k)
+        &&& new[k].id() == kept[k].id()
+        &&& new[k].start() == kept[k].start()
+        &&& new[k].bytes() == kept[k].bytes()
+    } by {
+        if k != key {
+            assert(old.contains_key(k));
+        }
+    }
+}
+
+/// Whether an index holding only its root's slot, `slot`, can take the tokens `kept` holds:
+/// `kept` holds the slot's where and as `slot` is, its tokens share no unit, and each lies in
+/// units untaken in `marks` holding what memory bytes `contents` do.
+pub(crate) open spec fn held_from(
+    kept: (Map<int, Span>, Map<int, Span>),
+    slot: Span,
+    marks: Marks,
+    contents: Seq<u8>,
+) -> bool {
+    &&& kept.0.contains_key(-2)
+    &&& slot.id() == kept.0[-2].id()
+    &&& slot.start() == kept.0[-2].start()
+    &&& slot.bytes() == kept.0[-2].bytes()
+    &&& apart(joined(kept.0, kept.1))
+    &&& free_of(joined(kept.0, kept.1), Set::empty(), marks, contents)
+}
+
+/// An index holding only its root's slot can take what `kept` holds when [`held_from`] says so.
+pub(crate) proof fn lemma_held_from(
+    parts: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: Marks,
+    contents: Seq<u8>,
+)
+    requires
+        held_from(kept, parts.0[-2], marks, contents),
+        parts.0.dom() =~= Set::empty().insert(-2),
+        parts.1.dom() =~= Set::<int>::empty(),
+    ensures
+        held_left(parts, kept, marks, contents),
+{
+    lemma_joined(parts.0, parts.1);
+    assert(joined(parts.0, parts.1).dom() =~= Set::empty());
+}
+
+/// A page `kept` holds at `at`, under `key`, that `parts` has yet to take lies in units untaken.
+pub(crate) proof fn lemma_held_page(
+    parts: (Map<int, Span>, Map<int, Span>),
+    kept: (Map<int, Span>, Map<int, Span>),
+    marks: Marks,
+    contents: Seq<u8>,
+    key: int,
+    at: int,
+)
+    requires
+        held_left(parts, kept, marks, contents),
+        !parts.0.contains_key(key),
+        key != -2,
+        kept.0.contains_key(key),
+        kept.0[key].start() == at,
+        kept.0[key].bytes().len() == PAGE,
+    ensures
+        marks.fits(at, PAGE as int),
+{
+    lemma_joined(parts.0, parts.1);
+    lemma_joined(kept.0, kept.1);
+    lemma_held_free(parts, kept, marks, contents, (0int, key));
 }
 
 } // verus!
@@ -411,6 +737,7 @@ pub(crate) fn page_bytes<M: Memory>(store: &Store<M>, at: u64) -> Vec<u8> {
         final(marks).spares(final(store).owned()),
         final(marks).grew(old(marks)),
         page == 0 ==> r is Some,
+        old(marks).fits(page * PAGE, PAGE as int) ==> r is Some,
         page == 0 || r is None ==> *final(store) == *old(store) && *final(marks) == *old(marks) && *final(spans) == *old(spans),
         r matches Some(bytes) ==> {
             &&& page == 0 ==> bytes@.len() == 0

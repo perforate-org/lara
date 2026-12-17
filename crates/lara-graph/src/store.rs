@@ -26,7 +26,7 @@ pub(crate) use bytes::{lemma_inside, lemma_outside, lemma_window, owned, placed_
 use claims::Claims;
 pub(crate) use claims::Marks;
 #[cfg(verus_keep_ghost)]
-pub(crate) use claims::{lemma_narrowed, lemma_narrowed_same, narrowed};
+pub(crate) use claims::{anew, in_unit, lemma_narrowed, lemma_narrowed_same, narrowed};
 #[cfg(verus_keep_ghost)]
 use header::FIELDS;
 use header::Header;
@@ -59,7 +59,7 @@ use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::Span;
 #[cfg(verus_keep_ghost)]
-pub(crate) use span::{bytes_of, range};
+pub(crate) use span::{bytes_of, gather_map, lemma_rebased, range, reach, rebased};
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::{lemma_written_inside, lemma_written_outside, written};
 
@@ -105,6 +105,35 @@ pub(crate) tracked struct Saved {
 }
 
 impl Saved {
+    /// The authority of the memory the store gave back.
+    pub(crate) closed spec fn id(self) -> Loc {
+        self.auth.id()
+    }
+
+    /// What `store` saved is of the memory's authority.
+    pub(crate) proof fn lemma_id<M: Memory>(self, store: &Store<M>, bytes: Seq<u8>)
+        requires
+            self.holds(bytes),
+            self.was(store),
+        ensures
+            self.id() == store.id(),
+    {
+    }
+
+    /// Nothing yet of the memory the store gave back.
+    pub(crate) proof fn empty(tracked &self) -> (tracked r: GhostSubmap<nat, u8>)
+        ensures
+            r.id() == self.id(),
+            r@ == Map::<nat, u8>::empty(),
+    {
+        self.auth.empty()
+    }
+
+    /// The bytes the graph owned of the store's own when it gave the memory back.
+    pub(crate) closed spec fn owned(self) -> Map<nat, u8> {
+        self.graph@
+    }
+
     /// The store's state as it was when it gave back memory holding `bytes`.
     pub(crate) closed spec fn holds(self, bytes: Seq<u8>) -> bool {
         &&& self.auth@ == as_map(bytes)
@@ -116,6 +145,25 @@ impl Saved {
         &&& self.nodes.wf(&self.header)
         &&& self.nodes.settled()
         &&& self.graph.id() == self.auth.id()
+    }
+
+    /// The node records and the header's fields saved are what `contents` holds.
+    pub(crate) closed spec fn read_from(self, contents: Seq<u8>) -> bool {
+        &&& self.nodes.records_in(contents)
+        &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] self.header.value(f) == field_at(contents, f)
+    }
+
+    /// The store whose state was saved has the records and fields saved.
+    pub(crate) proof fn lemma_was_read<M: Memory>(self, store: &Store<M>, contents: Seq<u8>)
+        requires
+            self.was(store),
+            self.read_from(contents),
+        ensures
+            store.read_from(contents),
+            store.model().2.2 == self.model().2.2,
+            store.owned() == self.owned(),
+    {
+        store.nodes.lemma_same_read(&self.nodes, contents);
     }
 
     /// What `store` saved: its header, allocator and node table, and the graph's bytes.
@@ -133,6 +181,14 @@ pub(crate) open spec fn is_area(area: Span, id: Loc) -> bool {
     &&& area.id() == id
     &&& area.start() == GRAPH_AREA
     &&& area.bytes().len() == PAGE - GRAPH_AREA
+}
+
+/// `gap` is the token of the graph's roots of a store of authority `id` past the two it uses: held
+/// so that no other token of the graph can lie in page 0.
+pub(crate) open spec fn is_gap(gap: Span, id: Loc) -> bool {
+    &&& gap.id() == id
+    &&& gap.start() == GRAPH_ROOTS + 16
+    &&& gap.bytes().len() == GRAPH_AREA - GRAPH_ROOTS - 16
 }
 
 /// `rest` is the token of what page 0 of a store of authority `id` leaves to the graph, past the
@@ -257,6 +313,69 @@ impl<M: Memory> Store<M> {
     /// beside the counts of its edges.
     pub(crate) closed spec fn census_fields(&self) -> (u64, u64) {
         (self.header.value(field::DELETING as int), self.header.value(field::DELETED as int))
+    }
+
+    /// What the store's memory holds.
+    pub(crate) closed spec fn contents(&self) -> Seq<u8> {
+        self.bytes.contents()
+    }
+
+    /// The token of the bytes the graph owns.
+    pub(crate) closed spec fn owned_token(&self) -> GhostSubmap<nat, u8> {
+        self.graph@
+    }
+
+    /// The token of the bytes the graph owns is of the store's authority, and holds them.
+    pub(crate) proof fn lemma_owned_token(&self)
+        requires
+            self.wf(),
+        ensures
+            self.owned_token().id() == self.id(),
+            self.owned_token()@ == self.owned(),
+    {
+    }
+
+    /// The node records and the header's fields are what `contents` holds.
+    pub(crate) closed spec fn read_from(&self, contents: Seq<u8>) -> bool {
+        &&& self.nodes.records_in(contents)
+        &&& forall|f: int| 0 <= f < FIELDS ==> #[trigger] self.header.value(f) == field_at(contents, f)
+    }
+
+    /// The store's node records and fields are what its memory holds.
+    pub(crate) proof fn lemma_read(tracked &self)
+        requires
+            self.wf(),
+        ensures
+            self.read_from(self.contents()),
+    {
+        self.nodes.lemma_read(&self.header, &self.bytes);
+        self.header.lemma_read(&self.bytes);
+    }
+
+    /// Two stores of the same node pages whose records and fields are what `contents` holds have
+    /// as many nodes, each placed and held alike, and the same counts.
+    pub(crate) proof fn lemma_read_alike(&self, other: &Self, contents: Seq<u8>)
+        requires
+            self.wf(),
+            other.wf(),
+            self.read_from(contents),
+            other.read_from(contents),
+            self.model().2.2 == other.model().2.2,
+        ensures
+            self.nodes() == other.nodes(),
+            forall|i: int| 0 <= i < self.nodes() ==> #[trigger] self.spec_record_at(i) == other.spec_record_at(i)
+                && self.record_bytes(i) == other.record_bytes(i),
+            self.tally_fields() == other.tally_fields(),
+            self.census_fields() == other.census_fields(),
+    {
+        assert(self.header.value(field::NODES as int) == other.header.value(field::NODES as int));
+        self.nodes.lemma_read_alike(&other.nodes, &self.header, &other.header, contents);
+        assert(self.header.value(field::DIRECTED as int) == other.header.value(field::DIRECTED as int));
+        assert(self.header.value(field::ENDS as int) == other.header.value(field::ENDS as int));
+        assert(self.header.value(field::LOOPS as int) == other.header.value(field::LOOPS as int));
+        assert(self.header.value(field::STALE as int) == other.header.value(field::STALE as int));
+        assert(self.header.value(field::DELETING as int) == other.header.value(field::DELETING as int));
+        assert(self.header.value(field::DELETED as int) == other.header.value(field::DELETED as int));
     }
 
     /// Whether the graph owns the `len` bytes at `offset`.
@@ -546,8 +665,13 @@ impl<M: Memory> Store<M> {
                 &&& forall|a: nat| #[trigger] store.owned().dom().contains(a)
                     <==> (a < marks.len() && !marks.taken(a as int / 16))
                 &&& is_rest(area@, store.id())
+                &&& area@.bytes() == view(&memory).subrange(GRAPH_ROOTS as int, PAGE as int)
                 &&& agrees(store.owned(), view(&memory))
                 &&& marks.len() == view(&memory).len()
+                &&& marks.len() % 16 == 0
+                &&& PAGE <= marks.len()
+                &&& marks.len() <= u64::MAX
+                &&& store.read_from(view(&memory))
             },
             stored(view(&memory), model) ==> (r matches Ok((store, marks)) && store.model() == model
                 && forall|u: int| 0 <= u < marks.len() / 16 && #[trigger] marks.taken(u)
@@ -561,6 +685,9 @@ impl<M: Memory> Store<M> {
         proof! {
             assert(len % claims::WORD_BYTES == 0) by (nonlinear_arith)
                 requires len % 65536 == 0;
+            assert(len % 16 == 0) by (nonlinear_arith)
+                requires len % 65536 == 0;
+            bytes.lemma_contents();
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(whole)))]
         let mut claims = Claims::new(len);
@@ -581,6 +708,8 @@ impl<M: Memory> Store<M> {
                 let tracked (fields, tail) = span::take(&mut head).split(GRAPH_ROOTS as nat);
                 head = fields;
                 rest = tail;
+                bytes.lemma_holds(&rest, GRAPH_ROOTS as int, (PAGE - GRAPH_ROOTS) as int);
+                assert(rest.at(GRAPH_ROOTS as int, (PAGE - GRAPH_ROOTS) as int) =~= rest.bytes());
             }
         }
         #[expect(
@@ -618,6 +747,7 @@ impl<M: Memory> Store<M> {
                     <==> (a < marks.len() && !marks.taken(a as int / 16))
                 &&& agrees(store.owned(), bytes.contents())
                 &&& marks.len() == bytes.contents().len()
+                &&& store.read_from(bytes.contents())
             },
             stored(bytes.contents(), model) ==> (r matches Ok((store, marks)) && store.model() == model
                 && forall|u: int| 0 <= u < marks.len() / 16 && #[trigger] marks.taken(u)
@@ -666,6 +796,10 @@ impl<M: Memory> Store<M> {
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             graph: erased!(Tracked),
         };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            store.lemma_read();
+        }
         Ok((store, marks))
     }
 
@@ -1599,16 +1733,31 @@ impl Saved {
 
     /// The memory a store gave back holding `bytes` holds what it saved: [`Store::open_checked`]
     /// opens it with this model.
-    pub(crate) proof fn lemma_stored(tracked self, bytes: Seq<u8>)
+    ///
+    /// `others`, the bytes the graph held of the same memory, hold what the memory does, past the
+    /// store's fields and in no unit of its parts.
+    pub(crate) proof fn lemma_stored(tracked self, bytes: Seq<u8>, tracked others: GhostSubmap<nat, u8>)
         requires
             self.holds(bytes),
+            others.id() == self.id(),
         ensures
             stored(bytes, self.model()),
+            agrees(others@, bytes),
+            agrees(self.owned(), bytes),
+            others@.dom().disjoint(self.owned().dom()),
+            forall|a: nat| #[trigger] others@.dom().contains(a) ==> GRAPH_ROOTS <= a,
+            forall|a: nat| #[trigger] self.owned().dom().contains(a) ==> GRAPH_ROOTS <= a,
+            forall|a: nat, u: int| #[trigger] others@.dom().contains(a) && #[trigger] in_unit(u, a)
+                ==> !parts_unit(self.model(), minted_in(bytes), u),
+            forall|a: nat, u: int| #[trigger] self.owned().dom().contains(a) && #[trigger] in_unit(u, a)
+                ==> !parts_unit(self.model(), minted_in(bytes), u),
+            self.read_from(bytes),
     {
         let ghost model = self.model();
         let ghost hd = self.header;
         let ghost len = bytes.len();
-        let tracked Saved { auth, header, pages, slabs, nodes, .. } = self;
+        let ghost mine = self.owned();
+        let tracked Saved { auth, header, pages, slabs, nodes, graph } = self;
         let tracked mut into = auth.empty();
         header.gather(&mut into);
         let ghost g1 = into@;
@@ -1621,11 +1770,33 @@ impl Saved {
         assert(g3.dom().contains(0));
         nodes.gather(&hd, &mut into);
         let ghost g4 = into@;
+        let ghost theirs = others@;
+        into.combine(others);
+        let ghost g5 = into@;
+        into.combine(graph);
+        let ghost g6 = into@;
         into.agree(&auth);
-        assert forall|a: nat| #[trigger] g4.dom().contains(a) implies a < len && bytes[a as int] == g4[a] by {
+        assert forall|a: nat| #[trigger] g6.dom().contains(a) implies a < len && bytes[a as int] == g6[a] by {
             assert(as_map(bytes).dom().contains(a));
         }
+        assert(agrees(mine, bytes)) by {
+            assert forall|a: nat| #[trigger] mine.dom().contains(a) implies a < len && bytes[a as int] == mine[a] by {
+                assert(g6.dom().contains(a));
+            }
+        }
+        assert forall|a: nat| #[trigger] g5.dom().contains(a) implies a < len && bytes[a as int] == g5[a] by {
+            assert(g6.dom().contains(a));
+        }
+        assert(agrees(theirs, bytes)) by {
+            assert forall|a: nat| #[trigger] theirs.dom().contains(a) implies a < len && bytes[a as int] == theirs[a] by {
+                assert(g5.dom().contains(a));
+            }
+        }
+        assert forall|a: nat| #[trigger] g4.dom().contains(a) implies a < len && bytes[a as int] == g4[a] by {
+            assert(g5.dom().contains(a));
+        }
         assert(agrees(g4, bytes));
+        assert(nodes.records_in(bytes));
         assert forall|a: nat| #[trigger] g3.dom().contains(a) implies a < len && bytes[a as int] == g3[a] by {
             assert(g4.dom().contains(a));
         }
@@ -1653,6 +1824,43 @@ impl Saved {
             if pages::unit(model.0, minted, u) {
                 assert(g2.dom().contains((16 * u) as nat));
             }
+        }
+        assert forall|a: nat| #[trigger] mine.dom().contains(a) implies GRAPH_ROOTS <= a by {
+            if a < GRAPH_ROOTS {
+                assert(g1.dom().contains(a));
+                assert(g5.dom().contains(a));
+            }
+        }
+        assert forall|a: nat| #[trigger] g4.dom().contains(a)
+            implies !mine.dom().contains(a) && !theirs.dom().contains(a) by {
+            assert(g5.dom().contains(a));
+        }
+        assert forall|a: nat, u: int| #![trigger in_unit(u, a)]
+            (mine.dom().contains(a) || theirs.dom().contains(a)) && in_unit(u, a)
+            implies !parts_unit(model, minted, u) by {
+            assert(a < len);
+            assert(0 <= u < len / 16) by (nonlinear_arith) requires 16 * u <= a < 16 * u + 16, a < len, len % 4096 == 0;
+            if pages::unit(model.0, minted, u) {
+                assert(g2.dom().contains(a));
+                assert(g3.dom().contains(a));
+            } else if slabs::unit(model.1, u) {
+                assert(g3.dom().contains(a));
+            }
+            if parts_unit(model, minted, u) {
+                assert(g4.dom().contains(a));
+            }
+        }
+        assert forall|a: nat| #[trigger] theirs.dom().contains(a) implies GRAPH_ROOTS <= a by {
+            if a < GRAPH_ROOTS {
+                assert(g1.dom().contains(a));
+                assert(g4.dom().contains(a));
+            }
+        }
+        assert forall|f: int| 0 <= f < FIELDS implies #[trigger] hd.value(f) == field_at(bytes, f) by {
+            assert(agrees(g1, bytes));
+        }
+        assert(minted_in(bytes) == minted) by {
+            assert(hd.value(field::MINTED as int) == field_at(bytes, field::MINTED as int));
         }
         assert forall|h: Header, claims: Claims| reads(&h, bytes) && fresh(claims, len)
             implies #[trigger] parts_left(model, &h, bytes, claims) by {

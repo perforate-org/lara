@@ -36,6 +36,21 @@ pub(crate) open spec fn bytes_of(map: Map<nat, u8>, start: nat, len: nat) -> Seq
     Seq::new(len, |i: int| map[(start + i) as nat])
 }
 
+/// Token `t` as of the authority of `map`, holding what `map` holds over its range: how a token
+/// a graph saved compares with what a check of the memory opened again takes.
+pub(crate) closed spec fn rebased(t: Span, map: GhostSubmap<nat, u8>) -> Span {
+    Span { start: t.start, len: t.len, map }
+}
+
+/// What [`rebased`] gives.
+pub(crate) proof fn lemma_rebased(t: Span, map: GhostSubmap<nat, u8>)
+    ensures
+        rebased(t, map).id() == map.id(),
+        rebased(t, map).start() == t.start(),
+        rebased(t, map).bytes() == bytes_of(map@, t.start(), t.bytes().len()),
+{
+}
+
 /// Owning bytes `[start, start + len)` of the memory: the piece of the memory's ghost map at
 /// those addresses.
 pub(crate) tracked struct Span {
@@ -353,6 +368,71 @@ pub(crate) proof fn gather_all<K>(tracked map: Map<K, Span>, keys: Seq<K>, track
             implies into@.dom().contains(a) && into@[a] == map[keys[i]].bytes()[a - map[keys[i]].start()] by {
             if i < n {
                 assert(reach(others, rest[i]).contains(a));
+                assert(mid.dom().contains(a));
+            } else {
+                let x = a - span.start();
+                assert(into@[(span.start() + x) as nat] == span.bytes()[x]);
+            }
+        }
+    }
+}
+
+/// Gives the bytes of every token of `map` of `into`'s authority to `into`, which held none of
+/// them.
+#[verifier::spinoff_prover]
+pub(crate) proof fn gather_map<K>(tracked map: Map<K, Span>, tracked into: &mut GhostSubmap<nat, u8>)
+    ensures
+        final(into).id() == old(into).id(),
+        forall|k: K| #[trigger] map.contains_key(k) && map[k].id() == old(into).id() ==> old(into)@.dom().disjoint(reach(map, k)),
+        forall|k: K, j: K| map.contains_key(k) && map.contains_key(j) && k != j
+            && map[k].id() == old(into).id() && map[j].id() == old(into).id()
+            ==> #[trigger] reach(map, k).disjoint(#[trigger] reach(map, j)),
+        forall|a: nat| #[trigger] old(into)@.dom().contains(a) ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
+        forall|k: K, a: nat| map.contains_key(k) && map[k].id() == old(into).id() && #[trigger] reach(map, k).contains(a)
+            ==> final(into)@.dom().contains(a) && final(into)@[a] == map[k].bytes()[a - map[k].start()],
+    decreases map.dom().len(),
+{
+    broadcast use vstd::set::lemma_set_empty_len, vstd::set::lemma_set_choose_len, vstd::set::lemma_set_remove_len;
+    if map.dom().len() != 0 {
+        let ghost k = map.dom().choose();
+        let ghost first = into@;
+        let ghost id = into.id();
+        let tracked mut others = map;
+        let tracked span = others.tracked_remove(k);
+        assert(others.dom() == map.dom().remove(k));
+        gather_map(others, into);
+        let ghost mid = into@;
+        if span.id() == id {
+            span.gather(into);
+        }
+        assert forall|j: K| #[trigger] map.contains_key(j) && map[j].id() == id implies first.dom().disjoint(reach(map, j)) by {
+            if j != k {
+                assert(others.contains_key(j));
+                assert(reach(map, j) == reach(others, j));
+            }
+        }
+        assert forall|i: K, j: K| map.contains_key(i) && map.contains_key(j) && i != j && map[i].id() == id && map[j].id() == id
+            implies #[trigger] reach(map, i).disjoint(#[trigger] reach(map, j)) by {
+            if i != k && j != k {
+                assert(reach(map, i) == reach(others, i));
+                assert(reach(map, j) == reach(others, j));
+            } else if i == k {
+                assert(reach(map, j) == reach(others, j));
+                assert forall|a: nat| reach(map, j).contains(a) implies mid.dom().contains(a) by {
+                    assert(others.contains_key(j));
+                }
+            } else {
+                assert(reach(map, i) == reach(others, i));
+                assert forall|a: nat| reach(map, i).contains(a) implies mid.dom().contains(a) by {
+                    assert(others.contains_key(i));
+                }
+            }
+        }
+        assert forall|j: K, a: nat| map.contains_key(j) && map[j].id() == id && #[trigger] reach(map, j).contains(a)
+            implies into@.dom().contains(a) && into@[a] == map[j].bytes()[a - map[j].start()] by {
+            if j != k {
+                assert(others.contains_key(j));
+                assert(reach(others, j).contains(a));
                 assert(mid.dom().contains(a));
             } else {
                 let x = a - span.start();

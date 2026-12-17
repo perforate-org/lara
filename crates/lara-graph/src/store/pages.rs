@@ -32,6 +32,8 @@ use vstd::prelude::*;
 use vstd::resource::Loc;
 
 #[cfg(verus_keep_ghost)]
+use super::claims::in_unit;
+#[cfg(verus_keep_ghost)]
 use super::span::{Span, agrees, gather_all, lemma_written_inside, range, reach, take};
 #[cfg(verus_keep_ghost)]
 use vstd::modes::tracked_swap;
@@ -397,6 +399,8 @@ impl Pages {
                 ==> final(into)@.dom().contains(a) && final(into)@[a] == old(into)@[a],
             forall|u: int| 0 <= u < backed / 16 && #[trigger] unit(self.free_list(), header.value(field::MINTED as int) as nat, u)
                 ==> final(into)@.dom().contains((16 * u) as nat) && !old(into)@.dom().contains((16 * u) as nat),
+            forall|u: int, a: nat| 0 <= u < backed / 16 && #[trigger] unit(self.free_list(), header.value(field::MINTED as int) as nat, u)
+                && #[trigger] in_unit(u, a) ==> final(into)@.dom().contains(a) && !old(into)@.dom().contains(a),
             forall|contents: Seq<u8>| contents.len() == backed && agrees(final(into)@, contents)
                 ==> #[trigger] lies(self.free_list(), header.value(field::MINTED as int) as nat, contents),
             1 <= header.value(field::MINTED as int),
@@ -433,6 +437,20 @@ impl Pages {
                 let i = choose|i: int| 0 <= i < list.len() && list[i] == (u / 256) as u32;
                 assert(list[i] * PAGE <= a < list[i] * PAGE + PAGE) by (nonlinear_arith)
                     requires list[i] == u / 256, a == 16 * u, u >= 0;
+                assert(reach(free, list[i]).contains(a));
+            }
+        }
+        assert forall|u: int, a: nat| 0 <= u < backed / 16 && #[trigger] unit(list, minted, u) && #[trigger] in_unit(u, a)
+            implies into@.dom().contains(a) && !first.dom().contains(a) by {
+            if u / 256 >= minted {
+                assert(span.start() <= a < span.end()) by (nonlinear_arith)
+                    requires u / 256 >= minted, 0 <= u < backed / 16, span.start() == minted * 4096,
+                        span.end() == top * 4096, backed == top * 4096, 16 * u <= a < 16 * u + 16;
+                assert(range(span.start(), span.bytes().len()).contains(a));
+            } else {
+                let i = choose|i: int| 0 <= i < list.len() && list[i] == (u / 256) as u32;
+                assert(list[i] * PAGE <= a < list[i] * PAGE + PAGE) by (nonlinear_arith)
+                    requires list[i] == u / 256, 16 * u <= a < 16 * u + 16, u >= 0;
                 assert(reach(free, list[i]).contains(a));
             }
         }

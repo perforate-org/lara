@@ -44,8 +44,8 @@ pub(crate) use model::lemma_dir_kept as lemma_dir_same;
 #[cfg(verus_keep_ghost)]
 pub(crate) use model::{
     dir_bytes, dir_ok, grew_tree, holds, in_leaves, in_tree, leaf_base, leaf_count, leaf_places,
-    leaf_rank, lemma_holds_at, lemma_leaf_base, lemma_pages_apart, lemma_start, lemma_start_most,
-    lemma_tree_at, lemma_tree_entry, start, tree_places,
+    leaf_rank, leaves_ok, lemma_holds_at, lemma_leaf_base, lemma_pages_apart, lemma_start,
+    lemma_start_most, lemma_tree_at, lemma_tree_entry, start, tree_places,
 };
 #[cfg(verus_keep_ghost)]
 use model::{

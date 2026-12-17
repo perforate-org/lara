@@ -15,7 +15,7 @@
 
 use super::bytes::Bytes;
 #[cfg(verus_keep_ghost)]
-use super::claims::Claims;
+use super::claims::{Claims, in_unit};
 #[cfg(verus_keep_ghost)]
 use super::header::FIELDS;
 use super::header::{Header, PAGE, field};
@@ -1193,6 +1193,42 @@ impl Nodes {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+/// Where node `i`'s record lies in a table whose node pages are `pages`.
+pub(crate) open spec fn record_place(pages: Seq<nat>, i: int) -> int {
+    pages[i / PER_PAGE as int] * PAGE + (i % PER_PAGE as int) * RECORD
+}
+
+/// The first `n` pages of `pages`, whose tokens `spans` holds, hold what the memory `bytes` reads
+/// does.
+proof fn lemma_pages_read<M: Memory>(tracked bytes: &Bytes<M>, tracked spans: &Map<int, Span>, pages: Seq<PageId>, n: int)
+    requires
+        bytes.wf(),
+        held(*spans, pages, bytes.id()),
+        0 <= n <= pages.len(),
+    ensures
+        forall|j: int, k: int| 0 <= j < n && 0 <= k < PAGE
+            ==> #[trigger] spans[j].bytes()[k] == bytes.contents()[pages[j].id() * PAGE + k],
+        forall|j: int| 0 <= j < n ==> #[trigger] pages[j].id() * PAGE + PAGE <= bytes.contents().len(),
+    decreases n,
+{
+    bytes.lemma_contents();
+    if n > 0 {
+        lemma_pages_read(bytes, spans, pages, n - 1);
+        assert(spans.contains_key(n - 1));
+        let tracked span = spans.tracked_borrow(n - 1);
+        let ghost start = pages[n - 1].id() * PAGE;
+        assert(span.start() == start);
+        bytes.lemma_holds(span, start, PAGE as int);
+        assert(span.at(start, PAGE as int) =~= span.bytes());
+        assert forall|j: int, k: int| 0 <= j < n && 0 <= k < PAGE
+            implies #[trigger] spans[j].bytes()[k] == bytes.contents()[pages[j].id() * PAGE + k] by {
+            if j == n - 1 {
+                assert(span.bytes()[k] == bytes.contents().subrange(start, start + PAGE)[k]);
+            }
+        }
+    }
+}
+
 impl Nodes {
     /// Where node `id`'s record lies.
     pub(crate) closed spec fn spec_record_at(&self, id: int) -> int {
@@ -1203,6 +1239,90 @@ impl Nodes {
     pub(crate) closed spec fn record_bytes(&self, id: int) -> Seq<u8> {
         let at = (id % PER_PAGE as int) * RECORD as int;
         self.page_spans@[id / PER_PAGE as int].bytes().subrange(at, at + RECORD as int)
+    }
+
+    /// Every node's record lies where the table's model names it and holds what `contents` holds
+    /// there.
+    pub(crate) closed spec fn records_in(&self, contents: Seq<u8>) -> bool {
+        &&& forall|i: int| 0 <= i < self.count ==> #[trigger] self.spec_record_at(i) == record_place(self.model().2, i)
+        &&& forall|i: int| 0 <= i < self.count ==> #[trigger] self.record_bytes(i)
+            == contents.subrange(record_place(self.model().2, i), record_place(self.model().2, i) + RECORD)
+    }
+
+    /// A table naming the same records as one that holds them as `contents` does holds them so.
+    pub(crate) proof fn lemma_same_read(&self, other: &Nodes, contents: Seq<u8>)
+        requires
+            other.same_records(self),
+            other.records_in(contents),
+        ensures
+            self.records_in(contents),
+            self.model().2 == other.model().2,
+    {
+        assert(self.model().2 =~= other.model().2);
+        assert forall|i: int| 0 <= i < self.count implies #[trigger] self.spec_record_at(i) == record_place(self.model().2, i) by {
+            assert(other.spec_record_at(i) == record_place(other.model().2, i));
+        }
+        assert forall|i: int| 0 <= i < self.count implies #[trigger] self.record_bytes(i)
+            == contents.subrange(record_place(self.model().2, i), record_place(self.model().2, i) + RECORD) by {
+            assert(other.record_bytes(i) == contents.subrange(record_place(other.model().2, i), record_place(other.model().2, i) + RECORD));
+        }
+    }
+
+    /// Two tables of the same node pages under headers counting as many nodes, both held as
+    /// `contents` holds them, have as many records and place and hold each alike.
+    pub(crate) proof fn lemma_read_alike(&self, other: &Nodes, a: &Header, b: &Header, contents: Seq<u8>)
+        requires
+            self.wf(a),
+            other.wf(b),
+            a.value(field::NODES as int) == b.value(field::NODES as int),
+            self.records_in(contents),
+            other.records_in(contents),
+            self.model().2 == other.model().2,
+        ensures
+            self.spec_len() == other.spec_len(),
+            forall|i: int| 0 <= i < self.spec_len() ==> #[trigger] self.spec_record_at(i) == other.spec_record_at(i)
+                && self.record_bytes(i) == other.record_bytes(i),
+    {
+        assert forall|i: int| 0 <= i < self.spec_len() implies #[trigger] self.spec_record_at(i) == other.spec_record_at(i)
+            && self.record_bytes(i) == other.record_bytes(i) by {
+            assert(self.spec_record_at(i) == record_place(self.model().2, i));
+            assert(other.spec_record_at(i) == record_place(other.model().2, i));
+            assert(self.record_bytes(i) == contents.subrange(record_place(self.model().2, i), record_place(self.model().2, i) + RECORD));
+            assert(other.record_bytes(i) == contents.subrange(record_place(other.model().2, i), record_place(other.model().2, i) + RECORD));
+        }
+    }
+
+    /// A table in the memory `bytes` reads holds its records as the memory does.
+    pub(crate) proof fn lemma_read<M: Memory>(tracked &self, header: &Header, tracked bytes: &Bytes<M>)
+        requires
+            self.wf(header),
+            bytes.wf(),
+            bytes.id() == header.id(),
+        ensures
+            self.records_in(bytes.contents()),
+    {
+        let tracked spans = self.page_spans.borrow();
+        let ghost (pages, contents, model) = (self.pages@, bytes.contents(), self.model().2);
+        lemma_pages_read(bytes, spans, pages, pages.len() as int);
+        assert forall|i: int| 0 <= i < self.count implies #[trigger] self.spec_record_at(i) == record_place(model, i) by {
+            self.lemma_record(header, i, 0, RECORD as int);
+        }
+        assert forall|i: int| 0 <= i < self.count implies #[trigger] self.record_bytes(i)
+            == contents.subrange(record_place(model, i), record_place(model, i) + RECORD) by {
+            self.lemma_record(header, i, 0, RECORD as int);
+            let j = i / PER_PAGE as int;
+            let at = (i % PER_PAGE as int) * RECORD as int;
+            assert(0 <= at && at + RECORD <= PAGE) by (nonlinear_arith)
+                requires at == (i % PER_PAGE as int) * RECORD as int, 0 <= i;
+            assert(model[j] == pages[j].id());
+            assert(record_place(model, i) == pages[j].id() * PAGE + at);
+            assert(pages[j].id() * PAGE + PAGE <= contents.len());
+            assert forall|k: int| 0 <= k < RECORD implies #[trigger] self.record_bytes(i)[k]
+                == contents.subrange(record_place(model, i), record_place(model, i) + RECORD)[k] by {
+                assert(spans[j].bytes()[at + k] == contents[pages[j].id() * PAGE + (at + k)]);
+            }
+            assert(self.record_bytes(i) =~= contents.subrange(record_place(model, i), record_place(model, i) + RECORD));
+        }
     }
 
     /// Node `id`'s record is [`RECORD`] bytes.
