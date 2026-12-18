@@ -6,6 +6,8 @@
 //! nothing the proofs rely on. A label's width and kind are its type's, so a value of the wrong width,
 //! or of another kind as wide, cannot be written through it.
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 use crate::edge::{Label, NodeId, ValueKind, Width};
 use crate::error::Error;
 use crate::node::columns::Column;
@@ -19,6 +21,7 @@ use core::marker::PhantomData;
 ///
 /// Implemented for the integers, `f32`, `f64`, `bool`, `()` and byte arrays of up to
 /// [`MAX_WIDTH`](crate::MAX_WIDTH) bytes; numbers are kept little-endian.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub trait Value: Sized {
     /// The value as stored: as many bytes as the label is wide, at most
     /// [`MAX_WIDTH`](crate::MAX_WIDTH).
@@ -115,6 +118,29 @@ where
     }
 }
 
+/// A mark of the type `V` that a label's or a property's values are of, holding none: it is
+/// `Send`, `Sync` and `Copy` whatever `V` is, as `fn() -> V` is. The proofs see it as a
+/// mark of no content, which they need not look into.
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(V))]
+struct Of<V>(PhantomData<fn() -> V>);
+
+impl<V> Of<V> {
+    /// The mark.
+    #[cfg_attr(verus_keep_ghost, verifier::external_body)]
+    const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<V> Clone for Of<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for Of<V> {}
+
 /// An edge label: one of 65,536, numbered by a `u16`, whose edges carry values of type `V`
 /// (none for the default `()`).
 ///
@@ -129,9 +155,11 @@ where
 /// const WEIGHT: EdgeLabel<f32> = EdgeLabel::new(1);
 /// # let _ = (KNOWS, WEIGHT);
 /// ```
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(V))]
 pub struct EdgeLabel<V = ()> {
     label: Label,
-    value: PhantomData<fn() -> V>,
+    value: Of<V>,
 }
 
 impl<V> Clone for EdgeLabel<V> {
@@ -174,6 +202,37 @@ impl<V> fmt::Debug for EdgeLabel<V> {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<V> EdgeLabel<V> {
+    /// The label as the store names it.
+    pub closed spec fn named(self) -> Label {
+        self.label
+    }
+}
+
+/// `AsRef`, as the proofs see it: a call that answers a slice, which they know nothing of.
+#[verifier::external_trait_specification]
+#[expect(unreachable_pub, reason = "Verus takes a trait's specification only as visible as the trait")]
+pub trait ExAsRef<T: core::marker::PointeeSized>: core::marker::PointeeSized {
+    type ExternalTraitSpecificationFor: AsRef<T>;
+
+    fn as_ref(&self) -> &T;
+}
+
+/// `AsMut`, as the proofs see it: a call that answers a slice, which they know nothing of.
+#[verifier::external_trait_specification]
+#[expect(unreachable_pub, reason = "Verus takes a trait's specification only as visible as the trait")]
+pub trait ExAsMut<T: core::marker::PointeeSized>: core::marker::PointeeSized {
+    type ExternalTraitSpecificationFor: AsMut<T>;
+
+    fn as_mut(&mut self) -> &mut T;
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> EdgeLabel<V> {
     /// The label numbered `id`.
     #[must_use]
@@ -191,17 +250,22 @@ impl<V> EdgeLabel<V> {
     pub(crate) const fn of(label: Label) -> Self {
         Self {
             label,
-            value: PhantomData,
+            value: Of::new(),
         }
     }
 
     /// The label as the store names it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.named(),
+    ))]
     pub(crate) const fn label(self) -> Label {
         self.label
     }
 }
 
 /// The width of `V`'s bytes, if it is at most [`MAX_WIDTH`](crate::MAX_WIDTH).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(super) fn width_of<V: Value>() -> Option<Width> {
     u8::try_from(V::Bytes::default().as_ref().len())
         .ok()
@@ -235,15 +299,6 @@ pub(super) fn values_of<V: Value>(
     found.into_iter()
 }
 
-/// The value of type `V` that `read` finds, reading its bytes into the room given.
-pub(super) fn read_into<V: Value>(
-    read: impl FnOnce(&mut [u8]) -> Result<bool, Error>,
-) -> Result<Option<V>, Error> {
-    let mut bytes = V::Bytes::default();
-    let found = read(bytes.as_mut())?;
-    Ok(found.then(|| V::from_bytes(&bytes)))
-}
-
 /// A node property: one of 65,536, numbered by a `u16`, under which a node keeps at most one
 /// value of type `V`, as [`Graph::property`](crate::Graph::property) reads it. A property's
 /// values are at most 16 bytes wide.
@@ -265,7 +320,7 @@ pub(super) fn read_into<V: Value>(
 /// ```
 pub struct Property<V> {
     column: Column,
-    value: PhantomData<fn() -> V>,
+    value: Of<V>,
 }
 
 impl<V> Clone for Property<V> {
@@ -314,7 +369,7 @@ impl<V> Property<V> {
     pub const fn new(id: u16) -> Self {
         Self {
             column: Column::new(id),
-            value: PhantomData,
+            value: Of::new(),
         }
     }
 

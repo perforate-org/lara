@@ -6,39 +6,25 @@
 //! label's width and kind are its values' type's, registered at the first value written under it,
 //! so a value of the wrong width, or of another kind as wide, cannot be written through it.
 
-use super::{EdgeLabel, Value, read_into, values_of, width_of};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+use super::{EdgeLabel, Value, values_of, width_of};
 use crate::edge::{Direction, Edge, Label, NodeId, ValueKind, Width};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::graph::bulk::Plain;
 use crate::graph::typed::{Put, Typed};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::{numbers, ordered, targets};
+#[cfg(verus_keep_ghost)]
+use crate::graph::{ascending, unjoined, without};
+use crate::node::NodeState;
 use crate::neighbors::Neighbors;
 use crate::store::memory::{HeapMemory, Memory};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
-
-/// What a write answers, from what [`Graph::put_first`] answers: whether it wrote a value.
-trait Answer: Sized {
-    /// The answer to a write that `put_first` made.
-    fn of(written: Result<bool, Error>) -> Result<Self, Error>;
-}
-
-impl Answer for () {
-    fn of(written: Result<bool, Error>) -> Result<Self, Error> {
-        written.map(|_| ())
-    }
-}
-
-impl Answer for bool {
-    fn of(written: Result<bool, Error>) -> Result<Self, Error> {
-        written
-    }
-}
-
-/// A core method that reads an edge's value into a buffer: `(a, label, b, out)`.
-type Read<G> = fn(&G, NodeId, Label, NodeId, &mut [u8]) -> Result<bool, Error>;
 
 impl NodeId {
     /// The node's number, as an index: nodes are numbered from 0 in the order they were added.
@@ -63,10 +49,20 @@ impl<M: Memory> fmt::Debug for Graph<M> {
 }
 
 /// A count the graph keeps as a `u64`, as a `usize`: `usize::MAX` where it does not fit.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == if count <= usize::MAX { count as usize } else { usize::MAX },
+))]
 fn length(count: u64) -> usize {
-    usize::try_from(count).unwrap_or(usize::MAX)
+    if count <= usize::MAX as u64 {
+        count as usize
+    } else {
+        usize::MAX
+    }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
     /// An empty graph in `memory`, which it overwrites: the IC's stable memory, say, or a file's.
     /// [`Graph::init`] opens the graph a memory already holds instead.
@@ -79,6 +75,10 @@ impl<M: Memory> Graph<M> {
     }
 
     /// How many nodes there are, deleted ones too: node ids are never reused.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == if self.nodes() <= usize::MAX { self.nodes() as usize } else { usize::MAX },
+    ))]
     #[must_use]
     pub fn node_count(&self) -> usize {
         length(self.node_count_inner())
@@ -88,6 +88,12 @@ impl<M: Memory> Graph<M> {
     /// as it keeps its edges', so this reads no node, but for a graph opened from a memory whose
     /// counts were not written back ([`LowLevelMut::sync`](crate::low_level::LowLevelMut::sync)): that one reads every node's record
     /// until [`LowLevelMut::recount`](crate::low_level::LowLevelMut::recount).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r == if self.live_nodes() <= usize::MAX { self.live_nodes() as usize } else { usize::MAX },
+    ))]
     #[must_use]
     pub fn live_node_count(&self) -> usize {
         length(self.live_node_count_inner())
@@ -100,8 +106,24 @@ impl<M: Memory> Graph<M> {
     ///
     /// [`Error::NodeIdsExhausted`] when there are not `count` ids left, [`Error::OutOfMemory`]
     /// when the memory cannot grow to hold them. No node is added when it fails.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            final(self).keeps_nodes(old(self)),
+            r matches Ok(ids) ==> ids.start.number() == old(self).nodes() && ids.end.number() == old(self).nodes() + count
+                && final(self).nodes() == old(self).nodes() + count
+                && forall|v: NodeId| ids.start.number() <= v.number() < ids.end.number() ==> #[trigger] final(self).state(v) == NodeState::Live,
+            r is Err ==> final(self).nodes() == old(self).nodes(),
+    ))]
     pub fn add_nodes(&mut self, count: u32) -> Result<Range<NodeId>, Error> {
         let first = self.add_nodes_inner(count)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.store.lemma_most_nodes();
+        }
         let end = first.id().saturating_add(count);
         Ok(first..NodeId::new(end))
     }
@@ -128,6 +150,18 @@ impl<M: Memory> Graph<M> {
     /// [`Error::Deleting`] when an end is deleted or being deleted, [`Error::TooManyKeys`] or
     /// [`Error::BucketFull`] when a node holds as many edges as it can, [`Error::OutOfMemory`]
     /// when the memory cannot grow. The edges are as they were when it fails.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            r is Ok ==> final(self).edges() == old(self).edges().insert((a.number(), label.named(), b.number(),
+                Seq::new(old(self).width_of(label.named()).size() as nat, |i: int| 0u8))),
+            r is Err ==> final(self).edges() == old(self).edges(),
+            old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
+    ))]
     pub fn add_edge(&mut self, a: NodeId, b: NodeId, label: EdgeLabel) -> Result<(), Error> {
         self.add_edge_inner(a, label.label(), b)
     }
@@ -138,6 +172,25 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::add_edge`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            final(self).edges() == old(self).edges(),
+            r is Ok ==> {
+                let z = Seq::new(old(self).width_of(label.named()).size() as nat, |i: int| 0u8);
+                final(self).undirected() == if a == b {
+                    old(self).undirected().insert((a.number(), label.named(), b.number(), z))
+                } else {
+                    old(self).undirected().insert((a.number(), label.named(), b.number(), z)).insert((b.number(), label.named(), a.number(), z))
+                }
+            },
+            r is Err ==> final(self).undirected() == old(self).undirected(),
+            old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
+    ))]
     pub fn add_undirected_edge(
         &mut self,
         a: NodeId,
@@ -167,6 +220,17 @@ impl<M: Memory> Graph<M> {
     /// [`Error::WrongWidth`] when `label`'s values were written as another type, or `V` is wider
     /// than [`crate::MAX_WIDTH`]; [`Error::LabelInUse`] when edges of `label` were added without
     /// values; and [`Self::add_edge`]'s errors.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            r is Ok ==> exists|v: Seq<u8>| #[trigger] final(self).edges() == old(self).edges().insert((a.number(), label.named(), b.number(), v)),
+            final(self).undirected() == old(self).undirected(),
+    ))]
     pub fn add_edge_with_value<V: Value>(
         &mut self,
         a: NodeId,
@@ -174,7 +238,8 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<(), Error> {
-        self.write((a, b, label, value), Put::Add)
+        self.write((a, b, label, value), Put::Add)?;
+        Ok(())
     }
 
     /// Adds an undirected edge between `a` and `b` carrying `value`.
@@ -182,6 +247,21 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::add_edge_with_value`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            r is Ok ==> exists|v: Seq<u8>| #[trigger] final(self).undirected() == if a == b {
+                old(self).undirected().insert((a.number(), label.named(), b.number(), v))
+            } else {
+                old(self).undirected().insert((a.number(), label.named(), b.number(), v)).insert((b.number(), label.named(), a.number(), v))
+            },
+            final(self).edges() == old(self).edges(),
+    ))]
     pub fn add_undirected_edge_with_value<V: Value>(
         &mut self,
         a: NodeId,
@@ -189,7 +269,8 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<(), Error> {
-        self.write((a, b, label, value), Put::AddUndirected)
+        self.write((a, b, label, value), Put::AddUndirected)?;
+        Ok(())
     }
 
     /// Adds each `(a, b, label)` edge in order, adding nodes first as `petgraph` does: as many as
@@ -199,6 +280,7 @@ impl<M: Memory> Graph<M> {
     ///
     /// The index of the edge that failed and why, as [`Self::add_edge`] fails; the edges before
     /// it were added. An error adding the nodes has the index of the edges' count.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn extend_with_edges<I>(&mut self, edges: I) -> Result<(), BatchError>
     where
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
@@ -210,6 +292,7 @@ impl<M: Memory> Graph<M> {
     /// The edges of `edges`, each as `make` makes one of its source, label and target, after
     /// adding the nodes they name that the graph lacks. When those nodes cannot be added, the
     /// error names the first edge that names the highest of them.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
     fn edges_with_nodes<I, E>(
         &mut self,
         edges: I,
@@ -242,22 +325,77 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Removes one edge from `a` to `b`, returning whether there was one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+            r == old(self).linked(a, label.named(), b),
+            r ==> exists|v: Seq<u8>| #[trigger] old(self).edges().count((a.number(), label.named(), b.number(), v)) > 0
+                && final(self).edges() == old(self).edges().remove((a.number(), label.named(), b.number(), v)),
+            !r ==> final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
+    ))]
     pub fn remove_edge<V>(&mut self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
         self.remove_edge_inner(a, label.label(), b)
     }
 
     /// Removes one undirected edge between `a` and `b`, returning whether there was one.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+            r == old(self).joins(a, label.named(), b),
+            r ==> exists|v: Seq<u8>| #[trigger] old(self).undirected().count((a.number(), label.named(), b.number(), v)) > 0
+                && final(self).undirected() == if a == b {
+                    old(self).undirected().remove((a.number(), label.named(), b.number(), v))
+                } else {
+                    old(self).undirected().remove((a.number(), label.named(), b.number(), v)).remove((b.number(), label.named(), a.number(), v))
+                },
+            !r ==> final(self).undirected() == old(self).undirected(),
+            final(self).edges() == old(self).edges(),
+    ))]
     pub fn remove_undirected_edge<V>(&mut self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
         self.remove_undirected_edge_inner(a, label.label(), b)
     }
 
     /// Removes every edge of `label` from `a` to `b`, returning how many there were.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+            without(final(self).edges(), old(self).edges(), (a, label.named(), b)),
+            r == 0 <==> !old(self).linked(a, label.named(), b),
+    ))]
     pub fn remove_edges_between<V>(&mut self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> u32 {
         self.remove_edges_between_inner(a, label.label(), b)
     }
 
     /// Removes every undirected edge of `label` between `a` and `b`, returning how many there
     /// were.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_nodes(old(self)),
+            final(self).nodes() == old(self).nodes(),
+            unjoined(final(self).undirected(), old(self).undirected(), (a, label.named(), b)),
+            r == 0 <==> !old(self).joins(a, label.named(), b),
+            final(self).edges() == old(self).edges(),
+    ))]
     pub fn remove_undirected_edges_between<V>(
         &mut self,
         a: NodeId,
@@ -268,24 +406,48 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Whether there is an edge of `label` from `a` to `b`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r == self.linked(a, label.named(), b),
+    ))]
     #[must_use]
     pub fn contains_edge<V>(&self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
         self.contains_edge_inner(a, label.label(), b)
     }
 
     /// Whether there is an undirected edge of `label` between `a` and `b`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r == self.joins(a, label.named(), b),
+    ))]
     #[must_use]
     pub fn contains_undirected_edge<V>(&self, a: NodeId, b: NodeId, label: EdgeLabel<V>) -> bool {
         self.contains_undirected_edge_inner(a, label.label(), b)
     }
 
     /// How many edges there are, each undirected edge once.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r == if self.edge_total() <= usize::MAX { self.edge_total() as usize } else { usize::MAX },
+    ))]
     #[must_use]
     pub fn edge_count(&self) -> usize {
         length(self.edge_count_inner())
     }
 
     /// The nodes `a`'s edges of `label` lead to: [`Self::neighbors_directed`] outgoing.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r@ == targets(self.adjacent(a, label.named(), Direction::Outgoing)),
+    ))]
     #[must_use]
     pub fn neighbors<V>(&self, a: NodeId, label: EdgeLabel<V>) -> Neighbors {
         self.neighbors_inner(a, label.label(), Direction::Outgoing)
@@ -294,6 +456,12 @@ impl<M: Memory> Graph<M> {
     /// The nodes at the other end of `a`'s edges of `label` in `direction`, once for each edge,
     /// in storage order: ascending, except within nodes with many edges, where recent edges
     /// follow. [`Self::sorted_neighbors`] sorts them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r@ == targets(self.adjacent(a, label.named(), direction)),
+    ))]
     #[must_use]
     pub fn neighbors_directed<V>(
         &self,
@@ -305,18 +473,37 @@ impl<M: Memory> Graph<M> {
     }
 
     /// How many edges of `label` `a` has in `direction`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r == self.adjacent(a, label.named(), direction).len(),
+    ))]
     #[must_use]
     pub fn degree<V>(&self, a: NodeId, label: EdgeLabel<V>, direction: Direction) -> u32 {
         self.degree_inner(a, label.label(), direction)
     }
 
     /// Whether `a` has edges of `label` in `direction`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r == (self.adjacent(a, label.named(), direction).len() > 0),
+    ))]
     #[must_use]
     pub fn has_edges<V>(&self, a: NodeId, label: EdgeLabel<V>, direction: Direction) -> bool {
         self.has_edges_inner(a, label.label(), direction)
     }
 
     /// [`Self::neighbors_directed`] in ascending order.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            ordered(numbers(r@)),
+            numbers(r@).to_multiset() == targets(self.adjacent(a, label.named(), direction)).to_multiset(),
+    ))]
     #[must_use]
     pub fn sorted_neighbors<V>(
         &self,
@@ -331,6 +518,15 @@ impl<M: Memory> Graph<M> {
 
     /// The nodes that both `a` and `b` have edges of `label` to in `direction`, each once, in
     /// ascending order.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            ascending(numbers(r@)),
+            forall|t: u32| #[trigger] numbers(r@).contains(t) <==>
+                targets(self.adjacent(a, label.named(), direction)).contains(t)
+                && targets(self.adjacent(b, label.named(), direction)).contains(t),
+    ))]
     #[must_use]
     pub fn common_neighbors<V>(
         &self,
@@ -346,6 +542,7 @@ impl<M: Memory> Graph<M> {
 
     /// The labels of `a`'s edges in `direction`, each once, in no set order.
     #[must_use]
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn edge_labels(&self, a: NodeId, direction: Direction) -> Vec<EdgeLabel> {
         self.edge_labels_inner(a, direction)
             .into_iter()
@@ -359,13 +556,20 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// [`Error::WrongWidth`] when `label`'s values were written as another type.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r matches Ok(Some(_)) ==> self.linked(a, label.named(), b),
+            r matches Ok(None) ==> !self.linked(a, label.named(), b),
+    ))]
     pub fn edge_value<V: Value>(
         &self,
         a: NodeId,
         b: NodeId,
         label: EdgeLabel<V>,
     ) -> Result<Option<V>, Error> {
-        self.read((a, b, label), Direction::Outgoing, Self::edge_value_inner)
+        self.read((a, b, label), Direction::Outgoing)
     }
 
     /// The value of an undirected edge between `a` and `b`, if there is one.
@@ -373,17 +577,20 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::edge_value`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r matches Ok(Some(_)) ==> self.joins(a, label.named(), b),
+            r matches Ok(None) ==> !self.joins(a, label.named(), b),
+    ))]
     pub fn undirected_edge_value<V: Value>(
         &self,
         a: NodeId,
         b: NodeId,
         label: EdgeLabel<V>,
     ) -> Result<Option<V>, Error> {
-        self.read(
-            (a, b, label),
-            Direction::Undirected,
-            Self::undirected_edge_value_inner,
-        )
+        self.read((a, b, label), Direction::Undirected)
     }
 
     /// Sets the value of an edge from `a` to `b` (the first found, where there are several), at
@@ -392,6 +599,21 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::add_edge_with_value`] for a value of the wrong type.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            final(self).undirected() == old(self).undirected(),
+            r matches Ok(found) ==> found == old(self).linked(a, label.named(), b),
+            r == Ok::<bool, Error>(true) ==> exists|w: Seq<u8>, v: Seq<u8>|
+                old(self).edges().count((a.number(), label.named(), b.number(), w)) > 0
+                && final(self).edges() == #[trigger] old(self).edges().remove((a.number(), label.named(), b.number(), w)).insert((a.number(), label.named(), b.number(), v)),
+            r != Ok::<bool, Error>(true) ==> final(self).edges() == old(self).edges(),
+    ))]
     pub fn set_edge_value<V: Value>(
         &mut self,
         a: NodeId,
@@ -408,6 +630,26 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::set_edge_value`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            final(self).edges() == old(self).edges(),
+            r matches Ok(found) ==> found == old(self).joins(a, label.named(), b),
+            r == Ok::<bool, Error>(true) ==> exists|w: Seq<u8>, v: Seq<u8>|
+                old(self).undirected().count((a.number(), label.named(), b.number(), w)) > 0
+                && final(self).undirected() == if a == b {
+                    #[trigger] old(self).undirected().remove((a.number(), label.named(), b.number(), w)).insert((a.number(), label.named(), b.number(), v))
+                } else {
+                    old(self).undirected().remove((a.number(), label.named(), b.number(), w)).insert((a.number(), label.named(), b.number(), v))
+                        .remove((b.number(), label.named(), a.number(), w)).insert((b.number(), label.named(), a.number(), v))
+                },
+            r != Ok::<bool, Error>(true) ==> final(self).undirected() == old(self).undirected(),
+    ))]
     pub fn set_undirected_edge_value<V: Value>(
         &mut self,
         a: NodeId,
@@ -420,6 +662,7 @@ impl<M: Memory> Graph<M> {
 
     /// The nodes at the other end of `a`'s edges of `label` in `direction`, each with its edge's
     /// value, in storage order. Nothing when `label`'s values were written as another type.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn edges_directed<V: Value>(
         &self,
         a: NodeId,
@@ -442,6 +685,16 @@ impl<M: Memory> Graph<M> {
     /// [`Error::WrongWidth`] or [`Error::WrongKind`] when `label`'s values are of another
     /// width or kind, [`Error::LabelInUse`] when edges of it were added without values, and
     /// [`Error::OutOfMemory`] when the label table needs a page the memory cannot hold.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
+    ))]
     pub fn declare_label<V: Value>(&mut self, label: EdgeLabel<V>) -> Result<(), Error> {
         let want = width_of::<V>().ok_or(Error::WrongWidth)?;
         match self.typed(label.label(), (want, V::KIND))? {
@@ -459,6 +712,18 @@ impl<M: Memory> Graph<M> {
 
     /// Declares that `label`'s edges carry values of `width` bytes (none until declared), as
     /// raw bytes: [`Self::declare_kind`], which keeps the kind of a label already as wide.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
+            r is Ok ==> final(self).width_of(label) == width,
+            r is Err ==> final(self).width_of(label) == old(self).width_of(label),
+    ))]
     pub(crate) fn declare_width(&mut self, label: Label, width: Width) -> Result<(), Error> {
         self.declare_kind(label, width, ValueKind::RawBytes)
     }
@@ -477,30 +742,58 @@ impl<M: Memory> Graph<M> {
     /// Writes the value of the edges between `a` and `b` of `label` by `put`, as
     /// [`Graph::put_typed`], which the proofs cover, does: what [`Self::add_edge_with_value`],
     /// [`Self::set_edge_value`] and their undirected twins share.
-    fn write<V: Value, R: Answer>(
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            r matches Ok(found) ==> exists|v: Seq<u8>| put.wrote(old(self), final(self), (edge.0, edge.2.named(), edge.1), v, found),
+    ))]
+    fn write<V: Value>(
         &mut self,
-        (a, b, label, value): (NodeId, NodeId, EdgeLabel<V>, V),
+        edge: (NodeId, NodeId, EdgeLabel<V>, V),
         put: Put,
-    ) -> Result<R, Error> {
+    ) -> Result<bool, Error> {
+        let (a, b, label, value) = edge;
         let want = width_of::<V>().ok_or(Error::WrongWidth)?;
         let bytes = value.to_bytes();
-        R::of(self.put_typed((a, label.label(), b), bytes.as_ref(), (want, V::KIND), put))
+        self.put_typed((a, label.label(), b), bytes.as_ref(), (want, V::KIND), put)
     }
 
     /// Reads the value of the edge between `ends.0` and `ends.1` of label `ends.2`, undirected
-    /// when `d` is, that `core` finds: what [`Self::edge_value`] and
+    /// when `d` is: what [`Self::edge_value`] and
     /// [`Self::undirected_edge_value`] share.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r matches Ok(Some(_)) ==> self.has_edge((ends.0, ends.2.named(), ends.1), d),
+            r matches Ok(None) ==> !self.has_edge((ends.0, ends.2.named(), ends.1), d),
+    ))]
     fn read<V: Value>(
         &self,
-        (a, b, label): (NodeId, NodeId, EdgeLabel<V>),
+        ends: (NodeId, NodeId, EdgeLabel<V>),
         d: Direction,
-        core: Read<Self>,
     ) -> Result<Option<V>, Error> {
+        let (a, b, label) = ends;
         let want = width_of::<V>().ok_or(Error::WrongWidth)?;
         if self.unwritten((a, label.label(), b), (want, V::KIND), d)? {
             return Ok(None);
         }
-        read_into(|out| core(self, a, label.label(), b, out))
+        let mut bytes = V::Bytes::default();
+        let found = if matches!(d, Direction::Undirected) {
+            self.undirected_edge_value_inner(a, label.label(), b, bytes.as_mut())
+        } else {
+            self.edge_value_inner(a, label.label(), b, bytes.as_mut())
+        }?;
+        Ok(if found {
+            Some(V::from_bytes(&bytes))
+        } else {
+            None
+        })
     }
 }
 

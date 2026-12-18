@@ -30,6 +30,7 @@
 #![no_std]
 // Verus reads loop invariants from attributes on loops (`just verus`).
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
+#![cfg_attr(verus_keep_ghost, feature(sized_hierarchy))]
 
 extern crate alloc;
 #[cfg(feature = "std")]

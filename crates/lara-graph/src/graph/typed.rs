@@ -5,6 +5,8 @@
 use super::Graph;
 #[cfg(verus_keep_ghost)]
 use super::model::*;
+#[cfg(verus_keep_ghost)]
+use crate::edge::Key;
 use crate::edge::{Direction, Label, NodeId, ValueKind, Width};
 use crate::error::Error;
 #[cfg(verus_keep_ghost)]
@@ -46,7 +48,94 @@ pub(crate) enum Typed {
 #[cfg(verus_keep_ghost)]
 verus! {
 
+impl Put {
+    /// What a write by `self` of `value` on the edges between `ends.0` and `ends.2` of label
+    /// `ends.1` that answered `found` did to the graph's edges, from `before` to `after`: an add
+    /// adds the edge, and finds it; a set finds an edge when there is one and sets its value, at
+    /// both ends of an undirected one; nothing else changes.
+    pub(crate) open spec fn wrote<M: Memory>(
+        self,
+        before: &Graph<M>,
+        after: &Graph<M>,
+        ends: (NodeId, Label, NodeId),
+        value: Seq<u8>,
+        found: bool,
+    ) -> bool {
+        match self {
+            Put::Add => found
+                && after.edges() == before.edges().insert((ends.0.number(), ends.1, ends.2.number(), value))
+                && after.undirected() == before.undirected(),
+            Put::AddUndirected => found
+                && after.edges() == before.edges()
+                && after.undirected() == if ends.0 == ends.2 {
+                    before.undirected().insert((ends.0.number(), ends.1, ends.2.number(), value))
+                } else {
+                    before.undirected().insert((ends.0.number(), ends.1, ends.2.number(), value))
+                        .insert((ends.2.number(), ends.1, ends.0.number(), value))
+                },
+            Put::Set => after.undirected() == before.undirected()
+                && found == before.linked(ends.0, ends.1, ends.2)
+                && if found {
+                    exists|v: Seq<u8>| #[trigger] before.edges().count((ends.0.number(), ends.1, ends.2.number(), v)) > 0
+                        && after.edges() == before.edges().remove((ends.0.number(), ends.1, ends.2.number(), v))
+                            .insert((ends.0.number(), ends.1, ends.2.number(), value))
+                } else {
+                    after.edges() == before.edges()
+                },
+            Put::SetUndirected => after.edges() == before.edges()
+                && found == before.joins(ends.0, ends.1, ends.2)
+                && if found {
+                    exists|v: Seq<u8>| #[trigger] before.undirected().count((ends.0.number(), ends.1, ends.2.number(), v)) > 0
+                        && after.undirected() == if ends.0 == ends.2 {
+                            before.undirected().remove((ends.0.number(), ends.1, ends.2.number(), v))
+                                .insert((ends.0.number(), ends.1, ends.2.number(), value))
+                        } else {
+                            before.undirected().remove((ends.0.number(), ends.1, ends.2.number(), v))
+                                .insert((ends.0.number(), ends.1, ends.2.number(), value))
+                                .remove((ends.2.number(), ends.1, ends.0.number(), v))
+                                .insert((ends.2.number(), ends.1, ends.0.number(), value))
+                        }
+                } else {
+                    after.undirected() == before.undirected()
+                },
+        }
+    }
+}
+
 impl<M: Memory> Graph<M> {
+    /// A label no edge was added under has no edges, directed or undirected.
+    pub(crate) proof fn lemma_unused(&self, label: Label)
+        requires
+            self.inv(),
+            !self.label_used(label),
+        ensures
+            forall|a: NodeId, b: NodeId| !#[trigger] self.linked(a, label, b),
+            forall|a: NodeId, b: NodeId| !#[trigger] self.joins(a, label, b),
+    {
+        let heads = self.heads@;
+        assert forall|x: (u32, Label, u32, Seq<u8>), d: Direction|
+            d != Direction::Incoming && x.1 == label implies #[trigger] half(&self.store, &self.labels, heads, d).count(x) == 0 by {
+            lemma_edge_in(&self.store, &self.labels, heads, x, d);
+            Key::lemma_of(label, d);
+            if half(&self.store, &self.labels, heads, d).count(x) > 0 {
+                let n = x.0 as int;
+                let j = key_at(heads, n, Key::of(label, d));
+                assert(is_at(heads, n, j) && heads[n][j].spec_key() == Key::of(label, d));
+                assert(self.labels.used(heads[n][j].spec_key().label_of()));
+            }
+        }
+        assert forall|a: NodeId, b: NodeId| !#[trigger] self.linked(a, label, b) by {
+            assert forall|v: Seq<u8>| #[trigger] self.edges().count((a.number(), label, b.number(), v)) == 0 by {
+                assert(half(&self.store, &self.labels, heads, Direction::Outgoing).count((a.number(), label, b.number(), v)) == 0);
+            }
+        }
+        assert forall|a: NodeId, b: NodeId| !#[trigger] self.joins(a, label, b) by {
+            assert forall|v: Seq<u8>| #[trigger] self.undirected().count((a.number(), label, b.number(), v)) == 0 by {
+                assert(half(&self.store, &self.labels, heads, Direction::Undirected).count((a.number(), label, b.number(), v)) == 0);
+            }
+        }
+    }
+
     /// There is an edge between `ends.0` and `ends.2` of label `ends.1`: an undirected one when
     /// `d` is undirected, else one from `ends.0` to `ends.2`.
     pub(crate) open spec fn has_edge(&self, ends: (NodeId, Label, NodeId), d: Direction) -> bool {
@@ -196,6 +285,7 @@ impl<M: Memory> Graph<M> {
                 &&& final(self).width_of(ends.1) == old(self).width_of(ends.1)
                 &&& final(self).kind_of(ends.1) == old(self).kind_of(ends.1)
             },
+            r matches Ok(found) ==> put.wrote(old(self), final(self), ends, value@, found),
     ))]
     pub(crate) fn put_core(
         &mut self,
@@ -224,6 +314,9 @@ impl<M: Memory> Graph<M> {
         proof! {
             old(self).labels.lemma_entry_used(label);
             self.labels.lemma_entry_used(label);
+            if !old(self).label_used(label) {
+                old(self).lemma_unused(label);
+            }
         }
         written
     }
@@ -249,6 +342,7 @@ impl<M: Memory> Graph<M> {
             !old(self).label_used(ends.1) && (r is Err || !final(self).label_used(ends.1))
                 ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
             r == Ok::<bool, Error>(true) ==> final(self).width_of(ends.1) == typed.0 && final(self).kind_of(ends.1) == typed.1,
+            r matches Ok(found) ==> put.wrote(old(self), final(self), ends, value@, found),
     ))]
     pub(crate) fn put_first(
         &mut self,
@@ -348,7 +442,10 @@ impl<M: Memory> Graph<M> {
         requires
             self.inv(),
         ensures
-            r matches Ok(Some(found)) ==> !found,
+            r matches Ok(Some(found)) ==> !found && {
+                ||| put == Put::Set && !self.linked(ends.0, ends.1, ends.2)
+                ||| put == Put::SetUndirected && !self.joins(ends.0, ends.1, ends.2)
+            },
     ))]
     fn ready(&self, ends: (NodeId, Label, NodeId), put: Put) -> Result<Option<bool>, Error> {
         let (a, label, b) = ends;
@@ -390,6 +487,7 @@ impl<M: Memory> Graph<M> {
                 &&& final(self).width_of(ends.1).size() == want.0.size()
                 &&& want.1 == ValueKind::RawBytes || final(self).kind_of(ends.1) == want.1
             },
+            r matches Ok(found) ==> put.wrote(old(self), final(self), ends, value@, found),
     ))]
     pub(crate) fn put_typed(
         &mut self,
