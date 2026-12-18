@@ -27,6 +27,8 @@ const PLAIN: [u16; 6] = [0, 1, 1983, 1984, 6080, 65535];
 const VALUED: [u16; 3] = [2, 1985, 40000];
 /// Labels of undirected edges.
 const UNDIRECTED: [u16; 2] = [7, 2048];
+/// Labels of undirected edges that carry a `u32`.
+const UNDIRECTED_VALUED: [u16; 2] = [9, 3000];
 /// Node labels: in the record, past it, and far.
 const NODE_LABELS: [u16; 5] = [0, 1, 63, 64, 4096];
 /// Properties: the first and last of the first directory page, the first past it, and the last.
@@ -42,6 +44,8 @@ struct Model {
     valued: BTreeMap<(u16, usize, usize), u32>,
     /// Undirected edges, ends in order, with their count.
     undirected: BTreeMap<(u16, usize, usize), u32>,
+    /// Valued undirected edges, ends in order, one at most between two nodes in one label.
+    undirected_valued: BTreeMap<(u16, usize, usize), u32>,
     labels: BTreeSet<(usize, u16)>,
     properties: BTreeMap<(usize, u16), u32>,
     /// The cap of the graph's memory, when it has one.
@@ -51,7 +55,7 @@ struct Model {
 impl Model {
     fn edge_count(&self) -> usize {
         let plain: u32 = self.edges.values().chain(self.undirected.values()).sum();
-        usize::try_from(plain).unwrap() + self.valued.len()
+        usize::try_from(plain).unwrap() + self.valued.len() + self.undirected_valued.len()
     }
 
     /// Forgets node `v` and everything on it.
@@ -60,6 +64,8 @@ impl Model {
         self.edges.retain(|&(_, a, b), _| a != v && b != v);
         self.valued.retain(|&(_, a, b), _| a != v && b != v);
         self.undirected.retain(|&(_, a, b), _| a != v && b != v);
+        self.undirected_valued
+            .retain(|&(_, a, b), _| a != v && b != v);
         self.labels.retain(|&(n, _)| n != v);
         self.properties.retain(|&(n, _), _| n != v);
     }
@@ -77,7 +83,39 @@ impl Model {
                 out.push(end);
             }
         }
+        if direction == Direction::Undirected {
+            for (&(l, low, high), &count) in &self.undirected {
+                if let Some(end) = beside(v, (low, high)).filter(|_| l == label) {
+                    out.extend((0..count).map(|_| end));
+                }
+            }
+            for &(l, low, high) in self.undirected_valued.keys() {
+                if let Some(end) = beside(v, (low, high)).filter(|_| l == label) {
+                    out.push(end);
+                }
+            }
+        }
         out.sort_unstable();
+        out
+    }
+
+    /// The labels of node `v`'s edges in `direction`, each once, in order.
+    fn labels_at(&self, v: usize, direction: Direction) -> Vec<u16> {
+        let directed = self.edges.keys().chain(self.valued.keys());
+        let undirected = self.undirected.keys().chain(self.undirected_valued.keys());
+        let mut out: Vec<u16> = if direction == Direction::Undirected {
+            undirected
+                .filter(|&&(_, low, high)| beside(v, (low, high)).is_some())
+                .map(|&(l, _, _)| l)
+                .collect()
+        } else {
+            directed
+                .filter(|&&(_, from, to)| end_of(v, (from, to), direction).is_some())
+                .map(|&(l, _, _)| l)
+                .collect()
+        };
+        out.sort_unstable();
+        out.dedup();
         out
     }
 }
@@ -88,6 +126,18 @@ fn end_of(v: usize, (from, to): (usize, usize), direction: Direction) -> Option<
         Direction::Outgoing => (from == v).then_some(to),
         Direction::Incoming => (to == v).then_some(from),
         Direction::Undirected => None,
+    }
+}
+
+/// The other end of the undirected edge between `low` and `high` seen from `v`, if `v` is one of
+/// its ends: a self-loop is seen once.
+fn beside(v: usize, (low, high): (usize, usize)) -> Option<usize> {
+    if low == v {
+        Some(high)
+    } else if high == v {
+        Some(low)
+    } else {
+        None
     }
 }
 
@@ -143,6 +193,10 @@ fn step<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws) 
         model.alive.extend((0..count).map(|_| true));
         return;
     }
+    if random.below(100) < 2 {
+        extend(graph, model, random);
+        return;
+    }
     let nodes = model.alive.len();
     let ends = (random.below(nodes), random.below(nodes));
     match random.below(20) {
@@ -160,8 +214,36 @@ fn step_edge<M: Memory>(
     ends: (usize, usize),
 ) {
     let (from, to) = (node(ends.0), node(ends.1));
+    let (low, high) = ordered(ends.0, ends.1);
     let live = model.alive[ends.0] && model.alive[ends.1];
-    match random.below(9) {
+    match random.below(14) {
+        9 => {
+            let label = random.pick(&UNDIRECTED);
+            let removed = graph.remove_undirected_edge(from, to, EdgeLabel::<()>::new(label));
+            let Entry::Occupied(mut had) = model.undirected.entry((label, low, high)) else {
+                assert!(!removed);
+                return;
+            };
+            assert!(removed);
+            *had.get_mut() -= 1;
+            if *had.get() == 0 {
+                had.remove();
+            }
+        }
+        10 => {
+            let label = random.pick(&PLAIN);
+            let removed = graph.remove_edges_between(from, to, EdgeLabel::<()>::new(label));
+            let had = model.edges.remove(&(label, ends.0, ends.1)).unwrap_or(0);
+            assert_eq!(removed, had);
+        }
+        11 => {
+            let label = random.pick(&UNDIRECTED);
+            let removed =
+                graph.remove_undirected_edges_between(from, to, EdgeLabel::<()>::new(label));
+            let had = model.undirected.remove(&(label, low, high)).unwrap_or(0);
+            assert_eq!(removed, had);
+        }
+        12 | 13 => step_undirected_valued(graph, model, random, ends),
         0..=3 => {
             let label = random.pick(&PLAIN);
             let added = graph.add_edge(from, to, EdgeLabel::new(label));
@@ -222,13 +304,111 @@ fn step_edge<M: Memory>(
             }
             if live {
                 added.unwrap();
-                let (low, high) = ordered(ends.0, ends.1);
                 *model.undirected.entry((label, low, high)).or_default() += 1;
             } else {
                 assert_eq!(added, Err(Error::Deleted));
             }
         }
     }
+}
+
+/// Adds, sets or removes a valued undirected edge between the nodes `ends`, or declares its label.
+fn step_undirected_valued<M: Memory>(
+    graph: &mut Graph<M>,
+    model: &mut Model,
+    random: &mut Draws,
+    ends: (usize, usize),
+) {
+    let (a, b) = (node(ends.0), node(ends.1));
+    let (low, high) = ordered(ends.0, ends.1);
+    let live = model.alive[ends.0] && model.alive[ends.1];
+    let typed: EdgeLabel<u32> = EdgeLabel::new(random.pick(&UNDIRECTED_VALUED));
+    let value = u32::try_from(random.below(1 << 30)).unwrap();
+    match random.below(4) {
+        0 => {
+            let had = model.undirected_valued.remove(&(typed.id(), low, high));
+            assert_eq!(graph.remove_undirected_edge(a, b, typed), had.is_some());
+        }
+        1 => {
+            let declared = graph.declare_label(typed);
+            if !starved(&declared) {
+                declared.unwrap();
+            }
+        }
+        _ => {
+            if !live {
+                assert!(
+                    graph
+                        .add_undirected_edge_with_value(a, b, typed, value)
+                        .is_err()
+                );
+                return;
+            }
+            match model.undirected_valued.entry((typed.id(), low, high)) {
+                Entry::Occupied(mut had) => {
+                    assert_eq!(
+                        graph.set_undirected_edge_value(b, a, typed, value),
+                        Ok(true)
+                    );
+                    had.insert(value);
+                }
+                Entry::Vacant(place) => {
+                    assert_eq!(
+                        graph.set_undirected_edge_value(a, b, typed, value),
+                        Ok(false)
+                    );
+                    let added = graph.add_undirected_edge_with_value(a, b, typed, value);
+                    if !starved(&added) {
+                        added.unwrap();
+                        place.insert(value);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Adds a few plain edges in one call, some naming nodes past the last, which it adds first.
+/// The edges before one that fails are added, and none after; none is when the nodes are not.
+fn extend<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws) {
+    let past = model.alive.len() + 3;
+    let edges: Vec<(usize, usize, u16)> = (0..=random.below(3))
+        .map(|_| (random.below(past), random.below(past), random.pick(&PLAIN)))
+        .collect();
+    let named = edges.iter().map(|&(a, b, _)| a.max(b)).max().unwrap() + 1;
+    let extended = graph.extend_with_edges(
+        edges
+            .iter()
+            .map(|&(a, b, label)| (node(a), node(b), EdgeLabel::new(label))),
+    );
+    if named > model.alive.len() && graph.node_count() == model.alive.len() {
+        // The nodes could not be added: no edge is, and the error names the first edge that
+        // names the highest node.
+        let e = extended.unwrap_err();
+        assert!(matches!(e.error(), Error::OutOfMemory(_)));
+        let first = edges.iter().position(|&(a, b, _)| a.max(b) + 1 == named);
+        assert_eq!(Some(e.index()), first);
+        return;
+    }
+    if named > model.alive.len() {
+        model.alive.resize(named, true);
+    }
+    assert_eq!(graph.node_count(), model.alive.len());
+    for (i, &(a, b, label)) in edges.iter().enumerate() {
+        if !(model.alive[a] && model.alive[b]) {
+            let e = extended.unwrap_err();
+            assert_eq!((e.index(), e.error()), (i, Error::Deleted));
+            return;
+        }
+        if let Err(e) = extended
+            && e.index() == i
+        {
+            assert!(matches!(e.error(), Error::OutOfMemory(_)));
+            return;
+        }
+        *model.edges.entry((label, a, b)).or_default() += 1;
+    }
+    extended.unwrap();
 }
 
 /// Adds or removes one of node `at`'s labels or properties, or removes the node.
@@ -297,8 +477,8 @@ fn step_node<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Dr
     }
 }
 
-/// Checks everything the graph says about node `ends.0`, and about edges from it to `ends.1`.
-fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) {
+/// Checks node `ends.0`'s neighbors, degrees and edge labels, and those it shares with `ends.1`.
+fn check_adjacency<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) {
     let (at, other) = ends;
     let (v, w) = (node(at), node(other));
     for label in PLAIN.into_iter().chain(VALUED) {
@@ -314,8 +494,63 @@ fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) 
                 usize::try_from(graph.degree(v, typed, direction)).unwrap(),
                 expected.len()
             );
+            let mut seen: Vec<NodeId> = graph
+                .neighbors_directed(v, typed, direction)
+                .into_iter()
+                .collect();
+            seen.sort_unstable();
+            assert_eq!(seen, expected);
+            assert_eq!(graph.has_edges(v, typed, direction), !expected.is_empty());
+            let theirs: Vec<NodeId> = model
+                .neighbors(other, label, direction)
+                .into_iter()
+                .map(node)
+                .collect();
+            let mut common: Vec<NodeId> = expected
+                .iter()
+                .filter(|n| theirs.contains(n))
+                .copied()
+                .collect();
+            common.dedup();
+            assert_eq!(graph.common_neighbors(v, w, typed, direction), common);
         }
     }
+    for label in UNDIRECTED.into_iter().chain(UNDIRECTED_VALUED) {
+        let expected: Vec<NodeId> = model
+            .neighbors(at, label, Direction::Undirected)
+            .into_iter()
+            .map(node)
+            .collect();
+        let typed: EdgeLabel = EdgeLabel::new(label);
+        assert_eq!(
+            graph.sorted_neighbors(v, typed, Direction::Undirected),
+            expected
+        );
+        assert_eq!(
+            graph.has_edges(v, typed, Direction::Undirected),
+            !expected.is_empty()
+        );
+    }
+    for direction in [
+        Direction::Outgoing,
+        Direction::Incoming,
+        Direction::Undirected,
+    ] {
+        let mut labels: Vec<u16> = graph
+            .edge_labels(v, direction)
+            .into_iter()
+            .map(EdgeLabel::id)
+            .collect();
+        labels.sort_unstable();
+        assert_eq!(labels, model.labels_at(at, direction));
+    }
+}
+
+/// Checks everything the graph says about node `ends.0`, and about edges from it to `ends.1`.
+fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) {
+    let (at, other) = ends;
+    let (v, w) = (node(at), node(other));
+    check_adjacency(graph, model, ends);
     for label in PLAIN {
         assert_eq!(
             graph.contains_edge(v, w, EdgeLabel::<()>::new(label)),
@@ -328,6 +563,36 @@ fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) 
             graph.edge_value(v, w, typed).ok().flatten(),
             model.valued.get(&(label, at, other)).copied()
         );
+        let mut got: Vec<(NodeId, u32)> = graph
+            .edges_directed(v, typed, Direction::Outgoing)
+            .collect();
+        got.sort_unstable();
+        let expected: Vec<(NodeId, u32)> = model
+            .valued
+            .iter()
+            .filter(|&(&(l, from, _), _)| l == label && from == at)
+            .map(|(&(_, _, to), &value)| (node(to), value))
+            .collect();
+        assert_eq!(got, expected);
+    }
+    for label in UNDIRECTED_VALUED {
+        let typed: EdgeLabel<u32> = EdgeLabel::new(label);
+        let (low, high) = ordered(at, other);
+        let had = model.undirected_valued.get(&(label, low, high)).copied();
+        assert_eq!(graph.undirected_edge_value(v, w, typed).ok().flatten(), had);
+        assert_eq!(graph.undirected_edge_value(w, v, typed).ok().flatten(), had);
+        let mut got: Vec<(NodeId, u32)> = graph
+            .edges_directed(v, typed, Direction::Undirected)
+            .collect();
+        got.sort_unstable();
+        let mut expected: Vec<(NodeId, u32)> = model
+            .undirected_valued
+            .iter()
+            .filter(|&(&(l, _, _), _)| l == label)
+            .filter_map(|(&(_, a, b), &value)| beside(at, (a, b)).map(|end| (node(end), value)))
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(got, expected);
     }
     for label in UNDIRECTED {
         let (low, high) = ordered(at, other);
@@ -339,6 +604,22 @@ fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) 
     for label in NODE_LABELS {
         let has = graph.has_node_label(v, NodeLabel::new(label));
         assert_eq!(has.unwrap_or(false), model.labels.contains(&(at, label)));
+    }
+    if model.alive[at] {
+        let mut labels: Vec<u16> = graph
+            .node_labels(v)
+            .unwrap()
+            .into_iter()
+            .map(NodeLabel::id)
+            .collect();
+        labels.sort_unstable();
+        let expected: Vec<u16> = model
+            .labels
+            .iter()
+            .filter(|&&(n, _)| n == at)
+            .map(|&(_, l)| l)
+            .collect();
+        assert_eq!(labels, expected);
     }
     for column in PROPERTIES {
         let value = graph.property(v, Property::<u32>::new(column));
@@ -357,6 +638,11 @@ fn check_all<M: Memory>(graph: &Graph<M>, model: &Model) {
         model.alive.iter().filter(|&&alive| alive).count()
     );
     assert_eq!(graph.edge_count(), model.edge_count());
+    let live: Vec<NodeId> = (0..model.alive.len())
+        .filter(|&n| model.alive[n])
+        .map(node)
+        .collect();
+    assert_eq!(graph.node_indices().collect::<Vec<_>>(), live);
     for label in NODE_LABELS {
         let expected: Vec<NodeId> = model
             .labels
@@ -367,6 +653,10 @@ fn check_all<M: Memory>(graph: &Graph<M>, model: &Model) {
         let mut got: Vec<NodeId> = graph.nodes_with_label(NodeLabel::new(label)).collect();
         got.sort_unstable();
         assert_eq!(got, expected);
+        assert_eq!(
+            usize::try_from(graph.node_label_count(NodeLabel::new(label))).unwrap(),
+            expected.len()
+        );
     }
     for column in PROPERTIES {
         let count = model
@@ -414,7 +704,7 @@ fn run(steps: &[Draws]) {
 }
 
 /// As [`run`], in a memory whose cap is raised by a page every 50 steps, and the graph opened
-/// again from its memory instead of copied.
+/// again from its memory instead of copied, every other time checking every byte of it.
 fn run_capped(steps: &[Draws]) {
     let cap = Rc::new(Cell::new(2));
     let memory = Capped {
@@ -431,7 +721,9 @@ fn run_capped(steps: &[Draws]) {
         if k % 50 == 0 {
             cap.set(cap.get() + 1);
         }
-        if k % 200 == 0 {
+        if k % 400 == 0 {
+            graph = Graph::open_checked(graph.into_memory()).unwrap();
+        } else if k % 200 == 0 {
             graph = Graph::open(graph.into_memory()).unwrap();
         }
         if k % 500 == 0 {

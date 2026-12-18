@@ -305,7 +305,8 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// The index of the edge that failed and why, as [`Self::add_edge`] fails; the edges before
-    /// it were added. An error adding the nodes has the index of the edges' count.
+    /// it were added. When the nodes cannot be added, no edge is, and the error has the index of
+    /// the first edge that names the highest of them.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -367,6 +368,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             r is Ok ==> forall|i: int| 0 <= i < edges@.len() ==> (#[trigger] edges@[i]).0.number() < final(self).nodes()
                 && edges@[i].1.number() < final(self).nodes(),
+            r matches Err(e) ==> e.spec_index() < edges@.len() && final(self).nodes() == old(self).nodes(),
     ))]
     pub(super) fn add_nodes_for(
         &mut self,
@@ -936,7 +938,9 @@ impl Graph<HeapMemory> {
     ///
     /// The index of the edge that failed and why: [`Error::TooManyKeys`] or
     /// [`Error::BucketFull`] when a node would hold more edges than it can, or an error of the
-    /// whole, such as the memory failing to grow, at the index of the edges' count.
+    /// whole, such as the memory failing to grow, at the index of the edges' count. When the
+    /// nodes cannot be added, the error has the index of the first edge that names the highest
+    /// of them.
     pub fn from_edges<I>(edges: I) -> Result<Self, BatchError>
     where
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
