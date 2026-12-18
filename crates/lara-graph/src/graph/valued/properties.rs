@@ -330,6 +330,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|c: Column| c != property.named() ==> #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
             final(self).inv(),
             final(self).same_but_columns(old(self)),
             forall|c: Column, n: NodeId| #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
@@ -349,6 +350,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|c: Column| c != column ==> #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
             final(self).inv(),
             final(self).same_but_columns(old(self)),
             forall|c: Column, n: NodeId| #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),

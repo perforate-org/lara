@@ -147,7 +147,11 @@ the others.
   `total_cmp` order, `bool`);
 - the typed interface over those operations (`Graph`'s methods for edges, values and properties,
   and `LowLevel`/`LowLevelMut`) changes the graph exactly as the operation it calls does, on the
-  edge or node it names: each method carries its own specification in the same terms.
+  edge or node it names: each method carries its own specification in the same terms, which also
+  says what it leaves alone (an edge write keeps every node, label width, column and property
+  value; a node-label write keeps every edge; declaring a label or a property keeps every other's
+  width and kind; deleting a node keeps every column's width and kind and every other node's
+  values).
 
 Kani (`just kani`) proves that decoding a bucket's head returns a result for every possible
 input. CI runs both on every pull request.

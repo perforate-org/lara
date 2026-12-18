@@ -102,6 +102,7 @@ impl<M: Memory> Graph<M> {
             forall|d: Direction| #[trigger] half(&old(self).store, &old(self).labels, old(self).heads@, d)
                 == half(&g0.store, &g0.labels, g0.heads@, d).add(total(seen_all(sorted@).take(run.0 as int), |v: Seen| gain(v, d))),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).kept_from(&g0),
             r is Ok ==> final(self).labels == old(self).labels && final(self).heads == old(self).heads
                 && final(self).store.nodes() == old(self).store.nodes()

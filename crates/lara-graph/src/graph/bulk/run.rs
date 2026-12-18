@@ -196,6 +196,7 @@ impl<M: Memory> Graph<M> {
             room_of(old(self).store.record_bytes(seen_all(sorted@)[run.0 as int].0 as int)) >= 1,
             old(self).store.spare() >= g0.cost_at(seen_all(sorted@), run.0 as int),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).kept_from(&g0),
             final(self).store.spare() + g0.cost_at(seen_all(sorted@), run.0 as int) >= old(self).store.spare(),
             forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)

@@ -673,6 +673,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             final(self).graph().same_as(&old(self).graph()),
     ))]
@@ -691,6 +692,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             final(self).graph().nodes() == old(self).graph().nodes(),
             final(self).graph().keeps_nodes(&old(self).graph()),
@@ -713,6 +715,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             final(self).graph().nodes() == old(self).graph().nodes(),
             forall|l: Label| #[trigger] final(self).graph().width_of(l) == old(self).graph().width_of(l),
@@ -744,6 +747,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             final(self).graph().nodes() == old(self).graph().nodes(),
             forall|l: Label| #[trigger] final(self).graph().width_of(l) == old(self).graph().width_of(l),
@@ -801,6 +805,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             final(self).graph().nodes() == old(self).graph().nodes(),
             forall|l: Label| #[trigger] final(self).graph().width_of(l) == old(self).graph().width_of(l),
@@ -831,6 +836,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             final(self).graph().nodes() == old(self).graph().nodes(),
             forall|l: Label| #[trigger] final(self).graph().width_of(l) == old(self).graph().width_of(l),
@@ -856,6 +862,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             value@.len() != old(self).graph().width_of((label.named())).size() ==> r == Err::<bool, Error>(Error::WrongWidth),
             value@.len() == old(self).graph().width_of((label.named())).size() ==> r == Ok::<bool, Error>(old(self).graph().linked(a, (label.named()), b)),
@@ -888,6 +895,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             value@.len() != old(self).graph().width_of((label.named())).size() ==> r == Err::<bool, Error>(Error::WrongWidth),
             value@.len() == old(self).graph().width_of((label.named())).size() ==> r == Ok::<bool, Error>(old(self).graph().joins(a, (label.named()), b)),
@@ -925,6 +933,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             value@.len() != old(self).graph().width_of((label.named())).size() ==> r == Err::<bool, Error>(Error::WrongWidth),
             value@.len() == old(self).graph().width_of((label.named())).size()
@@ -956,6 +965,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             value@.len() != old(self).graph().width_of((label.named())).size() ==> r == Err::<bool, Error>(Error::WrongWidth),
             value@.len() == old(self).graph().width_of((label.named())).size()
@@ -992,6 +1002,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             values.0@.len() != old(self).graph().width_of((label.named())).size() || values.1@.len() != old(self).graph().width_of((label.named())).size()
                 ==> r == Err::<bool, Error>(Error::WrongWidth),
@@ -1025,6 +1036,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             values.0@.len() != old(self).graph().width_of((label.named())).size() || values.1@.len() != old(self).graph().width_of((label.named())).size()
                 ==> r == Err::<bool, Error>(Error::WrongWidth),
@@ -1064,6 +1076,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             final(self).graph().nodes() == old(self).graph().nodes(),
             final(self).graph().edges() == old(self).graph().edges(),
@@ -1097,6 +1110,8 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            forall|c: Column| #[trigger] final(self).graph().column_kind_of(c) == old(self).graph().column_kind_of(c),
+            forall|c: Column| #[trigger] final(self).graph().column_width_of(c) == old(self).graph().column_width_of(c),
             final(self).graph().inv(),
             final(self).graph().nodes() == old(self).graph().nodes(),
             forall|l: Label| #[trigger] final(self).graph().width_of(l) == old(self).graph().width_of(l),
@@ -1133,6 +1148,7 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            forall|c: Column| c != property.named() ==> #[trigger] final(self).graph().column_kind_of(c) == old(self).graph().column_kind_of(c),
             final(self).graph().inv(),
             final(self).graph().same_but_columns(&old(self).graph()),
             forall|c: Column, n: NodeId| #[trigger] final(self).graph().value_of(n, c) == old(self).graph().value_of(n, c),
@@ -1199,6 +1215,9 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         requires
             old(self).graph().inv(),
         ensures
+            forall|l: Label| #[trigger] final(self).graph().width_of(l) == old(self).graph().width_of(l),
+            final(self).graph().edges() == old(self).graph().edges() && final(self).graph().undirected() == old(self).graph().undirected(),
+            final(self).graph().keeps_columns(&old(self).graph()),
             final(self).graph().inv(),
             final(self).graph().relabeled(&old(self).graph(), v),
             r is Ok ==> final(self).graph().labels_of(v).to_set() == label_numbers(labels@).to_set(),

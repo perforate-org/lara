@@ -127,6 +127,17 @@ impl<M: Memory> Graph<M> {
         self.columns.lemma_undeclared(column.number() as int, v.number() as int);
     }
 
+    /// A graph that keeps `before`'s columns has its widths, kinds and values.
+    pub proof fn lemma_keeps_columns(&self, before: &Self)
+        requires
+            self.keeps_columns(before),
+        ensures
+            forall|c: Column| #[trigger] self.column_width_of(c) == before.column_width_of(c),
+            forall|c: Column| #[trigger] self.column_kind_of(c) == before.column_kind_of(c),
+            forall|v: NodeId, c: Column| #[trigger] self.value_of(v, c) == before.value_of(v, c),
+    {
+    }
+
     /// The graph is `before` but for its columns: the same nodes, edges and labels.
     pub open spec fn same_but_columns(&self, before: &Self) -> bool {
         &&& self.nodes() == before.nodes()

@@ -29,6 +29,8 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
 #[cfg(verus_keep_ghost)]
+use vstd::multiset::Multiset;
+#[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::vec::into_iter_elts;
@@ -115,6 +117,9 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).undirected() == old(self).undirected(),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).edges() == old(self).edges(),
             final(self).keeps_nodes(old(self)),
@@ -159,6 +164,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).undirected() == old(self).undirected(),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -181,6 +188,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -229,6 +237,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| l != label.named() ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -265,6 +275,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| l != label.named() ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -298,6 +310,12 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).nodes() >= old(self).nodes(),
+            old(self).edges().subset_of(final(self).edges()),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).undirected() == old(self).undirected(),
+            final(self).keeps_nodes(old(self)),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
     ))]
     pub fn extend_with_edges<I>(&mut self, edges: I) -> Result<(), BatchError>
@@ -311,6 +329,8 @@ impl<M: Memory> Graph<M> {
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= listed@.len(),
+            edges@.len() <= i,
+            forall|k: int| 0 <= k < edges@.len() ==> (#[trigger] edges@[k]).direction_of() == Direction::Outgoing,
         decreases listed@.len() - i,
         ))]
         while i < listed.len() {
@@ -319,6 +339,14 @@ impl<M: Memory> Graph<M> {
             };
             edges.push(Edge::new_inner(a, label.label(), b));
             i += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_directed_added(edges@);
+            assert forall|j: int| 0 <= j <= edges@.len() implies self.added_undirected(#[trigger] edges@.take(j))
+                == Multiset::<(u32, Label, u32, Seq<u8>)>::empty() by {
+                self.lemma_directed_added(edges@.take(j));
+            }
         }
         self.add_edges(&edges)
     }
@@ -330,6 +358,10 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).nodes() >= old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).undirected() == old(self).undirected(),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).edges() == old(self).edges(),
             final(self).keeps_nodes(old(self)),
@@ -370,6 +402,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
@@ -389,6 +422,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
@@ -412,6 +446,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).undirected() == old(self).undirected(),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
@@ -429,6 +465,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
             final(self).keeps_nodes(old(self)),
@@ -667,6 +704,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| l != label.named() ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -698,6 +737,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| l != label.named() ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -761,6 +802,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| l != label.named() ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -788,6 +831,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -818,6 +862,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| l != edge.2.named() ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),

@@ -199,6 +199,20 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// Directed edges add no undirected one.
+    pub(in crate::graph) proof fn lemma_directed_added<'a>(&self, es: Seq<Edge<'a>>)
+        requires
+            forall|k: int| 0 <= k < es.len() ==> (#[trigger] es[k]).direction_of() == Direction::Outgoing,
+        ensures
+            self.added_undirected(es) == Multiset::<(u32, Label, u32, Seq<u8>)>::empty(),
+        decreases es.len(),
+    {
+        if es.len() > 0 {
+            assert(es.last() == es[es.len() - 1]);
+            self.lemma_directed_added(es.drop_last());
+        }
+    }
+
     /// Graphs whose labels' values are as wide add the same edges from `es`.
     pub(super) proof fn lemma_added_same<'a>(&self, other: &Self, es: Seq<Edge<'a>>)
         requires
@@ -476,6 +490,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -497,6 +512,7 @@ impl<M: Memory> Graph<M> {
             invariant
                 0 <= i <= edges@.len(),
                 self.inv(),
+                self.keeps_columns(old(self)),
                 self.nodes() == old(self).nodes(),
                 forall|l: Label| #[trigger] self.width_of(l) == old(self).width_of(l),
                 self.keeps_nodes(old(self)),
@@ -547,6 +563,7 @@ impl<M: Memory> Graph<M> {
             Self::targets_before(old(targets)@, round as int),
             held matches Some(h) ==> h.round < round && old(self).held_ok(h) && old(self).targets_ok(h, old(targets)@),
         ensures
+            final(self).keeps_columns(old(self)),
             Self::targets_before(final(targets)@, round + 1),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
@@ -693,6 +710,7 @@ impl<M: Memory> Graph<M> {
             target.number() != h.node.number(),
             value@.len() == old(self).width_of(h.label).size(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
