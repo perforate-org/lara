@@ -19,7 +19,7 @@ use super::le::{u32_of, u64_of, window};
 use super::nodes::{FANOUT, MAX_NODES, PER_PAGE, ROOT_FANOUT, ROOTS};
 #[cfg(verus_keep_ghost)]
 use super::nodes::{
-    id_at, made, node_page_at, node_pages_of, root_pages_of, table_at, table_pages_of, up,
+    id_at, made, node_page_at, node_pages_of, readable, root_pages_of, table_at, table_pages_of, up,
 };
 use super::pages::MAX_PAGES;
 use super::slabs::SLAB_CLASSES;
@@ -115,6 +115,41 @@ pub(crate) open spec fn lists_ok(contents: Seq<u8>) -> bool {
     }
     &&& forall|t: int| 0 <= t < table_pages_of(nodes) ==> made(#[trigger] table_at(contents, t), minted)
     &&& forall|j: int| 0 <= j < node_pages_of(nodes) ==> made(#[trigger] node_page_at(contents, j), minted)
+}
+
+/// What a store keeps in memory bytes `contents` of its allocators and node table: the fields
+/// of the allocators lie in the pages made, which the memory holds, and the node table is
+/// where a reopening reads it.
+pub(crate) open spec fn store_ok(contents: Seq<u8>) -> bool {
+    let minted = field_at(contents, field::MINTED as int) as int;
+    &&& 1 <= minted <= MAX_PAGES
+    &&& minted * PAGE <= contents.len()
+    &&& field_at(contents, field::FREE_COUNT as int) < minted
+    &&& field_at(contents, field::FREE_HEAD as int) < minted
+    &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] class_ok(contents, c, minted)
+    &&& readable(contents)
+}
+
+/// What a graph keeps in memory bytes `contents` of its own: counts that can hold, its roots
+/// none or the start of a page made, and its label table's pages none or pages made.
+pub(crate) open spec fn graph_ok(contents: Seq<u8>) -> bool {
+    let minted = field_at(contents, field::MINTED as int) as int;
+    &&& counts_hold(contents)
+    &&& forall|k: int| 0 <= k < 2 ==> aside(#[trigger] graph_root(contents, k), minted)
+    &&& forall|k: int| 0 <= k < LABEL_IDS ==> {
+        let id = #[trigger] label_page(contents, k);
+        id == 0 || made(id, minted)
+    }
+}
+
+/// [`check`] accepts what a store and the graph in it keep.
+pub(crate) proof fn lemma_accepted(contents: Seq<u8>)
+    requires
+        store_ok(contents),
+        graph_ok(contents),
+    ensures
+        accepted(contents),
+{
 }
 
 /// What [`check`] accepts of memory bytes `contents`.
