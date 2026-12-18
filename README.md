@@ -151,7 +151,8 @@ the others.
 Kani (`just kani`) proves that decoding a bucket's head returns a result for every possible
 input. CI runs both on every pull request.
 
-Not proved, by design:
+Not proved, by design (`scripts/unproved.txt` lists every such place, and CI fails when it changes
+unseen):
 
 - The memories other than `HeapMemory` (file, mapped file, stable memory), `save` and `load`.
   They are assumed to behave as the `Memory` trait documents, which rests on the operating system
@@ -174,6 +175,9 @@ Not proved, by design:
   iterator of `node_indices`, collecting the caller's iterator in `extend_with_edges` (the rest
   of it is proved) and `from_edges`, the petgraph views, and `Debug` and `From` impls. Tests
   cover them.
+- Glue around the proved code: `Display`, `Error` and `From` impls, `Clone for Graph` (which
+  copies the memory and opens it with the proved `Graph::open`), the `save`, `load`, `open_file`
+  and `flush` wrappers, and the iterators' `size_hint`, which returns a count proved exact.
 - A type's own `Value` impl: the bytes it spells a value as are its own. The proofs say which
   edge or property each typed write changes and that a read finds a value exactly when there is
   one, whatever those bytes are.
@@ -196,7 +200,8 @@ opened.
 
 ## Contributing
 
-`just gate` runs what CI runs on every push: fmt, clippy, tests, docs, deslop-please and qlty.
+`just gate` runs what CI runs on every push: fmt, clippy, tests, docs, deslop-please, qlty and
+the list of what is not proved (`scripts/unproved.py`).
 `just verus` needs the pinned Verus stack (`sh scripts/setup-verus-stack.sh`), and `just kani`
 needs Kani. CI also runs `just deny` (cargo-deny: advisories, licenses and sources, as
 [`deny.toml`](deny.toml) sets them), `just semver` (cargo-semver-checks against the last `v*`

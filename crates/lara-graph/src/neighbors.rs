@@ -429,8 +429,24 @@ impl Iterator for Iter<'_> {
 
     #[cfg(not(verus_keep_ghost))]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.rest.len() / 4;
+        let left = self.left_count();
         (left, Some(left))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Iter<'_> {
+    /// How many nodes are left to walk: what `size_hint` says, exactly.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.ahead().len(),
+    ))]
+    #[cfg_attr(
+        verus_keep_ghost,
+        expect(dead_code, reason = "`size_hint` calls it, outside the proofs")
+    )]
+    fn left_count(&self) -> usize {
+        self.rest.len() / 4
     }
 }
 
@@ -515,8 +531,28 @@ impl Iterator for IntoIter {
 
     #[cfg(not(verus_keep_ghost))]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let left = self.of.len().saturating_sub(self.walked);
+        let left = self.left_count();
         (left, Some(left))
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl IntoIter {
+    /// How many nodes are left to walk: what `size_hint` says, exactly.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.ahead().len(),
+    ))]
+    #[cfg_attr(
+        verus_keep_ghost,
+        expect(dead_code, reason = "`size_hint` calls it, outside the proofs")
+    )]
+    fn left_count(&self) -> usize {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            use_type_invariant(self);
+        }
+        self.of.len().saturating_sub(self.walked)
     }
 }
 

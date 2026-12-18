@@ -8,7 +8,7 @@ bench := "--manifest-path benches/ic/Cargo.toml"
 compare := "--manifest-path benches/compare/Cargo.toml"
 
 # Every gate; CI and pre-commit run this.
-gate: fmt clippy test doc deslop smells
+gate: fmt clippy test doc deslop smells unproved
 
 fmt:
     cargo fmt -p {{crate}} -p {{examples}} --check
@@ -35,6 +35,11 @@ doc:
 # (deslop-please: `cargo install deslop-please`).
 deslop:
     deslop-please {{crate}} --all-features
+
+# What Verus does not prove is listed in `scripts/unproved.txt`: code that leaves the proofs shows
+# in that list's diff, to be argued for in the README's "Not proved" or proved instead.
+unproved:
+    python3 -B scripts/unproved.py check
 
 # Proofs over every input of the persistent codecs (`#[cfg(kani)] mod proofs`). Needs Kani
 # (`cargo install --locked kani-verifier && cargo kani setup`); not part of the gate.
