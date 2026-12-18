@@ -14,6 +14,8 @@ use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
 use crate::labels::area_grown;
 use crate::node::NodeState;
+#[cfg(verus_keep_ghost)]
+use crate::node::columns::Column;
 use crate::node::columns::Columns;
 use crate::node::postings::Postings;
 use crate::record::Record;
@@ -34,7 +36,7 @@ use crate::store::{GRAPH_AREA, GRAPH_ROOTS};
 use crate::store::{Saved, Span, is_rest, view};
 use crate::store::{Store, one_page};
 use alloc::vec::Vec;
-use count::{Counts, Mark, Tally, link_counts};
+use count::{Counts, Mark, Tally};
 #[cfg(verus_keep_ghost)]
 use count::{in_state, lemma_in_state_same, lemma_states_kept};
 #[cfg(verus_keep_ghost)]
@@ -47,6 +49,8 @@ use model::indexed::*;
 use model::relisted::lemma_widened;
 #[cfg(verus_keep_ghost)]
 use model::*;
+#[cfg(verus_keep_ghost)]
+use nodes::{kind_in, value_in, width_in};
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]
@@ -220,6 +224,40 @@ impl<M: Memory> Kept<M> {
     pub closed spec fn width_of(self, label: Label) -> Width {
         self.labels.width_of(label)
     }
+
+    /// `graph` is the graph this saved: the same nodes, edges, label widths, node states, node
+    /// labels, columns and property values.
+    pub open spec fn describes(self, graph: &Graph<M>) -> bool {
+        &&& graph.nodes() == self.nodes()
+        &&& graph.edges() == self.edges()
+        &&& graph.undirected() == self.undirected()
+        &&& forall|l: Label| #[trigger] graph.width_of(l) == self.width_of(l)
+        &&& forall|n: NodeId| n.number() < self.nodes() ==> #[trigger] graph.state(n) == self.state(n)
+        &&& forall|n: NodeId| n.number() < self.nodes() ==> #[trigger] graph.labels_of(n) == self.labels_of(n)
+        &&& forall|v: NodeId, c: Column| #[trigger] graph.value_of(v, c) == self.value_of(v, c)
+        &&& forall|c: Column| #[trigger] graph.column_width_of(c) == self.column_width_of(c)
+        &&& forall|c: Column| #[trigger] graph.column_kind_of(c) == self.column_kind_of(c)
+    }
+
+    /// Node `node`'s labels, as [`Graph::labels_of`] has them.
+    pub closed spec fn labels_of(self, node: NodeId) -> Seq<u16> {
+        node_labels(&self.store, self.spills, node.number() as int)
+    }
+
+    /// Node `v`'s value in `column`, as [`Graph::value_of`] has it.
+    pub closed spec fn value_of(self, v: NodeId, column: Column) -> Option<Seq<u8>> {
+        value_in(&self.columns, v, column)
+    }
+
+    /// The width of `column`'s values, as [`Graph::column_width_of`] has it.
+    pub closed spec fn column_width_of(self, column: Column) -> u32 {
+        width_in(&self.columns, column)
+    }
+
+    /// The kind of `column`'s values, as [`Graph::column_kind_of`] has it.
+    pub closed spec fn column_kind_of(self, column: Column) -> ValueKind {
+        kind_in(&self.columns, column)
+    }
 }
 
 /// A bucket to make: 1 when none was found.
@@ -342,6 +380,12 @@ impl<M: Memory> Graph<M> {
     /// Where node `node` is in its life.
     pub closed spec fn state(&self, node: NodeId) -> NodeState {
         NodeState::of_mark(mark_of(&self.store, node.number() as int))
+    }
+
+    /// The graph's columns are `before`'s: the same widths, kinds and property values
+    /// ([`Self::lemma_keeps_columns`]).
+    pub closed spec fn keeps_columns(&self, before: &Self) -> bool {
+        self.columns == before.columns
     }
 
     /// Node `node`'s labels, in rising order.
@@ -649,6 +693,7 @@ impl<M: Memory> Graph<M> {
         ensures
             r matches Ok(g) ==> g.inv(),
             memory@.len() > 0 ==> r is Ok,
+            memory@.len() > 0 ==> (r matches Ok(g) && kept->Some_0.describes(&g)),
     ))]
     pub fn init(memory: M) -> Result<Self, OpenError> {
         if memory.size() == 0 {
@@ -683,9 +728,7 @@ impl<M: Memory> Graph<M> {
         requires
             kept.holds(&memory),
         ensures
-            r matches Ok(g) ==> g.inv() && g.nodes() == kept.nodes() && g.edges() == kept.edges()
-                && (forall|l: Label| #[trigger] g.width_of(l) == kept.width_of(l))
-                && forall|n: NodeId| n.number() < kept.nodes() ==> #[trigger] g.state(n) == kept.state(n),
+            r matches Ok(g) ==> g.inv() && kept.describes(&g),
             r is Ok,
     ))]
     pub fn open(memory: M) -> Result<Self, OpenError> {
@@ -738,8 +781,10 @@ impl<M: Memory> Graph<M> {
         proof_with!(Tracked(values));
         let columns = Columns::load(&store);
         #[cfg(verus_keep_ghost)]
-        proof! {
+        proof_decl! {
             columns.lemma_same_parts(&kept_columns, &store);
+            columns.lemma_same_kinds(&kept_columns);
+            let ghost loaded = columns;
         }
         let (fields, census) = (store.read_tally(), store.read_census());
         #[cfg(verus_keep_ghost)]
@@ -758,6 +803,10 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads), Tracked(spills));
         let graph = Self::assemble(store, labels, (postings, columns), tally);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            graph.lemma_columns_are(&loaded);
+        }
         Ok(graph)
     }
 
@@ -806,16 +855,14 @@ impl<M: Memory> Graph<M> {
             self.inv(),
         ensures
             kept@.holds(&r),
-            kept@.nodes() == self.nodes(),
-            kept@.edges() == self.edges(),
-            forall|l: Label| #[trigger] kept@.width_of(l) == self.width_of(l),
-            forall|n: NodeId| n.number() < self.nodes() ==> #[trigger] kept@.state(n) == self.state(n),
+            kept@.describes(&self),
     ))]
     pub fn into_memory(self) -> M {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost counts = self.counts();
             let ghost census = self.census_of();
+            self.lemma_columns_are(&self.columns);
         }
         #[cfg(verus_keep_ghost)]
         let Self {
@@ -1035,6 +1082,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).undirected() == old(self).undirected(),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).edges() == old(self).edges(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -1098,182 +1147,6 @@ impl<M: Memory> Graph<M> {
         Ok(NodeId::new(first))
     }
 
-    /// Adds an edge from `source` to `target`, with a value of zeros if `label` carries values.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_edge_with`].
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            final(self).nodes() == old(self).nodes(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            r is Ok ==> final(self).edges() == old(self).edges().insert((source.number(), label, target.number(),
-                Seq::new(old(self).width_of(label).size() as nat, |i: int| 0u8))),
-            r is Err ==> final(self).edges() == old(self).edges(),
-            final(self).keeps_nodes(old(self)),
-            old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
-    ))]
-    pub(crate) fn add_edge_inner(
-        &mut self,
-        source: NodeId,
-        label: Label,
-        target: NodeId,
-    ) -> Result<(), Error> {
-        let room = [0; 16];
-        let value = self.zeros(label, &room)?;
-        self.add_edge_with(source, label, target, value)
-    }
-
-    /// Adds an edge from `source` to `target` carrying `value`. Its edges are as they were when
-    /// it fails.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::WrongWidth`] when `value` is not as wide as `label` declares,
-    /// [`Error::UnknownNode`] when an end is not a node, [`Error::TooManyKeys`] when an end has
-    /// buckets of as many keys as a node can, [`Error::BucketFull`] when a bucket can grow no more,
-    /// and [`Error::OutOfMemory`] when the memory cannot grow.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            final(self).nodes() == old(self).nodes(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            r is Ok ==> final(self).edges() == old(self).edges().insert((source.number(), label, target.number(), value@)),
-            r is Err ==> final(self).edges() == old(self).edges(),
-            final(self).undirected() == old(self).undirected(),
-            value@.len() != old(self).width_of(label).size() ==> r == Err::<(), Error>(Error::WrongWidth),
-            source.number() >= old(self).nodes() || target.number() >= old(self).nodes() ==> r is Err,
-            r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
-            r is Ok ==> final(self).label_used(label) && forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
-            r is Ok ==> final(self).kind_of(label) == old(self).kind_of(label),
-            forall|l: Label| old(self).label_ready(l) ==> #[trigger] final(self).label_ready(l),
-            final(self).keeps_nodes(old(self)),
-            old(self).state(source) != NodeState::Live || old(self).state(target) != NodeState::Live ==> r is Err,
-    ))]
-    pub(crate) fn add_edge_with(
-        &mut self,
-        source: NodeId,
-        label: Label,
-        target: NodeId,
-        value: &[u8],
-    ) -> Result<(), Error> {
-        self.stain();
-        let mut none = Vec::new();
-        let linked = self.add_link(
-            (source, label, target),
-            value,
-            Direction::Outgoing,
-            &mut none,
-            Parallel::Skip,
-        );
-        match linked {
-            Ok(_) => {
-                self.count_on(link_counts(Direction::Outgoing, source, target));
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Adds an undirected edge between `a` and `b` with a value of zeros.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_edge_with`].
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            final(self).nodes() == old(self).nodes(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).edges() == old(self).edges(),
-            r is Ok ==> {
-                let z = Seq::new(old(self).width_of(label).size() as nat, |i: int| 0u8);
-                final(self).undirected() == if a == b {
-                    old(self).undirected().insert((a.number(), label, b.number(), z))
-                } else {
-                    old(self).undirected().insert((a.number(), label, b.number(), z)).insert((b.number(), label, a.number(), z))
-                }
-            },
-            r is Err ==> final(self).undirected() == old(self).undirected(),
-            final(self).keeps_nodes(old(self)),
-            old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
-    ))]
-    pub(crate) fn add_undirected_edge_inner(
-        &mut self,
-        a: NodeId,
-        label: Label,
-        b: NodeId,
-    ) -> Result<(), Error> {
-        let room = [0; 16];
-        let value = self.zeros(label, &room)?;
-        self.add_undirected_edge_with(a, label, b, value)
-    }
-
-    /// Adds an undirected edge between `a` and `b` carrying `value`, seen from each end (once
-    /// when `a` is `b`). Its edges are as they were when it fails.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::add_edge_with`].
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            old(self).inv(),
-        ensures
-            final(self).inv(),
-            final(self).nodes() == old(self).nodes(),
-            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
-            final(self).edges() == old(self).edges(),
-            r is Ok ==> final(self).undirected() == if a == b {
-                old(self).undirected().insert((a.number(), label, b.number(), value@))
-            } else {
-                old(self).undirected().insert((a.number(), label, b.number(), value@)).insert((b.number(), label, a.number(), value@))
-            },
-            r is Err ==> final(self).undirected() == old(self).undirected(),
-            value@.len() != old(self).width_of(label).size() ==> r == Err::<(), Error>(Error::WrongWidth),
-            a.number() >= old(self).nodes() || b.number() >= old(self).nodes() ==> r is Err,
-            r is Err ==> forall|l: Label| #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
-            r is Ok ==> final(self).label_used(label) && forall|l: Label| l != label ==> #[trigger] final(self).entry_of(l) == old(self).entry_of(l),
-            r is Ok ==> final(self).kind_of(label) == old(self).kind_of(label),
-            forall|l: Label| old(self).label_ready(l) ==> #[trigger] final(self).label_ready(l),
-            final(self).keeps_nodes(old(self)),
-            old(self).state(a) != NodeState::Live || old(self).state(b) != NodeState::Live ==> r is Err,
-    ))]
-    pub(crate) fn add_undirected_edge_with(
-        &mut self,
-        a: NodeId,
-        label: Label,
-        b: NodeId,
-        value: &[u8],
-    ) -> Result<(), Error> {
-        self.stain();
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            NodeId::lemma_numbered(a, b);
-        }
-        let mut none = Vec::new();
-        let linked = self.add_link(
-            (a, label, b),
-            value,
-            Direction::Undirected,
-            &mut none,
-            Parallel::Skip,
-        );
-        match linked {
-            Ok(_) => {
-                self.count_on(link_counts(Direction::Undirected, a, b));
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
-    }
-
     /// A value of zeros as wide as `label`'s, out of `room`.
     ///
     /// # Errors
@@ -1311,6 +1184,7 @@ impl<M: Memory> Graph<M> {
             old(self).inv(),
             direction != Direction::Incoming,
         ensures
+            final(self).columns == old(self).columns,
             final(self).fit(),
             final(self).tally == old(self).tally,
             r is Ok ==> final(self).linked_counts(old(self), direction, ends.0.number(), ends.2.number()),

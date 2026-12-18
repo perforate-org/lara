@@ -369,6 +369,7 @@ impl<M: Memory> Graph<M> {
             tail.word == word_of(&old(self).store, v.number() as int),
             rising(label_numbers(ls@)),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).kept_but(old(self), v.number() as int),

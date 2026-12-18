@@ -19,6 +19,8 @@ mod visit;
 #[cfg(verus_keep_ghost)]
 pub(super) use crate::node::listed::listed;
 #[cfg(verus_keep_ghost)]
+pub(super) use columns::{kind_in, value_in, width_in};
+#[cfg(verus_keep_ghost)]
 pub(super) use inline::{count_of, is_inline, unpacked};
 #[cfg(verus_keep_ghost)]
 pub(super) use spill::{class_of, spilled_at, spilled_count};
@@ -139,6 +141,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).relabeled(old(self), v),
             r is Ok ==> final(self).labels_of(v).to_set() == label_numbers(labels@).to_set(),
@@ -173,6 +176,9 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).relabeled(old(self), v),
             r == Ok::<bool, Error>(true) ==> !old(self).labels_of(v).contains(label.number())
@@ -236,6 +242,9 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).relabeled(old(self), v),
             r == Ok::<bool, Error>(true) ==> old(self).labels_of(v).contains(label.number())
@@ -291,6 +300,7 @@ impl<M: Memory> Graph<M> {
             v.number() < old(self).nodes(),
             old(self).state(v) != NodeState::Deleted,
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).relabeled(old(self), v),
             final(self).labels_of(v).len() == 0,

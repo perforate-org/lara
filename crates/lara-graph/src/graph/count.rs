@@ -497,6 +497,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).same_as(old(self)),
     ))]
@@ -820,6 +821,7 @@ impl<M: Memory> Graph<M> {
             old(self).fit(),
             old(self).tallied(tally),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).store == old(self).store,
             final(self).labels == old(self).labels,

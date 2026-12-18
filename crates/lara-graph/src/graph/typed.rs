@@ -163,6 +163,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).edges() == old(self).edges(),
             r is Ok ==> final(self).width_of(label) == width,
@@ -220,6 +221,7 @@ impl<M: Memory> Graph<M> {
             !old(self).label_used(label),
             entry.byte() & 0x80u8 == 0,
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).edges() == old(self).edges(),
             final(self).undirected() == old(self).undirected(),
@@ -270,6 +272,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| l != ends.1 ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -334,6 +338,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| l != ends.1 ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
@@ -393,6 +399,10 @@ impl<M: Memory> Graph<M> {
                         assert(self.entry_of(l) == mid.entry_of(l));
                         assert(typed_as.entry_of(l) == old(self).entry_of(l));
                     }
+                }
+                assert forall|l: Label| l != label implies #[trigger] self.width_of(l) == old(self).width_of(l) by {
+                    assert(self.entry_of(l) == old(self).entry_of(l));
+                    self.labels.lemma_entry_width(&old(self).labels, l);
                 }
             }
         }
@@ -478,6 +488,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|l: Label| l != ends.1 ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),

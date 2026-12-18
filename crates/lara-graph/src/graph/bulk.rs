@@ -503,6 +503,7 @@ impl<M: Memory> Graph<M> {
         &&& self.edges() == before.edges()
         &&& self.undirected() == before.undirected()
         &&& marks_kept(&self.store, &before.store)
+        &&& self.keeps_columns(before)
     }
 
     /// Holding what `mid` held, which held what `before` did, the graph holds what `before` did.
@@ -649,6 +650,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -693,6 +695,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -816,6 +819,7 @@ impl<M: Memory> Graph<M> {
             old(self).inv(),
             *old(reached) matches Some(id) ==> forall|l: Label| #[trigger] l.number() == id ==> old(self).labels.ready(l),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).steady(old(self)),
             final(self).store.nodes() == old(self).store.nodes(),
             forall|l: Label| #[trigger] final(self).labels.width_of(l) == old(self).labels.width_of(l),
@@ -858,6 +862,7 @@ impl<M: Memory> Graph<M> {
             origin.zeroed(),
             origin.rows() == edges.seq(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -905,6 +910,7 @@ impl<M: Memory> Graph<M> {
             origin.zeroed(),
             origin.rows() == edges.seq(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).steady(old(self)),
             match r {
                 Ok((hs, bs)) => seen_all(hs@ + bs@).to_multiset() == old(self).halves_of(origin.rows()).to_multiset()
@@ -950,6 +956,7 @@ impl<M: Memory> Graph<M> {
             origin.zeroed(),
             origin.rows() == whole_of(plain@),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).steady(old(self)),
             match r {
                 Ok((hs, bs)) => seen_all(hs@ + bs@).to_multiset() == old(self).halves_of(origin.rows()).to_multiset()
@@ -1042,6 +1049,7 @@ impl<M: Memory> Graph<M> {
             forall|k: int| 0 <= k < old(backs)@.len() ==> #[trigger] old(self).half_ok(old(backs)@[k].seen()),
             forall|k: int| 0 <= k < old(backs)@.len() ==> #[trigger] old(backs)@[k].edge < origin.rows().len(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).steady(old(self)),
             match r {
                 Ok(next) => next == at.0 + chunk@.len()
@@ -1570,6 +1578,7 @@ impl<M: Memory> Graph<M> {
             forall|k: int| 0 <= k < sorted@.len() ==> #[trigger] old(self).half_ok(sorted@[k].seen()),
             old(self).planned(seen_all(sorted@), old(self).need(seen_all(sorted@), 0)),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).kept_from(old(self)),
             r is Ok ==> forall|d: Direction| #[trigger] half(&final(self).store, &final(self).labels, final(self).heads@, d)
                 == half(&old(self).store, &old(self).labels, old(self).heads@, d).add(total(seen_all(sorted@), |v: Seen| gain(v, d))),

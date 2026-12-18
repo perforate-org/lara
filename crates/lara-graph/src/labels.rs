@@ -386,6 +386,15 @@ impl Labels {
         self.byte_at(label.number() as int) & USED != 0
     }
 
+    /// What `label`'s byte says sets its width.
+    pub(crate) proof fn lemma_entry_width(&self, other: &Self, label: Label)
+        requires
+            self.entry_of(label) == other.entry_of(label),
+        ensures
+            self.width_of(label) == other.width_of(label),
+    {
+    }
+
     /// Whether edges of `label` were added is in what its byte says.
     pub(crate) proof fn lemma_entry_used(&self, label: Label)
         ensures

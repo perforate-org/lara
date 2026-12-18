@@ -159,6 +159,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).undirected() == old(self).undirected(),
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             without(final(self).edges(), old(self).edges(), (source, label, target)),
             r == 0 <==> !old(self).linked(source, label, target),
@@ -245,6 +247,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             unjoined(final(self).undirected(), old(self).undirected(), (a, label, b)),
             r == 0 <==> !old(self).joins(a, label, b),

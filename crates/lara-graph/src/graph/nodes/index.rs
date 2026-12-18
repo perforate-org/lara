@@ -248,6 +248,7 @@ impl<M: Memory> Graph<M> {
             !old(self).postings.has(label as int, v as int),
             old(self).postings.spec_count(label as int) < u32::MAX,
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).aside_only(old(self)),
@@ -281,6 +282,7 @@ impl<M: Memory> Graph<M> {
             old(self).postings.has(label as int, v as int),
             old(self).postings.spec_count(label as int) >= 1,
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).aside_only(old(self)),
@@ -317,6 +319,7 @@ impl<M: Memory> Graph<M> {
             rising(label_numbers(was@)),
             rising(label_numbers(ls@)),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).aside_only(old(self)),
@@ -335,6 +338,7 @@ impl<M: Memory> Graph<M> {
         let mut i = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
+                self.keeps_columns(old(self)),
                 i <= ls@.len(),
                 a == label_numbers(was@),
                 b == label_numbers(ls@),
@@ -407,6 +411,7 @@ impl<M: Memory> Graph<M> {
             rising(label_numbers(extra@)),
             old(self).indexed_as(v as int, joined(label_numbers(keep@), label_numbers(extra@), 0, upto as int)),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).tally == old(self).tally,
             final(self).shaped(),
             final(self).aside_only(old(self)),
@@ -422,6 +427,7 @@ impl<M: Memory> Graph<M> {
         let mut j = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
+                self.keeps_columns(old(self)),
                 j <= upto,
                 upto <= extra@.len(),
                 a == label_numbers(keep@),
@@ -497,6 +503,7 @@ impl<M: Memory> Graph<M> {
             rising(label_numbers(was@)),
             rising(label_numbers(ls@)),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).relabeled(old(self), v),
             r is Ok ==> final(self).labels_of(v) == label_numbers(ls@),

@@ -777,6 +777,7 @@ impl<M: Memory> Graph<M> {
             origin.holds(sorted@),
             old(self).ready_at(&g0, sorted@, (run.0 as int, run.1 as int)),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).went_on(&*old(self), &g0, sorted@, run.0 as int, r),
     ))]
     #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]

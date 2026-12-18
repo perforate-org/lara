@@ -116,6 +116,7 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            final(self).keeps_columns(old(self)),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             final(self).edges() == old(self).edges(),
@@ -165,6 +166,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|c: Column| #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
+            forall|c: Column| #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -176,7 +179,12 @@ impl<M: Memory> Graph<M> {
             v.number() >= old(self).nodes() ==> r == Err::<(), Error>(Error::UnknownNode),
     ))]
     pub fn remove_node(&mut self, v: NodeId) -> Result<(), Error> {
-        self.begin_delete(v)?;
+        let begun = self.begin_delete(v);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_keeps_columns(old(self));
+        }
+        begun?;
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_drained_refl(v);
@@ -189,6 +197,8 @@ impl<M: Memory> Graph<M> {
             forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
                 ==> #[trigger] self.state(n) == old(self).state(n),
             self.drained(old(self), v),
+            forall|c: Column| #[trigger] self.column_width_of(c) == old(self).column_width_of(c),
+            forall|c: Column| #[trigger] self.column_kind_of(c) == old(self).column_kind_of(c),
             v.number() < self.nodes(),
             self.state(v) == NodeState::Deleting,
         decreases self.held_halves(),
@@ -224,6 +234,8 @@ impl<M: Memory> Graph<M> {
         requires
             old(self).inv(),
         ensures
+            forall|c: Column| #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
+            forall|c: Column| #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
             final(self).inv(),
             final(self).nodes() == old(self).nodes(),
             forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
@@ -282,10 +294,18 @@ impl<M: Memory> Graph<M> {
             let Some(bucket) = self.first_full(v) else {
                 self.unlabel(v);
                 self.mark(v, NodeState::Deleting, NodeState::Deleted);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_keeps_columns(old(self));
+                }
                 self.clear_node_values(v);
                 return Ok(Progress::Done);
             };
             if left == 0 {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_keeps_columns(old(self));
+                }
                 return Ok(Progress::Remaining);
             }
             #[cfg(verus_keep_ghost)]
@@ -319,6 +339,10 @@ impl<M: Memory> Graph<M> {
             }
             let Some(still) = self.remove_listed(v, (key.label(), key.direction()), &others, left)
             else {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_keeps_columns(old(self));
+                }
                 return Err(Error::Corrupt);
             };
             left = still;
