@@ -1,0 +1,40 @@
+# Every mutant of the proofs' share at once, on demand: thirty jobs of about 290 mutants each,
+# about four hours apiece. The nightly Mutants workflow covers the same share in about 36 nights;
+# this is for when a whole pass is wanted sooner, such as after a large change to the proofs.
+name: Mutants sweep
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  proofs:
+    name: Every proofs' mutant (part ${{ matrix.part }}/30)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-mutants,cargo-nextest
+      # The pinned release, as the Verus job in ci.yml has it.
+      - uses: actions/cache@v4
+        with:
+          path: .tools/verus-0.2026.10.18.7d82994
+          key: verus-0.2026.10.18.7d82994-${{ runner.os }}-${{ hashFiles('crates/lara-graph/Cargo.toml') }}
+      - run: sh scripts/setup-verus-stack.sh
+      # A window past the share's size takes all of it, from the start.
+      - run: just mutants-proved 1000000 0 ${{ matrix.part }}/30
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-sweep-${{ matrix.part }}
+          path: target/mutants/proved-${{ matrix.part }}.json
