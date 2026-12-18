@@ -5,7 +5,7 @@
 //! tables and the node pages they list) name a page the store never made. It is there for
 //! unproved callers, so that a memory holding something else is refused rather than read out of
 //! bounds: the proofs show it reads only inside the memory, whatever the memory holds, and that
-//! it accepts every memory a graph gave back ([`accepted`]). It checks only what opening reads:
+//! it accepts every memory a graph gave back (`accepted`). It checks only what opening reads:
 //! what a later read of a damaged graph reaches is `open`'s precondition, or
 //! [`Store::open_checked`](super::Store::open_checked)'s to check.
 
@@ -23,6 +23,10 @@ use super::nodes::{
 };
 use super::pages::MAX_PAGES;
 use super::slabs::SLAB_CLASSES;
+#[cfg(verus_keep_ghost)]
+use super::span::Span;
+#[cfg(verus_keep_ghost)]
+use super::{Saved, Store};
 use crate::error::OpenError;
 use crate::store::memory::Memory;
 use alloc::vec;
@@ -32,10 +36,6 @@ use vstd::prelude::*;
 /// The bytes of the header's fields, past its name.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const FIELD_BYTES: usize = 672;
-
-/// A page, as a length.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-const PAGE_BYTES: usize = 4096;
 
 /// The label table's page ids, each four bytes.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -171,6 +171,60 @@ proof fn lemma_up(n: int, d: int, t: int)
         requires 0 <= n, 0 < d, 0 <= t, t < (n + d - 1) / d;
 }
 
+impl Saved {
+    /// The memory holding `bytes` holds the counts and node count of `store`, which saved it.
+    pub(crate) proof fn lemma_fields<M: Memory>(tracked &self, store: &Store<M>, bytes: Seq<u8>)
+        requires
+            self.holds(bytes),
+            self.was(store),
+        ensures
+            store.tally_fields() == (
+                field_at(bytes, field::DIRECTED as int),
+                field_at(bytes, field::ENDS as int),
+                field_at(bytes, field::LOOPS as int),
+                field_at(bytes, field::STALE as int),
+            ),
+            store.census_fields() == (field_at(bytes, field::DELETING as int), field_at(bytes, field::DELETED as int)),
+            store.nodes() == field_at(bytes, field::NODES as int),
+    {
+        self.header.lemma_read_in(&self.auth, bytes);
+        self.nodes.lemma_same_records(&store.nodes);
+        self.nodes.lemma_len(&self.header);
+    }
+
+    /// A token `t` of the memory holding `bytes` holds what it does there.
+    pub(crate) proof fn lemma_agree(tracked &self, bytes: Seq<u8>, tracked t: &Span)
+        requires
+            self.holds(bytes),
+            t.id() == self.id(),
+            t.bytes().len() > 0,
+        ensures
+            t.end() <= bytes.len(),
+            t.bytes() == bytes.subrange(t.start() as int, t.end() as int),
+    {
+        t.lemma_in(&self.auth, bytes);
+    }
+
+    /// A token `t` held beside what a store saved lies in the pages it minted.
+    pub(crate) proof fn lemma_minted<M: Memory>(tracked &mut self, store: &Store<M>, bytes: Seq<u8>, tracked t: &Span)
+        requires
+            old(self).holds(bytes),
+            old(self).was(store),
+            t.id() == old(self).id(),
+            t.bytes().len() > 0,
+        ensures
+            final(self).holds(bytes),
+            final(self).was(store),
+            final(self).id() == old(self).id(),
+            final(self).model() == old(self).model(),
+            final(self).owned() == old(self).owned(),
+            t.end() <= field_at(bytes, field::MINTED as int) * PAGE,
+    {
+        self.header.lemma_read_in(&self.auth, bytes);
+        self.pages.lemma_minted_in(&self.header, &self.auth, bytes, t);
+    }
+}
+
 /// Entry `k` of unit `r` of `d` entries is entry `r * d + k`.
 proof fn lemma_entry(r: int, d: int, k: int)
     requires
@@ -266,33 +320,56 @@ pub(super) fn check<M: Memory>(bytes: &Bytes<M>) -> Result<(), OpenError> {
 ))]
 #[expect(
     clippy::manual_range_contains,
-    clippy::manual_is_multiple_of,
-    clippy::manual_div_ceil,
-    reason = "Verus has no specification of `Range::contains`, `is_multiple_of` or `div_ceil`"
+    reason = "Verus has no specification of `Range::contains`"
 )]
-#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 fn check_fields(raw: &[u8], len: u64) -> Result<u64, OpenError> {
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
     let minted = get(raw, field::MINTED);
-    if minted < 1 || minted > MAX_PAGES || minted * PAGE > len {
-        return Err(OpenError::Corrupt);
-    }
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
     let free_count = get(raw, field::FREE_COUNT);
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
     let free_head = get(raw, field::FREE_HEAD);
+    if minted < 1 || minted > MAX_PAGES || minted * PAGE > len {
+        return Err(OpenError::Corrupt);
+    }
     if free_count >= minted || free_head >= minted {
         return Err(OpenError::Corrupt);
     }
-    // Below `minted * PAGE`: no overflow from here on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
+    let classes = classes_ok(raw, minted);
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
+    let roots = roots_ok(raw, minted);
+    if classes && roots {
+        Ok(minted)
+    } else {
+        Err(OpenError::Corrupt)
+    }
+}
+
+/// Whether the header's fields `raw`, those of memory bytes `contents`, keep every slab class's
+/// offsets in the `minted` pages.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(contents): Ghost<Seq<u8>>
+    requires
+        PAGE <= contents.len(),
+        raw@ == contents.subrange(8, 8 + FIELD_BYTES),
+        1 <= minted <= MAX_PAGES,
+        minted == field_at(contents, field::MINTED as int),
+    ensures
+        r == forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] class_ok(contents, c, minted as int),
+))]
+#[expect(
+    clippy::manual_is_multiple_of,
+    reason = "Verus has no specification of `is_multiple_of`"
+)]
+#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+fn classes_ok(raw: &[u8], minted: u64) -> bool {
+    // At most `MAX_PAGES * PAGE`: no overflow.
     let end = minted * PAGE;
     let mut c: u64 = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         c <= SLAB_CLASSES,
-        raw@ == contents.subrange(8, 8 + FIELD_BYTES),
-        end == minted * PAGE,
-        minted == field_at(contents, field::MINTED as int),
         forall|d: int| 0 <= d < c ==> #[trigger] class_ok(contents, d, minted as int),
     decreases SLAB_CLASSES - c,
     ))]
@@ -310,33 +387,58 @@ fn check_fields(raw: &[u8], len: u64) -> Result<u64, OpenError> {
         {
             #[cfg(verus_keep_ghost)]
             proof! {
-                if fields_ok(contents) {
-                    assert(class_ok(contents, c as int, minted as int));
-                }
+                assert(!class_ok(contents, c as int, minted as int));
             }
-            return Err(OpenError::Corrupt);
+            return false;
         }
         c += 1;
     }
+    true
+}
+
+/// Whether the header's fields `raw`, those of memory bytes `contents`, count nodes the node
+/// table can hold, counts of them and their edges that can hold, and node table root pages among
+/// the `minted` pages.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(contents): Ghost<Seq<u8>>
+    requires
+        PAGE <= contents.len(),
+        raw@ == contents.subrange(8, 8 + FIELD_BYTES),
+        minted == field_at(contents, field::MINTED as int),
+    ensures
+        r == ({
+            let nodes = field_at(contents, field::NODES as int) as int;
+            &&& nodes <= MAX_NODES
+            &&& counts_hold(contents)
+            &&& root_pages_of(nodes) <= ROOTS
+            &&& forall|q: int| 0 <= q < root_pages_of(nodes)
+                ==> made(#[trigger] field_at(contents, field::NODE_ROOTS + q) as int, minted as int)
+        }),
+))]
+#[expect(
+    clippy::manual_div_ceil,
+    reason = "Verus has no specification of `div_ceil`"
+)]
+#[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+fn roots_ok(raw: &[u8], minted: u64) -> bool {
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
     let nodes = get(raw, field::NODES);
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
     let counted = counts_ok(raw, nodes);
     if nodes > MAX_NODES || !counted {
-        return Err(OpenError::Corrupt);
+        return false;
     }
     let node_pages = (nodes + PER_PAGE - 1) / PER_PAGE;
     let tables = (node_pages + FANOUT - 1) / FANOUT;
     let root_pages = (tables + ROOT_FANOUT - 1) / ROOT_FANOUT;
     if root_pages > ROOTS {
-        return Err(OpenError::Corrupt);
+        return false;
     }
     let mut r: u64 = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         r <= root_pages <= ROOTS,
         root_pages == root_pages_of(nodes as int),
-        raw@ == contents.subrange(8, 8 + FIELD_BYTES),
         forall|q: int| 0 <= q < r ==> made(#[trigger] field_at(contents, field::NODE_ROOTS + q) as int, minted as int),
     decreases root_pages - r,
     ))]
@@ -344,15 +446,15 @@ fn check_fields(raw: &[u8], len: u64) -> Result<u64, OpenError> {
         #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
         let root = get(raw, field::NODE_ROOTS + r);
         if !is_made(root, minted) {
-            return Err(OpenError::Corrupt);
+            return false;
         }
         r += 1;
     }
-    Ok(minted)
+    true
 }
 
 /// Whether the counts the header's fields `raw`, those of memory bytes `contents`, keep of the
-/// graph's `nodes` nodes and of its edges can hold ([`counts_hold`]). The graph takes a count it
+/// graph's `nodes` nodes and of its edges can hold (`counts_hold`). The graph takes a count it
 /// reads as true, so one that cannot be would make its live node count underflow.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(contents): Ghost<Seq<u8>>
@@ -404,8 +506,7 @@ fn counts_ok(raw: &[u8], nodes: u64) -> bool {
 ))]
 #[expect(
     clippy::manual_is_multiple_of,
-    clippy::manual_div_ceil,
-    reason = "Verus has no specification of `is_multiple_of` or `div_ceil`"
+    reason = "Verus has no specification of `is_multiple_of`"
 )]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 fn check_lists<M: Memory>(bytes: &Bytes<M>, raw: &[u8], minted: u64) -> Result<(), OpenError> {
@@ -462,18 +563,39 @@ fn check_lists<M: Memory>(bytes: &Bytes<M>, raw: &[u8], minted: u64) -> Result<(
         k += 1;
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
-    let nodes = get(raw, field::NODES);
-    let node_pages = (nodes + PER_PAGE - 1) / PER_PAGE;
-    let tables = (node_pages + FANOUT - 1) / FANOUT;
-    let root_pages = (tables + ROOT_FANOUT - 1) / ROOT_FANOUT;
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
-    let walked = check_tables(bytes, raw, minted, root_pages, tables, node_pages);
+    let walked = check_tables(bytes, raw, minted);
     walked
 }
 
-/// Refuses memory `bytes` when a node table page its first `root_pages` root pages list, or a
-/// node page those tables list, is not one of the `minted` the store made: `tables` and
-/// `node_pages` of them.
+/// How many pages the store minted, and how many node table pages and node pages its node table
+/// spans.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+struct Spans {
+    minted: u64,
+    tables: u64,
+    node_pages: u64,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Spans {
+    /// What the header in `contents` says.
+    spec fn of(self, contents: Seq<u8>) -> bool {
+        let nodes = field_at(contents, field::NODES as int) as int;
+        &&& self.minted == field_at(contents, field::MINTED as int)
+        &&& self.tables == table_pages_of(nodes)
+        &&& self.node_pages == node_pages_of(nodes)
+        &&& self.tables <= 0x8001
+        &&& self.node_pages <= 0x200_0000
+    }
+}
+
+} // verus!
+
+/// Refuses memory `bytes` when a node table page the root pages its header's fields `raw` list
+/// name, or a node page those tables list, is not one of the `minted` the store made.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(contents): Ghost<Seq<u8>>
     requires
@@ -482,23 +604,32 @@ fn check_lists<M: Memory>(bytes: &Bytes<M>, raw: &[u8], minted: u64) -> Result<(
         raw@ == contents.subrange(8, 8 + FIELD_BYTES),
         fields_ok(contents),
         minted == field_at(contents, field::MINTED as int),
-        root_pages == root_pages_of(field_at(contents, field::NODES as int) as int),
-        tables == table_pages_of(field_at(contents, field::NODES as int) as int),
-        node_pages == node_pages_of(field_at(contents, field::NODES as int) as int),
     ensures
         lists_ok(contents) ==> r is Ok,
 ))]
+#[expect(
+    clippy::manual_div_ceil,
+    reason = "Verus has no specification of `div_ceil`"
+)]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-fn check_tables<M: Memory>(
-    bytes: &Bytes<M>,
-    raw: &[u8],
-    minted: u64,
-    root_pages: u64,
-    tables: u64,
-    node_pages: u64,
-) -> Result<(), OpenError> {
-    let mut root_page = vec![0; PAGE_BYTES];
-    let mut table_page = vec![0; PAGE_BYTES];
+fn check_tables<M: Memory>(bytes: &Bytes<M>, raw: &[u8], minted: u64) -> Result<(), OpenError> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
+    let nodes = get(raw, field::NODES);
+    let node_pages = (nodes + PER_PAGE - 1) / PER_PAGE;
+    let tables = (node_pages + FANOUT - 1) / FANOUT;
+    let root_pages = (tables + ROOT_FANOUT - 1) / ROOT_FANOUT;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(node_pages <= 0x200_0000) by (nonlinear_arith)
+            requires node_pages == (nodes + 127) / 128, nodes <= 0xFFFF_FFFF;
+        assert(tables <= 0x8001) by (nonlinear_arith)
+            requires tables == (node_pages + 1023) / 1024, node_pages <= 0x200_0000;
+    }
+    let spans = Spans {
+        minted,
+        tables,
+        node_pages,
+    };
     let mut r: u64 = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
@@ -508,107 +639,88 @@ fn check_tables<M: Memory>(
         fields_ok(contents),
         minted == field_at(contents, field::MINTED as int),
         root_pages == root_pages_of(field_at(contents, field::NODES as int) as int),
-        tables == table_pages_of(field_at(contents, field::NODES as int) as int),
-        node_pages == node_pages_of(field_at(contents, field::NODES as int) as int),
-        root_page@.len() == PAGE,
-        table_page@.len() == PAGE,
+        spans.of(contents),
     decreases root_pages - r,
     ))]
     while r < root_pages {
         #[cfg(verus_keep_ghost)]
         proof! {
-            let nodes = field_at(contents, field::NODES as int) as int;
-            assert(made(field_at(contents, field::NODE_ROOTS + r) as int, minted as int));
-            lemma_up(tables as int, ROOT_FANOUT as int, r as int);
-            bytes.lemma_contents();
-            assert(node_pages <= 0x200_0000) by (nonlinear_arith)
-                requires node_pages == (nodes + 127) / 128, nodes <= 0xFFFF_FFFF;
-            assert(tables <= 0x8001) by (nonlinear_arith)
-                requires tables == (node_pages + 1023) / 1024, node_pages <= 0x200_0000;
+            lemma_up(spans.tables as int, ROOT_FANOUT as int, r as int);
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
-        let root = get(raw, field::NODE_ROOTS + r);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(root * PAGE + PAGE <= minted * PAGE) by (nonlinear_arith)
-                requires root < minted;
-        }
-        bytes.peek(root * PAGE, &mut root_page);
-        let left = tables - r * ROOT_FANOUT;
-        let count = if left < ROOT_FANOUT {
-            left
-        } else {
-            ROOT_FANOUT
-        };
-        #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
-        let walked = check_root(
-            bytes,
-            &root_page,
-            &mut table_page,
-            r,
-            count,
-            minted,
-            node_pages,
-        );
+        let walked = check_root(bytes, raw, r, spans);
         walked?;
         r += 1;
     }
     Ok(())
 }
 
-/// Refuses memory `bytes` when one of the first `count` node table pages that root page `r`,
-/// `root_page`, lists, or a node page they list, is not one of the `minted` the store made, of
-/// `node_pages`. `table_page` is room for a table page.
+/// Refuses memory `bytes` when one of the node table pages that root page `root` lists, as the
+/// header's fields `raw` name it, or a node page they list, is not one of those the store made,
+/// of `spans`.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(contents): Ghost<Seq<u8>>
     requires
         contents == bytes.contents(),
+        PAGE <= contents.len(),
+        raw@ == contents.subrange(8, 8 + FIELD_BYTES),
         fields_ok(contents),
-        minted == field_at(contents, field::MINTED as int),
-        root_page@ == contents.subrange(
-            field_at(contents, field::NODE_ROOTS + root) * PAGE,
-            field_at(contents, field::NODE_ROOTS + root) * PAGE + PAGE,
-        ),
-        count <= ROOT_FANOUT,
-        root * ROOT_FANOUT + count <= 0x1_0000,
-        root * ROOT_FANOUT + count <= table_pages_of(field_at(contents, field::NODES as int) as int),
-        node_pages == node_pages_of(field_at(contents, field::NODES as int) as int),
-        node_pages <= 0x200_0000,
-        old(table_page)@.len() == PAGE,
+        spans.of(contents),
+        root < ROOTS,
+        root * ROOT_FANOUT < spans.tables,
     ensures
-        final(table_page)@.len() == PAGE,
         lists_ok(contents) ==> r is Ok,
 ))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "lengths below a page; Verus has no `usize::try_from`"
+)]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 fn check_root<M: Memory>(
     bytes: &Bytes<M>,
-    root_page: &[u8],
-    table_page: &mut [u8],
+    raw: &[u8],
     root: u64,
-    count: u64,
-    minted: u64,
-    node_pages: u64,
+    spans: Spans,
 ) -> Result<(), OpenError> {
+    let Spans {
+        minted,
+        tables,
+        node_pages,
+    } = spans;
+    let left = tables - root * ROOT_FANOUT;
+    let count = if left < ROOT_FANOUT {
+        left
+    } else {
+        ROOT_FANOUT
+    };
+    #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents)))]
+    let root_id = get(raw, field::NODE_ROOTS + root);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(made(root_id as int, minted as int));
+        bytes.lemma_contents();
+        assert(root_id * PAGE + PAGE <= minted * PAGE) by (nonlinear_arith)
+            requires root_id < minted;
+    }
+    // Only the ids listed: reading the whole page would cost a page's copy.
+    let mut ids = vec![0; (4 * count) as usize];
+    bytes.peek(root_id * PAGE, &mut ids);
     let mut k: u64 = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         k <= count,
-        table_page@.len() == PAGE,
+        ids@ == contents.subrange(root_id * PAGE, root_id * PAGE + 4 * count),
     decreases count - k,
     ))]
     while k < count {
         let t = root * ROOT_FANOUT + k;
-        #[expect(
-            clippy::as_conversions,
-            clippy::cast_possible_truncation,
-            reason = "below 4096; Verus has no `usize::try_from`"
-        )]
-        let id = u64::from(le::u32_at(root_page, (4 * k) as usize));
+        let id = u64::from(le::u32_at(&ids, (4 * k) as usize));
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_entry(root as int, ROOT_FANOUT as int, k as int);
-            let at = field_at(contents, field::NODE_ROOTS + root) * PAGE;
-            assert(window(root_page@, 4 * k as int, 4) =~= contents.subrange(at + 4 * k, at + 4 * k + 4));
+            let at = root_id * PAGE;
+            assert(window(ids@, 4 * k as int, 4) =~= contents.subrange(at + 4 * k, at + 4 * k + 4));
             assert(id == table_at(contents, t as int));
         }
         if !is_made(id, minted) {
@@ -627,36 +739,37 @@ fn check_root<M: Memory>(
                 requires id < minted;
             lemma_up(node_pages as int, FANOUT as int, t as int);
         }
-        bytes.peek(id * PAGE, table_page);
         let left = node_pages - t * FANOUT;
         let pages = if left < FANOUT { left } else { FANOUT };
+        let mut list = vec![0; (4 * pages) as usize];
+        bytes.peek(id * PAGE, &mut list);
         #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(contents), Ghost(t as int)))]
-        let walked = check_table(table_page, pages, minted);
+        let walked = check_table(&list, pages, minted);
         walked?;
         k += 1;
     }
     Ok(())
 }
 
-/// Refuses node table page `table`, `table_page`, when one of the first `count` node pages it
-/// lists is not one of the `minted` the store made.
+/// Refuses node table page `table` when one of the first `count` node pages it lists, `list`,
+/// is not one of the `minted` the store made.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(contents): Ghost<Seq<u8>>, Ghost(table): Ghost<int>
     requires
         0 <= table,
         minted == field_at(contents, field::MINTED as int),
         table_at(contents, table) * PAGE + PAGE <= contents.len(),
-        table_page@ == contents.subrange(
-            table_at(contents, table) * PAGE,
-            table_at(contents, table) * PAGE + PAGE,
-        ),
         count <= FANOUT,
+        list@ == contents.subrange(
+            table_at(contents, table) * PAGE,
+            table_at(contents, table) * PAGE + 4 * count,
+        ),
         table * FANOUT + count <= node_pages_of(field_at(contents, field::NODES as int) as int),
     ensures
         lists_ok(contents) ==> r is Ok,
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
-fn check_table(table_page: &[u8], count: u64, minted: u64) -> Result<(), OpenError> {
+fn check_table(list: &[u8], count: u64, minted: u64) -> Result<(), OpenError> {
     let mut i: u64 = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
@@ -669,14 +782,14 @@ fn check_table(table_page: &[u8], count: u64, minted: u64) -> Result<(), OpenErr
             clippy::cast_possible_truncation,
             reason = "below 4096; Verus has no `usize::try_from`"
         )]
-        let id = u64::from(le::u32_at(table_page, (4 * i) as usize));
+        let id = u64::from(le::u32_at(list, (4 * i) as usize));
         if !is_made(id, minted) {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let j = table * FANOUT + i;
                 lemma_entry(table, FANOUT as int, i as int);
                 let at = table_at(contents, table) * PAGE;
-                assert(window(table_page@, 4 * i as int, 4) =~= contents.subrange(at + 4 * i, at + 4 * i + 4));
+                assert(window(list@, 4 * i as int, 4) =~= contents.subrange(at + 4 * i, at + 4 * i + 4));
                 assert(id == node_page_at(contents, j));
                 if lists_ok(contents) {
                     assert(made(node_page_at(contents, j), minted as int));

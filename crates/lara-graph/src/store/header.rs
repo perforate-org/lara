@@ -26,7 +26,7 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::resource::Loc;
 #[cfg(verus_keep_ghost)]
-use vstd::resource::map::GhostSubmap;
+use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, agrees, lemma_written_inside, lemma_written_outside, written};
@@ -257,6 +257,29 @@ impl Header {
         let ghost (own, contents) = (span.bytes(), bytes.contents());
         bytes.lemma_contents();
         assert(span.at(0, GRAPH_ROOTS as int) =~= own);
+        assert(own == contents.subrange(0, GRAPH_ROOTS as int));
+        assert forall|f: int| 0 <= f < FIELDS implies #[trigger] self.value(f) == field_at(contents, f) by {
+            assert(field_at(own, f) == self.values@[f]);
+            assert forall|k: int| 0 <= k < 8 implies #[trigger] own.subrange(8 + 8 * f, 16 + 8 * f)[k]
+                == contents.subrange(8 + 8 * f, 16 + 8 * f)[k] by {
+                assert(own[8 + 8 * f + k] == contents[8 + 8 * f + k]);
+            }
+            assert(own.subrange(8 + 8 * f, 16 + 8 * f) =~= contents.subrange(8 + 8 * f, 16 + 8 * f));
+        }
+    }
+
+    /// Memory holding `contents`, of which `auth` is the authority, holds the header's fields.
+    pub(crate) proof fn lemma_read_in(tracked &self, tracked auth: &GhostMapAuth<nat, u8>, contents: Seq<u8>)
+        requires
+            self.wf(),
+            auth.id() == self.id(),
+            auth@ == super::bytes::as_map(contents),
+        ensures
+            forall|f: int| 0 <= f < FIELDS ==> #[trigger] self.value(f) == field_at(contents, f),
+    {
+        let tracked span = self.span.borrow();
+        span.lemma_in(auth, contents);
+        let ghost own = span.bytes();
         assert(own == contents.subrange(0, GRAPH_ROOTS as int));
         assert forall|f: int| 0 <= f < FIELDS implies #[trigger] self.value(f) == field_at(contents, f) by {
             assert(field_at(own, f) == self.values@[f]);

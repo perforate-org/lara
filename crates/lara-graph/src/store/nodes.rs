@@ -676,6 +676,15 @@ impl Nodes {
             forall|i: int| #[trigger] self.record_bytes(i) == other.record_bytes(i),
     {
     }
+
+    /// A table that agrees with `header` holds as many records as it counts.
+    pub(crate) proof fn lemma_len(&self, header: &Header)
+        requires
+            self.wf(header),
+        ensures
+            self.spec_len() == header.value(field::NODES as int),
+    {
+    }
 }
 
 /// Writing entry `k` of a root or table page sets it and leaves the others.

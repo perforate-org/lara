@@ -57,6 +57,8 @@ use vstd::resource::Loc;
 use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
+pub(crate) use open::{graph_ok, label_page};
+#[cfg(verus_keep_ghost)]
 pub(crate) use span::Span;
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::{bytes_of, gather_map, lemma_rebased, range, reach, rebased};
@@ -169,7 +171,8 @@ impl Saved {
     /// What `store` saved: its header, allocator and node table, and the graph's bytes.
     pub(crate) closed spec fn was<M>(self, store: &Store<M>) -> bool {
         &&& self.header == store.header
-        &&& self.pages == store.pages
+        &&& self.pages.spare() == store.pages.spare()
+        &&& self.pages.free_list() == store.pages.free_list()
         &&& self.nodes.same_records(&store.nodes)
         &&& self.graph == store.graph@
     }
@@ -641,7 +644,7 @@ impl<M: Memory> Store<M> {
             saved.was(&before),
         ensures
             r matches Ok(store) ==> store.wf() && same_as(&store, &before),
-            open::graph_ok(view(&memory)) ==> r is Ok,
+            graph_ok(view(&memory)) ==> r is Ok,
     ))]
     pub(crate) fn open(memory: M) -> Result<Self, OpenError> {
         #[cfg(verus_keep_ghost)]
@@ -663,7 +666,7 @@ impl<M: Memory> Store<M> {
             slabs.lemma_keeps(&first, &header);
             nodes.lemma_keeps(&first, &header);
             bytes.lemma_contents();
-            if open::graph_ok(bytes.contents()) {
+            if graph_ok(bytes.contents()) {
                 open::lemma_accepted(bytes.contents());
             }
         }

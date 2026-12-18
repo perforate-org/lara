@@ -455,6 +455,32 @@ impl Labels {
     {
     }
 
+    /// Each page the graph's area lists holds its token, a whole page of authority `id`.
+    pub(crate) proof fn lemma_listed(&self, id: Loc)
+        requires
+            self.wf(),
+            self.at(id),
+        ensures
+            forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] listed(self.tokens()[-1].bytes(), k) != 0 ==> {
+                &&& self.tokens().contains_key(k)
+                &&& self.tokens()[k].id() == id
+                &&& self.tokens()[k].start() == listed(self.tokens()[-1].bytes(), k) * PAGE
+                &&& self.tokens()[k].bytes().len() == PAGE
+            },
+    {
+        assert forall|k: int| 0 <= k < TABLE_PAGES && #[trigger] listed(self.tokens()[-1].bytes(), k) != 0 implies {
+            &&& self.tokens().contains_key(k)
+            &&& self.tokens()[k].id() == id
+            &&& self.tokens()[k].start() == listed(self.tokens()[-1].bytes(), k) * PAGE
+            &&& self.tokens()[k].bytes().len() == PAGE
+        } by {
+            assert(self.tokens()[-1] == self.area@);
+            assert(listed(self.area@.bytes(), k) == self.pages@[k]);
+            assert(self.page_ok(k));
+            assert(self.tokens()[k] == self.spans@[k]);
+        }
+    }
+
     /// The table is left to read back in `marks` when every byte of its pages is free there and
     /// no two pages share one.
     pub(crate) proof fn lemma_table_left(&self, id: Loc, marks: Marks)

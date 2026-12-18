@@ -185,6 +185,7 @@ impl<M: Memory> Kept<M> {
         &&& self.index == self.postings.parts()
         &&& self.values == self.columns.parts()
         &&& self.columns.held(self.store.id())
+        &&& self.store.tally_fields().3 <= 1
         &&& self.store.tally_fields().3 == 0 ==> {
             let u = half(&self.store, &self.labels, self.heads, Direction::Undirected);
             &&& self.store.tally_fields().0 == half(&self.store, &self.labels, self.heads, Direction::Outgoing).len()
@@ -392,47 +393,6 @@ impl<M: Memory> Graph<M> {
             &&& self.edges() == before.edges().insert(x)
             &&& self.undirected() == before.undirected()
         }
-    }
-
-    /// The graph, `was` with edge `x` added in direction `d` between the nodes of records `ends`,
-    /// whose marks are 0, keeps them live and its labels right.
-    proof fn lemma_link_up(&self, was: (&Store<M>, &Labels, Seq<Seq<Head>>), mids: (&Store<M>, &Store<M>), ends: (&Record, &Record), x: (u32, Label, u32, Seq<u8>), d: Direction)
-        requires
-            whole(was.0, was.1, was.2),
-            labels_rise(was.0, self.spills@),
-            self.store.id() == was.0.id(),
-            self.store.nodes() == was.0.nodes(),
-            marks_kept(&self.store, mids.0),
-            marks_kept(mids.0, mids.1),
-            marks_kept(mids.1, was.0),
-            mids.0.nodes() == was.0.nodes(),
-            mids.1.nodes() == was.0.nodes(),
-            ends.0.read_from(was.0),
-            ends.1.read_from(was.0),
-            ends.0.mark_spec() == 0,
-            ends.1.mark_spec() == 0,
-            ends.0.node_of() == x.0,
-            ends.1.node_of() == x.2,
-            x.0 < was.0.nodes(),
-            x.2 < was.0.nodes(),
-        ensures
-            d != Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Outgoing).insert(x))
-                && undirected_ok(&self.store, half(was.0, was.1, was.2, Direction::Undirected)),
-            d == Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Outgoing))
-                && undirected_ok(&self.store, paired(half(was.0, was.1, was.2, Direction::Undirected), x)),
-            labels_rise(&self.store, self.spills@),
-            indexed(was.0, self.spills@, &self.postings) ==> indexed(&self.store, self.spills@, &self.postings),
-            mark_of(was.0, x.0 as int) == 0,
-            mark_of(was.0, x.2 as int) == 0,
-    {
-        assert forall|m: int| 0 <= m < was.0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(was.0, m) && tail_of(&self.store, m) == tail_of(was.0, m) by {
-            assert(mark_of(mids.1, m) == mark_of(was.0, m) && tail_of(mids.1, m) == tail_of(was.0, m));
-            assert(mark_of(mids.0, m) == mark_of(mids.1, m) && tail_of(mids.0, m) == tail_of(mids.1, m));
-        }
-        ends.0.lemma_mark(was.0);
-        ends.1.lemma_mark(was.0);
-        lemma_link_added(&self.store, was.0, was.1, was.2, x, d);
-        lemma_rise_same(&self.store, was.0, self.spills@, &self.postings);
     }
 
     /// `self` is `before` with `e` put in node `n`'s bucket of `key`: the rest of the store,
@@ -672,17 +632,33 @@ impl<M: Memory> Graph<M> {
     /// canister's state, the same on the first install and on every upgrade. A memory that holds
     /// something else is refused, not overwritten.
     ///
-    /// The graph is opened as [`Self::open`] opens it, on the same trust.
+    /// The graph is opened as [`Self::open`] opens it, on the same trust; a memory the graph gave
+    /// back always opens.
     ///
     /// # Errors
     ///
     /// [`OpenError::Format`] when an empty memory cannot be formatted, and [`Self::open`]'s errors
     /// otherwise.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(kept): Tracked<Option<Kept<M>>>
+        requires
+            memory@.len() > 0 ==> (kept matches Some(k) && k.holds(&memory)),
+        ensures
+            r matches Ok(g) ==> g.inv(),
+            memory@.len() > 0 ==> r is Ok,
+    ))]
     pub fn init(memory: M) -> Result<Self, OpenError> {
         if memory.size() == 0 {
-            Self::create_in(memory).map_err(OpenError::Format)
+            match Self::create_in(memory) {
+                Ok(graph) => Ok(graph),
+                Err(error) => Err(OpenError::Format(error)),
+            }
         } else {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let tracked kept = kept.tracked_unwrap();
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Tracked(kept));
             Self::open(memory)
         }
     }
@@ -706,10 +682,13 @@ impl<M: Memory> Graph<M> {
             r matches Ok(g) ==> g.inv() && g.nodes() == kept.nodes() && g.edges() == kept.edges()
                 && (forall|l: Label| #[trigger] g.width_of(l) == kept.width_of(l))
                 && forall|n: NodeId| n.number() < kept.nodes() ==> #[trigger] g.state(n) == kept.state(n),
+            r is Ok,
     ))]
     pub fn open(memory: M) -> Result<Self, OpenError> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
+            let tracked mut kept = kept;
+            kept.lemma_opens(&memory);
             let ghost before = kept.store;
             let ghost was = kept.labels;
             let ghost heads = kept.heads;
