@@ -20,12 +20,13 @@ use crate::graph::model::mark_of;
 use crate::node::NodeState;
 #[cfg(verus_keep_ghost)]
 use crate::node::columns::worth;
-use crate::node::columns::{Column, MAX_COLUMN_WIDTH, number};
+use crate::node::columns::{Column, MAX_COLUMN_WIDTH};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::{aside_kept, lemma_none, visited};
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::be;
+use crate::store::spell::number;
 use core::ops::{Bound, ControlFlow};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

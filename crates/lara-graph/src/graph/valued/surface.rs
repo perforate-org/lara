@@ -346,35 +346,7 @@ impl<M: Memory> Graph<M> {
         &mut self,
         edges: &[(NodeId, NodeId, EdgeLabel)],
     ) -> Result<(), BatchError> {
-        let mut top: Option<(u32, usize)> = None;
-        let mut i = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            i <= edges@.len(),
-            top matches Some((t, at)) ==> at < edges@.len(),
-            forall|k: int| 0 <= k < i ==> match top {
-                Some((t, _)) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
-                None => false,
-            },
-            i > 0 ==> top is Some,
-        ensures
-            i == edges@.len(),
-        decreases edges@.len() - i,
-        ))]
-        while i < edges.len() {
-            let Some(&(a, b, _)) = edges.get(i) else {
-                break;
-            };
-            let high = if a.id() > b.id() { a.id() } else { b.id() };
-            let higher = match top {
-                Some((t, _)) => high > t,
-                None => true,
-            };
-            if higher {
-                top = Some((high, i));
-            }
-            i += 1;
-        }
+        let top = highest(edges);
         let Some((top, index)) = top else {
             return Ok(());
         };
@@ -951,4 +923,48 @@ where
     I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
 {
     edges.into_iter().collect()
+}
+
+/// The highest node either end of `edges` names, with the index of the first edge naming it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r matches Some((t, at)) ==> at < edges@.len(),
+        forall|k: int| 0 <= k < edges@.len() ==> match r {
+            Some((t, _)) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
+            None => false,
+        },
+        edges@.len() > 0 ==> r is Some,
+))]
+fn highest(edges: &[(NodeId, NodeId, EdgeLabel)]) -> Option<(u32, usize)> {
+    let mut top: Option<(u32, usize)> = None;
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+    invariant
+        i <= edges@.len(),
+        top matches Some((t, at)) ==> at < edges@.len(),
+        forall|k: int| 0 <= k < i ==> match top {
+            Some((t, _)) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
+            None => false,
+        },
+        i > 0 ==> top is Some,
+    ensures
+        i == edges@.len(),
+    decreases edges@.len() - i,
+    ))]
+    while i < edges.len() {
+        let Some(&(a, b, _)) = edges.get(i) else {
+            break;
+        };
+        let high = if a.id() > b.id() { a.id() } else { b.id() };
+        let higher = match top {
+            Some((t, _)) => high > t,
+            None => true,
+        };
+        if higher {
+            top = Some((high, i));
+        }
+        i += 1;
+    }
+    top
 }

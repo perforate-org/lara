@@ -1,7 +1,7 @@
 //! Checking the heads and values of the columns' blocks, for [`super`]: each is taken from the
 //! store's own bytes and held aside, and each value a head marks lies between its bounds.
 
-use super::super::{Columns, number};
+use super::super::Columns;
 #[cfg(verus_keep_ghost)]
 use super::super::{at_of, be_at, body_key, bounded, extent_as, floor_at, value_at, values_key};
 #[cfg(verus_keep_ghost)]
@@ -12,6 +12,7 @@ use crate::store::le;
 #[cfg(verus_keep_ghost)]
 use crate::store::le::window;
 use crate::store::memory::Memory;
+use crate::store::spell::number;
 use crate::store::{Class, Marks, PAGE, SLAB_CLASSES, Store};
 #[cfg(verus_keep_ghost)]
 use crate::store::{agrees, lemma_narrowed, lemma_narrowed_same, narrowed};

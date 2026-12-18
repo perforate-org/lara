@@ -3,7 +3,7 @@
 //! block whose bounds lie outside them and a bitmap byte of no values. A block's bitmap and the
 //! entry of its values are read in one read, its values in another.
 
-use super::{Columns, ENTRIES, FLOOR, narrow, number};
+use super::{Columns, ENTRIES, FLOOR};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, floor_at, lemma_be_room, values_as, values_key,
@@ -22,6 +22,7 @@ use crate::store::Store;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::{lemma_room_16, lemma_room_grows};
+use crate::store::spell::{narrow, number};
 use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

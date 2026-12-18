@@ -204,7 +204,7 @@ impl<M: Memory> LabelEdges<'_, M> {
 
     /// Calls `f` with each node at the other end of the edges from `from` on and the edge's
     /// value, in ascending order of node, until it breaks; returns the break value:
-    /// [`Self::visit_ascending_into`] for a caller the proofs do not cover.
+    /// `visit_ascending_into` for a caller the proofs do not cover.
     #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn visit_ascending<B>(
         &self,
