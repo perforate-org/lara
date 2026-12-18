@@ -20,6 +20,8 @@ use crate::edge::{Direction, NodeId, ValueKind};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
+use crate::graph::adjacency::triples;
+#[cfg(verus_keep_ghost)]
 use crate::graph::{ascending, labels_of, within};
 use crate::neighbors::Neighbors;
 #[cfg(verus_keep_ghost)]
@@ -378,50 +380,28 @@ impl<'g, M: Memory> LowLevel<'g, M> {
     ))]
     #[must_use]
     pub fn edge_degrees(self, node: NodeId) -> Vec<(EdgeLabel, Direction, u32)> {
-        let found = self.graph.edge_degrees(node);
-        let mut out: Vec<(EdgeLabel, Direction, u32)> = Vec::new();
-        let mut k = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            k <= found@.len(),
-            out@.len() == k,
-            forall|i: int| 0 <= i < k ==> {
-                let (l, d, c) = #[trigger] found@[i];
-                out@[i].0.named() == l && out@[i].1 == d && out@[i].2 == c
-            },
-        ensures
-            k == found@.len(),
-        decreases found@.len() - k,
-        ))]
-        while k < found.len() {
-            let Some(&(label, direction, count)) = found.get(k) else {
-                break;
-            };
-            out.push((EdgeLabel::of(label), direction, count));
-            k += 1;
-        }
+        let found: Vec<(EdgeLabel, Direction, u32)> = self.graph.edge_degrees(node);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|i: int, j: int| 0 <= i < j < out@.len() implies (#[trigger] out@[i]).0.named() != (#[trigger] out@[j]).0.named()
-                || out@[i].1 != out@[j].1 || out@[i].2 != out@[j].2 by {
-                assert(found@[i] != found@[j]);
-                assert(found@[i] == (out@[i].0.named(), out@[i].1, out@[i].2));
-                assert(found@[j] == (out@[j].0.named(), out@[j].1, out@[j].2));
+            let ts = triples(found@);
+            assert forall|i: int, j: int| 0 <= i < j < found@.len() implies (#[trigger] found@[i]).0.named() != (#[trigger] found@[j]).0.named()
+                || found@[i].1 != found@[j].1 || found@[i].2 != found@[j].2 by {
+                assert(ts[i] != ts[j]);
             }
-            assert forall|i: int| 0 <= i < out@.len() implies {
-                let e = #[trigger] out@[i];
+            assert forall|i: int| 0 <= i < found@.len() implies {
+                let e = #[trigger] found@[i];
                 e.2 > 0 && e.2 == self.graph().adjacent(node, e.0.named(), e.1).len()
             } by {
-                assert(found@.contains(found@[i]));
+                assert(ts.contains(ts[i]));
             }
             assert forall|l: Label, d: Direction| #[trigger] self.graph().adjacent(node, l, d).len() > 0
-                implies exists|i: int| 0 <= i < out@.len() && #[trigger] out@[i].0.named() == l && out@[i].1 == d by {
-                let c = choose|c: u32| #[trigger] found@.contains((l, d, c));
-                let i = choose|i: int| 0 <= i < found@.len() && found@[i] == (l, d, c);
-                assert(out@[i].0.named() == l);
+                implies exists|i: int| 0 <= i < found@.len() && #[trigger] found@[i].0.named() == l && found@[i].1 == d by {
+                let c = choose|c: u32| #[trigger] ts.contains((l, d, c));
+                let i = choose|i: int| 0 <= i < ts.len() && ts[i] == (l, d, c);
+                assert(found@[i].0.named() == l);
             }
         }
-        out
+        found
     }
 
     /// Each label of `node`'s edges in `direction`, once, with its edges, in ascending label,

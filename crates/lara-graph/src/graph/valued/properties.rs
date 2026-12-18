@@ -80,6 +80,7 @@ impl Gathered {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Reach<Never> for Gathered {
+    #[inline]
     fn reach(&mut self, node: NodeId) -> ControlFlow<Never> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {

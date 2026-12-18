@@ -42,6 +42,9 @@ pub use by_label::labels_of;
 mod common;
 mod each;
 mod labels;
+pub(crate) use labels::FromLabel;
+#[cfg(verus_keep_ghost)]
+pub(crate) use labels::{LabelOf, names, triples};
 
 /// What a quick look at a node's bucket of a key found.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

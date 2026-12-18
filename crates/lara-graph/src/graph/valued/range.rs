@@ -140,6 +140,7 @@ impl Until<Never> for Reached {
         not(verus_keep_ghost),
         expect(unused_variables, reason = "the value is the proof's")
     )]
+    #[inline]
     fn meet(&mut self, other: NodeId, value: &[u8]) -> ControlFlow<Never> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {

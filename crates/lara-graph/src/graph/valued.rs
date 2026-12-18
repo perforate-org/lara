@@ -12,6 +12,9 @@ use crate::bucket::read::sink::{Never, Sink, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::targets;
 use crate::edge::{Label, NodeId, ValueKind, Width};
+use crate::graph::adjacency::FromLabel;
+#[cfg(verus_keep_ghost)]
+use crate::graph::adjacency::LabelOf;
 use crate::node::columns::Column;
 use crate::store::spell::Spelled;
 use alloc::vec;
@@ -219,6 +222,12 @@ impl<V> EdgeLabel<V> {
     }
 }
 
+impl<V> LabelOf for EdgeLabel<V> {
+    open spec fn label_of(&self) -> Label {
+        self.named()
+    }
+}
+
 impl<V> Property<V> {
     /// The property as the store names it.
     pub closed spec fn named(self) -> Column {
@@ -279,6 +288,13 @@ impl<V> EdgeLabel<V> {
     ))]
     pub(crate) const fn label(self) -> Label {
         self.label
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<V> FromLabel for EdgeLabel<V> {
+    fn from_label(label: Label) -> Self {
+        Self::of(label)
     }
 }
 
@@ -402,6 +418,7 @@ impl<V: Value> Decoded<V> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V: Value> Sink for Decoded<V> {
+    #[inline]
     fn take(&mut self, other: NodeId, value: &[u8]) {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -435,6 +452,7 @@ impl<V: Value> Sink for Decoded<V> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V: Value> Until<Never> for Decoded<V> {
+    #[inline]
     fn meet(&mut self, other: NodeId, value: &[u8]) -> ControlFlow<Never> {
         self.take(other, value);
         ControlFlow::Continue(())

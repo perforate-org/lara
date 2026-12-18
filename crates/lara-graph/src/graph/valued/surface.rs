@@ -14,6 +14,8 @@ use crate::bucket::read::{numbers, ordered, targets};
 use crate::edge::{Direction, Edge, Label, NodeId, ValueKind, Width};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
+#[cfg(verus_keep_ghost)]
+use crate::graph::adjacency::names;
 use crate::graph::bulk::Plain;
 use crate::graph::typed::{Put, Typed};
 #[cfg(verus_keep_ghost)]
@@ -625,41 +627,25 @@ impl<M: Memory> Graph<M> {
     ))]
     #[must_use]
     pub fn edge_labels(&self, a: NodeId, direction: Direction) -> Vec<EdgeLabel> {
-        let labels = self.edge_labels_inner(a, direction);
-        let mut out: Vec<EdgeLabel> = Vec::new();
-        let mut k = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant
-            k <= labels@.len(),
-            out@.len() == k,
-            forall|i: int| 0 <= i < k ==> #[trigger] out@[i].named() == labels@[i],
-        ensures
-            k == labels@.len(),
-        decreases labels@.len() - k,
-        ))]
-        while k < labels.len() {
-            let Some(&label) = labels.get(k) else {
-                break;
-            };
-            out.push(EdgeLabel::of(label));
-            k += 1;
-        }
+        let labels: Vec<EdgeLabel> = self.edge_labels_inner(a, direction);
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert forall|i: int, j: int| 0 <= i < j < out@.len() implies #[trigger] out@[i].named() != #[trigger] out@[j].named() by {
-                assert(labels@[i] != labels@[j]);
+            let ns = names(labels@);
+            assert forall|i: int, j: int| 0 <= i < j < labels@.len() implies #[trigger] labels@[i].named() != #[trigger] labels@[j].named() by {
+                assert(ns[i] == labels@[i].named() && ns[j] == labels@[j].named());
             }
-            assert forall|i: int| 0 <= i < out@.len() implies self.adjacent(a, #[trigger] out@[i].named(), direction).len() > 0 by {
-                assert(labels@.contains(labels@[i]));
+            assert forall|i: int| 0 <= i < labels@.len() implies self.adjacent(a, #[trigger] labels@[i].named(), direction).len() > 0 by {
+                assert(ns[i] == labels@[i].named());
+                assert(ns.contains(ns[i]));
             }
             assert forall|l: Label| #[trigger] self.adjacent(a, l, direction).len() > 0
-                implies exists|i: int| 0 <= i < out@.len() && #[trigger] out@[i].named() == l by {
-                assert(labels@.contains(l));
-                let i = choose|i: int| 0 <= i < labels@.len() && labels@[i] == l;
-                assert(out@[i].named() == l);
+                implies exists|i: int| 0 <= i < labels@.len() && #[trigger] labels@[i].named() == l by {
+                assert(ns.contains(l));
+                let i = choose|i: int| 0 <= i < ns.len() && ns[i] == l;
+                assert(labels@[i].named() == l);
             }
         }
-        out
+        labels
     }
 
     /// The value of an edge from `a` to `b`, if there is one; of the first found, where there

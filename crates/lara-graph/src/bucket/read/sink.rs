@@ -150,6 +150,7 @@ impl<F> Seen for Calls<F> {
 
 #[cfg_attr(verus_keep_ghost, verifier::external)]
 impl<F: FnMut(NodeId, &[u8])> Sink for Calls<F> {
+    #[inline]
     fn take(&mut self, other: NodeId, value: &[u8]) {
         (self.0)(other, value);
     }
@@ -181,6 +182,7 @@ impl<F> Seen for Stops<F> {
 
 #[cfg_attr(verus_keep_ghost, verifier::external)]
 impl<B, F: FnMut(NodeId, &[u8]) -> ControlFlow<B>> Until<B> for Stops<F> {
+    #[inline]
     fn meet(&mut self, other: NodeId, value: &[u8]) -> ControlFlow<B> {
         (self.0)(other, value)
     }
@@ -212,6 +214,7 @@ impl<F> SeenNodes for Reaches<F> {
 
 #[cfg_attr(verus_keep_ghost, verifier::external)]
 impl<B, F: FnMut(NodeId) -> ControlFlow<B>> Reach<B> for Reaches<F> {
+    #[inline]
     fn reach(&mut self, node: NodeId) -> ControlFlow<B> {
         (self.0)(node)
     }

@@ -12,6 +12,73 @@ use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+/// What a label is, as the proofs see a value that names one.
+mod named {
+    #[cfg(verus_keep_ghost)]
+    use crate::edge::Label;
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::*;
+
+    #[cfg(verus_keep_ghost)]
+    verus! {
+
+    /// A value that names a label.
+    pub(crate) trait LabelOf {
+        /// The label it names.
+        spec fn label_of(&self) -> Label;
+    }
+
+    impl LabelOf for Label {
+        open spec fn label_of(&self) -> Label {
+            *self
+        }
+    }
+
+    } // verus!
+
+    /// A value that names a label, which only the proofs see.
+    #[cfg(not(verus_keep_ghost))]
+    pub(crate) trait LabelOf {}
+
+    #[cfg(not(verus_keep_ghost))]
+    impl<T> LabelOf for T {}
+}
+
+pub(crate) use named::LabelOf;
+
+/// A value made from the label it names: what the label reads hand out.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) trait FromLabel: LabelOf + Sized {
+    /// The value that names `label`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.label_of() == label,
+    ))]
+    fn from_label(label: Label) -> Self;
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl FromLabel for Label {
+    fn from_label(label: Label) -> Self {
+        label
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// The labels `s` names, in turn.
+pub(crate) open spec fn names<T: LabelOf>(s: Seq<T>) -> Seq<Label> {
+    s.map_values(|t: T| t.label_of())
+}
+
+/// The labels, directions and counts `s` names, in turn.
+pub(crate) open spec fn triples<T: LabelOf>(s: Seq<(T, Direction, u32)>) -> Seq<(Label, Direction, u32)> {
+    s.map_values(|e: (T, Direction, u32)| (e.0.label_of(), e.1, e.2))
+}
+
+} // verus!
+
 impl<M: Memory> Graph<M> {
     /// The labels of `node`'s edges in `direction`, each once, in the order the node keeps its
     /// buckets.
@@ -19,11 +86,15 @@ impl<M: Memory> Graph<M> {
         requires
             self.inv(),
         ensures
-            r@.no_duplicates(),
-            forall|l: Label| #[trigger] r@.contains(l) <==> self.adjacent(node, l, direction).len() > 0,
+            names(r@).no_duplicates(),
+            forall|l: Label| #[trigger] names(r@).contains(l) <==> self.adjacent(node, l, direction).len() > 0,
     ))]
     #[must_use]
-    pub(crate) fn edge_labels_inner(&self, node: NodeId, direction: Direction) -> Vec<Label> {
+    pub(crate) fn edge_labels_inner<T: FromLabel>(
+        &self,
+        node: NodeId,
+        direction: Direction,
+    ) -> Vec<T> {
         let mut out = Vec::new();
         let Some(record) = Record::read(&self.store, node.id()) else {
             #[cfg(verus_keep_ghost)]
@@ -64,8 +135,8 @@ impl<M: Memory> Graph<M> {
             len == heads[n].len(),
             len == record.count(),
             i <= len,
-            out@.no_duplicates(),
-            forall|l: Label| #[trigger] out@.contains(l) <==> labeled_before(self, n, l, direction, i as int),
+            names(out@).no_duplicates(),
+            forall|l: Label| #[trigger] names(out@).contains(l) <==> labeled_before(self, n, l, direction, i as int),
         decreases len - i,
         ))]
         while i < len {
@@ -92,7 +163,7 @@ impl<M: Memory> Graph<M> {
             let key = b.key();
             #[cfg(verus_keep_ghost)]
             proof_decl! {
-                let ghost before = out@;
+                let ghost before = names(out@);
                 Key::lemma_both(key.label_of(), key.direction_of());
                 assert(Key::of(key.label_of(), key.direction_of()) == key);
             }
@@ -107,21 +178,19 @@ impl<M: Memory> Graph<M> {
                         lemma_key_at(&self.store, &self.labels, heads, n, k);
                     }
                 }
-                out.push(key.label());
+                out.push(T::from_label(key.label()));
                 #[cfg(verus_keep_ghost)]
-                proof! {
-                    lemma_pushed_new(before, key.label_of());
-                }
+                proof! { assert(names(out@) =~= before.push(key.label_of())); lemma_pushed_new(before, key.label_of()); }
             }
             #[cfg(verus_keep_ghost)]
             proof! {
-                self.lemma_labeled_step(n, j, direction, before, out@);
+                self.lemma_labeled_step(n, j, direction, before, names(out@));
             }
             i += 1;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_labeled_all(node, direction, out@);
+            self.lemma_labeled_all(node, direction, names(out@));
         }
         out
     }
@@ -135,25 +204,25 @@ impl<M: Memory> Graph<M> {
             short.index_of() == 0,
             short.count_of() == self.heads@[node.number() as int].len(),
         ensures
-            r@.no_duplicates(),
-            forall|l: Label| #[trigger] r@.contains(l) <==> self.adjacent(node, l, direction).len() > 0,
+            names(r@).no_duplicates(),
+            forall|l: Label| #[trigger] names(r@).contains(l) <==> self.adjacent(node, l, direction).len() > 0,
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),
         expect(unused_variables, reason = "the node is for the proofs")
     )]
-    fn labels_short(
+    fn labels_short<T: FromLabel>(
         &self,
         node: NodeId,
         direction: Direction,
         mut short: ShortHeads,
-    ) -> Vec<Label> {
+    ) -> Vec<T> {
         let mut out = Vec::new();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost heads = self.heads@;
             let ghost n = node.number() as int;
-            assert(out@ =~= Seq::<Label>::empty());
+            assert(names(out@) =~= Seq::<Label>::empty());
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -163,12 +232,12 @@ impl<M: Memory> Graph<M> {
             0 <= n < heads.len(),
             short.wf(&self.store, heads[n]),
             short.count_of() == heads[n].len(),
-            out@.no_duplicates(),
-            forall|l: Label| #[trigger] out@.contains(l) <==> labeled_before(self, n, l, direction, short.index_of()),
+            names(out@).no_duplicates(),
+            forall|l: Label| #[trigger] names(out@).contains(l) <==> labeled_before(self, n, l, direction, short.index_of()),
         ensures
             short.index_of() == heads[n].len(),
-            out@.no_duplicates(),
-            forall|l: Label| #[trigger] out@.contains(l) <==> labeled_before(self, n, l, direction, short.index_of()),
+            names(out@).no_duplicates(),
+            forall|l: Label| #[trigger] names(out@).contains(l) <==> labeled_before(self, n, l, direction, short.index_of()),
         decreases short.count_of() - short.index_of(),
         ))]
         loop {
@@ -184,7 +253,7 @@ impl<M: Memory> Graph<M> {
             };
             #[cfg(verus_keep_ghost)]
             proof_decl! {
-                let ghost before = out@;
+                let ghost before = names(out@);
                 self.lemma_short_step(n, j, key, count);
                 Key::lemma_both(key.label_of(), key.direction_of());
                 assert(Key::of(key.label_of(), key.direction_of()) == key);
@@ -199,20 +268,18 @@ impl<M: Memory> Graph<M> {
                         lemma_key_at(&self.store, &self.labels, heads, n, k);
                     }
                 }
-                out.push(key.label());
+                out.push(T::from_label(key.label()));
                 #[cfg(verus_keep_ghost)]
-                proof! {
-                    lemma_pushed_new(before, key.label_of());
-                }
+                proof! { assert(names(out@) =~= before.push(key.label_of())); lemma_pushed_new(before, key.label_of()); }
             }
             #[cfg(verus_keep_ghost)]
             proof! {
-                self.lemma_labeled_step(n, j, direction, before, out@);
+                self.lemma_labeled_step(n, j, direction, before, names(out@));
             }
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_labeled_all(node, direction, out@);
+            self.lemma_labeled_all(node, direction, names(out@));
         }
         out
     }
@@ -224,14 +291,14 @@ impl<M: Memory> Graph<M> {
         requires
             self.inv(),
         ensures
-            r@.no_duplicates(),
-            forall|e: (Label, Direction, u32)| #[trigger] r@.contains(e) ==>
+            triples(r@).no_duplicates(),
+            forall|e: (Label, Direction, u32)| #[trigger] triples(r@).contains(e) ==>
                 e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len(),
             forall|l: Label, d: Direction| #[trigger] self.adjacent(node, l, d).len() > 0 ==>
-                exists|c: u32| #[trigger] r@.contains((l, d, c)),
+                exists|c: u32| #[trigger] triples(r@).contains((l, d, c)),
     ))]
     #[must_use]
-    pub(crate) fn edge_degrees(&self, node: NodeId) -> Vec<(Label, Direction, u32)> {
+    pub(crate) fn edge_degrees<T: FromLabel>(&self, node: NodeId) -> Vec<(T, Direction, u32)> {
         let mut out = Vec::new();
         let Some(record) = Record::read(&self.store, node.id()) else {
             #[cfg(verus_keep_ghost)]
@@ -273,12 +340,12 @@ impl<M: Memory> Graph<M> {
             len == heads[n].len(),
             len == record.count(),
             i <= len,
-            out@.no_duplicates(),
-            forall|e: (Label, Direction, u32)| #[trigger] out@.contains(e) ==>
+            triples(out@).no_duplicates(),
+            forall|e: (Label, Direction, u32)| #[trigger] triples(out@).contains(e) ==>
                 e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len()
                 && labeled_before(self, n, e.0, e.1, i as int),
             forall|l: Label, d: Direction| #[trigger] labeled_before(self, n, l, d, i as int) ==>
-                exists|c: u32| #[trigger] out@.contains((l, d, c)),
+                exists|c: u32| #[trigger] triples(out@).contains((l, d, c)),
         decreases len - i,
         ))]
         while i < len {
@@ -306,24 +373,28 @@ impl<M: Memory> Graph<M> {
             let count = b.count();
             #[cfg(verus_keep_ghost)]
             proof_decl! {
-                let ghost before = out@;
+                let ghost before = triples(out@);
                 Key::lemma_both(key.label_of(), key.direction_of());
                 assert(Key::of(key.label_of(), key.direction_of()) == key);
                 assert(heads[n][j].spec_key() == key);
                 assert(count == self.adjacent(node, key.label_of(), key.direction_of()).len());
             }
             if count > 0 {
-                out.push((key.label(), key.direction(), count));
+                out.push((T::from_label(key.label()), key.direction(), count));
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(triples(out@) =~= before.push((key.label_of(), key.direction_of(), count)));
+                }
             }
             #[cfg(verus_keep_ghost)]
             proof! {
-                self.lemma_degrees_step(node, j, before, out@);
+                self.lemma_degrees_step(node, j, before, triples(out@));
             }
             i += 1;
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_degrees_all(node, out@);
+            self.lemma_degrees_all(node, triples(out@));
         }
         out
     }
@@ -337,23 +408,27 @@ impl<M: Memory> Graph<M> {
             short.index_of() == 0,
             short.count_of() == self.heads@[node.number() as int].len(),
         ensures
-            r@.no_duplicates(),
-            forall|e: (Label, Direction, u32)| #[trigger] r@.contains(e) ==>
+            triples(r@).no_duplicates(),
+            forall|e: (Label, Direction, u32)| #[trigger] triples(r@).contains(e) ==>
                 e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len(),
             forall|l: Label, d: Direction| #[trigger] self.adjacent(node, l, d).len() > 0 ==>
-                exists|c: u32| #[trigger] r@.contains((l, d, c)),
+                exists|c: u32| #[trigger] triples(r@).contains((l, d, c)),
     ))]
     #[cfg_attr(
         not(verus_keep_ghost),
         expect(unused_variables, reason = "the node is for the proofs")
     )]
-    fn degrees_short(&self, node: NodeId, mut short: ShortHeads) -> Vec<(Label, Direction, u32)> {
+    fn degrees_short<T: FromLabel>(
+        &self,
+        node: NodeId,
+        mut short: ShortHeads,
+    ) -> Vec<(T, Direction, u32)> {
         let mut out = Vec::new();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost heads = self.heads@;
             let ghost n = node.number() as int;
-            assert(out@ =~= Seq::<(Label, Direction, u32)>::empty());
+            assert(triples(out@) =~= Seq::<(Label, Direction, u32)>::empty());
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -363,20 +438,20 @@ impl<M: Memory> Graph<M> {
             0 <= n < heads.len(),
             short.wf(&self.store, heads[n]),
             short.count_of() == heads[n].len(),
-            out@.no_duplicates(),
-            forall|e: (Label, Direction, u32)| #[trigger] out@.contains(e) ==>
+            triples(out@).no_duplicates(),
+            forall|e: (Label, Direction, u32)| #[trigger] triples(out@).contains(e) ==>
                 e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len()
                 && labeled_before(self, n, e.0, e.1, short.index_of()),
             forall|l: Label, d: Direction| #[trigger] labeled_before(self, n, l, d, short.index_of()) ==>
-                exists|c: u32| #[trigger] out@.contains((l, d, c)),
+                exists|c: u32| #[trigger] triples(out@).contains((l, d, c)),
         ensures
             short.index_of() == heads[n].len(),
-            out@.no_duplicates(),
-            forall|e: (Label, Direction, u32)| #[trigger] out@.contains(e) ==>
+            triples(out@).no_duplicates(),
+            forall|e: (Label, Direction, u32)| #[trigger] triples(out@).contains(e) ==>
                 e.2 > 0 && e.2 == self.adjacent(node, e.0, e.1).len()
                 && labeled_before(self, n, e.0, e.1, short.index_of()),
             forall|l: Label, d: Direction| #[trigger] labeled_before(self, n, l, d, short.index_of()) ==>
-                exists|c: u32| #[trigger] out@.contains((l, d, c)),
+                exists|c: u32| #[trigger] triples(out@).contains((l, d, c)),
         decreases short.count_of() - short.index_of(),
         ))]
         loop {
@@ -392,23 +467,27 @@ impl<M: Memory> Graph<M> {
             };
             #[cfg(verus_keep_ghost)]
             proof_decl! {
-                let ghost before = out@;
+                let ghost before = triples(out@);
                 self.lemma_short_step(n, j, key, count);
                 Key::lemma_both(key.label_of(), key.direction_of());
                 assert(Key::of(key.label_of(), key.direction_of()) == key);
                 assert(count == self.adjacent(node, key.label_of(), key.direction_of()).len());
             }
             if count > 0 {
-                out.push((key.label(), key.direction(), count));
+                out.push((T::from_label(key.label()), key.direction(), count));
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(triples(out@) =~= before.push((key.label_of(), key.direction_of(), count)));
+                }
             }
             #[cfg(verus_keep_ghost)]
             proof! {
-                self.lemma_degrees_step(node, j, before, out@);
+                self.lemma_degrees_step(node, j, before, triples(out@));
             }
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_degrees_all(node, out@);
+            self.lemma_degrees_all(node, triples(out@));
         }
         out
     }
