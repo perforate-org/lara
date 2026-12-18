@@ -7,10 +7,10 @@ use super::model::*;
 use crate::bucket::Bucket;
 use crate::bucket::read;
 use crate::bucket::read::ascend;
-use crate::bucket::read::ascend::Halt;
-use crate::bucket::read::sink::{Calls, Sink};
+use crate::bucket::read::ascend::{Halt, Walk};
+use crate::bucket::read::sink::{Calls, Sink, Stops, Until};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::read::ascend::{lemma_within, rising_from, rising_within, under};
+use crate::bucket::read::ascend::{lemma_handed_all, lemma_within, rising_from, rising_within, under};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{_VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_inline};
 use crate::bucket::{FULL, Place, Slot, peek_count, peek_inline};
@@ -768,73 +768,96 @@ impl<M: Memory> Graph<M> {
         self.visit_values_into(node, label, direction, &mut Calls(f));
     }
 
-    /// Calls `f` with each node within `span` (its first and last, both kept) at the other end
-    /// of `node`'s edges of `label` in `direction`, and the edge's value, in ascending order of
-    /// node (the edges to one node in storage order), until it breaks; returns the break value.
-    /// The proofs note each in `log`: every such edge, or, once `f` broke, every one to a node
-    /// below the last one's and no other edge.
+    /// Hands `sink` each node within `span` (its first and last, both kept) at the other end of
+    /// `node`'s edges of `label` in `direction`, and the edge's value, in ascending order of
+    /// node (the edges to one node in storage order), until it says to stop; returns why it
+    /// stopped, if it did, and the sink, which took every such edge, or, once it stopped, every
+    /// one to a node below the last one's and no other edge.
     ///
-    /// Slower than [`Self::visit_values`] on large buckets: each leaf sorts its recent edges and
-    /// merges them in, several times the cost per edge. Use it only where the order matters,
-    /// such as to start from a node or to meet parallel edges together.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+    /// Slower than [`Self::visit_values_into`] on large buckets: each leaf sorts its recent
+    /// edges and merges them in, several times the cost per edge. Use it only where the order
+    /// matters, such as to start from a node or to meet parallel edges together.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
-            old(log)@.len() == 0,
-            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+            sink.ok(),
+            sink@.len() == 0,
         ensures
-            rising_within(final(log)@, self.adjacent(node, label, direction),
-                (span.0.number() as int, span.1.number() as int), r is Some),
+            r.1.ok(),
+            rising_within(r.1@, self.adjacent(node, label, direction),
+                (span.0.number() as int, span.1.number() as int), r.0 is Some),
     ))]
+    pub(crate) fn visit_ascending_into<B, S: Until<B>>(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+        span: (NodeId, NodeId),
+        sink: S,
+    ) -> (Option<B>, S) {
+        if span.1.id() < span.0.id() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                assert(targets(sink@) =~= Seq::<u32>::empty());
+            }
+            return (None, sink);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(span.1.number()));
+        let mut walk = Walk::new(sink);
+        let walked = self.ascend(node, (label, direction), (span.0.id(), span.1.id()), &mut walk);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let es = self.adjacent(node, label, direction);
+            let ends = (span.0.number() as int, span.1.number() as int);
+            let log = walk.noted();
+            lemma_within(log, es, ends, walked is Some, walked matches Some(Halt::Past));
+            if walked matches Some(Halt::Past) {
+                lemma_handed_all(log.drop_last(), ends.1);
+            } else {
+                lemma_handed_all(log, ends.1);
+            }
+        }
+        (ascend::broke(walked), walk.sink())
+    }
+
+    /// Calls `f` with each node within `span` at the other end of `node`'s edges of `label` in
+    /// `direction`, and the edge's value, in ascending order of node, until it breaks; returns
+    /// the break value: [`Self::visit_ascending_into`] for a caller the proofs do not cover.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub(crate) fn visit_ascending<B>(
         &self,
         node: NodeId,
         label: Label,
         direction: Direction,
         span: (NodeId, NodeId),
-        mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+        f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
-        if span.1.id() < span.0.id() {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                broadcast use vstd::seq_lib::group_to_multiset_ensures;
-                assert(targets(log@) =~= Seq::<u32>::empty());
-            }
-            return None;
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(log));
-        let walked = self.ascend(node, (label, direction), (span.0.id(), span.1.id()), &mut f);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let es = self.adjacent(node, label, direction);
-            let ends = (span.0.number() as int, span.1.number() as int);
-            lemma_within(log@, es, ends, walked is Some, walked matches Some(Halt::Past));
-            if walked matches Some(Halt::Past) {
-                *log = Ghost(log@.drop_last());
-            }
-        }
-        ascend::broke(walked)
+        self.visit_ascending_into(node, label, direction, span, Stops(f)).0
     }
 
     /// [`Self::visit_ascending`] for the nodes from `span.0` to `span.1`: why it stopped, if it
     /// did. The proofs note in `log` each edge it came to, the one past `span.1` included.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
-            old(log)@.len() == 0,
+            old(walk).ok(),
+            old(walk).noted().len() == 0,
+            old(walk).till() == span.1,
             span.0 <= span.1,
-            forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
         ensures
-            rising_from(final(log)@, self.adjacent(node, key.0, key.1), span.0 as int, r is Some),
-            under(final(log)@, span.1 as int, r matches Some(Halt::Past)),
+            final(walk).ok(),
+            final(walk).till() == old(walk).till(),
+            rising_from(final(walk).noted(), self.adjacent(node, key.0, key.1), span.0 as int, r is Some),
+            under(final(walk).noted(), span.1 as int, r matches Some(Halt::Past)),
     ))]
-    fn ascend<B>(
+    fn ascend<B, S: Until<B>>(
         &self,
         node: NodeId,
         key: (Label, Direction),
         span: (u32, u32),
-        f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+        walk: &mut Walk<S>,
     ) -> Option<Halt<B>> {
         let (label, direction) = key;
         let width = self.labels.width(label).len();
@@ -849,13 +872,13 @@ impl<M: Memory> Graph<M> {
                     let ghost model = width_at(&self.labels, heads, n, key_at(heads, n, key));
                 }
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(n), Ghost(model), Ghost(b), Tracked(log));
+                proof_with!(Ghost(n), Ghost(model), Ghost(b));
                 let r = ascend::visit_head(
                     &self.store,
                     &bytes,
                     (size, count),
                     (width, span.0, span.1),
-                    f,
+                    walk,
                 );
                 return r;
             }
@@ -872,20 +895,20 @@ impl<M: Memory> Graph<M> {
                 self.lemma_bucket_of(n, key);
             }
             #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model), Tracked(log));
-            let quick = ascend::visit_inline(&bucket, &self.store, (width, span.0, span.1), f);
+            proof_with!(Ghost(n), Ghost(model));
+            let quick = ascend::visit_inline(&bucket, &self.store, (width, span.0, span.1), walk);
             if let ascend::Quick::Read(r) = quick {
                 return r;
             }
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model), Tracked(log));
+            proof_with!(Ghost(n), Ghost(model));
             let r = ascend::visit_ascending(
                 &bucket,
                 &self.store,
                 &mut buffer,
                 (width, span.0, span.1),
-                f,
+                walk,
             );
             self.buffer.put(buffer);
             r
@@ -893,7 +916,7 @@ impl<M: Memory> Graph<M> {
             #[cfg(verus_keep_ghost)]
             proof! {
                 broadcast use vstd::seq_lib::group_to_multiset_ensures;
-                assert(targets(log@) =~= Seq::<u32>::empty());
+                assert(targets(walk.noted()) =~= Seq::<u32>::empty());
             }
             None
         }

@@ -2,6 +2,7 @@
 //! the proofs see what it took.
 
 use crate::edge::NodeId;
+use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -46,6 +47,21 @@ pub(crate) trait Sink: Seen {
     fn take(&mut self, other: NodeId, value: &[u8]);
 }
 
+/// Takes the edges a read hands out, one at a time, until it says to stop: the other end and
+/// the value, and whether the read goes on.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) trait Until<B>: Seen {
+    /// Takes the edge to `other` carrying `value`, and says whether the read goes on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).ok(),
+        ensures
+            final(self).ok(),
+            final(self)@ == old(self)@.push((other.number(), value@)),
+    ))]
+    fn meet(&mut self, other: NodeId, value: &[u8]) -> ControlFlow<B>;
+}
+
 /// A closure as a sink: it is called with each edge. The proofs see nothing it took; a caller
 /// that the proofs do not cover hands its closure to a read this way.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -75,5 +91,36 @@ impl<F> Seen for Calls<F> {
 impl<F: FnMut(NodeId, &[u8])> Sink for Calls<F> {
     fn take(&mut self, other: NodeId, value: &[u8]) {
         (self.0)(other, value);
+    }
+}
+
+/// A closure that may stop the read as a sink, as [`Calls`] is for one that may not.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(F))]
+pub(crate) struct Stops<F>(pub(crate) F);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<F> View for Stops<F> {
+    type V = Seq<(u32, Seq<u8>)>;
+
+    closed spec fn view(&self) -> Seq<(u32, Seq<u8>)> {
+        Seq::empty()
+    }
+}
+
+impl<F> Seen for Stops<F> {
+    closed spec fn ok(&self) -> bool {
+        true
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+impl<B, F: FnMut(NodeId, &[u8]) -> ControlFlow<B>> Until<B> for Stops<F> {
+    fn meet(&mut self, other: NodeId, value: &[u8]) -> ControlFlow<B> {
+        (self.0)(other, value)
     }
 }

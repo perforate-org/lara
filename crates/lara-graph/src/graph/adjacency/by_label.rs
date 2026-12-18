@@ -9,6 +9,7 @@ use super::*;
 use crate::bucket::Bucket;
 use crate::bucket::read;
 use crate::bucket::read::ascend;
+use crate::bucket::read::sink::{Stops, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::ascend::rising_from;
 #[cfg(verus_keep_ghost)]
@@ -153,23 +154,20 @@ impl<M: Memory> LabelEdges<'_, M> {
         self.buffer.put(buffer);
     }
 
-    /// Calls `f` with each node at the other end of the edges from `from` on and the edge's
-    /// value, in ascending order of node, until it breaks; returns the break value, as
-    /// [`crate::low_level::LowLevel::visit_ascending`] does, and as slow on large buckets. The
-    /// proofs note each in `log`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+    /// Hands `sink` each node at the other end of the edges from `from` on and the edge's value,
+    /// in ascending order of node, until it says to stop; returns why it stopped, if it did,
+    /// and the sink, as slow on large buckets as
+    /// [`crate::low_level::LowLevel::visit_ascending`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.wf(),
-            old(log)@.len() == 0,
-            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+            sink.ok(),
+            sink@.len() == 0,
         ensures
-            rising_from(final(log)@, self.edges(), from.number() as int, r is Some),
+            r.1.ok(),
+            rising_from(r.1@, self.edges(), from.number() as int, r.0 is Some),
     ))]
-    pub fn visit_ascending<B>(
-        &self,
-        from: NodeId,
-        mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-    ) -> Option<B> {
+    pub(crate) fn visit_ascending_into<B, S: Until<B>>(&self, from: NodeId, sink: S) -> (Option<B>, S) {
         let sizes = (self.width, from.id(), u32::MAX);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -177,17 +175,38 @@ impl<M: Memory> LabelEdges<'_, M> {
             let ghost model = self.lemma_ok();
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(n), Ghost(model), Tracked(log));
-        let quick = ascend::visit_inline(&self.bucket, self.store, sizes, &mut f);
-        if let ascend::Quick::Read(r) = quick {
-            return ascend::broke(r);
-        }
-        let mut buffer = self.buffer.take();
+        proof_with!(Ghost(u32::MAX));
+        let mut walk = ascend::Walk::new(sink);
         #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(n), Ghost(model), Tracked(log));
-        let r = ascend::visit_ascending(&self.bucket, self.store, &mut buffer, sizes, &mut f);
-        self.buffer.put(buffer);
-        ascend::broke(r)
+        proof_with!(Ghost(n), Ghost(model));
+        let quick = ascend::visit_inline(&self.bucket, self.store, sizes, &mut walk);
+        let r = if let ascend::Quick::Read(r) = quick {
+            r
+        } else {
+            let mut buffer = self.buffer.take();
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(model));
+            let r = ascend::visit_ascending(&self.bucket, self.store, &mut buffer, sizes, &mut walk);
+            self.buffer.put(buffer);
+            r
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_handed_all(walk.noted(), u32::MAX as int);
+        }
+        (ascend::broke(r), walk.sink())
+    }
+
+    /// Calls `f` with each node at the other end of the edges from `from` on and the edge's
+    /// value, in ascending order of node, until it breaks; returns the break value:
+    /// [`Self::visit_ascending_into`] for a caller the proofs do not cover.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub fn visit_ascending<B>(
+        &self,
+        from: NodeId,
+        f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Option<B> {
+        self.visit_ascending_into(from, Stops(f)).0
     }
 }
 

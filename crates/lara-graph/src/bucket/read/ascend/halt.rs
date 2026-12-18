@@ -3,8 +3,6 @@
 
 #[cfg(verus_keep_ghost)]
 use super::*;
-use crate::edge::NodeId;
-use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -121,30 +119,5 @@ pub(crate) fn broke<B>(halt: Option<Halt<B>>) -> Option<B> {
     match halt {
         Some(Halt::Broke(stop)) => Some(stop),
         Some(Halt::Past) | None => None,
-    }
-}
-
-/// Hands the edge to `t` with `value` to `f`, unless `t` is past `till`.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires
-        forall|u: NodeId, v: &[u8]| call_requires(*old(f), (u, v)),
-    ensures
-        (r matches ControlFlow::Break(Halt::Past)) == (t > till),
-        forall|u: NodeId, v: &[u8]| call_requires(*final(f), (u, v)),
-))]
-#[inline]
-pub(super) fn hand<B>(
-    t: u32,
-    value: &[u8],
-    till: u32,
-    f: &mut impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-) -> ControlFlow<Halt<B>> {
-    if t > till {
-        return ControlFlow::Break(Halt::Past);
-    }
-    match f(NodeId::new(t), value) {
-        ControlFlow::Break(stop) => ControlFlow::Break(Halt::Broke(stop)),
-        ControlFlow::Continue(()) => ControlFlow::Continue(()),
     }
 }
