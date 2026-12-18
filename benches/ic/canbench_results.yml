@@ -163,7 +163,7 @@ benches:
   column_delete_nodes_1024:
     total:
       calls: 1
-      instructions: 3253102
+      instructions: 3252078
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -310,77 +310,77 @@ benches:
   detach_1024_of_hub_65536:
     total:
       calls: 1
-      instructions: 14272041
+      instructions: 14274089
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_256_of_hub_4096:
     total:
       calls: 1
-      instructions: 3426333
+      instructions: 3426845
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_4096_of_hub_65536:
     total:
       calls: 1
-      instructions: 57315202
+      instructions: 57323394
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_1024:
     total:
       calls: 1
-      instructions: 2617627
+      instructions: 2618654
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_4096:
     total:
       calls: 1
-      instructions: 10488579
+      instructions: 10492684
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_4096_step_64:
     total:
       calls: 1
-      instructions: 11112517
+      instructions: 11116937
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_65536:
     total:
       calls: 1
-      instructions: 168126488
+      instructions: 168192155
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_parallel_1024:
     total:
       calls: 1
-      instructions: 3027204
+      instructions: 3028233
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_satellite_1024:
     total:
       calls: 1
-      instructions: 9531
+      instructions: 9533
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_satellite_4096:
     total:
       calls: 1
-      instructions: 10833
+      instructions: 10835
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_satellite_65536:
     total:
       calls: 1
-      instructions: 10407
+      instructions: 10409
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}

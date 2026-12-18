@@ -150,8 +150,13 @@ def verify(mutant):
 
 
 def check(count, seed):
-    """Verifies `count` mutants of the proofs' share picked by `seed`; fails on a missed one."""
+    """Verifies `count` mutants of the proofs' share picked by `seed`, past those the base
+    configuration excludes; fails on a missed one."""
     _, proofs = share()
+    excluded = [re.compile(pattern) for pattern in
+                tomllib.loads((ROOT / ".cargo" / "mutants.toml").read_text()).get("exclude_re", [])]
+    proofs = [mutant for mutant in proofs
+              if not any(pattern.search(mutant["name"]) for pattern in excluded)]
     picked = random.Random(seed).sample(proofs, min(count, len(proofs)))
     outcomes = {}
     for mutant in picked:
