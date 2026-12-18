@@ -12,9 +12,11 @@ reach it; every other mutant is for the tests.
         that hung them. cargo-mutants excludes no mutant that deletes a field of a struct
         expression by name, so such a mutant of the proofs' share runs with the tests; the proofs
         judge it, and the tests need not.
-    python3 scripts/mutants.py proved COUNT SEED
-        Applies COUNT mutants of the proofs' share, picked by SEED, one at a time, and verifies
-        the module of each. A mutant the proofs accept changes nothing the specifications state,
+    python3 scripts/mutants.py proved COUNT NIGHT PART/PARTS
+        Applies part PART of PARTS of the COUNT mutants of the proofs' share that night NIGHT
+        takes, one at a time, and verifies the module of each. The share is shuffled once, the
+        same way every night, and night NIGHT takes the COUNT after night NIGHT - 1's, wrapping
+        round: consecutive nights cover the whole share before any mutant comes again. A mutant the proofs accept changes nothing the specifications state,
         such as how compactly the store keeps what it holds: the tests then judge it, and a mutant
         they pass too is missed, and the run fails.
 """
@@ -149,22 +151,27 @@ def verify(mutant):
         path.write_text(original)
 
 
-def check(count, seed):
-    """Verifies `count` mutants of the proofs' share picked by `seed`, past those the base
-    configuration excludes; fails on a missed one."""
+def check(count, night, part):
+    """Verifies part `part` (index, parts) of the `count` mutants of the proofs' share that
+    night `night` takes, past those the base configuration excludes; fails on a missed one."""
     _, proofs = share()
     excluded = [re.compile(pattern) for pattern in
                 tomllib.loads((ROOT / ".cargo" / "mutants.toml").read_text()).get("exclude_re", [])]
     proofs = [mutant for mutant in proofs
               if not any(pattern.search(mutant["name"]) for pattern in excluded)]
-    picked = random.Random(seed).sample(proofs, min(count, len(proofs)))
+    proofs.sort(key=lambda mutant: mutant["name"])
+    random.Random("proofs").shuffle(proofs)
+    start = night * count % max(len(proofs), 1)
+    window = (proofs + proofs)[start:start + min(count, len(proofs))]
+    index, parts = part
+    picked = window[index::parts]
     outcomes = {}
     for mutant in picked:
         outcome = verify(mutant)
         outcomes.setdefault(outcome, []).append(mutant["name"])
         print(f"{outcome:9} {mutant['name']}", flush=True)
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "proved.json").write_text(json.dumps(outcomes, indent=1))
+    (OUT / f"proved-{index}.json").write_text(json.dumps(outcomes, indent=1))
     print({outcome: len(names) for outcome, names in outcomes.items()})
     return 1 if outcomes.get("missed") else 0
 
@@ -198,8 +205,9 @@ def main(args):
         return 0
     if args == ["judge"]:
         return judge()
-    if len(args) == 3 and args[0] == "proved":
-        return check(int(args[1]), args[2])
+    if len(args) == 4 and args[0] == "proved":
+        index, parts = (int(n) for n in args[3].split("/"))
+        return check(int(args[1]), int(args[2]), (index, parts))
     print(__doc__, file=sys.stderr)
     return 2
 

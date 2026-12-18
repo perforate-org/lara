@@ -127,10 +127,11 @@ fuzz target="open_checked" seconds="60":
     mkdir -p fuzz/corpus/{{target}} fuzz/regressions/{{target}}
     cd fuzz && cargo +nightly fuzz run {{target}} -O -s none --target "$(rustc +nightly -vV | sed -n 's/^host: //p')" corpus/{{target}} regressions/{{target}} -- -max_total_time={{seconds}} -rss_limit_mb=2048 -malloc_limit_mb=1024 -len_control=0 -max_len=4096 -timeout=10
 
-# The proofs' share, checked by sample: `count` mutants picked by `seed`, each applied and its
-# module verified, at about a minute and a half each (needs the Verus stack, as `just verus`).
-mutants-proved count="30" seed="0":
-    python3 -B scripts/mutants.py proved {{count}} {{seed}}
+# The proofs' share, checked a window at a time: part `part` of the `count` mutants night `night`
+# takes (the next `count` after night `night - 1`'s), each applied and its module verified, at
+# about a minute each (needs the Verus stack, as `just verus`).
+mutants-proved count="30" night="0" part="0/1":
+    python3 -B scripts/mutants.py proved {{count}} {{night}} {{part}}
 
 # Paper parts (`paper/`): numbers, tables and listings are read from the repository, so the root
 # is the repository. `just paper watch` recompiles on every change, including a new canbench run.

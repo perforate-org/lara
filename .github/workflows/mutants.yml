@@ -1,7 +1,7 @@
 # Mutation testing every night, split by `scripts/mutants.py`: the mutants of the functions Verus
 # verifies are for the proofs, the rest for the tests. Four jobs test the tests' share, about an
-# hour and a half each; one verifies a sample of 30 of the proofs' share, a different one every
-# night, and tests those the proofs accept. Each fails on a mutant nothing catches, and keeps its
+# hour and a half each; four more verify 240 of the proofs' share, the next 240 every night so
+# that about 36 nights cover all of it, and test those the proofs accept. Each fails on a mutant nothing catches, and keeps its
 # report as an artifact.
 name: Mutants
 
@@ -42,9 +42,13 @@ jobs:
           path: mutants.out
 
   proofs:
-    name: Mutants for the proofs (a sample)
+    name: Mutants for the proofs (part ${{ matrix.part }}/4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -58,9 +62,10 @@ jobs:
           path: .tools/verus-0.2026.10.18.7d82994
           key: verus-0.2026.10.18.7d82994-${{ runner.os }}-${{ hashFiles('crates/lara-graph/Cargo.toml') }}
       - run: sh scripts/setup-verus-stack.sh
-      - run: just mutants-proved 30 ${{ github.run_id }}
+      # The night: days since the epoch, so that each night takes the next mutants.
+      - run: just mutants-proved 240 "$(( $(date +%s) / 86400 ))" ${{ matrix.part }}/4
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutants-proved
-          path: target/mutants/proved.json
+          name: mutants-proved-${{ matrix.part }}
+          path: target/mutants/proved-${{ matrix.part }}.json
