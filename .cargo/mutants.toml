@@ -5,7 +5,7 @@ profile = "release"
 additional_cargo_args = ["--all-features"]
 # A mutant that makes one test fail fast and another hang is caught at the first failure, not
 # timed out on the hang.
-additional_cargo_test_args = ["--max-fail=1:immediate"]
+additional_cargo_test_args = ["--max-fail=1:immediate", "--profile=mutants"]
 # The examples and benches are not the library.
 exclude_globs = ["examples/**", "benches/**"]
 # Mutants that change no behaviour a test can see: `Visited` only sizes its words ahead, and
