@@ -16,6 +16,7 @@ use crate::store::Span;
 use crate::store::le::window;
 use crate::store::memory::Memory;
 use crate::store::{Store, le};
+use crate::bucket::read::sink::Reach;
 use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
@@ -276,7 +277,7 @@ pub(crate) struct Among {
 
 /// Calls `f` with the nodes listed in `run`'s stretch, rising, until it breaks.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>, Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>, Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>
     requires
         store.wf(),
         span.id() == store.id(),
@@ -286,26 +287,26 @@ pub(crate) struct Among {
         run.lo <= run.hi <= CHUNK,
         run.base + CHUNK <= 0x1_0000_0000,
         from <= run.base + run.lo,
-        visited(old(log)@, marked, from, run.base + run.lo, false),
+        visited(old(sink)@, marked, from, run.base + run.lo, false),
         forall|n: int| run.base + run.lo <= n < run.base + run.hi
             ==> #[trigger] marked(n) == held(run.e, span.bytes(), n - run.base),
-        forall|t: NodeId| call_requires(*old(f), (t,)),
+        old(sink).ok(),
         old(buffer)@.len() >= PAGE,
     ensures
-        visited(final(log)@, marked, from, run.base + run.hi, r is Some),
+        visited(final(sink)@, marked, from, run.base + run.hi, r is Some),
         r is None ==> final(buffer)@.len() == old(buffer)@.len(),
-        forall|t: NodeId| call_requires(*final(f), (t,)),
+        final(sink).ok(),
 ))]
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     reason = "within a chunk and below 2^32; Verus has no `usize::try_from`"
 )]
-fn visit_list<M: Memory, B>(
+fn visit_list<M: Memory, B, S: Reach<B>>(
     store: &Store<M>,
     run: &Stretch,
     buffer: &mut [u8],
-    f: &mut impl FnMut(NodeId) -> ControlFlow<B>,
+    sink: &mut S,
 ) -> Option<B> {
     let fields = Fields::of(run.e);
     let (list, _) = buffer.split_at_mut(2 * fields.count as usize);
@@ -333,12 +334,12 @@ fn visit_list<M: Memory, B>(
         run.base + CHUNK <= 0x1_0000_0000,
         from <= run.base + run.lo,
         forall|j: int| 0 <= j < i ==> #[trigger] ls[j] < cur,
-        visited(log@, marked, from, base + cur, false),
+        visited(sink@, marked, from, base + cur, false),
         forall|n: int| run.base + run.lo <= n < run.base + run.hi
             ==> #[trigger] marked(n) == held(run.e, span.bytes(), n - run.base),
-        forall|t: NodeId| call_requires(*f, (t,)),
+        sink.ok(),
     ensures
-        visited(log@, marked, from, base + run.hi, false),
+        visited(sink@, marked, from, base + run.hi, false),
     decreases fields.count - i,
     ))]
     while i < fields.count {
@@ -356,7 +357,7 @@ fn visit_list<M: Memory, B>(
                 assert forall|n: int| base + cur <= n < base + run.hi implies !#[trigger] marked(n) by {
                     assert(!ls.contains((n - base) as u16));
                 }
-                lemma_skip(log@, marked, from, base + cur, base + run.hi);
+                lemma_skip(sink@, marked, from, base + cur, base + run.hi);
             }
             break;
         }
@@ -369,15 +370,14 @@ fn visit_list<M: Memory, B>(
                 }
                 assert(ls.contains(x as u16));
                 assert(marked(base + x));
-                lemma_push(log@, marked, from, base + cur, (base + x) as u32);
-                *log = Ghost(log@.push((base + x) as u32));
+                lemma_push(sink@, marked, from, base + cur, (base + x) as u32);
             }
-            let flow = f(NodeId::new((base + x) as u32));
+            let flow = sink.reach(NodeId::new((base + x) as u32));
             cur = x + 1;
             if let ControlFlow::Break(b) = flow {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    lemma_broke(log@, marked, from, base + cur, base + run.hi);
+                    lemma_broke(sink@, marked, from, base + cur, base + run.hi);
                 }
                 return Some(b);
             }
@@ -401,7 +401,7 @@ fn visit_list<M: Memory, B>(
                     assert(ls[k] < cur);
                 }
             }
-            lemma_skip(log@, marked, from, base + cur, base + run.hi);
+            lemma_skip(sink@, marked, from, base + cur, base + run.hi);
         }
     }
     None
@@ -441,7 +441,7 @@ proof fn lemma_gap(ls: Seq<u16>, i: int, a: int, b: int)
 
 /// Calls `f` with the nodes `run`'s bitmap marks in its stretch, rising, until it breaks.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>, Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>, Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>
     requires
         store.wf(),
         span.id() == store.id(),
@@ -451,15 +451,15 @@ proof fn lemma_gap(ls: Seq<u16>, i: int, a: int, b: int)
         run.lo < run.hi <= CHUNK,
         run.base + CHUNK <= 0x1_0000_0000,
         from <= run.base + run.lo,
-        visited(old(log)@, marked, from, run.base + run.lo, false),
+        visited(old(sink)@, marked, from, run.base + run.lo, false),
         forall|n: int| run.base + run.lo <= n < run.base + run.hi
             ==> #[trigger] marked(n) == bit_in(span.bytes(), n - run.base),
-        forall|t: NodeId| call_requires(*old(f), (t,)),
+        old(sink).ok(),
         old(buffer)@.len() >= PAGE,
     ensures
-        visited(final(log)@, marked, from, run.base + run.hi, r is Some),
+        visited(final(sink)@, marked, from, run.base + run.hi, r is Some),
         r is None ==> final(buffer)@.len() == old(buffer)@.len(),
-        forall|t: NodeId| call_requires(*final(f), (t,)),
+        final(sink).ok(),
 ))]
 #[expect(
     clippy::as_conversions,
@@ -467,11 +467,11 @@ proof fn lemma_gap(ls: Seq<u16>, i: int, a: int, b: int)
     reason = "within a page and below 2^32; Verus has no `usize::try_from`"
 )]
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
-fn visit_bitmap<M: Memory, B>(
+fn visit_bitmap<M: Memory, B, S: Reach<B>>(
     store: &Store<M>,
     run: &Stretch,
     buffer: &mut [u8],
-    f: &mut impl FnMut(NodeId) -> ControlFlow<B>,
+    sink: &mut S,
 ) -> Option<B> {
     let fields = Fields::of(run.e);
     let first = run.lo / 8;
@@ -493,10 +493,10 @@ fn visit_bitmap<M: Memory, B>(
         bits@.len() == (hi - 1) / 8 + 1 - first,
         span.bytes().len() == PAGE,
         forall|k: int| 0 <= k < bits@.len() ==> #[trigger] bits@[k] == span.bytes()[first + k],
-        visited(log@, marked, from, base + x, false),
+        visited(sink@, marked, from, base + x, false),
         forall|n: int| run.base + run.lo <= n < run.base + run.hi
             ==> #[trigger] marked(n) == bit_in(span.bytes(), n - run.base),
-        forall|t: NodeId| call_requires(*f, (t,)),
+        sink.ok(),
     decreases hi - x,
     ))]
     while x < hi {
@@ -511,14 +511,13 @@ fn visit_bitmap<M: Memory, B>(
         proof_with!(
             Ghost(span.bytes()),
             Ghost(marked),
-            Ghost(from),
-            Tracked(log)
+            Ghost(from)
         );
-        let flow = byte_nodes(byte, x, end, base, f);
+        let flow = byte_nodes(byte, x, end, base, sink);
         if flow.is_some() {
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_broke_within(log@, marked, from, base + end, base + hi);
+                lemma_broke_within(sink@, marked, from, base + end, base + hi);
             }
             return flow;
         }
@@ -530,7 +529,7 @@ fn visit_bitmap<M: Memory, B>(
 /// Calls `f` with the nodes `byte`, bits of offsets from `x` to `end` of the chunk at `base`,
 /// marks, rising, until it breaks.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(bytes): Ghost<Seq<u8>>, Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(bytes): Ghost<Seq<u8>>, Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>
     requires
         x < end <= (x / 8 + 1) * 8,
         end <= CHUNK,
@@ -538,24 +537,24 @@ fn visit_bitmap<M: Memory, B>(
         from <= base + x,
         bytes.len() == PAGE,
         byte == bytes[(x / 8) as int],
-        visited(old(log)@, marked, from, base + x, false),
+        visited(old(sink)@, marked, from, base + x, false),
         forall|n: int| base + x <= n < base + end ==> #[trigger] marked(n) == bit_in(bytes, n - base),
-        forall|t: NodeId| call_requires(*old(f), (t,)),
+        old(sink).ok(),
     ensures
-        visited(final(log)@, marked, from, base + end, r is Some),
-        forall|t: NodeId| call_requires(*final(f), (t,)),
+        visited(final(sink)@, marked, from, base + end, r is Some),
+        final(sink).ok(),
 ))]
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
     reason = "below 8 and 2^32; Verus has no `u8::try_from`"
 )]
-fn byte_nodes<B>(
+fn byte_nodes<B, S: Reach<B>>(
     byte: u8,
     x: u64,
     end: u64,
     base: u64,
-    f: &mut impl FnMut(NodeId) -> ControlFlow<B>,
+    sink: &mut S,
 ) -> Option<B> {
     let shift = (x % 8) as u8;
     let mut pending = byte >> shift;
@@ -576,11 +575,11 @@ fn byte_nodes<B>(
         k <= 8,
         x + k <= end,
         rest(pending, byte, shift, k),
-        visited(log@, marked, from, base + x + k, false),
+        visited(sink@, marked, from, base + x + k, false),
         forall|n: int| base + x <= n < base + end ==> #[trigger] marked(n) == bit_in(bytes, n - base),
-        forall|t: NodeId| call_requires(*f, (t,)),
+        sink.ok(),
     ensures
-        visited(log@, marked, from, base + x + k, false),
+        visited(sink@, marked, from, base + x + k, false),
         x + k == end || (pending == 0 && rest(pending, byte, shift, k) && x + k <= end && k <= 8),
     decreases 8 - k,
     ))]
@@ -596,7 +595,7 @@ fn byte_nodes<B>(
             #[cfg(verus_keep_ghost)]
             proof! {
                 lemma_none_before(pending, byte, shift, k, t, x as int, end as int, base as int, marked, bytes);
-                lemma_skip(log@, marked, from, base + x + k, base + end);
+                lemma_skip(sink@, marked, from, base + x + k, base + end);
                 k = (end - x) as u8;
             }
             break;
@@ -606,14 +605,13 @@ fn byte_nodes<B>(
             lemma_none_before(pending, byte, shift, k, t, x as int, y as int, base as int, marked, bytes);
             lemma_same_byte(x as int, y as int);
             assert(marked(base + y));
-            lemma_push(log@, marked, from, base + x + k, (base + y) as u32);
-            *log = Ghost(log@.push((base + y) as u32));
+            lemma_push(sink@, marked, from, base + x + k, (base + y) as u32);
         }
-        let flow = f(NodeId::new((base + y) as u32));
+        let flow = sink.reach(NodeId::new((base + y) as u32));
         if let ControlFlow::Break(v) = flow {
             #[cfg(verus_keep_ghost)]
             proof! {
-                lemma_broke(log@, marked, from, base + y + 1, base + end);
+                lemma_broke(sink@, marked, from, base + y + 1, base + end);
             }
             return Some(v);
         }
@@ -629,7 +627,7 @@ fn byte_nodes<B>(
         if x + k != end {
             lemma_zero_bits();
             lemma_none_before(pending, byte, shift, k, 8, x as int, end as int, base as int, marked, bytes);
-            lemma_skip(log@, marked, from, base + x + k, base + end);
+            lemma_skip(sink@, marked, from, base + x + k, base + end);
         }
     }
     None
@@ -638,7 +636,7 @@ fn byte_nodes<B>(
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Postings {
     /// Calls `f` with the nodes of `part`'s stretch that have its label, rising, until it breaks.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>, Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(marked): Ghost<Marks>, Ghost(from): Ghost<int>
         requires
             store.wf(),
             self.wf(store),
@@ -646,20 +644,20 @@ impl Postings {
             part.lo < part.hi <= CHUNK,
             from <= part.c * CHUNK + part.lo,
             marked == (|n: int| self.has(part.label as int, n)),
-            visited(old(log)@, marked, from, part.c * CHUNK + part.lo, false),
-            forall|t: NodeId| call_requires(*old(f), (t,)),
+            visited(old(sink)@, marked, from, part.c * CHUNK + part.lo, false),
+            old(sink).ok(),
             old(buffer)@.len() >= PAGE,
         ensures
-            visited(final(log)@, marked, from, part.c * CHUNK + part.hi, r is Some),
+            visited(final(sink)@, marked, from, part.c * CHUNK + part.hi, r is Some),
             r is None ==> final(buffer)@.len() == old(buffer)@.len(),
-            forall|t: NodeId| call_requires(*final(f), (t,)),
+            final(sink).ok(),
     ))]
-    fn visit_chunk<M: Memory, B>(
+    fn visit_chunk<M: Memory, B, S: Reach<B>>(
         &self,
         store: &Store<M>,
         part: &Part,
         buffer: &mut [u8],
-        f: &mut impl FnMut(NodeId) -> ControlFlow<B>,
+        sink: &mut S,
     ) -> Option<B> {
         let c = part.c;
         let e = self.read_entry(store, part.label, c);
@@ -681,7 +679,7 @@ impl Postings {
                 assert forall|n: int| run.base + run.lo <= n < run.base + run.hi implies !#[trigger] marked(n) by {
                     lemma_in_chunk(n, c as int);
                 }
-                lemma_skip(log@, marked, from, run.base + run.lo, run.base + run.hi);
+                lemma_skip(sink@, marked, from, run.base + run.lo, run.base + run.hi);
             }
             return None;
         }
@@ -695,35 +693,35 @@ impl Postings {
         }
         if fields.class == BITMAP {
             #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(span), Ghost(marked), Ghost(from), Tracked(log));
-            visit_bitmap(store, &run, buffer, f)
+            proof_with!(Tracked(span), Ghost(marked), Ghost(from));
+            visit_bitmap(store, &run, buffer, sink)
         } else {
             #[cfg(verus_keep_ghost)]
-            proof_with!(Tracked(span), Ghost(marked), Ghost(from), Tracked(log));
-            visit_list(store, &run, buffer, f)
+            proof_with!(Tracked(span), Ghost(marked), Ghost(from));
+            visit_list(store, &run, buffer, sink)
         }
     }
 
     /// Calls `f` with each node `among` asks for that has its label, rising, until it breaks;
     /// returns the break value.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             store.wf(),
             self.wf(store),
             among.from <= among.upto <= 0x1_0000_0000,
-            old(log)@.len() == 0,
-            forall|t: NodeId| call_requires(*old(f), (t,)),
+            old(sink)@.len() == 0,
+            old(sink).ok(),
             old(buffer)@.len() >= PAGE,
         ensures
-            visited(final(log)@, |n: int| self.has(among.label as int, n), among.from as int, among.upto as int, r is Some),
-            forall|t: NodeId| call_requires(*final(f), (t,)),
+            visited(final(sink)@, |n: int| self.has(among.label as int, n), among.from as int, among.upto as int, r is Some),
+            final(sink).ok(),
     ))]
-    pub(crate) fn visit<M: Memory, B>(
+    pub(crate) fn visit<M: Memory, B, S: Reach<B>>(
         &self,
         store: &Store<M>,
         among: &Among,
         buffer: &mut [u8],
-        f: &mut impl FnMut(NodeId) -> ControlFlow<B>,
+        sink: &mut S,
     ) -> Option<B> {
         let label = among.label;
         let upto = among.upto;
@@ -745,8 +743,8 @@ impl Postings {
             label == among.label,
             l == label as int,
             marked == (|n: int| self.has(l, n)),
-            visited(log@, marked, from, done as int, false),
-            forall|t: NodeId| call_requires(*f, (t,)),
+            visited(sink@, marked, from, done as int, false),
+            sink.ok(),
             buffer@.len() == old(buffer)@.len(),
             old(buffer)@.len() >= PAGE,
         decreases upto - done,
@@ -763,12 +761,12 @@ impl Postings {
                 hi: hi - base,
             };
             #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(marked), Ghost(from), Tracked(log));
-            let flow = self.visit_chunk(store, &part, buffer, f);
+            proof_with!(Ghost(marked), Ghost(from));
+            let flow = self.visit_chunk(store, &part, buffer, sink);
             if flow.is_some() {
                 #[cfg(verus_keep_ghost)]
                 proof! {
-                    lemma_broke_within(log@, marked, from, hi as int, upto as int);
+                    lemma_broke_within(sink@, marked, from, hi as int, upto as int);
                 }
                 return flow;
             }

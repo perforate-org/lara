@@ -21,6 +21,12 @@ mod seen {
         spec fn ok(&self) -> bool;
     }
 
+    /// A node sink's view: the nodes it took, by number.
+    pub(crate) trait SeenNodes: View<V = Seq<u32>> {
+        /// The sink is as its kind keeps it: what it holds agrees with what it took.
+        spec fn ok(&self) -> bool;
+    }
+
     } // verus!
 
     /// A sink's view, which only the proofs see.
@@ -29,9 +35,16 @@ mod seen {
 
     #[cfg(not(verus_keep_ghost))]
     impl<T> Seen for T {}
+
+    /// A node sink's view, which only the proofs see.
+    #[cfg(not(verus_keep_ghost))]
+    pub(crate) trait SeenNodes {}
+
+    #[cfg(not(verus_keep_ghost))]
+    impl<T> SeenNodes for T {}
 }
 
-pub(crate) use seen::Seen;
+pub(crate) use seen::{Seen, SeenNodes};
 
 /// Takes the edges a read hands out, one at a time: the other end and the value.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -60,6 +73,20 @@ pub(crate) trait Until<B>: Seen {
             final(self)@ == old(self)@.push((other.number(), value@)),
     ))]
     fn meet(&mut self, other: NodeId, value: &[u8]) -> ControlFlow<B>;
+}
+
+/// Takes the nodes a read hands out, one at a time, until it says to stop.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) trait Reach<B>: SeenNodes {
+    /// Takes `node`, and says whether the read goes on.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).ok(),
+        ensures
+            final(self).ok(),
+            final(self)@ == old(self)@.push(node.number()),
+    ))]
+    fn reach(&mut self, node: NodeId) -> ControlFlow<B>;
 }
 
 /// A stop that no sink makes: a sink that takes every edge it is handed stops with this, so
@@ -156,5 +183,36 @@ impl<F> Seen for Stops<F> {
 impl<B, F: FnMut(NodeId, &[u8]) -> ControlFlow<B>> Until<B> for Stops<F> {
     fn meet(&mut self, other: NodeId, value: &[u8]) -> ControlFlow<B> {
         (self.0)(other, value)
+    }
+}
+
+/// A closure that may stop the read as a node sink.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(F))]
+pub(crate) struct Reaches<F>(pub(crate) F);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<F> View for Reaches<F> {
+    type V = Seq<u32>;
+
+    closed spec fn view(&self) -> Seq<u32> {
+        Seq::empty()
+    }
+}
+
+impl<F> SeenNodes for Reaches<F> {
+    closed spec fn ok(&self) -> bool {
+        true
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+impl<B, F: FnMut(NodeId) -> ControlFlow<B>> Reach<B> for Reaches<F> {
+    fn reach(&mut self, node: NodeId) -> ControlFlow<B> {
+        (self.0)(node)
     }
 }
