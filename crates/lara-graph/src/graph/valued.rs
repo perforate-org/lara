@@ -65,6 +65,10 @@ pub trait Value: Sized {
     }
 }
 
+// Not checked by Verus, by choice: Verus cannot check a trait impl that sets an associated
+// constant, and `KIND` stays a constant because that is the plainer form for callers who set it
+// (one line, usable in const contexts and patterns). The impls only call the proved spellings of
+// `Spelled`; `scripts/unproved.txt` lists them as `unmarked`.
 /// Implements [`Value`] for numbers and `bool` through their proved spellings
 /// ([`Spelled`]): little-endian bytes, and sortable ones (big-endian, signed numbers shifted up by
 /// half their range, floats ordered as `total_cmp` orders them).
