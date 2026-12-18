@@ -3,6 +3,11 @@
 //! it is deleted, and takes none after.
 
 use super::super::Graph;
+use crate::bucket::read::sink::{Stops, Until};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::targets;
+#[cfg(verus_keep_ghost)]
+use crate::node::columns::worth;
 #[cfg(verus_keep_ghost)]
 use super::visit::lemma_visited_agree;
 #[cfg(verus_keep_ghost)]
@@ -592,32 +597,32 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Calls `f` with each node that has a value in `column`, and the value, ascending, after
-    /// `after` (from the first node for `None`), until it breaks; returns the break value.
+    /// Hands `sink` each node that has a value in `column`, and the value, ascending, after
+    /// `after` (from the first node for `None`), until it says to stop; returns why it stopped,
+    /// if it did, and the sink.
     ///
     /// # Errors
     ///
     /// [`Error::UndeclaredColumn`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>, Tracked(values): Tracked<&mut Ghost<Seq<Seq<u8>>>>
         requires
             self.inv(),
-            old(log)@.len() == 0,
-            old(values)@.len() == 0,
-            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+            sink.ok(),
+            sink@.len() == 0,
         ensures
-            r matches Ok(stop) ==> visited(final(log)@, |n: int| n < 0x1_0000_0000 && self.value_of(NodeId::numbered(n as u32), column) is Some,
+            r matches Ok((stop, s)) ==> visited(targets(s@), |n: int| n < 0x1_0000_0000 && self.value_of(NodeId::numbered(n as u32), column) is Some,
                 match after { Some(v) => v.number() + 1, None => 0 }, 0x1_0000_0000, stop is Some),
-            r is Ok ==> final(values)@.len() == final(log)@.len() && forall|i: int| 0 <= i < final(log)@.len()
-                ==> #[trigger] self.value_of(NodeId::numbered(final(log)@[i]), column) == Some(final(values)@[i]),
+            r matches Ok((_, s)) ==> s.ok() && forall|i: int| 0 <= i < targets(s@).len()
+                ==> #[trigger] self.value_of(NodeId::numbered(targets(s@)[i]), column) == Some(worth(s@)[i]),
             r is Err <==> self.column_width_of(column) == 0,
     ))]
-    pub(crate) fn visit_node_values<B>(
+    pub(crate) fn visit_node_values_into<B, S: Until<B>>(
         &self,
         column: Column,
         after: Option<NodeId>,
-        mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-    ) -> Result<Option<B>, Error> {
+        sink: S,
+    ) -> Result<(Option<B>, S), Error> {
+        let mut sink = sink;
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_columns_held();
@@ -633,11 +638,9 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_columns_held();
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(log), Tracked(values));
         let r = self
             .columns
-            .visit(&self.store, column.id(), from, (0, u128::MAX), &mut f);
+            .visit(&self.store, column.id(), from, (0, u128::MAX), &mut sink);
         #[cfg(verus_keep_ghost)]
         proof! {
             let c = column.number() as int;
@@ -647,24 +650,24 @@ impl<M: Memory> Graph<M> {
             assert forall|n: int| from <= n < 0x1_0000_0000 implies #[trigger] a(n) == b(n) by {
                 NodeId::lemma_number(n as u32);
             }
-            lemma_visited_agree(log@, a, b, from as int, 0x1_0000_0000, r is Some);
+            lemma_visited_agree(targets(sink@), a, b, from as int, 0x1_0000_0000, r is Some);
             let spec_from = match after { Some(v) => v.number() + 1, None => 0 };
             if spec_from > from {
-                if log@.len() > 0 {
-                    assert(from <= log@[0] < 0x1_0000_0000);
+                if targets(sink@).len() > 0 {
+                    assert(from <= targets(sink@)[0] < 0x1_0000_0000);
                 }
-                assert(log@ =~= Seq::<u32>::empty());
+                assert(targets(sink@) =~= Seq::<u32>::empty());
             }
-            assert forall|i: int| 0 <= i < log@.len() implies #[trigger] self.value_of(NodeId::numbered(log@[i]), column)
-                == Some(values@[i]) by {
-                NodeId::lemma_number(log@[i]);
-                assert(from <= log@[i] < 0x1_0000_0000);
+            assert forall|i: int| 0 <= i < targets(sink@).len() implies #[trigger] self.value_of(NodeId::numbered(targets(sink@)[i]), column)
+                == Some(worth(sink@)[i]) by {
+                NodeId::lemma_number(targets(sink@)[i]);
+                assert(from <= targets(sink@)[i] < 0x1_0000_0000);
             }
         }
-        Ok(r)
+        Ok((r, sink))
     }
 
-    /// As [`Self::visit_node_values`], for the values from `low` to `high`, both kept, compared
+    /// As [`Self::visit_node_values_into`], for the values from `low` to `high`, both kept, compared
     /// byte by byte (as big-endian unsigned numbers, for numbers so encoded).
     ///
     /// # Errors
@@ -672,32 +675,31 @@ impl<M: Memory> Graph<M> {
     /// [`Error::UndeclaredColumn`], or [`Error::WrongWidth`] when a bound is not as wide as the
     /// column.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>, Tracked(values): Tracked<&mut Ghost<Seq<Seq<u8>>>>
         requires
             self.inv(),
-            old(log)@.len() == 0,
-            old(values)@.len() == 0,
-            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+            sink.ok(),
+            sink@.len() == 0,
         ensures
-            r matches Ok(stop) ==> visited(final(log)@, |n: int| n < 0x1_0000_0000
+            r matches Ok((stop, s)) ==> visited(targets(s@), |n: int| n < 0x1_0000_0000
                 && match self.value_of(NodeId::numbered(n as u32), column) {
                     Some(v) => be(bounds.0@) <= be(v) && be(v) <= be(bounds.1@),
                     None => false,
                 },
                 match after { Some(v) => v.number() + 1, None => 0 }, 0x1_0000_0000, stop is Some),
-            r is Ok ==> final(values)@.len() == final(log)@.len() && forall|i: int| 0 <= i < final(log)@.len()
-                ==> #[trigger] self.value_of(NodeId::numbered(final(log)@[i]), column) == Some(final(values)@[i]),
-            r == Err::<Option<B>, Error>(Error::UndeclaredColumn) <==> self.column_width_of(column) == 0,
-            r == Err::<Option<B>, Error>(Error::WrongWidth) <==> self.column_width_of(column) != 0
+            r matches Ok((_, s)) ==> s.ok() && forall|i: int| 0 <= i < targets(s@).len()
+                ==> #[trigger] self.value_of(NodeId::numbered(targets(s@)[i]), column) == Some(worth(s@)[i]),
+            r == Err::<(Option<B>, S), Error>(Error::UndeclaredColumn) <==> self.column_width_of(column) == 0,
+            r == Err::<(Option<B>, S), Error>(Error::WrongWidth) <==> self.column_width_of(column) != 0
                 && (bounds.0@.len() != self.column_width_of(column) || bounds.1@.len() != self.column_width_of(column)),
     ))]
-    pub(crate) fn visit_node_values_in<B>(
+    pub(crate) fn visit_node_values_in_into<B, S: Until<B>>(
         &self,
         column: Column,
         after: Option<NodeId>,
         bounds: (&[u8], &[u8]),
-        mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-    ) -> Result<Option<B>, Error> {
+        sink: S,
+    ) -> Result<(Option<B>, S), Error> {
+        let mut sink = sink;
         let (low, high) = bounds;
         let Some(width) = self.column_width(column) else {
             return Err(Error::UndeclaredColumn);
@@ -715,11 +717,9 @@ impl<M: Memory> Graph<M> {
             self.columns.lemma_narrow(&self.store, column.number() as int);
         }
         let range = (number(low), number(high));
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(log), Tracked(values));
         let r = self
             .columns
-            .visit(&self.store, column.id(), from, range, &mut f);
+            .visit(&self.store, column.id(), from, range, &mut sink);
         #[cfg(verus_keep_ghost)]
         proof! {
             let c = column.number() as int;
@@ -732,24 +732,24 @@ impl<M: Memory> Graph<M> {
             assert forall|n: int| from <= n < 0x1_0000_0000 implies #[trigger] a(n) == b(n) by {
                 NodeId::lemma_number(n as u32);
             }
-            lemma_visited_agree(log@, a, b, from as int, 0x1_0000_0000, r is Some);
+            lemma_visited_agree(targets(sink@), a, b, from as int, 0x1_0000_0000, r is Some);
             let spec_from = match after { Some(v) => v.number() + 1, None => 0 };
             if spec_from > from {
-                if log@.len() > 0 {
-                    assert(from <= log@[0] < 0x1_0000_0000);
+                if targets(sink@).len() > 0 {
+                    assert(from <= targets(sink@)[0] < 0x1_0000_0000);
                 }
-                assert(log@ =~= Seq::<u32>::empty());
+                assert(targets(sink@) =~= Seq::<u32>::empty());
             }
-            assert forall|i: int| 0 <= i < log@.len() implies #[trigger] self.value_of(NodeId::numbered(log@[i]), column)
-                == Some(values@[i]) by {
-                NodeId::lemma_number(log@[i]);
-                assert(from <= log@[i] < 0x1_0000_0000);
+            assert forall|i: int| 0 <= i < targets(sink@).len() implies #[trigger] self.value_of(NodeId::numbered(targets(sink@)[i]), column)
+                == Some(worth(sink@)[i]) by {
+                NodeId::lemma_number(targets(sink@)[i]);
+                assert(from <= targets(sink@)[i] < 0x1_0000_0000);
             }
         }
-        Ok(r)
+        Ok((r, sink))
     }
 
-    /// As [`Self::visit_node_values_in`], from the first node, for the values `range` holds,
+    /// As [`Self::visit_node_values_in_into`], from the first node, for the values `range` holds,
     /// compared as there: each end is as wide as the column, kept or passed, or open.
     ///
     /// # Errors
@@ -757,31 +757,30 @@ impl<M: Memory> Graph<M> {
     /// [`Error::UndeclaredColumn`], or [`Error::WrongWidth`] when an end is not as wide as the
     /// column.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>, Tracked(values): Tracked<&mut Ghost<Seq<Seq<u8>>>>
         requires
             self.inv(),
-            old(log)@.len() == 0,
-            old(values)@.len() == 0,
-            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+            sink.ok(),
+            sink@.len() == 0,
         ensures
-            r matches Ok(stop) ==> visited(final(log)@, |n: int| n < 0x1_0000_0000
+            r matches Ok((stop, s)) ==> visited(targets(s@), |n: int| n < 0x1_0000_0000
                 && match self.value_of(NodeId::numbered(n as u32), column) {
                     Some(v) => holds_value(range, v),
                     None => false,
                 },
                 0, 0x1_0000_0000, stop is Some),
-            r is Ok ==> final(values)@.len() == final(log)@.len() && forall|i: int| 0 <= i < final(log)@.len()
-                ==> #[trigger] self.value_of(NodeId::numbered(final(log)@[i]), column) == Some(final(values)@[i]),
-            r == Err::<Option<B>, Error>(Error::UndeclaredColumn) <==> self.column_width_of(column) == 0,
-            r == Err::<Option<B>, Error>(Error::WrongWidth) <==> self.column_width_of(column) != 0
+            r matches Ok((_, s)) ==> s.ok() && forall|i: int| 0 <= i < targets(s@).len()
+                ==> #[trigger] self.value_of(NodeId::numbered(targets(s@)[i]), column) == Some(worth(s@)[i]),
+            r == Err::<(Option<B>, S), Error>(Error::UndeclaredColumn) <==> self.column_width_of(column) == 0,
+            r == Err::<(Option<B>, S), Error>(Error::WrongWidth) <==> self.column_width_of(column) != 0
                 && !(fits(range.0, self.column_width_of(column) as int) && fits(range.1, self.column_width_of(column) as int)),
     ))]
-    pub(crate) fn visit_node_values_within<B>(
+    pub(crate) fn visit_node_values_within_into<B, S: Until<B>>(
         &self,
         column: Column,
         range: (Bound<&[u8]>, Bound<&[u8]>),
-        mut f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-    ) -> Result<Option<B>, Error> {
+        sink: S,
+    ) -> Result<(Option<B>, S), Error> {
+        let mut sink = sink;
         let Some(width) = self.column_width(column) else {
             return Err(Error::UndeclaredColumn);
         };
@@ -816,15 +815,14 @@ impl<M: Memory> Graph<M> {
                 assert forall|n: int| 0 <= n < 0x1_0000_0000 implies !#[trigger] marked(n) by {
                     self.lemma_values_narrow(column, n);
                 }
+                assert(targets(sink@) =~= Seq::<u32>::empty());
             }
-            return Ok(None);
+            return Ok((None, sink));
         };
         let bounds = (low, high);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(log), Tracked(values));
         let r = self
             .columns
-            .visit(&self.store, column.id(), 0, bounds, &mut f);
+            .visit(&self.store, column.id(), 0, bounds, &mut sink);
         #[cfg(verus_keep_ghost)]
         proof! {
             let a = |n: int| self.columns.holds_in(c, n, bounds.0 as int, bounds.1 as int);
@@ -832,14 +830,49 @@ impl<M: Memory> Graph<M> {
                 NodeId::lemma_number(n as u32);
                 self.lemma_values_narrow(column, n);
             }
-            lemma_visited_agree(log@, a, marked, 0, 0x1_0000_0000, r is Some);
-            assert forall|i: int| 0 <= i < log@.len() implies #[trigger] self.value_of(NodeId::numbered(log@[i]), column)
-                == Some(values@[i]) by {
-                NodeId::lemma_number(log@[i]);
-                assert(0 <= log@[i] < 0x1_0000_0000);
+            lemma_visited_agree(targets(sink@), a, marked, 0, 0x1_0000_0000, r is Some);
+            assert forall|i: int| 0 <= i < targets(sink@).len() implies #[trigger] self.value_of(NodeId::numbered(targets(sink@)[i]), column)
+                == Some(worth(sink@)[i]) by {
+                NodeId::lemma_number(targets(sink@)[i]);
+                assert(0 <= targets(sink@)[i] < 0x1_0000_0000);
             }
         }
-        Ok(r)
+        Ok((r, sink))
+    }
+
+    /// Calls `f` with each node that has a value in `column`, and the value, ascending, after
+    /// `after`, until it breaks; returns the break value: [`Self::visit_node_values_into`] for a
+    /// caller the proofs do not cover.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::visit_node_values_into`].
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub(crate) fn visit_node_values<B>(
+        &self,
+        column: Column,
+        after: Option<NodeId>,
+        f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Result<Option<B>, Error> {
+        self.visit_node_values_into(column, after, Stops(f))
+            .map(|(r, _)| r)
+    }
+
+    /// [`Self::visit_node_values_in_into`] for a caller the proofs do not cover.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::visit_node_values_in_into`].
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub(crate) fn visit_node_values_in<B>(
+        &self,
+        column: Column,
+        after: Option<NodeId>,
+        bounds: (&[u8], &[u8]),
+        f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Result<Option<B>, Error> {
+        self.visit_node_values_in_into(column, after, bounds, Stops(f))
+            .map(|(r, _)| r)
     }
 
     /// `v`'s number, when it is a node of the graph.

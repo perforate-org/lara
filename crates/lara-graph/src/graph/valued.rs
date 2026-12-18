@@ -290,6 +290,19 @@ pub(super) fn width_of<V: Value>() -> Option<Width> {
         .and_then(Width::new)
 }
 
+/// The value of type `V` that `bytes` keep as [`Value::to_sortable_bytes`] spells it, when they
+/// are as many as `V` keeps itself in.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) fn decoded_sortable<V: Value>(bytes: &[u8]) -> Option<V> {
+    let mut kept = V::Bytes::default();
+    let room = kept.as_mut();
+    if room.len() != bytes.len() {
+        return None;
+    }
+    room.copy_from_slice(bytes);
+    Some(V::from_sortable_bytes(&kept))
+}
+
 /// The value of type `V` that `bytes` keep, when they are as many as `V` keeps itself in.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) fn decoded<V: Value>(bytes: &[u8]) -> Option<V> {
@@ -302,12 +315,24 @@ pub(crate) fn decoded<V: Value>(bytes: &[u8]) -> Option<V> {
     Some(V::from_bytes(&kept))
 }
 
+/// How a value is spelled in bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+pub(super) enum Form {
+    /// As [`Value::to_bytes`] spells it, as edges keep their values.
+    Plain,
+    /// As [`Value::to_sortable_bytes`] spells it, as properties keep their values.
+    Sortable,
+}
+
 /// The edges a read hands out, each as its other end and its value as a `V`: those whose bytes
 /// are not a `V` are left out.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(V))]
 pub(super) struct Decoded<V> {
     found: Vec<(NodeId, V)>,
+    /// How the values were spelled.
+    form: Form,
     /// Every edge taken, whether it is kept or not.
     #[cfg(verus_keep_ghost)]
     taken: Ghost<Seq<(u32, Seq<u8>)>>,
@@ -344,17 +369,18 @@ impl<V> Decoded<V> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V: Value> Decoded<V> {
-    /// A sink that took nothing.
+    /// A sink that took nothing, of values spelled as `form` says.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r.ok(),
             r@ == Seq::<(u32, Seq<u8>)>::empty(),
     ))]
-    pub(super) fn new() -> Self {
+    pub(super) fn new(form: Form) -> Self {
         #[cfg(verus_keep_ghost_body)]
         proof_with! {taken: Ghost(Seq::empty())}
         Self {
             found: Vec::new(),
+            form,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             taken: erased!(Ghost),
         }
@@ -381,7 +407,11 @@ impl<V: Value> Sink for Decoded<V> {
         proof_decl! {
             let ghost before = *self;
         }
-        if let Some(kept) = decoded(value) {
+        let kept = match self.form {
+            Form::Plain => decoded(value),
+            Form::Sortable => decoded_sortable(value),
+        };
+        if let Some(kept) = kept {
             self.found.push((other, kept));
         }
         #[cfg(verus_keep_ghost)]

@@ -7,7 +7,7 @@
 //! turns a range into its first and last node. What the proofs take on trust is the range's own
 //! [`RangeBounds`] impl: which bounds it names.
 
-use super::{Decoded, EdgeLabel, Value};
+use super::{Decoded, Form, EdgeLabel, Value};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::lemma_map_multiset;
 #[cfg(verus_keep_ghost)]
@@ -341,7 +341,7 @@ impl<M: Memory> Graph<M> {
             return Vec::new().into_iter();
         }
         let ends = bounds_of(&range);
-        let (stopped, found) = self.within_into(a, label.label(), direction, ends, Decoded::new());
+        let (stopped, found) = self.within_into(a, label.label(), direction, ends, Decoded::new(Form::Plain));
         if let Some(never) = stopped {
             never.absurd();
         }

@@ -8,7 +8,7 @@
 
 #[cfg(verus_keep_ghost)]
 use super::low_level::added;
-use super::{Decoded, EdgeLabel, Value, width_of};
+use super::{Decoded, Form, EdgeLabel, Value, width_of};
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::vec::into_iter_elts;
 #[cfg(verus_keep_ghost)]
@@ -733,7 +733,7 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         direction: Direction,
     ) -> vec::IntoIter<(NodeId, V)> {
-        let mut found = Decoded::new();
+        let mut found = Decoded::new(Form::Plain);
         if self.keeps(label) {
             self.visit_values_into(a, label.label(), direction, &mut found);
         }

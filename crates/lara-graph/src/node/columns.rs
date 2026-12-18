@@ -31,6 +31,8 @@ mod named;
 #[cfg(test)]
 mod tests;
 mod visit;
+#[cfg(verus_keep_ghost)]
+pub(crate) use visit::worth;
 mod write;
 
 use crate::node::aside;
