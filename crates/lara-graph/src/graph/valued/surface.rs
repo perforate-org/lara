@@ -305,7 +305,8 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// The index of the edge that failed and why, as [`Self::add_edge`] fails; the edges before
-    /// it were added. An error adding the nodes has the index of the edges' count.
+    /// it were added. When the nodes cannot be added, no edge is, and the error has the index of
+    /// the first edge that names the highest of them.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -352,8 +353,8 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Adds the nodes that `edges` name and the graph lacks: as many as it takes for the largest
-    /// id named to be a node. When they cannot be added, the error has the index of the edges'
-    /// count, as no edge is added then.
+    /// id named to be a node. When they cannot be added, the error names the first edge that
+    /// names the highest of them.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -367,13 +368,14 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             r is Ok ==> forall|i: int| 0 <= i < edges@.len() ==> (#[trigger] edges@[i]).0.number() < final(self).nodes()
                 && edges@[i].1.number() < final(self).nodes(),
-            r matches Err(e) ==> e.spec_index() == edges@.len() && final(self).nodes() == old(self).nodes(),
+            r matches Err(e) ==> e.spec_index() < edges@.len() && final(self).nodes() == old(self).nodes(),
     ))]
     pub(super) fn add_nodes_for(
         &mut self,
         edges: &[(NodeId, NodeId, EdgeLabel)],
     ) -> Result<(), BatchError> {
-        let Some(top) = highest(edges) else {
+        let top = highest(edges);
+        let Some((top, index)) = top else {
             return Ok(());
         };
         let need = u64::from(top) + 1;
@@ -383,7 +385,7 @@ impl<M: Memory> Graph<M> {
         }
         let more = need - have;
         if more > u64::from(u32::MAX) {
-            return Err(BatchError::new(edges.len(), Error::NodeIdsExhausted));
+            return Err(BatchError::new(index, Error::NodeIdsExhausted));
         }
         #[expect(
             clippy::as_conversions,
@@ -393,7 +395,7 @@ impl<M: Memory> Graph<M> {
         let more = more as u32;
         match self.add_nodes_inner(more) {
             Ok(_) => Ok(()),
-            Err(e) => Err(BatchError::new(edges.len(), e)),
+            Err(e) => Err(BatchError::new(index, e)),
         }
     }
 
@@ -936,7 +938,9 @@ impl Graph<HeapMemory> {
     ///
     /// The index of the edge that failed and why: [`Error::TooManyKeys`] or
     /// [`Error::BucketFull`] when a node would hold more edges than it can, or an error of the
-    /// whole, such as the memory failing to grow, at the index of the edges' count.
+    /// whole, such as the memory failing to grow, at the index of the edges' count. When the
+    /// nodes cannot be added, the error has the index of the first edge that names the highest
+    /// of them.
     pub fn from_edges<I>(edges: I) -> Result<Self, BatchError>
     where
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
@@ -965,24 +969,26 @@ where
     edges.into_iter().collect()
 }
 
-/// The highest node either end of `edges` names.
+/// The highest node either end of `edges` names, with the index of the first edge naming it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
+        r matches Some((t, at)) ==> at < edges@.len(),
         forall|k: int| 0 <= k < edges@.len() ==> match r {
-            Some(t) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
+            Some((t, _)) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
             None => false,
         },
         edges@.len() > 0 ==> r is Some,
 ))]
-fn highest(edges: &[(NodeId, NodeId, EdgeLabel)]) -> Option<u32> {
-    let mut top: Option<u32> = None;
+fn highest(edges: &[(NodeId, NodeId, EdgeLabel)]) -> Option<(u32, usize)> {
+    let mut top: Option<(u32, usize)> = None;
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         i <= edges@.len(),
+        top matches Some((t, at)) ==> at < edges@.len(),
         forall|k: int| 0 <= k < i ==> match top {
-            Some(t) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
+            Some((t, _)) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
             None => false,
         },
         i > 0 ==> top is Some,
@@ -996,11 +1002,11 @@ fn highest(edges: &[(NodeId, NodeId, EdgeLabel)]) -> Option<u32> {
         };
         let high = if a.id() > b.id() { a.id() } else { b.id() };
         let higher = match top {
-            Some(t) => high > t,
+            Some((t, _)) => high > t,
             None => true,
         };
         if higher {
-            top = Some(high);
+            top = Some((high, i));
         }
         i += 1;
     }

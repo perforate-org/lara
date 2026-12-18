@@ -369,7 +369,7 @@ fn step_undirected_valued<M: Memory>(
 }
 
 /// Adds a few plain edges in one call, some naming nodes past the last, which it adds first.
-/// The edges before one that fails are added, and none after.
+/// The edges before one that fails are added, and none after; none is when the nodes are not.
 fn extend<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws) {
     let past = model.alive.len() + 3;
     let edges: Vec<(usize, usize, u16)> = (0..=random.below(3))
@@ -381,11 +381,13 @@ fn extend<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws
             .iter()
             .map(|&(a, b, label)| (node(a), node(b), EdgeLabel::new(label))),
     );
-    if let Err(e) = extended
-        && e.index() == edges.len()
-    {
+    if named > model.alive.len() && graph.node_count() == model.alive.len() {
+        // The nodes could not be added: no edge is, and the error names the first edge that
+        // names the highest node.
+        let e = extended.unwrap_err();
         assert!(matches!(e.error(), Error::OutOfMemory(_)));
-        assert_eq!(graph.node_count(), model.alive.len());
+        let first = edges.iter().position(|&(a, b, _)| a.max(b) + 1 == named);
+        assert_eq!(Some(e.index()), first);
         return;
     }
     if named > model.alive.len() {
