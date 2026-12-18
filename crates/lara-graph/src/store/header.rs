@@ -291,6 +291,23 @@ impl Header {
         self.same_outside(other, f, f + 1)
     }
 
+    /// A token held beside the header lies past the header's quarter of page 0; the header
+    /// keeps its fields and name.
+    pub(crate) proof fn lemma_past(tracked &mut self, tracked other: &Span)
+        requires
+            old(self).wf(),
+            other.id() == old(self).id(),
+            other.bytes().len() > 0,
+        ensures
+            final(self).wf(),
+            final(self).id() == old(self).id(),
+            final(self).named() == old(self).named(),
+            forall|f: int| #[trigger] final(self).value(f) == old(self).value(f),
+            other.start() >= GRAPH_ROOTS,
+    {
+        self.span.borrow_mut().disjoint(other);
+    }
+
     /// A token held beside the header lies past the header's quarter of page 0.
     pub(crate) proof fn apart(tracked &self, tracked other: &mut Span)
         requires

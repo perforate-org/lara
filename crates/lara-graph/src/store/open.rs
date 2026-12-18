@@ -17,6 +17,10 @@ use super::le;
 #[cfg(verus_keep_ghost)]
 use super::le::{u32_of, u64_of, window};
 use super::nodes::{FANOUT, MAX_NODES, PER_PAGE, ROOT_FANOUT, ROOTS};
+#[cfg(verus_keep_ghost)]
+use super::nodes::{
+    id_at, made, node_page_at, node_pages_of, root_pages_of, table_at, table_pages_of, up,
+};
 use super::pages::MAX_PAGES;
 use super::slabs::SLAB_CLASSES;
 use crate::error::OpenError;
@@ -43,31 +47,6 @@ const _: () = assert!(
 
 #[cfg(verus_keep_ghost)]
 verus! {
-
-/// `n` divided by `d`, rounded up.
-pub(crate) open spec fn up(n: int, d: int) -> int {
-    (n + d - 1) / d
-}
-
-/// The node pages a store of `nodes` nodes lists.
-pub(crate) open spec fn node_pages_of(nodes: int) -> int {
-    up(nodes, PER_PAGE as int)
-}
-
-/// The node table pages a store of `nodes` nodes lists.
-pub(crate) open spec fn table_pages_of(nodes: int) -> int {
-    up(node_pages_of(nodes), FANOUT as int)
-}
-
-/// The root pages a store of `nodes` nodes lists.
-pub(crate) open spec fn root_pages_of(nodes: int) -> int {
-    up(table_pages_of(nodes), ROOT_FANOUT as int)
-}
-
-/// Page `id` is one the store made of `minted`, past the header's.
-pub(crate) open spec fn made(id: int, minted: int) -> bool {
-    1 <= id < minted
-}
 
 /// `offset` is none (0), or lies in a page of `minted` past the header's.
 pub(crate) open spec fn inside(offset: int, minted: int) -> bool {
@@ -115,11 +94,6 @@ pub(crate) open spec fn fields_ok(contents: Seq<u8>) -> bool {
         ==> made(#[trigger] field_at(contents, field::NODE_ROOTS + r) as int, minted)
 }
 
-/// The page id at byte `at` of `contents`.
-pub(crate) open spec fn id_at(contents: Seq<u8>, at: int) -> int {
-    u32_of(contents.subrange(at, at + 4)) as int
-}
-
 /// Root `k` of the graph's, an offset, in `contents`.
 pub(crate) open spec fn graph_root(contents: Seq<u8>, k: int) -> int {
     u64_of(contents.subrange(GRAPH_ROOTS + 8 * k, GRAPH_ROOTS + 8 * k + 8)) as int
@@ -128,16 +102,6 @@ pub(crate) open spec fn graph_root(contents: Seq<u8>, k: int) -> int {
 /// Page `k` of the label table's, in `contents`.
 pub(crate) open spec fn label_page(contents: Seq<u8>, k: int) -> int {
     id_at(contents, GRAPH_AREA + LABEL_LIST + 4 * k)
-}
-
-/// Node table page `t`, as the root pages in `contents` list it.
-pub(crate) open spec fn table_at(contents: Seq<u8>, t: int) -> int {
-    id_at(contents, field_at(contents, field::NODE_ROOTS + t / ROOT_FANOUT as int) * PAGE + 4 * (t % ROOT_FANOUT as int))
-}
-
-/// Node page `j`, as the node table pages in `contents` list it.
-pub(crate) open spec fn node_page_at(contents: Seq<u8>, j: int) -> int {
-    id_at(contents, table_at(contents, j / FANOUT as int) * PAGE + 4 * (j % FANOUT as int))
 }
 
 /// The page lists opening reads in `contents` name pages the store made.

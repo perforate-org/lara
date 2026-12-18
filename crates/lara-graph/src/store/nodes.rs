@@ -18,6 +18,8 @@ use super::bytes::Bytes;
 use super::claims::{Claims, in_unit};
 #[cfg(verus_keep_ghost)]
 use super::header::FIELDS;
+#[cfg(verus_keep_ghost)]
+use super::header::field_at;
 use super::header::{Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
 use super::pages::{MAX_PAGES, PAGE_LEN};
@@ -43,7 +45,14 @@ mod check;
 #[cfg(verus_keep_ghost)]
 mod gather;
 #[cfg(verus_keep_ghost)]
+mod listed;
+#[cfg(verus_keep_ghost)]
 pub(crate) use gather::lemma_left_fresh;
+#[cfg(verus_keep_ghost)]
+pub(crate) use listed::{
+    id_at, made, node_page_at, node_pages_of, readable, root_pages_of, still, table_at,
+    table_pages_of, up,
+};
 
 /// Bytes of a node record: 24 of edge heads ([`crate::record`]), then 8 for node labels.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

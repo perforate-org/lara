@@ -13,9 +13,9 @@ use super::super::claims::Claims;
 use super::super::claims::{in_extents, in_unit, lemma_took_more, took_only};
 use super::super::header::{Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
-use super::super::pages::Pages;
-#[cfg(verus_keep_ghost)]
 use super::super::le::{lemma_u64, u64_bytes, u64_of};
+#[cfg(verus_keep_ghost)]
+use super::super::pages::Pages;
 #[cfg(verus_keep_ghost)]
 use super::super::span::{
     Span, agrees, gather_lists, lemma_few, lemma_written_inside, lemma_written_outside, range,
