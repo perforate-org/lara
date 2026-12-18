@@ -1287,6 +1287,15 @@ impl Slabs {
             forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] r.marks[c] == Mark::Unbegun,
     ))]
     fn empty(fronts: Fronts, seen: Seen) -> Self {
+        let seens = [seen; 14];
+        let marks = [Mark::Unbegun; 14];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            vstd::array::axiom_spec_array_fill_for_copy_type::<Seen, 14>(seen);
+            vstd::array::axiom_spec_array_fill_for_copy_type::<Mark, 14>(Mark::Unbegun);
+            assert(seens@ =~= Seq::new(SLAB_CLASSES as nat, |_c: int| seen));
+            assert(forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] marks[c] == Mark::Unbegun);
+        }
         #[cfg(verus_keep_ghost_body)]
         proof_with! {
             lists: Ghost(Seq::new(SLAB_CLASSES as nat, |_c: int| Seq::empty())),
@@ -1298,10 +1307,10 @@ impl Slabs {
             heads: [0; 14],
             bumps: [0; 14],
             counts: Counts::new(),
-            seen: [seen; 14],
+            seen: seens,
             owed: [0; 14],
             walks: [0; 14],
-            marks: [Mark::Unbegun; 14],
+            marks,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             done: erased!(Ghost),
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]

@@ -179,13 +179,13 @@ unseen):
   copies the memory and opens it with the proved `Graph::open`), the `save`, `load`, `open_file`
   and `flush` wrappers, and the iterators' `size_hint`, which returns a count proved exact.
 - Code with no `verus_verify` that Verus compiles but does not check (listed as `unmarked`):
-  `Debug`, `Display`, `Error` and `Hash` impls, which hand fields to the formatter or hasher;
-  `Default for Graph`, which is `Graph::new`; the crate's `Value` impls, which Verus cannot
-  check while they set the trait's `KIND` constant and which call the proved spellings of
-  `Spelled` (`KIND` stays a constant by choice: it is the plainer form for callers, and turning
-  it into a method would bring only these one-line impls into the proofs); and the float spellings, which go through `to_bits` and `from_bits`, which Verus
-  does not model. The integer and `bool` spellings, the labels' and properties' `Eq` and `Ord`,
-  `From<u32> for NodeId` and the `Clone` impls are proved.
+  `Debug`, `Display`, `Error` and `Hash` impls, which hand fields to the formatter or hasher; the
+  crate's `Value` impls, which Verus cannot check while they set the trait's `KIND` constant and
+  which call the proved spellings of `Spelled` (`KIND` stays a constant by choice: it is the plainer
+  form for callers, and turning it into a method would bring only these one-line impls into the
+  proofs); and the float spellings, which go through `to_bits` and `from_bits`, which Verus does not
+  model. The integer and `bool` spellings, the labels' and properties' `Eq` and `Ord`, `From<u32>
+  for NodeId`, `Default for Graph` and the `Clone` impls are proved.
 - A type's own `Value` impl: the bytes it spells a value as are its own. The proofs say which
   edge or property each typed write changes and that a read finds a value exactly when there is
   one, whatever those bytes are.
