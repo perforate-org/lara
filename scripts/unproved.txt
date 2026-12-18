@@ -22,14 +22,21 @@ crates/lara-graph/src/error.rs: outside verus: impl From<OpenError> for LoadErro
 crates/lara-graph/src/error.rs: outside verus: impl From<std::io::Error> for LoadError
 crates/lara-graph/src/error.rs: outside verus: impl core::error::Error for BatchError
 crates/lara-graph/src/error.rs: outside verus: impl fmt::Display for BatchError
+crates/lara-graph/src/error.rs: unmarked: fn fmt
+crates/lara-graph/src/error.rs: unmarked: fn fmt
+crates/lara-graph/src/error.rs: unmarked: fn fmt
+crates/lara-graph/src/error.rs: unmarked: fn fmt
+crates/lara-graph/src/error.rs: unmarked: fn source
 crates/lara-graph/src/graph.rs: outside verus: impl <M: Durable> Graph<M>
 crates/lara-graph/src/graph.rs: outside verus: impl Clone for Graph
 crates/lara-graph/src/graph.rs: outside verus: impl Graph
 crates/lara-graph/src/graph.rs: outside verus: impl Graph<FileMemory>
 crates/lara-graph/src/graph.rs: outside verus: let Self
+crates/lara-graph/src/graph.rs: unmarked: fn default
 crates/lara-graph/src/graph/adjacency.rs: external: fn visit_ascending
 crates/lara-graph/src/graph/adjacency.rs: external: fn visit_values
 crates/lara-graph/src/graph/adjacency/by_label.rs: external: fn visit_ascending
+crates/lara-graph/src/graph/adjacency/by_label.rs: unmarked: fn fmt
 crates/lara-graph/src/graph/adjacency/labels.rs: outside verus: impl <T> LabelOf for T
 crates/lara-graph/src/graph/adjacency/labels.rs: outside verus: trait LabelOf
 crates/lara-graph/src/graph/nodes/columns.rs: external: fn visit_node_values
@@ -40,6 +47,18 @@ crates/lara-graph/src/graph/valued.rs: external_body: struct Of
 crates/lara-graph/src/graph/valued.rs: feature not verified: mod petgraph
 crates/lara-graph/src/graph/valued.rs: trusted spec: trait ExAsMut
 crates/lara-graph/src/graph/valued.rs: trusted spec: trait ExAsRef
+crates/lara-graph/src/graph/valued.rs: unmarked: fn fmt
+crates/lara-graph/src/graph/valued.rs: unmarked: fn fmt
+crates/lara-graph/src/graph/valued.rs: unmarked: fn from_bytes
+crates/lara-graph/src/graph/valued.rs: unmarked: fn from_bytes
+crates/lara-graph/src/graph/valued.rs: unmarked: fn from_bytes
+crates/lara-graph/src/graph/valued.rs: unmarked: fn from_sortable_bytes
+crates/lara-graph/src/graph/valued.rs: unmarked: fn hash
+crates/lara-graph/src/graph/valued.rs: unmarked: fn hash
+crates/lara-graph/src/graph/valued.rs: unmarked: fn to_bytes
+crates/lara-graph/src/graph/valued.rs: unmarked: fn to_bytes
+crates/lara-graph/src/graph/valued.rs: unmarked: fn to_bytes
+crates/lara-graph/src/graph/valued.rs: unmarked: fn to_sortable_bytes
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_ascending
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_node_values
@@ -50,6 +69,8 @@ crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_values
 crates/lara-graph/src/graph/valued/petgraph.rs: module: never read by Verus
 crates/lara-graph/src/graph/valued/properties.rs: external: fn node_indices
 crates/lara-graph/src/graph/valued/surface.rs: external_body: fn listed
+crates/lara-graph/src/graph/valued/surface.rs: unmarked: fn fmt
+crates/lara-graph/src/graph/valued/surface.rs: unmarked: fn from_edges
 crates/lara-graph/src/lib.rs: outside verus: mod memory
 crates/lara-graph/src/neighbors.rs: outside verus: fn size_hint
 crates/lara-graph/src/neighbors.rs: outside verus: fn size_hint
@@ -75,3 +96,7 @@ crates/lara-graph/src/store/memory.rs: outside verus: trait Held
 crates/lara-graph/src/store/memory/file.rs: module: never read by Verus
 crates/lara-graph/src/store/memory/mapped.rs: module: never read by Verus
 crates/lara-graph/src/store/memory/snapshot.rs: module: never read by Verus
+crates/lara-graph/src/store/spell/numbers.rs: unmarked: fn of_sortable
+crates/lara-graph/src/store/spell/numbers.rs: unmarked: fn of_spelled
+crates/lara-graph/src/store/spell/numbers.rs: unmarked: fn sortable
+crates/lara-graph/src/store/spell/numbers.rs: unmarked: fn spelled

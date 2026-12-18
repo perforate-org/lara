@@ -25,6 +25,8 @@ use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
+use vstd::std_specs::cmp::{OrdSpec, OrdSpecImpl, PartialEqSpecImpl, PartialOrdSpecImpl};
+#[cfg(verus_keep_ghost)]
 use vstd::std_specs::vec::into_iter_elts;
 
 /// A type edges carry as their value, kept as [`Value::Bytes`].
@@ -143,6 +145,7 @@ impl<V> Of<V> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> Clone for Of<V> {
     fn clone(&self) -> Self {
         *self
@@ -172,6 +175,7 @@ pub struct EdgeLabel<V = ()> {
     _value: Of<V>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> Clone for EdgeLabel<V> {
     fn clone(&self) -> Self {
         *self
@@ -180,23 +184,26 @@ impl<V> Clone for EdgeLabel<V> {
 
 impl<V> Copy for EdgeLabel<V> {}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> PartialEq for EdgeLabel<V> {
     fn eq(&self, other: &Self) -> bool {
-        self.label == other.label
+        self.id() == other.id()
     }
 }
 
 impl<V> Eq for EdgeLabel<V> {}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> PartialOrd for EdgeLabel<V> {
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> Ord for EdgeLabel<V> {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.label.cmp(&other.label)
+        self.id().cmp(&other.id())
     }
 }
 
@@ -235,6 +242,68 @@ impl<V> Property<V> {
     }
 }
 
+/// Labels compare as their numbers do.
+impl<V> PartialEqSpecImpl for EdgeLabel<V> {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        self.named().number() == other.named().number()
+    }
+}
+
+impl<V> PartialOrdSpecImpl for EdgeLabel<V> {
+    open spec fn obeys_partial_cmp_spec() -> bool {
+        true
+    }
+
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(OrdSpec::cmp_spec(&self.named().number(), &other.named().number()))
+    }
+}
+
+impl<V> OrdSpecImpl for EdgeLabel<V> {
+    open spec fn obeys_cmp_spec() -> bool {
+        true
+    }
+
+    open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering {
+        OrdSpec::cmp_spec(&self.named().number(), &other.named().number())
+    }
+}
+
+/// Properties compare as their numbers do.
+impl<V> PartialEqSpecImpl for Property<V> {
+    open spec fn obeys_eq_spec() -> bool {
+        true
+    }
+
+    open spec fn eq_spec(&self, other: &Self) -> bool {
+        self.named().number() == other.named().number()
+    }
+}
+
+impl<V> PartialOrdSpecImpl for Property<V> {
+    open spec fn obeys_partial_cmp_spec() -> bool {
+        true
+    }
+
+    open spec fn partial_cmp_spec(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(OrdSpec::cmp_spec(&self.named().number(), &other.named().number()))
+    }
+}
+
+impl<V> OrdSpecImpl for Property<V> {
+    open spec fn obeys_cmp_spec() -> bool {
+        true
+    }
+
+    open spec fn cmp_spec(&self, other: &Self) -> core::cmp::Ordering {
+        OrdSpec::cmp_spec(&self.named().number(), &other.named().number())
+    }
+}
+
 /// `AsRef`, as the proofs see it: a call that answers a slice, which they know nothing of.
 #[verifier::external_trait_specification]
 #[expect(unreachable_pub, reason = "Verus takes a trait's specification only as visible as the trait")]
@@ -264,6 +333,10 @@ impl<V> EdgeLabel<V> {
     }
 
     /// The label's number.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.named().number(),
+    ))]
     #[must_use]
     pub const fn id(self) -> u16 {
         self.label.id()
@@ -485,6 +558,7 @@ pub struct Property<V> {
     _value: Of<V>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> Clone for Property<V> {
     fn clone(&self) -> Self {
         *self
@@ -493,23 +567,26 @@ impl<V> Clone for Property<V> {
 
 impl<V> Copy for Property<V> {}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> PartialEq for Property<V> {
     fn eq(&self, other: &Self) -> bool {
-        self.column == other.column
+        self.id() == other.id()
     }
 }
 
 impl<V> Eq for Property<V> {}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> PartialOrd for Property<V> {
     fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> Ord for Property<V> {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.column.cmp(&other.column)
+        self.id().cmp(&other.id())
     }
 }
 
@@ -537,6 +614,10 @@ impl<V> Property<V> {
     }
 
     /// The property's number.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.named().number(),
+    ))]
     #[must_use]
     pub const fn id(self) -> u16 {
         self.column.id()

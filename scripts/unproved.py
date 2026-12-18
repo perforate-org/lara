@@ -3,7 +3,8 @@
 `check` lists what lies outside the proofs now and fails when that differs from
 `scripts/unproved.txt`; `update` writes the list anew. Whatever a change moves out of the proofs
 (an `external_body`, an `external` function, a trusted specification, code compiled only outside
-Verus or only with a feature Verus does not build, a module Verus never reads) then shows in the diff of the list, to be argued for in review
+Verus or only with a feature Verus does not build, a module Verus never reads, a function no
+`verus_verify` or `verus!` reaches) then shows in the diff of the list, to be argued for in review
 and in the README's "Not proved" section, or proved instead.
 """
 
@@ -104,19 +105,74 @@ def marked(lines):
     return [(kind, item) for kind, item in places if item is not None]
 
 
+FN = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?fn\s+(\w+)")
+
+BLOCK = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:impl|trait|mod)\b|^\s*verus!\s*\{")
+
+# Attributes that put an item in the proofs: Verus verifies it, or holds it as a specification.
+VERIFIED = re.compile(r"verus_verify|verus_spec|verifier::")
+
+
+def statements(code):
+    """Each line of `code` that is code, with the attributes on it joined."""
+    attributes, open_brackets = [], 0
+    for line in code:
+        bare = line.strip()
+        if open_brackets > 0 or bare.startswith("#"):
+            attributes.append(bare)
+            open_brackets += bare.count("[") - bare.count("]")
+        elif bare and not bare.startswith("//"):
+            yield line, " ".join(attributes)
+            attributes = []
+
+
+def checked(said):
+    """Whether the attributes `said` put an item in the proofs, in Kani's proofs, or in the list
+    already."""
+    return VERIFIED.search(said) is not None or "cfg(kani)" in said or any(kinds_in(said))
+
+
+def unmarked(lines):
+    """The functions of a module's `lines` that Verus compiles but never verifies: outside
+    `verus!` and with no `verus_verify`, neither on them nor on an item around them, and not
+    already listed by a marker of their own or of an item around them."""
+    code = list(itertools.takewhile(lambda line: not TESTS.match(line), lines))
+    out, around, depth = [], [], 0
+    for line, said in statements(code):
+        covered = checked(said) or any(covers for _, covers in around)
+        found = FN.match(line)
+        if found and not covered:
+            out.append(("unmarked", f"fn {found.group(1)}"))
+        if BLOCK.match(line) and "{" in line:
+            around.append((depth, covered or line.strip().startswith("verus!")))
+        depth += line.count("{") - line.count("}")
+        while around and depth <= around[-1][0]:
+            around.pop()
+    return out
+
+
+def unread(path, text):
+    """Whether the parent of the module at `path` declares it behind a feature Verus does not
+    build, so that Verus never reads it."""
+    parent = path.parent.with_suffix(".rs")
+    behind = ("feature not verified", f"mod {path.stem}")
+    return parent.exists() and behind in marked(parent.read_text().splitlines())
+
+
+def places(path):
+    """The kind and item of each place in the module at `path` outside the proofs."""
+    text = path.read_text()
+    if "verus" not in text:
+        return [("module", "never read by Verus")]
+    lines = text.splitlines()
+    return marked(lines) + ([] if unread(path, text) else unmarked(lines))
+
+
 def listed():
     """Every place outside the proofs, as `path: kind: item` lines."""
-    out = []
-    for path in sorted(SRC.rglob("*.rs")):
-        if tested(path):
-            continue
-        rel = path.relative_to(ROOT).as_posix()
-        text = path.read_text()
-        if "verus" not in text:
-            out.append(f"{rel}: module: never read by Verus")
-        else:
-            out.extend(f"{rel}: {kind}: {item}" for kind, item in marked(text.splitlines()))
-    return sorted(out)
+    return sorted(f"{path.relative_to(ROOT).as_posix()}: {kind}: {item}"
+                  for path in SRC.rglob("*.rs") if not tested(path)
+                  for kind, item in places(path))
 
 
 def main():

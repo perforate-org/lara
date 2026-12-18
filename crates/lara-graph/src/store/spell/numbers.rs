@@ -209,6 +209,7 @@ float! {
 /// Implements [`Spelled`] for a number type with its proved spellings.
 macro_rules! spelled {
     ($($t:ty: $le:ident, $of_le:ident, $be:ident, $of_be:ident;)*) => {$(
+        #[cfg_attr(verus_keep_ghost, verus_verify)]
         impl Spelled for $t {
             type Bytes = [u8; core::mem::size_of::<$t>()];
 
