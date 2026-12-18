@@ -140,7 +140,10 @@ the others.
   changed it since: the check never refuses a graph this crate wrote (fewer than `usize::MAX`
   nodes, which a 64-bit target always has);
 - values are encoded as bytes that sort in the same order as the values (integers, floats in
-  `total_cmp` order, `bool`).
+  `total_cmp` order, `bool`);
+- the typed interface over those operations (`Graph`'s methods for edges, values and properties,
+  and `LowLevel`/`LowLevelMut`) changes the graph exactly as the operation it calls does, on the
+  edge or node it names: each method carries its own specification in the same terms.
 
 Kani (`just kani`) proves that decoding a bucket's head and checking a store's header return a
 result for every possible input. CI runs both on every pull request.
@@ -158,10 +161,17 @@ Not proved, by design:
   else is refused; they do not check every structure in it. Bytes from anywhere else open with
   `Graph::open_checked`, which checks them through; `Graph::load`, `Graph::read_from` and
   `Graph::open_file` do so, since a file may have been damaged.
-- Thin layers over the proved operations: the typed values and properties, the petgraph views,
-  read buffers and error messages. Types and tests cover them. They reach the proved operations
-  as any caller does: each operation they call asks only for the graph's invariant, which every
-  proved operation keeps, so they cannot lead one to break it.
+- The methods that hand edges or nodes to a closure or return an iterator built from one
+  (`edges_directed`, `edges_in_range`, `neighbors_in_range`, `nodes_in_range`,
+  `nodes_with_label`, `node_indices`, `extend_with_edges`, `from_edges`, the `visit_*` and
+  `*_in_range_into` methods of `LowLevel`, `LowLevel::edge_degrees`), the petgraph views, and
+  `Debug` and `From` impls. Verus does not take closures that change what they capture, so these
+  stay outside; they only collect or repack what the proved reads hand them, and each proved
+  operation they call asks only for the graph's invariant, which every proved operation keeps,
+  and that its closure can be called, which any Rust closure can. Tests cover them.
+- A type's own `Value` impl: the bytes it spells a value as are its own. The proofs say which
+  edge or property each typed write changes and that a read finds a value exactly when there is
+  one, whatever those bytes are.
 
 ## Limits
 
