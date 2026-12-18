@@ -1,7 +1,7 @@
 # cargo-nextest. The `mutants` profile is the one cargo-mutants runs (`.cargo/mutants.toml`).
 
 [profile.mutants]
-# A mutant that hangs a test (an iterator that never moves on, say) fails it after 20 seconds,
+# A mutant that hangs a test (an iterator that never moves on, say) fails it after 15 seconds,
 # when the whole suite takes a few in release, rather than timing out the run: on a runner with
 # few threads, the hung tests can take every one before the test that fails fast.
-slow-timeout = { period = "10s", terminate-after = 2 }
+slow-timeout = { period = "5s", terminate-after = 3 }

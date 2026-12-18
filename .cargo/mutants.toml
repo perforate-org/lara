@@ -6,6 +6,9 @@ additional_cargo_args = ["--all-features"]
 # A mutant that makes one test fail fast and another hang is caught at the first failure, not
 # timed out on the hang.
 additional_cargo_test_args = ["--max-fail=1:immediate", "--profile=mutants"]
+# A test a mutant hangs is ended at 15 seconds (`.config/nextest.toml`), well before the run
+# would be timed out as a whole.
+minimum_test_timeout = 60
 # The examples and benches are not the library.
 exclude_globs = ["examples/**", "benches/**"]
 # Mutants that change no behaviour a test can see: `Visited` only sizes its words ahead, and
