@@ -16,14 +16,14 @@ benches:
   all_labels_by_label_1:
     total:
       calls: 1
-      instructions: 1934650
+      instructions: 1927482
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   all_labels_by_label_8:
     total:
       calls: 1
-      instructions: 27649338
+      instructions: 27656506
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -198,14 +198,14 @@ benches:
   column_visit_65536:
     total:
       calls: 1
-      instructions: 5075427
+      instructions: 5142766
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   column_visit_range_65536:
     total:
       calls: 1
-      instructions: 368947
+      instructions: 372087
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -653,7 +653,7 @@ benches:
   labels_1024:
     total:
       calls: 1
-      instructions: 1249625
+      instructions: 1242457
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -667,7 +667,7 @@ benches:
   nodes_with_label_common_10k:
     total:
       calls: 1
-      instructions: 316762
+      instructions: 303034
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -702,14 +702,14 @@ benches:
   range_1024_of_hub_65536:
     total:
       calls: 1
-      instructions: 70054
+      instructions: 68059
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   range_8_of_hub_700000:
     total:
       calls: 1
-      instructions: 17233
+      instructions: 17262
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
