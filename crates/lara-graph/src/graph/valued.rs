@@ -6,7 +6,7 @@
 //! nothing the proofs rely on. A label's width and kind are its type's, so a value of the wrong width,
 //! or of another kind as wide, cannot be written through it.
 
-use crate::bucket::read::sink::Sink;
+use crate::bucket::read::sink::{Never, Sink, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::sink::Seen;
 #[cfg(verus_keep_ghost)]
@@ -19,6 +19,7 @@ use crate::store::spell::Spelled;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
+use core::ops::ControlFlow;
 use core::marker::PhantomData;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -398,18 +399,12 @@ impl<V: Value> Sink for Decoded<V> {
     }
 }
 
-/// The other ends and values that `visit` hands to the closure it is given, as `V`s: those whose
-/// bytes are not a `V` are left out.
-pub(super) fn values_of<V: Value>(
-    visit: impl FnOnce(&mut dyn FnMut(NodeId, &[u8])),
-) -> vec::IntoIter<(NodeId, V)> {
-    let mut found = Vec::new();
-    visit(&mut |other, bytes| {
-        if let Some(value) = decoded(bytes) {
-            found.push((other, value));
-        }
-    });
-    found.into_iter()
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<V: Value> Until<Never> for Decoded<V> {
+    fn meet(&mut self, other: NodeId, value: &[u8]) -> ControlFlow<Never> {
+        self.take(other, value);
+        ControlFlow::Continue(())
+    }
 }
 
 /// A node property: one of 65,536, numbered by a `u16`, under which a node keeps at most one
@@ -510,4 +505,6 @@ pub mod low_level;
 pub mod petgraph;
 mod properties;
 mod range;
+#[cfg(verus_keep_ghost)]
+pub use range::within;
 mod surface;

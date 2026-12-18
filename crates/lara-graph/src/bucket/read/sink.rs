@@ -62,6 +62,40 @@ pub(crate) trait Until<B>: Seen {
     fn meet(&mut self, other: NodeId, value: &[u8]) -> ControlFlow<B>;
 }
 
+/// A stop that no sink makes: a sink that takes every edge it is handed stops with this, so
+/// the proofs know the read did not stop.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) struct Never(());
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl Never {
+    /// There is none.
+    #[verifier::type_invariant]
+    closed spec fn none(self) -> bool {
+        false
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Never {
+    /// Anything follows from a stop that no sink makes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        ensures
+            false,
+    ))]
+    pub(crate) fn absurd(self) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            use_type_invariant(&self);
+        }
+        let Self(()) = self;
+    }
+}
+
 /// A closure as a sink: it is called with each edge. The proofs see nothing it took; a caller
 /// that the proofs do not cover hands its closure to a read this way.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

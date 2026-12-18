@@ -170,6 +170,9 @@ pub use graph::{EdgeLabel, Property, Value};
 /// What a graph saves of itself to be opened again, for the proofs.
 #[cfg(verus_keep_ghost)]
 pub use graph::{Kept, between, none_at, shrunk_at, unjoined, without};
+/// The specification of reading edges by a range of the other end.
+#[cfg(verus_keep_ghost)]
+pub use graph::within;
 /// The specification of counting edges.
 #[cfg(verus_keep_ghost)]
 pub use graph::{looped, loops, pairs};
