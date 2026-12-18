@@ -80,6 +80,22 @@ pub(crate) proof fn lemma_loops_remove(m: Multiset<Seen>, x: Seen)
     lemma_loops_insert(m.remove(x), x);
 }
 
+/// No more of `m` are self-loops than `m` holds.
+pub(crate) proof fn lemma_loops_most(m: Multiset<Seen>)
+    ensures
+        loops(m) <= m.len(),
+    decreases m.len(),
+{
+    broadcast use vstd::multiset::group_multiset_axioms;
+    if m.len() == 0 {
+        lemma_no_loops(m);
+    } else {
+        let x = m.choose();
+        lemma_loops_remove(m, x);
+        lemma_loops_most(m.remove(x));
+    }
+}
+
 /// Adding an undirected edge at both ends, `x` and its mirror when `x` is no loop, adds two
 /// ends, or one end and one loop.
 pub(crate) proof fn lemma_pair_added(m: Multiset<Seen>, x: Seen, now: Multiset<Seen>)
@@ -369,6 +385,7 @@ impl Tally {
             r.0.3 == 0 ==> r.0.0 == was.0 && r.0.1 == was.1 && r.0.2 == was.2,
             r.0.3 == 0 ==> r.1.0 == were.0 && r.1.1 == were.1,
             r.0.3 == 0 <==> self is Known,
+            r.0.3 <= 1,
     ))]
     pub(crate) const fn stored(self) -> ((u64, u64, u64, u64), (u64, u64)) {
         match self {

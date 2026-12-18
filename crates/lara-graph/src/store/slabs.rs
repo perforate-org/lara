@@ -403,6 +403,22 @@ pub(crate) open spec fn checking<M: Memory>(header: &Header, bytes: &Bytes<M>, c
     &&& claims.len() == bytes.backed()
 }
 
+/// The header's fields for class `c` lie in the pages minted: where its free list starts and
+/// where it carves are 0 or offsets past the header's page, and its first page with front bytes
+/// is 0 or the start of a page past it.
+pub(crate) open spec fn fields_inside(header: &Header, c: int) -> bool {
+    let end = header.value(field::MINTED as int) * PAGE;
+    let (head, bump, page) = (
+        header.value(field::SLAB_HEADS + c),
+        header.value(field::SLAB_BUMPS + c),
+        header.value(field::SLAB_PAGES + c),
+    );
+    &&& head == 0 || (PAGE <= head < end)
+    &&& bump == 0 || (PAGE <= bump < end)
+    &&& page == 0 || (PAGE <= page < end)
+    &&& page % PAGE == 0
+}
+
 /// `extent` is a whole extent of class `c` at `at`, past the header page.
 pub(crate) open spec fn extent_of(extent: Span, at: u64, c: int, id: Loc) -> bool {
     &&& extent.id() == id
@@ -703,6 +719,54 @@ impl Slabs {
     /// Class `c`'s free list and the page it carves agree with their tokens and the header.
     pub(crate) open spec fn class_wf(&self, header: &Header, c: int) -> bool {
         self.list_wf(header, c) && self.carve_wf(header, c)
+    }
+
+    /// The header's fields for class `c` lie in the pages minted: where its free list starts and
+    /// where it carves are 0 or offsets past the header's page, and its first page with front
+    /// bytes is 0 or the start of a page past it.
+    pub(crate) proof fn lemma_class_fields<M: Memory>(tracked &self, header: &Header, tracked pages: &mut Pages, tracked bytes: &Bytes<M>, c: int)
+        requires
+            self.wf(header),
+            old(pages).wf(header, bytes),
+            0 <= c < SLAB_CLASSES,
+        ensures
+            final(pages).wf(header, bytes),
+            final(pages).spare() == old(pages).spare(),
+            final(pages).free_list() == old(pages).free_list(),
+            fields_inside(header, c),
+    {
+        assert(self.laid(header));
+        assert(self.class_wf(header, c));
+        let list = self.lists@[c];
+        if list.len() > 0 {
+            assert(self.entry_wf(header.id(), c, list, 0));
+            let tracked t = self.free.borrow().tracked_borrow((c, list[0]));
+            pages.lemma_minted(header, bytes, t);
+        }
+        if self.bumps[c] != 0 {
+            let tracked t = self.carved.borrow().tracked_borrow(c);
+            pages.lemma_minted(header, bytes, t);
+        }
+        self.fronts.lemma_field(header, pages, bytes, c);
+    }
+
+    /// The header's fields for the first `n` classes lie in the pages minted.
+    pub(crate) proof fn lemma_fields<M: Memory>(tracked &self, header: &Header, tracked pages: &mut Pages, tracked bytes: &Bytes<M>, n: int)
+        requires
+            self.wf(header),
+            old(pages).wf(header, bytes),
+            0 <= n <= SLAB_CLASSES,
+        ensures
+            final(pages).wf(header, bytes),
+            final(pages).spare() == old(pages).spare(),
+            final(pages).free_list() == old(pages).free_list(),
+            forall|c: int| 0 <= c < n ==> #[trigger] fields_inside(header, c),
+        decreases n,
+    {
+        if n > 0 {
+            self.lemma_fields(header, pages, bytes, n - 1);
+            self.lemma_class_fields(header, pages, bytes, n - 1);
+        }
     }
 
     /// The slabs are laid out as the header says, and their counts agree with their lists.

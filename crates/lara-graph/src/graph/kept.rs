@@ -11,6 +11,7 @@ use crate::store::{
 use vstd::prelude::*;
 
 pub(super) mod left;
+mod opens;
 
 verus! {
 

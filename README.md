@@ -139,14 +139,17 @@ the others.
 - `Graph::open_checked` opens every memory that `Graph::into_memory` gave back, as long as nothing
   changed it since: the check never refuses a graph this crate wrote (fewer than `usize::MAX`
   nodes, which a 64-bit target always has);
+- `Graph::open` and `Graph::init` check a memory's header, whatever its bytes, reading only
+  inside the memory, and never refuse a memory that `Graph::into_memory` gave back unchanged: a
+  canister's graph opens again after every upgrade;
 - values are encoded as bytes that sort in the same order as the values (integers, floats in
   `total_cmp` order, `bool`);
 - the typed interface over those operations (`Graph`'s methods for edges, values and properties,
   and `LowLevel`/`LowLevelMut`) changes the graph exactly as the operation it calls does, on the
   edge or node it names: each method carries its own specification in the same terms.
 
-Kani (`just kani`) proves that decoding a bucket's head and checking a store's header return a
-result for every possible input. CI runs both on every pull request.
+Kani (`just kani`) proves that decoding a bucket's head returns a result for every possible
+input. CI runs both on every pull request.
 
 Not proved, by design:
 
@@ -158,7 +161,8 @@ Not proved, by design:
 - What a memory holds when it is opened by `Graph::open` or `Graph::init`. They expect a memory
   that this crate wrote and that nothing else has changed since, such as a canister's stable
   memory after an upgrade. They check its header, which is cheap, so a memory holding something
-  else is refused; they do not check every structure in it. Bytes from anywhere else open with
+  else is refused; they do not check every structure in it, so a memory changed past its header
+  is taken on trust. Bytes from anywhere else open with
   `Graph::open_checked`, which checks them through; `Graph::load`, `Graph::read_from` and
   `Graph::open_file` do so, since a file may have been damaged.
 - The methods that call a closure: the `visit_*` methods of `LowLevel`, which hand each edge,

@@ -38,6 +38,8 @@ use super::span::{Span, agrees, gather_all, lemma_written_inside, range, reach, 
 #[cfg(verus_keep_ghost)]
 use vstd::modes::tracked_swap;
 #[cfg(verus_keep_ghost)]
+use vstd::resource::map::GhostMapAuth;
+#[cfg(verus_keep_ghost)]
 use vstd::resource::map::GhostSubmap;
 
 /// Store pages per page of the memory.
@@ -383,6 +385,108 @@ impl Pages {
             &&& self.free@[p].bytes().len() == PAGE
             &&& link(self.free@[p]) == next_of(self.list@, i)
         }
+    }
+
+    /// A token of the store held beside the allocator lies in the pages minted: those not yet
+    /// minted are the allocator's, and the memory ends with them.
+    pub(crate) proof fn lemma_minted<M: Memory>(tracked &mut self, header: &Header, tracked bytes: &Bytes<M>, tracked t: &Span)
+        requires
+            old(self).wf(header, bytes),
+            t.id() == header.id(),
+            t.bytes().len() > 0,
+        ensures
+            final(self).wf(header, bytes),
+            final(self).spare() == old(self).spare(),
+            final(self).free_list() == old(self).free_list(),
+            t.end() <= header.value(field::MINTED as int) * PAGE,
+    {
+        bytes.within(t);
+        if self.fresh@.bytes().len() > 0 {
+            let tracked fresh = self.fresh.borrow_mut();
+            fresh.disjoint(t);
+        }
+    }
+
+    /// [`Self::lemma_minted`] of an allocator saved beside `auth`, the authority of memory
+    /// holding `contents`.
+    pub(crate) proof fn lemma_minted_in(tracked &mut self, header: &Header, tracked auth: &GhostMapAuth<nat, u8>, contents: Seq<u8>, tracked t: &Span)
+        requires
+            old(self).inner_wf(header, contents.len()),
+            auth.id() == header.id(),
+            auth@ == super::bytes::as_map(contents),
+            t.id() == header.id(),
+            t.bytes().len() > 0,
+        ensures
+            final(self).inner_wf(header, contents.len()),
+            final(self).spare() == old(self).spare(),
+            final(self).free_list() == old(self).free_list(),
+            t.end() <= header.value(field::MINTED as int) * PAGE,
+    {
+        t.lemma_in(auth, contents);
+        if self.fresh@.bytes().len() > 0 {
+            let tracked fresh = self.fresh.borrow_mut();
+            fresh.disjoint(t);
+        }
+    }
+
+    /// The pages on the free list of the first `n` lie below those minted.
+    proof fn lemma_listed_below<M: Memory>(tracked &mut self, header: &Header, tracked bytes: &Bytes<M>, n: int)
+        requires
+            old(self).wf(header, bytes),
+            0 <= n <= old(self).free_list().len(),
+        ensures
+            final(self).wf(header, bytes),
+            final(self).spare() == old(self).spare(),
+            final(self).free_list() == old(self).free_list(),
+            forall|i: int| 0 <= i < n ==> #[trigger] final(self).free_list()[i] < header.value(field::MINTED as int),
+        decreases n,
+    {
+        if n > 0 {
+            self.lemma_listed_below(header, bytes, n - 1);
+            let p = self.list@[n - 1];
+            assert(self.list@.contains(p));
+            let tracked t = self.free.borrow().tracked_borrow(p);
+            let tracked fresh = self.fresh.borrow_mut();
+            bytes.within(t);
+            if fresh.bytes().len() > 0 {
+                fresh.disjoint(t);
+            }
+            assert(p * PAGE < self.minted * PAGE);
+            assert(p < self.minted) by (nonlinear_arith)
+                requires p * 4096 < self.minted * 4096;
+        }
+    }
+
+    /// The header's page fields lie below the pages minted: the free list holds fewer pages,
+    /// none of them the header's, and starts with one of them.
+    pub(crate) proof fn lemma_fields<M: Memory>(tracked &mut self, header: &Header, tracked bytes: &Bytes<M>)
+        requires
+            old(self).wf(header, bytes),
+        ensures
+            final(self).wf(header, bytes),
+            final(self).spare() == old(self).spare(),
+            final(self).free_list() == old(self).free_list(),
+            1 <= header.value(field::MINTED as int) <= MAX_PAGES,
+            header.value(field::MINTED as int) * PAGE <= bytes.backed(),
+            header.value(field::FREE_COUNT as int) < header.value(field::MINTED as int),
+            header.value(field::FREE_HEAD as int) < header.value(field::MINTED as int),
+    {
+        let ghost n = self.list@.len() as int;
+        self.lemma_listed_below(header, bytes, n);
+        let list = self.list@;
+        let minted = self.minted as int;
+        let ids = list.map_values(|p: u32| p as int);
+        assert(ids.no_duplicates()) by {
+            assert forall|i: int, j: int| 0 <= i < ids.len() && 0 <= j < ids.len() && i != j implies ids[i] != ids[j] by {
+                assert(list[i] != list[j]);
+            }
+        }
+        assert forall|i: int| 0 <= i < ids.len() implies 1 <= #[trigger] ids[i] < minted by {
+            assert(list[i] != 0);
+        }
+        super::span::lemma_few(ids, 1, minted);
+        assert(self.minted * PAGE <= bytes.backed()) by (nonlinear_arith)
+            requires self.minted <= self.backed, bytes.backed() == self.backed * 4096;
     }
 
     /// Gives every token of the allocator to `into`, which held none of their bytes: the free

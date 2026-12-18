@@ -3371,4 +3371,47 @@ pub(super) proof fn lemma_ends_kept<M: Memory>(
 }
 
 
+impl<M: Memory> super::Graph<M> {
+    /// The graph, `was` with edge `x` added in direction `d` between the nodes of records `ends`,
+    /// whose marks are 0, keeps them live and its labels right.
+    pub(super) proof fn lemma_link_up(&self, was: (&Store<M>, &Labels, Seq<Seq<Head>>), mids: (&Store<M>, &Store<M>), ends: (&Record, &Record), x: (u32, Label, u32, Seq<u8>), d: Direction)
+        requires
+            whole(was.0, was.1, was.2),
+            labels_rise(was.0, self.spills@),
+            self.store.id() == was.0.id(),
+            self.store.nodes() == was.0.nodes(),
+            marks_kept(&self.store, mids.0),
+            marks_kept(mids.0, mids.1),
+            marks_kept(mids.1, was.0),
+            mids.0.nodes() == was.0.nodes(),
+            mids.1.nodes() == was.0.nodes(),
+            ends.0.read_from(was.0),
+            ends.1.read_from(was.0),
+            ends.0.mark_spec() == 0,
+            ends.1.mark_spec() == 0,
+            ends.0.node_of() == x.0,
+            ends.1.node_of() == x.2,
+            x.0 < was.0.nodes(),
+            x.2 < was.0.nodes(),
+        ensures
+            d != Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Outgoing).insert(x))
+                && undirected_ok(&self.store, half(was.0, was.1, was.2, Direction::Undirected)),
+            d == Direction::Undirected ==> alive(&self.store, half(was.0, was.1, was.2, Direction::Outgoing))
+                && undirected_ok(&self.store, paired(half(was.0, was.1, was.2, Direction::Undirected), x)),
+            labels_rise(&self.store, self.spills@),
+            indexed(was.0, self.spills@, &self.postings) ==> indexed(&self.store, self.spills@, &self.postings),
+            mark_of(was.0, x.0 as int) == 0,
+            mark_of(was.0, x.2 as int) == 0,
+    {
+        assert forall|m: int| 0 <= m < was.0.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(was.0, m) && tail_of(&self.store, m) == tail_of(was.0, m) by {
+            assert(mark_of(mids.1, m) == mark_of(was.0, m) && tail_of(mids.1, m) == tail_of(was.0, m));
+            assert(mark_of(mids.0, m) == mark_of(mids.1, m) && tail_of(mids.0, m) == tail_of(mids.1, m));
+        }
+        ends.0.lemma_mark(was.0);
+        ends.1.lemma_mark(was.0);
+        lemma_link_added(&self.store, was.0, was.1, was.2, x, d);
+        lemma_rise_same(&self.store, was.0, self.spills@, &self.postings);
+    }
+}
+
 } // verus!

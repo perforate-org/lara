@@ -266,6 +266,27 @@ impl Span {
         }
     }
 
+    /// A token of an authority holding exactly `contents` holds those of them in its range.
+    pub(crate) proof fn lemma_in(tracked &self, tracked auth: &GhostMapAuth<nat, u8>, contents: Seq<u8>)
+        requires
+            self.id() == auth.id(),
+            auth@ == crate::store::bytes::as_map(contents),
+            self.bytes().len() > 0,
+        ensures
+            self.end() <= contents.len(),
+            self.bytes() == contents.subrange(self.start() as int, self.end() as int),
+    {
+        self.agree(auth);
+        let last = (self.bytes().len() - 1) as int;
+        assert(auth@.contains_key((self.start() + last) as nat));
+        assert(Set::<nat>::range(0, contents.len()).contains((self.start() + last) as nat));
+        assert forall|i: int| 0 <= i < self.bytes().len()
+            implies #[trigger] self.bytes()[i] == contents.subrange(self.start() as int, self.end() as int)[i] by {
+            assert(auth@.contains_key((self.start() + i) as nat));
+        }
+        assert(self.bytes() =~= contents.subrange(self.start() as int, self.end() as int));
+    }
+
     /// Writes `data` at `at` of the token's bytes, in the authority too.
     pub(crate) proof fn update(tracked &mut self, tracked auth: &mut GhostMapAuth<nat, u8>, at: int, data: Seq<u8>)
         requires

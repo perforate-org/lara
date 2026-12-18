@@ -57,6 +57,8 @@ use vstd::resource::Loc;
 use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
+pub(crate) use open::{graph_ok, label_page};
+#[cfg(verus_keep_ghost)]
 pub(crate) use span::Span;
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::{bytes_of, gather_map, lemma_rebased, range, reach, rebased};
@@ -169,7 +171,8 @@ impl Saved {
     /// What `store` saved: its header, allocator and node table, and the graph's bytes.
     pub(crate) closed spec fn was<M>(self, store: &Store<M>) -> bool {
         &&& self.header == store.header
-        &&& self.pages == store.pages
+        &&& self.pages.spare() == store.pages.spare()
+        &&& self.pages.free_list() == store.pages.free_list()
         &&& self.nodes.same_records(&store.nodes)
         &&& self.graph == store.graph@
     }
@@ -281,6 +284,47 @@ pub(crate) open spec fn shrunk<M: Memory>(after: &Store<M>, before: &Store<M>) -
 }
 
 impl<M: Memory> Store<M> {
+    /// What a store saved of its allocators and node table in memory `bytes` is what reopening
+    /// it reads there ([`open::store_ok`]); borrowing their tokens to show it leaves the header
+    /// and the allocator as they were.
+    proof fn lemma_reopens(
+        first: &Header,
+        tracked header: &mut Header,
+        tracked pages: &mut Pages,
+        tracked slabs: &Slabs,
+        tracked nodes: &Nodes,
+        tracked bytes: &Bytes<M>,
+    )
+        requires
+            *old(header) == *first,
+            first.wf(),
+            old(pages).wf(first, bytes),
+            slabs.wf(first),
+            nodes.wf(first),
+            bytes.id() == first.id(),
+            forall|f: int| 0 <= f < FIELDS ==> #[trigger] first.value(f) == field_at(bytes.contents(), f),
+        ensures
+            nodes::still(*old(header), *final(header), *old(pages), *final(pages), first, bytes),
+            open::store_ok(bytes.contents()),
+    {
+        let ghost p0 = *pages;
+        pages.lemma_fields(first, bytes);
+        slabs.lemma_fields(first, pages, bytes, SLAB_CLASSES as int);
+        nodes.lemma_readable(first, header, pages, bytes);
+        let contents = bytes.contents();
+        let minted = first.value(field::MINTED as int) as int;
+        assert forall|c: int| 0 <= c < SLAB_CLASSES implies #[trigger] open::class_ok(contents, c, minted) by {
+            assert(slabs::fields_inside(first, c));
+            assert(first.value(field::SLAB_HEADS + c) == field_at(contents, field::SLAB_HEADS + c));
+            assert(first.value(field::SLAB_BUMPS + c) == field_at(contents, field::SLAB_BUMPS + c));
+            assert(first.value(field::SLAB_PAGES + c) == field_at(contents, field::SLAB_PAGES + c));
+        }
+        assert(first.value(field::MINTED as int) == field_at(contents, field::MINTED as int));
+        assert(first.value(field::FREE_COUNT as int) == field_at(contents, field::FREE_COUNT as int));
+        assert(first.value(field::FREE_HEAD as int) == field_at(contents, field::FREE_HEAD as int));
+        bytes.lemma_contents();
+    }
+
     /// What the store holds of its parts: the free list, the slabs' model and the node table's
     /// model.
     pub(crate) closed spec fn model(&self) -> PartsModel {
@@ -600,6 +644,7 @@ impl<M: Memory> Store<M> {
             saved.was(&before),
         ensures
             r matches Ok(store) ==> store.wf() && same_as(&store, &before),
+            graph_ok(view(&memory)) ==> r is Ok,
     ))]
     pub(crate) fn open(memory: M) -> Result<Self, OpenError> {
         #[cfg(verus_keep_ghost)]
@@ -610,6 +655,21 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(auth));
         let bytes = Bytes::reopen(memory);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost first = header;
+            let tracked mut header = header;
+            let tracked mut pages = pages;
+            header.lemma_read(&bytes);
+            Self::lemma_reopens(&first, &mut header, &mut pages, &slabs, &nodes, &bytes);
+            pages.lemma_keeps(&first, &header, &bytes, &bytes);
+            slabs.lemma_keeps(&first, &header);
+            nodes.lemma_keeps(&first, &header);
+            bytes.lemma_contents();
+            if graph_ok(bytes.contents()) {
+                open::lemma_accepted(bytes.contents());
+            }
+        }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(header));
         let header = Header::reopen();

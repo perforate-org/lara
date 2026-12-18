@@ -43,6 +43,21 @@ macro_rules! held_aside {
                 {
                 }
 
+                /// Whatever holds holds its root's page, if it has one, at key -1.
+                pub(crate) proof fn lemma_root<M: Memory>(&self, store: &Store<M>)
+                    requires
+                        self.wf(store),
+                    ensures
+                        self.root_of() != 0 ==> {
+                            &&& self.parts().0.contains_key(-1)
+                            &&& self.parts().0[-1].id() == store.id()
+                            &&& self.parts().0[-1].start() == self.root_of()
+                            &&& self.parts().0[-1].bytes().len() == crate::store::PAGE
+                            &&& self.root_of() % crate::store::PAGE == 0
+                        },
+                {
+                }
+
                 /// The token of the page of directory `d`, which the root names.
                 proof fn dir_page(tracked &self, id: Loc, d: int) -> (tracked r: &Span)
                     requires
