@@ -298,48 +298,103 @@ impl<M: Memory> Graph<M> {
     ///
     /// The index of the edge that failed and why, as [`Self::add_edge`] fails; the edges before
     /// it were added. An error adding the nodes has the index of the edges' count.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+    ))]
     pub fn extend_with_edges<I>(&mut self, edges: I) -> Result<(), BatchError>
     where
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
     {
-        let edges = self.edges_with_nodes(edges, Edge::new_inner)?;
+        let listed = listed(edges);
+        self.add_nodes_for(&listed)?;
+        let mut edges: Vec<Edge<'_>> = Vec::new();
+        let mut i = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= listed@.len(),
+        decreases listed@.len() - i,
+        ))]
+        while i < listed.len() {
+            let Some(&(a, b, label)) = listed.get(i) else {
+                break;
+            };
+            edges.push(Edge::new_inner(a, label.label(), b));
+            i += 1;
+        }
         self.add_edges(&edges)
     }
 
-    /// The edges of `edges`, each as `make` makes one of its source, label and target, after
-    /// adding the nodes they name that the graph lacks. When those nodes cannot be added, the
-    /// error names the first edge that names the highest of them.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
-    fn edges_with_nodes<I, E>(
+    /// Adds the nodes that `edges` name and the graph lacks: as many as it takes for the largest
+    /// id named to be a node. When they cannot be added, the error names the first edge that
+    /// names the highest of them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).edges() == old(self).edges(),
+            final(self).keeps_nodes(old(self)),
+            r is Ok ==> forall|i: int| 0 <= i < edges@.len() ==> (#[trigger] edges@[i]).0.number() < final(self).nodes()
+                && edges@[i].1.number() < final(self).nodes(),
+    ))]
+    pub(super) fn add_nodes_for(
         &mut self,
-        edges: I,
-        make: impl Fn(NodeId, Label, NodeId) -> E,
-    ) -> Result<Vec<E>, BatchError>
-    where
-        I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
-    {
+        edges: &[(NodeId, NodeId, EdgeLabel)],
+    ) -> Result<(), BatchError> {
         let mut top: Option<(u32, usize)> = None;
-        let edges: Vec<E> = edges
-            .into_iter()
-            .enumerate()
-            .map(|(index, (a, b, label))| {
-                let high = a.id().max(b.id());
-                if top.is_none_or(|(t, _)| high > t) {
-                    top = Some((high, index));
-                }
-                make(a, label.label(), b)
-            })
-            .collect();
-        if let Some((top, index)) = top {
-            // None when the graph has them all already.
-            let need = u64::from(top).saturating_add(1);
-            let more = u32::try_from(need.saturating_sub(self.node_count_inner()))
-                .map_err(|_| BatchError::new(index, Error::NodeIdsExhausted))?;
-            self.add_nodes_inner(more)
-                .map_err(|e| BatchError::new(index, e))?;
+        let mut i = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            i <= edges@.len(),
+            top matches Some((t, at)) ==> at < edges@.len(),
+            forall|k: int| 0 <= k < i ==> match top {
+                Some((t, _)) => (#[trigger] edges@[k]).0.number() <= t && edges@[k].1.number() <= t,
+                None => false,
+            },
+            i > 0 ==> top is Some,
+        ensures
+            i == edges@.len(),
+        decreases edges@.len() - i,
+        ))]
+        while i < edges.len() {
+            let Some(&(a, b, _)) = edges.get(i) else {
+                break;
+            };
+            let high = if a.id() > b.id() { a.id() } else { b.id() };
+            let higher = match top {
+                Some((t, _)) => high > t,
+                None => true,
+            };
+            if higher {
+                top = Some((high, i));
+            }
+            i += 1;
         }
-        Ok(edges)
+        let Some((top, index)) = top else {
+            return Ok(());
+        };
+        let need = u64::from(top) + 1;
+        let have = self.node_count_inner();
+        if need <= have {
+            return Ok(());
+        }
+        let more = need - have;
+        if more > u64::from(u32::MAX) {
+            return Err(BatchError::new(index, Error::NodeIdsExhausted));
+        }
+        #[expect(
+            clippy::as_conversions,
+            clippy::cast_possible_truncation,
+            reason = "at most u32::MAX, as checked; Verus has no `u32::try_from`"
+        )]
+        let more = more as u32;
+        match self.add_nodes_inner(more) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(BatchError::new(index, e)),
+        }
     }
 
     /// Removes one edge from `a` to `b`, returning whether there was one.
@@ -889,9 +944,25 @@ impl Graph<HeapMemory> {
         I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
     {
         let mut graph = Self::new();
+        let listed = listed(edges);
+        graph.add_nodes_for(&listed)?;
         // Plain edges, twelve bytes each: the load keeps them beside the halves it sorts.
-        let edges = graph.edges_with_nodes(edges, Plain::new)?;
+        let edges: Vec<Plain> = listed
+            .iter()
+            .map(|&(a, b, label)| Plain::new(a, label.label(), b))
+            .collect();
         graph.load_plain(&edges)?;
         Ok(graph)
     }
+}
+
+/// The edges `edges` yields, in order. The proofs see none of them: the iterator is the
+/// caller's.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::external_body)]
+fn listed<I>(edges: I) -> Vec<(NodeId, NodeId, EdgeLabel)>
+where
+    I: IntoIterator<Item = (NodeId, NodeId, EdgeLabel)>,
+{
+    edges.into_iter().collect()
 }
