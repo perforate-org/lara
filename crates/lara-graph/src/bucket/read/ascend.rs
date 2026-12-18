@@ -6,10 +6,10 @@
 //! come out in order, and when the caller stops, every edge below the last one's target has
 //! come out: none is left in the chunks the cursor has yet to read.
 
+use super::sink::Until;
 use super::spot::lent;
 #[cfg(verus_keep_ghost)]
 use super::*;
-use super::sink::Until;
 use super::{BUFFER, Chunk, Cursor, TARGETS, VALUES, Values, read_run};
 use crate::bucket::hub::Entry;
 #[cfg(verus_keep_ghost)]
@@ -46,9 +46,9 @@ pub(crate) use halt::{Halt, broke};
 pub(crate) use halt::{beneath, kept_in, lemma_within, rising_within, under};
 #[cfg(verus_keep_ghost)]
 use run::{lemma_emit_stopped, lemma_pushed};
+pub(crate) use walk::Walk;
 #[cfg(verus_keep_ghost)]
 pub(crate) use walk::{handed, lemma_handed_all};
-pub(crate) use walk::Walk;
 
 #[cfg(verus_keep_ghost)]
 verus! {

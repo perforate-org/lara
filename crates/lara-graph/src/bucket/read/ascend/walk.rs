@@ -1,9 +1,9 @@
 //! A walk in ascending order and where it hands its edges: the sink, the last target asked for,
 //! and, for the proofs, every edge the walk came to, the one past the last target included.
 
+use super::Halt;
 #[cfg(verus_keep_ghost)]
 use super::beneath;
-use super::Halt;
 use crate::bucket::read::sink::Until;
 use crate::edge::NodeId;
 use core::ops::ControlFlow;

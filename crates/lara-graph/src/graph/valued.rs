@@ -6,23 +6,23 @@
 //! nothing the proofs rely on. A label's width and kind are its type's, so a value of the wrong width,
 //! or of another kind as wide, cannot be written through it.
 
-use crate::bucket::read::sink::{Never, Sink, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::sink::Seen;
+use crate::bucket::read::sink::{Never, Sink, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::targets;
 use crate::edge::{Label, NodeId, ValueKind, Width};
-#[cfg(verus_keep_ghost)]
-use vstd::std_specs::vec::into_iter_elts;
 use crate::node::columns::Column;
 use crate::store::spell::Spelled;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
-use core::ops::ControlFlow;
 use core::marker::PhantomData;
+use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::vec::into_iter_elts;
 
 /// A type edges carry as their value, kept as [`Value::Bytes`].
 ///

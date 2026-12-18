@@ -8,6 +8,9 @@ use super::{Columns, ENTRIES, FLOOR, narrow, number};
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, floor_at, lemma_be_room, values_as, values_key,
 };
+use crate::bucket::read::sink::Until;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::targets;
 use crate::edge::NodeId;
 #[cfg(verus_keep_ghost)]
 use crate::node::aside::bit_in;
@@ -19,9 +22,6 @@ use crate::store::Store;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::{lemma_room_16, lemma_room_grows};
-use crate::bucket::read::sink::Until;
-#[cfg(verus_keep_ghost)]
-use crate::bucket::read::targets;
 use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;

@@ -1987,6 +1987,6 @@ mod valued;
 pub use valued::low_level;
 #[cfg(feature = "petgraph")]
 pub use valued::petgraph;
-pub use valued::{EdgeLabel, Property, Value};
 #[cfg(verus_keep_ghost)]
 pub use valued::within;
+pub use valued::{EdgeLabel, Property, Value};

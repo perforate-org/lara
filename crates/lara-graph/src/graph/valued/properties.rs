@@ -8,10 +8,10 @@
 
 use super::{Decoded, Form, Property, Value};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::read::{numbers, targets};
-#[cfg(verus_keep_ghost)]
 use crate::bucket::read::sink::SeenNodes;
 use crate::bucket::read::sink::{Never, Reach};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::{numbers, targets};
 use crate::edge::{NodeId, ValueKind};
 use crate::error::Error;
 use crate::graph::Graph;

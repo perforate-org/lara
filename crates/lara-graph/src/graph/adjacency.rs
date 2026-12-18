@@ -8,9 +8,11 @@ use crate::bucket::Bucket;
 use crate::bucket::read;
 use crate::bucket::read::ascend;
 use crate::bucket::read::ascend::{Halt, Walk};
-use crate::bucket::read::sink::{Calls, Sink, Stops, Until};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::read::ascend::{lemma_handed_all, lemma_within, rising_from, rising_within, under};
+use crate::bucket::read::ascend::{
+    lemma_handed_all, lemma_within, rising_from, rising_within, under,
+};
+use crate::bucket::read::sink::{Calls, Sink, Stops, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{_VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_inline};
 use crate::bucket::{FULL, Place, Slot, peek_count, peek_inline};
@@ -806,7 +808,12 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(span.1.number()));
         let mut walk = Walk::new(sink);
-        let walked = self.ascend(node, (label, direction), (span.0.id(), span.1.id()), &mut walk);
+        let walked = self.ascend(
+            node,
+            (label, direction),
+            (span.0.id(), span.1.id()),
+            &mut walk,
+        );
         #[cfg(verus_keep_ghost)]
         proof! {
             let es = self.adjacent(node, label, direction);
@@ -834,7 +841,8 @@ impl<M: Memory> Graph<M> {
         span: (NodeId, NodeId),
         f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
-        self.visit_ascending_into(node, label, direction, span, Stops(f)).0
+        self.visit_ascending_into(node, label, direction, span, Stops(f))
+            .0
     }
 
     /// [`Self::visit_ascending`] for the nodes from `span.0` to `span.1`: why it stopped, if it

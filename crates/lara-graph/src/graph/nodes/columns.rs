@@ -3,13 +3,11 @@
 //! it is deleted, and takes none after.
 
 use super::super::Graph;
+#[cfg(verus_keep_ghost)]
+use super::visit::lemma_visited_agree;
 use crate::bucket::read::sink::{Stops, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::targets;
-#[cfg(verus_keep_ghost)]
-use crate::node::columns::worth;
-#[cfg(verus_keep_ghost)]
-use super::visit::lemma_visited_agree;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Label;
 use crate::edge::{NodeId, ValueKind};
@@ -20,6 +18,8 @@ use crate::graph::model::indexed::{has_label, lemma_index_same};
 use crate::graph::model::mark_of;
 #[cfg(verus_keep_ghost)]
 use crate::node::NodeState;
+#[cfg(verus_keep_ghost)]
+use crate::node::columns::worth;
 use crate::node::columns::{Column, MAX_COLUMN_WIDTH, number};
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::{aside_kept, lemma_none, visited};

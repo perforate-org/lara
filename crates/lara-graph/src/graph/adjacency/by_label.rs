@@ -9,9 +9,9 @@ use super::*;
 use crate::bucket::Bucket;
 use crate::bucket::read;
 use crate::bucket::read::ascend;
-use crate::bucket::read::sink::{Stops, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::ascend::rising_from;
+use crate::bucket::read::sink::{Stops, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::targets;
 #[cfg(verus_keep_ghost)]
@@ -167,7 +167,11 @@ impl<M: Memory> LabelEdges<'_, M> {
             r.1.ok(),
             rising_from(r.1@, self.edges(), from.number() as int, r.0 is Some),
     ))]
-    pub(crate) fn visit_ascending_into<B, S: Until<B>>(&self, from: NodeId, sink: S) -> (Option<B>, S) {
+    pub(crate) fn visit_ascending_into<B, S: Until<B>>(
+        &self,
+        from: NodeId,
+        sink: S,
+    ) -> (Option<B>, S) {
         let sizes = (self.width, from.id(), u32::MAX);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
@@ -186,7 +190,8 @@ impl<M: Memory> LabelEdges<'_, M> {
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n), Ghost(model));
-            let r = ascend::visit_ascending(&self.bucket, self.store, &mut buffer, sizes, &mut walk);
+            let r =
+                ascend::visit_ascending(&self.bucket, self.store, &mut buffer, sizes, &mut walk);
             self.buffer.put(buffer);
             r
         };

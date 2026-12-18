@@ -5,6 +5,7 @@ use super::add::Fields;
 use super::{BITMAP, CHUNK, Postings};
 #[cfg(verus_keep_ghost)]
 use super::{at_of, bit_in, class_of, count_of, held, kept_as, list_key};
+use crate::bucket::read::sink::Reach;
 use crate::edge::NodeId;
 #[cfg(verus_keep_ghost)]
 use crate::node::listed::listed;
@@ -16,7 +17,6 @@ use crate::store::Span;
 use crate::store::le::window;
 use crate::store::memory::Memory;
 use crate::store::{Store, le};
-use crate::bucket::read::sink::Reach;
 use core::ops::ControlFlow;
 #[cfg(verus_keep_ghost)]
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
@@ -508,11 +508,7 @@ fn visit_bitmap<M: Memory, B, S: Reach<B>>(
             assert(byte == span.bytes()[(x / 8) as int]);
         }
         #[cfg(verus_keep_ghost)]
-        proof_with!(
-            Ghost(span.bytes()),
-            Ghost(marked),
-            Ghost(from)
-        );
+        proof_with!(Ghost(span.bytes()), Ghost(marked), Ghost(from));
         let flow = byte_nodes(byte, x, end, base, sink);
         if flow.is_some() {
             #[cfg(verus_keep_ghost)]
@@ -549,13 +545,7 @@ fn visit_bitmap<M: Memory, B, S: Reach<B>>(
     clippy::cast_possible_truncation,
     reason = "below 8 and 2^32; Verus has no `u8::try_from`"
 )]
-fn byte_nodes<B, S: Reach<B>>(
-    byte: u8,
-    x: u64,
-    end: u64,
-    base: u64,
-    sink: &mut S,
-) -> Option<B> {
+fn byte_nodes<B, S: Reach<B>>(byte: u8, x: u64, end: u64, base: u64, sink: &mut S) -> Option<B> {
     let shift = (x % 8) as u8;
     let mut pending = byte >> shift;
     #[cfg(verus_keep_ghost)]

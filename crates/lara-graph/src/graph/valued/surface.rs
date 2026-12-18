@@ -8,9 +8,7 @@
 
 #[cfg(verus_keep_ghost)]
 use super::low_level::added;
-use super::{Decoded, Form, EdgeLabel, Value, width_of};
-#[cfg(verus_keep_ghost)]
-use vstd::std_specs::vec::into_iter_elts;
+use super::{Decoded, EdgeLabel, Form, Value, width_of};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::{numbers, ordered, targets};
 use crate::edge::{Direction, Edge, Label, NodeId, ValueKind, Width};
@@ -30,6 +28,8 @@ use core::fmt;
 use core::ops::Range;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::vec::into_iter_elts;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl NodeId {

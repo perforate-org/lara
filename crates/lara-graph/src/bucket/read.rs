@@ -41,7 +41,6 @@ use super::search::word_of;
 use super::sorted;
 use super::{Bucket, TAIL_ROOM, index};
 use crate::edge::NodeId;
-use sink::Sink;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
 #[cfg(verus_keep_ghost)]
@@ -55,6 +54,7 @@ use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, bytes_of};
 use alloc::vec::Vec;
+use sink::Sink;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 

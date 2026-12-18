@@ -1,7 +1,7 @@
 //! Values past the first index page of a column, which only node ids from 2^27 on reach.
 
-use crate::bucket::read::sink::Stops;
 use super::Columns;
+use crate::bucket::read::sink::Stops;
 use crate::edge::NodeId;
 use crate::store::Store;
 use crate::store::memory::HeapMemory;
