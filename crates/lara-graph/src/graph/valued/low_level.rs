@@ -130,6 +130,7 @@ impl<M: Memory> LowLevelMut<'_, M> {
 
 } // verus!
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Clone for LowLevel<'_, M> {
     fn clone(&self) -> Self {
         *self
@@ -1274,6 +1275,7 @@ impl<'a> Edge<'a> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> LabelEdges<'_, M> {
     /// The label of the edges.
     #[must_use]

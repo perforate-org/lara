@@ -46,12 +46,6 @@ impl NodeId {
     }
 }
 
-impl From<u32> for NodeId {
-    fn from(index: u32) -> Self {
-        Self::new(index)
-    }
-}
-
 impl<M: Memory> fmt::Debug for Graph<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Graph")

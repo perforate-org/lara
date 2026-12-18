@@ -676,6 +676,7 @@ fn bool_of(bytes: [u8; 1]) -> bool {
 
 /// A type spelled in bytes by the proved functions here: least significant byte first, and
 /// sortably, so that the bytes compare byte by byte as the values do.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) trait Spelled: Sized {
     /// The bytes.
     type Bytes;
@@ -693,6 +694,7 @@ pub(crate) trait Spelled: Sized {
     fn of_sortable(bytes: &Self::Bytes) -> Self;
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Spelled for bool {
     type Bytes = [u8; 1];
 

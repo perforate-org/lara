@@ -457,6 +457,7 @@ impl ExactSizeIterator for Iter<'_> {}
 #[cfg(not(verus_keep_ghost))]
 impl core::iter::FusedIterator for Iter<'_> {}
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'a> IntoIterator for &'a Neighbors {
     type Item = NodeId;
     type IntoIter = Iter<'a>;

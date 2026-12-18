@@ -4,6 +4,8 @@
 use core::ops::Bound;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::convert::FromSpecImpl;
 
 /// The widest value an edge can carry, in bytes. Wider properties belong in the key-value store
 /// beside the graph.
@@ -499,8 +501,26 @@ impl Key {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl From<u32> for NodeId {
+    fn from(index: u32) -> Self {
+        Self(index)
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// A node's id converts from its number.
+impl FromSpecImpl<u32> for NodeId {
+    open spec fn obeys_from_spec() -> bool {
+        true
+    }
+
+    closed spec fn from_spec(v: u32) -> Self {
+        Self(v)
+    }
+}
 
 impl<'a> Edge<'a> {
     /// The node the edge leaves.

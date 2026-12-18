@@ -49,6 +49,7 @@ pub struct LabelEdges<'g, M: Memory> {
     edges: Ghost<Seq<(u32, Seq<u8>)>>,
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Clone for LabelEdges<'_, M> {
     fn clone(&self) -> Self {
         *self
