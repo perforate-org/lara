@@ -363,14 +363,65 @@ impl<'g, M: Memory> LowLevel<'g, M> {
     /// Every label and direction of `node`'s edges, each once with how many edges it has, in
     /// the order the node keeps them: one read of the node, where [`Graph::edge_labels`] and
     /// [`Graph::degree`] read it once per call.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.graph().inv(),
+        ensures
+            forall|i: int, j: int| 0 <= i < j < r@.len() ==> (#[trigger] r@[i]).0.named() != (#[trigger] r@[j]).0.named()
+                || r@[i].1 != r@[j].1 || r@[i].2 != r@[j].2,
+            forall|i: int| 0 <= i < r@.len() ==> {
+                let e = #[trigger] r@[i];
+                e.2 > 0 && e.2 == self.graph().adjacent(node, e.0.named(), e.1).len()
+            },
+            forall|l: Label, d: Direction| #[trigger] self.graph().adjacent(node, l, d).len() > 0
+                ==> exists|i: int| 0 <= i < r@.len() && #[trigger] r@[i].0.named() == l && r@[i].1 == d,
+    ))]
     #[must_use]
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn edge_degrees(self, node: NodeId) -> Vec<(EdgeLabel, Direction, u32)> {
-        self.graph
-            .edge_degrees(node)
-            .into_iter()
-            .map(|(label, direction, count)| (EdgeLabel::of(label), direction, count))
-            .collect()
+        let found = self.graph.edge_degrees(node);
+        let mut out: Vec<(EdgeLabel, Direction, u32)> = Vec::new();
+        let mut k = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            k <= found@.len(),
+            out@.len() == k,
+            forall|i: int| 0 <= i < k ==> {
+                let (l, d, c) = #[trigger] found@[i];
+                out@[i].0.named() == l && out@[i].1 == d && out@[i].2 == c
+            },
+        ensures
+            k == found@.len(),
+        decreases found@.len() - k,
+        ))]
+        while k < found.len() {
+            let Some(&(label, direction, count)) = found.get(k) else {
+                break;
+            };
+            out.push((EdgeLabel::of(label), direction, count));
+            k += 1;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i: int, j: int| 0 <= i < j < out@.len() implies (#[trigger] out@[i]).0.named() != (#[trigger] out@[j]).0.named()
+                || out@[i].1 != out@[j].1 || out@[i].2 != out@[j].2 by {
+                assert(found@[i] != found@[j]);
+                assert(found@[i] == (out@[i].0.named(), out@[i].1, out@[i].2));
+                assert(found@[j] == (out@[j].0.named(), out@[j].1, out@[j].2));
+            }
+            assert forall|i: int| 0 <= i < out@.len() implies {
+                let e = #[trigger] out@[i];
+                e.2 > 0 && e.2 == self.graph().adjacent(node, e.0.named(), e.1).len()
+            } by {
+                assert(found@.contains(found@[i]));
+            }
+            assert forall|l: Label, d: Direction| #[trigger] self.graph().adjacent(node, l, d).len() > 0
+                implies exists|i: int| 0 <= i < out@.len() && #[trigger] out@[i].0.named() == l && out@[i].1 == d by {
+                let c = choose|c: u32| #[trigger] found@.contains((l, d, c));
+                let i = choose|i: int| 0 <= i < found@.len() && found@[i] == (l, d, c);
+                assert(out@[i].0.named() == l);
+            }
+        }
+        out
     }
 
     /// Each label of `node`'s edges in `direction`, once, with its edges, in ascending label,

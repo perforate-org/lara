@@ -261,6 +261,10 @@ impl<V> EdgeLabel<V> {
     }
 
     /// The label as the store names it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.named() == label,
+    ))]
     pub(crate) const fn of(label: Label) -> Self {
         Self {
             label,
