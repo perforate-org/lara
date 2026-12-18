@@ -549,6 +549,21 @@ impl Columns {
         }
     }
 
+    /// Columns of the same root and tokens hold the same kinds.
+    pub(crate) proof fn lemma_same_kinds(&self, other: &Self)
+        requires
+            self.root_of() == other.root_of(),
+            self.parts() == other.parts(),
+        ensures
+            forall|c: int| #[trigger] self.kind_of(c) == other.kind_of(c),
+    {
+        assert(self.pages@ == other.pages@);
+        assert forall|d: int| #[trigger] self.dir_id(d) == other.dir_id(d) by {}
+        assert forall|c: int| #[trigger] self.kind_of(c) == other.kind_of(c) by {
+            assert(self.dir_id(c / 256) == other.dir_id(c / 256));
+        }
+    }
+
     /// Columns of the same root and tokens are the same columns.
     pub(crate) proof fn lemma_same_parts<M: Memory>(&self, other: &Self, store: &Store<M>)
         requires

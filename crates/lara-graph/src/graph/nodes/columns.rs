@@ -19,6 +19,8 @@ use crate::graph::model::mark_of;
 #[cfg(verus_keep_ghost)]
 use crate::node::NodeState;
 #[cfg(verus_keep_ghost)]
+use crate::node::columns::Columns;
+#[cfg(verus_keep_ghost)]
 use crate::node::columns::worth;
 use crate::node::columns::{Column, MAX_COLUMN_WIDTH};
 #[cfg(verus_keep_ghost)]
@@ -57,21 +59,47 @@ pub(crate) open spec fn fits(end: Bound<&[u8]>, width: int) -> bool {
     }
 }
 
+/// The width of `column`'s values in `columns`, or 0 while it is undeclared.
+pub(crate) open spec fn width_in(columns: &Columns, column: Column) -> u32 {
+    columns.width_of(column.number() as int)
+}
+
+/// The kind of `column`'s values in `columns`: raw bytes until another is declared.
+pub(crate) open spec fn kind_in(columns: &Columns, column: Column) -> ValueKind {
+    let t = columns.kind_of(column.number() as int);
+    ValueKind::tagged(if t < 6 { t as u8 } else { 0 })
+}
+
+/// Node `v`'s value in `column` of `columns`, if it has one.
+pub(crate) open spec fn value_in(columns: &Columns, v: NodeId, column: Column) -> Option<Seq<u8>> {
+    if v.number() < 0x1_0000_0000 { columns.value(column.number() as int, v.number() as int) } else { None }
+}
+
 impl<M: Memory> Graph<M> {
     /// The width of `column`'s values, or 0 while it is undeclared.
     pub closed spec fn column_width_of(&self, column: Column) -> u32 {
-        self.columns.width_of(column.number() as int)
+        width_in(&self.columns, column)
     }
 
     /// The kind of `column`'s values: raw bytes until another is declared.
     pub closed spec fn column_kind_of(&self, column: Column) -> ValueKind {
-        let t = self.columns.kind_of(column.number() as int);
-        ValueKind::tagged(if t < 6 { t as u8 } else { 0 })
+        kind_in(&self.columns, column)
     }
 
     /// Node `v`'s value in `column`, if it has one.
     pub closed spec fn value_of(&self, v: NodeId, column: Column) -> Option<Seq<u8>> {
-        if v.number() < 0x1_0000_0000 { self.columns.value(column.number() as int, v.number() as int) } else { None }
+        value_in(&self.columns, v, column)
+    }
+
+    /// What the graph's columns say of every column and value, as `columns` says it.
+    pub(in crate::graph) proof fn lemma_columns_are(&self, columns: &Columns)
+        requires
+            *columns == self.columns,
+        ensures
+            forall|v: NodeId, c: Column| #[trigger] self.value_of(v, c) == value_in(columns, v, c),
+            forall|c: Column| #[trigger] self.column_width_of(c) == width_in(columns, c),
+            forall|c: Column| #[trigger] self.column_kind_of(c) == kind_in(columns, c),
+    {
     }
 
     /// A node's value in `column`, if it has one, is as wide as the column, and spells no

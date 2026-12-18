@@ -83,6 +83,7 @@ impl<M: Memory> Kept<M> {
             final(self).heads == old(self).heads,
             final(self).postings == old(self).postings,
             final(self).columns == old(self).columns,
+            final(self).spills == old(self).spills,
             graph_ok(view(memory)),
     {
         let ghost contents = view(memory);

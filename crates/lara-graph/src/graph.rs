@@ -14,6 +14,8 @@ use crate::labels::Labels;
 #[cfg(verus_keep_ghost)]
 use crate::labels::area_grown;
 use crate::node::NodeState;
+#[cfg(verus_keep_ghost)]
+use crate::node::columns::Column;
 use crate::node::columns::Columns;
 use crate::node::postings::Postings;
 use crate::record::Record;
@@ -47,6 +49,8 @@ use model::indexed::*;
 use model::relisted::lemma_widened;
 #[cfg(verus_keep_ghost)]
 use model::*;
+#[cfg(verus_keep_ghost)]
+use nodes::{kind_in, value_in, width_in};
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
 #[cfg(verus_keep_ghost)]
@@ -219,6 +223,40 @@ impl<M: Memory> Kept<M> {
     /// The width of `label`'s values.
     pub closed spec fn width_of(self, label: Label) -> Width {
         self.labels.width_of(label)
+    }
+
+    /// `graph` is the graph this saved: the same nodes, edges, label widths, node states, node
+    /// labels, columns and property values.
+    pub open spec fn describes(self, graph: &Graph<M>) -> bool {
+        &&& graph.nodes() == self.nodes()
+        &&& graph.edges() == self.edges()
+        &&& graph.undirected() == self.undirected()
+        &&& forall|l: Label| #[trigger] graph.width_of(l) == self.width_of(l)
+        &&& forall|n: NodeId| n.number() < self.nodes() ==> #[trigger] graph.state(n) == self.state(n)
+        &&& forall|n: NodeId| n.number() < self.nodes() ==> #[trigger] graph.labels_of(n) == self.labels_of(n)
+        &&& forall|v: NodeId, c: Column| #[trigger] graph.value_of(v, c) == self.value_of(v, c)
+        &&& forall|c: Column| #[trigger] graph.column_width_of(c) == self.column_width_of(c)
+        &&& forall|c: Column| #[trigger] graph.column_kind_of(c) == self.column_kind_of(c)
+    }
+
+    /// Node `node`'s labels, as [`Graph::labels_of`] has them.
+    pub closed spec fn labels_of(self, node: NodeId) -> Seq<u16> {
+        node_labels(&self.store, self.spills, node.number() as int)
+    }
+
+    /// Node `v`'s value in `column`, as [`Graph::value_of`] has it.
+    pub closed spec fn value_of(self, v: NodeId, column: Column) -> Option<Seq<u8>> {
+        value_in(&self.columns, v, column)
+    }
+
+    /// The width of `column`'s values, as [`Graph::column_width_of`] has it.
+    pub closed spec fn column_width_of(self, column: Column) -> u32 {
+        width_in(&self.columns, column)
+    }
+
+    /// The kind of `column`'s values, as [`Graph::column_kind_of`] has it.
+    pub closed spec fn column_kind_of(self, column: Column) -> ValueKind {
+        kind_in(&self.columns, column)
     }
 }
 
@@ -649,6 +687,7 @@ impl<M: Memory> Graph<M> {
         ensures
             r matches Ok(g) ==> g.inv(),
             memory@.len() > 0 ==> r is Ok,
+            memory@.len() > 0 ==> (r matches Ok(g) && kept->Some_0.describes(&g)),
     ))]
     pub fn init(memory: M) -> Result<Self, OpenError> {
         if memory.size() == 0 {
@@ -683,9 +722,7 @@ impl<M: Memory> Graph<M> {
         requires
             kept.holds(&memory),
         ensures
-            r matches Ok(g) ==> g.inv() && g.nodes() == kept.nodes() && g.edges() == kept.edges()
-                && (forall|l: Label| #[trigger] g.width_of(l) == kept.width_of(l))
-                && forall|n: NodeId| n.number() < kept.nodes() ==> #[trigger] g.state(n) == kept.state(n),
+            r matches Ok(g) ==> g.inv() && kept.describes(&g),
             r is Ok,
     ))]
     pub fn open(memory: M) -> Result<Self, OpenError> {
@@ -738,8 +775,10 @@ impl<M: Memory> Graph<M> {
         proof_with!(Tracked(values));
         let columns = Columns::load(&store);
         #[cfg(verus_keep_ghost)]
-        proof! {
+        proof_decl! {
             columns.lemma_same_parts(&kept_columns, &store);
+            columns.lemma_same_kinds(&kept_columns);
+            let ghost loaded = columns;
         }
         let (fields, census) = (store.read_tally(), store.read_census());
         #[cfg(verus_keep_ghost)]
@@ -758,6 +797,10 @@ impl<M: Memory> Graph<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(heads), Tracked(spills));
         let graph = Self::assemble(store, labels, (postings, columns), tally);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            graph.lemma_columns_are(&loaded);
+        }
         Ok(graph)
     }
 
@@ -806,16 +849,14 @@ impl<M: Memory> Graph<M> {
             self.inv(),
         ensures
             kept@.holds(&r),
-            kept@.nodes() == self.nodes(),
-            kept@.edges() == self.edges(),
-            forall|l: Label| #[trigger] kept@.width_of(l) == self.width_of(l),
-            forall|n: NodeId| n.number() < self.nodes() ==> #[trigger] kept@.state(n) == self.state(n),
+            kept@.describes(&self),
     ))]
     pub fn into_memory(self) -> M {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost counts = self.counts();
             let ghost census = self.census_of();
+            self.lemma_columns_are(&self.columns);
         }
         #[cfg(verus_keep_ghost)]
         let Self {

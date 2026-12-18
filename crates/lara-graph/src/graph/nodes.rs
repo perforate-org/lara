@@ -19,6 +19,8 @@ mod visit;
 #[cfg(verus_keep_ghost)]
 pub(super) use crate::node::listed::listed;
 #[cfg(verus_keep_ghost)]
+pub(super) use columns::{kind_in, value_in, width_in};
+#[cfg(verus_keep_ghost)]
 pub(super) use inline::{count_of, is_inline, unpacked};
 #[cfg(verus_keep_ghost)]
 pub(super) use spill::{class_of, spilled_at, spilled_count};

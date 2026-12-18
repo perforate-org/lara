@@ -141,7 +141,8 @@ the others.
   nodes, which a 64-bit target always has);
 - `Graph::open` and `Graph::init` check a memory's header, whatever its bytes, reading only
   inside the memory, and never refuse a memory that `Graph::into_memory` gave back unchanged: a
-  canister's graph opens again after every upgrade;
+  canister's graph opens again after every upgrade, as the same graph (its nodes and their
+  states and labels, its edges, its labels' widths, and its columns and property values);
 - values are encoded as bytes that sort in the same order as the values (integers, floats in
   `total_cmp` order, `bool`);
 - the typed interface over those operations (`Graph`'s methods for edges, values and properties,
