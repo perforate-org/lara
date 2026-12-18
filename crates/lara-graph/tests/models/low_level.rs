@@ -283,7 +283,13 @@ fn step_node(graph: &mut Graph, model: &mut Model, random: &mut Draws, v: usize)
                     + model.edges(v, VALUED, Direction::Incoming).len()
                     + model.edges(v, PLAIN, Direction::Outgoing).len()
                     + model.edges(v, PLAIN, Direction::Incoming).len()
-                    + model.edges(v, BOTH, Direction::Undirected).len();
+                    + model.edges(v, BOTH, Direction::Undirected).len()
+                    // A directed self-loop is one edge, though it is seen both ways.
+                    - [VALUED, PLAIN]
+                        .into_iter()
+                        .flat_map(|label| model.edges(v, label, Direction::Outgoing))
+                        .filter(|&(end, _)| end == v)
+                        .count();
                 let budget = u32::try_from(random.below(4)).unwrap();
                 let step = low.delete_step(n, budget).unwrap();
                 if usize::try_from(budget).unwrap() >= left {
