@@ -790,9 +790,16 @@ impl<M: Memory> Bytes<M> {
 } // verus!
 
 /// A read that needs no token, for the cheap header check of reopening a store
-/// ([`super::open`]): nothing proved relies on what it returns.
+/// ([`super::open`]), which holds none.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Bytes<M> {
-    /// Fills `buf` from `offset` on; the caller has checked the range lies within the memory.
+    /// Fills `buf` from `offset` on, within the memory.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            offset + old(buf)@.len() <= self.contents().len(),
+        ensures
+            final(buf)@ == self.contents().subrange(offset as int, offset + old(buf)@.len()),
+    ))]
     pub(crate) fn peek(&self, offset: u64, buf: &mut [u8]) {
         self.memory.read(offset, buf);
     }
