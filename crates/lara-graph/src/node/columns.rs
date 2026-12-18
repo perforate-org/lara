@@ -126,6 +126,7 @@ struct Slot {
 
 /// The columns of a graph.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(crate) struct Columns {
     /// The root page's offset, or 0 while no column is declared.
     root: u64,

@@ -81,6 +81,7 @@ pub(crate) mod tests;
 /// The store.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(M))]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(crate) struct Store<M> {
     bytes: Bytes<M>,
     header: Header,

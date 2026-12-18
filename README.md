@@ -176,7 +176,8 @@ unseen):
   of it is proved) and `from_edges`, the petgraph views, and `Debug` and `From` impls. Tests
   cover them.
 - Glue around the proved code: `Display`, `Error` and `From` impls, `Clone for Graph` (which
-  copies the memory and opens it with the proved `Graph::open`), the `save`, `load`, `open_file`
+  copies the memory and every field beside it: Verus cannot copy the tokens a graph holds of
+  its memory, which belong to the memory they were made for), the `save`, `load`, `open_file`
   and `flush` wrappers, and the iterators' `size_hint`, which returns a count proved exact.
 - Code with no `verus_verify` that Verus compiles but does not check (listed as `unmarked`):
   `Debug`, `Display`, `Error` and `Hash` impls, which hand fields to the formatter or hasher; the

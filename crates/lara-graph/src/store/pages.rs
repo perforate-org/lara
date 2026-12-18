@@ -115,6 +115,7 @@ pub(crate) enum Contents {
 
 /// The page allocator.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(crate) struct Pages {
     /// Pages minted, the header's included.
     minted: u32,
