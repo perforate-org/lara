@@ -27,6 +27,9 @@ exclude_re = [
     "bucket\\.rs:.* in Bucket::hint$",
     "bucket\\.rs:.*replace Bucket::edges_at -> Option<u64> with",
     "store/slabs/walk\\.rs:.*replace < with == in Slabs::owe$",
+    # The same for a hub: a leaf a quarter full or less is looked at for joining a neighbour,
+    # and one exactly a quarter full may be left as it is.
+    "hub/join\\.rs:350:.*replace > with >= in Bucket::shrink_hub$",
     # Kani's harnesses, which the Kani job runs.
     "replace proofs::\\w+ with \\(\\)$",
     # Mutants that change nothing: opening checked sorts the rows of each side in an order only

@@ -233,8 +233,15 @@ mod tests {
         let (result, parts) = moved(10, 0);
         assert_eq!(result.map_err(|e| e.kind()), Err(io::ErrorKind::WriteZero));
         assert_eq!(parts, [(0, 100)]);
+        // Refused once, then taken whole if asked again: the move stops at the refusal.
+        let mut asked = 0;
         let failed = in_parts(10, 0, io::ErrorKind::WriteZero, |_, _| {
-            Err(io::ErrorKind::PermissionDenied.into())
+            asked += 1;
+            if asked == 1 {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                Ok(10)
+            }
         });
         assert_eq!(
             failed.map_err(|e| e.kind()),
