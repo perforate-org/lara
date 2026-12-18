@@ -358,8 +358,8 @@ impl<M: Memory> Graph<M> {
 
     /// Removes the edges of label `key.0` between `v` and each node of `others` in turn, in
     /// direction `key.1` from `v`, while the budget `left` lasts, returning what is left of it:
-    /// none when the first edge listed is not there, which only bytes the graph did not write
-    /// (opened on trust) can bring about.
+    /// none when `others` is empty or the first edge listed is not there, which only bytes the
+    /// graph did not write (opened on trust) can bring about.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -388,6 +388,11 @@ impl<M: Memory> Graph<M> {
         others: &Neighbors,
         left: u32,
     ) -> Option<u32> {
+        // A bucket that counts edges yet lists no targets is damaged: nothing would be removed and
+        // the caller would ask again for ever.
+        if others.is_empty() {
+            return None;
+        }
         let key = Key::new(key.0, key.1);
         let mut left = left;
         let mut k = 0;

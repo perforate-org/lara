@@ -443,7 +443,8 @@ pub(super) fn first_leaf<M: Memory>(store: &Store<M>, dir: u64) -> u64 {
     leaf(store, dir, 0).base
 }
 
-/// Where the tree's head `i` is, counting across its leaves.
+/// Where the tree's head `i` is, counting across its leaves: none when its leaves hold fewer,
+/// which only a record the graph did not write (opened on trust) can claim.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
@@ -451,9 +452,10 @@ pub(super) fn first_leaf<M: Memory>(store: &Store<M>, dir: u64) -> u64 {
         dir_ok(store, dir as int, leaves as int),
         i < start(dir_bytes(store.owned(), dir as int), leaves as int),
     ensures
-        tree_places(dir_bytes(store.owned(), dir as int), leaves as int)[i as int] == (Place::Listed { at: r }),
+        r matches Some(at)
+            && tree_places(dir_bytes(store.owned(), dir as int), leaves as int)[i as int] == (Place::Listed { at }),
 ))]
-pub(super) fn nth<M: Memory>(store: &Store<M>, dir: u64, leaves: u16, i: u32) -> u64 {
+pub(super) fn nth<M: Memory>(store: &Store<M>, dir: u64, leaves: u16, i: u32) -> Option<u64> {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost d = dir_bytes(store.owned(), dir as int);
@@ -484,12 +486,12 @@ pub(super) fn nth<M: Memory>(store: &Store<M>, dir: u64, leaves: u16, i: u32) ->
                 lemma_tree_entry(d, leaves as int, k as int, (i - before) as int);
                 lemma_leaf_base(d, k as int);
             }
-            return found.base + u64::from(i - before) * STRIDE;
+            return Some(found.base + u64::from(i - before) * STRIDE);
         }
         before = after;
         k += 1;
     }
-    0
+    None
 }
 
 /// A directory naming the full list at `base`, holding `heads`, as its one leaf, at a new page.

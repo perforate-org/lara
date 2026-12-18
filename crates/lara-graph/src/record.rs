@@ -1870,7 +1870,7 @@ impl Record {
                     assert forall|a: nat| tree::leaf_base(d, kj.0) + STRIDE * kj.1 <= a < tree::leaf_base(d, kj.0) + STRIDE * kj.1 + FULL
                         implies #[trigger] store.owned().dom().contains(a) by {}
                 }
-                let at = tree::nth(store, self.dir(), self.leaves(), i);
+                let at = tree::nth(store, self.dir(), self.leaves(), i)?;
                 let mut bytes = [0; FULL];
                 store.read(at, &mut bytes);
                 match Head::decode(Slot::Full, &bytes) {
