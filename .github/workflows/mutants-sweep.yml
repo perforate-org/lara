@@ -1,6 +1,7 @@
-# Every mutant of the proofs' share at once, on demand: thirty jobs of about 290 mutants each,
-# about four hours apiece. The nightly Mutants workflow covers the same share in about 36 nights;
-# this is for when a whole pass is wanted sooner, such as after a large change to the proofs.
+# Every mutant of the proofs' share at once, on demand: sixty jobs of about 145 mutants each,
+# at a little over a minute a mutant, about three hours apiece, twenty at a time. The nightly
+# Mutants workflow covers the same share in about 36 nights; this is for when a whole pass is
+# wanted sooner, such as after a large change to the proofs.
 name: Mutants sweep
 
 on:
@@ -11,13 +12,13 @@ permissions:
 
 jobs:
   proofs:
-    name: Every proofs' mutant (part ${{ matrix.part }}/30)
+    name: Every proofs' mutant (part ${{ matrix.part }}/60)
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -32,7 +33,7 @@ jobs:
           key: verus-0.2026.10.18.7d82994-${{ runner.os }}-${{ hashFiles('crates/lara-graph/Cargo.toml') }}
       - run: sh scripts/setup-verus-stack.sh
       # A window past the share's size takes all of it, from the start.
-      - run: just mutants-proved 1000000 0 ${{ matrix.part }}/30
+      - run: just mutants-proved 1000000 0 ${{ matrix.part }}/60
       - if: always()
         uses: actions/upload-artifact@v4
         with:
