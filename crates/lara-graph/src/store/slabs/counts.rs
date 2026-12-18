@@ -94,6 +94,7 @@ pub(crate) enum Fronting {
 /// Each page's entry, by page number.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Debug, Default)]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(crate) struct Counts {
     entries: Vec<u16>,
 }

@@ -151,6 +151,7 @@ impl Entry {
 
 /// The label table, held in the heap and written through.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(crate) struct Labels {
     /// The labels' bytes: the header's, then those of each page up to the last taken.
     bytes: Vec<u8>,

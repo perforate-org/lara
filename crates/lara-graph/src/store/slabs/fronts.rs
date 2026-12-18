@@ -34,6 +34,7 @@ use vstd::resource::map::GhostSubmap;
 
 /// The pages of each class with front bytes, in the order their fronts link them.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(crate) struct Fronts {
     /// Each class's pages, by offset, first to last.
     #[cfg(verus_keep_ghost)]

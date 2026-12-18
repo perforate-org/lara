@@ -141,6 +141,14 @@ fn a_copy_of_a_node_being_deleted_finishes_deleting_it() {
 }
 
 #[test]
+fn a_copy_gives_back_a_memory_that_opens_as_the_graph() {
+    let (graph, nodes) = sample();
+    let reopened = Graph::open(graph.clone().into_memory()).unwrap();
+    assert_eq!(seen(&reopened, &nodes), seen(&graph, &nodes));
+    assert_eq!(reopened.edge_count(), graph.edge_count());
+}
+
+#[test]
 fn an_empty_graph_copies() {
     let graph = Graph::new();
     let copy = graph.clone();

@@ -164,6 +164,7 @@ const fn at(field: u64) -> u64 {
 
 /// The header page: its token, and the fields it holds.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(crate) struct Header {
     #[cfg(verus_keep_ghost)]
     span: Tracked<Span>,

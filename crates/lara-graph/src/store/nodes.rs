@@ -95,6 +95,7 @@ const _: () = assert!(MAX_NODES <= ROOTS * ROOT_FANOUT * FANOUT * PER_PAGE);
 
 /// The node table.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(crate) struct Nodes {
     /// How many nodes there are.
     count: u64,

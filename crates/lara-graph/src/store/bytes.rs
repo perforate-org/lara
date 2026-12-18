@@ -273,6 +273,7 @@ pub(crate) fn one_page() -> HeapMemory {
 /// The memory a store owns, and the authority over the ghost map of its bytes.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(M))]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone))]
 pub(crate) struct Bytes<M> {
     memory: M,
     #[cfg(verus_keep_ghost)]
