@@ -8,6 +8,7 @@ use crate::bucket::Bucket;
 use crate::bucket::read;
 use crate::bucket::read::ascend;
 use crate::bucket::read::ascend::Halt;
+use crate::bucket::read::sink::{Calls, Sink};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::ascend::{lemma_within, rising_from, rising_within, under};
 #[cfg(verus_keep_ghost)]
@@ -662,21 +663,22 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction` and
-    /// the edge's value, in storage order. The proofs note each in `log`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+    /// Hands `sink` each node at the other end of `node`'s edges of `label` in `direction` and
+    /// the edge's value, in storage order.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
+            old(sink).ok(),
             self.inv(),
-            forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
         ensures
-            final(log)@ == old(log)@ + self.adjacent(node, label, direction),
+            final(sink).ok(),
+        final(sink)@ == old(sink)@ + self.adjacent(node, label, direction),
     ))]
-    pub(crate) fn visit_values(
+    pub(crate) fn visit_values_into(
         &self,
         node: NodeId,
         label: Label,
         direction: Direction,
-        mut f: impl FnMut(NodeId, &[u8]),
+        sink: &mut impl Sink,
     ) {
         let width = self.labels.width(label).len();
         let key = Key::new(label, direction);
@@ -686,12 +688,13 @@ impl<M: Memory> Graph<M> {
                 proof_decl! {
                     self.lemma_inline_look(node, label, direction, (bytes, size, count));
                     let ghost e = self.adjacent(node, label, direction);
-                    let ghost log0 = log@;
+                    let ghost log0 = sink@;
                 }
                 let values = 3 + Slot::Fit(size).cap_bytes(width);
                 let mut k = 0;
                 #[cfg_attr(verus_keep_ghost, verus_spec(
                 invariant
+                    sink.ok(),
                     k <= count,
                     count <= 5,
                     width <= 16,
@@ -700,8 +703,7 @@ impl<M: Memory> Graph<M> {
                     forall|i: int| 0 <= i < count ==> #[trigger] e[i]
                         == (u32_of(window(bytes@, 3 + 4 * i, 4)), bytes@.subrange(values + width * i, values + width * i + width))
                         && fits(bytes@, 3 + 4 * i, 4),
-                    log@ == log0 + e.take(k as int),
-                    forall|t: NodeId, v: &[u8]| call_requires(f, (t, v)),
+                    sink@ == log0 + e.take(k as int),
                 decreases count - k,
                 ))]
                 while k < count {
@@ -713,11 +715,10 @@ impl<M: Memory> Graph<M> {
                     let value = values + k * width;
                     let v = le::slice(&bytes, value, width);
                     let t = le::u32_at(&bytes, 3 + 4 * k);
-                    f(NodeId::new(t), v);
+                    sink.take(NodeId::new(t), v);
                     #[cfg(verus_keep_ghost)]
                     proof! {
                         assert(v@ =~= bytes@.subrange(values + width * k, values + width * k + width));
-                        *log = Ghost(log@.push((t, v@)));
                         assert(e.take(k + 1) =~= e.take(k as int).push(e[k as int]));
                     }
                     k += 1;
@@ -742,15 +743,29 @@ impl<M: Memory> Graph<M> {
             }
             let mut buffer = self.buffer.take();
             #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model), Tracked(log));
-            read::visit_values(&bucket, &self.store, &mut buffer, width, &mut f);
+            proof_with!(Ghost(n), Ghost(model));
+            read::visit_values(&bucket, &self.store, &mut buffer, width, sink);
             self.buffer.put(buffer);
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(old(log)@ + Seq::<(u32, Seq<u8>)>::empty() =~= old(log)@);
+                assert(old(sink)@ + Seq::<(u32, Seq<u8>)>::empty() =~= old(sink)@);
             }
         }
+    }
+
+    /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction` and
+    /// the edge's value, in storage order: [`Self::visit_values_into`] for a caller the proofs
+    /// do not cover.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub(crate) fn visit_values(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+        f: impl FnMut(NodeId, &[u8]),
+    ) {
+        self.visit_values_into(node, label, direction, &mut Calls(f));
     }
 
     /// Calls `f` with each node within `span` (its first and last, both kept) at the other end

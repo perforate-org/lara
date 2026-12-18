@@ -1,0 +1,79 @@
+//! Where a read hands the edges it finds: a [`Sink`] takes each other end and value in turn, and
+//! the proofs see what it took.
+
+use crate::edge::NodeId;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+/// What a sink took, as the proofs see it: each other end and value, in turn, and whether the
+/// sink is as its kind keeps it.
+mod seen {
+    #[cfg(verus_keep_ghost)]
+    use vstd::prelude::*;
+
+    #[cfg(verus_keep_ghost)]
+    verus! {
+
+    /// A sink's view: the other ends and values it took.
+    pub(crate) trait Seen: View<V = Seq<(u32, Seq<u8>)>> {
+        /// The sink is as its kind keeps it: what it holds agrees with what it took.
+        spec fn ok(&self) -> bool;
+    }
+
+    } // verus!
+
+    /// A sink's view, which only the proofs see.
+    #[cfg(not(verus_keep_ghost))]
+    pub(crate) trait Seen {}
+
+    #[cfg(not(verus_keep_ghost))]
+    impl<T> Seen for T {}
+}
+
+pub(crate) use seen::Seen;
+
+/// Takes the edges a read hands out, one at a time: the other end and the value.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) trait Sink: Seen {
+    /// Takes the edge to `other` carrying `value`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            old(self).ok(),
+        ensures
+            final(self).ok(),
+            final(self)@ == old(self)@.push((other.number(), value@)),
+    ))]
+    fn take(&mut self, other: NodeId, value: &[u8]);
+}
+
+/// A closure as a sink: it is called with each edge. The proofs see nothing it took; a caller
+/// that the proofs do not cover hands its closure to a read this way.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(F))]
+pub(crate) struct Calls<F>(pub(crate) F);
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<F> View for Calls<F> {
+    type V = Seq<(u32, Seq<u8>)>;
+
+    closed spec fn view(&self) -> Seq<(u32, Seq<u8>)> {
+        Seq::empty()
+    }
+}
+
+impl<F> Seen for Calls<F> {
+    closed spec fn ok(&self) -> bool {
+        true
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+impl<F: FnMut(NodeId, &[u8])> Sink for Calls<F> {
+    fn take(&mut self, other: NodeId, value: &[u8]) {
+        (self.0)(other, value);
+    }
+}

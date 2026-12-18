@@ -6,7 +6,14 @@
 //! nothing the proofs rely on. A label's width and kind are its type's, so a value of the wrong width,
 //! or of another kind as wide, cannot be written through it.
 
+use crate::bucket::read::sink::Sink;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::sink::Seen;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::targets;
 use crate::edge::{Label, NodeId, ValueKind, Width};
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::vec::into_iter_elts;
 use crate::node::columns::Column;
 use crate::store::spell::Spelled;
 use alloc::vec;
@@ -279,20 +286,120 @@ pub(super) fn width_of<V: Value>() -> Option<Width> {
 }
 
 /// The value of type `V` that `bytes` keep, when they are as many as `V` keeps itself in.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub(crate) fn decoded<V: Value>(bytes: &[u8]) -> Option<V> {
     let mut kept = V::Bytes::default();
-    if kept.as_ref().len() != bytes.len() {
+    let room = kept.as_mut();
+    if room.len() != bytes.len() {
         return None;
     }
-    for (to, from) in kept.as_mut().iter_mut().zip(bytes) {
-        *to = *from;
-    }
+    room.copy_from_slice(bytes);
     Some(V::from_bytes(&kept))
 }
 
+/// The edges a read hands out, each as its other end and its value as a `V`: those whose bytes
+/// are not a `V` are left out.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(V))]
+pub(super) struct Decoded<V> {
+    found: Vec<(NodeId, V)>,
+    /// Every edge taken, whether it is kept or not.
+    #[cfg(verus_keep_ghost)]
+    taken: Ghost<Seq<(u32, Seq<u8>)>>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl<V> View for Decoded<V> {
+    type V = Seq<(u32, Seq<u8>)>;
+
+    closed spec fn view(&self) -> Seq<(u32, Seq<u8>)> {
+        self.taken@
+    }
+}
+
+impl<V> Seen for Decoded<V> {
+    /// Each edge kept is one taken, and no more are kept than taken.
+    closed spec fn ok(&self) -> bool {
+        &&& self.found@.len() <= self.taken@.len()
+        &&& forall|i: int| 0 <= i < self.found@.len()
+            ==> #[trigger] targets(self.taken@).contains(self.found@[i].0.number())
+    }
+}
+
+impl<V> Decoded<V> {
+    /// The edges kept, in the order taken.
+    pub(super) closed spec fn kept(&self) -> Seq<(NodeId, V)> {
+        self.found@
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<V: Value> Decoded<V> {
+    /// A sink that took nothing.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.ok(),
+            r@ == Seq::<(u32, Seq<u8>)>::empty(),
+    ))]
+    pub(super) fn new() -> Self {
+        #[cfg(verus_keep_ghost_body)]
+        proof_with! {taken: Ghost(Seq::empty())}
+        Self {
+            found: Vec::new(),
+            #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
+            taken: erased!(Ghost),
+        }
+    }
+
+    /// The edges kept, in the order taken.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.ok(),
+        ensures
+            into_iter_elts(r).len() <= self@.len(),
+            forall|i: int| 0 <= i < into_iter_elts(r).len()
+                ==> #[trigger] targets(self@).contains(into_iter_elts(r)[i].0.number()),
+    ))]
+    pub(super) fn into_iter(self) -> vec::IntoIter<(NodeId, V)> {
+        self.found.into_iter()
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<V: Value> Sink for Decoded<V> {
+    fn take(&mut self, other: NodeId, value: &[u8]) {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = *self;
+        }
+        if let Some(kept) = decoded(value) {
+            self.found.push((other, kept));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.taken@ = before.taken@.push((other.number(), value@));
+            let ends = targets(self.taken@);
+            assert(targets(before.taken@) =~= ends.drop_last());
+            assert forall|i: int| 0 <= i < self.found@.len() implies #[trigger] ends.contains(self.found@[i].0.number()) by {
+                if i < before.found@.len() {
+                    assert(self.found@[i] == before.found@[i]);
+                    assert(targets(before.taken@).contains(before.found@[i].0.number()));
+                    let j = choose|j: int| 0 <= j < targets(before.taken@).len() && targets(before.taken@)[j] == before.found@[i].0.number();
+                    assert(ends[j] == targets(before.taken@)[j]);
+                } else {
+                    assert(ends[ends.len() - 1] == other.number());
+                }
+            }
+        }
+    }
+}
+
 /// The other ends and values that `visit` hands to the closure it is given, as `V`s: those whose
-/// bytes are not a `V` are left out. What [`Graph::edges_directed`](crate::Graph::edges_directed)
-/// and [`Graph::edges_in_range`](crate::Graph::edges_in_range) share.
+/// bytes are not a `V` are left out.
 pub(super) fn values_of<V: Value>(
     visit: impl FnOnce(&mut dyn FnMut(NodeId, &[u8])),
 ) -> vec::IntoIter<(NodeId, V)> {

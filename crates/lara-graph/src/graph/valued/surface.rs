@@ -8,7 +8,9 @@
 
 #[cfg(verus_keep_ghost)]
 use super::low_level::added;
-use super::{EdgeLabel, Value, values_of, width_of};
+use super::{Decoded, EdgeLabel, Value, width_of};
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::vec::into_iter_elts;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::{numbers, ordered, targets};
 use crate::edge::{Direction, Edge, Label, NodeId, ValueKind, Width};
@@ -678,17 +680,25 @@ impl<M: Memory> Graph<M> {
 
     /// The nodes at the other end of `a`'s edges of `label` in `direction`, each with its edge's
     /// value, in storage order. Nothing when `label`'s values were written as another type.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            into_iter_elts(r).len() <= self.adjacent(a, label.named(), direction).len(),
+            forall|i: int| 0 <= i < into_iter_elts(r).len()
+                ==> #[trigger] targets(self.adjacent(a, label.named(), direction)).contains(into_iter_elts(r)[i].0.number()),
+    ))]
     pub fn edges_directed<V: Value>(
         &self,
         a: NodeId,
         label: EdgeLabel<V>,
         direction: Direction,
     ) -> vec::IntoIter<(NodeId, V)> {
-        if !self.keeps(label) {
-            return Vec::new().into_iter();
+        let mut found = Decoded::new();
+        if self.keeps(label) {
+            self.visit_values_into(a, label.label(), direction, &mut found);
         }
-        values_of(|f| self.visit_values(a, label.label(), direction, f))
+        found.into_iter()
     }
 
     /// Declares that `label`'s edges carry values of type `V`, as the first value written
