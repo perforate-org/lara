@@ -14,7 +14,7 @@ use crate::bucket::lemma_map_multiset;
 use crate::bucket::read::ascend::rising_within;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::sink::Seen;
-use crate::bucket::read::sink::{Never, Stops, Until};
+use crate::bucket::read::sink::{Never, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::{numbers, ordered, targets};
 use crate::edge::{Direction, Label, NodeId};
@@ -22,7 +22,6 @@ use crate::graph::Graph;
 use crate::store::memory::Memory;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::convert::Infallible;
 use core::ops::{Bound, ControlFlow, RangeBounds};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -101,17 +100,18 @@ impl Seen for Reached {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Reached {
-    /// A sink that took nothing.
+    /// A sink that took nothing, keeping the nodes in `found`, cleared first.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures
             r.ok(),
             r@.len() == 0,
     ))]
-    fn new() -> Self {
+    fn new(mut found: Vec<NodeId>) -> Self {
+        found.clear();
         #[cfg(verus_keep_ghost_body)]
         proof_with! {taken: Ghost(Seq::empty())}
         let r = Self {
-            found: Vec::new(),
+            found,
             #[cfg(all(verus_keep_ghost, not(verus_keep_ghost_body)))]
             taken: erased!(Ghost),
         };
@@ -219,25 +219,6 @@ impl<M: Memory> Graph<M> {
         r
     }
 
-    /// Calls `f` with each node in `range` at the other end of `a`'s edges of `label` in
-    /// `direction`, and the edge's value, in ascending order of node, once for each edge:
-    /// [`Self::within_into`] for a caller the proofs do not cover.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
-    pub(super) fn visit_in_range(
-        &self,
-        a: NodeId,
-        label: Label,
-        direction: Direction,
-        range: &impl RangeBounds<NodeId>,
-        mut f: impl FnMut(NodeId, &[u8]),
-    ) {
-        let walk = |other, bytes: &[u8]| {
-            f(other, bytes);
-            ControlFlow::<Infallible>::Continue(())
-        };
-        let _ = self.within_into(a, label, direction, bounds_of(range), Stops(walk));
-    }
-
     /// The nodes in `range` at the other end of `a`'s edges of `label` in `direction`, once for
     /// each edge, in ascending order: [`Self::sorted_neighbors`] cut to `range`.
     ///
@@ -282,17 +263,41 @@ impl<M: Memory> Graph<M> {
         direction: Direction,
         range: impl RangeBounds<NodeId>,
     ) -> Vec<NodeId> {
-        let ends = bounds_of(&range);
-        let (stopped, reached) = self.within_into(a, label.label(), direction, ends, Reached::new());
+        let mut out = Vec::new();
+        self.neighbors_in_range_inner(a, label.label(), direction, &range, &mut out);
+        out
+    }
+
+    /// [`Self::neighbors_in_range`] into `out`, whatever it held before.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+        ensures
+            ordered(numbers(final(out)@)),
+            exists|ends: (Bound<NodeId>, Bound<NodeId>)| #[trigger] numbers(final(out)@).to_multiset()
+                == targets(within(self.adjacent(a, label, direction), ends)).to_multiset(),
+    ))]
+    pub(super) fn neighbors_in_range_inner(
+        &self,
+        a: NodeId,
+        label: Label,
+        direction: Direction,
+        range: &impl RangeBounds<NodeId>,
+        out: &mut Vec<NodeId>,
+    ) {
+        let ends = bounds_of(range);
+        let mut found = Vec::new();
+        core::mem::swap(out, &mut found);
+        let (stopped, reached) = self.within_into(a, label, direction, ends, Reached::new(found));
         if let Some(never) = stopped {
             never.absurd();
         }
         #[cfg(verus_keep_ghost)]
         proof! {
-            let es = within(self.adjacent(a, label.named(), direction), ends);
+            let es = within(self.adjacent(a, label, direction), ends);
             lemma_map_multiset(reached@, es, |e: (u32, Seq<u8>)| e.0);
         }
-        reached.nodes()
+        *out = reached.nodes();
     }
 
     /// The nodes in `range` at the other end of `a`'s edges of `label` in `direction`, each with

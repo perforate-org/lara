@@ -20,7 +20,7 @@ use crate::edge::{Direction, NodeId, ValueKind};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
-use crate::graph::{ascending, labels_of};
+use crate::graph::{ascending, labels_of, within};
 use crate::neighbors::Neighbors;
 #[cfg(verus_keep_ghost)]
 use crate::node::columns::Column;
@@ -33,6 +33,8 @@ use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::be;
 use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use core::ops::Bound;
 use core::ops::{ControlFlow, RangeBounds};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -282,7 +284,14 @@ impl<'g, M: Memory> LowLevel<'g, M> {
 
     /// [`Graph::neighbors_in_range`] into `out`, cleared first, so that a loop of reads
     /// allocates once.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.graph().inv(),
+        ensures
+            ordered(numbers(final(out)@)),
+            exists|ends: (Bound<NodeId>, Bound<NodeId>)| #[trigger] numbers(final(out)@).to_multiset()
+                == targets(within(self.graph().adjacent(node, (label.named()), direction), ends)).to_multiset(),
+    ))]
     pub fn neighbors_in_range_into<V>(
         self,
         node: NodeId,
@@ -291,11 +300,8 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         range: impl RangeBounds<NodeId>,
         out: &mut Vec<NodeId>,
     ) {
-        out.clear();
         self.graph
-            .visit_in_range(node, label.label(), direction, &range, |other, _| {
-                out.push(other);
-            });
+            .neighbors_in_range_inner(node, label.label(), direction, &range, out);
     }
 
     /// [`Graph::common_neighbors`] into `out`, cleared first, so that a loop of reads allocates
