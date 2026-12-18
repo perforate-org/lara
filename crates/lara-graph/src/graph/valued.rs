@@ -6,16 +6,15 @@
 //! nothing the proofs rely on. A label's width and kind are its type's, so a value of the wrong width,
 //! or of another kind as wide, cannot be written through it.
 
-#[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
 use crate::edge::{Label, NodeId, ValueKind, Width};
-use crate::error::Error;
 use crate::node::columns::Column;
 use crate::store::spell::Spelled;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 /// A type edges carry as their value, kept as [`Value::Bytes`].
 ///
@@ -159,7 +158,7 @@ impl<V> Copy for Of<V> {}
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(V))]
 pub struct EdgeLabel<V = ()> {
     label: Label,
-    value: Of<V>,
+    _value: Of<V>,
 }
 
 impl<V> Clone for EdgeLabel<V> {
@@ -257,7 +256,7 @@ impl<V> EdgeLabel<V> {
     pub(crate) const fn of(label: Label) -> Self {
         Self {
             label,
-            value: Of::new(),
+            _value: Of::new(),
         }
     }
 
@@ -329,7 +328,7 @@ pub(super) fn values_of<V: Value>(
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(V))]
 pub struct Property<V> {
     column: Column,
-    value: Of<V>,
+    _value: Of<V>,
 }
 
 impl<V> Clone for Property<V> {
@@ -379,7 +378,7 @@ impl<V> Property<V> {
     pub const fn new(id: u16) -> Self {
         Self {
             column: Column::new(id),
-            value: Of::new(),
+            _value: Of::new(),
         }
     }
 

@@ -11,31 +11,31 @@
 //! node's property is likewise as wide as [`LowLevelMut::declare_column`] says, and kept as the
 //! bytes [`Value::to_sortable_bytes`] gives when written through [`Graph::set_property`].
 
-#[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
 use super::{EdgeLabel, Property, Value, decoded};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{numbers, ordered, targets};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Label;
+use crate::edge::{Direction, NodeId, ValueKind};
+use crate::error::{BatchError, Error};
+use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
 use crate::graph::{ascending, labels_of};
+use crate::neighbors::Neighbors;
 #[cfg(verus_keep_ghost)]
 use crate::node::columns::Column;
+use crate::node::label::NodeLabel;
 #[cfg(verus_keep_ghost)]
 use crate::node::label::label_numbers;
 #[cfg(verus_keep_ghost)]
 use crate::node::postings::visited;
+use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::be;
-use crate::edge::{Direction, NodeId, ValueKind};
-use crate::error::{BatchError, Error};
-use crate::graph::Graph;
-use crate::neighbors::Neighbors;
-use crate::node::label::NodeLabel;
-use crate::store::memory::Memory;
 use alloc::vec::Vec;
 use core::ops::{ControlFlow, RangeBounds};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 pub use crate::edge::{Edge, Width};
 pub use crate::graph::LabelEdges;

@@ -6,8 +6,6 @@
 //! values are kept as [`Value::to_sortable_bytes`] gives them, so that a range of values is a
 //! range of bytes.
 
-#[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
 use super::{Property, Value};
 use crate::edge::{NodeId, ValueKind};
 use crate::error::Error;
@@ -22,6 +20,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::ops::{ControlFlow, RangeBounds};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
@@ -298,7 +298,7 @@ impl<M: Memory> Graph<M> {
 fn sortable_width<V: Value>() -> Result<u8, Error> {
     let bytes = V::Bytes::default();
     match u8::try_from(bytes.as_ref().len()) {
-        Ok(width) if 1 <= width && width <= MAX_COLUMN_WIDTH => Ok(width),
+        Ok(width) if width != 0 && width <= MAX_COLUMN_WIDTH => Ok(width),
         _ => Err(Error::WrongWidth),
     }
 }

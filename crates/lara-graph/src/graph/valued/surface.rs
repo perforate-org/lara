@@ -7,24 +7,27 @@
 //! so a value of the wrong width, or of another kind as wide, cannot be written through it.
 
 #[cfg(verus_keep_ghost)]
-use vstd::prelude::*;
+use super::low_level::added;
 use super::{EdgeLabel, Value, values_of, width_of};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::{numbers, ordered, targets};
 use crate::edge::{Direction, Edge, Label, NodeId, ValueKind, Width};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 use crate::graph::bulk::Plain;
 use crate::graph::typed::{Put, Typed};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::read::{numbers, ordered, targets};
-#[cfg(verus_keep_ghost)]
 use crate::graph::{ascending, unjoined, without};
-use crate::node::NodeState;
 use crate::neighbors::Neighbors;
+#[cfg(verus_keep_ghost)]
+use crate::node::NodeState;
 use crate::store::memory::{HeapMemory, Memory};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl NodeId {
@@ -60,10 +63,9 @@ impl<M: Memory> fmt::Debug for Graph<M> {
         r == if count <= usize::MAX { count as usize } else { usize::MAX },
 ))]
 fn length(count: u64) -> usize {
-    if count <= usize::MAX as u64 {
-        count as usize
-    } else {
-        usize::MAX
+    match usize::try_from(count) {
+        Ok(length) => length,
+        Err(_) => usize::MAX,
     }
 }
 
@@ -233,8 +235,7 @@ impl<M: Memory> Graph<M> {
             final(self).nodes() == old(self).nodes(),
             final(self).keeps_nodes(old(self)),
             r is Err ==> final(self).edges() == old(self).edges() && final(self).undirected() == old(self).undirected(),
-            r is Ok ==> exists|v: Seq<u8>| #[trigger] final(self).edges() == old(self).edges().insert((a.number(), label.named(), b.number(), v)),
-            final(self).undirected() == old(self).undirected(),
+            r is Ok ==> exists|v: Seq<u8>| #[trigger] added(final(self), old(self), (a, label.named(), b), v, true),
     ))]
     pub fn add_edge_with_value<V: Value>(
         &mut self,
@@ -243,8 +244,18 @@ impl<M: Memory> Graph<M> {
         label: EdgeLabel<V>,
         value: V,
     ) -> Result<(), Error> {
-        self.write((a, b, label, value), Put::Add)?;
-        Ok(())
+        let written = self.write((a, b, label, value), Put::Add);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if written is Ok {
+                let v = choose|v: Seq<u8>| Put::Add.wrote(old(self), self, (a, label.named(), b), v, true);
+                assert(added(self, old(self), (a, label.named(), b), v, true));
+            }
+        }
+        match written {
+            Ok(_) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Adds an undirected edge between `a` and `b` carrying `value`.
