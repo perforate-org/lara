@@ -40,6 +40,8 @@ mod hub;
 mod inline;
 mod merge;
 #[cfg(verus_keep_ghost)]
+pub(crate) use merge::lemma_map_multiset;
+#[cfg(verus_keep_ghost)]
 mod model;
 pub(crate) mod read;
 #[cfg(verus_keep_ghost)]

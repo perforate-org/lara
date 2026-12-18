@@ -40,6 +40,7 @@ use super::search::word_of;
 #[cfg(verus_keep_ghost)]
 use super::sorted;
 use super::{Bucket, TAIL_ROOM, index};
+use crate::bucket::read::sink::Sink;
 use crate::edge::NodeId;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
@@ -67,6 +68,7 @@ pub(crate) mod pick;
 pub(crate) mod picked;
 pub(crate) mod room;
 mod seek;
+pub(crate) mod sink;
 mod spot;
 #[cfg(verus_keep_ghost)]
 mod walk;
@@ -1081,29 +1083,28 @@ pub(crate) fn sorted_neighbors<M: Memory>(
     }
 }
 
-/// Calls `f` with each target and its value (of `width` bytes), in storage order, noting
-/// each in `log`.
+/// Hands `sink` each target and its value (of `width` bytes), in storage order.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
     requires
+        old(sink).ok(),
         store.wf(),
         bucket.ok(store, node, model),
         width == model.size(),
-        forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
     ensures
-        final(log)@ == old(log)@ + bucket.edges_in(store, model),
-        forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        final(sink).ok(),
+        final(sink)@ == old(sink)@ + bucket.edges_in(store, model),
 ))]
 pub(crate) fn visit_values<M: Memory>(
     bucket: &Bucket,
     store: &Store<M>,
     buffer: &mut Vec<u8>,
     width: usize,
-    f: &mut impl FnMut(NodeId, &[u8]),
+    sink: &mut impl Sink,
 ) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
-        let ghost log0 = log@;
+        let ghost log0 = sink@;
         bucket.lemma_model(store, node, model);
     }
     #[cfg(verus_keep_ghost)]
@@ -1111,14 +1112,13 @@ pub(crate) fn visit_values<M: Memory>(
     let mut cursor = Cursor::new(*bucket, store, buffer);
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
+        sink.ok(),
         cursor.wf(store, node, model, buffer@),
         cursor.bucket == *bucket,
         width == model.size(),
-        log@ == log0 + cursor.done(store, model),
-        forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
+        sink@ == log0 + cursor.done(store, model),
     ensures
-        log@ == log0 + bucket_edges(store, *bucket, model),
-        forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
+        sink@ == log0 + bucket_edges(store, *bucket, model),
     decreases cursor.left(store),
     ))]
     loop {
@@ -1142,23 +1142,23 @@ pub(crate) fn visit_values<M: Memory>(
         match width {
             4 => {
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(part), Tracked(log));
-                visit_chunk(bytes, chunk.len, 4, f);
+                proof_with!(Ghost(part));
+                visit_chunk(bytes, chunk.len, 4, sink);
             }
             8 => {
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(part), Tracked(log));
-                visit_chunk(bytes, chunk.len, 8, f);
+                proof_with!(Ghost(part));
+                visit_chunk(bytes, chunk.len, 8, sink);
             }
             16 => {
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(part), Tracked(log));
-                visit_chunk(bytes, chunk.len, 16, f);
+                proof_with!(Ghost(part));
+                visit_chunk(bytes, chunk.len, 16, sink);
             }
             _ => {
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(part), Tracked(log));
-                visit_chunk(bytes, chunk.len, width, f);
+                proof_with!(Ghost(part));
+                visit_chunk(bytes, chunk.len, width, sink);
             }
         }
         #[cfg(verus_keep_ghost)]
@@ -1169,31 +1169,31 @@ pub(crate) fn visit_values<M: Memory>(
     }
 }
 
-/// Calls `f` with each of the chunk's `n` targets in the read buffer and its value, of
-/// `width` bytes, noting each in `log`.
+/// Hands `sink` each of the chunk's `n` targets in the read buffer and its value, of
+/// `width` bytes.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>, Tracked(log): Tracked<&mut Ghost<Seq<(u32, Seq<u8>)>>>
+#[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>
     requires
+        old(sink).ok(),
         bytes@.len() == BUFFER,
         chunk_len <= 1024,
         VALUES + width * chunk_len <= BUFFER,
         width <= 16,
         part.len() == chunk_len,
         holds_part(bytes@, part, Values::Read(width)),
-        forall|t: NodeId, v: &[u8]| call_requires(*old(f), (t, v)),
     ensures
-        final(log)@ == old(log)@ + part,
-        forall|t: NodeId, v: &[u8]| call_requires(*final(f), (t, v)),
+        final(sink).ok(),
+        final(sink)@ == old(sink)@ + part,
 ))]
 #[expect(
     clippy::inline_always,
     reason = "each width's walk is laid out with the width known"
 )]
 #[inline(always)]
-fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, f: &mut impl FnMut(NodeId, &[u8])) {
+fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, sink: &mut impl Sink) {
     #[cfg(verus_keep_ghost)]
     proof_decl! {
-        let ghost log0 = log@;
+        let ghost log0 = sink@;
     }
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -1208,6 +1208,7 @@ fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, f: &mut impl FnMut(
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
+        sink.ok(),
         0 <= i <= chunk_len <= 1024,
         VALUES + width * chunk_len <= BUFFER,
         width <= 16,
@@ -1216,12 +1217,10 @@ fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, f: &mut impl FnMut(
         holds_part(bytes@, part, Values::Read(width)),
         targets@ == bytes@.subrange(TARGETS + 4 * i, TARGETS + 4 * chunk_len),
         values@ == bytes@.subrange(VALUES + width * i, VALUES + width * chunk_len),
-        log@ == log0 + part.take(i),
-        forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
+        sink@ == log0 + part.take(i),
     ensures
         i == chunk_len,
-        log@ == log0 + part.take(i),
-        forall|t: NodeId, v: &[u8]| call_requires(*f, (t, v)),
+        sink@ == log0 + part.take(i),
     decreases chunk_len - i,
     ))]
     loop {
@@ -1244,7 +1243,7 @@ fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, f: &mut impl FnMut(
         let (word, rest) = targets.split_at(4);
         let (value, others) = le::split(values, width);
         let t = le::u32_at(word, 0);
-        f(NodeId::new(t), value);
+        sink.take(NodeId::new(t), value);
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(word@ =~= bytes@.subrange(TARGETS + 4 * i, TARGETS + 4 * i + 4));
@@ -1253,7 +1252,6 @@ fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, f: &mut impl FnMut(
             assert(value_read(bytes@, i, Values::Read(width), part[i].1));
             assert(value@ =~= value_at(bytes@, i, width as int));
             assert(part[i] == (t, value@));
-            *log = Ghost(log@.push((t, value@)));
             assert(part.take(i + 1) =~= part.take(i).push(part[i]));
             assert(rest@ =~= bytes@.subrange(TARGETS + 4 * (i + 1), TARGETS + 4 * chunk_len));
             assert(others@ =~= bytes@.subrange(VALUES + width * (i + 1), VALUES + width * chunk_len));

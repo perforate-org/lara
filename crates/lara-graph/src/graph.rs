@@ -1982,9 +1982,11 @@ mod single;
 #[cfg(test)]
 mod tests;
 mod typed;
-// Unverified, like a caller: the proofs neither cover nor rely on it.
+// The typed layer: the proofs cover it but for the closures the README lists.
 mod valued;
 pub use valued::low_level;
 #[cfg(feature = "petgraph")]
 pub use valued::petgraph;
+#[cfg(verus_keep_ghost)]
+pub use valued::within;
 pub use valued::{EdgeLabel, Property, Value};

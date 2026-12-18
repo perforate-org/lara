@@ -6,6 +6,7 @@ use super::super::model::indexed::{has_label, with_label};
 #[cfg(verus_keep_ghost)]
 use super::super::model::node_labels;
 use crate::bucket::read::BUFFER;
+use crate::bucket::read::sink::{Reach, Reaches};
 use crate::edge::NodeId;
 use crate::node::label::NodeLabel;
 use crate::node::postings::Among;
@@ -35,32 +36,38 @@ impl<M: Memory> Graph<M> {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
-    /// Calls `f` with each node that has `label`, in ascending id order, starting after `after`
-    /// (from the first node for `None`), until it breaks; returns the break value. A node keeps
-    /// its labels while it is being deleted and loses them once deleted. The proofs note each
-    /// node in `log`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(log): Tracked<&mut Ghost<Seq<u32>>>
+    /// Hands `sink` each node that has `label`, in ascending id order, starting after `after`
+    /// (from the first node for `None`), until it says to stop; returns why it stopped, if it
+    /// did, and the sink. A node keeps its labels while it is being deleted and loses them once
+    /// deleted.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
-            old(log)@.len() == 0,
-            forall|t: NodeId| call_requires(f, (t,)),
+            sink.ok(),
+            sink@.len() == 0,
         ensures
-            visited(final(log)@, |n: int| n < self.nodes() && self.carries(n, label.number()),
-                match after { Some(v) => v.number() + 1, None => 0 }, self.nodes() as int, r is Some),
+            r.1.ok(),
+            visited(r.1@, |n: int| n < self.nodes() && self.carries(n, label.number()),
+                match after { Some(v) => v.number() + 1, None => 0 }, self.nodes() as int, r.0 is Some),
     ))]
-    pub(crate) fn visit_nodes_with_label<B>(
+    pub(crate) fn nodes_with_label_into<B, S: Reach<B>>(
         &self,
         label: NodeLabel,
         after: Option<NodeId>,
-        mut f: impl FnMut(NodeId) -> ControlFlow<B>,
-    ) -> Option<B> {
+        sink: S,
+    ) -> (Option<B>, S) {
+        let mut sink = sink;
         let upto = self.node_count_inner();
         let from = match after {
             Some(v) => u64::from(v.id()) + 1,
             None => 0,
         };
         if from >= upto {
-            return None;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(sink@ =~= Seq::<u32>::empty());
+            }
+            return (None, sink);
         }
         let among = Among {
             label: label.id(),
@@ -75,11 +82,9 @@ impl<M: Memory> Graph<M> {
         if buffer.len() != BUFFER {
             buffer.resize(BUFFER, 0);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(log));
         let r = self
             .postings
-            .visit(&self.store, &among, buffer.as_mut_slice(), &mut f);
+            .visit(&self.store, &among, buffer.as_mut_slice(), &mut sink);
         self.buffer.put(buffer);
         #[cfg(verus_keep_ghost)]
         proof! {
@@ -89,9 +94,22 @@ impl<M: Memory> Graph<M> {
             assert forall|n: int| from <= n < upto implies #[trigger] a(n) == b(n) by {
                 assert(self.postings.has(l as int, n) == (n < self.nodes() && has_label(&self.store, self.spills@)(n, l as int)));
             }
-            lemma_visited_agree(log@, a, b, from as int, upto as int, r is Some);
+            lemma_visited_agree(sink@, a, b, from as int, upto as int, r is Some);
         }
-        r
+        (r, sink)
+    }
+
+    /// Calls `f` with each node that has `label`, in ascending id order, starting after `after`,
+    /// until it breaks; returns the break value: [`Self::nodes_with_label_into`] for a caller the
+    /// proofs do not cover.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub(crate) fn visit_nodes_with_label<B>(
+        &self,
+        label: NodeLabel,
+        after: Option<NodeId>,
+        f: impl FnMut(NodeId) -> ControlFlow<B>,
+    ) -> Option<B> {
+        self.nodes_with_label_into(label, after, Reaches(f)).0
     }
 
     /// How many nodes have `label`.

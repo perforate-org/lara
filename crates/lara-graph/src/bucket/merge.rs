@@ -741,7 +741,7 @@ pub(super) fn merge_order(
 verus! {
 
 /// Sequences of the same items, as multisets, map to the same items, as multisets.
-pub(super) proof fn lemma_map_multiset<T, A>(a: Seq<T>, b: Seq<T>, f: spec_fn(T) -> A)
+pub(crate) proof fn lemma_map_multiset<T, A>(a: Seq<T>, b: Seq<T>, f: spec_fn(T) -> A)
     requires
         a.to_multiset() == b.to_multiset(),
     ensures

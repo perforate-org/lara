@@ -161,14 +161,15 @@ Not proved, by design:
   else is refused; they do not check every structure in it. Bytes from anywhere else open with
   `Graph::open_checked`, which checks them through; `Graph::load`, `Graph::read_from` and
   `Graph::open_file` do so, since a file may have been damaged.
-- The methods that hand edges or nodes to a closure or return an iterator built from one
-  (`edges_directed`, `edges_in_range`, `neighbors_in_range`, `nodes_in_range`,
-  `nodes_with_label`, `node_indices`, `extend_with_edges`, `from_edges`, the `visit_*` and
-  `*_in_range_into` methods of `LowLevel`, `LowLevel::edge_degrees`), the petgraph views, and
-  `Debug` and `From` impls. Verus does not take closures that change what they capture, so these
-  stay outside; they only collect or repack what the proved reads hand them, and each proved
-  operation they call asks only for the graph's invariant, which every proved operation keeps,
-  and that its closure can be called, which any Rust closure can. Tests cover them.
+- The methods that call a closure: the `visit_*` methods of `LowLevel`, which hand each edge,
+  value or node to the caller's closure. Verus does not take closures that change what they
+  capture, so each is a thin wrapper that wraps the closure in a sink and calls a proved read
+  that takes sinks; the reads, and every method that collects what they find (`edges_directed`,
+  `edges_in_range`, `neighbors_in_range`, `nodes_in_range`, `nodes_with_label`, `edge_labels`,
+  `LowLevel::edge_degrees`, the `*_in_range_into` methods), are proved. Also outside: the lazy
+  iterator of `node_indices`, collecting the caller's iterator in `extend_with_edges` (the rest
+  of it is proved) and `from_edges`, the petgraph views, and `Debug` and `From` impls. Tests
+  cover them.
 - A type's own `Value` impl: the bytes it spells a value as are its own. The proofs say which
   edge or property each typed write changes and that a read finds a value exactly when there is
   one, whatever those bytes are.

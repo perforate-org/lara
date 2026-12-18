@@ -1,6 +1,7 @@
 //! Values past the first index page of a column, which only node ids from 2^27 on reach.
 
 use super::Columns;
+use crate::bucket::read::sink::Stops;
 use crate::edge::NodeId;
 use crate::store::Store;
 use crate::store::memory::HeapMemory;
@@ -15,10 +16,11 @@ fn listed(
     bounds: (u128, u128),
 ) -> Vec<(u64, u32)> {
     let mut out = Vec::new();
-    let _: Option<()> = columns.visit(store, column, 0, bounds, &mut |n: NodeId, v: &[u8]| {
+    let mut sink = Stops(|n: NodeId, v: &[u8]| {
         out.push((u64::from(n.id()), u32::from_be_bytes(v.try_into().unwrap())));
-        ControlFlow::Continue(())
+        ControlFlow::<()>::Continue(())
     });
+    let _ = columns.visit(store, column, 0, bounds, &mut sink);
     out
 }
 

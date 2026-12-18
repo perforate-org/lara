@@ -20,7 +20,9 @@ use crate::edge::{Direction, NodeId, ValueKind};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
 #[cfg(verus_keep_ghost)]
-use crate::graph::{ascending, labels_of};
+use crate::graph::adjacency::triples;
+#[cfg(verus_keep_ghost)]
+use crate::graph::{ascending, labels_of, within};
 use crate::neighbors::Neighbors;
 #[cfg(verus_keep_ghost)]
 use crate::node::columns::Column;
@@ -33,6 +35,8 @@ use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::be;
 use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use core::ops::Bound;
 use core::ops::{ControlFlow, RangeBounds};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -282,7 +286,14 @@ impl<'g, M: Memory> LowLevel<'g, M> {
 
     /// [`Graph::neighbors_in_range`] into `out`, cleared first, so that a loop of reads
     /// allocates once.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.graph().inv(),
+        ensures
+            ordered(numbers(final(out)@)),
+            exists|ends: (Bound<NodeId>, Bound<NodeId>)| #[trigger] numbers(final(out)@).to_multiset()
+                == targets(within(self.graph().adjacent(node, (label.named()), direction), ends)).to_multiset(),
+    ))]
     pub fn neighbors_in_range_into<V>(
         self,
         node: NodeId,
@@ -291,11 +302,8 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         range: impl RangeBounds<NodeId>,
         out: &mut Vec<NodeId>,
     ) {
-        out.clear();
         self.graph
-            .visit_in_range(node, label.label(), direction, &range, |other, _| {
-                out.push(other);
-            });
+            .neighbors_in_range_inner(node, label.label(), direction, &range, out);
     }
 
     /// [`Graph::common_neighbors`] into `out`, cleared first, so that a loop of reads allocates
@@ -357,14 +365,43 @@ impl<'g, M: Memory> LowLevel<'g, M> {
     /// Every label and direction of `node`'s edges, each once with how many edges it has, in
     /// the order the node keeps them: one read of the node, where [`Graph::edge_labels`] and
     /// [`Graph::degree`] read it once per call.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.graph().inv(),
+        ensures
+            forall|i: int, j: int| 0 <= i < j < r@.len() ==> (#[trigger] r@[i]).0.named() != (#[trigger] r@[j]).0.named()
+                || r@[i].1 != r@[j].1 || r@[i].2 != r@[j].2,
+            forall|i: int| 0 <= i < r@.len() ==> {
+                let e = #[trigger] r@[i];
+                e.2 > 0 && e.2 == self.graph().adjacent(node, e.0.named(), e.1).len()
+            },
+            forall|l: Label, d: Direction| #[trigger] self.graph().adjacent(node, l, d).len() > 0
+                ==> exists|i: int| 0 <= i < r@.len() && #[trigger] r@[i].0.named() == l && r@[i].1 == d,
+    ))]
     #[must_use]
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn edge_degrees(self, node: NodeId) -> Vec<(EdgeLabel, Direction, u32)> {
-        self.graph
-            .edge_degrees(node)
-            .into_iter()
-            .map(|(label, direction, count)| (EdgeLabel::of(label), direction, count))
-            .collect()
+        let found: Vec<(EdgeLabel, Direction, u32)> = self.graph.edge_degrees(node);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let ts = triples(found@);
+            assert forall|i: int, j: int| 0 <= i < j < found@.len() implies (#[trigger] found@[i]).0.named() != (#[trigger] found@[j]).0.named()
+                || found@[i].1 != found@[j].1 || found@[i].2 != found@[j].2 by {
+                assert(ts[i] != ts[j]);
+            }
+            assert forall|i: int| 0 <= i < found@.len() implies {
+                let e = #[trigger] found@[i];
+                e.2 > 0 && e.2 == self.graph().adjacent(node, e.0.named(), e.1).len()
+            } by {
+                assert(ts.contains(ts[i]));
+            }
+            assert forall|l: Label, d: Direction| #[trigger] self.graph().adjacent(node, l, d).len() > 0
+                implies exists|i: int| 0 <= i < found@.len() && #[trigger] found@[i].0.named() == l && found@[i].1 == d by {
+                let c = choose|c: u32| #[trigger] ts.contains((l, d, c));
+                let i = choose|i: int| 0 <= i < ts.len() && ts[i] == (l, d, c);
+                assert(found@[i].0.named() == l);
+            }
+        }
+        found
     }
 
     /// Each label of `node`'s edges in `direction`, once, with its edges, in ascending label,

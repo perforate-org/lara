@@ -1,6 +1,7 @@
 //! Postings past the table pages a cell names, which only node ids past 14 × 2^24 reach.
 
 use super::{Among, Postings};
+use crate::bucket::read::sink::Reaches;
 use crate::edge::NodeId;
 use crate::store::PAGE;
 use crate::store::Store;
@@ -18,10 +19,11 @@ fn listed(postings: &Postings, store: &Store<HeapMemory>, label: u16) -> Vec<u64
         from: 0,
         upto: 0x1_0000_0000,
     };
-    let _: Option<()> = postings.visit(store, &among, &mut buffer, &mut |n: NodeId| {
+    let mut sink = Reaches(|n: NodeId| {
         out.push(u64::from(n.id()));
-        ControlFlow::Continue(())
+        ControlFlow::<()>::Continue(())
     });
+    let _ = postings.visit(store, &among, &mut buffer, &mut sink);
     out
 }
 

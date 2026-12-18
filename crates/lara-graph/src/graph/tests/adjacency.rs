@@ -6,7 +6,7 @@ use core::ops::ControlFlow;
 
 /// The labels of `u`'s edges in `direction` are those the model's ends `m` hold for it.
 pub(super) fn check_labels(g: &Graph, m: &Ends, u: u32, direction: Direction) {
-    let mut got = g.edge_labels_inner(node(u), direction);
+    let mut got: Vec<Label> = g.edge_labels_inner(node(u), direction);
     got.sort_unstable();
     let want: Vec<Label> = (0..kinds(m))
         .filter(|&l| m.get(&(u, l)).is_some_and(|ends| !ends.is_empty()))
@@ -14,7 +14,7 @@ pub(super) fn check_labels(g: &Graph, m: &Ends, u: u32, direction: Direction) {
         .collect();
     assert_eq!(got, want, "edge labels {u} {direction:?}");
     let mut degrees: Vec<(Label, usize)> = g
-        .edge_degrees(node(u))
+        .edge_degrees::<Label>(node(u))
         .into_iter()
         .filter(|&(_, d, _)| d == direction)
         .map(|(l, _, count)| (l, usize::try_from(count).unwrap()))

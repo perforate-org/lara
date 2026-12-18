@@ -6,7 +6,12 @@
 //! values are kept as [`Value::to_sortable_bytes`] gives them, so that a range of values is a
 //! range of bytes.
 
-use super::{Property, Value};
+use super::{Decoded, Form, Property, Value};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::sink::SeenNodes;
+use crate::bucket::read::sink::{Never, Reach};
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::{numbers, targets};
 use crate::edge::{NodeId, ValueKind};
 use crate::error::Error;
 use crate::graph::Graph;
@@ -15,13 +20,80 @@ use crate::node::columns::{Column, MAX_COLUMN_WIDTH};
 use crate::node::label::NodeLabel;
 #[cfg(verus_keep_ghost)]
 use crate::node::label::label_numbers;
+#[cfg(verus_keep_ghost)]
+use crate::node::postings::visited;
 use crate::store::memory::Memory;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::convert::Infallible;
-use core::ops::{ControlFlow, RangeBounds};
+use core::ops::{Bound, ControlFlow, RangeBounds};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::vec::into_iter_elts;
+
+/// The nodes a read hands out, in turn.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+struct Gathered {
+    found: Vec<NodeId>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+impl View for Gathered {
+    type V = Seq<u32>;
+
+    closed spec fn view(&self) -> Seq<u32> {
+        numbers(self.found@)
+    }
+}
+
+impl SeenNodes for Gathered {
+    closed spec fn ok(&self) -> bool {
+        true
+    }
+}
+
+} // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Gathered {
+    /// A sink that took nothing.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.ok(),
+            r@.len() == 0,
+    ))]
+    fn new() -> Self {
+        Self { found: Vec::new() }
+    }
+
+    /// The nodes taken, in turn.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            numbers(r@) == self@,
+    ))]
+    fn nodes(self) -> Vec<NodeId> {
+        self.found
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Reach<Never> for Gathered {
+    #[inline]
+    fn reach(&mut self, node: NodeId) -> ControlFlow<Never> {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost before = self.found@;
+        }
+        self.found.push(node);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(numbers(self.found@) =~= numbers(before).push(node.number()));
+        }
+        ControlFlow::Continue(())
+    }
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
@@ -150,38 +222,50 @@ impl<M: Memory> Graph<M> {
     /// assert_eq!(adults, [25]);
     /// # Ok::<(), lara_graph::Error>(())
     /// ```
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            forall|i: int| 0 <= i < into_iter_elts(r).len()
+                ==> self.value_of(#[trigger] into_iter_elts(r)[i].0, property.named()) is Some,
+    ))]
     pub fn nodes_in_range<V: Value>(
         &self,
         property: Property<V>,
         range: impl RangeBounds<V>,
     ) -> vec::IntoIter<(NodeId, V)> {
-        let mut found = Vec::new();
         let Ok(width) = sortable_width::<V>() else {
-            return found.into_iter();
+            return Vec::new().into_iter();
         };
-        if !matches!(
-            self.column_typed(property.column(), (width, V::KIND)),
-            Ok(None)
-        ) {
-            return found.into_iter();
-        }
-        let low = range.start_bound().map(Value::to_sortable_bytes);
-        let high = range.end_bound().map(Value::to_sortable_bytes);
-        let _ = self.visit_node_values_within(
+        let Ok(None) = self.column_typed(property.column(), (width, V::KIND)) else {
+            return Vec::new().into_iter();
+        };
+        let low = sortable(range.start_bound());
+        let high = sortable(range.end_bound());
+        let Ok((stopped, found)) = self.visit_node_values_within_into(
             property.column(),
-            (
-                low.as_ref().map(AsRef::as_ref),
-                high.as_ref().map(AsRef::as_ref),
-            ),
-            |v, bytes| {
-                let mut kept = V::Bytes::default();
-                kept.as_mut().copy_from_slice(bytes);
-                found.push((v, V::from_sortable_bytes(&kept)));
-                ControlFlow::<Infallible>::Continue(())
-            },
-        );
-        found.into_iter()
+            (spelled(&low), spelled(&high)),
+            Decoded::new(Form::Sortable),
+        ) else {
+            return Vec::new().into_iter();
+        };
+        if let Some(never) = stopped {
+            never.absurd();
+        }
+        let r = found.into_iter();
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall|i: int| 0 <= i < into_iter_elts(r).len()
+                implies self.value_of(#[trigger] into_iter_elts(r)[i].0, property.named()) is Some by {
+                let v = into_iter_elts(r)[i].0;
+                let ns = targets(found@);
+                assert(ns.contains(v.number()));
+                let j = choose|j: int| 0 <= j < ns.len() && ns[j] == v.number();
+                NodeId::lemma_number(ns[j]);
+                NodeId::lemma_numbered(NodeId::numbered(ns[j]), v);
+            }
+        }
+        r
     }
 
     /// The nodes that have `label`, ascending. A node keeps its labels while it is being
@@ -200,14 +284,19 @@ impl<M: Memory> Graph<M> {
     /// assert_eq!(graph.node_labels(alice)?, [PERSON]);
     /// # Ok::<(), lara_graph::Error>(())
     /// ```
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            visited(numbers(into_iter_elts(r)), |n: int| n < self.nodes() && self.carries(n, label.number()),
+                0, self.nodes() as int, false),
+    ))]
     pub fn nodes_with_label(&self, label: NodeLabel) -> vec::IntoIter<NodeId> {
-        let mut found = Vec::new();
-        self.visit_nodes_with_label(label, None, |v| {
-            found.push(v);
-            ControlFlow::<Infallible>::Continue(())
-        });
-        found.into_iter()
+        let (stopped, gathered) = self.nodes_with_label_into(label, None, Gathered::new());
+        if let Some(never) = stopped {
+            never.absurd();
+        }
+        gathered.nodes().into_iter()
     }
 
     /// `v`'s labels, ascending.
@@ -286,6 +375,26 @@ impl<M: Memory> Graph<M> {
             Err(e) if u64::from(v.id()) < self.node_count_inner() => Err(e),
             Err(_) => Err(Error::UnknownNode),
         }
+    }
+}
+
+/// `bound`, spelled as a property keeps its values.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+fn sortable<V: Value>(bound: Bound<&V>) -> Bound<V::Bytes> {
+    match bound {
+        Bound::Included(v) => Bound::Included(v.to_sortable_bytes()),
+        Bound::Excluded(v) => Bound::Excluded(v.to_sortable_bytes()),
+        Bound::Unbounded => Bound::Unbounded,
+    }
+}
+
+/// `bound`'s bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+fn spelled<B: AsRef<[u8]>>(bound: &Bound<B>) -> Bound<&[u8]> {
+    match bound {
+        Bound::Included(v) => Bound::Included(v.as_ref()),
+        Bound::Excluded(v) => Bound::Excluded(v.as_ref()),
+        Bound::Unbounded => Bound::Unbounded,
     }
 }
 

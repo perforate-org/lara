@@ -2,7 +2,7 @@
 //! block are taken aside and zeroed where none is yet, and a block's head and values when its
 //! first value comes; they go back when its last value goes.
 
-use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, Slot, TABLES, TOP, narrow, number};
+use super::{BITMAP, CELLS, Columns, ENTRIES, FLOOR, Slot, TABLES, TOP};
 #[cfg(verus_keep_ghost)]
 use super::{
     at_of, be, be_at, body_as, body_key, bounded, class_of, floor_at, index_key, table_key,
@@ -15,6 +15,7 @@ use crate::node::aside::{aside_kept, bit_in, lemma_zeroed, u32_in, u64_in};
 #[cfg(verus_keep_ghost)]
 use crate::store::le::{lemma_u64, lemma_u64_zero_bytes, u64_of, window};
 use crate::store::memory::Memory;
+use crate::store::spell::{narrow, number};
 use crate::store::{Class, Store, le};
 #[cfg(verus_keep_ghost)]
 use crate::store::{PAGE, SLAB_CLASSES, Span, lemma_written_inside, lemma_written_outside};

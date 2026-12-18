@@ -7,10 +7,10 @@ use super::{Cursor, TARGETS, VALUES, Values};
 use crate::bucket::Bucket;
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
-use crate::node::columns::number;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use crate::store::spell::be;
+use crate::store::spell::number;
 use crate::store::{Store, le};
 use alloc::vec::Vec;
 
