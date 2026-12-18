@@ -218,7 +218,8 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// [`Error::UnknownNode`] when `v` is not a node, [`Error::NotDeleting`] unless
-    /// [`Self::begin_delete`] started deleting it.
+    /// [`Self::begin_delete`] started deleting it. [`Error::Corrupt`] when an edge the node lists
+    /// is not there, which only bytes the graph did not write (opened on trust) can bring about.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -316,7 +317,11 @@ impl<M: Memory> Graph<M> {
                 reveal(Graph::finds);
                 assert(self.finds((v, Key::of(key.label_of(), key.direction_of()), others@.last())));
             }
-            left = self.remove_listed(v, (key.label(), key.direction()), &others, left);
+            let Some(still) = self.remove_listed(v, (key.label(), key.direction()), &others, left)
+            else {
+                return Err(Error::Corrupt);
+            };
+            left = still;
             if !bucket.in_head() {
                 self.settle(v, key, 0);
             }
@@ -328,7 +333,9 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Removes the edges of label `key.0` between `v` and each node of `others` in turn, in
-    /// direction `key.1` from `v`, while the budget `left` lasts, returning what is left of it.
+    /// direction `key.1` from `v`, while the budget `left` lasts, returning what is left of it:
+    /// none when the first edge listed is not there, which only bytes the graph did not write
+    /// (opened on trust) can bring about.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).inv(),
@@ -347,7 +354,7 @@ impl<M: Memory> Graph<M> {
             final(self).keeps_nodes(old(self)),
             final(self).drained(old(self), v),
             final(self).state(v) == NodeState::Deleting,
-            r < left,
+            r matches Some(r) && r < left,
             final(self).held_halves() < old(self).held_halves(),
     ))]
     fn remove_listed(
@@ -356,7 +363,7 @@ impl<M: Memory> Graph<M> {
         key: (Label, Direction),
         others: &Neighbors,
         left: u32,
-    ) -> u32 {
+    ) -> Option<u32> {
         let key = Key::new(key.0, key.1);
         let mut left = left;
         let mut k = 0;
@@ -414,6 +421,15 @@ impl<M: Memory> Graph<M> {
                 spots.1 = None;
             }
             let unlinked = self.unlink((v, key, other), spots);
+            if k == 0 && !unlinked.0 {
+                // A step that removed nothing would leave the same edge first for the next, on
+                // and on.
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(false);
+                }
+                return None;
+            }
             spots = unlinked.1;
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -434,7 +450,7 @@ impl<M: Memory> Graph<M> {
             proof_with!(Ghost((v, spots.0)));
             self.settle_far((far, key), (bucket, spot));
         }
-        left
+        Some(left)
     }
 
     /// Marks `v`, in state `from`, as in `state`; deleted only once no edge has it at an end.

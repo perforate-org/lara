@@ -120,9 +120,12 @@ mutants shard="0/1":
 # which Miri checks, and they slow each run about threefold. A failing input lands in
 # fuzz/artifacts; `cargo +nightly fuzz run <target> <file>` runs it again. The target is the
 # toolchain's own host: a cargo-fuzz built for another (such as CI's prebuilt musl one) would
-# otherwise build for its own, whose standard library the toolchain does not have.
+# otherwise build for its own, whose standard library the toolchain does not have. Each run
+# starts with the inputs once found failing, kept in fuzz/regressions, and adds new finds to
+# fuzz/corpus only.
 fuzz target="open_checked" seconds="60":
-    cd fuzz && cargo +nightly fuzz run {{target}} -O -s none --target "$(rustc +nightly -vV | sed -n 's/^host: //p')" -- -max_total_time={{seconds}} -rss_limit_mb=2048 -malloc_limit_mb=1024 -len_control=0 -max_len=4096 -timeout=10
+    mkdir -p fuzz/corpus/{{target}} fuzz/regressions/{{target}}
+    cd fuzz && cargo +nightly fuzz run {{target}} -O -s none --target "$(rustc +nightly -vV | sed -n 's/^host: //p')" corpus/{{target}} regressions/{{target}} -- -max_total_time={{seconds}} -rss_limit_mb=2048 -malloc_limit_mb=1024 -len_control=0 -max_len=4096 -timeout=10
 
 # The proofs' share, checked by sample: `count` mutants picked by `seed`, each applied and its
 # module verified, at about a minute and a half each (needs the Verus stack, as `just verus`).

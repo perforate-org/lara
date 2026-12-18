@@ -1091,7 +1091,8 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
     /// # Errors
     ///
     /// [`Error::UnknownNode`] when `v` is not a node, [`Error::NotDeleting`] unless
-    /// [`Self::begin_delete`] started deleting it.
+    /// [`Self::begin_delete`] started deleting it. [`Error::Corrupt`] when an edge the node lists
+    /// is not there, which only bytes the graph did not write (opened on trust) can bring about.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             old(self).graph().inv(),
