@@ -138,8 +138,13 @@ impl Change<'_> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
     /// The width of `label`'s values.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.width_of(label),
+    ))]
     #[must_use]
     pub(crate) fn width(&self, label: Label) -> Width {
         self.labels.width(label)

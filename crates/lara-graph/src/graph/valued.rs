@@ -212,6 +212,13 @@ impl<V> EdgeLabel<V> {
     }
 }
 
+impl<V> Property<V> {
+    /// The property as the store names it.
+    pub closed spec fn named(self) -> Column {
+        self.column
+    }
+}
+
 /// `AsRef`, as the proofs see it: a call that answers a slice, which they know nothing of.
 #[verifier::external_trait_specification]
 #[expect(unreachable_pub, reason = "Verus takes a trait's specification only as visible as the trait")]
@@ -318,6 +325,8 @@ pub(super) fn values_of<V: Value>(
 /// assert_eq!(graph.property(alice, AGE)?, Some(31));
 /// # Ok::<(), lara_graph::Error>(())
 /// ```
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(V))]
 pub struct Property<V> {
     column: Column,
     value: Of<V>,
@@ -363,6 +372,7 @@ impl<V> fmt::Debug for Property<V> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<V> Property<V> {
     /// The property numbered `id`.
     #[must_use]
@@ -380,6 +390,10 @@ impl<V> Property<V> {
     }
 
     /// The property as the store names it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.named(),
+    ))]
     pub(crate) const fn column(self) -> Column {
         self.column
     }

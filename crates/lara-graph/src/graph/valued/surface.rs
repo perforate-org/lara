@@ -26,11 +26,16 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl NodeId {
     /// The node's number, as an index: nodes are numbered from 0 in the order they were added.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == if self.number() <= usize::MAX { self.number() as usize } else { usize::MAX },
+    ))]
     #[must_use]
     pub fn index(self) -> usize {
-        usize::try_from(self.id()).unwrap_or(usize::MAX)
+        length(u64::from(self.id()))
     }
 }
 

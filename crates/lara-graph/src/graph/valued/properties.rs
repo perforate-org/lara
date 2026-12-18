@@ -6,6 +6,8 @@
 //! values are kept as [`Value::to_sortable_bytes`] gives them, so that a range of values is a
 //! range of bytes.
 
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
 use super::{Property, Value};
 use crate::edge::{NodeId, ValueKind};
 use crate::error::Error;
@@ -13,14 +15,18 @@ use crate::graph::Graph;
 use crate::node::NodeState;
 use crate::node::columns::{Column, MAX_COLUMN_WIDTH};
 use crate::node::label::NodeLabel;
+#[cfg(verus_keep_ghost)]
+use crate::node::label::label_numbers;
 use crate::store::memory::Memory;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::convert::Infallible;
 use core::ops::{ControlFlow, RangeBounds};
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
     /// The ids of the nodes that are not deleted, ascending, as `petgraph` names them.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn node_indices(&self) -> impl Iterator<Item = NodeId> + '_ {
         (0..=u32::MAX)
             .take(self.node_count())
@@ -35,11 +41,22 @@ impl<M: Memory> Graph<M> {
     /// [`Error::UnknownNode`] when `v` is not a node, [`Error::WrongWidth`] or
     /// [`Error::WrongKind`] when values of another type were written under `property`: of
     /// another width, or as wide and of another kind.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r matches Ok(Some(_)) ==> self.value_of(v, property.named()) is Some,
+            r matches Ok(None) ==> self.value_of(v, property.named()) is None,
+    ))]
     pub fn property<V: Value>(&self, v: NodeId, property: Property<V>) -> Result<Option<V>, Error> {
         let shape = self.shape_of::<V>(v)?;
         let mut bytes = V::Bytes::default();
         let found = self.property_into(v, property.column(), shape, bytes.as_mut())?;
-        Ok(found.then(|| V::from_sortable_bytes(&bytes)))
+        Ok(if found {
+            Some(V::from_sortable_bytes(&bytes))
+        } else {
+            None
+        })
     }
 
     /// Gives `v` the value `value` of `property`, replacing any it had.
@@ -64,6 +81,16 @@ impl<M: Memory> Graph<M> {
     /// [`Error::WrongWidth`] when `V` is wider than 16 bytes or values of another width were
     /// written under `property`,
     /// [`Error::WrongKind`] when values as wide and of another kind were, [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).same_but_columns(old(self)),
+            forall|c: Column, n: NodeId| c != property.named() || n != v ==> #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
+            r is Ok ==> final(self).value_of(v, property.named()) is Some,
+            r is Err ==> final(self).value_of(v, property.named()) == old(self).value_of(v, property.named()),
+    ))]
     #[expect(
         clippy::needless_pass_by_value,
         reason = "a value is taken as petgraph takes a weight"
@@ -84,6 +111,15 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// As [`Self::property`].
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).revalued(old(self), v, property.named()),
+            r is Ok ==> final(self).value_of(v, property.named()) is None,
+            r matches Ok(had) ==> had is Some == old(self).value_of(v, property.named()) is Some,
+    ))]
     pub fn remove_property<V: Value>(
         &mut self,
         v: NodeId,
@@ -114,6 +150,7 @@ impl<M: Memory> Graph<M> {
     /// assert_eq!(adults, [25]);
     /// # Ok::<(), lara_graph::Error>(())
     /// ```
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn nodes_in_range<V: Value>(
         &self,
         property: Property<V>,
@@ -163,6 +200,7 @@ impl<M: Memory> Graph<M> {
     /// assert_eq!(graph.node_labels(alice)?, [PERSON]);
     /// # Ok::<(), lara_graph::Error>(())
     /// ```
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn nodes_with_label(&self, label: NodeLabel) -> vec::IntoIter<NodeId> {
         let mut found = Vec::new();
         self.visit_nodes_with_label(label, None, |v| {
@@ -177,6 +215,13 @@ impl<M: Memory> Graph<M> {
     /// # Errors
     ///
     /// [`Error::UnknownNode`] when `v` is not a node.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r matches Ok(labels) ==> v.number() < self.nodes() && label_numbers(labels@) == self.labels_of(v),
+            r is Err ==> v.number() >= self.nodes(),
+    ))]
     pub fn node_labels(&self, v: NodeId) -> Result<Vec<NodeLabel>, Error> {
         let mut labels = Vec::new();
         self.node_labels_into(v, &mut labels)?;
@@ -192,6 +237,15 @@ impl<M: Memory> Graph<M> {
     /// [`Error::WrongWidth`] when `V` is wider than 16 bytes or `property` is declared with
     /// another width, [`Error::WrongKind`] when it is declared as wide with another kind,
     /// [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).same_but_columns(old(self)),
+            forall|c: Column, n: NodeId| #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
+            forall|c: Column| c != property.named() ==> #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
+    ))]
     pub fn declare_property<V: Value>(&mut self, property: Property<V>) -> Result<(), Error> {
         let width = sortable_width::<V>()?;
         match self.column_typed(property.column(), (width, V::KIND))? {
@@ -202,12 +256,30 @@ impl<M: Memory> Graph<M> {
 
     /// Declares `column` with values `width` bytes wide, as raw bytes:
     /// [`Self::declare_column_kind`], which leaves the kind of a column already declared.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            final(self).inv(),
+            final(self).same_but_columns(old(self)),
+            forall|c: Column, n: NodeId| #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
+            forall|c: Column| c != column ==> #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
+            r is Ok ==> final(self).column_width_of(column) == width,
+            r is Err ==> final(self).column_width_of(column) == old(self).column_width_of(column),
+    ))]
     pub(crate) fn declare_column(&mut self, column: Column, width: u8) -> Result<(), Error> {
         self.declare_column_kind(column, width, ValueKind::RawBytes)
     }
 
     /// The width and kind of `V`'s values as a property keeps them, for a read or write of
     /// node `v`'s: an error of `v`'s, which is not a node, before one of `V`'s, which is too wide.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r matches Ok(shape) ==> 1 <= shape.0 <= MAX_COLUMN_WIDTH,
+            v.number() >= self.nodes() && r is Err ==> r == Err::<(u8, ValueKind), Error>(Error::UnknownNode),
+    ))]
     fn shape_of<V: Value>(&self, v: NodeId) -> Result<(u8, ValueKind), Error> {
         match sortable_width::<V>() {
             Ok(width) => Ok((width, V::KIND)),
@@ -218,9 +290,15 @@ impl<M: Memory> Graph<M> {
 }
 
 /// The width of `V`'s bytes as a property keeps them, 1 to 16.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r matches Ok(w) ==> 1 <= w <= MAX_COLUMN_WIDTH,
+))]
 fn sortable_width<V: Value>() -> Result<u8, Error> {
-    u8::try_from(V::Bytes::default().as_ref().len())
-        .ok()
-        .filter(|width| (1..=MAX_COLUMN_WIDTH).contains(width))
-        .ok_or(Error::WrongWidth)
+    let bytes = V::Bytes::default();
+    match u8::try_from(bytes.as_ref().len()) {
+        Ok(width) if 1 <= width && width <= MAX_COLUMN_WIDTH => Ok(width),
+        _ => Err(Error::WrongWidth),
+    }
 }
