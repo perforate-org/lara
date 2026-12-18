@@ -13,6 +13,8 @@ use super::super::claims::Claims;
 use super::super::claims::{in_extents, in_unit, lemma_took_more, took_only};
 use super::super::header::{Header, PAGE, field};
 #[cfg(verus_keep_ghost)]
+use super::super::pages::Pages;
+#[cfg(verus_keep_ghost)]
 use super::super::le::{lemma_u64, u64_bytes, u64_of};
 #[cfg(verus_keep_ghost)]
 use super::super::span::{
@@ -297,6 +299,32 @@ impl Fronts {
     pub(crate) closed spec fn wf(&self, header: &Header) -> bool {
         &&& self.lists@.len() == SLAB_CLASSES
         &&& forall|c: int| 0 <= c < SLAB_CLASSES ==> #[trigger] self.class_wf(header, c)
+    }
+
+    /// The header's field naming class `c`'s first page with front bytes is 0, or the start of
+    /// a page past the header's, of those minted.
+    pub(crate) proof fn lemma_field<M: Memory>(tracked &self, header: &Header, tracked pages: &mut Pages, tracked bytes: &Bytes<M>, c: int)
+        requires
+            self.wf(header),
+            old(pages).wf(header, bytes),
+            0 <= c < SLAB_CLASSES,
+        ensures
+            final(pages).wf(header, bytes),
+            final(pages).spare() == old(pages).spare(),
+            final(pages).free_list() == old(pages).free_list(),
+            ({
+                let p = header.value(field::SLAB_PAGES + c);
+                &&& p == 0 || (PAGE <= p < header.value(field::MINTED as int) * PAGE)
+                &&& p % PAGE == 0
+            }),
+    {
+        assert(self.class_wf(header, c));
+        let list = self.lists@[c];
+        if list.len() > 0 {
+            assert(self.entry_wf(header.id(), c, list, 0));
+            let tracked t = self.tokens.borrow().tracked_borrow((c, list[0]));
+            pages.lemma_minted(header, bytes, t);
+        }
     }
 
     /// Gives the token of every page's front bytes to `into`, which held none of their bytes.
