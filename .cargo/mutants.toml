@@ -30,6 +30,13 @@ exclude_re = [
     # The same for a hub: a leaf a quarter full or less is looked at for joining a neighbour,
     # and one exactly a quarter full may be left as it is.
     "hub/join\\.rs:350:.*replace > with >= in Bucket::shrink_hub$",
+    # How much is read at once, which the proofs leave free because each read is checked: a
+    # lookup in a list of middling length that reads a long list's whole front, room for one
+    # head two bytes short past a long list's sizes (the head is then read on its own), and
+    # the grouping of a large sort, which coarser or finer still sorts.
+    "record/packed/find\\.rs:735:.*replace \\* with / in nth$",
+    "record/packed\\.rs:1539:.*replace \\+ with -$",
+    "graph/bulk/sort\\.rs:63:.*replace < with > in sorted_halves$",
     # Kani's harnesses, which the Kani job runs.
     "replace proofs::\\w+ with \\(\\)$",
     # Mutants that change nothing: opening checked sorts the rows of each side in an order only
