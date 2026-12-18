@@ -15,7 +15,8 @@ pub(crate) type Lists = (Vec<NodeId>, Vec<NodeId>);
 ///
 /// Opaque to the proofs, which nothing they check reads: a read only borrows it as room. With
 /// `std` each thread keeps its own room, so that threads share a graph to read it; without, the
-/// graph keeps it.
+/// graph keeps it. A read in a thread whose room is already gone, as when a thread-local value
+/// reads a graph as the thread ends, takes fresh room instead of panicking.
 #[cfg_attr(verus_keep_ghost, verus_verify(external_body))]
 pub(crate) struct Buffer(
     #[cfg(not(feature = "std"))] Cell<Vec<u8>>,
@@ -37,7 +38,8 @@ impl Buffer {
     pub(crate) fn new() -> Self {
         #[cfg(feature = "std")]
         {
-            ROOM.with(|_| ());
+            // Touches the room so that it is made now; once the thread is ending there is none.
+            ROOM.try_with(|_| ()).ok();
             Self()
         }
         #[cfg(not(feature = "std"))]
@@ -55,7 +57,7 @@ impl Buffer {
     )]
     pub(crate) fn take(&self) -> Vec<u8> {
         #[cfg(feature = "std")]
-        return ROOM.with(Cell::take);
+        return ROOM.try_with(Cell::take).unwrap_or_default();
         #[cfg(not(feature = "std"))]
         self.0.take()
     }
@@ -68,7 +70,7 @@ impl Buffer {
     )]
     pub(crate) fn put(&self, buffer: Vec<u8>) {
         #[cfg(feature = "std")]
-        ROOM.with(|room| room.set(buffer));
+        ROOM.try_with(|room| room.set(buffer)).ok();
         #[cfg(not(feature = "std"))]
         self.0.set(buffer);
     }
@@ -82,7 +84,7 @@ impl Buffer {
     )]
     pub(crate) fn take_lists(&self) -> Lists {
         #[cfg(feature = "std")]
-        return LISTS.with(Cell::take);
+        return LISTS.try_with(Cell::take).unwrap_or_default();
         #[cfg(not(feature = "std"))]
         self.1.take()
     }
@@ -95,7 +97,7 @@ impl Buffer {
     )]
     pub(crate) fn put_lists(&self, lists: Lists) {
         #[cfg(feature = "std")]
-        LISTS.with(|room| room.set(lists));
+        LISTS.try_with(|room| room.set(lists)).ok();
         #[cfg(not(feature = "std"))]
         self.1.set(lists);
     }
