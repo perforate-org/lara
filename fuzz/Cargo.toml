@@ -1,5 +1,5 @@
 # Fuzzing (`cargo +nightly fuzz run <target>`, `just fuzz`): a graph's bytes damaged at random
-# and opened, then read and written. A workspace of its own: it builds on nightly with the
+# and opened, then read and written; and the graph's model tests on steps the fuzzer draws. A workspace of its own: it builds on nightly with the
 # sanitizers, outside the library's gate.
 [package]
 name = "lara-graph-fuzz"
@@ -27,6 +27,13 @@ bench = false
 [[bin]]
 name = "open"
 path = "fuzz_targets/open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "models"
+path = "fuzz_targets/models.rs"
 test = false
 doc = false
 bench = false

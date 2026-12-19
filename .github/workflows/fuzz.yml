@@ -1,7 +1,8 @@
 # Fuzzing every night (`fuzz/`): a graph's bytes damaged at random, opened, read and written.
 # `open_checked` must open only right graphs, which no read or write then breaks; `open`, on
 # trust, may panic on bytes it did not write, but must not hang, take memory without end or
-# fault. Each target runs ten minutes; a failing input is kept as an artifact. The corpus is
+# fault; `models` runs the graph's model tests on steps the fuzzer draws, so that no answer may
+# differ from the model's. Each target runs ten minutes; a failing input is kept as an artifact. The corpus is
 # carried from night to night in the cache, so each night starts where the last one ended.
 name: Fuzz
 
@@ -26,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [open_checked, open]
+        target: [open_checked, open, models]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@nightly

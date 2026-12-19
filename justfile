@@ -120,8 +120,8 @@ mutants shard="0/1":
     -ulimit -v 8388608 && cargo mutants -p {{crate}} --config target/mutants/tests.toml --shard {{shard}}
     python3 -B scripts/mutants.py judge
 
-# Fuzzing (`fuzz/`, needs nightly and `cargo install cargo-fuzz`): `target` (open_checked or
-# open) for `seconds`. Without sanitizers: the library's only unsafe code is the memory seam,
+# Fuzzing (`fuzz/`, needs nightly and `cargo install cargo-fuzz`): `target` (open_checked, open
+# or models) for `seconds`. Without sanitizers: the library's only unsafe code is the memory seam,
 # which Miri checks, and they slow each run about threefold. A failing input lands in
 # fuzz/artifacts; `cargo +nightly fuzz run <target> <file>` runs it again. The target is the
 # toolchain's own host: a cargo-fuzz built for another (such as CI's prebuilt musl one) would

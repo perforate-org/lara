@@ -8,14 +8,12 @@
 
 extern crate alloc;
 
+use super::draws::Draws;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::ops::ControlFlow;
 use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, NodeState, Progress, Width};
-use lara_graph::memory::{HeapMemory, Memory, PAGE_SIZE};
+use lara_graph::memory::HeapMemory;
 use lara_graph::{Direction, EdgeLabel, Error, Graph, Neighbors, NodeId, NodeLabel, Property};
-use proptest::prelude::*;
-
-use super::draws::{Draws, config, runs};
 
 /// Directed edges carrying four bytes.
 const VALUED: EdgeLabel = EdgeLabel::new(3);
@@ -557,7 +555,8 @@ fn check_all(graph: &Graph, model: &Model) {
     }
 }
 
-fn run(steps: &[Draws]) {
+/// Runs `steps` through the lower layer and on the model, checking every read as it goes.
+pub(crate) fn run(steps: &[Draws]) {
     let mut graph = Graph::new();
     graph.add_nodes(NODE_COUNT).unwrap();
     {
@@ -589,47 +588,58 @@ fn run(steps: &[Draws]) {
     check_all(&graph, &model);
 }
 
-proptest! {
-    #![proptest_config(config(12))]
+#[cfg(test)]
+mod runs {
+    use lara_graph::Graph;
+    use lara_graph::low_level::{LowLevel, LowLevelMut};
+    use lara_graph::memory::{HeapMemory, Memory, PAGE_SIZE};
+    use proptest::prelude::*;
+
+    use super::super::draws::strategy::{config, runs};
+    use super::{PLAIN, node, run};
+
+    proptest! {
+        #![proptest_config(config(12))]
+
+        #[test]
+        fn the_lower_layer_answers_as_the_model_does(steps in runs(1200)) {
+            run(&steps);
+        }
+    }
+
+    /// A copy of `graph`'s memory as it is now, not written back first.
+    fn copied(graph: &Graph) -> HeapMemory {
+        let bytes = LowLevel::new(graph).memory().as_bytes();
+        let mut memory = HeapMemory::new();
+        let pages = u64::try_from(bytes.len()).unwrap() / PAGE_SIZE;
+        memory.grow(pages).unwrap();
+        memory.write(0, bytes);
+        memory
+    }
 
     #[test]
-    fn the_lower_layer_answers_as_the_model_does(steps in runs(1200)) {
-        run(&steps);
+    fn syncing_writes_the_counts_and_a_recount_finds_them_again() {
+        let mut graph = Graph::new();
+        let nodes = graph.add_nodes(4).unwrap();
+        for b in nodes.start.index()..nodes.end.index() {
+            graph.add_edge(nodes.start, node(b), PLAIN).unwrap();
+        }
+        let stale = copied(&graph);
+        LowLevelMut::new(&mut graph).sync();
+        let synced = LowLevel::new(&graph).memory().as_bytes().to_vec();
+        assert_ne!(
+            stale.as_bytes(),
+            synced.as_slice(),
+            "sync writes the counts"
+        );
+        let mut opened = Graph::open(stale).unwrap();
+        let mut low = LowLevelMut::new(&mut opened);
+        low.recount();
+        low.sync();
+        assert_eq!(
+            LowLevel::new(&opened).memory().as_bytes(),
+            synced.as_slice(),
+            "the recount finds the counts the graph kept"
+        );
     }
-}
-
-/// A copy of `graph`'s memory as it is now, not written back first.
-fn copied(graph: &Graph) -> HeapMemory {
-    let bytes = LowLevel::new(graph).memory().as_bytes();
-    let mut memory = HeapMemory::new();
-    let pages = u64::try_from(bytes.len()).unwrap() / PAGE_SIZE;
-    memory.grow(pages).unwrap();
-    memory.write(0, bytes);
-    memory
-}
-
-#[test]
-fn syncing_writes_the_counts_and_a_recount_finds_them_again() {
-    let mut graph = Graph::new();
-    let nodes = graph.add_nodes(4).unwrap();
-    for b in nodes.start.index()..nodes.end.index() {
-        graph.add_edge(nodes.start, node(b), PLAIN).unwrap();
-    }
-    let stale = copied(&graph);
-    LowLevelMut::new(&mut graph).sync();
-    let synced = LowLevel::new(&graph).memory().as_bytes().to_vec();
-    assert_ne!(
-        stale.as_bytes(),
-        synced.as_slice(),
-        "sync writes the counts"
-    );
-    let mut opened = Graph::open(stale).unwrap();
-    let mut low = LowLevelMut::new(&mut opened);
-    low.recount();
-    low.sync();
-    assert_eq!(
-        LowLevel::new(&opened).memory().as_bytes(),
-        synced.as_slice(),
-        "the recount finds the counts the graph kept"
-    );
 }
