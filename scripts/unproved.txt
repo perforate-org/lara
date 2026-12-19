@@ -1,6 +1,8 @@
 crates/lara-graph/src/bucket/read/lend.rs: external: impl Drop for Lease<'_>
 crates/lara-graph/src/bucket/read/lend.rs: external_body: fn fold
 crates/lara-graph/src/bucket/read/lend.rs: unmarked: fn fmt
+crates/lara-graph/src/bucket/read/lend/edges.rs: external: fn walk
+crates/lara-graph/src/bucket/read/lend/edges.rs: external_body: fn fold_edges
 crates/lara-graph/src/bucket/read/room.rs: external_body: fn new
 crates/lara-graph/src/bucket/read/room.rs: external_body: fn put
 crates/lara-graph/src/bucket/read/room.rs: external_body: fn put_lists
@@ -61,6 +63,10 @@ crates/lara-graph/src/graph/valued.rs: unmarked: fn to_bytes
 crates/lara-graph/src/graph/valued.rs: unmarked: fn to_bytes
 crates/lara-graph/src/graph/valued.rs: unmarked: fn to_bytes
 crates/lara-graph/src/graph/valued.rs: unmarked: fn to_sortable_bytes
+crates/lara-graph/src/graph/valued/edges.rs: external: impl <'g, M: Memory, V> Edges<'g, M, V>
+crates/lara-graph/src/graph/valued/edges.rs: external: impl <M: Memory, V: Value> Iterator for Edges<'_, M, V>
+crates/lara-graph/src/graph/valued/edges.rs: external: struct Edges
+crates/lara-graph/src/graph/valued/edges.rs: unmarked: fn fmt
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_ascending
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_node_values
@@ -70,6 +76,7 @@ crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_valued
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_values
 crates/lara-graph/src/graph/valued/petgraph.rs: module: never read by Verus
 crates/lara-graph/src/graph/valued/properties.rs: external: fn node_indices
+crates/lara-graph/src/graph/valued/surface.rs: external: fn iter_edges
 crates/lara-graph/src/graph/valued/surface.rs: external_body: fn listed
 crates/lara-graph/src/graph/valued/surface.rs: unmarked: fn fmt
 crates/lara-graph/src/graph/valued/surface.rs: unmarked: fn from_edges

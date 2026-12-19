@@ -22,6 +22,8 @@ use core::iter::FusedIterator;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+pub(crate) mod edges;
+
 /// The targets not yet handed out of the run being read, when the memory did not lend them.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
@@ -56,6 +58,11 @@ impl Drop for Lease<'_> {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<'g> Lease<'g> {
     /// No buffer yet, of the room `room`.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.buffer@.len() == 0,
+            r.room == room,
+    ))]
     const fn of(room: &'g Buffer) -> Self {
         Self {
             buffer: Vec::new(),

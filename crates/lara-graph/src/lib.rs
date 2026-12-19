@@ -188,6 +188,7 @@ pub use error::GrowFailed;
 #[cfg(feature = "std")]
 pub use error::LoadError;
 pub use error::{BatchError, Error, OpenError};
+pub use graph::Edges;
 pub use graph::Graph;
 /// The edges of a label, for the proofs; callers reach them through [`low_level`].
 #[cfg(verus_keep_ghost)]

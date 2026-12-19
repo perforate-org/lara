@@ -87,7 +87,8 @@ Edges are named as petgraph names them: `add_edge(a, b, label)`, `contains_edge(
 `neighbors_directed(a, label, direction)`. `iter_neighbors(a, label, direction)` hands the same
 nodes out one at a time as it reads them, gathering nothing first: on a memory that lends its
 bytes, such as the heap, a run of targets is read where it lies, and `for_each`, `sum` and the
-like walk it as a slice. An operation that fails changes nothing. Besides the
+like walk it as a slice. `iter_edges(a, label, direction)` does the same with each edge's value,
+handing out what `edges_directed` collects. An operation that fails changes nothing. Besides the
 graph at the crate root, the `memory` module holds the memory types a graph runs on, and the
 `low_level` module holds the fast paths: closures over neighbours, batched reads and writes with
 values, edges and values as bytes, and deleting a large node in bounded steps.
@@ -246,7 +247,9 @@ unseen):
   `LowLevel::edge_degrees`, the `*_in_range_into` methods), are proved. Also outside: the lazy
   iterator of `node_indices`, the `fold` of `Graph::iter_neighbors`'s iterator (which hands out
   each run of bytes the memory lends as a slice and the rest through the proved `next`) and the
-  `Drop` that returns its read buffer, collecting the caller's iterator in `extend_with_edges` (the rest
+  `Drop` that returns its read buffer, and `Graph::iter_edges`'s iterator, which decodes each value
+  of the proved read of targets and value bytes beneath it (the `Value` trait's decoding has no
+  specification) and walks each lent run as `fold` does, collecting the caller's iterator in `extend_with_edges` (the rest
   of it is proved) and `from_edges`, the petgraph views, and `Debug` and `From` impls. Tests
   cover them.
 - Glue around the proved code: `Display`, `Error` and `From` impls, `Clone for Graph` (which
