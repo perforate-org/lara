@@ -157,7 +157,10 @@ the others.
   within that: a node's buckets hold at most a quarter as many edges as the bytes they take,
   besides five in each head. So on any memory, also one opened on trust that is not well formed,
   `delete_step` removes no more than that whatever its budget, and `remove_node` ends, with
-  `Error::Corrupt` once the bound is spent.
+  `Error::Corrupt` once the bound is spent;
+- a read of a hub steps to no more leaves than the memory has pages, and a well-formed hub,
+  each leaf a page of its own, never has more, so on a memory opened on trust a read ends
+  however its directories name their leaves.
 
 Kani (`just kani`) proves that decoding a bucket's head returns a result for every possible
 input. CI runs both on every pull request.

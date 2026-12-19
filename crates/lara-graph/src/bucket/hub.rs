@@ -120,8 +120,8 @@ use held::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use held::{
     hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_apart, lemma_hub_few,
-    lemma_hub_frame, lemma_hub_owned, lemma_hub_wide, lemma_leads_kept, lemma_spot_in,
-    lemma_spot_kept, pages_set, spot_edge,
+    lemma_hub_frame, lemma_hub_leaves_few, lemma_hub_owned, lemma_hub_wide, lemma_leads_kept,
+    lemma_spot_in, lemma_spot_kept, pages_set, spot_edge,
 };
 pub(super) use join::Joined;
 #[cfg(verus_keep_ghost)]
@@ -136,7 +136,7 @@ use model::*;
 pub(super) use model::{
     count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_fences,
     hub_leaves, hub_ok, hub_pages, hub_targets, leads_to, leaf_arrays, leaf_cap_of, leaf_edges,
-    leaf_ok, lemma_directory, lemma_extent_apart, lemma_flat_prefix, lemma_flat_push,
+    leaf_ok, lemma_directory, lemma_extent_apart, lemma_flat, lemma_flat_prefix, lemma_flat_push,
     lemma_hub_page_owns, lemma_leaf, lemma_leaf_arrays, lemma_leaf_word, lemma_root, lemma_tables,
     lemma_upper, level_of, root_base, roots, tables,
 };

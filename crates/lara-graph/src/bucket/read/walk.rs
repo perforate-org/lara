@@ -85,6 +85,42 @@ impl Cursor {
         assert(runs =~= hub_leaves(store, self.top()).map_values(|e: Entry| leaf_edges(store, e, w)));
     }
 
+    /// A cursor through a hub not yet past its last directory's last leaf has fuel left: a leaf
+    /// it has yet to step to is one of the hub's, which its fuel covers.
+    pub(super) proof fn lemma_left<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
+        requires
+            self.wf(store, node, width, buf),
+            self.bucket.head_of().tier is Hub,
+            !(self.leaf == self.leaves && self.root + 1 >= self.roots && self.upper + 1 >= self.uppers),
+        ensures
+            self.fuel > 0,
+    {
+        self.lemma_hub(store, node, width, buf);
+        if self.leaf < self.leaves {
+            self.lemma_entry(store, node, width, buf);
+        } else {
+            let (top, count, w) = (self.top(), self.hub_count(), width.size() as int);
+            let ts = tables(store, top);
+            let k = self.at(store);
+            let next = if self.root + 1 < self.roots {
+                Cursor { root: (self.root + 1) as u32, ..self }
+            } else {
+                let page = entry_in(store, top, self.upper + 1).leaf;
+                Cursor {
+                    upper: (self.upper + 1) as u32,
+                    page,
+                    roots: count_of(word_of(store, page as int)),
+                    root: 0,
+                    ..self
+                }
+            };
+            Self::lemma_moved(self, next, store, node, width, buf);
+            lemma_tables(store, top, count, w);
+            lemma_directory(store, top, count, w, k + 1);
+            lemma_flat(ts, k + 1, 0);
+        }
+    }
+
     /// A cursor has handed out no more edges than its bucket holds.
     pub(super) proof fn lemma_done_bounded<M: Memory>(self, store: &Store<M>, node: int, width: Width, buf: Seq<u8>)
         requires

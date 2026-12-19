@@ -442,3 +442,21 @@ fn open_refuses_a_node_table_or_page_it_never_made() {
         refused_as_corrupt(copy);
     }
 }
+
+/// A hub's cursor stops once its fuel is spent, before the hub's last leaf: what bounds a read
+/// of a memory opened on trust that names one leaf over and over.
+#[test]
+fn a_hub_read_stops_once_its_fuel_is_spent() {
+    let mut g = Graph::new();
+    let hub = g.add_node().unwrap();
+    for _ in 0..3000 {
+        let v = g.add_node().unwrap();
+        g.add_edge_inner(hub, label(0), v).unwrap();
+    }
+    let bucket = g
+        .bucket(hub, Key::new(label(0), Direction::Outgoing))
+        .unwrap();
+    let all = crate::bucket::read::leaves_read(bucket, &g.store, u64::MAX);
+    assert!(all > 2);
+    assert_eq!(crate::bucket::read::leaves_read(bucket, &g.store, 2), 2);
+}
