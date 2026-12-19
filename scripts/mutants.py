@@ -18,7 +18,9 @@ reach it; every other mutant is for the tests.
         same way every night, and night NIGHT takes the COUNT after night NIGHT - 1's, wrapping
         round: consecutive nights cover the whole share before any mutant comes again. A mutant the proofs accept changes nothing the specifications state,
         such as how compactly the store keeps what it holds: the tests then judge it, and a mutant
-        they pass too is missed, and the run fails.
+        they pass too is missed, and the run fails. It fails too on an exclusion of
+        .cargo/mutants.toml that names no mutant any longer, such as one pinned to a line the code
+        has since moved from: it would otherwise leave a mutant unexcluded and another unchecked.
 """
 
 import json
@@ -77,6 +79,17 @@ def verified_item(above):
         if "verus_verify" in line:
             return True
     return False
+
+
+def stale():
+    """The exclusions of `.cargo/mutants.toml` that match no mutant of the crate."""
+    listed = subprocess.run(
+        ["cargo", "mutants", "-p", CRATE, "--list", "--no-config"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout.splitlines()
+    patterns = tomllib.loads((ROOT / ".cargo" / "mutants.toml").read_text()).get("exclude_re", [])
+    return [pattern for pattern in patterns
+            if not any(re.search(pattern, name) for name in listed)]
 
 
 def share():
@@ -173,7 +186,10 @@ def check(count, night, part):
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"proved-{index}.json").write_text(json.dumps(outcomes, indent=1))
     print({outcome: len(names) for outcome, names in outcomes.items()})
-    return 1 if outcomes.get("missed") else 0
+    rotten = stale()
+    for pattern in rotten:
+        print(f"an exclusion that matches no mutant: {pattern}")
+    return 1 if outcomes.get("missed") or rotten else 0
 
 
 def judge():

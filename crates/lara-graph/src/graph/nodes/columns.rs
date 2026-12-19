@@ -246,6 +246,9 @@ impl<M: Memory> Graph<M> {
             r is Ok ==> final(self).column_width_of(column) == width,
             r is Err ==> final(self).column_width_of(column) == old(self).column_width_of(column),
             width == 0 || width > MAX_COLUMN_WIDTH ==> r == Err::<(), Error>(Error::WrongWidth),
+            0 < width <= MAX_COLUMN_WIDTH && old(self).column_width_of(column) == width ==> r is Ok,
+            0 < width <= MAX_COLUMN_WIDTH && old(self).column_width_of(column) != 0
+                && old(self).column_width_of(column) != width ==> r == Err::<(), Error>(Error::ColumnWidthConflict),
             forall|c: Column| c != column ==> #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
             final(self).column_kind_of(column) == if r is Ok && old(self).column_width_of(column) == 0 {
                 kind
