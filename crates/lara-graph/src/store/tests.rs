@@ -386,6 +386,36 @@ fn opening_refuses_what_is_not_a_store() {
 }
 
 #[test]
+fn opening_refuses_more_nodes_than_the_pages_made_can_hold() {
+    let mut store = Store::format(HeapMemory::new()).unwrap();
+    store.add_node().unwrap();
+    let minted = u64::from(store.pages_minted());
+    let mut memory = store.into_memory();
+    let mut word = [0; 8];
+    memory.read(field_at(field::NODE_ROOTS), &mut word);
+    let root = u64::from_le_bytes(word) * PAGE;
+    let mut id = [0; 4];
+    memory.read(root, &mut id);
+    let table = u64::from(u32::from_le_bytes(id)) * PAGE;
+    memory.read(table, &mut id);
+    // The table names the one node page again and again: as many node pages as pages made.
+    for k in 1..minted {
+        memory.write(table + 4 * k, &id);
+    }
+    memory.write(field_at(field::NODES), &(minted * PER_PAGE).to_le_bytes());
+    assert!(matches!(
+        Store::open(memory.clone()),
+        Err(OpenError::Corrupt)
+    ));
+    // One node page fewer is a count the pages made could hold, and the header passes.
+    memory.write(
+        field_at(field::NODES),
+        &((minted - 1) * PER_PAGE).to_le_bytes(),
+    );
+    assert!(Store::open(memory).is_ok());
+}
+
+#[test]
 fn classes_fit_the_smallest_extent_that_holds() {
     assert_eq!(Class::fitting(0).unwrap().bytes(), 16);
     assert_eq!(Class::fitting(16).unwrap().bytes(), 16);

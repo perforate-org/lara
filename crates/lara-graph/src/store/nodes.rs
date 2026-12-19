@@ -381,6 +381,130 @@ proof fn lemma_took_more(claims: Claims, before: Claims, start: Claims, list: Se
 }
 
 /// `spans` holds the token of each of `list`'s pages, by position.
+/// No page is listed twice in `list`.
+pub(crate) open spec fn distinct_pages(list: Seq<PageId>) -> bool {
+    forall|a: int, b: int| 0 <= a < b < list.len() ==> #[trigger] list[a].id() != #[trigger] list[b].id()
+}
+
+/// Token `t` is apart from each token `spans` holds under the keys below `n`, all of its
+/// authority and none empty.
+proof fn lemma_apart_all(tracked t: &mut Span, tracked spans: &Map<int, Span>, n: int)
+    requires
+        old(t).bytes().len() > 0,
+        forall|i: int| 0 <= i < n ==> {
+            &&& #[trigger] spans.contains_key(i)
+            &&& spans[i].id() == old(t).id()
+            &&& spans[i].bytes().len() > 0
+        },
+    ensures
+        final(t).same(*old(t)),
+        forall|i: int| 0 <= i < n ==> #[trigger] spans[i].end() <= final(t).start() || final(t).end() <= spans[i].start(),
+    decreases n,
+{
+    if n > 0 {
+        lemma_apart_all(t, spans, n - 1);
+        t.disjoint(spans.tracked_borrow(n - 1));
+    }
+}
+
+/// Makes the tokens `spans` holds under the keys below `n` apart from each other, as they are:
+/// each stays the same token.
+pub(crate) proof fn lemma_spans_apart(tracked spans: &mut Map<int, Span>, n: int, id: Loc)
+    requires
+        forall|i: int| 0 <= i < n ==> {
+            &&& #[trigger] old(spans).contains_key(i)
+            &&& old(spans)[i].id() == id
+            &&& old(spans)[i].bytes().len() > 0
+        },
+    ensures
+        final(spans).dom() == old(spans).dom(),
+        forall|i: int| 0 <= i < n ==> #[trigger] final(spans)[i].same(old(spans)[i]),
+        forall|i: int| old(spans).contains_key(i) && !(0 <= i < n) ==> #[trigger] final(spans)[i] == old(spans)[i],
+        forall|a: int, b: int| 0 <= a < b < n ==> #[trigger] final(spans)[a].end() <= #[trigger] final(spans)[b].start()
+            || final(spans)[b].end() <= final(spans)[a].start(),
+    decreases n,
+{
+    if n > 0 {
+        lemma_spans_apart(spans, n - 1, id);
+        let ghost mid = *spans;
+        assert forall|i: int| 0 <= i < n implies {
+            &&& #[trigger] mid.contains_key(i)
+            &&& mid[i].id() == id
+            &&& mid[i].bytes().len() > 0
+        } by {
+            assert(old(spans).contains_key(i));
+            if i < n - 1 {
+                assert(mid[i].same(old(spans)[i]));
+            }
+        }
+        assert(mid.contains_key(n - 1) && mid[n - 1].id() == id && mid[n - 1].bytes().len() > 0);
+        let tracked mut t = spans.tracked_remove(n - 1);
+        assert(t == mid[n - 1]);
+        assert forall|i: int| 0 <= i < n - 1 implies {
+            &&& #[trigger] spans.contains_key(i)
+            &&& spans[i].id() == t.id()
+            &&& spans[i].bytes().len() > 0
+        } by {
+            assert(mid.contains_key(i));
+            assert(mid[i].id() == id && mid[i].bytes().len() > 0);
+            assert(spans[i] == mid[i]);
+        }
+        lemma_apart_all(&mut t, spans, n - 1);
+        spans.tracked_insert(n - 1, t);
+        assert(spans.dom() =~= old(spans).dom());
+        assert forall|a: int, b: int| 0 <= a < b < n implies #[trigger] spans[a].end() <= #[trigger] spans[b].start()
+            || spans[b].end() <= spans[a].start() by {
+            if b < n - 1 {
+                assert(spans[a] == mid[a] && spans[b] == mid[b]);
+            } else {
+                assert(spans[a] == mid[a]);
+            }
+        }
+    }
+}
+
+/// Makes the tokens of `list`'s pages, which `spans` holds, apart from each other, as they are,
+/// and so `list` names each page once.
+pub(crate) proof fn lemma_pages_apart(tracked spans: &mut Map<int, Span>, list: Seq<PageId>, id: Loc)
+    requires
+        held(*old(spans), list, id),
+    ensures
+        held(*final(spans), list, id),
+        distinct_pages(list),
+        forall|j: int| 0 <= j < list.len() ==> #[trigger] final(spans)[j].bytes() == old(spans)[j].bytes(),
+{
+    let ghost before = *spans;
+    lemma_spans_apart(spans, list.len() as int, id);
+    assert forall|j: int| 0 <= j < list.len() implies {
+        &&& #[trigger] spans.contains_key(j)
+        &&& spans[j].id() == id
+        &&& spans[j].start() == list[j].id() * PAGE
+        &&& spans[j].bytes().len() == PAGE
+    } by {
+        assert(before.contains_key(j));
+        assert(spans[j].same(before[j]));
+    }
+    lemma_distinct_pages(*spans, list, id);
+    assert forall|j: int| 0 <= j < list.len() implies #[trigger] spans[j].bytes() == before[j].bytes() by {
+        assert(spans[j].same(before[j]));
+    }
+}
+
+/// Pages whose tokens `spans` holds, apart from each other, are listed in `list` once each.
+pub(crate) proof fn lemma_distinct_pages(spans: Map<int, Span>, list: Seq<PageId>, id: Loc)
+    requires
+        held(spans, list, id),
+        forall|a: int, b: int| 0 <= a < b < list.len() ==> #[trigger] spans[a].end() <= #[trigger] spans[b].start()
+            || spans[b].end() <= spans[a].start(),
+    ensures
+        distinct_pages(list),
+{
+    assert forall|a: int, b: int| 0 <= a < b < list.len() implies #[trigger] list[a].id() != #[trigger] list[b].id() by {
+        assert(spans.contains_key(a) && spans.contains_key(b));
+        assert(spans[a].end() <= spans[b].start() || spans[b].end() <= spans[a].start());
+    }
+}
+
 pub(crate) open spec fn held(spans: Map<int, Span>, list: Seq<PageId>, id: Loc) -> bool {
     forall|j: int| 0 <= j < list.len() ==> {
         &&& #[trigger] spans.contains_key(j)
@@ -516,6 +640,7 @@ impl Nodes {
         &&& held(self.root_spans@, roots, header.id())
         &&& held(self.table_spans@, tables, header.id())
         &&& held(self.page_spans@, pages, header.id())
+        &&& distinct_pages(pages)
         &&& lists(self.root_spans@, ROOT_FANOUT as int, tables)
         &&& lists(self.table_spans@, FANOUT as int, pages)
         &&& forall|i: int| self.count <= i < pages.len() * PER_PAGE ==> #[trigger] self.record_bytes(i) == blank()
@@ -1093,6 +1218,7 @@ impl Nodes {
             assert forall|i: int| self.count <= i < self.pages@.len() * PER_PAGE implies #[trigger] self.record_bytes(i) == blank() by {
                 assert(old(self).record_bytes(i) == blank());
             }
+            assert(distinct_pages(old(self).pages@));
         }
     }
 
@@ -1132,11 +1258,13 @@ impl Nodes {
     ) {
         #[cfg_attr(verus_keep_ghost, verus_spec(with => Tracked(span)))]
         let page = pages.take_zeroed(bytes, header);
+        let j = self.pages.len();
         #[cfg(verus_keep_ghost)]
         proof_decl! {
+            let tracked mut span = span;
+            lemma_apart_all(&mut span, self.page_spans.borrow(), j as int);
             let ghost zeroed = span;
         }
-        let j = self.pages.len();
         let t = j / FANOUT as usize;
         let k = j % FANOUT as usize;
         let table = self.tables[t];
@@ -1201,6 +1329,19 @@ impl Nodes {
                     requires self.count == j * 128, self.count <= i < (j + 1) * 128;
                 assert(self.page_spans@[j as int] == zeroed);
                 assert(self.record_bytes(i) =~= blank());
+            }
+            assert forall|a: int, b: int| 0 <= a < b < pages_now.len()
+                implies #[trigger] pages_now[a].id() != #[trigger] pages_now[b].id() by {
+                if b == j {
+                    assert(pages_now[a] == old(self).pages@[a]);
+                    assert(held(old(self).page_spans@, old(self).pages@, old(header).id()));
+                    assert(old(self).page_spans@.contains_key(a));
+                    assert(old(self).page_spans@[a].start() == pages_now[a].id() * PAGE);
+                    assert(old(self).page_spans@[a].end() <= zeroed.start() || zeroed.end() <= old(self).page_spans@[a].start());
+                    assert(self.page_spans@[j as int] == zeroed);
+                } else {
+                    assert(pages_now[a] == old(self).pages@[a] && pages_now[b] == old(self).pages@[b]);
+                }
             }
             assert(header.value(field::NODES as int) == self.count);
             assert(self.count <= pages_now.len() * PER_PAGE <= self.count + PER_PAGE);

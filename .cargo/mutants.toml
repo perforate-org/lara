@@ -19,6 +19,9 @@ exclude_re = [
     "petgraph\\.rs:.*replace Visited::with_room -> Self with Default::default\\(\\)",
     "petgraph\\.rs:.*replace / with \\* in place$",
     "petgraph\\.rs:.*replace % with \\+ in place$",
+    # A header naming more nodes than `MAX_NODES` is refused, but the tests build with a root
+    # fan-out of 2, so that the root pages alone refuse every count well below it.
+    "store/open\\.rs:430:14: replace > with (==|>=) in roots_ok$",
     # Choices of speed the specifications leave free, with nothing to see but the time taken:
     # a bucket that cannot shrink is looked at and left as it is, and a splice reads a list into
     # a larger buffer than it needs, or takes the general path for one it could read whole.

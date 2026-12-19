@@ -927,7 +927,21 @@ pub(crate) fn neighbors<M: Memory>(
         append_spot(store, spot, buffer, out);
         return;
     }
-    out.reserve(index(bucket.count()));
+    // Room for the edges the head counts, but no more than the memory could hold at four bytes
+    // each: in a memory opened on trust that is not well formed the count can be any.
+    let count = bucket.count();
+    let most = store.backed_len() / 4;
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "below `count`, a u32; Verus has no `u32::try_from(u64)`"
+    )]
+    let room = if u64::from(count) <= most {
+        count
+    } else {
+        most as u32
+    };
+    out.reserve(index(room));
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(width));
     let mut cursor = Cursor::new(*bucket, store, buffer);

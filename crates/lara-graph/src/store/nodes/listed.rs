@@ -58,6 +58,36 @@ pub(crate) open spec fn readable(contents: Seq<u8>) -> bool {
         ==> made(#[trigger] field_at(contents, field::NODE_ROOTS + r) as int, minted)
     &&& forall|t: int| 0 <= t < table_pages_of(nodes) ==> made(#[trigger] table_at(contents, t), minted)
     &&& forall|j: int| 0 <= j < node_pages_of(nodes) ==> made(#[trigger] node_page_at(contents, j), minted)
+    &&& node_pages_of(nodes) < minted
+}
+
+/// Pages listed once each, all made of `minted`, are fewer than `minted`.
+pub(crate) proof fn lemma_few_pages(list: Seq<PageId>, minted: int)
+    requires
+        distinct_pages(list),
+        1 <= minted,
+        forall|j: int| 0 <= j < list.len() ==> made(#[trigger] list[j].id() as int, minted),
+    ensures
+        list.len() < minted,
+{
+    let ids = list.map_values(|p: PageId| p.id() as int);
+    assert(ids.no_duplicates()) by {
+        assert forall|a: int, b: int| 0 <= a < ids.len() && 0 <= b < ids.len() && a != b
+            implies ids[a] != ids[b] by {
+            if a < b {
+                assert(list[a].id() != list[b].id());
+            } else {
+                assert(list[b].id() != list[a].id());
+            }
+        }
+    }
+    ids.unique_seq_to_set();
+    vstd::set_lib::lemma_int_range(1, minted);
+    assert forall|x: int| ids.to_set().contains(x) implies vstd::set_lib::set_int_range(1, minted).contains(x) by {
+        let j = choose|j: int| 0 <= j < ids.len() && ids[j] == x;
+        assert(made(list[j].id() as int, minted));
+    }
+    vstd::set_lib::lemma_len_subset(ids.to_set(), vstd::set_lib::set_int_range(1, minted));
 }
 
 /// Rounding up keeps order: what `n` items need of units of `d` is at most `m` once `n` fit in
@@ -266,6 +296,7 @@ impl Nodes {
             bytes.wf(),
             bytes.id() == header.id(),
             forall|f: int| 0 <= f < FIELDS ==> #[trigger] header.value(f) == field_at(bytes.contents(), f),
+            1 <= header.value(field::MINTED as int),
         ensures
             still(*old(head), *final(head), *old(pages), *final(pages), header, bytes),
             readable(bytes.contents()),
@@ -295,6 +326,8 @@ impl Nodes {
         assert forall|j: int| 0 <= j < node_pages_of(count) implies made(#[trigger] node_page_at(contents, j), minted) by {
             assert(made(ps[j].id() as int, minted));
         }
+        assert(distinct_pages(ps));
+        lemma_few_pages(ps, minted);
     }
 }
 
