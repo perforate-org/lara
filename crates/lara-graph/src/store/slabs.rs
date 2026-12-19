@@ -1637,6 +1637,21 @@ impl Slabs {
                 let ghost linked = *self;
             }
             let base = page.offset();
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(*header), Ghost(bytes.backed()));
+            let minted = pages.mints(base);
+            // A page taken is minted, but in a memory opened on trust that is not well formed
+            // the free list can name one past them, and counting it would track every page up
+            // to it.
+            if !minted {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let tracked t = self.carved.borrow().tracked_borrow(c as int);
+                    pages.lemma_minted(header, bytes, t);
+                    assert(false);
+                }
+                return;
+            }
             let fronting = self.counts.front(base, class.0);
             if let Fronting::Displaced(other) = fronting {
                 self.uncount(other);
@@ -1767,7 +1782,10 @@ impl Slabs {
             // by a token of its own: one handed in from there is left alone. Nor from a page not
             // minted, where only a memory opened on trust that is not well formed points: counting
             // it would track every page up to it.
-            if offset < PAGE || !pages.mints(offset) {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(*header), Ghost(bytes.backed()));
+            let minted = pages.mints(offset);
+            if offset < PAGE || !minted {
                 return;
             }
             #[cfg(verus_keep_ghost)]
