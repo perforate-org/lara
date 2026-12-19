@@ -337,8 +337,14 @@ impl<M: Memory> Graph<M> {
                 reveal(Graph::finds);
                 assert(self.finds((v, Key::of(key.label_of(), key.direction_of()), others@.last())));
             }
-            let Some(still) = self.remove_listed(v, (key.label(), key.direction()), &others, left)
-            else {
+            // A bucket that counts edges yet lists no targets is damaged: nothing would be removed
+            // and the step would ask again for ever.
+            let removed = if others.is_empty() {
+                None
+            } else {
+                self.remove_listed(v, (key.label(), key.direction()), &others, left)
+            };
+            let Some(still) = removed else {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_keeps_columns(old(self));
