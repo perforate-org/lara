@@ -1846,4 +1846,4 @@ pub use valued::low_level;
 pub use valued::petgraph;
 #[cfg(verus_keep_ghost)]
 pub use valued::within;
-pub use valued::{EdgeLabel, Property, Value};
+pub use valued::{EdgeLabel, Edges, Property, Value};

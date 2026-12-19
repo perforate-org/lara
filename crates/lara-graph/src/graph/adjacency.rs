@@ -13,6 +13,7 @@ use crate::bucket::read::ascend::{
     lemma_handed_all, lemma_within, rising_from, rising_within, under,
 };
 use crate::bucket::read::lend::Adjacent;
+use crate::bucket::read::lend::edges::Edges;
 use crate::bucket::read::sink::{Calls, Sink, Stops, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{_VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_inline};
@@ -1152,5 +1153,69 @@ impl<M: Memory> Graph<M> {
                 Adjacent::none(at.0, at.1)
             }
         }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> Graph<M> {
+    /// The numbers of the nodes at the other end of `node`'s edges of `label` in `direction`,
+    /// each with its edge's value, in storage order, handed out as they are read.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r.left() == self.adjacent(node, label, direction),
+    ))]
+    pub(crate) fn lend_edges(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+    ) -> Edges<'_, M> {
+        let width = self.labels.width(label).len();
+        let key = Key::new(label, direction);
+        let at = (&self.store, &self.buffer);
+        let found = match self.look(node, key, Need::Bucket) {
+            Look::Inline(bytes, size, count) => {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost (heads, n, key) = (self.heads@, node.number() as int, Key::of(label, direction));
+                    self.lemma_bucket_of(n, key);
+                    let ghost b = bucket_at(&self.store, heads, n, key_at(heads, n, key));
+                    let ghost model = width_at(&self.labels, heads, n, key_at(heads, n, key));
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(n), Ghost(model), Ghost(b));
+                let r = Edges::head(at, bytes, (size, count), width);
+                return r;
+            }
+            // A look for the bucket finds no array's head alone.
+            Look::Array(..) => None,
+            Look::Found(found) => found,
+        };
+        if let Some(bucket) = found {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost n = node.number() as int;
+                let ghost key = Key::of(label, direction);
+                let ghost model = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
+                self.lemma_bucket_of(n, key);
+                bucket.lemma_ok(&self.store, n, model);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(model));
+            Edges::bucket(at, bucket, width)
+        } else {
+            Edges::none(at.0, at.1)
+        }
+    }
+
+    /// No edges, read through this graph's room.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r.left().len() == 0,
+    ))]
+    pub(crate) fn lend_edges_none(&self) -> Edges<'_, M> {
+        Edges::none(&self.store, &self.buffer)
     }
 }

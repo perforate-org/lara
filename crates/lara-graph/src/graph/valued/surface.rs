@@ -6,6 +6,7 @@
 //! label's width and kind are its values' type's, registered at the first value written under it,
 //! so a value of the wrong width, or of another kind as wide, cannot be written through it.
 
+use super::edges::Edges;
 #[cfg(verus_keep_ghost)]
 use super::low_level::added;
 use super::{Decoded, EdgeLabel, Form, Value, width_of};
@@ -815,6 +816,24 @@ impl<M: Memory> Graph<M> {
             self.visit_values_into(a, label.label(), direction, &mut found);
         }
         found.into_iter()
+    }
+
+    /// The nodes at the other end of `a`'s edges of `label` in `direction`, each with its
+    /// edge's value, as [`Self::edges_directed`] gives them, handed out one at a time as they
+    /// are read: nothing is gathered first, and bytes the memory lends ([`Memory::slice`]) are
+    /// read where they lie.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub fn iter_edges<V: Value>(
+        &self,
+        a: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Edges<'_, M, V> {
+        if self.keeps(label) {
+            Edges::new(self.lend_edges(a, label.label(), direction))
+        } else {
+            Edges::new(self.lend_edges_none())
+        }
     }
 
     /// Declares that `label`'s edges carry values of type `V`, as the first value written

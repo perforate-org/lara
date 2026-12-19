@@ -514,6 +514,30 @@ fn check_adjacent<M: Memory>(
     assert_eq!(rest, gathered.get(1..).unwrap_or_default());
 }
 
+/// Checks that `graph.iter_edges` hands out what `edges_directed` gathers, in the same order,
+/// one at a time, walked whole, and walked after a first step.
+fn check_iter_edges<M: Memory>(
+    graph: &Graph<M>,
+    (v, label, direction): (NodeId, EdgeLabel<u32>, Direction),
+) {
+    let gathered: Vec<(NodeId, u32)> = graph.edges_directed(v, label, direction).collect();
+    let one_by_one: Vec<(NodeId, u32)> = graph.iter_edges(v, label, direction).collect();
+    assert_eq!(one_by_one, gathered);
+    let mut walked = Vec::new();
+    graph
+        .iter_edges(v, label, direction)
+        .for_each(|e| walked.push(e));
+    assert_eq!(walked, gathered);
+    let mut edges = graph.iter_edges(v, label, direction);
+    let first = edges.next();
+    let rest = edges.fold(Vec::new(), |mut rest, e| {
+        rest.push(e);
+        rest
+    });
+    assert_eq!(first, gathered.first().copied());
+    assert_eq!(rest, gathered.get(1..).unwrap_or_default());
+}
+
 /// Checks node `ends.0`'s neighbors, degrees and edge labels, and those it shares with `ends.1`.
 fn check_adjacency<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) {
     let (at, other) = ends;
@@ -606,6 +630,7 @@ fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) 
             graph.edge_value(v, w, typed).ok().flatten(),
             model.valued.get(&(label, at, other)).copied()
         );
+        check_iter_edges(graph, (v, typed, Direction::Outgoing));
         let mut got: Vec<(NodeId, u32)> = graph
             .edges_directed(v, typed, Direction::Outgoing)
             .collect();
@@ -630,6 +655,7 @@ fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) 
         let had = model.undirected_valued.get(&(label, low, high)).copied();
         assert_eq!(graph.undirected_edge_value(v, w, typed).ok().flatten(), had);
         assert_eq!(graph.undirected_edge_value(w, v, typed).ok().flatten(), had);
+        check_iter_edges(graph, (v, typed, Direction::Undirected));
         let mut got: Vec<(NodeId, u32)> = graph
             .edges_directed(v, typed, Direction::Undirected)
             .collect();

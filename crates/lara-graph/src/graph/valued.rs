@@ -637,6 +637,8 @@ impl<V> Property<V> {
     }
 }
 
+mod edges;
+pub use edges::Edges;
 pub mod low_level;
 #[cfg(feature = "petgraph")]
 pub mod petgraph;

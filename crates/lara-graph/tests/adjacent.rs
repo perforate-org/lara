@@ -1,5 +1,5 @@
-//! [`Graph::adjacent`] hands out a node's neighbors as [`Graph::neighbors_directed`] gathers
-//! them, in the same order, through every shape a bucket takes as it grows (in the head, an
+//! [`Graph::iter_neighbors`] and [`Graph::iter_edges`] hand out a node's neighbors and edges as
+//! [`Graph::neighbors_directed`] and [`Graph::edges_directed`] gather them, in the same order, through every shape a bucket takes as it grows (in the head, an
 //! array, a hub of leaves, a hub whose recent edges follow its sorted ones) and from a memory
 //! that lends its bytes and one that only copies them out.
 #![expect(
@@ -11,6 +11,7 @@ use lara_graph::memory::{GrowFailed, HeapMemory, Memory};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
+const WEIGHS: EdgeLabel<u64> = EdgeLabel::new(1);
 
 /// A memory on the heap that lends nothing, so that every read copies.
 #[derive(Default)]
@@ -58,6 +59,14 @@ fn check<M: Memory>(graph: &Graph<M>, v: NodeId) {
             .map(|n| u64::try_from(n.index()).unwrap())
             .sum();
         assert_eq!(sum, expected);
+        let gathered: Vec<(NodeId, u64)> = graph.edges_directed(v, WEIGHS, direction).collect();
+        let one_by_one: Vec<(NodeId, u64)> = graph.iter_edges(v, WEIGHS, direction).collect();
+        assert_eq!(one_by_one, gathered);
+        let mut walked = Vec::new();
+        graph
+            .iter_edges(v, WEIGHS, direction)
+            .for_each(|e| walked.push(e));
+        assert_eq!(walked, gathered);
     }
 }
 
@@ -72,6 +81,9 @@ fn grow<M: Memory>(mut graph: Graph<M>, most: u32) {
         while added < size {
             let b = NodeId::new(1 + (added * 7919) % most);
             graph.add_edge(hub, b, FOLLOWS).unwrap();
+            graph
+                .add_edge_with_value(hub, b, WEIGHS, u64::from(added) * 3 + 1)
+                .unwrap();
             added += 1;
         }
         check(&graph, hub);
