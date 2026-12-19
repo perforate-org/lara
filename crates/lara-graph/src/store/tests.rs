@@ -241,6 +241,19 @@ fn a_page_goes_back_the_moment_its_last_extent_is_freed() {
     assert_eq!(store.take(Class::fitting(PAGE).unwrap()) / PAGE, a / PAGE);
 }
 
+/// An extent named past the pages minted, which only a memory opened on trust that is not well
+/// formed hands back, is left alone: neither listed to be taken again nor counted.
+#[test]
+fn an_extent_past_the_pages_minted_is_left_alone() {
+    let mut store = Store::format(HeapMemory::new()).unwrap();
+    let class = Class::fitting(48).unwrap();
+    let past = 1 << 40;
+    store.give(class, past);
+    let taken = store.take(class);
+    assert_ne!(taken, past);
+    assert!(taken < store.backed_len());
+}
+
 #[test]
 fn pages_a_class_frees_whole_serve_other_classes() {
     frees_whole_pages(16, trusted);

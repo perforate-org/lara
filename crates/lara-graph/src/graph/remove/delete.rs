@@ -22,7 +22,6 @@ use crate::node::{NodeState, Progress};
 use crate::record::{MARK, Record};
 #[cfg(verus_keep_ghost)]
 use crate::record::{places, same_front};
-use crate::store::BACKED_MOST;
 use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
@@ -750,7 +749,9 @@ impl<M: Memory> Graph<M> {
             lemma_stake_most(&self.store, &self.labels, self.heads@, n);
         }
         match NodeState::of(record.mark()) {
-            NodeState::Deleting => Ok(BACKED_MOST / 2 + u64::from(record.len()) * 10 + 1),
+            NodeState::Deleting => {
+                Ok(self.store.backed_len() / 2 + u64::from(record.len()) * 10 + 1)
+            }
             NodeState::Live | NodeState::Deleted => Err(Error::NotDeleting),
         }
     }

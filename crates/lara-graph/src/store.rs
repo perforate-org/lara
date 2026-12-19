@@ -59,9 +59,6 @@ use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 #[cfg(verus_keep_ghost)]
 pub(crate) use open::{graph_ok, label_page};
 
-/// Bytes past which no store's memory reaches: [`MAX_PAGES`] pages of [`PAGE`] bytes.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-pub(crate) const BACKED_MOST: u64 = MAX_PAGES * PAGE;
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::Span;
 #[cfg(verus_keep_ghost)]
@@ -457,17 +454,15 @@ impl<M: Memory> Store<M> {
         self.bytes.backed()
     }
 
-    /// The graph owns no byte past the end of its memory, which is at most [`BACKED_MOST`].
+    /// The graph owns no byte past the end of its memory.
     pub(crate) proof fn lemma_owned_backed(tracked &self)
         requires
             self.wf(),
         ensures
             forall|a: nat| #[trigger] self.owned().dom().contains(a) ==> a < self.backed(),
-            self.backed() <= BACKED_MOST,
     {
         self.bytes.lemma_agrees(self.graph.borrow());
         self.bytes.lemma_contents();
-        self.pages.lemma_backed(&self.header, &self.bytes);
     }
 
     /// Bytes the graph owns have addresses that fit a `u64`.
@@ -1605,6 +1600,20 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.graph.borrow()));
         self.bytes.read_in(offset, buf);
+    }
+
+    /// How many bytes the store's memory holds, as its allocator keeps it: asking the memory
+    /// can cost a hundred instructions.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+        ensures
+            r as nat == self.backed(),
+    ))]
+    pub(crate) fn backed_len(&self) -> u64 {
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(self.header), Ghost(self.bytes.backed()));
+        self.pages.backed_bytes()
     }
 
     /// The `len` bytes at `offset`, which the graph owns, where they lie, if the memory lends
