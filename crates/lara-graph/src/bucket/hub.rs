@@ -120,8 +120,8 @@ use held::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use held::{
     hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_apart, lemma_hub_few,
-    lemma_hub_frame, lemma_hub_leaves_few, lemma_hub_owned, lemma_hub_wide, lemma_leads_kept,
-    lemma_spot_in, lemma_spot_kept, pages_set, spot_edge,
+    lemma_hub_frame, lemma_hub_owned, lemma_hub_wide, lemma_leads_kept, lemma_spot_in,
+    lemma_spot_kept, pages_set, spot_edge,
 };
 pub(super) use join::Joined;
 #[cfg(verus_keep_ghost)]
@@ -300,6 +300,30 @@ pub(in crate::bucket) open spec fn landed<M: Memory>(store: &Store<M>, top: int,
 }
 
 } // verus!
+
+/// How many leaves a walk through the hub under `top` may step to: as many as the memory has
+/// pages, which a well-formed hub's leaves never outnumber. A memory opened on trust that is not
+/// well formed could name one leaf over and over; a walk that has stepped this far stops.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(width): Ghost<int>
+    requires
+        store.wf(),
+        hub_ok(store, top, count, width),
+    ensures
+        hub_leaves(store, top).len() <= r,
+))]
+pub(in crate::bucket) fn leaves_most<M: Memory>(store: &Store<M>) -> u64 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        store.lemma_owned_backed();
+        lemma_leaves_few(store, top, count, width);
+        let len = hub_leaves(store, top).len();
+        assert(len <= store.backed() / (PAGE as nat)) by (nonlinear_arith)
+            requires len * PAGE <= store.backed();
+    }
+    store.backed_len() / PAGE
+}
 
 /// Where `target` belongs in the hub under `top`, found from the top down by the fences: the
 /// leaf a read from `target` on begins in, whatever came before it left unread.
@@ -721,7 +745,11 @@ pub(super) fn find<M: Memory>(
     proof_decl! {
         let ghost t = top as int;
         let ghost k = path_pos(store, t, path);
+        lemma_path(store, t, count, width, path);
     }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(t), Ghost(count), Ghost(width));
+    let mut fuel = leaves_most(store);
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
@@ -729,6 +757,7 @@ pub(super) fn find<M: Memory>(
             want.wide(width),
             t == top,
             path_ok(store, t, path),
+            path_pos(store, t, path) < fuel,
             leaf_for(hub_fences(store, t), target, k),
             path_pos(store, t, path) <= k,
             forall|j: int| path_pos(store, t, path) < j <= k ==> {
@@ -737,7 +766,7 @@ pub(super) fn find<M: Memory>(
             },
         decreases path_pos(store, t, path),
     ))]
-    loop {
+    while fuel > 0 {
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_path(store, t, count, width, path);
@@ -800,8 +829,14 @@ pub(super) fn find<M: Memory>(
             }
             return None;
         };
+        fuel -= 1;
         path = earlier;
     }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_path(store, t, count, width, path);
+    }
+    None
 }
 
 /// The index of an edge to `target` in the leaf of `entry`, if there is one.

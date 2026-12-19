@@ -270,6 +270,33 @@ fn heads_of_a_list_of_two_move_into_the_record() {
     check(&g, &model);
 }
 
+/// A range read of a hub with roots begins in the leaf its lower bound belongs in also when the
+/// bound is the last target of its leaf and the next leaf begins at the next node.
+#[test]
+fn a_range_read_from_the_last_target_of_a_leaf_finds_it() {
+    const EDGES: u32 = 300_000;
+    let mut g = Graph::new();
+    let hub = g.add_node().unwrap();
+    g.add_nodes(EDGES).unwrap();
+    let liked = EdgeLabel::new(1);
+    for i in 1..=EDGES {
+        g.add_edge(hub, node(i), liked).unwrap();
+    }
+    for from in 1..EDGES {
+        let got = g.neighbors_in_range(hub, liked, Direction::Outgoing, node(from)..node(from + 2));
+        let want: Vec<NodeId> = (from..(from + 2).min(EDGES + 1)).map(node).collect();
+        assert_eq!(got, want, "from {from}");
+    }
+    // Edges to one target that fill leaves of their own: a read from that target begins in the
+    // first leaf holding one, before the leaves whose fences are the target itself.
+    let many = EDGES / 2;
+    for _ in 0..4000 {
+        g.add_edge(hub, node(many), liked).unwrap();
+    }
+    let got = g.neighbors_in_range(hub, liked, Direction::Outgoing, node(many)..node(many + 1));
+    assert_eq!(got.len(), 4001);
+}
+
 /// A range read of a hub with roots over its directories begins in the leaf its lower bound
 /// belongs in, whichever directory and root that leaf is under: it finds the same edges as the
 /// whole read, cut to the range.

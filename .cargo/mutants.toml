@@ -65,6 +65,12 @@ exclude_re = [
     # no whole number of 64 KiB memory pages reaches, are past what a memory holds.
     "bucket/array\\.rs:.*replace < with <= in cap$",
     "remove/delete\\.rs:.*replace < with <= in capped$",
+    # Fuel that only a memory opened on trust and not well formed spends (the proofs show a
+    # well-formed one never runs out): more of it, or fuel a step does not spend, ends the same
+    # on any well-formed graph. `fuzz/regressions/open` holds the inputs it stops.
+    "bucket/hub\\.rs:.*replace / with \\* in leaves_most$",
+    "bucket/hub\\.rs:.*replace > with >= in find$",
+    "bucket/hub\\.rs:.*replace -= with (\\+=|/=) in find$",
     "bucket/hub/check/leaves\\.rs:(112):.*replace > with >= in leaf_checked$",
     "bucket/hub/fill\\.rs:.*replace < with <= in Bucket::fill_hub$",
     "bucket/hub/fill\\.rs:(302):.*replace < with <= in append_run$",
@@ -111,12 +117,12 @@ exclude_re = [
     "store/header\\.rs:.*replace \\| with \\^$",
     "store/nodes\\.rs:.*replace < with <= in Nodes::add_run$",
     "store/open\\.rs:(692|743):.*replace < with <= in check_root$",
-    "store/pages\\.rs:(1130:53|1130:78): replace > with >= in Pages::check$",
+    "store/pages\\.rs:(1152:53|1152:78): replace > with >= in Pages::check$",
     "store/pages\\.rs:.*replace > with >= in Pages::ensure$",
     "store/slabs/fronts\\.rs:.*replace > with >= in Fronts::check_class$",
     "store\\.rs:.*replace < with <= in Store<M>::open$",
     "store\\.rs:.*replace < with == in Store<M>::open$",
-    "store\\.rs:(1706):.*replace > with >= in Store<M>::add_nodes$",
+    "store\\.rs:(1737):.*replace > with >= in Store<M>::add_nodes$",
     "store\\.rs:.*replace > with >= in Store<M>::format$",
     "store\\.rs:.*replace \\* with / in Store<M>::format$",
     "store\\.rs:.*replace \\* with \\+ in Store<M>::format$",
@@ -300,10 +306,10 @@ exclude_re = [
     "record/tree\\.rs:993:.*replace \\+ with \\* in split_put$",
     "record/unmake/tree\\.rs:.*replace < with <= in Record::untree$",
     "record/unmake\\.rs:.*delete match arm 0 \\| 1 in Record::unmake$",
-    "store/pages\\.rs:(1080):.*replace / with \\* in Pages::reopen$",
+    "store/pages\\.rs:(1102):.*replace / with \\* in Pages::reopen$",
     "store/slabs/walk\\.rs:.*replace % with \\+ in Slabs::mark$",
-    "store\\.rs:(1720):.*replace \\- with / in Store<M>::add_nodes$",
-    "store\\.rs:(1720):.*replace \\- with \\+ in Store<M>::add_nodes$",
+    "store\\.rs:(1751):.*replace \\- with / in Store<M>::add_nodes$",
+    "store\\.rs:(1751):.*replace \\- with \\+ in Store<M>::add_nodes$",
     "bucket/seat\\.rs:274:25: replace \\- with \\+ in seat_of$",
-    "store/slabs/walk\\.rs:468:93: replace % with / in Slabs::mark$",
+    "store/slabs/walk\\.rs:481:93: replace % with / in Slabs::mark$",
 ]
