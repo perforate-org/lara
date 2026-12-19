@@ -621,43 +621,38 @@ pub(in crate::bucket) proof fn lemma_whole_pages(pages: Seq<int>)
 }
 
 /// A right hub has no more leaves than its memory has pages: each leaf is a page of its own.
-pub(in crate::bucket) proof fn lemma_hub_leaves_few<M: Memory>(store: &Store<M>, head: Head, width: int)
+pub(super) proof fn lemma_leaves_few<M: Memory>(store: &Store<M>, top: int, count: int, width: int)
     requires
-        hub_held(store, head, width),
+        hub_ok(store, top, count, width),
         forall|a: nat| #[trigger] store.owned().dom().contains(a) ==> a < store.backed(),
     ensures
-        head.tier matches Tier::Hub { directory, .. }
-            && hub_leaves(store, directory as int).len() * PAGE <= store.backed(),
+        hub_leaves(store, top).len() * PAGE <= store.backed(),
 {
     broadcast use vstd::set_lib::range_set_properties;
-    if let Tier::Hub { count, directory } = head.tier {
-        let top = directory as int;
-        let pages = hub_pages(store, top);
-        let leaves = hub_leaves(store, top);
-        let ls = leaves.map_values(|e: Entry| e.leaf as int);
-        let skip = heads(store, top).len() + dirs(store, top).len();
-        assert(pages == heads(store, top) + dirs(store, top) + ls);
-        assert forall|i: int| 0 <= i < ls.len() implies #[trigger] ls[i] == pages[skip + i] by {}
-        assert forall|i: int| 0 <= i < ls.len() implies 0 <= #[trigger] ls[i] && ls[i] % PAGE as int == 0 by {
-            assert(leaf_ok(store, leaves[i], width));
-        }
-        assert forall|i: int, j: int| 0 <= i < j < ls.len() implies #[trigger] ls[i] != #[trigger] ls[j] by {
-            assert(pages[skip + i] != pages[skip + j]);
-        }
-        lemma_whole_pages(ls);
-        lemma_pages_placed(store, top);
-        lemma_pages_set(ls);
-        lemma_hub_owned(store, head, width);
-        let all = Set::<nat>::range(0, store.backed());
-        assert forall|a: nat| #[trigger] pages_set(ls).contains(a) implies all.contains(a) by {
-            let i = choose|i: int| 0 <= i < ls.len() && page_start(#[trigger] ls[i]) <= a < page_end(ls[i]);
-            assert(pages[skip + i] == ls[i]);
-            assert(in_pages(pages, a as int));
-            assert(hub_set(store, head).contains(a));
-            assert(store.owned().dom().contains(a));
-        }
-        vstd::set_lib::lemma_len_subset(pages_set(ls), all);
+    let pages = hub_pages(store, top);
+    let leaves = hub_leaves(store, top);
+    let ls = leaves.map_values(|e: Entry| e.leaf as int);
+    let skip = heads(store, top).len() + dirs(store, top).len();
+    assert(pages == heads(store, top) + dirs(store, top) + ls);
+    assert forall|i: int| 0 <= i < ls.len() implies #[trigger] ls[i] == pages[skip + i] by {}
+    assert forall|i: int| 0 <= i < ls.len() implies 0 <= #[trigger] ls[i] && ls[i] % PAGE as int == 0 by {
+        assert(leaf_ok(store, leaves[i], width));
     }
+    assert forall|i: int, j: int| 0 <= i < j < ls.len() implies #[trigger] ls[i] != #[trigger] ls[j] by {
+        assert(pages[skip + i] != pages[skip + j]);
+    }
+    lemma_whole_pages(ls);
+    lemma_pages_placed(store, top);
+    lemma_pages_set(ls);
+    let all = Set::<nat>::range(0, store.backed());
+    assert forall|a: nat| #[trigger] pages_set(ls).contains(a) implies all.contains(a) by {
+        let i = choose|i: int| 0 <= i < ls.len() && page_start(#[trigger] ls[i]) <= a < page_end(ls[i]);
+        assert(pages[skip + i] == ls[i]);
+        lemma_page_ok(store, top, count, width, skip + i);
+        lemma_hub_page_owns(store, pages[skip + i]);
+        assert(store.owned().dom().contains(a));
+    }
+    vstd::set_lib::lemma_len_subset(pages_set(ls), all);
 }
 
 /// Sequences of at most `most` each flatten to at most `most` for each.

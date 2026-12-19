@@ -8,12 +8,12 @@ use super::{BUFFER, Chunk, Cursor, Spot, Values, chunk_areas, read_run};
 use crate::bucket::fence::leaf_for;
 use crate::bucket::hub::{self, Entry};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::hub::{
-    hub_fences, hub_held, hub_targets, lemma_flat_push, lemma_hub_leaves_few,
-};
+use crate::bucket::hub::{hub_fences, hub_held, hub_targets, lemma_flat_push};
 use crate::bucket::{Bucket, DIRECTORY_HEADER, Tier, array, index};
+#[cfg(verus_keep_ghost)]
+use crate::store::PAGE;
 use crate::store::memory::Memory;
-use crate::store::{PAGE, Store, le};
+use crate::store::{Store, le};
 use alloc::vec::Vec;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -85,13 +85,15 @@ impl Cursor {
                 assert(hub_held(store, bucket.head_of(), width.size() as int));
                 bucket.head_of().lemma_count_tier();
                 lemma_tables(store, top as int, bucket.head_of().count_spec() as int, width.size() as int);
-                store.lemma_owned_backed();
-                lemma_hub_leaves_few(store, bucket.head_of(), width.size() as int);
-                let len = hub_leaves(store, top as int).len();
-                assert(len <= store.backed() / (PAGE as nat)) by (nonlinear_arith)
-                    requires len * PAGE <= store.backed();
             }
-            cursor.fuel = store.backed_len() / PAGE;
+            #[cfg(verus_keep_ghost)]
+            proof_with!(
+                Ghost(top as int),
+                Ghost(bucket.head_of().count_spec() as int),
+                Ghost(width.size() as int)
+            );
+            let fuel = hub::leaves_most(store);
+            cursor.fuel = fuel;
             let header = hub::header(store, top);
             let (count, level) = (header.0, header.1);
             #[cfg(verus_keep_ghost)]
