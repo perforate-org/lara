@@ -120,6 +120,57 @@ comparison with dynamic graph structures from the literature; [`benches/`](bench
 has the code. The instruction counts of every operation on the Internet Computer are in
 [`benches/ic/canbench_results.yml`](benches/ic/canbench_results.yml).
 
+## What you can rely on
+
+In one place: what this crate promises, what the promise rests on, and how it is checked. The
+sections after it give the details.
+
+**Promised, by proof** (Verus, on every pull request):
+
+- On any graph this crate built or opened checked, every operation does exactly what its
+  specification says and changes nothing else; reads return exactly the edges, labels and
+  values the graph holds. No operation panics, overflows or reads outside its memory, other than
+  through the caller's own closures, `Value` impls or `Memory`.
+- `Graph::open_checked` (and `load`, `read_from` and `open_file`, which use it) accepts exactly
+  the memories that hold a well-formed graph, whatever the bytes, and never refuses one this
+  crate wrote.
+- A graph saved and opened again is the same graph.
+
+**Promised on bytes opened on trust** (`Graph::open` and `Graph::init`, for a canister's own
+stable memory): a memory whose header is wrong is refused. Past the header the bytes are taken
+on trust, so on a memory something else has damaged an answer may be wrong. Every operation
+still ends. Deleting a node, and reading or searching a hub, carry fuel bounded by the memory's
+size, which the proofs show a well-formed graph never spends; every other loop runs at most as
+many times as a count the bytes hold (a `u32` at most), and the nightly fuzzing below finds none
+that runs long or takes memory without bound.
+
+**What the promise rests on:**
+
+- Verus, its Z3 solver and `vstd`; `rustc` and `core`/`alloc`.
+- The specifications themselves saying what is meant. Each public operation is also tested
+  against a plain reference model (`tests/models`), which would catch a specification that says
+  the wrong thing.
+- Memories other than `HeapMemory` (file, mapped file, IC stable memory) keeping the `Memory`
+  trait's contract; they rest on the operating system or the IC. They hold the crate's only
+  `unsafe`.
+- Running out of memory aborts the process, as Rust's allocator does.
+- The code left outside the proofs, each piece for a stated reason: `scripts/unproved.txt` lists
+  every place and CI fails when the list changes unseen. Tests cover it.
+
+**How it is checked:**
+
+- Verus proves the whole crate on every pull request; Kani proves that decoding a bucket's head
+  returns a result for every input.
+- Every pull request runs the reference-model tests and property tests with fixed seeds.
+- Every night, fuzzing feeds damaged graphs to both ways of opening for ten minutes each:
+  `open_checked` must never panic, and `open` must never hang or grow without bound. Each input
+  ever found failing is kept in `fuzz/regressions` and replayed.
+- Every night, mutation testing changes the code to check that something notices. The tests
+  must catch every mutant of the code outside the proofs. For the proved code, Verus must reject
+  240 mutants a night, a different window each night; a full sweep over every mutant ran on
+  2026-12-19. Mutants that change nothing observable are excluded in `.cargo/mutants.toml`,
+  each with its reason.
+
 ## What is proved
 
 Verus (`just verus`) proves the following. The one assumption is that the memory under the graph
