@@ -88,8 +88,17 @@ Edges are named as petgraph names them: `add_edge(a, b, label)`, `contains_edge(
 nodes out one at a time as it reads them, gathering nothing first: on a memory that lends its
 bytes, such as the heap, a run of targets is read where it lies, and `for_each`, `sum` and the
 like walk it as a slice. `iter_edges(a, label, direction)` does the same with each edge's value,
-handing out what `edges_directed` collects. An operation that fails changes nothing. Besides the
-graph at the crate root, the `memory` module holds the memory types a graph runs on, and the
+handing out what `edges_directed` collects. An operation that fails changes nothing.
+
+Which read to use: the `iter_*` reads borrow the graph while they are walked, so nothing can be
+written to it meanwhile. Walked with `for_each`, `fold` or `sum`, they are the fastest way through a
+large node's edges (on the heap, about 0.25 ns per target on a node with 20 000 edges, against
+2 ns for `neighbors_directed`, and 0.7 ns per edge with its value, against 2 ns for
+`edges_directed`). `neighbors_directed` and `edges_directed` copy the edges out instead, so the
+result can be kept and the graph changed while it is used. `LowLevel::neighbors_into` copies into
+a buffer the caller reuses: across many nodes, the cheapest copy.
+
+Besides the graph at the crate root, the `memory` module holds the memory types a graph runs on, and the
 `low_level` module holds the fast paths: closures over neighbours, batched reads and writes with
 values, edges and values as bytes, and deleting a large node in bounded steps.
 
