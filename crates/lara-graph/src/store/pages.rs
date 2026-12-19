@@ -1278,6 +1278,7 @@ impl Pages {
             let ghost ok = self.walks(model, bytes, *claims);
             let ghost start = *claims;
         }
+        // Bound: capped: the free pages, fewer than the pages made, as `open` checks.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 header.wf(),

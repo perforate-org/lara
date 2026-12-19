@@ -380,6 +380,8 @@ impl<M: Memory> Graph<M> {
             },
         decreases len - i,
         ))]
+        // Bound: constant: as in `edge_labels_inner`, `nth_on` finds no head past a record's u16
+        // leaves.
         while i < len {
             if self.elsewhere(&record, i, &mut walk, direction) {
                 #[cfg(verus_keep_ghost)]

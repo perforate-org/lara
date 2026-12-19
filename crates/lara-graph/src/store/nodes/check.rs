@@ -296,6 +296,7 @@ impl Nodes {
                 && (forall|i: int| 0 <= i < count ==> #[trigger] header.value(field::NODE_ROOTS + i) == want[i]);
             reveal(in_pages);
         }
+        // Bound: capped: the root pages, at most `ROOTS`, as `open` checks.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 header.wf(),
@@ -438,6 +439,7 @@ impl Nodes {
             let ghost ok = listed(want, ids_of(parents@), fanout as int, bytes.contents()) && want.len() == count && untaken(start, want, 0);
             reveal(in_pages);
         }
+        // Bound: nodes: the node pages, fewer than the pages made, as `open` checks.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 header.wf(),

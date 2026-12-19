@@ -108,6 +108,7 @@ impl<M: Memory> Graph<M> {
             };
             self.look_stage(nodes, (i, end), key, &mut looks);
             let mut k = 0;
+            // Bound: slice: a stage of the nodes asked about.
             #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 self.inv(),
@@ -177,6 +178,7 @@ impl<M: Memory> Graph<M> {
         let (i, end) = range;
         let hint = self.hint_records(nodes, range);
         let mut j = i;
+        // Bound: slice: a stage of the nodes asked about.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),
@@ -209,6 +211,7 @@ impl<M: Memory> Graph<M> {
     fn hint_records(&self, nodes: &[NodeId], range: (usize, usize)) -> Prefetch {
         let (mut j, end) = range;
         let mut hint = Prefetch::Ignored;
+        // Bound: slice: a stage of the nodes asked about.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),

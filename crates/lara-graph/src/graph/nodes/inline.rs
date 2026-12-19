@@ -342,6 +342,7 @@ pub(super) fn unpack(word: u64, out: &mut Vec<NodeLabel>) {
         assert(x == word / 16) by (bit_vector)
             requires x == word >> 4;
     }
+    // Bound: constant: `n` is three bits of the word.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             n == count_of(word),
@@ -435,6 +436,7 @@ pub(super) fn pack(ls: &[NodeLabel]) -> Option<u64> {
     let pw = 1u64 << w;
     let mut acc: u64 = 0;
     let mut i = n;
+    // Bound: slice: `n` is the labels' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             1 <= n <= MOST_INLINE,
@@ -536,6 +538,7 @@ pub(super) fn has(word: u64, label: NodeLabel) -> bool {
         assert(rest == word / 16) by (bit_vector)
             requires rest == word >> 4;
     }
+    // Bound: constant: `count` is three bits of the word.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             count == count_of(word),

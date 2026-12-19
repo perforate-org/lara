@@ -1593,6 +1593,7 @@ fn total(sizes: &[u8]) -> usize {
     let len = sizes.len();
     let mut sum: usize = 0;
     let mut at: usize = 0;
+    // Bound: slice: `len` is the sizes' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             at <= len,
@@ -1646,6 +1647,7 @@ fn total(sizes: &[u8]) -> usize {
         sum += (eights & 0xff) as usize;
         at += 8;
     }
+    // Bound: slice: `len` is the sizes' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             at <= len,

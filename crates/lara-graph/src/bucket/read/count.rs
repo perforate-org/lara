@@ -237,6 +237,7 @@ pub(super) fn count_to<M: Memory>(
         lemma_picked_none(cursor.done(store, model), target);
     }
     let mut count: usize = 0;
+    // Bound: fuel: the cursor's steps, as in `visit_cursor`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, model, buffer@),

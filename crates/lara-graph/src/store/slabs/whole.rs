@@ -377,6 +377,7 @@ impl Slabs {
         }
         let mut k: u64 = 1;
         at += size;
+        // Bound: constant: the extents of one size a page holds.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 1 <= k <= per,

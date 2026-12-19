@@ -812,6 +812,7 @@ impl Slabs {
                 reveal(spared_from);
             }
         }
+        // Bound: memory: the memory's units.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 ci == class.id(),

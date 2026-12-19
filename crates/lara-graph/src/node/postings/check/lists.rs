@@ -252,6 +252,7 @@ impl Postings {
         }
         let mut i: usize = 0;
         let mut last: u16 = 0;
+        // Bound: constant: a list's count is the low 16 bits of its entry.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 i <= len,

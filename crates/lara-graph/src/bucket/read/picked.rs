@@ -339,6 +339,7 @@ pub(super) fn pick_chunk(
     proof_decl! {
         let ghost mut i: int = 0;
     }
+    // Bound: slice: the part lies in `words`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         0 <= i <= n <= 1024 && VALUES + width * n <= BUFFER && width <= 16 && bytes@.len() == BUFFER,

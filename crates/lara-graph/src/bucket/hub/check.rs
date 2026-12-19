@@ -745,6 +745,7 @@ fn take_listed<M: Memory>(
     }
     let mut prev: u32 = 0;
     let mut k: u32 = 0;
+    // Bound: constant: a directory's entries are the low 16 bits of its header.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= n,

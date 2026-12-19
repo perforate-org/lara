@@ -269,6 +269,7 @@ pub(in crate::bucket) fn append_run<M: Memory>(
     let cap = leaf_cap(width);
     let mut top = top;
     let mut at = from;
+    // Bound: slice: the run's targets lie in `run.0`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),

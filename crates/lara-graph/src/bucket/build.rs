@@ -356,6 +356,7 @@ impl Bucket {
             assert(width_len == w);
         }
         let mut k: u32 = 0;
+        // Bound: slice: the run's targets lie in `run.0`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 k <= n,

@@ -373,6 +373,7 @@ pub(super) fn promote<M: Memory>(
         assert(table(store, page as int) =~= table(&before, t).take(1));
     }
     let mut k = 1;
+    // Bound: constant: a hub's leaves are the low 16 bits of its directory's header.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
@@ -648,6 +649,7 @@ pub(super) proof fn lemma_risen<M: Memory>(after: &Store<M>, copied: &Store<M>, 
 pub(in crate::bucket) fn smaller(top: u64, n: u32) -> Option<u64> {
     let below = if top % PAGE == 0 { 0 } else { top % 16 };
     let mut tag = 5;
+    // Bound: constant: `tag` starts at five.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             tag <= 5,
@@ -800,6 +802,7 @@ fn copy_entries<M: Memory>(store: &mut Store<M>, scratch: &mut Scratch, dirs: (u
         assert(only_page(store, store, to as int));
     }
     let mut k = 0;
+    // Bound: constant: `n` is the low 16 bits of the directory's header.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),

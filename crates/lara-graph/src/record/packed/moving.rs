@@ -75,6 +75,7 @@ fn copy_down<M: Memory>(store: &mut Store<M>, from: u64, to: u64, len: u64) {
     let mut part = [0; PART];
     let step = PART as u64;
     let mut end = len;
+    // Bound: constant: a part of a list, whose bytes in use the record counts in a u16.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             end <= len,
@@ -125,6 +126,7 @@ fn copy_up<M: Memory>(store: &mut Store<M>, from: u64, to: u64, len: u64) {
     let mut part = [0; PART];
     let step = PART as u64;
     let mut start = 0;
+    // Bound: constant: a part of a list, whose bytes in use the record counts in a u16.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             start <= len,

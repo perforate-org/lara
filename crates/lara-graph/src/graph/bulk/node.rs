@@ -107,6 +107,7 @@ pub(super) fn keys_of(sorted: &[Half], run: (usize, usize), keys: &mut Vec<Run>)
             },
         decreases sorted@.len() - p,
     ))]
+    // Bound: slice: the run lies in `sorted`.
     while p < sorted.len() && sorted[p].node == node {
         let end = run_end(sorted, p);
         #[cfg(verus_keep_ghost)]

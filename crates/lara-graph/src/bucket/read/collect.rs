@@ -59,6 +59,7 @@ pub(crate) fn collect<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(model));
     let mut cursor = Cursor::new(*bucket, store, buffer);
+    // Bound: fuel: the cursor's steps, as in `visit_cursor`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, model, buffer@),
@@ -143,6 +144,7 @@ fn collect_chunk(bytes: &[u8], chunk_len: usize, width: usize, pairs: &mut Vec<(
     proof_decl! {
         let ghost mut i: int = 0;
     }
+    // Bound: slice: the chunk's entries lie in `bytes`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         0 <= i <= chunk_len <= 1024,

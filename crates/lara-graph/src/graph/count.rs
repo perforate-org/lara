@@ -554,6 +554,7 @@ impl<M: Memory> Graph<M> {
         let (mut directed, mut ends, mut looped) = (0_u128, 0_u128, 0_u128);
         let mut seen = Neighbors::new();
         let mut v: u64 = 0;
+        // Bound: nodes: once a node.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),
@@ -649,6 +650,8 @@ impl<M: Memory> Graph<M> {
         let len = record.len();
         let mut i: u32 = 0;
         let mut walk = crate::record::Walk::new();
+        // Bound: constant: as in `edge_labels_inner`, `nth_on` finds no head past a record's u16
+        // leaves.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),
@@ -1303,6 +1306,7 @@ impl<M: Memory> Graph<M> {
         let nodes = self.store.node_count();
         let (mut deleting, mut deleted) = (0_u64, 0_u64);
         let mut v: u64 = 0;
+        // Bound: nodes: once a node.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),

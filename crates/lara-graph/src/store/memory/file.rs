@@ -187,6 +187,7 @@ fn in_parts(
     mut part: impl FnMut(usize, u64) -> io::Result<usize>,
 ) -> io::Result<()> {
     let mut done = 0;
+    // Bound: argument: the length to read or write, by a byte at least each step.
     while done < len {
         let at = offset.saturating_add(u64::try_from(done).unwrap_or(u64::MAX));
         match part(done, at) {

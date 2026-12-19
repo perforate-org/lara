@@ -8,7 +8,7 @@ bench := "--manifest-path benches/ic/Cargo.toml"
 compare := "--manifest-path benches/compare/Cargo.toml"
 
 # Every gate; CI and pre-commit run this.
-gate: fmt clippy test doc deslop smells unproved
+gate: fmt clippy test doc deslop smells unproved loops
 
 fmt:
     cargo fmt -p {{crate}} -p {{examples}} --check
@@ -40,6 +40,11 @@ deslop:
 # in that list's diff, to be argued for in the README's "Not proved" or proved instead.
 unproved:
     python3 -B scripts/unproved.py check
+
+# Every loop shows what bounds it on any bytes, a graph opened on trust's included: a constant, a
+# slice in memory, the node count, fuel or a cap from the memory's size (`scripts/loops.py`).
+loops:
+    python3 -B scripts/loops.py check
 
 # Proofs over every input of the persistent codecs (`#[cfg(kani)] mod proofs`). Needs Kani
 # (`cargo install --locked kani-verifier && cargo kani setup`); not part of the gate.

@@ -695,6 +695,7 @@ fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
         assert(from@.take(0) =~= Seq::<Half>::empty());
     }
     // How many halves have each value, one place on.
+    // Bound: slice: `n` is the halves' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= n == from@.len(),
@@ -724,6 +725,7 @@ fn starts(from: &[Half], digit: Digit, top: usize) -> Vec<usize> {
     }
     // Then how many have a smaller value.
     let mut v = 0;
+    // Bound: slice: `start` holds `top + 1` entries.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             v <= top,
@@ -799,6 +801,7 @@ fn scatter(from: &[Half], digit: Digit, start: &mut [usize], to: &mut [Half]) {
             vstd::multiset::lemma_multiset_empty_len(Seq::<Half>::empty().to_multiset());
         }
     }
+    // Bound: slice: `n` is the halves' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= n == from@.len(),

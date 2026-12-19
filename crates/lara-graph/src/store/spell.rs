@@ -348,6 +348,7 @@ fn be_bytes<const N: usize>(value: u128) -> [u8; N] {
         assert(bytes@.len() == N);
         assert(rest * room(0) == rest);
     }
+    // Bound: constant: `N` bytes.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= N,
@@ -521,6 +522,7 @@ fn le_value<const N: usize>(bytes: &[u8; N]) -> u128 {
     proof! {
         assert(bytes@.skip(N as int) =~= Seq::<u8>::empty());
     }
+    // Bound: constant: `N` bytes.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= N,

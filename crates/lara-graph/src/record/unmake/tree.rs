@@ -350,6 +350,7 @@ fn lay_leaf<M: Memory>(
             },
         decreases count - i,
     ))]
+    // Bound: constant: a leaf holds at most a byte's count of heads.
     while i < count {
         #[cfg(verus_keep_ghost)]
         proof_decl! {

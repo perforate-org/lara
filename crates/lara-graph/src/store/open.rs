@@ -439,6 +439,7 @@ fn roots_ok(raw: &[u8], minted: u64) -> bool {
         return false;
     }
     let mut r: u64 = 0;
+    // Bound: capped: `roots_ok` returns before it when the root pages are more than `ROOTS`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         r <= root_pages <= ROOTS,
@@ -635,6 +636,7 @@ fn check_tables<M: Memory>(bytes: &Bytes<M>, raw: &[u8], minted: u64) -> Result<
         node_pages,
     };
     let mut r: u64 = 0;
+    // Bound: capped: `fields_ok`, checked before it, holds the root pages to `ROOTS`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         r <= root_pages,
@@ -711,6 +713,7 @@ fn check_root<M: Memory>(
     let mut ids = vec![0; (4 * count) as usize];
     bytes.peek(root_id * PAGE, &mut ids);
     let mut k: u64 = 0;
+    // Bound: capped: at most `ROOT_FANOUT` tables a root page.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         k <= count,
@@ -775,6 +778,7 @@ fn check_root<M: Memory>(
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
 fn check_table(list: &[u8], count: u64, minted: u64) -> Result<(), OpenError> {
     let mut i: u64 = 0;
+    // Bound: capped: at most `FANOUT` node pages a table.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         i <= count,

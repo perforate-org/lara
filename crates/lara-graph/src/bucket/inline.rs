@@ -515,6 +515,7 @@ fn word_at(data: &[u8; DATA], k: usize) -> u32 {
 #[inline]
 fn seek(data: &[u8; DATA], n: usize, target: u32, stop: Stop) -> usize {
     let mut k = 0;
+    // Bound: constant: an inline bucket's entries lie in `DATA` bytes.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= n,

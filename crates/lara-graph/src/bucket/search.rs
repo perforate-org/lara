@@ -151,6 +151,7 @@ pub(super) fn word<M: Memory>(store: &Store<M>, at: u64) -> u32 {
 #[inline]
 pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
     let (mut low, mut high) = (0, count);
+    // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
@@ -186,6 +187,7 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
     }
     let bytes = window(store, from, n);
     let mut k = 0;
+    // Bound: constant: at most `WINDOW` words.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= n,
@@ -229,6 +231,7 @@ pub(in crate::bucket) fn ascends<M: Memory>(store: &Store<M>, at: u64, count: u3
     }
     let mut prev = word(store, at);
     let mut k: u32 = 1;
+    // Bound: constant: an array's count is a u16, and a hub leaf's sorted part a u16 of its entry.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),

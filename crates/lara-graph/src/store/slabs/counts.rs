@@ -272,6 +272,7 @@ impl Counts {
             forall|p: int| #[trigger] final(self).entry(p) == old(self).entry(p),
     ))]
     fn grow(&mut self, i: usize) {
+        // Bound: memory: `i` is a page made, which `Slabs::step` checks.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 self.wf(),

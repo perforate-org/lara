@@ -98,6 +98,7 @@ fn target(path: &Path) -> io::Result<PathBuf> {
     /// Links followed before a save gives up, as the system's own limit on Linux.
     const LINKS: usize = 40;
     let mut path = path.to_path_buf();
+    // Bound: constant: `LINKS` links.
     for _ in 0..LINKS {
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.file_type().is_symlink() => {

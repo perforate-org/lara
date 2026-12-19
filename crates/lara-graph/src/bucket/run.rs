@@ -689,6 +689,7 @@ impl Stop {
 fn scan(bytes: &[u8], count: u32, target: u32, stop: Stop) -> u32 {
     let n = if count < SCAN { count } else { SCAN };
     let mut k = 0;
+    // Bound: constant: at most `SCAN` entries.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= n,
@@ -1394,6 +1395,7 @@ pub(super) fn seek_edge<M: Memory>(
     let mut room = [0; MAX_VALUE];
     let got = room.get_mut(..w)?;
     let mut k = span.0;
+    // Bound: constant: a hub leaf's sorted part and tail are u16 fields of its entry.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
@@ -1467,6 +1469,7 @@ pub(super) fn find_edge<M: Memory>(
     let mut room = [0; MAX_VALUE];
     let got = room.get_mut(..w)?;
     let mut k = high;
+    // Bound: constant: `high` is below the count, a u16 of an array or of a hub leaf's entry.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),

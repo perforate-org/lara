@@ -140,12 +140,13 @@ sections after it give the details.
 stable memory): a memory whose header is wrong is refused. Past the header the bytes are taken
 on trust, so on a memory something else has damaged an answer may be wrong. Every operation
 still ends. Deleting a node, and reading or searching a hub, carry fuel bounded by the memory's
-size, which the proofs show a well-formed graph never spends. Every other loop is bounded by a
-constant, by memory already allocated, or by the memory's size: a node count past what the
-pages made can hold is refused at `open`, the room reserved for a hub's edges is capped, and a
-free list naming a page never made is left alone. The proofs show a well-formed graph is never
-refused or left alone, and the cap changes no answer. That every loop falls under one of these
-is checked by reading the code and by fuzzing, not by a proof.
+size, which the proofs show a well-formed graph never spends. Every other loop says, in a
+`// Bound:` comment above it, what bounds it whatever the bytes hold: a constant or a count of a
+small type, a slice in memory, a caller's argument, the node count (which `open` refuses past
+what the memory's pages can hold), or fuel or a cap set from the memory's size. `just loops`
+(`scripts/loops.py`, part of the gate) fails on a loop that says none. The proofs assume a
+well-formed graph, so on other bytes they do not show these bounds themselves: each comment is
+an argument from the code a reviewer checks, and nightly fuzzing tries it.
 
 **What the promise rests on:**
 

@@ -156,6 +156,7 @@ impl<M: Memory> Graph<M> {
             let ghost s = seen_all(sorted@);
         }
         let mut k = upto;
+        // Bound: slice: `upto` is at most the length of `sorted`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 s == seen_all(sorted@),

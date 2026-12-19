@@ -115,6 +115,7 @@ impl<M: Memory> Graph<M> {
                 assert(with_label(0, marked, l) =~= Set::<int>::empty());
             }
         }
+        // Bound: nodes: once a node.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 n <= count,

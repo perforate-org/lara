@@ -327,6 +327,7 @@ impl Cursor {
         proof! {
             self.lemma_hub(store, node, width, buffer@);
         }
+        // Bound: constant: a hub's leaves are the low 16 bits of its directory's header.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.wf(store, node, width, buffer@),
@@ -591,6 +592,7 @@ pub(crate) fn visit_ascending<M: Memory, B, S: Until<B>>(
             }
         }
     }
+    // Bound: fuel: the cursor's steps, as in `visit_cursor`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, model, buffer@),
@@ -1681,6 +1683,7 @@ fn emit_merging<B, S: Until<B>>(
         }
         assert(merging(part, (words@, values@), width, tail@, sorted as int, bounds, from, (log0, walk.noted()), out, (0, 0)));
     }
+    // Bound: slice: the sorted run and the tail lie in the buffer and `tail`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         merging(part, (words@, values@), width, tail@, sorted as int, bounds, from, (log0, walk.noted()), out, (i as int, j as int)),

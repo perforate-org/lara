@@ -602,6 +602,7 @@ impl Columns {
         proof_with!(Tracked(self.bodies.borrow().tracked_borrow(vkey)));
         store.read_aside(v - v % 16 + lo * width, vals);
         let mut x = lo;
+        // Bound: constant: a block holds 256 nodes.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf() && self.wf(store),

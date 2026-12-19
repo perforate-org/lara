@@ -1629,6 +1629,7 @@ impl Columns {
             let ghost s0 = *store;
         }
         let mut c: u64 = 0;
+        // Bound: capped: `read_top` caps the columns at 65536.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             n < 0x1_0000_0000,

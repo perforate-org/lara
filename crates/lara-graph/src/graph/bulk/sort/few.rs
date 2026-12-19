@@ -83,6 +83,7 @@ pub(super) fn sort_few(a: &mut [Half]) {
     ))]
     while i < a.len() {
         let mut j = i;
+        // Bound: slice: `j` counts down an index into `a`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 j <= i < a@.len(),

@@ -60,6 +60,7 @@ pub(super) fn emit_run<B, S: Until<B>>(
         assert(values@.subrange(0, width * n) =~= values@);
         assert(width * 0 == 0) by (nonlinear_arith);
     }
+    // Bound: slice: the part lies in `words`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         0 <= i <= n <= 1024 && width <= 16 && n == part.len() && width == sizes.0 && from == sizes.1,

@@ -576,7 +576,7 @@ benches:
   hub_remove_edges_parallel_4096_between:
     total:
       calls: 1
-      instructions: 8994248
+      instructions: 9084362
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}

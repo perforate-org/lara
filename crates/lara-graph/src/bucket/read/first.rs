@@ -49,6 +49,7 @@ pub(crate) fn first_targets<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(width));
     let mut cursor = Cursor::new(*bucket, store, buffer);
+    // Bound: fuel: the cursor's steps, as in `visit_cursor`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, width, buffer@),
