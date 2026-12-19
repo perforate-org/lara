@@ -681,6 +681,12 @@ impl Pages {
     }
 
     /// Whether the byte at `offset` lies in a page minted.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>, Ghost(backed): Ghost<nat>
+        requires
+            self.inner_wf(&header, backed),
+        ensures
+            r == (offset / PAGE < header.value(field::MINTED as int)),
+    ))]
     pub(crate) fn mints(&self, offset: u64) -> bool {
         offset / PAGE < u64::from(self.minted)
     }

@@ -461,6 +461,27 @@ impl Fronts {
         assert(self.entry_wf(header.id(), c, list, i));
     }
 
+    /// A page on class `c`'s list is minted.
+    pub(crate) proof fn lemma_held_minted<M: Memory>(tracked &self, header: &Header, tracked pages: &mut Pages, tracked bytes: &Bytes<M>, c: int, page: u64)
+        requires
+            self.wf(header),
+            old(pages).wf(header, bytes),
+            0 <= c < SLAB_CLASSES,
+            self.holds(c, page),
+        ensures
+            final(pages).wf(header, bytes),
+            final(pages).spare() == old(pages).spare(),
+            final(pages).free_list() == old(pages).free_list(),
+            page / PAGE < header.value(field::MINTED as int),
+    {
+        assert(self.class_wf(header, c));
+        let list = self.lists@[c];
+        let i = choose|i: int| 0 <= i < list.len() && list[i] == page;
+        assert(self.entry_wf(header.id(), c, list, i));
+        let tracked t = self.tokens.borrow().tracked_borrow((c, page));
+        pages.lemma_minted(header, bytes, t);
+    }
+
     /// Where `page` is on class `c`'s list: its entry and those beside it are well formed and
     /// are other pages, and the header names the first of the list.
     #[verifier::spinoff_prover]

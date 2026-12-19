@@ -446,6 +446,19 @@ impl Slabs {
                 self.fronts.lemma_held(header, ci, page);
             }
             self.marks[c] = Mark::At(self.fronts.after(bytes, header, class, page));
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(*header), Ghost(bytes.backed()));
+            let minted = pages.mints(page);
+            // In a memory opened on trust that is not well formed the list can name a page
+            // past those minted, and counting it would track every page up to it.
+            if !minted {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.fronts.lemma_held_minted(header, pages, bytes, ci, page);
+                    assert(false);
+                }
+                return;
+            }
             let fronting = self.counts.front(page, class.0);
             if let Fronting::Displaced(other) = fronting {
                 self.uncount(other);
