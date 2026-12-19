@@ -2,9 +2,10 @@
 //! input says, and the reads and writes run on what opens.
 
 use arbitrary::Arbitrary;
-use lara_graph::low_level::{LowLevel, LowLevelMut, Width};
+use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, Width};
 use lara_graph::memory::HeapMemory;
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, Property};
+use std::ops::ControlFlow;
 use std::sync::OnceLock;
 
 /// Plain edges.
@@ -21,6 +22,11 @@ const LABELS: [EdgeLabel; 5] = [PLAIN, WIDE, NARROW, BOTH, FAR];
 /// A column of four bytes.
 const SCORE: Property<()> = Property::new(3);
 const NODES: u32 = 160;
+/// The node whose heads, one for each of [`MANY`] labels, are kept in a tree of leaves.
+const TREED: u32 = 1;
+/// How many labels [`TREED`] has edges of, from [`FIRST_MANY`] on.
+const MANY: u16 = 1200;
+const FIRST_MANY: u16 = 100;
 
 /// The damage to a graph's bytes, and the writes made to what opens.
 #[derive(Arbitrary, Debug)]
@@ -40,6 +46,17 @@ enum Write {
     Score(u16, u32),
     Label(u16, u8),
     Nodes(u8),
+    /// An edge of one of the [`MANY`] labels.
+    Many(u16, u16),
+    RemoveNode(u16),
+    Batch(Vec<(u16, u16, u8)>),
+    SetValue(u16, u16, u8),
+    AddLabel(u16, u8),
+    RemoveLabel(u16, u8),
+    RemoveBetween(u16, u16, u8),
+    Recount,
+    /// The graph's memory taken back and opened again on trust.
+    Reopen,
 }
 
 /// The graph's bytes before damage.
@@ -84,6 +101,10 @@ fn build(graph: &mut Graph) {
                 .ok();
         }
     }
+    for id in FIRST_MANY..FIRST_MANY + MANY {
+        let (a, b) = (NodeId::from(TREED), NodeId::from(u32::from(id) % NODES));
+        low.add_edge_with(a, b, EdgeLabel::<()>::new(id), &[]).ok();
+    }
     low.begin_delete(NodeId::from(5)).ok();
     low.sync();
 }
@@ -109,37 +130,104 @@ pub fn run(input: &Input, open: fn(HeapMemory) -> Option<Graph>) {
     };
     read_all(&graph);
     for write in &input.writes {
-        apply(&mut graph, write);
+        if matches!(write, Write::Reopen) {
+            match Graph::open(graph.into_memory()) {
+                Ok(again) => graph = again,
+                Err(_) => return,
+            }
+        } else {
+            apply(&mut graph, write);
+        }
     }
     read_all(&graph);
 }
 
-/// Every read of every node.
+/// Every read of every node, and the reads over the whole graph.
 fn read_all(graph: &Graph) {
+    read_each_node(graph);
+    read_first_nodes(graph);
+    read_whole(graph);
+}
+
+/// The reads of every node the graph counts, which opening bounds by the pages made.
+fn read_each_node(graph: &Graph) {
     let low = LowLevel::new(graph);
-    let count = u32::try_from(graph.node_count())
-        .unwrap_or(u32::MAX)
-        .min(2 * NODES);
-    let mut sorted = Vec::new();
     let mut labels = Vec::new();
+    let mut groups = Vec::new();
     let mut out = [0; 4];
-    for n in (0..count).map(NodeId::from) {
-        for label in LABELS {
-            for direction in [
-                Direction::Outgoing,
-                Direction::Incoming,
-                Direction::Undirected,
-            ] {
-                low.visit_values(n, label, direction, |_, _| {});
-                low.sorted_neighbors_into(n, label, direction, &mut sorted);
-            }
-        }
+    for n in graph.node_indices() {
         let _ = low.edge_degrees(n);
         let _ = low.node_labels_into(n, &mut labels);
         let _ = low.node_value(n, SCORE, &mut out);
+        for direction in DIRECTIONS {
+            low.label_edges(n, direction, &mut groups);
+            for group in &groups {
+                let _ = group.count();
+                group.visit(|_| {});
+            }
+        }
     }
-    let _ = graph.edge_count();
 }
+
+/// Every read of each label's edges, for the first nodes.
+fn read_first_nodes(graph: &Graph) {
+    let shown = u32::try_from(graph.node_count())
+        .unwrap_or(u32::MAX)
+        .min(2 * NODES);
+    for n in (0..shown).map(NodeId::from) {
+        for label in LABELS {
+            read_label(graph, n, label);
+        }
+        for direction in DIRECTIONS {
+            for label in graph.edge_labels(n, direction) {
+                let _ = graph.degree(n, label, direction);
+            }
+        }
+    }
+}
+
+/// Every read of `n`'s edges of `label`.
+fn read_label(graph: &Graph, n: NodeId, label: EdgeLabel) {
+    let low = LowLevel::new(graph);
+    let mut sorted = Vec::new();
+    let mut bytes = Vec::new();
+    for direction in DIRECTIONS {
+        low.visit_values(n, label, direction, |_, _| {});
+        low.sorted_neighbors_into(n, label, direction, &mut sorted);
+        low.neighbors_in_range_into(
+            n,
+            label,
+            direction,
+            NodeId::from(3)..NodeId::from(90),
+            &mut sorted,
+        );
+        let _ = low.edges_between(n, NodeId::from(0), label, direction, &mut bytes);
+        let _ = low.visit_ascending(n, label, direction, NodeId::from(20), |_, _| {
+            ControlFlow::<()>::Continue(())
+        });
+    }
+    low.common_neighbors_into(n, NodeId::from(0), label, Direction::Outgoing, &mut sorted);
+    let _ = graph.contains_edge(n, NodeId::from(0), label);
+}
+
+/// The reads over the whole graph.
+fn read_whole(graph: &Graph) {
+    let low = LowLevel::new(graph);
+    let _ = graph.edge_count();
+    let _ = graph.live_node_count();
+    for label in [1, 70, 9] {
+        let _ = graph.nodes_with_label(NodeLabel::new(label)).count();
+        let _ = low.visit_nodes_with_label(NodeLabel::new(label), Some(NodeId::from(40)), |_| {
+            ControlFlow::<()>::Continue(())
+        });
+    }
+}
+
+const DIRECTIONS: [Direction; 3] = [
+    Direction::Outgoing,
+    Direction::Incoming,
+    Direction::Undirected,
+];
 
 /// A value of the width the `l`th label was declared with.
 fn value(l: u8) -> &'static [u8] {
@@ -185,5 +273,48 @@ fn apply(graph: &mut Graph, write: &Write) {
         Write::Nodes(count) => {
             graph.add_nodes(u32::from(count)).ok();
         }
+        Write::Many(b, l) => {
+            let label = EdgeLabel::<()>::new(FIRST_MANY + l % MANY);
+            low.add_edge_with(NodeId::from(TREED), node(b), label, &[])
+                .ok();
+        }
+        Write::RemoveNode(a) => {
+            graph.remove_node(node(a)).ok();
+        }
+        Write::Batch(ref edges) => {
+            let batch: Vec<Edge<'_>> = edges
+                .iter()
+                .take(64)
+                .map(|&(a, b, l)| {
+                    Edge::with(
+                        node(a),
+                        node(b),
+                        LABELS[usize::from(l) % LABELS.len()],
+                        value(l),
+                    )
+                })
+                .collect();
+            low.add_edges(&batch).ok();
+        }
+        Write::SetValue(a, b, l) => {
+            let label = LABELS[usize::from(l) % LABELS.len()];
+            low.set_edge_bytes(node(a), node(b), label, value(l)).ok();
+        }
+        Write::AddLabel(a, l) => {
+            graph
+                .add_node_label(node(a), NodeLabel::new(u16::from(l)))
+                .ok();
+        }
+        Write::RemoveLabel(a, l) => {
+            graph
+                .remove_node_label(node(a), NodeLabel::new(u16::from(l)))
+                .ok();
+        }
+        Write::RemoveBetween(a, b, l) => {
+            let label = LABELS[usize::from(l) % LABELS.len()];
+            graph.remove_edges_between(node(a), node(b), label);
+        }
+        Write::Recount => low.recount(),
+        Write::Reopen => {}
     }
 }
