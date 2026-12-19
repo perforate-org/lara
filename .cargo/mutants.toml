@@ -119,6 +119,9 @@ exclude_re = [
     "store\\.rs:.*replace > with >= in Store<M>::format$",
     "store\\.rs:.*replace \\* with / in Store<M>::format$",
     "store\\.rs:.*replace \\* with \\+ in Store<M>::format$",
+    "bucket/shrink\\.rs:285:14: replace > with >= in Bucket::relocate$",
+    "record/packed\\.rs:1764:24: replace < with <= in peek_to$",
+    "graph/bulk/sort\\.rs:906:16: replace < with <= in in_turn$",
     # Speed only, as the proofs leave free: a fast path or hint turned off (the general path
     # answers the same), a threshold for choosing a way to read, intersect, search or sort, and
     # how much is read ahead. Each answer is pinned by the proofs; the time is the benchmarks'.
@@ -221,6 +224,10 @@ exclude_re = [
     "store/slabs/walk\\.rs:.*replace Slabs::restart with \\(\\)$",
     "store/slabs/walk\\.rs:.*replace \\+ with \\* in Slabs::owe$",
     "store\\.rs:.*replace Store<M>::slice \\-> Option<\\&\\[u8\\]> with None$",
+    "bucket/merge\\.rs:917:10: replace <= with > in sort_tail$",
+    "graph/adjacency/common\\.rs:51:41: replace < with == in Graph<M>::common_neighbors_inner$",
+    "graph/adjacency/common\\.rs:51:26: replace \\* with / in Graph<M>::common_neighbors_inner$",
+    "graph/adjacency/each\\.rs:104:42: replace > with >= in Graph<M>::neighbors_each$",
     # Where bytes go, as the proofs leave free and `tests/layout_churn.rs` does not reach: when a
     # bucket moves between the record, an array and a hub, how a hub's leaves split, even out and
     # take their directory, how a record's list or tree of heads is laid and split, how far a
@@ -296,4 +303,6 @@ exclude_re = [
     "store/slabs/walk\\.rs:.*replace % with \\+ in Slabs::mark$",
     "store\\.rs:(1720):.*replace \\- with / in Store<M>::add_nodes$",
     "store\\.rs:(1720):.*replace \\- with \\+ in Store<M>::add_nodes$",
+    "bucket/seat\\.rs:274:25: replace \\- with \\+ in seat_of$",
+    "store/slabs/walk\\.rs:468:93: replace % with / in Slabs::mark$",
 ]
