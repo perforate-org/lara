@@ -11,14 +11,12 @@
 
 extern crate alloc;
 
+use super::draws::Draws;
 use alloc::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use alloc::rc::Rc;
 use core::cell::Cell;
 use lara_graph::memory::{GrowFailed, HeapMemory, Memory};
 use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, NodeLabel, Property};
-use proptest::prelude::*;
-
-use super::draws::{Draws, config, runs};
 
 /// Plain edge labels: the first, the last of the header's table and the first past it, one of a
 /// far extension page and the last.
@@ -687,7 +685,8 @@ fn round_trip(graph: &mut Graph, random: &mut Draws) -> Graph {
     }
 }
 
-fn run(steps: &[Draws]) {
+/// Runs `steps` on a graph and the model, checking the graph's answers as it goes.
+pub(crate) fn run(steps: &[Draws]) {
     let mut graph = Graph::new();
     let mut model = Model::default();
     for (k, draws) in (1..).zip(steps) {
@@ -705,7 +704,7 @@ fn run(steps: &[Draws]) {
 
 /// As [`run`], in a memory whose cap is raised by a page every 50 steps, and the graph opened
 /// again from its memory instead of copied, every other time checking every byte of it.
-fn run_capped(steps: &[Draws]) {
+pub(crate) fn run_capped(steps: &[Draws]) {
     let cap = Rc::new(Cell::new(2));
     let memory = Capped {
         inner: HeapMemory::new(),
@@ -733,20 +732,28 @@ fn run_capped(steps: &[Draws]) {
     check_all(&graph, &model);
 }
 
-proptest! {
-    #![proptest_config(config(24))]
+#[cfg(test)]
+mod runs {
+    use proptest::prelude::*;
 
-    #[test]
-    fn the_graph_answers_as_the_model_does(steps in runs(1500)) {
-        run(&steps);
+    use super::super::draws::strategy::{config, runs};
+    use super::{run, run_capped};
+
+    proptest! {
+        #![proptest_config(config(24))]
+
+        #[test]
+        fn the_graph_answers_as_the_model_does(steps in runs(1500)) {
+            run(&steps);
+        }
     }
-}
 
-proptest! {
-    #![proptest_config(config(16))]
+    proptest! {
+        #![proptest_config(config(16))]
 
-    #[test]
-    fn a_write_that_runs_out_of_memory_changes_nothing(steps in runs(1500)) {
-        run_capped(&steps);
+        #[test]
+        fn a_write_that_runs_out_of_memory_changes_nothing(steps in runs(1500)) {
+            run_capped(&steps);
+        }
     }
 }

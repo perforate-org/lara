@@ -318,3 +318,51 @@ fn apply(graph: &mut Graph, write: &Write) {
         Write::Reopen => {}
     }
 }
+
+// The graph's own tests against plain models (`crates/lara-graph/tests/models`), taken in as
+// they are, with the fuzzer drawing their steps instead of proptest.
+#[path = "../../crates/lara-graph/tests/models/draws.rs"]
+mod draws;
+#[path = "../../crates/lara-graph/tests/models/low_level.rs"]
+mod low_level;
+#[path = "../../crates/lara-graph/tests/models/model.rs"]
+mod model;
+
+/// Bytes a step takes from the input.
+const STEP: usize = draws::WORDS;
+
+/// The steps `bytes` make, a step of each [`STEP`] bytes: each byte is the low byte of one of the
+/// step's words, so the fuzzer chooses every small choice outright, and the step's bytes seed the
+/// words' higher bits, so the large ones still differ from step to step.
+fn steps(bytes: &[u8]) -> Vec<draws::Draws> {
+    bytes
+        .chunks_exact(STEP)
+        .map(|chunk| {
+            let mut seed = chunk.iter().fold(0u64, |s, &b| s << 8 | u64::from(b));
+            let words = core::array::from_fn(|i| {
+                seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = seed;
+                z = (z ^ z >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+                let low = chunk.get(i).copied().unwrap_or(0);
+                (z ^ z >> 31) << 8 | u64::from(low)
+            });
+            draws::Draws::from(words)
+        })
+        .collect()
+}
+
+/// The steps the rest of `bytes` makes, run by the model test its first byte names: the graph
+/// against its model, the same in a memory that runs out now and then, or the lower layer
+/// against its own.
+pub fn against_models(bytes: &[u8]) {
+    let Some((&which, rest)) = bytes.split_first() else {
+        return;
+    };
+    let steps = steps(rest);
+    match which % 3 {
+        0 => model::run(&steps),
+        1 => model::run_capped(&steps),
+        _ => low_level::run(&steps),
+    }
+}
