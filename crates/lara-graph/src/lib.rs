@@ -110,6 +110,39 @@ macro_rules! numbered {
     };
 }
 
+/// Specifies a walk over neighbours by its `ahead()`: it yields exactly those
+/// nodes, in order, then stops.
+#[cfg(verus_keep_ghost)]
+macro_rules! walks_ahead {
+    ($walk:ty $(, $lt:lifetime)? $(, $param:ident: $bound:path)?) => {
+        verus! {
+            impl<$($lt)? $(, $param: $bound)?> vstd::std_specs::iter::IteratorSpecImpl for $walk {
+                open spec fn obeys_prophetic_iter_laws(&self) -> bool {
+                    true
+                }
+
+                /// The nodes not yet walked.
+                open spec fn remaining(&self) -> Seq<NodeId> {
+                    self.ahead()
+                }
+
+                open spec fn will_return_none(&self) -> bool {
+                    true
+                }
+
+                /// The nodes not yet walked.
+                open spec fn decrease(&self) -> Option<nat> {
+                    Some(self.ahead().len())
+                }
+
+                open spec fn peek(&self, index: int) -> Option<NodeId> {
+                    None
+                }
+            }
+        }
+    };
+}
+
 mod bucket;
 mod edge;
 mod error;
@@ -141,6 +174,7 @@ mod node;
 mod record;
 mod store;
 
+pub use bucket::read::lend::Adjacent;
 /// The specifications of the graph's reads.
 #[cfg(verus_keep_ghost)]
 pub use bucket::{kept, numbers, ordered, rising_from, targets};

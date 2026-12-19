@@ -465,6 +465,7 @@ fn take_leaf<M: Memory>(store: &Store<M>, marks: &mut Marks, top: u64, e: &Entry
             ==> r && only(leaf_pages(table(store, dir.0 as int)), *old(marks), *final(marks)),
 ))]
 #[cfg_attr(verus_keep_ghost, verifier::loop_isolation(false))]
+#[cfg_attr(verus_keep_ghost, verifier::rlimit(60))]
 #[expect(
     clippy::too_many_lines,
     reason = "most of the lines are the proof that the check takes what was saved"
