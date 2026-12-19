@@ -1822,6 +1822,7 @@ impl Nodes {
     fn read_roots<M: Memory>(bytes: &Bytes<M>, header: &Header, count: u64) -> Vec<PageId> {
         let mut roots: Vec<PageId> = Vec::new();
         let mut r: u64 = 0;
+        // Bound: capped: the root pages, at most `ROOTS`, as `open` checks.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 saved.wf(header),
@@ -1872,6 +1873,7 @@ impl Nodes {
     ) -> Vec<PageId> {
         let mut out: Vec<PageId> = Vec::new();
         let mut j: u64 = 0;
+        // Bound: nodes: the table or node pages, fewer than the pages made, as `open` checks.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 bytes.serves(header.id()),

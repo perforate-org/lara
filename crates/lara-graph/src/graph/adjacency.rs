@@ -386,6 +386,7 @@ impl<M: Memory> Graph<M> {
                     let ghost log0 = log@;
                 }
                 let mut k = 0;
+                // Bound: constant: an inline bucket's count, a u8.
                 #[cfg_attr(verus_keep_ghost, verus_spec(
                 invariant
                     k <= count,
@@ -697,6 +698,7 @@ impl<M: Memory> Graph<M> {
                 }
                 let values = 3 + Slot::Fit(size).cap_bytes(width);
                 let mut k = 0;
+                // Bound: constant: an inline bucket's count, a u8.
                 #[cfg_attr(verus_keep_ghost, verus_spec(
                 invariant
                     sink.ok(),

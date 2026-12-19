@@ -102,6 +102,7 @@ pub(in crate::graph) fn spills_checked<M: Memory>(store: &mut Store<M>, marks: &
     }
     let count = store.node_count();
     let mut n: u64 = 0;
+    // Bound: nodes: once a node.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),

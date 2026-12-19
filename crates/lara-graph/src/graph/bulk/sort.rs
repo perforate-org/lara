@@ -296,6 +296,7 @@ fn take(from: &[Half], run: (usize, usize), to: &mut Vec<Half>) {
     let (lo, hi) = run;
     to.clear();
     let mut i = lo;
+    // Bound: slice: the run lies in `from`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             lo <= i <= hi <= from@.len(),

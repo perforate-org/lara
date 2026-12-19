@@ -187,6 +187,7 @@ fn narrow<M: Memory>(store: &Store<M>, at: u64, count: u64, x: u16) -> Result<Be
     }
     let mut lo = 0;
     let mut hi = count;
+    // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             lo <= hi <= count,
@@ -270,6 +271,7 @@ fn scan<M: Memory>(store: &Store<M>, at: u64, count: u64, x: u16, between: &Betw
     proof_with!(Tracked(span));
     store.read_aside(at + 2 * from, &mut near);
     let mut j = lo;
+    // Bound: constant: `narrow` leaves at most eight to scan.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             from <= lo <= j <= hi <= from + 8,

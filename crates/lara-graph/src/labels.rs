@@ -1177,6 +1177,7 @@ impl Labels {
     ))]
     fn cover(bytes: &mut Vec<u8>, k: usize) {
         let want = HEAD + (k + 1) * PER_PAGE;
+        // Bound: constant: `k` is a label table page, below `TABLE_PAGES`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 k < TABLE_PAGES,

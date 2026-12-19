@@ -425,6 +425,7 @@ impl<M: Memory> Graph<M> {
             let ghost n = v as int;
         }
         let mut j = 0;
+        // Bound: slice: `upto` is at most the length of `extra`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 self.keeps_columns(old(self)),

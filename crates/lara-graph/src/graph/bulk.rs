@@ -1326,6 +1326,7 @@ impl<M: Memory> Graph<M> {
         let mut at: usize = 0;
         let mut pages: u64 = 0;
         let mut count: usize = 0;
+        // Bound: slice: `at` walks `sorted`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 sound(&self.store, &self.labels, self.heads@),
@@ -1597,6 +1598,7 @@ impl<M: Memory> Graph<M> {
         let (mut targets, mut values): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
         let mut side = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut at: usize = 0;
+        // Bound: slice: `at` walks `sorted`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 s == seen_all(sorted@),

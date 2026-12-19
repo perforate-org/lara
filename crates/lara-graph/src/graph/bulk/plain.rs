@@ -63,6 +63,7 @@ pub(super) fn whole_into(plain: &[Plain], from: usize, out: &mut Vec<Edge<'_>>) 
         plain.len()
     };
     let mut at = from;
+    // Bound: slice: a chunk of `plain`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             from <= at <= end <= plain@.len(),

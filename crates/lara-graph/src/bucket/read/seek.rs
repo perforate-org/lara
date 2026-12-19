@@ -32,6 +32,7 @@ impl Cursor {
     )]
     pub(super) fn last_below<M: Memory>(&self, store: &Store<M>, buffer: &[u8], from: u32) -> u32 {
         let (mut lo, mut hi) = (self.leaf, self.leaves - 1);
+        // Bound: halves: a binary search.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.wf(store, node, width, buffer@),

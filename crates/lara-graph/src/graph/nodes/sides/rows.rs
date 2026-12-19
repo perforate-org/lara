@@ -566,6 +566,7 @@ fn rises(rows: &[Row]) -> Vec<usize> {
     proof! {
         lemma_precedes_total(edge(rows@[0]), edge(rows@[0]));
     }
+    // Bound: slice: `n` is the rows' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             1 <= k <= n == rows@.len(),
@@ -664,6 +665,7 @@ fn pass(src: &[Row], ends: &[usize], dst: &mut Vec<Row>) -> Vec<usize> {
         assert(src@.take(0) =~= Seq::<Row>::empty());
         assert(dst@ =~= Seq::<Row>::empty());
     }
+    // Bound: slice: `len` is the ends' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             n == src@.len(),
@@ -796,6 +798,7 @@ fn merge(src: &[Row], run: (usize, usize, usize), dst: &mut Vec<Row>) {
         let ghost good = rows_ok(src@) && run_up(src@, lo as int, mid as int) && run_up(src@, mid as int, hi as int);
         assert(dst@.take(d0.len() as int) =~= d0);
     }
+    // Bound: slice: both runs lie in `src`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             lo <= i <= mid <= j <= hi <= src@.len(),

@@ -1739,6 +1739,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
         return false;
     }
     let mut i = 0;
+    // Bound: slice: `n` is the length of `a`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= n,

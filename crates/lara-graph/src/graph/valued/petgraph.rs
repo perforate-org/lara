@@ -384,6 +384,8 @@ impl<M: Memory, W: Copy, S: Sides> Iterator for EdgeReferences<'_, M, W, S> {
     type Item = EdgeReference<W>;
 
     fn next(&mut self) -> Option<EdgeReference<W>> {
+        // Bound: nodes: each step takes the next node, and the edges of each are read by the loops
+        // above.
         loop {
             if let Some(edge) = self.edges.as_mut().and_then(|edges| {
                 edges.find(|e| S::is_directed() || e.source.id() <= e.target.id())

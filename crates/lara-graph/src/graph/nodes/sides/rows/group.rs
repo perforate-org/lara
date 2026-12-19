@@ -279,6 +279,7 @@ fn starts(rows: &[Row], nodes: usize) -> Option<Vec<usize>> {
         assert(rows@.take(0) =~= Seq::<Row>::empty());
     }
     // How many rows start at each node, one place on.
+    // Bound: slice: `n` is the rows' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= n == rows@.len(),
@@ -311,6 +312,7 @@ fn starts(rows: &[Row], nodes: usize) -> Option<Vec<usize>> {
     }
     // Then how many start at a node below.
     let mut v = 0;
+    // Bound: nodes: `nodes` is the node count.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             v <= nodes,
@@ -382,6 +384,7 @@ fn scatter(from: &[Row], start: &mut [usize], to: &mut [Row]) {
         }
         lemma_runs_empty(to@, begin, start@, top);
     }
+    // Bound: slice: `n` is the rows' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= n == from@.len(),

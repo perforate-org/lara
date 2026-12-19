@@ -409,6 +409,7 @@ impl<M: Memory> Graph<M> {
             vstd::set_lib::lemma_len_subset(bucket.set_in(&s0), Set::<nat>::range(0, s0.backed()));
             assert(4 * len0 <= s0.backed() + 20);
         }
+        // Bound: fuel: a quarter of the memory's bytes, and six besides.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.spills == old(self).spills,

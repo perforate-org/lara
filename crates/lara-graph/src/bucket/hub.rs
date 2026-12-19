@@ -750,6 +750,7 @@ pub(super) fn find<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(t), Ghost(count), Ghost(width));
     let mut fuel = leaves_most(store);
+    // Bound: fuel: `leaves_most`, the memory's pages.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
@@ -989,6 +990,7 @@ fn find_edge_in_leaf<M: Memory>(
 ))]
 fn tail_position(bytes: &[u8; TAIL_BYTES], n: usize, target: u32) -> Option<usize> {
     let mut k = 0;
+    // Bound: constant: the tail lies in `TAIL_BYTES` bytes.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= n,

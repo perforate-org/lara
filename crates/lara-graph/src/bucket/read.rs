@@ -809,6 +809,9 @@ fn visit_cursor<M: Memory>(
     proof_with!(Ghost(node), Ghost(width));
     let mut cursor = Cursor::new(*bucket, store, buffer);
     if !matches!(bucket.head.tier, Tier::Inline { .. }) {
+        // Bound: fuel: the cursor reads an inline or array bucket's entries, counted in a u8 or
+        // u16, or a hub's leaves, of u16 entries each, up to the fuel `Cursor::starting` (which
+        // `Cursor::new` calls) sets from the memory's size.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             cursor.wf(store, node, width, buffer@),
@@ -849,6 +852,7 @@ fn visit_cursor<M: Memory>(
         }
         return;
     }
+    // Bound: fuel: the cursor's steps, as in `visit_cursor`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, width, buffer@),
@@ -872,6 +876,7 @@ fn visit_cursor<M: Memory>(
             break;
         };
         let mut i = 0;
+        // Bound: slice: the chunk's entries lie in the cursor's buffer.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= chunk.len <= 1024,
@@ -946,6 +951,7 @@ pub(crate) fn neighbors<M: Memory>(
     proof_with!(Ghost(node), Ghost(width));
     let mut cursor = Cursor::new(*bucket, store, buffer);
     if !matches!(bucket.head.tier, Tier::Inline { .. }) {
+        // Bound: fuel: the cursor's steps, as in `visit_cursor`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             cursor.wf(store, node, width, buffer@),
@@ -982,6 +988,7 @@ pub(crate) fn neighbors<M: Memory>(
         }
         return;
     }
+    // Bound: fuel: the cursor's steps, as in `visit_cursor`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, width, buffer@),
@@ -1059,6 +1066,7 @@ pub(crate) fn sorted_neighbors<M: Memory>(
         assert(targets(cursor.done(store, width)) =~= Seq::<u32>::empty());
         broadcast use vstd::seq_lib::group_to_multiset_ensures;
     }
+    // Bound: fuel: the cursor's steps, as in `visit_cursor`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, width, buffer@),
@@ -1141,6 +1149,7 @@ pub(crate) fn visit_values<M: Memory>(
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(node), Ghost(model));
     let mut cursor = Cursor::new(*bucket, store, buffer);
+    // Bound: fuel: the cursor's steps, as in `visit_cursor`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         sink.ok(),
@@ -1237,6 +1246,7 @@ fn visit_chunk(bytes: &[u8], chunk_len: usize, width: usize, sink: &mut impl Sin
     proof_decl! {
         let ghost mut i: int = 0;
     }
+    // Bound: slice: the chunk's entries lie in `bytes`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         sink.ok(),
@@ -1671,6 +1681,7 @@ fn merge_into(room: &mut [NodeId], words: &[u8], sorted: usize, tail: &[(u32, us
             .add(tail_part(tail@).take(0).to_multiset()));
     }
     // Each tail target goes after the sorted targets not above it, which are copied as a run.
+    // Bound: slice: `t` is the tail's length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             merging(words@, (sorted as int, i), tail@, j as int, done, src@, dst@.len() as int),
@@ -1913,6 +1924,7 @@ impl Bucket {
             }
         }
         let mut k = 0;
+        // Bound: constant: an inline bucket's count, a u8.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= count,

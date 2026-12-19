@@ -1607,6 +1607,7 @@ impl Fronts {
         let mut back: u64 = 0;
         let mut next = head;
         let mut steps: u64 = 0;
+        // Bound: memory: the memory's pages.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 ci == class.id(),

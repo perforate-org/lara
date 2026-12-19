@@ -113,6 +113,7 @@ pub(super) fn bitmap_of<M: Memory>(store: &Store<M>, at: u64, count: u64, x: u64
         }
     }
     let mut i: u64 = 0;
+    // Bound: constant: a list's count is the low 16 bits of its entry.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= count,

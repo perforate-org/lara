@@ -126,6 +126,7 @@ pub(super) fn first_above(bytes: &[u8], sorted: usize, bound: u32) -> usize {
 ))]
 pub(super) fn above_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usize {
     let (mut low, mut high) = run;
+    // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             run.0 <= low <= high <= run.1,
@@ -656,6 +657,7 @@ pub(super) fn merge_order(
         assert(indices(start as int, start as int) =~= Seq::<usize>::empty());
         assert(named(tail@, 0) =~= Seq::<usize>::empty());
     }
+    // Bound: slice: the sorted run and the tail lie in `bytes` and `tail`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             bytes@ == leaf.targets(),
@@ -789,6 +791,7 @@ pub(super) open spec fn by_target(tail: Seq<(u32, usize)>, from: int, to: int) -
 fn insertion_sort(tail: &mut [(u32, usize)]) {
     let n = tail.len();
     let mut i = 0;
+    // Bound: slice: `n` is the tail's length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= n,
@@ -804,6 +807,7 @@ fn insertion_sort(tail: &mut [(u32, usize)]) {
         proof! {
             assert(tail@.update(j as int, lower) =~= tail@);
         }
+        // Bound: slice: `j` counts down an index into the tail.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 j <= i < n,
@@ -878,6 +882,7 @@ pub(super) fn gather_tail(bytes: &[u8], run: (usize, usize), tail: &mut [(u32, u
     let (from, to) = run;
     let n = to - from;
     let mut k = 0;
+    // Bound: slice: the run lies in `bytes`, and `tail` holds as many.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             k <= n,
@@ -978,6 +983,7 @@ fn merge_halves(tail: &mut [(u32, usize)], mid: usize, spare: &mut [(u32, usize)
         assert(Seq::<(u32, usize)>::empty().to_multiset().len() == 0);
         assert(Seq::<(u32, usize)>::empty().to_multiset() =~= vstd::multiset::Multiset::empty());
     }
+    // Bound: slice: both halves lie in `tail`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= mid <= j <= n,
@@ -1081,6 +1087,7 @@ proof fn lemma_halves_merged(t: Seq<(u32, usize)>, spare: Seq<(u32, usize)>, aft
 fn in_target_order(tail: &[(u32, usize)]) -> bool {
     let n = tail.len();
     let mut k = 1;
+    // Bound: slice: `n` is the tail's length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             1 <= k,

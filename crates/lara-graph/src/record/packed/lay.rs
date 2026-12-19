@@ -661,6 +661,7 @@ pub(in crate::record) fn unpack<M: Memory>(
     let count = usize::from(list.count);
     let mut offset = prefix(count);
     let mut i = 0;
+    // Bound: constant: a list's count is a u8.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             base == list.base as int,

@@ -123,6 +123,8 @@ impl<M: Memory> Graph<M> {
         let len = record.len();
         let mut i: u32 = 0;
         let mut walk = crate::record::Walk::new();
+        // Bound: constant: a list's heads are counted in a u8, and a tree's are found through its
+        // leaves, a u16 of them with a byte's count each: `nth_on` finds none past them.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),
@@ -224,6 +226,7 @@ impl<M: Memory> Graph<M> {
             let ghost n = node.number() as int;
             assert(names(out@) =~= Seq::<Label>::empty());
         }
+        // Bound: constant: a short list's heads are counted in a u8.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),
@@ -327,6 +330,8 @@ impl<M: Memory> Graph<M> {
         let len = record.len();
         let mut i: u32 = 0;
         let mut walk = crate::record::Walk::new();
+        // Bound: constant: as in `edge_labels_inner`, `nth_on` finds no head past a record's u16
+        // leaves.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),
@@ -430,6 +435,7 @@ impl<M: Memory> Graph<M> {
             let ghost n = node.number() as int;
             assert(triples(out@) =~= Seq::<(Label, Direction, u32)>::empty());
         }
+        // Bound: constant: a short list's heads are counted in a u8.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),

@@ -271,6 +271,8 @@ impl Record {
                 self.lemma_count(store);
             }
         }
+        // Bound: constant: as in `edge_labels_inner`, a record's heads are a u8 of a list or a
+        // tree's u16 leaves of a byte's count each.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 store.wf(),
@@ -395,6 +397,7 @@ impl Record {
             let ghost rb = store.record_bytes(self.node_of());
             lemma_start(dir_bytes(store.owned(), dir as int), leaves as int, leaves as int);
         }
+        // Bound: constant: a tree's leaves are a u16.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 store.wf(),

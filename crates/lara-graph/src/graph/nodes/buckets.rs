@@ -848,6 +848,7 @@ pub(in crate::graph) fn nodes_checked<M: Memory>(
     let count = store.node_count();
     let mut n: u64 = 0;
     let mut ok = true;
+    // Bound: nodes: once a node.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             n <= count,

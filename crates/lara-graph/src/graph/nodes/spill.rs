@@ -231,6 +231,7 @@ pub(super) fn decode(bytes: &[u8], count: usize, out: &mut Vec<NodeLabel>) {
         return;
     }
     let mut i = 0;
+    // Bound: constant: a spill's count is 11 bits of its word, and its labels lie in `bytes`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= count,

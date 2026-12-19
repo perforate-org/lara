@@ -321,6 +321,8 @@ fn visit_list<M: Memory, B, S: Reach<B>>(
     let base = run.base;
     let mut cur = run.lo;
     let mut i: u64 = 0;
+    // Bound: constant: a list's count is the low 16 bits of its entry, and the list lies in
+    // `buffer`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         i <= fields.count <= 2048,
@@ -482,6 +484,7 @@ fn visit_bitmap<M: Memory, B, S: Reach<B>>(
     let base = run.base;
     let hi = run.hi;
     let mut x = run.lo;
+    // Bound: constant: a run lies within a chunk of `CHUNK` nodes.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         run.lo <= x <= hi,
@@ -723,6 +726,7 @@ impl Postings {
             lemma_none(marked, from);
         }
         let mut done = among.from;
+        // Bound: constant: each step moves to the next chunk of `CHUNK` nodes, below 2^32.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),

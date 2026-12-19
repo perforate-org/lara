@@ -345,6 +345,7 @@ impl<M: Memory> Graph<M> {
         }
         let size = self.labels.width(sorted[at].label()).len();
         let mut q = at;
+        // Bound: slice: the run lies in `sorted`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 at <= q <= end <= sorted@.len(),
@@ -620,6 +621,7 @@ impl Source<'_> {
         values.clear();
         values.resize(width * n, 0);
         let mut k: usize = 0;
+        // Bound: slice: the run lies in `sorted`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 k <= n,

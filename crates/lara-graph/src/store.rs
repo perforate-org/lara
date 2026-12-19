@@ -1752,6 +1752,7 @@ impl<M: Memory> Store<M> {
         self.pages.ensure(&mut self.bytes, &self.header, pages)?;
         let first = self.nodes.len();
         let mut left = count;
+        // Bound: argument: the nodes the caller adds.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 self.wf(),

@@ -184,6 +184,7 @@ pub(super) fn short_hit<M: Memory>(
             }
         }
     }
+    // Bound: constant: each step clears one of the 64 bits of `found`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         store.wf(),
@@ -531,6 +532,7 @@ fn check_marked<const N: usize, M: Memory>(
         list.class.lemma_valid();
         store.lemma_bounded(list.base as int, size_of(list.class.id()) as int);
     }
+    // Bound: constant: each step clears one of the 64 bits of `found`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),
@@ -635,6 +637,7 @@ pub(super) fn seek_in<const N: usize, M: Memory>(
     }
     let (mut low, mut high) = (0, count);
     let mut low_at = prefix(count);
+    // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),

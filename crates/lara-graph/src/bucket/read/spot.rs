@@ -99,6 +99,7 @@ fn visit_words(words: &[u8], f: &mut impl FnMut(NodeId)) {
     }
     let len = words.len();
     let mut at = 0;
+    // Bound: slice: `len` is the words' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         at <= len,

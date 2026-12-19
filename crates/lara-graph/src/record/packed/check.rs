@@ -169,6 +169,7 @@ pub(in crate::record) fn checked<M: Memory>(
 fn sizes_right(list: &List, sizes: &[u8]) -> bool {
     let count = sizes.len();
     let mut j: usize = 0;
+    // Bound: slice: `count` is the sizes' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             j <= count,

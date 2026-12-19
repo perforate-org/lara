@@ -96,6 +96,7 @@ fn leaf_checked<M: Memory>(store: &Store<M>, e: &Entry, width: Width) -> Option<
     }
     let mut hi: u32 = 0;
     let mut i: u32 = 0;
+    // Bound: constant: a leaf's sorted part and tail are u16 fields of its entry.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             i <= n,
@@ -495,6 +496,7 @@ fn take_table<M: Memory>(
         assert(leaf_pages(listing.take(0)) =~= Seq::<int>::empty());
     }
     let mut l: u32 = 0;
+    // Bound: constant: a directory's entries are the low 16 bits of its header.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             l <= n,

@@ -330,6 +330,7 @@ impl Marks {
         let count = len / WORD_BYTES;
         let mut words: Vec<u64> = Vec::new();
         let mut i: u64 = 0;
+        // Bound: memory: one word for every 64 units of the memory.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 i <= count,
@@ -574,6 +575,7 @@ impl Marks {
     )]
     fn free(&self, first: u64, last: u64) -> bool {
         let mut u = first;
+        // Bound: memory: the units lie within the claims, one bit a unit of the memory.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 first <= u <= last,
@@ -637,6 +639,7 @@ impl Marks {
     )]
     fn take(&mut self, first: u64, last: u64) {
         let mut u = first;
+        // Bound: memory: the units lie within the claims, one bit a unit of the memory.
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant
                 first <= u <= last,

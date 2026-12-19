@@ -299,6 +299,7 @@ pub(super) fn entry_for<M: Memory>(
     target: u32,
 ) -> u32 {
     let (mut low, mut high) = (0, count);
+    // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             store.wf(),

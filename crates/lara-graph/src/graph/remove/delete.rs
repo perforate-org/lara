@@ -200,6 +200,7 @@ impl<M: Memory> Graph<M> {
         // would keep the deletion going run it out.
         let fuel0 = self.deleting(v)?;
         let mut fuel = fuel0;
+        // Bound: fuel: set from the memory's size by `deleting`.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             start.inv(),
@@ -335,6 +336,7 @@ impl<M: Memory> Graph<M> {
         self.stain();
         let mut left = budget;
         let mut others = Neighbors::new();
+        // Bound: argument: the caller's budget, which `delete_step` caps by the fuel.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),
@@ -659,6 +661,8 @@ impl<M: Memory> Graph<M> {
         let len = record.len();
         let mut i: u32 = 0;
         let mut walk = crate::record::Walk::new();
+        // Bound: constant: as in `edge_labels_inner`, `nth_on` finds no head past a record's u16
+        // leaves.
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             self.inv(),

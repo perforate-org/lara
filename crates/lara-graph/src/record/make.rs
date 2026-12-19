@@ -1130,6 +1130,7 @@ fn lay_moved(
     }
     // The heads in rank order: `fresh` at `ahead`, the moved ones around it.
     let mut k: u8 = 0;
+    // Bound: constant: two or three heads.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             mv == listed(moved),
@@ -1323,6 +1324,7 @@ fn blanks<const N: usize>(
         let ghost mut heads: Seq<Head> = Seq::empty();
     }
     let mut i: usize = 0;
+    // Bound: slice: `count` is the keys' length.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
             count == keys@.len(),
