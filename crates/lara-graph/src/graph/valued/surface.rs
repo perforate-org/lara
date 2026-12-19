@@ -9,6 +9,7 @@
 #[cfg(verus_keep_ghost)]
 use super::low_level::added;
 use super::{Decoded, EdgeLabel, Form, Value, width_of};
+use crate::bucket::read::lend::Adjacent;
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::{numbers, ordered, targets};
 use crate::edge::{Direction, Edge, Label, NodeId, ValueKind, Width};
@@ -550,6 +551,32 @@ impl<M: Memory> Graph<M> {
         direction: Direction,
     ) -> Neighbors {
         self.neighbors_inner(a, label.label(), direction)
+    }
+
+    /// The nodes at the other end of `a`'s edges of `label` in `direction`, as
+    /// [`Self::neighbors_directed`] gives them, handed out one at a time as they are read:
+    /// nothing is gathered first, and bytes the memory lends ([`Memory::slice`]) are read where
+    /// they lie. Walked with `for_each`, `fold` or anything built on them, such as `sum`, a run of
+    /// lent targets is walked as a slice is.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r.ahead() == targets(self.adjacent(a, label.named(), direction))
+                .map_values(|n: u32| NodeId::numbered(n)),
+    ))]
+    pub fn iter_neighbors<V>(
+        &self,
+        a: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Adjacent<'_, M> {
+        let r = self.lend(a, label.label(), direction);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            r.lemma_ahead();
+        }
+        r
     }
 
     /// How many edges of `label` `a` has in `direction`.

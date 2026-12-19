@@ -490,6 +490,30 @@ fn step_node<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Dr
     }
 }
 
+/// Checks that the nodes `at` names, handed out as they are read, are `gathered`, in its order,
+/// whether taken one at a time or walked whole.
+fn check_adjacent<M: Memory>(
+    graph: &Graph<M>,
+    (v, label, direction): (NodeId, EdgeLabel, Direction),
+    gathered: &[NodeId],
+) {
+    let one_by_one: Vec<NodeId> = graph.iter_neighbors(v, label, direction).collect();
+    assert_eq!(one_by_one, gathered);
+    let mut walked = Vec::new();
+    graph
+        .iter_neighbors(v, label, direction)
+        .for_each(|n| walked.push(n));
+    assert_eq!(walked, gathered);
+    let mut adjacent = graph.iter_neighbors(v, label, direction);
+    let first = adjacent.next();
+    let rest = adjacent.fold(Vec::new(), |mut rest, n| {
+        rest.push(n);
+        rest
+    });
+    assert_eq!(first, gathered.first().copied());
+    assert_eq!(rest, gathered.get(1..).unwrap_or_default());
+}
+
 /// Checks node `ends.0`'s neighbors, degrees and edge labels, and those it shares with `ends.1`.
 fn check_adjacency<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) {
     let (at, other) = ends;
@@ -511,6 +535,7 @@ fn check_adjacency<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usi
                 .neighbors_directed(v, typed, direction)
                 .into_iter()
                 .collect();
+            check_adjacent(graph, (v, typed, direction), &seen);
             seen.sort_unstable();
             assert_eq!(seen, expected);
             assert_eq!(graph.has_edges(v, typed, direction), !expected.is_empty());
@@ -539,6 +564,11 @@ fn check_adjacency<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usi
             graph.sorted_neighbors(v, typed, Direction::Undirected),
             expected
         );
+        let gathered: Vec<NodeId> = graph
+            .neighbors_directed(v, typed, Direction::Undirected)
+            .into_iter()
+            .collect();
+        check_adjacent(graph, (v, typed, Direction::Undirected), &gathered);
         assert_eq!(
             graph.has_edges(v, typed, Direction::Undirected),
             !expected.is_empty()

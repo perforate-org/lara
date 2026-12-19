@@ -12,6 +12,7 @@ use crate::bucket::read::ascend::{Halt, Walk};
 use crate::bucket::read::ascend::{
     lemma_handed_all, lemma_within, rising_from, rising_within, under,
 };
+use crate::bucket::read::lend::Adjacent;
 use crate::bucket::read::sink::{Calls, Sink, Stops, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{_VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_inline};
@@ -1082,3 +1083,74 @@ impl<M: Memory> Graph<M> {
 }
 
 } // verus!
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl<M: Memory> Graph<M> {
+    /// The nodes at the other end of `node`'s edges of `label` in `direction`, in storage
+    /// order, handed out as they are read.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            r.left() == targets(self.adjacent(node, label, direction)),
+    ))]
+    pub(crate) fn lend(&self, node: NodeId, label: Label, direction: Direction) -> Adjacent<'_, M> {
+        let look = self.look(node, Key::new(label, direction), Need::Targets);
+        let at = (&self.store, &self.buffer);
+        match look {
+            #[cfg_attr(
+                not(verus_keep_ghost),
+                expect(unused_variables, reason = "the size is the proof's")
+            )]
+            Look::Inline(bytes, size, count) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    self.lemma_inline_look(node, label, direction, (bytes, size, count));
+                }
+                let r = Adjacent::head(at, bytes, count);
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    let e = self.adjacent(node, label, direction);
+                    let words = bytes@.subrange(3, 3 + 4 * count);
+                    assert(crate::neighbors::words(words) =~= targets(e)) by {
+                        assert forall|k: int| 0 <= k < count implies #[trigger] crate::neighbors::words(words)[k] == targets(e)[k] by {
+                            assert(words.subrange(4 * k, 4 * k + 4) =~= window(bytes@, 3 + 4 * k, 4));
+                        }
+                    }
+                }
+                r
+            }
+            Look::Array(spot, count) => {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost n = node.number() as int;
+                    let ghost (b, width) = self.lemma_array_look(node, label, direction);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(n), Ghost(width), Ghost(b));
+                Adjacent::array(at, spot, count)
+            }
+            Look::Found(Some(bucket)) => {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost n = node.number() as int;
+                    let ghost key = Key::of(label, direction);
+                    let ghost width = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
+                    self.lemma_bucket_of(n, key);
+                    bucket.lemma_count(&self.store, n, width);
+                    bucket.lemma_ok(&self.store, n, width);
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(n), Ghost(width));
+                Adjacent::bucket(at, bucket)
+            }
+            Look::Found(None) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(targets(Seq::<(u32, Seq<u8>)>::empty()) =~= Seq::<u32>::empty());
+                }
+                Adjacent::none(at.0, at.1)
+            }
+        }
+    }
+}

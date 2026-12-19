@@ -391,7 +391,7 @@ pub(crate) proof fn lemma_array_count<M: Memory>(store: &Store<M>, node: int, wi
 }
 
 /// An array's targets are the run its head names, which fits in a page the graph owns.
-proof fn lemma_array_spot<M: Memory>(store: &Store<M>, node: int, bucket: Bucket, width: Width)
+pub(super) proof fn lemma_array_spot<M: Memory>(store: &Store<M>, node: int, bucket: Bucket, width: Width)
     requires
         store.wf(),
         bucket.ok(store, node, width),

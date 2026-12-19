@@ -1,0 +1,106 @@
+//! [`Graph::adjacent`] hands out a node's neighbors as [`Graph::neighbors_directed`] gathers
+//! them, in the same order, through every shape a bucket takes as it grows (in the head, an
+//! array, a hub of leaves, a hub whose recent edges follow its sorted ones) and from a memory
+//! that lends its bytes and one that only copies them out.
+#![expect(
+    clippy::unwrap_used,
+    reason = "a test stops at the first thing it did not expect"
+)]
+
+use lara_graph::memory::{GrowFailed, HeapMemory, Memory};
+use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
+
+const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
+
+/// A memory on the heap that lends nothing, so that every read copies.
+#[derive(Default)]
+struct Copying(HeapMemory);
+
+impl Memory for Copying {
+    fn size(&self) -> u64 {
+        self.0.size()
+    }
+
+    fn grow(&mut self, pages: u64) -> Result<u64, GrowFailed> {
+        self.0.grow(pages)
+    }
+
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        self.0.read(offset, buf);
+    }
+
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        self.0.write(offset, buf);
+    }
+}
+
+/// Checks node `v`'s neighbors handed out one at a time and walked whole against those
+/// gathered, in every direction.
+fn check<M: Memory>(graph: &Graph<M>, v: NodeId) {
+    for direction in [Direction::Outgoing, Direction::Incoming] {
+        let gathered: Vec<NodeId> = graph
+            .neighbors_directed(v, FOLLOWS, direction)
+            .into_iter()
+            .collect();
+        let one_by_one: Vec<NodeId> = graph.iter_neighbors(v, FOLLOWS, direction).collect();
+        assert_eq!(one_by_one, gathered);
+        let mut walked = Vec::new();
+        graph
+            .iter_neighbors(v, FOLLOWS, direction)
+            .for_each(|n| walked.push(n));
+        assert_eq!(walked, gathered);
+        let sum: u64 = graph
+            .iter_neighbors(v, FOLLOWS, direction)
+            .map(|n| u64::try_from(n.index()).unwrap())
+            .sum();
+        let expected: u64 = gathered
+            .iter()
+            .map(|n| u64::try_from(n.index()).unwrap())
+            .sum();
+        assert_eq!(sum, expected);
+    }
+}
+
+/// Grows node 0's edges to `most` in steps, checking it and a target at every size the bucket
+/// changes shape near, with targets out of order so that a hub's recent edges follow.
+fn grow<M: Memory>(mut graph: Graph<M>, most: u32) {
+    graph.add_nodes(most + 1).unwrap();
+    let hub = NodeId::new(0);
+    let sizes = [0, 1, 4, 5, 6, 20, 64, 511, 512, 513, 1500, 4000, most];
+    let mut added = 0;
+    for &size in &sizes {
+        while added < size {
+            let b = NodeId::new(1 + (added * 7919) % most);
+            graph.add_edge(hub, b, FOLLOWS).unwrap();
+            added += 1;
+        }
+        check(&graph, hub);
+        check(&graph, NodeId::new(1));
+    }
+    assert_eq!(
+        graph
+            .iter_neighbors(hub, FOLLOWS, Direction::Outgoing)
+            .count(),
+        usize::try_from(added).unwrap()
+    );
+    assert_eq!(
+        graph
+            .iter_neighbors(
+                NodeId::new(most),
+                EdgeLabel::<()>::new(9),
+                Direction::Outgoing
+            )
+            .next(),
+        None
+    );
+}
+
+#[test]
+fn a_lent_memory_hands_out_what_is_gathered() {
+    grow(Graph::new(), 9000);
+}
+
+#[test]
+fn a_copying_memory_hands_out_what_is_gathered() {
+    grow(Graph::new_in(Copying::default()).unwrap(), 9000);
+}

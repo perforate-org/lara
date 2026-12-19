@@ -84,7 +84,10 @@ fn main() -> Result<(), lara_graph::Error> {
 ```
 
 Edges are named as petgraph names them: `add_edge(a, b, label)`, `contains_edge(a, b, label)`,
-`neighbors_directed(a, label, direction)`. An operation that fails changes nothing. Besides the
+`neighbors_directed(a, label, direction)`. `iter_neighbors(a, label, direction)` hands the same
+nodes out one at a time as it reads them, gathering nothing first: on a memory that lends its
+bytes, such as the heap, a run of targets is read where it lies, and `for_each`, `sum` and the
+like walk it as a slice. An operation that fails changes nothing. Besides the
 graph at the crate root, the `memory` module holds the memory types a graph runs on, and the
 `low_level` module holds the fast paths: closures over neighbours, batched reads and writes with
 values, edges and values as bytes, and deleting a large node in bounded steps.
@@ -241,7 +244,9 @@ unseen):
   that takes sinks; the reads, and every method that collects what they find (`edges_directed`,
   `edges_in_range`, `neighbors_in_range`, `nodes_in_range`, `nodes_with_label`, `edge_labels`,
   `LowLevel::edge_degrees`, the `*_in_range_into` methods), are proved. Also outside: the lazy
-  iterator of `node_indices`, collecting the caller's iterator in `extend_with_edges` (the rest
+  iterator of `node_indices`, the `fold` of `Graph::iter_neighbors`'s iterator (which hands out
+  each run of bytes the memory lends as a slice and the rest through the proved `next`) and the
+  `Drop` that returns its read buffer, collecting the caller's iterator in `extend_with_edges` (the rest
   of it is proved) and `from_edges`, the petgraph views, and `Debug` and `From` impls. Tests
   cover them.
 - Glue around the proved code: `Display`, `Error` and `From` impls, `Clone for Graph` (which
