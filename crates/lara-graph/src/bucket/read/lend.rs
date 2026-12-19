@@ -83,7 +83,7 @@ impl<'g> Lease<'g> {
 }
 
 /// The nodes at the other end of a node's edges of a label in a direction, in storage order,
-/// handed out as they are read ([`Graph::adjacent`](crate::Graph::adjacent)): nothing is
+/// handed out as they are read ([`Graph::iter_neighbors`](crate::Graph::iter_neighbors)): nothing is
 /// gathered first, and the targets a memory lends ([`Memory::slice`]) are read where they lie.
 /// Walked with `for_each`, `fold` or anything built on them, such as `sum`, a run of lent
 /// targets is walked as a slice is.
