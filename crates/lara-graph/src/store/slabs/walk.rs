@@ -381,6 +381,20 @@ impl Slabs {
             }
             if self.counts_it(class, at) {
                 #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(*header), Ghost(bytes.backed()));
+                let minted = pages.mints(at);
+                // In a memory opened on trust that is not well formed the list can name an extent
+                // past the pages minted, and counting it would track every page up to it.
+                if !minted {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let tracked t = self.free.borrow().tracked_borrow((ci, at));
+                        pages.lemma_minted(header, bytes, t);
+                        assert(false);
+                    }
+                    return;
+                }
+                #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(before.counted()));
                 self.count(bytes, header, pages, class, at);
             } else {

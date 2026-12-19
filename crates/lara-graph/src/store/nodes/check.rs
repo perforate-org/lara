@@ -102,6 +102,16 @@ impl Nodes {
             return None;
         }
         #[cfg(verus_keep_ghost)]
+        proof! {
+            let ghost before = page_spans;
+            lemma_pages_apart(&mut page_spans, pages@, header.id());
+            assert forall|i: int| count <= i < pages@.len() * PER_PAGE implies #[trigger] page_spans[i / PER_PAGE as int].bytes()
+                == before[i / PER_PAGE as int].bytes() by {
+                assert(0 <= i / 128 < pages@.len()) by (nonlinear_arith)
+                    requires count <= i, i < pages@.len() * 128, count >= 0;
+            }
+        }
+        #[cfg(verus_keep_ghost)]
         proof_with!(
             Tracked(root_spans),
             Tracked(table_spans),

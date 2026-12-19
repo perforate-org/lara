@@ -90,6 +90,7 @@ pub(crate) open spec fn fields_ok(contents: Seq<u8>) -> bool {
     &&& nodes <= MAX_NODES
     &&& counts_hold(contents)
     &&& root_pages_of(nodes) <= ROOTS
+    &&& node_pages_of(nodes) < minted
     &&& forall|r: int| 0 <= r < root_pages_of(nodes)
         ==> made(#[trigger] field_at(contents, field::NODE_ROOTS + r) as int, minted)
 }
@@ -411,6 +412,7 @@ fn classes_ok(raw: &[u8], minted: u64) -> bool {
             &&& nodes <= MAX_NODES
             &&& counts_hold(contents)
             &&& root_pages_of(nodes) <= ROOTS
+            &&& node_pages_of(nodes) < minted
             &&& forall|q: int| 0 <= q < root_pages_of(nodes)
                 ==> made(#[trigger] field_at(contents, field::NODE_ROOTS + q) as int, minted as int)
         }),
@@ -431,7 +433,9 @@ fn roots_ok(raw: &[u8], minted: u64) -> bool {
     let node_pages = (nodes + PER_PAGE - 1) / PER_PAGE;
     let tables = (node_pages + FANOUT - 1) / FANOUT;
     let root_pages = (tables + ROOT_FANOUT - 1) / ROOT_FANOUT;
-    if root_pages > ROOTS {
+    // Each node page is a page of its own: a count past what the pages made can hold would
+    // have a walk over the nodes run past the memory.
+    if root_pages > ROOTS || node_pages >= minted {
         return false;
     }
     let mut r: u64 = 0;
@@ -828,6 +832,12 @@ mod tests {
         check_fields(&stored(changes), MINTED * PAGE)
     }
 
+    /// [`with`] on a store of `minted` pages.
+    fn with_minted(minted: u64, changes: &[(u64, u64)]) -> Result<u64, OpenError> {
+        let minted_too = [&[(field::MINTED, minted)], changes].concat();
+        check_fields(&stored(&minted_too), minted * PAGE)
+    }
+
     fn refused(changes: &[(u64, u64)]) -> bool {
         matches!(with(changes), Err(OpenError::Corrupt))
     }
@@ -865,15 +875,33 @@ mod tests {
         let per_root = PER_PAGE * FANOUT * ROOT_FANOUT;
         let roots: vec::Vec<(u64, u64)> =
             (0..ROOTS).map(|r| (field::NODE_ROOTS + r, 1 + r)).collect();
+        // Enough pages made for every node page the count names.
+        let minted = ROOTS * per_root / PER_PAGE + 1;
         let full = [&roots[..], &[(field::NODES, ROOTS * per_root)]].concat();
-        assert!(with(&full).is_ok());
+        assert!(with_minted(minted, &full).is_ok());
         let last = [&full[..], &[(field::NODE_ROOTS + ROOTS - 1, 0)]].concat();
-        assert!(refused(&last), "the last root page is read");
+        assert!(
+            matches!(with_minted(minted, &last), Err(OpenError::Corrupt)),
+            "the last root page is read"
+        );
         let past = [&roots[..], &[(field::NODES, ROOTS * per_root + 1)]].concat();
-        assert!(refused(&past));
+        assert!(matches!(
+            with_minted(minted + 1, &past),
+            Err(OpenError::Corrupt)
+        ));
         assert!(refused(&[(field::NODES, 1)]), "a node needs a root page");
         assert!(with(&[(field::NODES, 1), (field::NODE_ROOTS, 1)]).is_ok());
         assert!(refused(&[(field::NODES, MAX_NODES + 1)]));
+    }
+
+    #[test]
+    fn no_more_node_pages_than_the_pages_made() {
+        let root = (field::NODE_ROOTS, 1);
+        assert!(with(&[root, (field::NODES, (MINTED - 1) * PER_PAGE)]).is_ok());
+        assert!(refused(&[
+            root,
+            (field::NODES, (MINTED - 1) * PER_PAGE + 1)
+        ]));
     }
 
     #[test]

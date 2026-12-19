@@ -140,9 +140,12 @@ sections after it give the details.
 stable memory): a memory whose header is wrong is refused. Past the header the bytes are taken
 on trust, so on a memory something else has damaged an answer may be wrong. Every operation
 still ends. Deleting a node, and reading or searching a hub, carry fuel bounded by the memory's
-size, which the proofs show a well-formed graph never spends; every other loop runs at most as
-many times as a count the bytes hold (a `u32` at most), and the nightly fuzzing below finds none
-that runs long or takes memory without bound.
+size, which the proofs show a well-formed graph never spends. Every other loop is bounded by a
+constant, by memory already allocated, or by the memory's size: a node count past what the
+pages made can hold is refused at `open`, the room reserved for a hub's edges is capped, and a
+free list naming a page never made is left alone. The proofs show a well-formed graph is never
+refused or left alone, and the cap changes no answer. That every loop falls under one of these
+is checked by reading the code and by fuzzing, not by a proof.
 
 **What the promise rests on:**
 
