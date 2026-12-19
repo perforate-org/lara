@@ -15,8 +15,10 @@ use super::draws::Draws;
 use alloc::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use alloc::rc::Rc;
 use core::cell::Cell;
+use core::ops::{Bound, ControlFlow, RangeBounds};
+use lara_graph::low_level::{Edge, LowLevel, LowLevelMut};
 use lara_graph::memory::{GrowFailed, HeapMemory, Memory};
-use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, NodeLabel, Property};
+use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, NodeLabel, Property, ValueKind};
 
 /// Plain edge labels: the first, the last of the header's table and the first past it, one of a
 /// far extension page and the last.
@@ -200,6 +202,8 @@ fn step<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws) 
     match random.below(20) {
         0..=8 => step_edge(graph, model, random, ends),
         9..=15 => step_node(graph, model, random, ends.0),
+        16 | 17 => check_ranges(graph, model, random, ends),
+        18 if random.below(8) == 0 => check_rebuilt(model, random),
         _ => check_node(graph, model, ends),
     }
 }
@@ -413,7 +417,7 @@ fn extend<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws
 fn step_node<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Draws, at: usize) {
     let v = node(at);
     let alive = model.alive[at];
-    match random.below(7) {
+    match random.below(8) {
         0 => {
             let label = random.pick(&NODE_LABELS);
             let added = graph.add_node_label(v, NodeLabel::new(label));
@@ -448,6 +452,17 @@ fn step_node<M: Memory>(graph: &mut Graph<M>, model: &mut Model, random: &mut Dr
             } else {
                 assert_eq!(set, Err(Error::Deleted));
             }
+        }
+        7 => {
+            let typed = Property::<u32>::new(random.pick(&PROPERTIES));
+            let declared = graph.declare_property(typed);
+            if starved(&declared) {
+                return;
+            }
+            declared.unwrap();
+            let low = LowLevel::new(graph);
+            assert_eq!(low.column_width(typed), Some(4));
+            assert_eq!(low.column_kind(typed), ValueKind::Unsigned);
         }
         5 => {
             let column = random.pick(&PROPERTIES);
@@ -572,6 +587,12 @@ fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) 
             .map(|(&(_, _, to), &value)| (node(to), value))
             .collect();
         assert_eq!(got, expected);
+        let mut visited = Vec::new();
+        LowLevel::new(graph).visit_valued(v, typed, Direction::Outgoing, |end, value| {
+            visited.push((end, value));
+        });
+        visited.sort_unstable();
+        assert_eq!(visited, expected);
     }
     for label in UNDIRECTED_VALUED {
         let typed: EdgeLabel<u32> = EdgeLabel::new(label);
@@ -628,6 +649,182 @@ fn check_node<M: Memory>(graph: &Graph<M>, model: &Model, ends: (usize, usize)) 
     }
 }
 
+/// The value of the edge between `at` and `end` of valued `label`, as the graph keeps its bytes,
+/// or none for a plain label.
+fn value_at(model: &Model, label: u16, at: usize, end: usize, direction: Direction) -> Vec<u8> {
+    let value = match direction {
+        Direction::Outgoing => model.valued.get(&(label, at, end)),
+        Direction::Incoming => model.valued.get(&(label, end, at)),
+        Direction::Undirected => {
+            let (low, high) = ordered(at, end);
+            model.undirected_valued.get(&(label, low, high))
+        }
+    };
+    value.map(|x| x.to_le_bytes().to_vec()).unwrap_or_default()
+}
+
+/// Checks node `ends.0`'s edges read by a range of other ends, and in ascending order of the
+/// other end from a node on, stopped part way or not, with bounds drawn around `ends.1`.
+fn check_ranges<M: Memory>(
+    graph: &Graph<M>,
+    model: &Model,
+    random: &mut Draws,
+    ends: (usize, usize),
+) {
+    let (at, other) = ends;
+    let v = node(at);
+    let (low, high) = ordered(other, random.below(model.alive.len() + 2));
+    let bounds = match random.below(5) {
+        0 => (Bound::Included(node(low)), Bound::Excluded(node(high))),
+        1 => (Bound::Excluded(node(low)), Bound::Included(node(high))),
+        2 => (Bound::Included(node(low)), Bound::Unbounded),
+        3 => (Bound::Unbounded, Bound::Included(node(high))),
+        _ => (Bound::Excluded(node(low)), Bound::Excluded(node(high))),
+    };
+    let direction = random.pick(&[
+        Direction::Outgoing,
+        Direction::Incoming,
+        Direction::Undirected,
+    ]);
+    let labels: &[u16] = if direction == Direction::Undirected {
+        &[7, 2048, 9, 3000]
+    } else {
+        &[0, 1, 1983, 1984, 6080, 65535, 2, 1985, 40000]
+    };
+    for &label in labels {
+        let typed: EdgeLabel = EdgeLabel::new(label);
+        let all = model.neighbors(at, label, direction);
+        let inside: Vec<NodeId> = all
+            .iter()
+            .map(|&end| node(end))
+            .filter(|end| bounds.contains(end))
+            .collect();
+        assert_eq!(
+            graph.neighbors_in_range(v, typed, direction, bounds),
+            inside
+        );
+        if VALUED.contains(&label) || UNDIRECTED_VALUED.contains(&label) {
+            let mut got: Vec<(NodeId, u32)> = graph
+                .edges_in_range(v, EdgeLabel::<u32>::new(label), direction, bounds)
+                .collect();
+            got.sort_unstable();
+            let expected: Vec<(NodeId, u32)> = inside
+                .iter()
+                .map(|&end| {
+                    let bytes = value_at(model, label, at, end.index(), direction);
+                    (end, u32::from_le_bytes(bytes.try_into().unwrap()))
+                })
+                .collect();
+            assert_eq!(got, expected);
+        }
+        let from = low;
+        let ascending: Vec<(NodeId, Vec<u8>)> = all
+            .iter()
+            .filter(|&&end| end >= from)
+            .map(|&end| (node(end), value_at(model, label, at, end, direction)))
+            .collect();
+        let most = random.below(ascending.len() + 2);
+        let mut seen = Vec::new();
+        let stop =
+            LowLevel::new(graph).visit_ascending(v, typed, direction, node(from), |end, value| {
+                seen.push((end, value.to_vec()));
+                if seen.len() == most {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            });
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "not ascending");
+        let mut sorted = seen.clone();
+        sorted.sort();
+        let mut want = ascending[..seen.len().min(ascending.len())].to_vec();
+        want.sort();
+        if most > 0 && most <= ascending.len() {
+            assert_eq!(stop, Some(()));
+            assert_eq!(seen.len(), most);
+        } else {
+            assert_eq!(stop, None);
+            assert_eq!(seen.len(), ascending.len());
+        }
+        assert_eq!(sorted, want);
+    }
+}
+
+/// Builds a graph anew from the model's directed edges, all at once, by [`Graph::from_edges`]
+/// for plain ones or by [`LowLevelMut::bulk_load`] for plain and valued ones, and checks it holds
+/// them as the model does.
+fn check_rebuilt(model: &Model, random: &mut Draws) {
+    let plain = model
+        .edges
+        .iter()
+        .flat_map(|(&(label, a, b), &count)| (0..count).map(move |_| (label, a, b)));
+    let values: Vec<[u8; 4]> = model.valued.values().map(|x| x.to_le_bytes()).collect();
+    let (graph, with_values) = if random.below(2) == 0 {
+        let edges: Vec<_> = plain
+            .map(|(label, a, b)| (node(a), node(b), EdgeLabel::new(label)))
+            .collect();
+        let Ok(graph) = Graph::from_edges(edges) else {
+            return;
+        };
+        (graph, false)
+    } else {
+        let mut graph = Graph::new();
+        graph
+            .add_nodes(u32::try_from(model.alive.len()).unwrap())
+            .unwrap();
+        for label in VALUED {
+            graph.declare_label(EdgeLabel::<u32>::new(label)).unwrap();
+        }
+        let mut low = LowLevelMut::new(&mut graph);
+        let mut edges: Vec<Edge<'_>> = plain
+            .map(|(label, a, b)| Edge::new(node(a), node(b), EdgeLabel::<()>::new(label)))
+            .collect();
+        edges.extend(
+            model
+                .valued
+                .keys()
+                .zip(&values)
+                .map(|(&(label, a, b), value)| {
+                    Edge::with(node(a), node(b), EdgeLabel::<()>::new(label), value)
+                }),
+        );
+        if low.bulk_load(&edges).is_err() {
+            return;
+        }
+        (graph, true)
+    };
+    for at in 0..graph.node_count() {
+        let v = node(at);
+        for direction in [Direction::Outgoing, Direction::Incoming] {
+            for label in PLAIN {
+                let expected: Vec<NodeId> = model
+                    .neighbors(at, label, direction)
+                    .into_iter()
+                    .map(node)
+                    .collect();
+                assert_eq!(
+                    graph.sorted_neighbors(v, EdgeLabel::<()>::new(label), direction),
+                    expected
+                );
+            }
+        }
+        for label in VALUED.into_iter().filter(|_| with_values) {
+            let typed: EdgeLabel<u32> = EdgeLabel::new(label);
+            let mut got: Vec<(NodeId, u32)> = graph
+                .edges_directed(v, typed, Direction::Outgoing)
+                .collect();
+            got.sort_unstable();
+            let expected: Vec<(NodeId, u32)> = model
+                .valued
+                .iter()
+                .filter(|&(&(l, from, _), _)| l == label && from == at)
+                .map(|(&(_, _, to), &value)| (node(to), value))
+                .collect();
+            assert_eq!(got, expected);
+        }
+    }
+}
+
 /// Checks the graph's totals and every node.
 fn check_all<M: Memory>(graph: &Graph<M>, model: &Model) {
     assert_eq!(graph.node_count(), model.alive.len());
@@ -662,26 +859,42 @@ fn check_all<M: Memory>(graph: &Graph<M>, model: &Model) {
             .keys()
             .filter(|&&(_, c)| c == column)
             .count();
-        assert_eq!(
-            graph
-                .nodes_in_range(Property::<u32>::new(column), ..)
-                .count(),
-            count
-        );
+        let typed = Property::<u32>::new(column);
+        assert_eq!(graph.nodes_in_range(typed, ..).count(), count);
+        for (low, high) in [(0, 1 << 28), (1 << 28, 3 << 28), (3 << 28, u32::MAX)] {
+            let got: Vec<(NodeId, u32)> = graph.nodes_in_range(typed, low..high).collect();
+            let expected: Vec<(NodeId, u32)> = model
+                .properties
+                .iter()
+                .filter(|&(&(_, c), &value)| c == column && (low..high).contains(&value))
+                .map(|(&(n, _), &value)| (node(n), value))
+                .collect();
+            assert_eq!(got, expected, "ascending by node");
+        }
+        if count > 0 {
+            let low = LowLevel::new(graph);
+            assert_eq!(low.column_width(typed), Some(4));
+            assert_eq!(low.column_kind(typed), ValueKind::Unsigned);
+        }
     }
     for i in 0..model.alive.len() {
         check_node(graph, model, (i, (i * 7 + 3) % model.alive.len()));
     }
 }
 
-/// The graph copied, or written out and read back.
+/// The graph copied, written out and read back, or its memory's bytes taken and opened again.
 fn round_trip(graph: &mut Graph, random: &mut Draws) -> Graph {
-    if random.below(2) == 0 {
-        graph.clone()
-    } else {
-        let mut bytes = Vec::new();
-        graph.write_to(&mut bytes).unwrap();
-        Graph::read_from(bytes.as_slice()).unwrap()
+    match random.below(3) {
+        0 => graph.clone(),
+        1 => {
+            let mut bytes = Vec::new();
+            graph.write_to(&mut bytes).unwrap();
+            Graph::read_from(bytes.as_slice()).unwrap()
+        }
+        _ => {
+            let bytes = graph.clone().into_memory().into_bytes();
+            Graph::open_checked(HeapMemory::from_bytes(bytes).unwrap()).unwrap()
+        }
     }
 }
 
