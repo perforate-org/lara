@@ -8,10 +8,12 @@ use super::{BUFFER, Chunk, Cursor, Spot, Values, chunk_areas, read_run};
 use crate::bucket::fence::leaf_for;
 use crate::bucket::hub::{self, Entry};
 #[cfg(verus_keep_ghost)]
-use crate::bucket::hub::{hub_fences, hub_held, hub_targets, lemma_flat_push};
+use crate::bucket::hub::{
+    hub_fences, hub_held, hub_targets, lemma_flat_push, lemma_hub_leaves_few,
+};
 use crate::bucket::{Bucket, DIRECTORY_HEADER, Tier, array, index};
 use crate::store::memory::Memory;
-use crate::store::{Store, le};
+use crate::store::{PAGE, Store, le};
 use alloc::vec::Vec;
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
@@ -75,6 +77,7 @@ impl Cursor {
             roots: 1,
             upper: 0,
             uppers: 1,
+            fuel: 0,
         };
         if let Tier::Hub { directory: top, .. } = bucket.head.tier {
             #[cfg(verus_keep_ghost)]
@@ -82,7 +85,13 @@ impl Cursor {
                 assert(hub_held(store, bucket.head_of(), width.size() as int));
                 bucket.head_of().lemma_count_tier();
                 lemma_tables(store, top as int, bucket.head_of().count_spec() as int, width.size() as int);
+                store.lemma_owned_backed();
+                lemma_hub_leaves_few(store, bucket.head_of(), width.size() as int);
+                let len = hub_leaves(store, top as int).len();
+                assert(len <= store.backed() / (PAGE as nat)) by (nonlinear_arith)
+                    requires len * PAGE <= store.backed();
             }
+            cursor.fuel = store.backed_len() / PAGE;
             let header = hub::header(store, top);
             let (count, level) = (header.0, header.1);
             #[cfg(verus_keep_ghost)]
@@ -158,8 +167,11 @@ impl Cursor {
             },
             0 <= old(self).at(store) < tables(store, old(self).top()).len(),
             old(self).directory == directory_of(store, old(self).top(), old(self).at(store)),
+            old(self).fuel + flat_at(tables(store, old(self).top()), old(self).at(store))
+                >= hub_leaves(store, old(self).top()).len(),
         ensures
             final(self).wf(store, node, width, final(buffer)@),
+            final(self).fuel == old(self).fuel,
             final(self).leaf == 0,
             final(self).leaves >= 1,
             final(self).bucket == old(self).bucket,
@@ -196,6 +208,34 @@ impl Cursor {
         self.leaf == self.leaves
             && self.root >= self.roots.saturating_sub(1)
             && self.upper >= self.uppers.saturating_sub(1)
+    }
+
+    /// Whether a hub's cursor has handed out every edge: it stands past its last directory's
+    /// last leaf, or has run out of fuel, which the proofs show it never does first.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>, Ghost(buf): Ghost<Seq<u8>>
+        requires
+            self.wf(_store, node, width, buf),
+            self.bucket.head_of().tier is Hub,
+        ensures
+            r ==> self.done(_store, width) == bucket_edges(_store, self.bucket, width),
+            !r ==> self.leaf < self.leaves || self.root + 1 < self.roots || self.upper + 1 < self.uppers,
+    ))]
+    fn hub_done<M: Memory>(&self, _store: &Store<M>) -> bool {
+        if self.past_hub() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_hub_done(_store, node, width, buf);
+            }
+            return true;
+        }
+        if self.fuel == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                self.lemma_left(_store, node, width, buf);
+            }
+            return true;
+        }
+        false
     }
 
     /// Puts the next chunk of edges into the buffer: their targets, and their values when
@@ -314,11 +354,10 @@ impl Cursor {
                 Some(Chunk { len: n, sorted: n })
             }
             Tier::Hub { directory: top, .. } => {
-                if self.past_hub() {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        self.lemma_hub_done(store, node, width, buffer@);
-                    }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(width), Ghost(buffer@));
+                let done = self.hub_done(store);
+                if done {
                     return None;
                 }
                 #[cfg(verus_keep_ghost)]
@@ -356,11 +395,10 @@ impl Cursor {
         let Tier::Hub { directory: top, .. } = self.bucket.head.tier else {
             return None;
         };
-        if self.past_hub() {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                self.lemma_hub_done(store, node, width, buffer@);
-            }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node), Ghost(width), Ghost(buffer@));
+        let done = self.hub_done(store);
+        if done {
             return None;
         }
         #[cfg(verus_keep_ghost)]
@@ -422,11 +460,10 @@ impl Cursor {
                 Some(Spot { at, len: n })
             }
             Tier::Hub { directory: top, .. } => {
-                if self.past_hub() {
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        self.lemma_hub_done(store, node, width, buffer@);
-                    }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(node), Ghost(width), Ghost(buffer@));
+                let done = self.hub_done(store);
+                if done {
                     return None;
                 }
                 #[cfg(verus_keep_ghost)]
@@ -519,6 +556,7 @@ impl Cursor {
         }
         let entry = Entry::decode(le::slice(buffer.as_slice(), index(self.leaf) * 12, 12));
         self.leaf += 1;
+        self.fuel -= 1;
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(entry == hub_leaves(store, top as int)[pos]);
@@ -667,3 +705,11 @@ impl Cursor {
 }
 
 } // verus!
+
+#[cfg(test)]
+impl Cursor {
+    /// The cursor with `fuel` leaves of fuel instead.
+    pub(super) const fn fueled(self, fuel: u64) -> Self {
+        Self { fuel, ..self }
+    }
+}

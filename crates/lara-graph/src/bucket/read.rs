@@ -25,7 +25,7 @@ use super::hub::lemma_tail_named;
 use super::hub::{
     count_of, directory_of, directory_ok, entry_in, entry_of, entry_spec, flat_at, hub_edges_of,
     hub_fences, hub_held, hub_leaves, hub_ok, hub_targets, leaf_arrays, leaf_edges, leaf_ok,
-    lemma_directory, lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays,
+    lemma_directory, lemma_flat, lemma_flat_prefix, lemma_flat_push, lemma_leaf, lemma_leaf_arrays,
     lemma_leaf_word, lemma_root, lemma_tables, lemma_upper, level_of, root_base, roots, tables,
 };
 use super::merge;
@@ -150,6 +150,10 @@ struct Cursor {
     upper: u32,
     /// How many roots the hub has (1 without roots).
     uppers: u32,
+    /// How many more leaves a hub's cursor may step to: as many as the memory has pages, which a
+    /// well-formed hub's leaves, each a page of its own, never outnumber. A memory opened on
+    /// trust that is not well formed could name one page over and over.
+    fuel: u64,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -273,6 +277,7 @@ impl Cursor {
                 &&& self.directory == directory_of(store, self.top(), self.at(store))
                 &&& self.leaves == ts[self.at(store)].len()
                 &&& self.leaf <= self.leaves
+                &&& self.fuel + self.pos(store) >= hub_leaves(store, self.top()).len()
                 &&& buf.subrange(0, ENTRY * self.leaves) == bytes_of(store.owned(),
                     (self.directory + DIRECTORY_HEADER) as nat, (ENTRY * self.leaves) as nat)
             }
@@ -732,6 +737,18 @@ fn read_run<M: Memory>(
             assert(target_at(buf, k) == word_of(store, arrays.0 + 4 * k));
         }
     }
+}
+
+/// How many leaves of a hub a cursor with `fuel` leaves of fuel hands out.
+#[cfg(test)]
+pub(crate) fn leaves_read<M: Memory>(bucket: Bucket, store: &Store<M>, fuel: u64) -> usize {
+    let mut buffer = Vec::new();
+    let mut cursor = Cursor::new(bucket, store, &mut buffer).fueled(fuel);
+    let mut read = 0;
+    while cursor.next_entry(store, &mut buffer).is_some() {
+        read += 1;
+    }
+    read
 }
 
 /// Calls `f` with each target, in storage order, noting each in `log`: an array's straight from
