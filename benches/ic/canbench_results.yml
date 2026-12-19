@@ -310,77 +310,77 @@ benches:
   detach_1024_of_hub_65536:
     total:
       calls: 1
-      instructions: 14274089
+      instructions: 14281257
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_256_of_hub_4096:
     total:
       calls: 1
-      instructions: 3426845
+      instructions: 3428637
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_4096_of_hub_65536:
     total:
       calls: 1
-      instructions: 57323394
+      instructions: 57352066
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_1024:
     total:
       calls: 1
-      instructions: 2618654
+      instructions: 2618668
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_4096:
     total:
       calls: 1
-      instructions: 10492684
+      instructions: 10492719
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_4096_step_64:
     total:
       calls: 1
-      instructions: 11116937
+      instructions: 11117278
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_hub_65536:
     total:
       calls: 1
-      instructions: 168192155
+      instructions: 168192617
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_parallel_1024:
     total:
       calls: 1
-      instructions: 3028233
+      instructions: 3028254
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_satellite_1024:
     total:
       calls: 1
-      instructions: 9533
+      instructions: 9540
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_satellite_4096:
     total:
       calls: 1
-      instructions: 10835
+      instructions: 10842
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   detach_satellite_65536:
     total:
       calls: 1
-      instructions: 10409
+      instructions: 10416
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
