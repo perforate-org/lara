@@ -198,7 +198,7 @@ impl<M: Memory> Graph<M> {
         // Each step takes away as many halves of edges as the fuel it burns, and a right graph
         // has fewer to take than there is fuel: bytes it did not write (opened on trust) that
         // would keep the deletion going run it out.
-        let fuel0 = self.fuel_for(v);
+        let fuel0 = self.deleting(v)?;
         let mut fuel = fuel0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -233,7 +233,7 @@ impl<M: Memory> Graph<M> {
             proof_decl! {
                 let ghost before = *self;
             }
-            let step = self.delete_step(v, budget)?;
+            let step = self.drain_node(v, budget)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 self.lemma_drained_then(&before, old(self), v);
@@ -285,10 +285,55 @@ impl<M: Memory> Graph<M> {
                 ==> r == Err::<Progress, Error>(Error::NotDeleting),
     ))]
     pub(crate) fn delete_step(&mut self, v: NodeId, budget: u32) -> Result<Progress, Error> {
-        self.deleting(v)?;
-        let capped = self.budget_for(v, budget);
+        let fuel = self.deleting(v)?;
+        // A right graph runs out of edges before it runs out of fuel, so the fuel caps the
+        // budget only for bytes the graph did not write (opened on trust), which could otherwise
+        // keep a step going for as long as any budget lasts.
+        let capped = capped(fuel, budget);
+        let step = self.drain_node(v, capped);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if step == Ok::<Progress, Error>(Progress::Remaining) && capped < budget {
+                self.lemma_drained_most(old(self), v);
+            }
+        }
+        step
+    }
+
+    /// [`Self::delete_step`] once `v` is known to be a node being deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Corrupt`] when an edge the node lists is not there, which only bytes the graph
+    /// did not write (opened on trust) can bring about.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+            v.number() < old(self).nodes(),
+            old(self).state(v) == NodeState::Deleting,
+        ensures
+            forall|c: Column| #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
+            forall|c: Column| #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            forall|l: Label| #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
+                ==> #[trigger] final(self).state(n) == old(self).state(n),
+            final(self).drained(old(self), v),
+            r == Ok::<Progress, Error>(Progress::Done) ==> final(self).state(v) == NodeState::Deleted
+                && final(self).labels_of(v).len() == 0 && final(self).bare(v),
+            r == Ok::<Progress, Error>(Progress::Done) ==> forall|c: Column| #[trigger] final(self).value_of(v, c) is None,
+            r != Ok::<Progress, Error>(Progress::Done) ==> final(self).labels_of(v) == old(self).labels_of(v),
+            forall|n: NodeId| n.number() < old(self).nodes() && n.number() != v.number()
+                ==> #[trigger] final(self).labels_of(n) == old(self).labels_of(n),
+            r == Ok::<Progress, Error>(Progress::Remaining) ==> final(self).state(v) == NodeState::Deleting,
+            r == Ok::<Progress, Error>(Progress::Remaining)
+                ==> final(self).held_halves() + budget <= old(self).held_halves(),
+            r is Err ==> final(self).edges() == old(self).edges() && final(self).state(v) == old(self).state(v),
+    ))]
+    fn drain_node(&mut self, v: NodeId, budget: u32) -> Result<Progress, Error> {
         self.stain();
-        let mut left = capped;
+        let mut left = budget;
         let mut others = Neighbors::new();
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -304,9 +349,8 @@ impl<M: Memory> Graph<M> {
             self.state(v) == NodeState::Deleting,
             old(self).state(v) == NodeState::Deleting,
             old(self).inv(),
-            left <= capped,
-            capped == budget || 2 * old(self).stake_of(v) < capped,
-            self.held_halves() + (capped - left) <= old(self).held_halves(),
+            left <= budget,
+            self.held_halves() + (budget - left) <= old(self).held_halves(),
         decreases left,
         ))]
         loop {
@@ -324,9 +368,6 @@ impl<M: Memory> Graph<M> {
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     self.lemma_keeps_columns(old(self));
-                    if capped < budget {
-                        self.lemma_drained_most(old(self), v);
-                    }
                 }
                 return Ok(Progress::Remaining);
             }
@@ -676,40 +717,8 @@ impl<M: Memory> Graph<M> {
         None
     }
 
-    /// More halves of edges than draining `v` from the graph can take away: half the memory's
-    /// bytes, ten for each of the node's heads, and one.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.inv(),
-            v.number() < self.nodes(),
-        ensures
-            2 * self.stake_of(v) < r,
-    ))]
-    fn fuel_for(&self, v: NodeId) -> u64 {
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let ghost n = v.number() as int;
-            let ghost heads = self.heads@;
-        }
-        let Some(record) = Record::read(&self.store, v.id()) else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(false);
-            }
-            return 0;
-        };
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(node_ok(&self.store, &self.labels, heads, n));
-            record.lemma_heads(&self.store, &self.labels, heads[n]);
-            record.lemma_count(&self.store);
-            self.store.lemma_owned_backed();
-            lemma_stake_most(&self.store, &self.labels, heads, n);
-        }
-        self.store.backed_len() / 2 + u64::from(record.len()) * 10 + 1
-    }
-
-    /// Whether `v` is a node being deleted.
+    /// Whether `v` is a node being deleted, and if so, more halves of edges than draining it
+    /// can take away: half the memory's bytes, ten for each of the node's heads, and one.
     ///
     /// # Errors
     ///
@@ -720,38 +729,31 @@ impl<M: Memory> Graph<M> {
             self.inv(),
         ensures
             r is Ok ==> v.number() < self.nodes() && self.state(v) == NodeState::Deleting,
-            v.number() >= self.nodes() ==> r == Err::<(), Error>(Error::UnknownNode),
+            r matches Ok(fuel) ==> 2 * self.stake_of(v) < fuel,
+            v.number() >= self.nodes() ==> r == Err::<u64, Error>(Error::UnknownNode),
             v.number() < self.nodes() && self.state(v) != NodeState::Deleting
-                ==> r == Err::<(), Error>(Error::NotDeleting),
+                ==> r == Err::<u64, Error>(Error::NotDeleting),
     ))]
-    fn deleting(&self, v: NodeId) -> Result<(), Error> {
+    fn deleting(&self, v: NodeId) -> Result<u64, Error> {
         let Some(record) = Record::read(&self.store, v.id()) else {
             return Err(Error::UnknownNode);
         };
         #[cfg(verus_keep_ghost)]
         proof! {
+            let n = v.number() as int;
             record.lemma_mark(&self.store);
+            assert(node_ok(&self.store, &self.labels, self.heads@, n));
+            record.lemma_heads(&self.store, &self.labels, self.heads@[n]);
+            record.lemma_count(&self.store);
+            self.store.lemma_owned_backed();
+            lemma_stake_most(&self.store, &self.labels, self.heads@, n);
         }
         match NodeState::of(record.mark()) {
-            NodeState::Deleting => Ok(()),
+            NodeState::Deleting => {
+                Ok(self.store.backed_len() / 2 + u64::from(record.len()) * 10 + 1)
+            }
             NodeState::Live | NodeState::Deleted => Err(Error::NotDeleting),
         }
-    }
-
-    /// `budget`, or less should it pass [`Self::fuel_for`]. A right graph runs out of edges
-    /// before it runs out of fuel, so this caps the budget only for bytes the graph did not write
-    /// (opened on trust), which could otherwise keep a step going for as long as any budget
-    /// lasts.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.inv(),
-            v.number() < self.nodes(),
-        ensures
-            r <= budget,
-            r == budget || 2 * self.stake_of(v) < r,
-    ))]
-    fn budget_for(&self, v: NodeId, budget: u32) -> u32 {
-        capped(self.fuel_for(v), budget)
     }
 }
 
