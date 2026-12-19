@@ -1764,8 +1764,10 @@ impl Slabs {
                 pages.lemma_keeps(old(header), old(header), old(bytes), old(bytes));
             }
             // No extent is carved from page 0, whose second half the graph's label table holds
-            // by a token of its own: one handed in from there is left alone.
-            if offset < PAGE {
+            // by a token of its own: one handed in from there is left alone. Nor from a page not
+            // minted, where only a memory opened on trust that is not well formed points: counting
+            // it would track every page up to it.
+            if offset < PAGE || !pages.mints(offset) {
                 return;
             }
             #[cfg(verus_keep_ghost)]

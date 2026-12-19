@@ -669,6 +669,22 @@ impl Pages {
         self.free_count > 0 || self.backed > u64::from(self.minted)
     }
 
+    /// How many bytes the memory holds, as the allocator keeps it: no call to the memory.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(header): Ghost<Header>, Ghost(backed): Ghost<nat>
+        requires
+            self.inner_wf(&header, backed),
+        ensures
+            r as nat == backed,
+    ))]
+    pub(crate) fn backed_bytes(&self) -> u64 {
+        self.backed * PAGE
+    }
+
+    /// Whether the byte at `offset` lies in a page minted.
+    pub(crate) fn mints(&self, offset: u64) -> bool {
+        offset / PAGE < u64::from(self.minted)
+    }
+
     /// The allocator of a store being formatted: the header minted, the rest of the memory's
     /// pages fresh.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(fresh): Tracked<Span>
