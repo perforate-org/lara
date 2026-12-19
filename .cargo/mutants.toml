@@ -22,6 +22,10 @@ exclude_re = [
     # A header naming more nodes than `MAX_NODES` is refused, but the tests build with a root
     # fan-out of 2, so that the root pages alone refuse every count well below it.
     "store/open\\.rs:430:14: replace > with (==|>=) in roots_ok$",
+    # Only how much room is reserved for a bucket's neighbours ahead, which the list grows past
+    # anyway: the count a head names, capped at what the memory could hold.
+    "bucket/read\\.rs:.*replace / with (\\*|%) in neighbors$",
+    "bucket/read\\.rs:.*replace <= with > in neighbors$",
     # Choices of speed the specifications leave free, with nothing to see but the time taken:
     # a bucket that cannot shrink is looked at and left as it is, and a splice reads a list into
     # a larger buffer than it needs, or takes the general path for one it could read whole.
