@@ -58,6 +58,10 @@ use vstd::resource::map::{GhostMapAuth, GhostSubmap};
 
 #[cfg(verus_keep_ghost)]
 pub(crate) use open::{graph_ok, label_page};
+
+/// Bytes past which no store's memory reaches: [`MAX_PAGES`] pages of [`PAGE`] bytes.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+pub(crate) const BACKED_MOST: u64 = MAX_PAGES * PAGE;
 #[cfg(verus_keep_ghost)]
 pub(crate) use span::Span;
 #[cfg(verus_keep_ghost)]
@@ -446,6 +450,24 @@ impl<M: Memory> Store<M> {
     /// What node `id`'s record holds.
     pub(crate) closed spec fn record_bytes(&self, id: int) -> Seq<u8> {
         self.nodes.record_bytes(id)
+    }
+
+    /// How many bytes the store's memory holds.
+    pub(crate) closed spec fn backed(&self) -> nat {
+        self.bytes.backed()
+    }
+
+    /// The graph owns no byte past the end of its memory, which is at most [`BACKED_MOST`].
+    pub(crate) proof fn lemma_owned_backed(tracked &self)
+        requires
+            self.wf(),
+        ensures
+            forall|a: nat| #[trigger] self.owned().dom().contains(a) ==> a < self.backed(),
+            self.backed() <= BACKED_MOST,
+    {
+        self.bytes.lemma_agrees(self.graph.borrow());
+        self.bytes.lemma_contents();
+        self.pages.lemma_backed(&self.header, &self.bytes);
     }
 
     /// Bytes the graph owns have addresses that fit a `u64`.

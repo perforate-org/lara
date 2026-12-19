@@ -91,6 +91,26 @@ pub(super) open spec fn array_ok<M: Memory>(store: &Store<M>, head: Head, width:
     }
 }
 
+/// A right array holds at most a quarter as many edges as its extent has bytes.
+pub(super) proof fn lemma_array_few<M: Memory>(store: &Store<M>, head: Head, width: int)
+    requires
+        array_ok(store, head, width),
+    ensures
+        4 * array_edges(store, head, width).len() <= extent_set(head).len(),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+    if let Tier::Array { count, class, at } = head.tier {
+        let (room, size) = (room_of(class.id()), size_of(class.id()) as int);
+        assert(room <= size);
+        assert(4 * count <= room) by (nonlinear_arith)
+            requires
+                count <= room / (4 + width),
+                0 <= width,
+                0 <= room;
+        assert(extent_set(head).len() == size);
+    }
+}
+
 /// A right array whose extent's bytes are all kept is the same array, holding the same edges.
 pub(super) proof fn lemma_array_frame<M: Memory>(after: &Store<M>, before: &Store<M>, head: Head, width: int)
     requires

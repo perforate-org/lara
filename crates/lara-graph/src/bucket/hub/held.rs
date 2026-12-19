@@ -569,4 +569,122 @@ pub(in crate::bucket) proof fn lemma_leads_kept<M: Memory>(after: &Store<M>, bef
     }
 }
 
+/// Two pages that start on a page boundary and share a byte are one.
+proof fn lemma_same_page(p: int, q: int, a: int)
+    requires
+        p % PAGE as int == 0,
+        q % PAGE as int == 0,
+        p <= a < p + PAGE,
+        q <= a < q + PAGE,
+    ensures
+        p == q,
+{
+    assert(p == q) by (nonlinear_arith)
+        requires
+            p % 4096 == 0,
+            q % 4096 == 0,
+            p <= a < p + 4096,
+            q <= a < q + 4096;
+}
+
+/// Pages each on a page boundary and no two the same have a page's worth of bytes each.
+pub(in crate::bucket) proof fn lemma_whole_pages(pages: Seq<int>)
+    requires
+        forall|i: int| 0 <= i < pages.len() ==> 0 <= #[trigger] pages[i] && pages[i] % PAGE as int == 0,
+        forall|i: int, j: int| 0 <= i < j < pages.len() ==> #[trigger] pages[i] != #[trigger] pages[j],
+    ensures
+        pages_set(pages).len() == pages.len() * PAGE,
+    decreases pages.len(),
+{
+    broadcast use {vstd::set_lib::range_set_properties, vstd::set_lib::lemma_set_disjoint_lens};
+    if pages.len() > 0 {
+        let rest = pages.drop_last();
+        let p = pages.last();
+        assert(pages[pages.len() - 1] == p);
+        assert(forall|i: int| 0 <= i < rest.len() ==> rest[i] == pages[i]);
+        lemma_whole_pages(rest);
+        lemma_pages_set(rest);
+        assert(page_start(p) == p && page_end(p) == p + PAGE);
+        let last = Set::<nat>::range(p as nat, (p + PAGE) as nat);
+        assert(pages_set(pages) == pages_set(rest) + last);
+        assert forall|a: nat| pages_set(rest).contains(a) implies !last.contains(a) by {
+            assert(in_pages(rest, a as int));
+            let i = choose|i: int| 0 <= i < rest.len() && page_start(#[trigger] rest[i]) <= a < page_end(rest[i]);
+            assert(pages[i] != pages[pages.len() - 1]);
+            if last.contains(a) {
+                lemma_same_page(rest[i], p, a as int);
+            }
+        }
+        assert(pages_set(rest).disjoint(last));
+        assert(last.len() == PAGE);
+    }
+}
+
+/// Sequences of at most `most` each flatten to at most `most` for each.
+pub(in crate::bucket) proof fn lemma_flat_most<A>(seqs: Seq<Seq<A>>, most: int)
+    requires
+        forall|i: int| 0 <= i < seqs.len() ==> #[trigger] seqs[i].len() <= most,
+    ensures
+        seqs.flatten().len() <= seqs.len() * most,
+    decreases seqs.len(),
+{
+    if seqs.len() > 0 {
+        let rest = seqs.drop_first();
+        assert(forall|i: int| 0 <= i < rest.len() ==> rest[i] == seqs[i + 1]);
+        lemma_flat_most(rest, most);
+        assert(seqs[0].len() <= most);
+        assert(seqs.len() * most == rest.len() * most + most) by (nonlinear_arith)
+            requires
+                seqs.len() == rest.len() + 1;
+    }
+}
+
+/// A right hub holds at most a quarter as many edges as its pages have bytes: a leaf holds at
+/// most a page's quarter, and the leaves are pages of their own.
+pub(in crate::bucket) proof fn lemma_hub_few<M: Memory>(store: &Store<M>, head: Head, width: int)
+    requires
+        hub_held(store, head, width),
+    ensures
+        4 * hub_edges_of(store, head, width).len() <= hub_set(store, head).len(),
+{
+    if let Tier::Hub { count, directory } = head.tier {
+        let top = directory as int;
+        let pages = hub_pages(store, top);
+        let leaves = hub_leaves(store, top);
+        let ls = leaves.map_values(|e: Entry| e.leaf as int);
+        let skip = heads(store, top).len() + dirs(store, top).len();
+        assert(pages == heads(store, top) + dirs(store, top) + ls);
+        assert forall|i: int| 0 <= i < ls.len() implies #[trigger] ls[i] == pages[skip + i] by {}
+        assert forall|i: int| 0 <= i < ls.len() implies 0 <= #[trigger] ls[i] && ls[i] % PAGE as int == 0 by {
+            assert(leaf_ok(store, leaves[i], width));
+        }
+        assert forall|i: int, j: int| 0 <= i < j < ls.len() implies #[trigger] ls[i] != #[trigger] ls[j] by {
+            assert(pages[skip + i] != pages[skip + j]);
+        }
+        lemma_whole_pages(ls);
+        lemma_pages_placed(store, top);
+        lemma_pages_set(ls);
+        assert forall|a: nat| #[trigger] pages_set(ls).contains(a) implies hub_set(store, head).contains(a) by {
+            let i = choose|i: int| 0 <= i < ls.len() && page_start(#[trigger] ls[i]) <= a < page_end(ls[i]);
+            assert(pages[skip + i] == ls[i]);
+            assert(in_pages(pages, a as int));
+        }
+        vstd::set_lib::lemma_len_subset(pages_set(ls), hub_set(store, head));
+        let es = leaves.map_values(|e: Entry| leaf_edges(store, e, width));
+        assert forall|i: int| 0 <= i < es.len() implies #[trigger] es[i].len() <= 1024 by {
+            let e = leaves[i];
+            assert(leaf_ok(store, e, width));
+            let cap = leaf_cap_of(width);
+            assert(cap == 4032int / (4 + width));
+            assert(cap <= 1008) by (nonlinear_arith)
+                requires
+                    0 <= width,
+                    cap == 4032int / (4 + width);
+            assert(es[i] == leaf_edges(store, e, width));
+            assert(es[i].len() == e.sorted + e.tail);
+        }
+        lemma_flat_most(es, 1024);
+    }
+}
+
 } // verus!

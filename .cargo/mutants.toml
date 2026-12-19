@@ -64,6 +64,7 @@ exclude_re = [
     # bits are disjoint, so `|` and `^` agree; and bounds at 2^32 pages or nodes, or at a size
     # no whole number of 64 KiB memory pages reaches, are past what a memory holds.
     "bucket/array\\.rs:.*replace < with <= in cap$",
+    "remove/delete\\.rs:.*replace < with <= in capped$",
     "bucket/hub/check/leaves\\.rs:(112):.*replace > with >= in leaf_checked$",
     "bucket/hub/fill\\.rs:.*replace < with <= in Bucket::fill_hub$",
     "bucket/hub/fill\\.rs:(302):.*replace < with <= in append_run$",
