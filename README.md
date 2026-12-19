@@ -153,7 +153,7 @@ the others.
   width and kind; deleting a node keeps every column's width and kind and every other node's
   values);
 - deleting a node stops after at most half as many edge removals as the largest memory a store
-  reaches has bytes (2^44), plus ten for each of the node's label-direction buckets, and a
+  reaches has bytes (just under 2^44), plus ten for each of the node's label-direction buckets, and a
   well-formed graph always finishes within that: a node's buckets hold at most a quarter as
   many edges as the bytes they take, besides five in each head. So on any memory, also one
   opened on trust that is not well formed, `delete_step` removes no more than that whatever its
