@@ -387,11 +387,23 @@ impl<M: Memory> Graph<M> {
         };
         let mut removed = 0_u32;
         let mut hint = None;
+        // Each edge taken away burns a unit of fuel, and a right bucket holds fewer edges than
+        // there is fuel: on bytes it did not write (opened on trust) a removal that takes nothing
+        // away would otherwise find the same edge again without end.
+        let fuel0 = self.store.backed_len() / 4 + 6;
+        let mut fuel = fuel0;
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost len0 = bucket.edges_in(&s0, w).len();
             self.lemma_bucket_of(n, key);
             bucket.lemma_count(&s0, n, w);
+            bucket.lemma_few(&s0, n, w);
+            bucket.lemma_ok(&s0, n, w);
+            self.store.lemma_owned_backed();
+            assert(bucket.set_in(&s0).subset_of(Set::<nat>::range(0, s0.backed())));
+            broadcast use vstd::set_lib::range_set_properties;
+            vstd::set_lib::lemma_len_subset(bucket.set_in(&s0), Set::<nat>::range(0, s0.backed()));
+            assert(4 * len0 <= s0.backed() + 20);
         }
         #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
@@ -418,6 +430,9 @@ impl<M: Memory> Graph<M> {
             removed + bucket.edges_in(&self.store, w).len() == len0,
             fewer(half(&self.store, &self.labels, self.heads@, d), half(&s0, &labels, h0, d), removed as nat, ends),
             len0 <= u32::MAX,
+            4 * len0 <= s0.backed() + 20,
+            fuel0 as nat == s0.backed() / 4 + 6,
+            removed as int + fuel as int == fuel0 as int,
             removed == 0 ==> self.store == s0 && self.heads@ == h0,
             removed > 0 ==> exists|x: Edge| between(x, ends.0, ends.1, ends.2) && #[trigger] half(&s0, &labels, h0, d).count(x) > 0,
             marks_kept(&self.store, &s0) && self.store.nodes() == s0.nodes() && self.store.id() == s0.id(),
@@ -442,6 +457,15 @@ impl<M: Memory> Graph<M> {
                 }
                 break;
             };
+            if fuel == 0 {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(bucket.edges_in(&self.store, w).len() > 0);
+                    assert(false);
+                }
+                break;
+            }
+            fuel -= 1;
             #[cfg(verus_keep_ghost)]
             proof_decl! {
                 let ghost before = *self;
