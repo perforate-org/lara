@@ -213,6 +213,12 @@ fn columns_refuse_what_they_do_not_hold() {
         Err(Error::ColumnWidthConflict)
     );
     assert_eq!(LowLevel::new(&graph).column_width(c), Some(2));
+    // The widest width a column takes (16, one past it is refused above) is one it takes.
+    let widest = bytes_of(40);
+    LowLevelMut::new(&mut graph)
+        .declare_column(widest, 16)
+        .unwrap();
+    assert_eq!(LowLevel::new(&graph).column_width(widest), Some(16));
     assert_eq!(LowLevel::new(&graph).column_width(bytes_of(10)), None);
     assert_eq!(
         LowLevelMut::new(&mut graph).set_node_value(v, c, &[1]),
