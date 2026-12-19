@@ -1126,8 +1126,8 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
             forall|n: NodeId| n.number() < old(self).graph().nodes() && n.number() != v.number()
                 ==> #[trigger] final(self).graph().labels_of(n) == old(self).graph().labels_of(n),
             r == Ok::<Progress, Error>(Progress::Remaining) ==> final(self).graph().state(v) == NodeState::Deleting,
-            r == Ok::<Progress, Error>(Progress::Remaining) && budget > 0
-                ==> final(self).graph().held_halves() < old(self).graph().held_halves(),
+            r == Ok::<Progress, Error>(Progress::Remaining)
+                ==> final(self).graph().held_halves() + budget <= old(self).graph().held_halves(),
             r is Err ==> final(self).graph().edges() == old(self).graph().edges() && final(self).graph().state(v) == old(self).graph().state(v),
             v.number() >= old(self).graph().nodes() ==> r == Err::<Progress, Error>(Error::UnknownNode),
             v.number() < old(self).graph().nodes() && old(self).graph().state(v) != NodeState::Deleting

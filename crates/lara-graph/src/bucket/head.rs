@@ -409,12 +409,12 @@ impl Head {
 }
 
 impl Head {
-    /// Whether an inline bucket's edges, with values of `width`, fit `slot`'s room.
     /// The fewest bytes a slot of the head has: an array's or a hub's need a compact slot's.
     pub(crate) closed spec fn least(self) -> int {
         if self.tier is Inline { 3 } else { 11 }
     }
 
+    /// Whether an inline bucket's edges, with values of `width`, fit `slot`'s room.
     pub(crate) closed spec fn laid(self, slot: Slot, width: Width) -> bool {
         match self.tier {
             Tier::Inline { count, .. } => count * (4 + width.size()) <= slot.room(),
@@ -444,6 +444,27 @@ impl Head {
         ensures
             self.laid(Slot::Full, width),
     {
+    }
+
+    /// A head laid out for a slot that is one holds at most five edges: their targets take at
+    /// most a full slot's room.
+    pub(crate) proof fn lemma_few(self, slot: Slot, width: Width)
+        requires
+            self.laid(slot, width),
+            slot.wf(),
+        ensures
+            4 * self.held(slot, width).edges(width.size() as int).len() <= 20,
+    {
+        if let Tier::Inline { count, data } = self.tier {
+            let (c, w) = (count as int, width.size() as int);
+            assert(4 * c <= 20) by (nonlinear_arith)
+                requires
+                    c * (4 + w) <= slot.room(),
+                    slot.room() <= 20,
+                    0 <= w,
+                    0 <= c;
+            assert(data@.subrange(0, 4 * c).len() == 4 * c);
+        }
     }
 
     /// A head laid out for a slot is laid out for a full one.

@@ -32,6 +32,7 @@ pub(super) mod blanked;
 pub(super) mod counted;
 pub(super) mod indexed;
 pub(super) mod relisted;
+pub(super) mod stake;
 pub(super) mod unmade;
 
 verus! {

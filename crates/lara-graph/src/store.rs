@@ -448,6 +448,22 @@ impl<M: Memory> Store<M> {
         self.nodes.record_bytes(id)
     }
 
+    /// How many bytes the store's memory holds.
+    pub(crate) closed spec fn backed(&self) -> nat {
+        self.bytes.backed()
+    }
+
+    /// The graph owns no byte past the end of its memory.
+    pub(crate) proof fn lemma_owned_backed(tracked &self)
+        requires
+            self.wf(),
+        ensures
+            forall|a: nat| #[trigger] self.owned().dom().contains(a) ==> a < self.backed(),
+    {
+        self.bytes.lemma_agrees(self.graph.borrow());
+        self.bytes.lemma_contents();
+    }
+
     /// Bytes the graph owns have addresses that fit a `u64`.
     pub(crate) proof fn lemma_bounded(tracked &self, offset: int, len: int)
         requires
@@ -1583,6 +1599,15 @@ impl<M: Memory> Store<M> {
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.graph.borrow()));
         self.bytes.read_in(offset, buf);
+    }
+
+    /// How many bytes the store's memory holds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r as nat == self.backed(),
+    ))]
+    pub(crate) fn backed_len(&self) -> u64 {
+        self.bytes.len()
     }
 
     /// The `len` bytes at `offset`, which the graph owns, where they lie, if the memory lends

@@ -151,7 +151,13 @@ the others.
   says what it leaves alone (an edge write keeps every node, label width, column and property
   value; a node-label write keeps every edge; declaring a label or a property keeps every other's
   width and kind; deleting a node keeps every column's width and kind and every other node's
-  values).
+  values);
+- deleting a node stops after at most half as many edge removals as the memory has bytes, plus
+  ten for each of the node's label-direction buckets, and a well-formed graph always finishes
+  within that: a node's buckets hold at most a quarter as many edges as the bytes they take,
+  besides five in each head. So on any memory, also one opened on trust that is not well formed,
+  `delete_step` removes no more than that whatever its budget, and `remove_node` ends, with
+  `Error::Corrupt` once the bound is spent.
 
 Kani (`just kani`) proves that decoding a bucket's head returns a result for every possible
 input. CI runs both on every pull request.

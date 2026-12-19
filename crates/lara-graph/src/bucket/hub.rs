@@ -119,9 +119,9 @@ use grow::{insert_in_hub, new_hub};
 use held::*;
 #[cfg(verus_keep_ghost)]
 pub(super) use held::{
-    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_apart, lemma_hub_frame,
-    lemma_hub_owned, lemma_hub_wide, lemma_leads_kept, lemma_spot_in, lemma_spot_kept, pages_set,
-    spot_edge,
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, lemma_hub_apart, lemma_hub_few,
+    lemma_hub_frame, lemma_hub_owned, lemma_hub_wide, lemma_leads_kept, lemma_spot_in,
+    lemma_spot_kept, pages_set, spot_edge,
 };
 pub(super) use join::Joined;
 #[cfg(verus_keep_ghost)]

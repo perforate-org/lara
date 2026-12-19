@@ -2,10 +2,10 @@
 //! holds, what keeps it right ([`bucket_ok`]), and the graph's bytes it takes beyond its head
 //! ([`bucket_set`]).
 
-use super::array::{array_edges, array_ok, extent_set, lemma_array_frame};
+use super::array::{array_edges, array_ok, extent_set, lemma_array_few, lemma_array_frame};
 use super::head::FULL;
 use super::hub::{
-    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, leads_to, lemma_hub_frame,
+    hub_edges_of, hub_held, hub_roomy, hub_set, hub_spot, leads_to, lemma_hub_few, lemma_hub_frame,
     lemma_hub_owned, lemma_hub_wide, lemma_spot_in, lemma_spot_kept, spot_edge,
 };
 use super::{
@@ -388,6 +388,22 @@ impl Bucket {
     /// The bucket is right, at node `node` with values of `width` ([`bucket_ok`]).
     pub(crate) closed spec fn ok<M: Memory>(self, store: &Store<M>, node: int, width: Width) -> bool {
         bucket_ok(store, node, self, width)
+    }
+
+    /// A right bucket holds at most a quarter as many edges as it takes bytes beyond its head,
+    /// and five more: an inline bucket's lie in its head.
+    pub(crate) proof fn lemma_few<M: Memory>(self, store: &Store<M>, node: int, width: Width)
+        requires
+            self.ok(store, node, width),
+        ensures
+            4 * self.edges_in(store, width).len() <= self.set_in(store).len() + 20,
+    {
+        let head = self.head_of();
+        match head.tier {
+            Tier::Inline { .. } => head.lemma_few(self.place_of().slot_of(), width),
+            Tier::Array { .. } => lemma_array_few(store, head, width.size() as int),
+            Tier::Hub { .. } => lemma_hub_few(store, head, width.size() as int),
+        }
     }
 
     /// A right bucket's place is a slot a head can have.
