@@ -364,6 +364,10 @@ impl<M: Memory> Graph<M> {
             marks_kept(&final(self).store, &old(self).store),
             final(self).store.nodes() == old(self).store.nodes(),
     ))]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "most of the lines are the proof that the fuel lasts and the edges go"
+    )]
     fn drain(&mut self, at: (NodeId, Key), other: NodeId) -> u32 {
         let (node, key) = at;
         let width = self.labels.width(key.label());
