@@ -24,6 +24,7 @@ reach it; every other mutant is for the tests.
 """
 
 import json
+import os
 import random
 import re
 import subprocess
@@ -86,6 +87,7 @@ def stale():
     listed = subprocess.run(
         ["cargo", "mutants", "-p", CRATE, "--list", "--no-config"],
         cwd=ROOT, check=True, capture_output=True, text=True,
+        env={**os.environ, "CARGO_TERM_COLOR": "never"},
     ).stdout.splitlines()
     patterns = tomllib.loads((ROOT / ".cargo" / "mutants.toml").read_text()).get("exclude_re", [])
     return [pattern for pattern in patterns
