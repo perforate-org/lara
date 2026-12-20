@@ -38,6 +38,7 @@ use core::ops::ControlFlow;
 use vstd::prelude::*;
 
 mod halt;
+mod leaf;
 mod run;
 mod walk;
 
@@ -133,6 +134,26 @@ proof fn lemma_lent<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w:
         ordered(targets(run_edges(store, run, count, w))),
 {
     let part = run_edges(store, run, count, w);
+    lemma_lent_pairs(store, run, count, w, words, values);
+    assert forall|a: int, b: int| 0 <= a <= b < count implies #[trigger] targets(part)[a] <= #[trigger] targets(part)[b] by {
+        assert(part[a].0 <= part[b].0);
+    }
+}
+
+/// The run of `count` edges a memory lent from `run`, as `words` and `values`, is the run's
+/// edges, sorted or not.
+proof fn lemma_lent_pairs<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>)
+    requires
+        0 <= count,
+        0 <= w,
+        words == bytes_of(store.owned(), run.0 as nat, (4 * count) as nat),
+        values.len() == w * count,
+        w > 0 && count > 0 ==> values == bytes_of(store.owned(), run.1 as nat, (w * count) as nat),
+    ensures
+        forall|k: int| 0 <= k < count ==> #[trigger] run_edges(store, run, count, w)[k]
+            == (key_of(words, k), values.subrange(w * k, w * k + w)),
+{
+    let part = run_edges(store, run, count, w);
     assert forall|k: int| 0 <= k < count implies #[trigger] part[k]
         == (key_of(words, k), values.subrange(w * k, w * k + w)) by {
         lemma_key_of(words, k);
@@ -141,8 +162,22 @@ proof fn lemma_lent<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w:
         assert(words.subrange(4 * k, 4 * k + 4) =~= bytes_of(store.owned(), (run.0 + 4 * k) as nat, 4));
         assert(values.subrange(w * k, w * k + w) =~= bytes_of(store.owned(), (run.1 + w * k) as nat, w as nat));
     }
-    assert forall|a: int, b: int| 0 <= a <= b < count implies #[trigger] targets(part)[a] <= #[trigger] targets(part)[b] by {
-        assert(part[a].0 <= part[b].0);
+}
+
+/// Edges that all go below `from` keep none to `from` or above.
+proof fn lemma_none_kept(done: Seq<(u32, Seq<u8>)>, from: int)
+    requires
+        forall|i: int| 0 <= i < done.len() ==> #[trigger] done[i].0 < from,
+    ensures
+        forall|e: (u32, Seq<u8>)| #[trigger] kept(done, from, e) == 0,
+{
+    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+    assert forall|e: (u32, Seq<u8>)| #[trigger] kept(done, from, e) == 0 by {
+        if e.0 >= from && done.to_multiset().count(e) > 0 {
+            assert(done.contains(e));
+            let j = choose|j: int| 0 <= j < done.len() && done[j] == e;
+            assert(done[j].0 < from);
+        }
     }
 }
 
@@ -544,6 +579,7 @@ impl Cursor {
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(model): Ghost<Width>
     requires
+        !bucket.head_of().is_inline(),
         sizes.1 <= sizes.2,
         store.wf(),
         bucket.ok(store, node, model),
@@ -564,11 +600,11 @@ pub(crate) fn visit_ascending<M: Memory, B, S: Until<B>>(
     sizes: (usize, u32, u32),
     walk: &mut Walk<S>,
 ) -> Option<Halt<B>> {
-    let width = sizes.0;
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         bucket.lemma_model(store, node, model);
         lemma_values_wide(store, node, *bucket, model);
+        bucket.head_of().lemma_tier_inline();
         broadcast use vstd::seq_lib::group_to_multiset_ensures;
         assert(targets(walk.noted()) =~= Seq::<u32>::empty());
     }
@@ -583,22 +619,16 @@ pub(crate) fn visit_ascending<M: Memory, B, S: Until<B>>(
     let mut cursor = Cursor::starting(*bucket, store, buffer, sizes.1);
     #[cfg(verus_keep_ghost)]
     proof! {
-        let done = cursor.done(store, model);
-        assert forall|e: (u32, Seq<u8>)| #[trigger] kept(done, sizes.1 as int, e) == 0 by {
-            if e.0 >= sizes.1 && done.to_multiset().count(e) > 0 {
-                assert(done.contains(e));
-                let j = choose|j: int| 0 <= j < done.len() && done[j] == e;
-                assert(done[j].0 < sizes.1);
-            }
-        }
+        lemma_none_kept(cursor.done(store, model), sizes.1 as int);
     }
     // Bound: fuel: the cursor's steps, as in `visit_cursor`.
     #[cfg_attr(verus_keep_ghost, verus_spec(
     invariant
         cursor.wf(store, node, model, buffer@),
         cursor.bucket == *bucket,
-        width == model.size() && width == sizes.0,
-        width <= 16,
+        bucket.head_of().tier is Hub,
+        sizes.0 == model.size(),
+        sizes.0 <= 16,
         ordered(targets(walk.noted())),
         forall|i: int| 0 <= i < walk.noted().len() ==> sizes.1 <= #[trigger] walk.noted()[i].0 <= cursor.floor(store),
         forall|e: (u32, Seq<u8>)| #[trigger] walk.noted().to_multiset().count(e) == kept(cursor.done(store, model), sizes.1 as int, e),
@@ -622,8 +652,7 @@ pub(crate) fn visit_ascending<M: Memory, B, S: Until<B>>(
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(model));
-        let next = cursor.next(store, buffer, Values::Read(width));
-        let Some(chunk) = next else {
+        let Some(entry) = cursor.next_entry(store, buffer) else {
             break;
         };
         #[cfg(verus_keep_ghost)]
@@ -631,12 +660,17 @@ pub(crate) fn visit_ascending<M: Memory, B, S: Until<B>>(
             let ghost after = cursor.done(store, model);
             let ghost part = after.skip(done.len() as int);
             assert(after =~= done + part);
+            assert(part =~= leaf_edges(store, entry, sizes.0 as int));
             lemma_kept_add(done, part, sizes.1 as int);
-            assert(VALUES + width * chunk.len <= BUFFER);
+            let ghost before = buffer@;
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(part), Ghost((low, cursor.floor(store))));
-        let flow = emit_chunk(buffer.as_slice(), chunk, sizes, walk);
+        let flow = leaf::emit_leaf(store, buffer, entry, sizes, walk);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            leaf::lemma_prefix_kept(before, buffer@, ENTRY * cursor.leaves);
+        }
         if let Some(stop) = flow {
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -688,7 +722,7 @@ pub(crate) enum Quick<B> {
         old(walk).till() == sizes.2,
     ensures
         r matches Quick::Read(x) ==> rising_from(final(walk).noted(), bucket.edges_in(store, model), sizes.1 as int, x is Some),
-        r is Elsewhere ==> final(walk).noted() == old(walk).noted(),
+        r is Elsewhere ==> final(walk).noted() == old(walk).noted() && !bucket.head_of().is_inline(),
         final(walk).ok(),
         final(walk).till() == old(walk).till(),
         r matches Quick::Read(x) ==> under(final(walk).noted(), sizes.2 as int, x matches Some(Halt::Past)),
@@ -704,6 +738,10 @@ pub(crate) fn visit_inline<M: Memory, B, S: Until<B>>(
     walk: &mut Walk<S>,
 ) -> Quick<B> {
     let Tier::Inline { count, data } = bucket.head.tier else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            bucket.head_of().lemma_tier_inline();
+        }
         return Quick::Elsewhere;
     };
     let width = sizes.0;
@@ -1018,6 +1056,62 @@ fn emit_chunk<B, S: Until<B>>(
         assert forall|a: int, b: int| 0 <= a <= b < sorted implies #[trigger] key_of(words@, a) <= #[trigger] key_of(words@, b) by {
             assert(target_at(bytes@, a) <= target_at(bytes@, b));
         }
+    }
+    #[cfg(verus_keep_ghost)]
+    proof_with!(Ghost(part), Ghost(bounds));
+    emit_part(words, values, (n, sorted), sizes, walk)
+}
+
+/// Calls `f` with each of the edges `words` and `values` hold to `from` or above, in ascending
+/// order of target, until it breaks: those of `part`, whose first `sorted` targets ascend and
+/// whose targets lie between `bounds`, after those of `log`, none above the lower bound. The
+/// rest, the tail, is merged in as the edges go. The bytes may be the read buffer's or those a
+/// memory lends.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(part): Ghost<Seq<(u32, Seq<u8>)>>, Ghost(bounds): Ghost<(int, int)>
+    requires
+        sizes.1 <= sizes.2,
+        words@.len() == 4 * part.len(),
+        values@.len() == sizes.0 * part.len(),
+        part.len() <= 1024,
+        sizes.0 <= 16,
+        n_sorted.0 == part.len(),
+        n_sorted.1 <= n_sorted.0,
+        n_sorted.0 - n_sorted.1 <= TAIL_ROOM,
+        forall|k: int| 0 <= k < part.len() ==> #[trigger] part[k]
+            == (key_of(words@, k), values@.subrange(sizes.0 * k, sizes.0 * k + sizes.0)),
+        ascending(words@, 0, n_sorted.1 as int),
+        forall|k: int| 0 <= k < part.len() ==> bounds.0 <= #[trigger] part[k].0 <= bounds.1,
+        bounds.0 <= bounds.1,
+        ordered(targets(old(walk).noted())),
+        forall|i: int| 0 <= i < old(walk).noted().len() ==> sizes.1 <= #[trigger] old(walk).noted()[i].0 <= bounds.0,
+        old(walk).ok(),
+        old(walk).till() == sizes.2,
+        beneath(old(walk).noted(), sizes.2 as int),
+    ensures
+        ordered(targets(final(walk).noted())),
+        forall|i: int| 0 <= i < final(walk).noted().len() ==> sizes.1 <= #[trigger] final(walk).noted()[i].0 <= bounds.1,
+        r is None ==> forall|e: (u32, Seq<u8>)| #[trigger] final(walk).noted().to_multiset().count(e)
+            == old(walk).noted().to_multiset().count(e) + kept(part, sizes.1 as int, e),
+        r is Some ==> final(walk).noted().len() > 0 && forall|e: (u32, Seq<u8>)| #[trigger] final(walk).noted().to_multiset().count(e)
+            <= old(walk).noted().to_multiset().count(e) + kept(part, sizes.1 as int, e)
+            && (e.0 < final(walk).noted().last().0 ==> final(walk).noted().to_multiset().count(e)
+                == old(walk).noted().to_multiset().count(e) + kept(part, sizes.1 as int, e)),
+        final(walk).ok(),
+        final(walk).till() == old(walk).till(),
+        under(final(walk).noted(), sizes.2 as int, r matches Some(Halt::Past)),
+))]
+fn emit_part<B, S: Until<B>>(
+    words: &[u8],
+    values: &[u8],
+    n_sorted: (usize, usize),
+    sizes: (usize, u32, u32),
+    walk: &mut Walk<S>,
+) -> Option<Halt<B>> {
+    let (n, sorted) = n_sorted;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall|a: int, b: int| 0 <= a <= b < sorted implies #[trigger] key_of(words@, a) <= #[trigger] key_of(words@, b) by {}
     }
     if sorted == n {
         #[cfg(verus_keep_ghost)]

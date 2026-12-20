@@ -511,6 +511,13 @@ impl Head {
         self.tier is Inline
     }
 
+    /// Whether the head holds its edges itself, said of its tier.
+    pub(in crate::bucket) proof fn lemma_tier_inline(self)
+        ensures
+            self.is_inline() == (self.tier is Inline),
+    {
+    }
+
     /// An inline head fits a slot of the fewest bytes a slot has.
     pub(crate) proof fn lemma_inline_least(self)
         requires
