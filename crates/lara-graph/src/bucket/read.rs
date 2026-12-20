@@ -69,7 +69,6 @@ pub(crate) mod lend;
 pub(crate) mod pick;
 pub(crate) mod picked;
 pub(crate) mod room;
-mod seek;
 pub(crate) mod sink;
 mod spot;
 #[cfg(verus_keep_ghost)]

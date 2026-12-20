@@ -1,6 +1,7 @@
 //! Hubs filled in order and scattered, and parallel edges across leaves and directories.
 
 use super::*;
+use crate::edge;
 use core::ops::ControlFlow;
 
 /// How a test adds a hub's edges.
@@ -68,11 +69,11 @@ fn check_down(g: &Graph, hub: NodeId, n: u32, value: &dyn Fn(u32) -> Vec<u8>) {
         (n + 1, u32::MAX),
     ] {
         let mut got = Vec::new();
-        g.visit_descending::<()>(
+        g.visit_ordered::<()>(
             hub,
-            label(2),
-            Direction::Outgoing,
+            (label(2), Direction::Outgoing),
             (node(low), node(high)),
+            edge::Order::Descending,
             |t, v| {
                 got.push((t, v.to_vec()));
                 ControlFlow::Continue(())
@@ -85,11 +86,11 @@ fn check_down(g: &Graph, hub: NodeId, n: u32, value: &dyn Fn(u32) -> Vec<u8>) {
         assert_eq!(got, want, "down from {high} to {low}");
     }
     let mut got = Vec::new();
-    let stop = g.visit_descending(
+    let stop = g.visit_ordered(
         hub,
-        label(2),
-        Direction::Outgoing,
+        (label(2), Direction::Outgoing),
         (node(0), node(u32::MAX)),
+        edge::Order::Descending,
         |t, _| {
             got.push(t);
             if got.len() == 3 {

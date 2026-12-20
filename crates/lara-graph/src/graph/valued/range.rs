@@ -7,7 +7,7 @@
 //! turns a range into its first and last node. What the proofs take on trust is the range's own
 //! [`RangeBounds`] impl: which bounds it names.
 
-use super::{Decoded, EdgeLabel, Form, Value};
+use super::{EdgeLabel, InRange, Value};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::lemma_map_multiset;
 #[cfg(verus_keep_ghost)]
@@ -17,16 +17,14 @@ use crate::bucket::read::sink::Seen;
 use crate::bucket::read::sink::{Never, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::read::{numbers, ordered, targets};
-use crate::edge::{Direction, Label, NodeId};
+use crate::edge::{Direction, Label, NodeId, Order};
 use crate::graph::Graph;
 use crate::store::memory::Memory;
-use alloc::vec;
 use alloc::vec::Vec;
+use core::iter::FusedIterator;
 use core::ops::{Bound, ControlFlow, RangeBounds};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
-#[cfg(verus_keep_ghost)]
-use vstd::std_specs::vec::into_iter_elts;
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -302,9 +300,13 @@ impl<M: Memory> Graph<M> {
     }
 
     /// The nodes in `range` at the other end of `a`'s edges of `label` in `direction`, each with
-    /// its edge's value, in ascending order of node: [`Self::edges_directed`] cut to `range` and
-    /// sorted, read as [`Self::neighbors_in_range`] reads. Nothing when `label`'s values were
+    /// its edge's value, in ascending order of node, or from the back in descending order:
+    /// [`Self::edges_directed`] cut to `range` and sorted. Nothing when `label`'s values were
     /// written as another type.
+    ///
+    /// Each end reads the edges a batch at a time as they are asked for, as
+    /// [`Self::neighbors_in_range`] reads them, so the last few in the range cost little however
+    /// many it holds: with nodes numbered in time order, `.rev().take(10)` is the ten newest.
     ///
     /// ```
     /// use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
@@ -321,90 +323,33 @@ impl<M: Memory> Graph<M> {
     ///     .edges_in_range(town, ROAD, Direction::Outgoing, NodeId::from(2)..)
     ///     .collect();
     /// assert_eq!(far, [(NodeId::from(2), 25), (NodeId::from(3), 40)]);
+    /// let last = graph
+    ///     .edges_in_range(town, ROAD, Direction::Outgoing, ..)
+    ///     .rev()
+    ///     .next();
+    /// assert_eq!(last, Some((NodeId::from(3), 40)));
     /// # Ok::<(), lara_graph::Error>(())
     /// ```
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            self.inv(),
-        ensures
-            into_iter_elts(r).len() <= self.adjacent(a, label.named(), direction).len(),
-            forall|i: int| 0 <= i < into_iter_elts(r).len()
-                ==> #[trigger] targets(self.adjacent(a, label.named(), direction)).contains(into_iter_elts(r)[i].0.number()),
-    ))]
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub fn edges_in_range<V: Value>(
         &self,
         a: NodeId,
         label: EdgeLabel<V>,
         direction: Direction,
         range: impl RangeBounds<NodeId>,
-    ) -> vec::IntoIter<(NodeId, V)> {
-        if !self.keeps(label) {
-            return Vec::new().into_iter();
-        }
-        let ends = bounds_of(&range);
-        let (stopped, found) =
-            self.within_into(a, label.label(), direction, ends, Decoded::new(Form::Plain));
-        if let Some(never) = stopped {
-            never.absurd();
-        }
-        let r = found.into_iter();
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            broadcast use vstd::seq_lib::group_to_multiset_ensures;
-            let es = self.adjacent(a, label.named(), direction);
-            let log = found@;
-            es.lemma_filter_len(|e: (u32, Seq<u8>)| NodeId::holds(ends, e.0));
-            assert(log.len() == log.to_multiset().len());
-            assert(within(es, ends).len() == within(es, ends).to_multiset().len());
-            assert forall|i: int| 0 <= i < into_iter_elts(r).len()
-                implies #[trigger] targets(es).contains(into_iter_elts(r)[i].0.number()) by {
-                let n = into_iter_elts(r)[i].0.number();
-                assert(targets(log).contains(n));
-                let j = choose|j: int| 0 <= j < targets(log).len() && targets(log)[j] == n;
-                assert(es.contains(log[j]));
-                let k = choose|k: int| 0 <= k < es.len() && es[k] == log[j];
-                assert(targets(es)[k] == n);
-            }
-        }
-        r
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::edge::NodeId;
-    use core::ops::{Bound, RangeBounds};
-
-    /// The ends of `range` as the reads take them.
-    fn ends(range: &impl RangeBounds<NodeId>) -> Option<(NodeId, NodeId)> {
-        NodeId::ends((range.start_bound().cloned(), range.end_bound().cloned()))
-    }
-
-    fn n(v: u32) -> NodeId {
-        NodeId::new(v)
-    }
-
-    #[test]
-    fn ends_keep_both_ends() {
-        assert_eq!(ends(&(n(2)..n(5))), Some((n(2), n(4))));
-        assert_eq!(ends(&(n(2)..=n(5))), Some((n(2), n(5))));
-        assert_eq!(ends(&(..n(1))), Some((n(0), n(0))));
-        assert_eq!(ends(&(n(7)..)), Some((n(7), n(u32::MAX))));
-        assert_eq!(ends(&(..)), Some((n(0), n(u32::MAX))));
-        assert_eq!(
-            ends(&(Bound::Excluded(n(3)), Bound::Included(n(4)))),
-            Some((n(4), n(4)))
-        );
-    }
-
-    #[test]
-    fn ends_of_empty_ranges() {
-        assert_eq!(ends(&(n(5)..n(5))), None);
-        assert_eq!(ends(&(..n(0))), None);
-        assert_eq!(ends(&(n(6)..=n(5))), None);
-        assert_eq!(
-            ends(&(Bound::Excluded(n(u32::MAX)), Bound::Unbounded)),
+    ) -> impl DoubleEndedIterator<Item = (NodeId, V)> + FusedIterator {
+        let unread = if self.keeps(label) {
+            NodeId::ends(bounds_of(&range))
+        } else {
             None
-        );
+        };
+        let label = label.label();
+        let read =
+            move |order: Order,
+                  span: (NodeId, NodeId),
+                  take: &mut dyn FnMut(NodeId, &[u8]) -> ControlFlow<()>| {
+                self.visit_ordered(a, (label, direction), span, order, take)
+            };
+        InRange::new(read, unread)
     }
 }

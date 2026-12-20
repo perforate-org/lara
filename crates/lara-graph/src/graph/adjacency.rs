@@ -25,7 +25,7 @@ use crate::bucket::{FULL, Place, Slot, peek_count, peek_inline};
 use crate::bucket::{numbers, ordered, targets};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Width;
-use crate::edge::{Direction, Key, Label, NodeId};
+use crate::edge::{Direction, Key, Label, NodeId, Order};
 use crate::neighbors::Neighbors;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
@@ -63,6 +63,17 @@ pub(super) enum Look {
     Found(Option<Bucket>),
 }
 
+/// Where a read of a node's edges of a key in order starts.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+enum Reach {
+    /// The head, an inline one in a short list: its bytes, and its entry's size and edge count.
+    Head([u8; FULL], (u8, usize)),
+    /// The bucket, read the slow way.
+    Bucket(Bucket),
+    /// The node has no edges of the key.
+    Empty,
+}
+
 /// What a quick read of a node's head of a key found.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 enum Glance {
@@ -96,6 +107,43 @@ impl<M: Memory> Graph<M> {
             },
             Look::Array(at, count) => has_key(heads, n, key)
                 && bucket_at(&self.store, heads, n, key_at(heads, n, key)).head_of().arrays(at, count),
+        }
+    }
+
+    /// Node `node`'s bucket of `key`, if it has one.
+    spec fn bucket_of(&self, node: NodeId, key: Key) -> Bucket {
+        let (heads, n) = (self.heads@, node.number() as int);
+        bucket_at(&self.store, heads, n, key_at(heads, n, key))
+    }
+
+    /// The width of node `node`'s bucket of `key`, if it has one.
+    spec fn model_of(&self, node: NodeId, key: Key) -> Width {
+        let (heads, n) = (self.heads@, node.number() as int);
+        width_at(&self.labels, heads, n, key_at(heads, n, key))
+    }
+
+    /// A read of node `node`'s edges of `key` starts where `reach` says.
+    spec fn reached(&self, node: NodeId, label: Label, direction: Direction, reach: Reach) -> bool {
+        let key = Key::of(label, direction);
+        let (b, n, model) = (self.bucket_of(node, key), node.number() as int, self.model_of(node, key));
+        let edges = self.adjacent(node, label, direction);
+        match reach {
+            Reach::Head(bytes, shape) => {
+                &&& b.ok(&self.store, n, model)
+                &&& edges == b.edges_in(&self.store, model)
+                &&& model == self.labels.width_of(label)
+                &&& b.place_of().slot_of() == Slot::Fit(shape.0)
+                &&& b.head_of().written(Slot::Fit(shape.0), bytes@)
+                &&& b.head_of().is_inline()
+                &&& shape.1 == b.head_of().count_spec()
+            },
+            Reach::Bucket(found) => {
+                &&& found == b
+                &&& b.ok(&self.store, n, model)
+                &&& edges == b.edges_in(&self.store, model)
+                &&& model == self.labels.width_of(label)
+            },
+            Reach::Empty => edges.len() == 0,
         }
     }
 
@@ -841,22 +889,27 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Calls `f` with each node within `span` at the other end of `node`'s edges of `label` in
-    /// `direction`, and the edge's value, in ascending order of node, until it breaks; returns
-    /// the break value: [`Self::visit_ascending_into`] for a caller the proofs do not cover.
+    /// `direction`, and the edge's value, in `order` of node, until it breaks; returns the break
+    /// value: [`Self::visit_ascending_into`] or [`Self::visit_descending_into`] for a caller the
+    /// proofs do not cover.
     #[cfg_attr(verus_keep_ghost, verifier::external)]
-    pub(crate) fn visit_ascending<B>(
+    pub(crate) fn visit_ordered<B>(
         &self,
         node: NodeId,
-        label: Label,
-        direction: Direction,
+        key: (Label, Direction),
         span: (NodeId, NodeId),
+        order: Order,
         f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
-        self.visit_ascending_into(node, label, direction, span, Stops(f))
-            .0
+        let (label, direction) = key;
+        match order {
+            Order::Ascending => self.visit_ascending_into(node, label, direction, span, Stops(f)),
+            Order::Descending => self.visit_descending_into(node, label, direction, span, Stops(f)),
+        }
+        .0
     }
 
-    /// [`Self::visit_ascending`] for the nodes from `span.0` to `span.1`: why it stopped, if it
+    /// [`Self::visit_ascending_into`] for the nodes from `span.0` to `span.1`: why it stopped, if it
     /// did. The proofs note in `log` each edge it came to, the one past `span.1` included.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
@@ -878,66 +931,68 @@ impl<M: Memory> Graph<M> {
         span: (u32, u32),
         walk: &mut Walk<S>,
     ) -> Option<Halt<B>> {
-        let (label, direction) = key;
-        let width = self.labels.width(label).len();
-        let key = Key::new(label, direction);
-        let found = match self.look(node, key, Need::Bucket) {
+        let sizes = (self.labels.width(key.0).len(), span.0, span.1);
+        let reach = self.start_of(node, key);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost (n, k) = (node.number() as int, Key::of(key.0, key.1));
+        }
+        match reach {
+            Reach::Head(bytes, shape) => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(
+                    Ghost(n),
+                    Ghost(self.model_of(node, k)),
+                    Ghost(self.bucket_of(node, k))
+                );
+                ascend::inline::visit_head(&self.store, &bytes, shape, sizes, walk)
+            }
+            Reach::Bucket(bucket) => {
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(n), Ghost(self.model_of(node, k)));
+                ascend::visit_ascending(&bucket, &self.store, &self.buffer, sizes, walk)
+            }
+            Reach::Empty => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                    assert(targets(walk.noted()) =~= Seq::<u32>::empty());
+                }
+                None
+            }
+        }
+    }
+
+    /// Where a read of `node`'s edges of `key` in order starts.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+        ensures
+            self.reached(node, key.0, key.1, r),
+    ))]
+    fn start_of(&self, node: NodeId, key: (Label, Direction)) -> Reach {
+        let k = Key::new(key.0, key.1);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost n = node.number() as int;
+        }
+        match self.look(node, k, Need::Bucket) {
             Look::Inline(bytes, size, count) => {
                 #[cfg(verus_keep_ghost)]
-                proof_decl! {
-                    let ghost (heads, n, key) = (self.heads@, node.number() as int, Key::of(label, direction));
-                    self.lemma_bucket_of(n, key);
-                    let ghost b = bucket_at(&self.store, heads, n, key_at(heads, n, key));
-                    let ghost model = width_at(&self.labels, heads, n, key_at(heads, n, key));
+                proof! {
+                    self.lemma_bucket_of(n, k);
                 }
+                Reach::Head(bytes, (size, count))
+            }
+            Look::Found(Some(bucket)) => {
                 #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(n), Ghost(model), Ghost(b));
-                let r = ascend::visit_head(
-                    &self.store,
-                    &bytes,
-                    (size, count),
-                    (width, span.0, span.1),
-                    walk,
-                );
-                return r;
+                proof! {
+                    self.lemma_bucket_of(n, k);
+                }
+                Reach::Bucket(bucket)
             }
             // A look for the bucket finds no array's head alone.
-            Look::Array(..) => None,
-            Look::Found(found) => found,
-        };
-        if let Some(bucket) = found {
-            #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost n = node.number() as int;
-                let ghost key = Key::of(label, direction);
-                let ghost model = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
-                self.lemma_bucket_of(n, key);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model));
-            let quick = ascend::visit_inline(&bucket, &self.store, (width, span.0, span.1), walk);
-            if let ascend::Quick::Read(r) = quick {
-                return r;
-            }
-            let mut buffer = self.buffer.take();
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model));
-            let r = ascend::visit_ascending(
-                &bucket,
-                &self.store,
-                &mut buffer,
-                (width, span.0, span.1),
-                walk,
-            );
-            self.buffer.put(buffer);
-            r
-        } else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                broadcast use vstd::seq_lib::group_to_multiset_ensures;
-                assert(targets(walk.noted()) =~= Seq::<u32>::empty());
-            }
-            None
+            Look::Array(..) | Look::Found(None) => Reach::Empty,
         }
     }
 
@@ -985,23 +1040,7 @@ impl<M: Memory> Graph<M> {
         (ascend::broke(walked), sink)
     }
 
-    /// Calls `f` with each node within `span` at the other end of `node`'s edges of `label` in
-    /// `direction`, and the edge's value, in descending order of node, until it breaks; returns
-    /// the break value: [`Self::visit_descending_into`] for a caller the proofs do not cover.
-    #[cfg_attr(verus_keep_ghost, verifier::external)]
-    pub(crate) fn visit_descending<B>(
-        &self,
-        node: NodeId,
-        label: Label,
-        direction: Direction,
-        span: (NodeId, NodeId),
-        f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
-    ) -> Option<B> {
-        self.visit_descending_into(node, label, direction, span, Stops(f))
-            .0
-    }
-
-    /// [`Self::visit_descending`] from `span.1` down to `span.0`: why it stopped, if it did.
+    /// [`Self::visit_descending_into`] from `span.1` down to `span.0`: why it stopped, if it did.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
@@ -1020,55 +1059,30 @@ impl<M: Memory> Graph<M> {
         span: (u32, u32),
         sink: &mut S,
     ) -> Option<Halt<B>> {
-        let (label, direction) = key;
-        let width = self.labels.width(label).len();
-        let key = Key::new(label, direction);
-        let found = match self.look(node, key, Need::Bucket) {
-            Look::Inline(bytes, size, count) => {
-                #[cfg(verus_keep_ghost)]
-                proof_decl! {
-                    let ghost (heads, n, key) = (self.heads@, node.number() as int, Key::of(label, direction));
-                    self.lemma_bucket_of(n, key);
-                    let ghost b = bucket_at(&self.store, heads, n, key_at(heads, n, key));
-                    let ghost model = width_at(&self.labels, heads, n, key_at(heads, n, key));
-                }
-                #[cfg(verus_keep_ghost)]
-                proof_with!(Ghost(n), Ghost(model), Ghost(b));
-                let r = descend::head_down(&self.store, &bytes, (size, count), width, span, sink);
-                return r;
-            }
-            // A look for the bucket finds no array's head alone.
-            Look::Array(..) => None,
-            Look::Found(found) => found,
-        };
-        if let Some(bucket) = found {
+        let reach = self.start_of(node, key);
+        let sizes = (self.labels.width(key.0).len(), span.0, span.1);
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost model = self.model_of(node, Key::of(key.0, key.1));
+            let ghost bucket = self.bucket_of(node, Key::of(key.0, key.1));
+        }
+        if let Reach::Bucket(found) = reach {
             #[cfg(verus_keep_ghost)]
-            proof_decl! {
-                let ghost n = node.number() as int;
-                let ghost key = Key::of(label, direction);
-                let ghost model = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
-                self.lemma_bucket_of(n, key);
-            }
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model));
-            let quick = descend::inline_down(&bucket, &self.store, width, span, sink);
-            if let ascend::Quick::Read(r) = quick {
-                return r;
-            }
-            let mut buffer = self.buffer.take();
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model));
-            let r = descend::visit_descending(&bucket, &self.store, &mut buffer, width, span, sink);
-            self.buffer.put(buffer);
-            r
-        } else {
+            proof_with!(Ghost(node.number() as int), Ghost(model));
+            let r = descend::visit_descending(&found, &self.store, &self.buffer, sizes, sink);
+            return r;
+        }
+        let Reach::Head(bytes, shape) = reach else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 broadcast use vstd::seq_lib::group_to_multiset_ensures;
                 assert(targets(sink@) =~= Seq::<u32>::empty());
             }
-            None
-        }
+            return None;
+        };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(node.number() as int), Ghost(model), Ghost(bucket));
+        descend::head_down(&self.store, &bytes, shape, sizes, sink)
     }
 
     /// How many edges of `label` `node` has in `direction`.

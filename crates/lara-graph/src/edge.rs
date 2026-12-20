@@ -260,6 +260,17 @@ impl<'a> Edge<'a> {
     }
 }
 
+/// Which way a read goes through a range of nodes
+/// ([`LowLevel::visit_range`](crate::low_level::LowLevel::visit_range)).
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Order {
+    /// From the lowest node up.
+    Ascending,
+    /// From the highest node down: the newest first, when nodes are numbered in time order.
+    Descending,
+}
+
 /// Which end of an edge a bucket lists: a node's out-edges list their targets, its in-edges
 /// their sources, its undirected edges their other ends.
 #[cfg_attr(verus_keep_ghost, verus_verify)]

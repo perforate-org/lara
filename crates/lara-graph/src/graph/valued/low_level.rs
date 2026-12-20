@@ -16,6 +16,7 @@ use super::{EdgeLabel, Property, Value, decoded};
 use crate::bucket::{numbers, ordered, targets};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Label;
+pub use crate::edge::Order;
 use crate::edge::{Direction, NodeId, ValueKind};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
@@ -74,16 +75,6 @@ macro_rules! among {
             self.graph.$name(a, label.label(), b, value, out)
         }
     )*};
-}
-
-/// Which way [`LowLevel::visit_range`] goes through a range of nodes.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Order {
-    /// From the lowest node up.
-    Ascending,
-    /// From the highest node down: the newest first, when nodes are numbered in time order.
-    Descending,
 }
 
 /// A graph lent to read through its lower layer ([`LowLevel::new`]).
@@ -267,15 +258,8 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
         let ends = NodeId::ends((range.start_bound().cloned(), range.end_bound().cloned()))?;
-        match order {
-            Order::Ascending => self
-                .graph
-                .visit_ascending(node, label.label(), direction, ends, f),
-            Order::Descending => {
-                self.graph
-                    .visit_descending(node, label.label(), direction, ends, f)
-            }
-        }
+        self.graph
+            .visit_ordered(node, (label.label(), direction), ends, order, f)
     }
 
     /// [`Graph::neighbors_directed`] into `out`, cleared first, so that a loop of reads

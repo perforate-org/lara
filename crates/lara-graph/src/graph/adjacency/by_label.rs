@@ -158,7 +158,7 @@ impl<M: Memory> LabelEdges<'_, M> {
     /// Hands `sink` each node at the other end of the edges from `from` on and the edge's value,
     /// in ascending order of node, until it says to stop; returns why it stopped, if it did,
     /// and the sink, as slow on large buckets as
-    /// [`crate::low_level::LowLevel::visit_ascending`].
+    /// [`crate::low_level::LowLevel::visit_range`].
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.wf(),
@@ -184,18 +184,7 @@ impl<M: Memory> LabelEdges<'_, M> {
         let mut walk = ascend::Walk::new(sink);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n), Ghost(model));
-        let quick = ascend::visit_inline(&self.bucket, self.store, sizes, &mut walk);
-        let r = if let ascend::Quick::Read(r) = quick {
-            r
-        } else {
-            let mut buffer = self.buffer.take();
-            #[cfg(verus_keep_ghost)]
-            proof_with!(Ghost(n), Ghost(model));
-            let r =
-                ascend::visit_ascending(&self.bucket, self.store, &mut buffer, sizes, &mut walk);
-            self.buffer.put(buffer);
-            r
-        };
+        let r = ascend::visit_ascending(&self.bucket, self.store, self.buffer, sizes, &mut walk);
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_handed_all(walk.noted(), u32::MAX as int);
