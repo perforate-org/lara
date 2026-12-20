@@ -309,10 +309,10 @@ fn visit_list<M: Memory, B, S: Reach<B>>(
     sink: &mut S,
 ) -> Option<B> {
     let fields = Fields::of(run.e);
-    let (list, _) = buffer.split_at_mut(2 * fields.count as usize);
+    let (room, _) = buffer.split_at_mut(2 * fields.count as usize);
     #[cfg(verus_keep_ghost)]
     proof_with!(Tracked(span));
-    store.read_aside(fields.at, list);
+    let list = store.aside_bytes(fields.at, room);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost ls = listed(span.bytes(), count_of(run.e));
@@ -477,10 +477,10 @@ fn visit_bitmap<M: Memory, B, S: Reach<B>>(
 ) -> Option<B> {
     let fields = Fields::of(run.e);
     let first = run.lo / 8;
-    let (bits, _) = buffer.split_at_mut(((run.hi - 1) / 8 + 1 - first) as usize);
+    let (room, _) = buffer.split_at_mut(((run.hi - 1) / 8 + 1 - first) as usize);
     #[cfg(verus_keep_ghost)]
     proof_with!(Tracked(span));
-    store.read_aside(fields.at + first, bits);
+    let bits = store.aside_bytes(fields.at + first, room);
     let base = run.base;
     let hi = run.hi;
     let mut x = run.lo;

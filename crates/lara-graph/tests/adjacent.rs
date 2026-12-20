@@ -7,9 +7,10 @@
     reason = "a test stops at the first thing it did not expect"
 )]
 
+use core::ops::ControlFlow;
 use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{CowMemory, GrowFailed, HeapMemory, Memory};
-use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
+use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, Property};
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 const WEIGHS: EdgeLabel<u64> = EdgeLabel::new(1);
@@ -210,4 +211,59 @@ fn values_as_bytes_are_the_values_read() {
     }
     values(Graph::new());
     values(Graph::new_in(Copying::default()).unwrap());
+}
+
+/// The nodes of a label and the values of a property read as they were written, dense and
+/// sparse, on a memory that lends and on one that copies.
+#[test]
+fn labels_and_property_values_are_read_as_written() {
+    const MANY: NodeLabel = NodeLabel::new(0);
+    const FEW: NodeLabel = NodeLabel::new(1);
+    const SCORE: Property<u32> = Property::new(0);
+    fn read<M: Memory>(mut graph: Graph<M>) {
+        let nodes = 20_000_u32;
+        graph.add_nodes(nodes).unwrap();
+        let many: Vec<NodeId> = (0..nodes).filter(|n| n % 3 == 0).map(NodeId::new).collect();
+        let few: Vec<NodeId> = (0..nodes)
+            .filter(|n| n % 997 == 5)
+            .map(NodeId::new)
+            .collect();
+        let scored: Vec<(NodeId, u32)> = (0..nodes)
+            .filter(|n| n % 5 != 1)
+            .map(|n| (NodeId::new(n), n.wrapping_mul(2_654_435_761) % 1000))
+            .collect();
+        for &v in &many {
+            graph.add_node_label(v, MANY).unwrap();
+        }
+        for &v in &few {
+            graph.add_node_label(v, FEW).unwrap();
+        }
+        for &(v, score) in &scored {
+            graph.set_property(v, SCORE, score).unwrap();
+        }
+        assert_eq!(graph.nodes_with_label(MANY).collect::<Vec<_>>(), many);
+        assert_eq!(graph.nodes_with_label(FEW).collect::<Vec<_>>(), few);
+        let middle: Vec<(NodeId, u32)> = scored
+            .iter()
+            .copied()
+            .filter(|&(_, s)| (200..=600).contains(&s))
+            .collect();
+        assert_eq!(
+            graph.nodes_in_range(SCORE, 200..=600).collect::<Vec<_>>(),
+            middle
+        );
+        let mut visited = Vec::new();
+        let low = LowLevel::new(&graph);
+        let stopped = low
+            .visit_node_values(SCORE, None, |v, bytes| {
+                visited.push((v, bytes.to_vec()));
+                ControlFlow::<()>::Continue(())
+            })
+            .unwrap();
+        assert_eq!(stopped, None);
+        assert_eq!(visited.len(), scored.len());
+        assert!(visited.iter().zip(&scored).all(|((v, _), (w, _))| v == w));
+    }
+    read(Graph::new());
+    read(Graph::new_in(Copying::default()).unwrap());
 }

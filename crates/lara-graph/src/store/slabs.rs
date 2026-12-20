@@ -43,6 +43,7 @@ use vstd::resource::Loc;
 #[cfg(verus_keep_ghost)]
 use super::span::{Span, lemma_written_inside, lemma_written_outside, take};
 
+mod aside;
 mod check;
 #[cfg(verus_keep_ghost)]
 pub(super) use check::{left, lemma_left_kept, unit};
