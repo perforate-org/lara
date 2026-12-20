@@ -185,7 +185,7 @@ impl<B: AsRef<[u8]>> Memory for CowMemory<B> {
         }
         let first = start / PAGE_BYTES;
         let last = end.saturating_sub(1) / PAGE_BYTES;
-        if first == last || len == 0 {
+        if first == last {
             let within = start % PAGE_BYTES;
             return self.page(first)?.get(within..within + len);
         }
@@ -198,14 +198,9 @@ impl<B: AsRef<[u8]>> Memory for CowMemory<B> {
         }
     }
 
+    /// Hints the bytes' line even for a page that is copied: a hint is only ever speed.
     fn prefetch(&self, offset: u64) -> Prefetch {
-        let Ok(at) = usize::try_from(offset) else {
-            return Prefetch::Ignored;
-        };
-        match self.own.get(at / PAGE_BYTES) {
-            Some(Some(copy)) => prefetch_in(copy, offset % PAGE_SIZE),
-            _ => prefetch_in(self.base.as_ref(), offset),
-        }
+        prefetch_in(self.base.as_ref(), offset)
     }
 }
 
