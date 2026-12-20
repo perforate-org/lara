@@ -2,6 +2,7 @@ crates/lara-graph/src/bucket/read/lend.rs: external: impl Drop for Lease<'_>
 crates/lara-graph/src/bucket/read/lend.rs: external_body: fn fold
 crates/lara-graph/src/bucket/read/lend.rs: unmarked: fn fmt
 crates/lara-graph/src/bucket/read/lend/edges.rs: external: fn walk
+crates/lara-graph/src/bucket/read/lend/edges.rs: external: fn walk_wide
 crates/lara-graph/src/bucket/read/lend/edges.rs: external_body: fn fold_edges
 crates/lara-graph/src/bucket/read/room.rs: external_body: fn new
 crates/lara-graph/src/bucket/read/room.rs: external_body: fn put
