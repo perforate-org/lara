@@ -111,6 +111,23 @@ a file in place, which is not crash-safe.
 mapping) without copying them: reads lend the bytes where they lie, and a write copies only the
 page it lands on, leaving the bytes as they were.
 
+On a memory that lends its bytes (the heap, `MmapMemory`, `CowMemory`), the reads are zero-copy:
+the bytes the graph keeps are handed out or walked where they lie, never copied first. That
+holds for `iter_neighbors` and `iter_edges` (the runs of targets and values), for
+`LowLevel::iter_values` and `visit_values` (each value as its bytes), for ascending reads such as
+`LowLevel::visit_ascending`, `neighbors_in_range` and `edges_in_range` (a hub's leaves are merged
+where they lie), for `nodes_with_label` and `LowLevel::visit_nodes_with_label` (the label's lists
+and bitmaps), and for `nodes_in_range` and `LowLevel::visit_node_values` (a property's values);
+and `CowMemory` opens a graph without copying it. What still copies:
+
+- a memory that does not lend, such as `FileMemory` or Internet Computer stable memory: every
+  read copies into a buffer the graph reuses, as such memories only read into one;
+- what a read collects or decodes by design: `neighbors_directed`, `edges_directed`, the typed
+  values of `iter_edges`, the `Vec` of `neighbors_in_range`, `node_labels`;
+- small bookkeeping: a hub's directory entry, 12 bytes for each leaf of up to 1024 edges, the
+  label table read when a graph is opened, and in ascending reads the targets of a leaf's recent
+  edges, which are sorted aside before they are merged in.
+
 The [examples](examples) run from the repository's top with `cargo run --example <name>`:
 
 - [`people`](examples/people.rs): labels, properties and common neighbours;

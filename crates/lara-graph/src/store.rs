@@ -1539,21 +1539,6 @@ impl<M: Memory> Store<M> {
         page
     }
 
-    /// Fills `buf` with the bytes at `offset` of a page held aside, whose token is `span`.
-    #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&Span>
-        requires
-            self.wf(),
-            span.id() == self.id(),
-            span.covers(offset as int, old(buf)@.len() as int),
-        ensures
-            final(buf)@ == span.at(offset as int, old(buf)@.len() as int),
-    ))]
-    pub(crate) fn read_aside(&self, offset: u64, buf: &mut [u8]) {
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(span));
-        self.bytes.read(offset, buf);
-    }
-
     /// Writes `data` at `offset` of a page held aside, whose token is `span`.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
         requires

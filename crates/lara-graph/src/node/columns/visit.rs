@@ -597,10 +597,10 @@ impl Columns {
         let v = self.head_at(store, at, first, bits);
         #[cfg(verus_keep_ghost)]
         proof_decl! { let ghost vkey = values_key(c, b); assert(values_as(v, w, self.vals(c, b))); }
-        let (vals, _) = room.split_at_mut(((hi - lo) * width) as usize);
+        let (held, _) = room.split_at_mut(((hi - lo) * width) as usize);
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(self.bodies.borrow().tracked_borrow(vkey)));
-        store.read_aside(v - v % 16 + lo * width, vals);
+        let vals = store.aside_bytes(v - v % 16 + lo * width, held);
         let mut x = lo;
         // Bound: constant: a block holds 256 nodes.
         #[cfg_attr(verus_keep_ghost, verus_spec(

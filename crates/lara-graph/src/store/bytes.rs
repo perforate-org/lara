@@ -595,6 +595,23 @@ impl<M: Memory> Bytes<M> {
         read_into(&self.memory, offset, buf);
     }
 
+    /// The `len` bytes at `offset` where they lie, if the memory lends them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Tracked(span): Tracked<&Span>
+        requires
+            self.grants(*span, offset as int, len as int),
+        ensures
+            r matches Some(bytes) ==> bytes@ == span.at(offset as int, len as int),
+    ))]
+    pub(crate) fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if len > 0 {
+                self.lemma_holds(span, offset as int, len as int);
+            }
+        }
+        self.lend(offset, len)
+    }
+
     /// Writes `data` at `offset`.
     #[cfg_attr(verus_keep_ghost, verus_spec(with Tracked(span): Tracked<&mut Span>
         requires
@@ -661,12 +678,26 @@ impl<M: Memory> Bytes<M> {
             r matches Some(bytes) ==> bytes@ == bytes_of(region@, offset as nat, len as nat),
     ))]
     pub(crate) fn slice_in(&self, offset: u64, len: usize) -> Option<&[u8]> {
-        if len == 0 {
-            return None;
-        }
         #[cfg(verus_keep_ghost)]
         proof! {
-            self.lemma_region(region, offset as int, len as int);
+            if len > 0 {
+                self.lemma_region(region, offset as int, len as int);
+            }
+        }
+        self.lend(offset, len)
+    }
+
+    /// The `len` bytes at `offset` where they lie, if there are any and the memory lends them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.wf(),
+            len > 0 ==> offset + len <= self.backed(),
+        ensures
+            r matches Some(bytes) ==> len > 0 && bytes@ == self.contents().subrange(offset as int, offset + len),
+    ))]
+    fn lend(&self, offset: u64, len: usize) -> Option<&[u8]> {
+        if len == 0 {
+            return None;
         }
         slice_at(&self.memory, offset, len)
     }
