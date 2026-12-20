@@ -116,3 +116,20 @@ fn a_lent_memory_hands_out_what_is_gathered() {
 fn a_copying_memory_hands_out_what_is_gathered() {
     grow(Graph::new_in(Copying::default()).unwrap(), 9000);
 }
+
+/// The readers name themselves when debugged, and show nothing of the bytes they hold.
+#[test]
+fn the_readers_name_themselves_when_debugged() {
+    let mut graph = Graph::new();
+    graph.add_nodes(2).unwrap();
+    let (a, b) = (NodeId::new(0), NodeId::new(1));
+    graph.add_edge(a, b, FOLLOWS).unwrap();
+    graph.add_edge_with_value(a, b, WEIGHS, 7).unwrap();
+    let neighbors = format!(
+        "{:?}",
+        graph.iter_neighbors(a, FOLLOWS, Direction::Outgoing)
+    );
+    assert_eq!(neighbors, "Adjacent { .. }");
+    let edges = format!("{:?}", graph.iter_edges(a, WEIGHS, Direction::Outgoing));
+    assert_eq!(edges, "Edges { .. }");
+}

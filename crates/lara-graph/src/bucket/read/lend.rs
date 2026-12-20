@@ -851,3 +851,20 @@ impl<M: Memory> Iterator for Adjacent<'_, M> {
 }
 
 impl<M: Memory> FusedIterator for Adjacent<'_, M> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A lease puts the room it took back once it is dropped, so that the next read takes it
+    /// again rather than making one.
+    #[test]
+    fn a_dropped_lease_puts_its_room_back() {
+        let room = Buffer::new();
+        let mut lease = Lease::of(&room);
+        lease.ready();
+        assert_eq!(room.take().len(), 0);
+        drop(lease);
+        assert_eq!(room.take().len(), BUFFER);
+    }
+}
