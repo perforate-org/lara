@@ -198,7 +198,7 @@ fn parallel_edges_of_differing_values_stay_paired() {
 /// sorted, from the bottom and from the top.
 #[test]
 fn hubs_loaded_at_once() {
-    for width in [0_u8, 8] {
+    for width in [0_u8, 8, 16] {
         let mut g = Graph::new();
         g.declare_width(label(2), Width::new(width).unwrap())
             .unwrap();
@@ -222,5 +222,6 @@ fn hubs_loaded_at_once() {
         g.sorted_neighbors_inner(hub, label(2), Direction::Outgoing, &mut out);
         assert_eq!(out, (1..=n).map(node).collect::<Vec<_>>());
         check_down(&g, hub, n, &value);
+        assert!(Graph::open_checked(g.into_memory()).is_ok());
     }
 }
