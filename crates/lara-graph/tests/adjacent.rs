@@ -7,7 +7,7 @@
     reason = "a test stops at the first thing it did not expect"
 )]
 
-use lara_graph::memory::{GrowFailed, HeapMemory, Memory};
+use lara_graph::memory::{CowMemory, GrowFailed, HeapMemory, Memory};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
@@ -132,4 +132,38 @@ fn the_readers_name_themselves_when_debugged() {
     assert_eq!(neighbors, "Adjacent { .. }");
     let edges = format!("{:?}", graph.iter_edges(a, WEIGHS, Direction::Outgoing));
     assert_eq!(edges, "Edges { .. }");
+}
+
+/// A graph opened on bytes it borrows reads as the graph they were saved from, takes writes,
+/// and leaves the bytes as they were.
+#[test]
+fn a_graph_on_borrowed_bytes_reads_and_writes_without_changing_them() {
+    let mut graph = Graph::new();
+    graph.add_nodes(3000).unwrap();
+    let hub = NodeId::new(0);
+    for i in 1..3000 {
+        graph.add_edge(hub, NodeId::new(i), FOLLOWS).unwrap();
+        graph
+            .add_edge_with_value(hub, NodeId::new(i), WEIGHS, u64::from(i))
+            .unwrap();
+    }
+    let bytes = graph.into_memory().into_bytes();
+    let kept = bytes.clone();
+    let mut opened = Graph::open_checked(CowMemory::new(&bytes[..]).unwrap()).unwrap();
+    check(&opened, hub);
+    check(&opened, NodeId::new(7));
+    opened
+        .add_edge(NodeId::new(5), NodeId::new(6), FOLLOWS)
+        .unwrap();
+    opened.remove_node(NodeId::new(9)).unwrap();
+    check(&opened, hub);
+    check(&opened, NodeId::new(5));
+    assert_eq!(
+        opened
+            .iter_neighbors(NodeId::new(5), FOLLOWS, Direction::Outgoing)
+            .collect::<Vec<_>>(),
+        [NodeId::new(6)]
+    );
+    assert!(opened.into_memory().copied_pages() > 0);
+    assert!(bytes == kept);
 }

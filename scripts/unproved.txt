@@ -97,11 +97,13 @@ crates/lara-graph/src/store/memory.rs: external_body: fn prefetch_in
 crates/lara-graph/src/store/memory.rs: feature not verified: impl <M: ic_stable_structures::Memory> Memory for M
 crates/lara-graph/src/store/memory.rs: feature not verified: mod mapped
 crates/lara-graph/src/store/memory.rs: outside verus: impl <T: ?Sized> Held for T
+crates/lara-graph/src/store/memory.rs: outside verus: mod cow
 crates/lara-graph/src/store/memory.rs: outside verus: mod file
 crates/lara-graph/src/store/memory.rs: outside verus: mod mapped
 crates/lara-graph/src/store/memory.rs: outside verus: mod snapshot
 crates/lara-graph/src/store/memory.rs: outside verus: trait Durable
 crates/lara-graph/src/store/memory.rs: outside verus: trait Held
+crates/lara-graph/src/store/memory/cow.rs: module: never read by Verus
 crates/lara-graph/src/store/memory/file.rs: module: never read by Verus
 crates/lara-graph/src/store/memory/mapped.rs: module: never read by Verus
 crates/lara-graph/src/store/memory/snapshot.rs: module: never read by Verus

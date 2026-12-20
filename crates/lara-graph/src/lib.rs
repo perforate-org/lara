@@ -158,7 +158,8 @@ pub mod memory {
     //! [`Graph::new_in`](crate::Graph::new_in), [`Graph::open`](crate::Graph::open) and
     //! [`Graph::init`](crate::Graph::init) take any memory: the IC's stable memory with the
     //! `ic-stable-structures` feature, a [`FileMemory`] that reads and writes a file in place, or a
-    //! [`MmapMemory`] that maps one (with the `mmap` feature).
+    //! [`MmapMemory`] that maps one (with the `mmap` feature), or a [`CowMemory`] over bytes held
+    //! elsewhere, which opens a graph without copying them.
 
     pub use crate::error::GrowFailed;
     #[cfg(all(feature = "std", not(verus_keep_ghost)))]
@@ -167,7 +168,7 @@ pub mod memory {
     pub use crate::store::memory::FileMemory;
     #[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
     pub use crate::store::memory::MmapMemory;
-    pub use crate::store::memory::{HeapMemory, Memory, PAGE_SIZE, Prefetch};
+    pub use crate::store::memory::{CowMemory, HeapMemory, Memory, PAGE_SIZE, Prefetch};
 }
 pub mod neighbors;
 mod node;
