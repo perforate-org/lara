@@ -639,14 +639,14 @@ benches:
   hub_visit_values_65536:
     total:
       calls: 1
-      instructions: 115587345
+      instructions: 85745409
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   hub_visit_with_values_1024:
     total:
       calls: 1
-      instructions: 2019831
+      instructions: 1553895
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -758,7 +758,7 @@ benches:
   shortest_paths_grid_1024:
     total:
       calls: 1
-      instructions: 2356391
+      instructions: 2387075
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -947,7 +947,7 @@ benches:
   visit_values_many_1024_loop:
     total:
       calls: 1
-      instructions: 972014
+      instructions: 949494
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
