@@ -37,7 +37,7 @@ crates/lara-graph/src/graph.rs: outside verus: impl Clone for Graph
 crates/lara-graph/src/graph.rs: outside verus: impl Graph
 crates/lara-graph/src/graph.rs: outside verus: impl Graph<FileMemory>
 crates/lara-graph/src/graph.rs: outside verus: let Self
-crates/lara-graph/src/graph/adjacency.rs: external: fn visit_ascending
+crates/lara-graph/src/graph/adjacency.rs: external: fn visit_ordered
 crates/lara-graph/src/graph/adjacency.rs: external: fn visit_values
 crates/lara-graph/src/graph/adjacency/by_label.rs: external: fn visit_ascending
 crates/lara-graph/src/graph/adjacency/by_label.rs: unmarked: fn fmt
@@ -70,16 +70,21 @@ crates/lara-graph/src/graph/valued/edges.rs: external: struct Edges
 crates/lara-graph/src/graph/valued/edges.rs: external: struct ValueBytes
 crates/lara-graph/src/graph/valued/edges.rs: unmarked: fn fmt
 crates/lara-graph/src/graph/valued/edges.rs: unmarked: fn fmt
+crates/lara-graph/src/graph/valued/in_range.rs: external: impl <R: Read, V: Value> DoubleEndedIterator for InRange<R, V>
+crates/lara-graph/src/graph/valued/in_range.rs: external: impl <R: Read, V: Value> InRange<R, V>
+crates/lara-graph/src/graph/valued/in_range.rs: external: impl <R: Read, V: Value> Iterator for InRange<R, V>
+crates/lara-graph/src/graph/valued/in_range.rs: external: struct InRange
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn iter_values
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit
-crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_ascending
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_node_values
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_node_values_in
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_nodes_with_label
+crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_range
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_valued
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_values
 crates/lara-graph/src/graph/valued/petgraph.rs: module: never read by Verus
 crates/lara-graph/src/graph/valued/properties.rs: external: fn node_indices
+crates/lara-graph/src/graph/valued/range.rs: external: fn edges_in_range
 crates/lara-graph/src/graph/valued/surface.rs: external: fn iter_edges
 crates/lara-graph/src/graph/valued/surface.rs: external_body: fn listed
 crates/lara-graph/src/graph/valued/surface.rs: unmarked: fn fmt

@@ -71,11 +71,17 @@ test:
     cargo test -p {{crate}} --all-features
 
 # Duplication and complexity (thresholds in `.qlty/qlty.toml`). `qlty smells` exits 0 even with
-# findings, so the gate counts the SARIF results and prints them before failing.
+# findings, so the gate counts the SARIF results and prints them before failing. qlty's own
+# `[[ignore]]` does not reach smells, so the one exception is named here:
+# `LowLevel::visit_range(node, label, direction, range, order, f)` takes six parameters, as a
+# host's planner hands in the key, the range and the order apart.
 smells:
     #!/usr/bin/env bash
     set -euo pipefail
-    count=$(qlty smells --all --sarif --no-upgrade-check | jq '[.runs[].results[]] | length')
+    count=$(qlty smells --all --sarif --no-upgrade-check | jq '[.runs[].results[]
+        | select((.ruleId == "qlty:function-parameters"
+            and .locations[0].physicalLocation.artifactLocation.uri == "crates/lara-graph/src/graph/valued/low_level.rs"
+            and (.message.text | endswith(": visit_range"))) | not)] | length')
     if [ "$count" -ne 0 ]; then
         qlty smells --all --no-snippets --no-upgrade-check
         echo "qlty: $count smell(s)" >&2

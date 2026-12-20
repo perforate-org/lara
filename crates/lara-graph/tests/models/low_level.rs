@@ -11,7 +11,7 @@ extern crate alloc;
 use super::draws::Draws;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::ops::ControlFlow;
-use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, NodeState, Progress, Width};
+use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, NodeState, Order, Progress, Width};
 use lara_graph::memory::HeapMemory;
 use lara_graph::{Direction, EdgeLabel, Error, Graph, Neighbors, NodeId, NodeLabel, Property};
 
@@ -328,7 +328,7 @@ fn check_edges(
     valued.sort_unstable();
     assert_eq!(valued, expected);
     let mut rising = Vec::new();
-    let stop = low.visit_ascending::<_, ()>(n, label, direction, m, |e, x| {
+    let stop = low.visit_range::<_, ()>(n, label, direction, m.., Order::Ascending, |e, x| {
         rising.push((at(e), if x.is_empty() { 0 } else { of(x) }));
         ControlFlow::Continue(())
     });

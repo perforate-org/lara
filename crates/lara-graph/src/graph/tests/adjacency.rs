@@ -2,6 +2,7 @@
 //! counts, and of the neighbours two nodes share; and threads that share a graph to read it.
 
 use super::*;
+use crate::edge::Order;
 use core::ops::ControlFlow;
 
 /// The labels of `u`'s edges in `direction` are those the model's ends `m` hold for it.
@@ -57,11 +58,11 @@ fn check_label_edges(g: &Graph, u: u32, direction: Direction, want: &[Label]) {
             got.push((t, v.to_vec()));
             ControlFlow::Continue(())
         });
-        g.visit_ascending::<()>(
+        g.visit_ordered::<()>(
             node(u),
-            l,
-            direction,
+            (l, direction),
             (from, NodeId::new(u32::MAX)),
+            Order::Ascending,
             |t, v| {
                 alone.push((t, v.to_vec()));
                 ControlFlow::Continue(())
@@ -74,12 +75,33 @@ fn check_label_edges(g: &Graph, u: u32, direction: Direction, want: &[Label]) {
             .and_then(|k| got.get(k))
             .map_or(from, |e| e.0);
         let mut within = Vec::new();
-        g.visit_ascending::<()>(node(u), l, direction, (from, till), |t, v| {
-            within.push((t, v.to_vec()));
-            ControlFlow::Continue(())
-        });
+        g.visit_ordered::<()>(
+            node(u),
+            (l, direction),
+            (from, till),
+            Order::Ascending,
+            |t, v| {
+                within.push((t, v.to_vec()));
+                ControlFlow::Continue(())
+            },
+        );
         got.retain(|e| e.0 <= till);
         assert_eq!(got, within, "edges within {u} {l:?} {direction:?}");
+        let mut down = Vec::new();
+        g.visit_ordered::<()>(
+            node(u),
+            (l, direction),
+            (from, till),
+            Order::Descending,
+            |t, v| {
+                down.push((t, v.to_vec()));
+                ControlFlow::Continue(())
+            },
+        );
+        assert!(down.windows(2).all(|w| w[0].0 >= w[1].0), "not descending");
+        down.sort();
+        within.sort();
+        assert_eq!(down, within, "edges down within {u} {l:?} {direction:?}");
     }
 }
 

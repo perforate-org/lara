@@ -5,7 +5,7 @@ use crate::{LABEL, graph, seed_hub};
 use canbench_rs::{BenchResult, bench, bench_fn};
 use core::hint::black_box;
 use core::ops::ControlFlow;
-use lara_graph::low_level::LowLevel;
+use lara_graph::low_level::{LowLevel, Order};
 use lara_graph::{Direction, Neighbors};
 
 /// 51 full scans of a hub's bucket, collected (ic-stable-lara `bench_l_s2_h_scn_d_1024`).
@@ -42,11 +42,12 @@ fn ascend_hub(degree: u32) -> BenchResult {
     bench_fn(|| {
         for _ in 0..51 {
             let mut count = 0u32;
-            black_box(LowLevel::new(&g).visit_ascending(
+            black_box(LowLevel::new(&g).visit_range(
                 hub,
                 LABEL,
                 Direction::Outgoing,
-                from,
+                from..,
+                Order::Ascending,
                 |_, _| {
                     count += 1;
                     ControlFlow::<()>::Continue(())
@@ -96,11 +97,12 @@ fn ascending_from_60000_of_hub_65536() -> BenchResult {
     let from = leaves.get(60_000).copied().unwrap_or(hub);
     bench_fn(|| {
         let mut count = 0u32;
-        black_box(LowLevel::new(&g).visit_ascending(
+        black_box(LowLevel::new(&g).visit_range(
             hub,
             LABEL,
             Direction::Outgoing,
-            from,
+            from..,
+            Order::Ascending,
             |_, _| {
                 count += 1;
                 ControlFlow::<()>::Continue(())
@@ -141,4 +143,30 @@ fn range_8_of_hub_700000() -> BenchResult {
 #[bench(raw)]
 fn range_1024_of_hub_65536() -> BenchResult {
     range_of_hub(65536, 30_000, 1024)
+}
+
+/// A timeline's newest ten over a hub of 65536 edges: down from the top, stopping after ten.
+#[bench(raw)]
+fn descending_ten_of_hub_65536() -> BenchResult {
+    let mut g = graph();
+    let (hub, _) = seed_hub(&mut g, 65536);
+    bench_fn(|| {
+        let mut count = 0u32;
+        black_box(LowLevel::new(&g).visit_range(
+            hub,
+            LABEL,
+            Direction::Outgoing,
+            ..,
+            Order::Descending,
+            |_, _| {
+                count += 1;
+                if count == 10 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            },
+        ));
+        black_box(count)
+    })
 }

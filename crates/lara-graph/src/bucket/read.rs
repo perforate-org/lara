@@ -63,12 +63,12 @@ mod check;
 pub(crate) mod collect;
 mod count;
 mod cursor;
+pub(crate) mod descend;
 pub(crate) mod first;
 pub(crate) mod lend;
 pub(crate) mod pick;
 pub(crate) mod picked;
 pub(crate) mod room;
-mod seek;
 pub(crate) mod sink;
 mod spot;
 #[cfg(verus_keep_ghost)]

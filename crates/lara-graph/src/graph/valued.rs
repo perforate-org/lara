@@ -639,6 +639,8 @@ impl<V> Property<V> {
 
 mod edges;
 pub use edges::Edges;
+mod in_range;
+use in_range::InRange;
 pub mod low_level;
 #[cfg(feature = "petgraph")]
 pub mod petgraph;

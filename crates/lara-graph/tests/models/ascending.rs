@@ -1,5 +1,5 @@
-//! Reading a node's edges in ascending order of the other end, from a node on, against a
-//! model: a multiset of edges.
+//! Reading a node's edges in ascending or descending order of the other end, within a range of
+//! nodes, against a model: a multiset of edges.
 #![expect(
     clippy::unwrap_used,
     clippy::indexing_slicing,
@@ -11,7 +11,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use core::ops::ControlFlow;
 use lara_graph::low_level::Width;
-use lara_graph::low_level::{LowLevel, LowLevelMut};
+use lara_graph::low_level::{LowLevel, LowLevelMut, Order};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
 
 /// A small deterministic generator (xorshift).
@@ -45,14 +45,14 @@ fn value(rng: &mut Rng, label: u16) -> Vec<u8> {
         .collect()
 }
 
-/// The edges of `node` of `label` in `direction` from `from` on, as (other end, value),
-/// sorted.
+/// The edges of `node` of `label` in `direction` from `span.0` to `span.1`, as (other end,
+/// value), sorted.
 fn expected(
     model: &Model,
     node: u32,
     label: u16,
     direction: Direction,
-    from: u32,
+    span: (u32, u32),
 ) -> Vec<(u32, Vec<u8>)> {
     let mut out = Vec::new();
     for ((s, l, t, v), &count) in model {
@@ -64,7 +64,7 @@ fn expected(
             Direction::Incoming if *t == node => *s,
             Direction::Outgoing | Direction::Incoming | Direction::Undirected => continue,
         };
-        if other >= from {
+        if span.0 <= other && other <= span.1 {
             for _ in 0..count {
                 out.push((other, v.clone()));
             }
@@ -74,19 +74,21 @@ fn expected(
     out
 }
 
-/// What the graph hands out, stopping after `most` edges if given.
+/// What the graph hands out from `span.0` to `span.1` in `order`, stopping after `most` edges
+/// if given.
 fn read(
     graph: &Graph,
     (node, label, direction): (u32, u16, Direction),
-    from: u32,
+    (span, order): ((u32, u32), Order),
     most: Option<usize>,
 ) -> (Vec<(u32, Vec<u8>)>, Option<()>) {
     let mut seen = Vec::new();
-    let stop = LowLevel::new(graph).visit_ascending(
+    let stop = LowLevel::new(graph).visit_range(
         NodeId::new(node),
         EdgeLabel::<()>::new(label),
         direction,
-        NodeId::new(from),
+        NodeId::new(span.0)..=NodeId::new(span.1),
+        order,
         |other, v| {
             seen.push((u32::try_from(other.index()).unwrap(), v.to_vec()));
             if most.is_some_and(|m| seen.len() >= m) {
@@ -99,21 +101,33 @@ fn read(
     (seen, stop)
 }
 
-/// The graph reads `node`'s edges as the model holds them, from `from` on, all at once and
-/// stopped part way.
-fn check_one(graph: &Graph, model: &Model, at: (u32, u16, Direction), from: u32, rng: &mut Rng) {
-    let want = expected(model, at.0, at.1, at.2, from);
-    let (all, stop) = read(graph, at, from, None);
-    assert!(stop.is_none());
-    assert!(all.windows(2).all(|w| w[0].0 <= w[1].0), "not ascending");
-    let mut sorted = all.clone();
-    sorted.sort();
-    assert_eq!(sorted, want);
-    if !all.is_empty() {
-        let most = usize::try_from(rng.below(u64::try_from(all.len()).unwrap())).unwrap() + 1;
-        let (part, stop) = read(graph, at, from, Some(most));
-        assert_eq!(stop, Some(()));
-        assert_eq!(part, all[..most]);
+/// The graph reads `node`'s edges as the model holds them, from `span.0` to `span.1`, in both
+/// orders, all at once and stopped part way.
+fn check_one(
+    graph: &Graph,
+    model: &Model,
+    at: (u32, u16, Direction),
+    span: (u32, u32),
+    rng: &mut Rng,
+) {
+    let want = expected(model, at.0, at.1, at.2, span);
+    for order in [Order::Ascending, Order::Descending] {
+        let (all, stop) = read(graph, at, (span, order), None);
+        assert!(stop.is_none());
+        let ordered = match order {
+            Order::Ascending => all.windows(2).all(|w| w[0].0 <= w[1].0),
+            Order::Descending => all.windows(2).all(|w| w[0].0 >= w[1].0),
+        };
+        assert!(ordered, "not in {order:?} order");
+        let mut sorted = all.clone();
+        sorted.sort();
+        assert_eq!(sorted, want);
+        if !all.is_empty() {
+            let most = usize::try_from(rng.below(u64::try_from(all.len()).unwrap())).unwrap() + 1;
+            let (part, stop) = read(graph, at, (span, order), Some(most));
+            assert_eq!(stop, Some(()));
+            assert_eq!(part, all[..most]);
+        }
     }
 }
 
@@ -123,7 +137,12 @@ fn check(graph: &Graph, model: &Model, nodes: u32, rng: &mut Rng) {
         for label in 0..3 {
             for direction in [Direction::Outgoing, Direction::Incoming] {
                 for from in [0, rng.node(nodes), rng.node(nodes), nodes] {
-                    check_one(graph, model, (node, label, direction), from, rng);
+                    let till = match rng.below(3) {
+                        0 => u32::MAX,
+                        1 => from.saturating_add(rng.node(nodes)),
+                        _ => rng.node(nodes),
+                    };
+                    check_one(graph, model, (node, label, direction), (from, till), rng);
                 }
             }
         }
@@ -202,7 +221,7 @@ fn rebuild(graph: &Graph, model: &mut Model, ends: (u32, u16, u32)) {
 }
 
 #[test]
-fn ascending_reads_match_the_model() {
+fn ordered_reads_match_the_model() {
     run(0x2545_F491_4F6C_DD1D, 64, 30_000);
     run(7, 5, 2_000);
 }

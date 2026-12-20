@@ -4,6 +4,8 @@
 #[cfg(verus_keep_ghost)]
 use super::*;
 #[cfg(verus_keep_ghost)]
+use crate::edge::Order;
+#[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -32,19 +34,32 @@ pub(crate) open spec fn kept_in(es: Seq<(u32, Seq<u8>)>, span: (int, int), e: (u
     if span.0 <= e.0 <= span.1 { es.to_multiset().count(e) } else { 0 }
 }
 
-/// [`rising_from`] for the edges of `es` within `span`: `log` ascends within it and holds
-/// them, each as often as `es` does, or, when the walk was stopped, none more often, and those
-/// below the last one's target as often.
-pub(crate) open spec fn rising_within(log: Seq<(u32, Seq<u8>)>, es: Seq<(u32, Seq<u8>)>, span: (int, int), stopped: bool) -> bool {
-    &&& ordered(targets(log))
+/// Whether target `t` comes before target `last` in `order`.
+pub(crate) open spec fn before(order: Order, t: int, last: int) -> bool {
+    match order {
+        Order::Ascending => t < last,
+        Order::Descending => t > last,
+    }
+}
+
+/// `log` holds the edges of `es` within `span`, each as often as `es` does, or, when the walk
+/// was stopped, none more often, and those before the last one's target in `order` as often.
+pub(crate) open spec fn handed_within(log: Seq<(u32, Seq<u8>)>, es: Seq<(u32, Seq<u8>)>, span: (int, int), stopped: bool, order: Order) -> bool {
     &&& forall|i: int| 0 <= i < log.len() ==> span.0 <= #[trigger] log[i].0 <= span.1
     &&& if stopped {
         &&& log.len() > 0
         &&& forall|e: (u32, Seq<u8>)| #[trigger] log.to_multiset().count(e) <= kept_in(es, span, e)
-            && (e.0 < log.last().0 ==> log.to_multiset().count(e) == kept_in(es, span, e))
+            && (before(order, e.0 as int, log.last().0 as int) ==> log.to_multiset().count(e) == kept_in(es, span, e))
     } else {
         forall|e: (u32, Seq<u8>)| #[trigger] log.to_multiset().count(e) == kept_in(es, span, e)
     }
+}
+
+/// [`rising_from`] for the edges of `es` within `span`: `log` ascends within it and holds
+/// them as [`handed_within`] says.
+pub(crate) open spec fn rising_within(log: Seq<(u32, Seq<u8>)>, es: Seq<(u32, Seq<u8>)>, span: (int, int), stopped: bool) -> bool {
+    &&& ordered(targets(log))
+    &&& handed_within(log, es, span, stopped, Order::Ascending)
 }
 
 /// A walk from `span.0` that stops past `span.1` hands out the edges of `es` within `span`:

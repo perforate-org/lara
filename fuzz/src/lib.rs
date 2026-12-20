@@ -2,7 +2,7 @@
 //! input says, and the reads and writes run on what opens.
 
 use arbitrary::Arbitrary;
-use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, Width};
+use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, Order, Width};
 use lara_graph::memory::HeapMemory;
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, Property};
 use std::ops::ControlFlow;
@@ -202,7 +202,7 @@ fn read_label(graph: &Graph, n: NodeId, label: EdgeLabel) {
             &mut sorted,
         );
         let _ = low.edges_between(n, NodeId::from(0), label, direction, &mut bytes);
-        let _ = low.visit_ascending(n, label, direction, NodeId::from(20), |_, _| {
+        let _ = low.visit_range(n, label, direction, NodeId::from(20).., Order::Descending, |_, _| {
             ControlFlow::<()>::Continue(())
         });
     }

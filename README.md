@@ -114,9 +114,9 @@ page it lands on, leaving the bytes as they were.
 On a memory that lends its bytes (the heap, `MmapMemory`, `CowMemory`), the reads are zero-copy:
 the bytes the graph keeps are handed out or walked where they lie, never copied first. That
 holds for `iter_neighbors` and `iter_edges` (the runs of targets and values), for
-`LowLevel::iter_values` and `visit_values` (each value as its bytes), for ascending reads such as
-`LowLevel::visit_ascending`, `neighbors_in_range` and `edges_in_range` (a hub's leaves are merged
-where they lie), for `nodes_with_label` and `LowLevel::visit_nodes_with_label` (the label's lists
+`LowLevel::iter_values` and `visit_values` (each value as its bytes), for reads in order of node
+either way, such as `LowLevel::visit_range`, `neighbors_in_range` and `edges_in_range` (a hub's
+leaves are merged where they lie), for `nodes_with_label` and `LowLevel::visit_nodes_with_label` (the label's lists
 and bitmaps), and for `nodes_in_range` and `LowLevel::visit_node_values` (a property's values);
 and `CowMemory` opens a graph without copying it. What still copies:
 
@@ -125,8 +125,8 @@ and `CowMemory` opens a graph without copying it. What still copies:
 - what a read collects or decodes by design: `neighbors_directed`, `edges_directed`, the typed
   values of `iter_edges`, the `Vec` of `neighbors_in_range`, `node_labels`;
 - small bookkeeping: a hub's directory entry, 12 bytes for each leaf of up to 1024 edges, the
-  label table read when a graph is opened, and in ascending reads the targets of a leaf's recent
-  edges, which are sorted aside before they are merged in.
+  label table read when a graph is opened, and in reads in order of node the targets of a leaf's
+  recent edges, which are sorted aside before they are merged in.
 
 The [examples](examples) run from the repository's top with `cargo run --example <name>`:
 
@@ -135,7 +135,9 @@ The [examples](examples) run from the repository's top with `cargo run --example
 - [`persist`](examples/persist.rs): keeping a graph in a file with `save`/`load`, `open_file` or
   `MmapMemory`, and what each promises after a crash;
 - [`timeline`](examples/timeline.rs): nodes added in time order, so that `neighbors_in_range` and
-  `edges_in_range` read only the edges to a span of time;
+  `edges_in_range` read only the edges to a span of time, the newest first with `.rev()`, and a
+  home timeline that merges posts written to each follower with those of accounts too followed
+  to write to all;
 - [`bulk`](examples/bulk.rs): building a large graph with `Graph::from_edges` and reading many
   nodes per call with `neighbors_each` (run it with `--release`);
 - [`icp`](examples/icp.rs): an Internet Computer canister that keeps a graph in stable memory
@@ -277,9 +279,10 @@ unseen):
   capture, so each is a thin wrapper that wraps the closure in a sink and calls a proved read
   that takes sinks (`visit_values` and `visit_valued` instead walk the proved read of
   `iter_edges` below, as its `fold` does); the reads, and every method that collects what they find (`edges_directed`,
-  `edges_in_range`, `neighbors_in_range`, `nodes_in_range`, `nodes_with_label`, `edge_labels`,
+  `neighbors_in_range`, `nodes_in_range`, `nodes_with_label`, `edge_labels`,
   `LowLevel::edge_degrees`, the `*_in_range_into` methods), are proved. Also outside: the lazy
-  iterator of `node_indices`, the `fold` of `Graph::iter_neighbors`'s iterator (which hands out
+  iterators of `node_indices` and of `edges_in_range` (which reads a batch at a time from either
+  end through the proved reads in order of node), the `fold` of `Graph::iter_neighbors`'s iterator (which hands out
   each run of bytes the memory lends as a slice and the rest through the proved `next`) and the
   `Drop` that returns its read buffer, and `Graph::iter_edges`'s iterator, which decodes each value
   of the proved read of targets and value bytes beneath it (the `Value` trait's decoding has no

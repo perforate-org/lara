@@ -16,6 +16,7 @@ use super::{EdgeLabel, Property, Value, decoded};
 use crate::bucket::{numbers, ordered, targets};
 #[cfg(verus_keep_ghost)]
 use crate::edge::Label;
+pub use crate::edge::Order;
 use crate::edge::{Direction, NodeId, ValueKind};
 use crate::error::{BatchError, Error};
 use crate::graph::Graph;
@@ -235,29 +236,30 @@ impl<'g, M: Memory> LowLevel<'g, M> {
             });
     }
 
-    /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction`,
-    /// from `from` on, and the edge's value, in ascending order of node (the edges to one node in
-    /// storage order), until it breaks; returns the break value.
+    /// Calls `f` with each node within `range` at the other end of `node`'s edges of `label` in
+    /// `direction`, and the edge's value, in `order` of node (the edges to one node together,
+    /// in storage order when ascending), until it breaks; returns the break value.
+    ///
+    /// The order is a value so that a caller that picks it when it runs, such as a query plan,
+    /// needs one call; a caller that knows it can also take [`Graph::edges_in_range`] and its
+    /// `.rev()`.
     ///
     /// Slower than [`Self::visit_values`] on large buckets: each leaf sorts its recent edges and
     /// merges them in, several times the cost per edge. Use it only where the order matters,
-    /// such as to start from a node or to meet parallel edges together.
+    /// such as to start from a node, to read the last few, or to meet parallel edges together.
     #[cfg_attr(verus_keep_ghost, verifier::external)]
-    pub fn visit_ascending<V, B>(
+    pub fn visit_range<V, B>(
         self,
         node: NodeId,
         label: EdgeLabel<V>,
         direction: Direction,
-        from: NodeId,
+        range: impl RangeBounds<NodeId>,
+        order: Order,
         f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
     ) -> Option<B> {
-        self.graph.visit_ascending(
-            node,
-            label.label(),
-            direction,
-            (from, NodeId::new(u32::MAX)),
-            f,
-        )
+        let ends = NodeId::ends((range.start_bound().cloned(), range.end_bound().cloned()))?;
+        self.graph
+            .visit_ordered(node, (label.label(), direction), ends, order, f)
     }
 
     /// [`Graph::neighbors_directed`] into `out`, cleared first, so that a loop of reads

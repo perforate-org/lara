@@ -114,6 +114,35 @@ fn check_one(
         let valued: Vec<(NodeId, u32)> = graph.edges_in_range(a, ROAD, direction, range).collect();
         let ends: Vec<NodeId> = valued.iter().map(|&(v, _)| v).collect();
         assert_eq!(ends, want);
+        let mut down: Vec<(NodeId, u32)> = graph
+            .edges_in_range(a, ROAD, direction, range)
+            .rev()
+            .collect();
+        assert!(down.is_sorted_by(|x, y| x.0 >= y.0), "not descending");
+        down.reverse();
+        assert_eq!(down.iter().map(|&(v, _)| v).collect::<Vec<_>>(), want);
+        // Taken from both ends in turn, the edges meet with none twice and none left out.
+        let mut both = graph.edges_in_range(a, ROAD, direction, range);
+        let (mut front, mut back) = (Vec::new(), Vec::new());
+        // Bound: slice: each turn takes an edge from the range, or ends.
+        for turn in 0.. {
+            let edge = if turn % 3 == 2 {
+                both.next_back()
+            } else {
+                both.next()
+            };
+            let Some((v, _)) = edge else {
+                break;
+            };
+            if turn % 3 == 2 {
+                back.push(v);
+            } else {
+                front.push(v);
+            }
+        }
+        back.reverse();
+        front.extend(back);
+        assert_eq!(front, want, "both ends {at:?} {range:?}");
         for (v, value) in valued {
             let other = u32::try_from(v.index()).unwrap();
             let wanted = match direction {
