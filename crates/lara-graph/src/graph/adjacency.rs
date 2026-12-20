@@ -12,6 +12,9 @@ use crate::bucket::read::ascend::{Halt, Walk};
 use crate::bucket::read::ascend::{
     lemma_handed_all, lemma_within, rising_from, rising_within, under,
 };
+use crate::bucket::read::descend;
+#[cfg(verus_keep_ghost)]
+use crate::bucket::read::descend::falling_within;
 use crate::bucket::read::lend::Adjacent;
 use crate::bucket::read::lend::edges::Edges;
 use crate::bucket::read::sink::{Sink, Stops, Until};
@@ -933,6 +936,136 @@ impl<M: Memory> Graph<M> {
             proof! {
                 broadcast use vstd::seq_lib::group_to_multiset_ensures;
                 assert(targets(walk.noted()) =~= Seq::<u32>::empty());
+            }
+            None
+        }
+    }
+
+    /// Hands `sink` each node within `span` (its first and last, both kept) at the other end of
+    /// `node`'s edges of `label` in `direction`, and the edge's value, in descending order of
+    /// node (the edges to one node together), until it says to stop; returns
+    /// whether it stopped, and the sink, which took every such edge, or, once it stopped, every
+    /// one to a node above the last one's and no other edge.
+    ///
+    /// As slow on large buckets as [`Self::visit_ascending_into`]: each leaf sorts its recent
+    /// edges and merges them in.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+            sink.ok(),
+            sink@.len() == 0,
+        ensures
+            r.1.ok(),
+            falling_within(r.1@, self.adjacent(node, label, direction),
+                (span.0.number() as int, span.1.number() as int), r.0 is Some),
+    ))]
+    pub(crate) fn visit_descending_into<B, S: Until<B>>(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+        span: (NodeId, NodeId),
+        sink: S,
+    ) -> (Option<B>, S) {
+        let mut sink = sink;
+        if span.1.id() < span.0.id() {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                assert(targets(sink@) =~= Seq::<u32>::empty());
+            }
+            return (None, sink);
+        }
+        let walked = self.descend(
+            node,
+            (label, direction),
+            (span.0.id(), span.1.id()),
+            &mut sink,
+        );
+        (ascend::broke(walked), sink)
+    }
+
+    /// Calls `f` with each node within `span` at the other end of `node`'s edges of `label` in
+    /// `direction`, and the edge's value, in descending order of node, until it breaks; returns
+    /// the break value: [`Self::visit_descending_into`] for a caller the proofs do not cover.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub(crate) fn visit_descending<B>(
+        &self,
+        node: NodeId,
+        label: Label,
+        direction: Direction,
+        span: (NodeId, NodeId),
+        f: impl FnMut(NodeId, &[u8]) -> ControlFlow<B>,
+    ) -> Option<B> {
+        self.visit_descending_into(node, label, direction, span, Stops(f))
+            .0
+    }
+
+    /// [`Self::visit_descending`] from `span.1` down to `span.0`: why it stopped, if it did.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            self.inv(),
+            old(sink).ok(),
+            old(sink)@.len() == 0,
+            span.0 <= span.1,
+        ensures
+            final(sink).ok(),
+            falling_within(final(sink)@, self.adjacent(node, key.0, key.1), (span.0 as int, span.1 as int),
+                r matches Some(Halt::Broke(_))),
+    ))]
+    fn descend<B, S: Until<B>>(
+        &self,
+        node: NodeId,
+        key: (Label, Direction),
+        span: (u32, u32),
+        sink: &mut S,
+    ) -> Option<Halt<B>> {
+        let (label, direction) = key;
+        let width = self.labels.width(label).len();
+        let key = Key::new(label, direction);
+        let found = match self.look(node, key, Need::Bucket) {
+            Look::Inline(bytes, size, count) => {
+                #[cfg(verus_keep_ghost)]
+                proof_decl! {
+                    let ghost (heads, n, key) = (self.heads@, node.number() as int, Key::of(label, direction));
+                    self.lemma_bucket_of(n, key);
+                    let ghost b = bucket_at(&self.store, heads, n, key_at(heads, n, key));
+                    let ghost model = width_at(&self.labels, heads, n, key_at(heads, n, key));
+                }
+                #[cfg(verus_keep_ghost)]
+                proof_with!(Ghost(n), Ghost(model), Ghost(b));
+                let r = descend::head_down(&self.store, &bytes, (size, count), width, span, sink);
+                return r;
+            }
+            // A look for the bucket finds no array's head alone.
+            Look::Array(..) => None,
+            Look::Found(found) => found,
+        };
+        if let Some(bucket) = found {
+            #[cfg(verus_keep_ghost)]
+            proof_decl! {
+                let ghost n = node.number() as int;
+                let ghost key = Key::of(label, direction);
+                let ghost model = width_at(&self.labels, self.heads@, n, key_at(self.heads@, n, key));
+                self.lemma_bucket_of(n, key);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(model));
+            let quick = descend::inline_down(&bucket, &self.store, width, span, sink);
+            if let ascend::Quick::Read(r) = quick {
+                return r;
+            }
+            let mut buffer = self.buffer.take();
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(n), Ghost(model));
+            let r = descend::visit_descending(&bucket, &self.store, &mut buffer, width, span, sink);
+            self.buffer.put(buffer);
+            r
+        } else {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                broadcast use vstd::seq_lib::group_to_multiset_ensures;
+                assert(targets(sink@) =~= Seq::<u32>::empty());
             }
             None
         }

@@ -184,7 +184,7 @@ impl Cursor {
             final(self).uppers == old(self).uppers,
             final(self).directory == old(self).directory,
     ))]
-    fn load<M: Memory>(&mut self, store: &Store<M>, buffer: &mut Vec<u8>) {
+    pub(super) fn load<M: Memory>(&mut self, store: &Store<M>, buffer: &mut Vec<u8>) {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(hub_held(store, self.bucket.head_of(), width.size() as int));
@@ -672,7 +672,7 @@ verus! {
 
 /// Leaf `pos` of a hub, as [`lemma_leaf_order`] says of a buffer holding it, said of its edges:
 /// its sorted ones ascend, and every one lies between its fence and the next.
-proof fn lemma_leaf_edges_order<M: Memory>(store: &Store<M>, hub: (int, int, int), pos: int)
+pub(super) proof fn lemma_leaf_edges_order<M: Memory>(store: &Store<M>, hub: (int, int, int), pos: int)
     requires
         hub_ok(store, hub.0, hub.1, hub.2),
         0 <= pos < hub_leaves(store, hub.0).len(),

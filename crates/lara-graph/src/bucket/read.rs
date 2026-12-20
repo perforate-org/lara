@@ -63,6 +63,7 @@ mod check;
 pub(crate) mod collect;
 mod count;
 mod cursor;
+pub(crate) mod descend;
 pub(crate) mod first;
 pub(crate) mod lend;
 pub(crate) mod pick;

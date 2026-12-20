@@ -16,7 +16,7 @@ use alloc::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use alloc::rc::Rc;
 use core::cell::Cell;
 use core::ops::{Bound, ControlFlow, RangeBounds};
-use lara_graph::low_level::{Edge, LowLevel, LowLevelMut};
+use lara_graph::low_level::{Edge, LowLevel, LowLevelMut, Order};
 use lara_graph::memory::{GrowFailed, HeapMemory, Memory};
 use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId, NodeLabel, Property, ValueKind};
 
@@ -781,15 +781,21 @@ fn check_ranges<M: Memory>(
             .collect();
         let most = random.below(ascending.len() + 2);
         let mut seen = Vec::new();
-        let stop =
-            LowLevel::new(graph).visit_ascending(v, typed, direction, node(from), |end, value| {
+        let stop = LowLevel::new(graph).visit_range(
+            v,
+            typed,
+            direction,
+            node(from)..,
+            Order::Ascending,
+            |end, value| {
                 seen.push((end, value.to_vec()));
                 if seen.len() == most {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())
                 }
-            });
+            },
+        );
         assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "not ascending");
         let mut sorted = seen.clone();
         sorted.sort();

@@ -80,6 +80,15 @@ fn check_label_edges(g: &Graph, u: u32, direction: Direction, want: &[Label]) {
         });
         got.retain(|e| e.0 <= till);
         assert_eq!(got, within, "edges within {u} {l:?} {direction:?}");
+        let mut down = Vec::new();
+        g.visit_descending::<()>(node(u), l, direction, (from, till), |t, v| {
+            down.push((t, v.to_vec()));
+            ControlFlow::Continue(())
+        });
+        assert!(down.windows(2).all(|w| w[0].0 >= w[1].0), "not descending");
+        down.sort();
+        within.sort();
+        assert_eq!(down, within, "edges down within {u} {l:?} {direction:?}");
     }
 }
 

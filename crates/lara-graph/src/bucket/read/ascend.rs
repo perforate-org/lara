@@ -142,7 +142,7 @@ proof fn lemma_lent<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w:
 
 /// The run of `count` edges a memory lent from `run`, as `words` and `values`, is the run's
 /// edges, sorted or not.
-proof fn lemma_lent_pairs<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>)
+pub(super) proof fn lemma_lent_pairs<M: Memory>(store: &Store<M>, run: (u64, u64), count: int, w: int, words: Seq<u8>, values: Seq<u8>)
     requires
         0 <= count,
         0 <= w,
@@ -204,7 +204,7 @@ proof fn lemma_kept_below(edges: Seq<(u32, Seq<u8>)>, s: int, from: int)
 
 /// Taking more runs adds the edges of those runs, none below `low`: each edge as often or more
 /// often, and those below `low` as often.
-proof fn lemma_runs_above<A>(runs: Seq<Seq<(u32, A)>>, pos: int, q: int, low: int)
+pub(super) proof fn lemma_runs_above<A>(runs: Seq<Seq<(u32, A)>>, pos: int, q: int, low: int)
     requires
         0 <= pos <= q <= runs.len(),
         forall|k: int, j: int| pos <= k < runs.len() && 0 <= j < runs[k].len() ==> #[trigger] runs[k][j].0 >= low,

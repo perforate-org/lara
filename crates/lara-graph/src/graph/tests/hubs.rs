@@ -1,6 +1,7 @@
 //! Hubs filled in order and scattered, and parallel edges across leaves and directories.
 
 use super::*;
+use core::ops::ControlFlow;
 
 /// How a test adds a hub's edges.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +37,7 @@ fn fill_hub(width: u8, order: Order) {
     let mut out = Vec::new();
     g.sorted_neighbors_inner(hub, label(2), Direction::Outgoing, &mut out);
     assert_eq!(out, (1..=n).map(node).collect::<Vec<_>>());
+    check_down(&g, hub, n, &value);
     for t in (1..=n).step_by(97) {
         assert!(g.contains_edge_inner(hub, label(2), node(t)));
         let mut v = vec![0; usize::from(width)];
@@ -52,6 +54,53 @@ fn fill_hub(width: u8, order: Order) {
             .map(node)
             .collect::<Vec<_>>()
     );
+}
+
+/// The hub's edges read down from each of a few nodes to a few others, and the first few read
+/// down from the top, are those it holds, highest first, with their values.
+fn check_down(g: &Graph, hub: NodeId, n: u32, value: &dyn Fn(u32) -> Vec<u8>) {
+    for (low, high) in [
+        (0, u32::MAX),
+        (1, n),
+        (500, 40_000),
+        (n / 2, n / 2),
+        (7, 3),
+        (n + 1, u32::MAX),
+    ] {
+        let mut got = Vec::new();
+        g.visit_descending::<()>(
+            hub,
+            label(2),
+            Direction::Outgoing,
+            (node(low), node(high)),
+            |t, v| {
+                got.push((t, v.to_vec()));
+                ControlFlow::Continue(())
+            },
+        );
+        let want: Vec<(NodeId, Vec<u8>)> = (low.max(1)..=high.min(n))
+            .rev()
+            .map(|t| (node(t), value(t)))
+            .collect();
+        assert_eq!(got, want, "down from {high} to {low}");
+    }
+    let mut got = Vec::new();
+    let stop = g.visit_descending(
+        hub,
+        label(2),
+        Direction::Outgoing,
+        (node(0), node(u32::MAX)),
+        |t, _| {
+            got.push(t);
+            if got.len() == 3 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    );
+    assert_eq!(stop, Some(()));
+    assert_eq!(got, [node(n), node(n - 1), node(n - 2)]);
 }
 
 #[test]
