@@ -7,6 +7,10 @@ use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(not(verus_keep_ghost))]
+mod cow;
+#[cfg(not(verus_keep_ghost))]
+pub use cow::CowMemory;
 #[cfg(all(feature = "std", not(verus_keep_ghost)))]
 mod snapshot;
 

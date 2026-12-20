@@ -105,6 +105,9 @@ values, edges and values as bytes, and deleting a large node in bounded steps.
 `save` writes a graph on the heap to a file as a snapshot, and `load` reads it back; after a
 crash the file holds the old snapshot or the new one, never a mix. `open_file` instead works on
 a file in place, which is not crash-safe.
+`CowMemory` opens a graph on bytes held elsewhere (a slice, an `Arc<[u8]>`, a read-only
+mapping) without copying them: reads lend the bytes where they lie, and a write copies only the
+page it lands on, leaving the bytes as they were.
 
 The [examples](examples) run from the repository's top with `cargo run --example <name>`:
 
@@ -238,7 +241,9 @@ unseen):
 
 - The memories other than `HeapMemory` (file, mapped file, stable memory), `save` and `load`.
   They are assumed to behave as the `Memory` trait documents, which rests on the operating system
-  or the IC beneath them; tests cover them. They are also the only code with `unsafe`: prefetch hints,
+  or the IC beneath them; tests cover them. So is `CowMemory`, over bytes of any type that lends
+  them (`AsRef<[u8]>`, which promises nothing a proof could rest on); a property test runs it
+  against `HeapMemory` through grows, writes, reads and lent ranges. They are also the only code with `unsafe`: prefetch hints,
   which read nothing, and mapping a file, which is why `MmapMemory::open` is an `unsafe fn`
   (nothing else may change the file while it is mapped). The rest of the crate denies `unsafe`.
 - What a memory holds when it is opened by `Graph::open` or `Graph::init`. They expect a memory
