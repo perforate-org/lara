@@ -387,6 +387,12 @@ impl Cursor {
                 &&& ENTRY * final(self).leaves <= TARGETS
                 &&& final(self).done(store, width)
                     == old(self).done(store, width) + leaf_edges(store, e, width.size() as int)
+                &&& e.sorted + e.tail == leaf_edges(store, e, width.size() as int).len()
+                &&& old(self).floor(store) <= final(self).floor(store)
+                &&& forall|a: int, b: int| 0 <= a <= b < e.sorted ==> #[trigger] leaf_edges(store, e, width.size() as int)[a].0
+                    <= #[trigger] leaf_edges(store, e, width.size() as int)[b].0
+                &&& forall|k: int| 0 <= k < leaf_edges(store, e, width.size() as int).len()
+                    ==> old(self).floor(store) <= #[trigger] leaf_edges(store, e, width.size() as int)[k].0 <= final(self).floor(store)
             },
     ))]
     pub(super) fn next_entry<M: Memory>(
@@ -404,8 +410,18 @@ impl Cursor {
             return None;
         }
         #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost pos = self.pos(store);
+        }
+        #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(node), Ghost(width));
         let entry = self.step(store, buffer, top);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let w = width.size() as int;
+            lemma_leaf_arrays(store, entry, w);
+            lemma_leaf_edges_order(store, (top as int, self.hub_count(), w), pos);
+        }
         Some(entry)
     }
 
@@ -653,6 +669,46 @@ impl Cursor {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+
+/// Leaf `pos` of a hub, as [`lemma_leaf_order`] says of a buffer holding it, said of its edges:
+/// its sorted ones ascend, and every one lies between its fence and the next.
+proof fn lemma_leaf_edges_order<M: Memory>(store: &Store<M>, hub: (int, int, int), pos: int)
+    requires
+        hub_ok(store, hub.0, hub.1, hub.2),
+        0 <= pos < hub_leaves(store, hub.0).len(),
+    ensures
+        ({
+            let e = hub_leaves(store, hub.0)[pos];
+            let edges = leaf_edges(store, e, hub.2);
+            let fences = hub_fences(store, hub.0);
+            let high = if pos + 1 < fences.len() { fences[pos + 1] as int } else { u32::MAX as int };
+            &&& forall|a: int, b: int| 0 <= a <= b < e.sorted ==> #[trigger] edges[a].0 <= #[trigger] edges[b].0
+            &&& fences[pos] <= high
+            &&& forall|k: int| 0 <= k < edges.len() ==> fences[pos] <= #[trigger] edges[k].0 <= high
+        }),
+{
+    let (top, w) = (hub.0, hub.2);
+    let e = hub_leaves(store, top)[pos];
+    let edges = leaf_edges(store, e, w);
+    let fences = hub_fences(store, top);
+    let leaves = hub_targets(store, top, w);
+    assert(leaf_ok(store, e, w));
+    lemma_leaf_word(store, e, w);
+    assert forall|a: int, b: int| 0 <= a <= b < e.sorted implies #[trigger] edges[a].0 <= #[trigger] edges[b].0 by {
+        assert(word_of(store, e.leaf + 4 * a) <= word_of(store, e.leaf + 4 * b));
+    }
+    assert(leaves[pos] == edges.map_values(|x: (u32, Seq<u8>)| x.0));
+    assert forall|k: int| 0 <= k < edges.len() implies {
+        let high = if pos + 1 < fences.len() { fences[pos + 1] as int } else { u32::MAX as int };
+        fences[pos] <= #[trigger] edges[k].0 <= high
+    } by {
+        assert(leaves[pos][k] == edges[k].0);
+        assert(leaves[pos].contains(edges[k].0));
+    }
+    if pos + 1 < fences.len() {
+        assert(fences[pos] <= fences[pos + 1]);
+    }
+}
 
 /// When every edge of the first `p` runs goes below `from`, so does every edge of them
 /// flattened.
