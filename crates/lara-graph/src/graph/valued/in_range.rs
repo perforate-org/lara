@@ -151,3 +151,68 @@ impl<R: Read, V: Value> DoubleEndedIterator for InRange<R, V> {
 }
 
 impl<R: Read, V: Value> FusedIterator for InRange<R, V> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+    use core::cell::Cell;
+
+    /// One edge, valued by its node, to each node from 0 to `count - 1`, read as `Graph` reads
+    /// them; `reads` counts the reads.
+    fn edges(count: u32, reads: &Cell<usize>) -> impl Read + '_ {
+        move |order: Order,
+              (first, last): (NodeId, NodeId),
+              take: &mut dyn FnMut(NodeId, &[u8]) -> ControlFlow<()>| {
+            reads.set(reads.get() + 1);
+            let span = first.id()..=last.id().min(count.saturating_sub(1));
+            let mut hand = |n: u32| take(NodeId::new(n), &n.to_bytes());
+            let _ = match order {
+                Order::Ascending => span.into_iter().try_for_each(&mut hand),
+                Order::Descending => span.rev().try_for_each(&mut hand),
+            };
+            Some(())
+        }
+    }
+
+    fn in_range(count: u32, last: u32, reads: &Cell<usize>) -> InRange<impl Read + '_, u32> {
+        InRange::new(
+            edges(count, reads),
+            Some((NodeId::new(0), NodeId::new(last))),
+        )
+    }
+
+    /// Each read from an end takes twice as many edges as the one before: a hundred edges take
+    /// three reads, of 16, 32 and the rest.
+    #[test]
+    fn reads_grow_by_batches() {
+        let reads = Cell::new(0);
+        let all: Vec<u32> = in_range(100, 99, &reads).map(|(n, _)| n.id()).collect();
+        assert_eq!(all, (0..100).collect::<Vec<_>>());
+        assert_eq!(reads.get(), 3);
+        let reads = Cell::new(0);
+        let all: Vec<u32> = in_range(100, 99, &reads).rev().map(|(_, v)| v).collect();
+        assert_eq!(all, (0..100).rev().collect::<Vec<_>>());
+        assert_eq!(reads.get(), 3);
+    }
+
+    /// The hint counts the edges read and not yet handed out, from both ends, and is exact once
+    /// nothing is left to read.
+    #[test]
+    fn hints_count_what_is_held() {
+        let reads = Cell::new(0);
+        let none = InRange::<_, u32>::new(edges(0, &reads), None);
+        assert_eq!(none.size_hint(), (0, Some(0)));
+        let mut wide = in_range(100, 99, &reads);
+        assert_eq!(wide.size_hint(), (0, None));
+        assert_eq!(wide.next(), Some((NodeId::new(0), 0)));
+        assert_eq!(wide.next_back(), Some((NodeId::new(99), 99)));
+        assert_eq!(wide.size_hint(), (30, None));
+        let mut narrow = in_range(20, 19, &reads);
+        assert_eq!(narrow.next(), Some((NodeId::new(0), 0)));
+        assert_eq!(narrow.next_back(), Some((NodeId::new(19), 19)));
+        assert_eq!(narrow.size_hint(), (18, Some(18)));
+        assert_eq!(narrow.by_ref().count(), 18);
+        assert_eq!(narrow.size_hint(), (0, Some(0)));
+    }
+}

@@ -118,12 +118,15 @@ miri:
 # proofs' (about 8000), the others the tests' (about 700). `.cargo/mutants.toml` sets how the tests
 # run (`cargo install --locked cargo-mutants cargo-nextest`), at about half a minute a mutant;
 # `just mutants 0/4` runs one of CI's four shards here, and `just mutants` all of them. A mutant
-# can allocate without end, so each process may hold no more than 8 GiB of address space: such a
-# mutant fails its tests, instead of taking the machine down (which stopped CI's runners). The run's
-# outcomes are judged after it (`scripts/mutants.py judge`).
+# can allocate without end, so each process may hold no more than 3 GiB of address space: such a
+# mutant fails its tests, instead of taking the machine down (which stopped CI's runners). The
+# limit is per process and nextest runs a test per thread, so four hung tests on CI's four threads
+# stay under its 16 GiB; at 8 GiB they did not (an iterator that never moves on, collected). The
+# suite and the build need under 2 GiB. The run's outcomes are judged after it
+# (`scripts/mutants.py judge`).
 mutants shard="0/1":
     python3 -B scripts/mutants.py split
-    -ulimit -v 8388608 && cargo mutants -p {{crate}} --config target/mutants/tests.toml --shard {{shard}}
+    -ulimit -v 3145728 && cargo mutants -p {{crate}} --config target/mutants/tests.toml --shard {{shard}}
     python3 -B scripts/mutants.py judge
 
 # Fuzzing (`fuzz/`, needs nightly and `cargo install cargo-fuzz`): `target` (open_checked, open
