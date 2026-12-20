@@ -2,6 +2,7 @@ crates/lara-graph/src/bucket/read/lend.rs: external: impl Drop for Lease<'_>
 crates/lara-graph/src/bucket/read/lend.rs: external_body: fn fold
 crates/lara-graph/src/bucket/read/lend.rs: unmarked: fn fmt
 crates/lara-graph/src/bucket/read/lend/edges.rs: external: fn walk
+crates/lara-graph/src/bucket/read/lend/edges.rs: external: fn walk_wide
 crates/lara-graph/src/bucket/read/lend/edges.rs: external_body: fn fold_edges
 crates/lara-graph/src/bucket/read/room.rs: external_body: fn new
 crates/lara-graph/src/bucket/read/room.rs: external_body: fn put
@@ -18,7 +19,6 @@ crates/lara-graph/src/bucket/read/room.rs: feature not verified: in struct Buffe
 crates/lara-graph/src/bucket/read/room.rs: feature not verified: in struct Buffer
 crates/lara-graph/src/bucket/read/sink.rs: external: impl <B, F: FnMut(NodeId) -> ControlFlow<B>> Reach<B> for Reaches<F>
 crates/lara-graph/src/bucket/read/sink.rs: external: impl <B, F: FnMut(NodeId, &[u8]) -> ControlFlow<B>> Until<B> for Stops<F>
-crates/lara-graph/src/bucket/read/sink.rs: external: impl <F: FnMut(NodeId, &[u8])> Sink for Calls<F>
 crates/lara-graph/src/bucket/read/sink.rs: outside verus: impl <T> Seen for T
 crates/lara-graph/src/bucket/read/sink.rs: outside verus: impl <T> SeenNodes for T
 crates/lara-graph/src/bucket/read/sink.rs: outside verus: trait Seen
@@ -64,9 +64,13 @@ crates/lara-graph/src/graph/valued.rs: unmarked: fn to_bytes
 crates/lara-graph/src/graph/valued.rs: unmarked: fn to_bytes
 crates/lara-graph/src/graph/valued.rs: unmarked: fn to_sortable_bytes
 crates/lara-graph/src/graph/valued/edges.rs: external: impl <'g, M: Memory, V> Edges<'g, M, V>
+crates/lara-graph/src/graph/valued/edges.rs: external: impl <'g, M: Memory> ValueBytes<'g, M>
 crates/lara-graph/src/graph/valued/edges.rs: external: impl <M: Memory, V: Value> Iterator for Edges<'_, M, V>
 crates/lara-graph/src/graph/valued/edges.rs: external: struct Edges
+crates/lara-graph/src/graph/valued/edges.rs: external: struct ValueBytes
 crates/lara-graph/src/graph/valued/edges.rs: unmarked: fn fmt
+crates/lara-graph/src/graph/valued/edges.rs: unmarked: fn fmt
+crates/lara-graph/src/graph/valued/low_level.rs: external: fn iter_values
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_ascending
 crates/lara-graph/src/graph/valued/low_level.rs: external: fn visit_node_values

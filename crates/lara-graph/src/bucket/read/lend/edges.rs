@@ -1107,6 +1107,21 @@ impl<'g, M: Memory> Edges<'g, M> {
                 },
             );
             acc = walk((targets, values), self.width, acc, &mut f);
+            // The run held in the buffer, the head or the inline bytes, walked as a slice too.
+            let run = self.run;
+            let bytes = self.bytes(run.src);
+            let held = (
+                run.left
+                    .checked_mul(4)
+                    .and_then(|n| bytes.get(run.at..run.at.checked_add(n)?)),
+                run.left
+                    .checked_mul(self.width)
+                    .and_then(|n| bytes.get(run.value..run.value.checked_add(n)?)),
+            );
+            if let (Some(targets), Some(values)) = held {
+                acc = walk((targets, values), self.width, acc, &mut f);
+                self.run.left = 0;
+            }
             match self.next_edge() {
                 Some((t, v)) => acc = f(acc, t, self.value(v)),
                 None => return acc,
@@ -1125,18 +1140,54 @@ fn walk<B>(
     init: B,
     f: &mut impl FnMut(B, u32, &[u8]) -> B,
 ) -> B {
+    // Values this wide are walked with the width known to the compiler.
+    match width {
+        0 => {
+            let mut acc = init;
+            // Bound: slice: the lent targets.
+            for target in lent.0.as_chunks::<4>().0 {
+                acc = f(acc, u32::from_le_bytes(*target), &[]);
+            }
+            acc
+        }
+        4 => walk_wide::<4, B>(lent, init, f),
+        8 => walk_wide::<8, B>(lent, init, f),
+        16 => walk_wide::<16, B>(lent, init, f),
+        _ => {
+            let mut acc = init;
+            // Bound: slice: the lent targets.
+            for (target, value) in lent
+                .0
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(lent.1.chunks_exact(width))
+            {
+                acc = f(acc, u32::from_le_bytes(*target), value);
+            }
+            acc
+        }
+    }
+}
+
+/// [`walk`] for values of `W` bytes.
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+#[inline]
+fn walk_wide<const W: usize, B>(
+    lent: (&[u8], &[u8]),
+    init: B,
+    f: &mut impl FnMut(B, u32, &[u8]) -> B,
+) -> B {
     let mut acc = init;
-    let targets = lent.0.as_chunks::<4>().0.iter();
-    if let Some(width) = core::num::NonZero::new(width) {
-        // Bound: slice: the lent targets.
-        for (target, value) in targets.zip(lent.1.chunks_exact(width.get())) {
-            acc = f(acc, u32::from_le_bytes(*target), value);
-        }
-    } else {
-        // Bound: slice: the lent targets.
-        for target in targets {
-            acc = f(acc, u32::from_le_bytes(*target), &[]);
-        }
+    // Bound: slice: the lent targets.
+    for (target, value) in lent
+        .0
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(lent.1.as_chunks::<W>().0)
+    {
+        acc = f(acc, u32::from_le_bytes(*target), value);
     }
     acc
 }

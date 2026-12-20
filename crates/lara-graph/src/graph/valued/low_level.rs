@@ -41,6 +41,7 @@ use core::ops::{ControlFlow, RangeBounds};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+pub use super::edges::ValueBytes;
 pub use crate::edge::{Edge, Width};
 pub use crate::graph::LabelEdges;
 pub use crate::node::{NodeState, Progress};
@@ -196,6 +197,20 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         f: impl FnMut(NodeId, &[u8]),
     ) {
         self.graph.visit_values(node, label.label(), direction, f);
+    }
+
+    /// The nodes at the other end of `node`'s edges of `label` in `direction`, each with the
+    /// edge's value, handed out one at a time as they are read, as [`Self::visit_values`] calls
+    /// its closure with them: each value is lent where it lies when the memory lends it.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    #[must_use]
+    pub fn iter_values<V>(
+        self,
+        node: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> ValueBytes<'g, M> {
+        ValueBytes::new(self.graph.lend_edges(node, label.label(), direction))
     }
 
     /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction` and

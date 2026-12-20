@@ -123,40 +123,9 @@ impl Never {
     }
 }
 
-/// A closure as a sink: it is called with each edge. The proofs see nothing it took; a caller
-/// that the proofs do not cover hands its closure to a read this way.
-#[cfg_attr(verus_keep_ghost, verus_verify)]
-#[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(F))]
-pub(crate) struct Calls<F>(pub(crate) F);
-
-#[cfg(verus_keep_ghost)]
-verus! {
-
-impl<F> View for Calls<F> {
-    type V = Seq<(u32, Seq<u8>)>;
-
-    closed spec fn view(&self) -> Seq<(u32, Seq<u8>)> {
-        Seq::empty()
-    }
-}
-
-impl<F> Seen for Calls<F> {
-    closed spec fn ok(&self) -> bool {
-        true
-    }
-}
-
-} // verus!
-
-#[cfg_attr(verus_keep_ghost, verifier::external)]
-impl<F: FnMut(NodeId, &[u8])> Sink for Calls<F> {
-    #[inline]
-    fn take(&mut self, other: NodeId, value: &[u8]) {
-        (self.0)(other, value);
-    }
-}
-
-/// A closure that may stop the read as a sink, as [`Calls`] is for one that may not.
+/// A closure that may stop the read as a sink: it is called with each edge until it says to
+/// stop. The proofs see nothing it took; a caller that the proofs do not cover hands its closure
+/// to a read this way.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verifier::reject_recursive_types(F))]
 pub(crate) struct Stops<F>(pub(crate) F);

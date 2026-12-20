@@ -14,7 +14,7 @@ use crate::bucket::read::ascend::{
 };
 use crate::bucket::read::lend::Adjacent;
 use crate::bucket::read::lend::edges::Edges;
-use crate::bucket::read::sink::{Calls, Sink, Stops, Until};
+use crate::bucket::read::sink::{Sink, Stops, Until};
 #[cfg(verus_keep_ghost)]
 use crate::bucket::{_VERUS_VERIFIED_peek_count, _VERUS_VERIFIED_peek_inline};
 use crate::bucket::{FULL, Place, Slot, peek_count, peek_inline};
@@ -764,17 +764,18 @@ impl<M: Memory> Graph<M> {
     }
 
     /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction` and
-    /// the edge's value, in storage order: [`Self::visit_values_into`] for a caller the proofs
-    /// do not cover.
+    /// the edge's value, in storage order: the proved read of [`Self::lend_edges`], walked with
+    /// each value where it lies when the memory lends it, for a caller the proofs do not cover.
     #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub(crate) fn visit_values(
         &self,
         node: NodeId,
         label: Label,
         direction: Direction,
-        f: impl FnMut(NodeId, &[u8]),
+        mut f: impl FnMut(NodeId, &[u8]),
     ) {
-        self.visit_values_into(node, label, direction, &mut Calls(f));
+        self.lend_edges(node, label, direction)
+            .fold_edges((), |(), target, value| f(NodeId::new(target), value));
     }
 
     /// Hands `sink` each node within `span` (its first and last, both kept) at the other end of

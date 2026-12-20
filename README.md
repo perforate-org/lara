@@ -88,7 +88,9 @@ Edges are named as petgraph names them: `add_edge(a, b, label)`, `contains_edge(
 nodes out one at a time as it reads them, gathering nothing first: on a memory that lends its
 bytes, such as the heap, a run of targets is read where it lies, and `for_each`, `sum` and the
 like walk it as a slice. `iter_edges(a, label, direction)` does the same with each edge's value,
-handing out what `edges_directed` collects. An operation that fails changes nothing.
+handing out what `edges_directed` collects; `low_level::LowLevel::iter_values` and `visit_values`
+hand each value out as the bytes where it lies, decoding nothing. An operation that fails changes
+nothing.
 
 Which read to use: the `iter_*` reads borrow the graph while they are walked, so nothing can be
 written to it meanwhile. Walked with `for_each`, `fold` or `sum`, they are the fastest way through a
@@ -256,7 +258,8 @@ unseen):
 - The methods that call a closure: the `visit_*` methods of `LowLevel`, which hand each edge,
   value or node to the caller's closure. Verus does not take closures that change what they
   capture, so each is a thin wrapper that wraps the closure in a sink and calls a proved read
-  that takes sinks; the reads, and every method that collects what they find (`edges_directed`,
+  that takes sinks (`visit_values` and `visit_valued` instead walk the proved read of
+  `iter_edges` below, as its `fold` does); the reads, and every method that collects what they find (`edges_directed`,
   `edges_in_range`, `neighbors_in_range`, `nodes_in_range`, `nodes_with_label`, `edge_labels`,
   `LowLevel::edge_degrees`, the `*_in_range_into` methods), are proved. Also outside: the lazy
   iterator of `node_indices`, the `fold` of `Graph::iter_neighbors`'s iterator (which hands out
