@@ -7,6 +7,7 @@
     reason = "a test stops at the first thing it did not expect"
 )]
 
+use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{CowMemory, GrowFailed, HeapMemory, Memory};
 use lara_graph::{Direction, EdgeLabel, Graph, NodeId};
 
@@ -166,4 +167,47 @@ fn a_graph_on_borrowed_bytes_reads_and_writes_without_changing_them() {
     );
     assert!(opened.into_memory().copied_pages() > 0);
     assert!(bytes == kept);
+}
+
+/// The values handed out as bytes are those the typed read decodes, one at a time and all at
+/// once, on a memory that lends and on one that copies.
+#[test]
+fn values_as_bytes_are_the_values_read() {
+    fn values<M: Memory>(mut graph: Graph<M>) {
+        graph.add_nodes(3000).unwrap();
+        let hub = NodeId::new(0);
+        for i in 1..3000 {
+            let b = NodeId::new(1 + (i * 7919) % 2999);
+            graph
+                .add_edge_with_value(hub, b, WEIGHS, u64::from(i) * 5)
+                .unwrap();
+        }
+        let low = LowLevel::new(&graph);
+        for v in [hub, NodeId::new(1), NodeId::new(2999)] {
+            for direction in [Direction::Outgoing, Direction::Incoming] {
+                let typed: Vec<(NodeId, u64)> =
+                    graph.edges_directed(v, WEIGHS, direction).collect();
+                let decode =
+                    |n: NodeId, bytes: &[u8]| (n, u64::from_le_bytes(bytes.try_into().unwrap()));
+                let mut one_by_one = Vec::new();
+                let mut values = low.iter_values(v, WEIGHS, direction);
+                while let Some((n, bytes)) = values.next_edge() {
+                    one_by_one.push(decode(n, bytes));
+                }
+                assert_eq!(one_by_one, typed);
+                let mut walked = Vec::new();
+                low.iter_values(v, WEIGHS, direction)
+                    .for_each(|n, bytes| walked.push(decode(n, bytes)));
+                assert_eq!(walked, typed);
+                let mut visited = Vec::new();
+                low.visit_values(v, WEIGHS, direction, |n, bytes| {
+                    visited.push(decode(n, bytes));
+                });
+                assert_eq!(visited, typed);
+                assert_eq!(format!("{values:?}"), "ValueBytes { .. }");
+            }
+        }
+    }
+    values(Graph::new());
+    values(Graph::new_in(Copying::default()).unwrap());
 }

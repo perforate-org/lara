@@ -1107,6 +1107,21 @@ impl<'g, M: Memory> Edges<'g, M> {
                 },
             );
             acc = walk((targets, values), self.width, acc, &mut f);
+            // The run held in the buffer, the head or the inline bytes, walked as a slice too.
+            let run = self.run;
+            let bytes = self.bytes(run.src);
+            let held = (
+                run.left
+                    .checked_mul(4)
+                    .and_then(|n| bytes.get(run.at..run.at.checked_add(n)?)),
+                run.left
+                    .checked_mul(self.width)
+                    .and_then(|n| bytes.get(run.value..run.value.checked_add(n)?)),
+            );
+            if let (Some(targets), Some(values)) = held {
+                acc = walk((targets, values), self.width, acc, &mut f);
+                self.run.left = 0;
+            }
             match self.next_edge() {
                 Some((t, v)) => acc = f(acc, t, self.value(v)),
                 None => return acc,

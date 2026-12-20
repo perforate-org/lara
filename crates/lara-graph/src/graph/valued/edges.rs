@@ -65,3 +65,42 @@ impl<M: Memory, V: Value> Iterator for Edges<'_, M, V> {
 }
 
 impl<M: Memory, V: Value> FusedIterator for Edges<'_, M, V> {}
+
+/// A node's edges of a label in a direction with their values as bytes, in storage order
+/// ([`LowLevel::iter_values`](crate::low_level::LowLevel::iter_values)): each value is lent
+/// where it lies when the memory lends it, and otherwise from the read's own buffer, so each
+/// one handed out lives until the next is asked for. Not an [`Iterator`] for that reason;
+/// [`Self::for_each`] walks them all.
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+pub struct ValueBytes<'g, M: Memory> {
+    raw: edges::Edges<'g, M>,
+}
+
+#[cfg_attr(verus_keep_ghost, verifier::external)]
+impl<'g, M: Memory> ValueBytes<'g, M> {
+    /// Hands out what `raw` reads.
+    pub(crate) const fn new(raw: edges::Edges<'g, M>) -> Self {
+        Self { raw }
+    }
+
+    /// The next edge's other end and value, if any is left.
+    #[inline]
+    pub fn next_edge(&mut self) -> Option<(NodeId, &[u8])> {
+        let (target, value) = self.raw.next_edge()?;
+        Some((NodeId::new(target), self.raw.value(value)))
+    }
+
+    /// Calls `f` with each edge left, its other end and value, walking each run the memory
+    /// lends, and each the read holds, as a slice.
+    #[inline]
+    pub fn for_each(self, mut f: impl FnMut(NodeId, &[u8])) {
+        self.raw
+            .fold_edges((), |(), target, value| f(NodeId::new(target), value));
+    }
+}
+
+impl<M: Memory> fmt::Debug for ValueBytes<'_, M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValueBytes").finish_non_exhaustive()
+    }
+}
