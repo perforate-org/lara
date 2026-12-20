@@ -193,3 +193,34 @@ fn parallel_edges_of_differing_values_stay_paired() {
         assert_eq!(out, into, "round {round}");
     }
 }
+
+/// A hub of 65,536 edges loaded at once, leaf after leaf through many directories, reads back
+/// sorted, from the bottom and from the top.
+#[test]
+fn hubs_loaded_at_once() {
+    for width in [0_u8, 8] {
+        let mut g = Graph::new();
+        g.declare_width(label(2), Width::new(width).unwrap())
+            .unwrap();
+        let hub = g.add_node().unwrap();
+        let n = 65_536_u32;
+        for _ in 0..n {
+            g.add_node().unwrap();
+        }
+        let value = |t: u32| -> Vec<u8> {
+            (0..width)
+                .map(|k| u8::try_from((t + u32::from(k)) % 251).unwrap())
+                .collect()
+        };
+        let values: Vec<Vec<u8>> = (1..=n).map(value).collect();
+        let edges: Vec<edge::Edge<'_>> = (1..=n)
+            .zip(&values)
+            .map(|(t, v)| edge::Edge::with_inner(hub, label(2), node(t), v))
+            .collect();
+        g.bulk_load(&edges).unwrap();
+        let mut out = Vec::new();
+        g.sorted_neighbors_inner(hub, label(2), Direction::Outgoing, &mut out);
+        assert_eq!(out, (1..=n).map(node).collect::<Vec<_>>());
+        check_down(&g, hub, n, &value);
+    }
+}
