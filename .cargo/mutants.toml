@@ -72,6 +72,10 @@ exclude_re = [
     # no whole number of 64 KiB memory pages reaches, are past what a memory holds.
     "bucket/array\\.rs:.*replace < with <= in cap$",
     "remove/delete\\.rs:.*replace < with <= in capped$",
+    # A shortcut that changes nothing but the speed: a descending read of an array to
+    # `u32::MAX` skips the search for its end, which would find the whole array; made `!=`, the
+    # search is skipped elsewhere and the walk passes over the edges above the span instead.
+    "read/descend\\.rs:.*replace == with != in array_down$",
     # Fuel that only a memory opened on trust and not well formed spends (the proofs show a
     # well-formed one never runs out): more of it, or fuel a step does not spend, ends the same
     # on any well-formed graph. `fuzz/regressions/open` holds the inputs it stops.

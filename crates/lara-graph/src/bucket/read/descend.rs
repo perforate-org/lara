@@ -363,8 +363,12 @@ fn array_down<M: Memory, B, S: Until<B>>(
         assert(arrays == (at, values_at));
         assert(edges == run_edges(store, arrays, count as int, w));
     }
-    let s = search(store, at, u32::from(count), span.1);
-    let n = index(s);
+    // Every edge is to `u32::MAX` or below: no search, as an ascending read from 0 needs none.
+    let n = if span.1 == u32::MAX {
+        usize::from(count)
+    } else {
+        index(search(store, at, u32::from(count), span.1))
+    };
     let arrays = (at, values_at);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
