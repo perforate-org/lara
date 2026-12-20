@@ -44,7 +44,7 @@ benches:
   ascending_from_60000_of_hub_65536:
     total:
       calls: 1
-      instructions: 142746
+      instructions: 142763
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -307,6 +307,13 @@ benches:
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
+  descending_ten_of_hub_65536:
+    total:
+      calls: 1
+      instructions: 8997
+      heap_increase: 0
+      stable_memory_increase: 0
+    scopes: {}
   detach_1024_of_hub_65536:
     total:
       calls: 1
@@ -436,14 +443,14 @@ benches:
   hub_ascending_1024:
     total:
       calls: 1
-      instructions: 1530210
+      instructions: 1530831
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   hub_ascending_65536:
     total:
       calls: 1
-      instructions: 77192229
+      instructions: 77186322
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
@@ -702,14 +709,14 @@ benches:
   range_1024_of_hub_65536:
     total:
       calls: 1
-      instructions: 67959
+      instructions: 67967
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   range_8_of_hub_700000:
     total:
       calls: 1
-      instructions: 17231
+      instructions: 17239
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
