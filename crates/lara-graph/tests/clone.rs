@@ -154,3 +154,41 @@ fn an_empty_graph_copies() {
     let copy = graph.clone();
     assert_eq!((copy.node_count(), copy.edge_count()), (0, 0));
 }
+
+/// A memory of the caller's own that copies by `Clone`: here, a heap memory behind a wrapper.
+#[derive(Clone, Default)]
+struct Wrapped(lara_graph::memory::HeapMemory);
+
+impl lara_graph::memory::Memory for Wrapped {
+    fn size(&self) -> u64 {
+        self.0.size()
+    }
+
+    fn grow(&mut self, pages: u64) -> Result<u64, lara_graph::memory::GrowFailed> {
+        self.0.grow(pages)
+    }
+
+    fn read(&self, offset: u64, buf: &mut [u8]) {
+        self.0.read(offset, buf);
+    }
+
+    fn write(&mut self, offset: u64, buf: &[u8]) {
+        self.0.write(offset, buf);
+    }
+}
+
+#[test]
+fn a_graph_on_any_memory_that_copies_copies() {
+    let mut graph = Graph::init(Wrapped::default()).unwrap();
+    let a = graph.add_node().unwrap();
+    let b = graph.add_node().unwrap();
+    graph.add_edge(a, b, KNOWS).unwrap();
+    let mut copy = graph.clone();
+    copy.add_edge(b, a, KNOWS).unwrap();
+    assert_eq!((graph.edge_count(), copy.edge_count()), (1, 2));
+    assert_eq!(
+        copy.neighbors(b, KNOWS).into_iter().collect::<Vec<_>>(),
+        [a]
+    );
+    assert!(graph.neighbors(b, KNOWS).is_empty());
+}
