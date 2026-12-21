@@ -152,6 +152,56 @@ pub(super) fn above_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usize
     low
 }
 
+/// What [`above_from`] finds, sought from `run.0` outward: steps of 1, 2, 4, ... past `run.0`
+/// while their targets are not above `bound`, then a binary search of the last step. A merge's
+/// runs of sorted edges between two tail edges are short, so this reads a few targets near
+/// `run.0` where a binary search of the whole run would read some far from it.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        run.0 <= run.1,
+        ascending(bytes@, run.0 as int, run.1 as int),
+    ensures
+        run.0 <= r <= run.1,
+        forall|a: int| run.0 <= a < r ==> #[trigger] key_of(bytes@, a) <= bound,
+        r < run.1 ==> key_of(bytes@, r as int) > bound,
+))]
+pub(super) fn gallop_from(bytes: &[u8], run: (usize, usize), bound: u32) -> usize {
+    let (mut low, mut high) = run;
+    let mut step: usize = 1;
+    // Bound: halves: the step doubles, and stays within what is left.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            run.0 <= low <= high <= run.1,
+            step >= 1,
+            ascending(bytes@, run.0 as int, run.1 as int),
+            forall|a: int| run.0 <= a < low ==> #[trigger] key_of(bytes@, a) <= bound,
+            high < run.1 ==> key_of(bytes@, high as int) > bound,
+        decreases high - low,
+    ))]
+    while step <= (high - low) / 2 {
+        let probe = low + step - 1;
+        if key(bytes, probe) <= bound {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall|a: int| run.0 <= a <= probe implies #[trigger] key_of(bytes@, a) <= bound by {
+                    assert(key_of(bytes@, a) <= key_of(bytes@, probe as int));
+                }
+            }
+            low = probe + 1;
+            step += step;
+        } else {
+            high = probe;
+        }
+    }
+    let r = above_from(bytes, (low, high), bound);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(forall|a: int| run.0 <= a < r ==> #[trigger] key_of(bytes@, a) <= bound);
+    }
+    r
+}
+
 /// A leaf's targets and values as read, values `width` bytes each.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
@@ -708,7 +758,7 @@ pub(super) fn merge_order(
         } else {
             // The sorted edges up to the next tail entry go at once.
             let end = if j < tail.len() {
-                above_from(bytes, (i, sorted), tail[j].0)
+                gallop_from(bytes, (i, sorted), tail[j].0)
             } else {
                 sorted
             };

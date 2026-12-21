@@ -1,7 +1,9 @@
 //! Hub buckets: 4 KiB leaves under a directory page of fences.
 //!
-//! A leaf is `[targets; L][values; L]` with `L = 4032 / (4 + width)`: a sorted part, then an
-//! unsorted tail of up to [`TAIL`] edges, merged into the sorted part when it fills. The
+//! A leaf is `[targets; L][values; L]` with `L = 4032 / (4 + width)`: a sorted part, then a tail
+//! of up to [`TAIL`] edges, merged into the sorted part when it fills. An insert puts its edge
+//! in the tail in order, so that the merge has nothing to sort; readers and the merge still take
+//! the tail in any order, as a removal moves the tail's last edge into the gap. The
 //! directory lists the leaves in order, each with its fence (no target of the leaf is below it,
 //! and none of a later leaf is below the later fence), its page, and its sorted and tail counts.
 //! A leaf that fills splits in half, or, when it is the last and the new target is past all of
@@ -74,7 +76,7 @@ use super::merge::{
     ascending, by_target, copied, holds, in_order, indices, key_of, lemma_key, lemma_map_multiset,
     named,
 };
-use super::run::{self, append_at, remove_at};
+use super::run::{self, insert_at, remove_at};
 #[cfg(verus_keep_ghost)]
 use super::run::{
     edge_at, kept_outside, lemma_arrays_prefix, lemma_read_key, lemma_same_edges, lemma_zip,
@@ -82,7 +84,7 @@ use super::run::{
 };
 #[cfg(verus_keep_ghost)]
 use super::search::{run_ascending, word_of};
-use super::search::{search, word};
+use super::search::{search, tail_slot, word};
 use super::{
     BODY, Bucket, DIRECTORY_HEADER, DIRECTORY_MAX, ENTRY, NOOK_MAX, Scratch, Spot, TAIL, TAIL_ROOM,
     Tier, Want, index, merge, page_of, shift,
@@ -1573,12 +1575,14 @@ pub(super) fn write_spot<M: Memory>(store: &mut Store<M>, spot: Spot, value: &[u
     }
 }
 
-/// Writes `edge` at the end of the tail of the leaf of `path` (whose entry is `entry`), which has
-/// room for it.
+/// Writes `edge` into the tail of the leaf of `path` (whose entry is `entry`), which has room for
+/// it: where [`tail_slot`] puts it, so that a tail that ascends still does and the merge that
+/// empties it has nothing to sort.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>
     requires
         old(store).wf(),
+        old(scratch).ready(),
         hub_ok(old(store), top, count, edge.1@.len() as int),
         path_ok(old(store), top, path),
         *old(entry) == entry_in(old(store), path.directory as int, path.leaf as int),
@@ -1590,6 +1594,7 @@ pub(super) fn write_spot<M: Memory>(store: &mut Store<M>, spot: Spot, value: &[u
         final(store).id() == old(store).id(),
         final(store).spare() == old(store).spare(),
         records_kept(final(store), old(store)),
+        final(scratch).ready(),
         hub_ok(final(store), top, count + 1, edge.1@.len() as int),
         hub_edges(final(store), top, edge.1@.len() as int).to_multiset()
             == hub_edges(old(store), top, edge.1@.len() as int).to_multiset().insert((edge.0, edge.1@)),
@@ -1598,7 +1603,13 @@ pub(super) fn write_spot<M: Memory>(store: &mut Store<M>, spot: Spot, value: &[u
         path_ok(final(store), top, path),
         *final(entry) == entry_in(final(store), path.directory as int, path.leaf as int),
 ))]
-fn append_tail<M: Memory>(store: &mut Store<M>, path: Path, entry: &mut Entry, edge: (u32, &[u8])) {
+fn append_tail<M: Memory>(
+    store: &mut Store<M>,
+    scratch: &mut Scratch,
+    path: Path,
+    entry: &mut Entry,
+    edge: (u32, &[u8]),
+) {
     let width = edge.1.len();
     #[cfg(verus_keep_ghost)]
     proof_decl! {
@@ -1615,9 +1626,15 @@ fn append_tail<M: Memory>(store: &mut Store<M>, path: Path, entry: &mut Entry, e
         assert(store.owns(entry.leaf as int, 4 * (n + 1)));
         assert(w > 0 ==> store.owns(leaf_arrays(entry.leaf, w).1 as int, w * (n + 1)));
     }
-    let slot = entry.len();
+    let len = entry.len();
     let arrays = (entry.leaf, values_of(entry.leaf, width));
-    append_at(store, arrays, slot, edge);
+    let tail = entry.leaf + u64::from(entry.sorted) * 4;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(store.owns(tail as int, 4 * entry.tail as int));
+    }
+    let slot = entry.sorted + tail_slot(store, tail, entry.tail, edge.0);
+    insert_at(store, scratch, arrays, (len, slot), edge);
     #[cfg(verus_keep_ghost)]
     proof_decl! {
         let ghost mid = *store;
@@ -1634,7 +1651,7 @@ fn append_tail<M: Memory>(store: &mut Store<M>, path: Path, entry: &mut Entry, e
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(*entry == tail_grown(entry_in(&before, path.directory as int, path.leaf as int), edge.0, path.leaf == 0));
-        lemma_tail_put(store, &mid, &before, hub, path, (edge.0, edge.1@));
+        lemma_tail_put(store, &mid, &before, hub, path, (edge.0, edge.1@), slot as int);
     }
 }
 

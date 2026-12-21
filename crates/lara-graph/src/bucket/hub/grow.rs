@@ -525,7 +525,7 @@ fn put_in_tail<M: Memory>(
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(top), Ghost(count));
-    append_tail(store, path, entry, edge);
+    append_tail(store, scratch, path, entry, edge);
     #[cfg(verus_keep_ghost)]
     proof! {
         lemma_frame_grown(store, &mid, top);

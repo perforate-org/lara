@@ -36,9 +36,10 @@ pub(in crate::bucket) open spec fn tail_grown(e: Entry, t: u32, first: bool) -> 
     }
 }
 
-/// What [`lemma_tail_put`] asks: the leaf of `path` with `edge` written after its `n` edges, then
-/// its entry rewritten to [`tail_grown`].
-pub(super) open spec fn tail_put<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>)) -> bool {
+/// What [`lemma_tail_put`] asks: the leaf of `path` with `edge` written at index `at` of its tail
+/// (from its `sorted` edges to its `n`, moving the later ones up), then its entry rewritten to
+/// [`tail_grown`].
+pub(super) open spec fn tail_put<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>), at: int) -> bool {
     let (top, count, w) = hub;
     let (d, l) = (path.directory as int, path.leaf as int);
     let e0 = entry_in(before, d, l);
@@ -50,17 +51,18 @@ pub(super) open spec fn tail_put<M: Memory>(after: &Store<M>, mid: &Store<M>, be
     &&& n < leaf_cap_of(w)
     &&& e0.tail < TAIL
     &&& leaf_for(hub_fences(before, top), edge.0, path_pos(before, top, path))
-    &&& run_of(mid, arrays.0 as int, n + 1) == run_of(before, arrays.0 as int, n).insert(n, edge.0)
-    &&& vals_of(mid, arrays.1 as int, n + 1, w) == vals_of(before, arrays.1 as int, n, w).insert(n, edge.1)
+    &&& e0.sorted <= at <= n
+    &&& run_of(mid, arrays.0 as int, n + 1) == run_of(before, arrays.0 as int, n).insert(at, edge.0)
+    &&& vals_of(mid, arrays.1 as int, n + 1, w) == vals_of(before, arrays.1 as int, n, w).insert(at, edge.1)
     &&& kept_outside(mid.owned(), before.owned(), arrays, n + 1, w)
     &&& after.owned() == placed_map(mid.owned(), entry_spec(d, l), entry_bytes(tail_grown(e0, edge.0, l == 0)))
 }
 
-/// The leaf of a [`tail_put`]: right, holding its edges and then `edge`, and the only page
+/// The leaf of a [`tail_put`]: right, holding its edges with `edge` at `at`, and the only page
 /// written but for its entry.
-pub(super) proof fn lemma_tail_leaf<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>))
+pub(super) proof fn lemma_tail_leaf<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>), at: int)
     requires
-        tail_put(after, mid, before, hub, path, edge),
+        tail_put(after, mid, before, hub, path, edge, at),
     ensures
         ({
             let (d, l) = (path.directory as int, path.leaf as int);
@@ -68,7 +70,7 @@ pub(super) proof fn lemma_tail_leaf<M: Memory>(after: &Store<M>, mid: &Store<M>,
             let e = tail_grown(e0, edge.0, l == 0);
             &&& entry_fits(e)
             &&& leaf_ok(after, e, hub.2)
-            &&& leaf_edges(after, e, hub.2) == leaf_edges(before, e0, hub.2).push(edge)
+            &&& leaf_edges(after, e, hub.2) == leaf_edges(before, e0, hub.2).insert(at, edge)
             &&& touched_leaf(after, before, (e.leaf as int, d, l), e)
         }),
 {
@@ -110,8 +112,8 @@ pub(super) proof fn lemma_tail_leaf<M: Memory>(after: &Store<M>, mid: &Store<M>,
         assert(!entry_set(d, l).contains(x));
     }
     lemma_same_edges(after, mid, arrays, n + 1, w);
-    lemma_zip(run_of(before, arrays.0 as int, n), vals_of(before, arrays.1 as int, n, w), n, edge);
-    assert(leaf_edges(after, e, w) =~= leaf_edges(before, e0, w).push(edge));
+    lemma_zip(run_of(before, arrays.0 as int, n), vals_of(before, arrays.1 as int, n, w), at, edge);
+    assert(leaf_edges(after, e, w) =~= leaf_edges(before, e0, w).insert(at, edge));
     assert(run_of(after, arrays.0 as int, n + 1) =~= run_of(mid, arrays.0 as int, n + 1)) by {
         assert forall|k: int| 0 <= k < n + 1 implies #[trigger] run_of(after, arrays.0 as int, n + 1)[k] == run_of(mid, arrays.0 as int, n + 1)[k] by {
             assert(run_edges(after, arrays, n + 1, w)[k] == run_edges(mid, arrays, n + 1, w)[k]);
@@ -133,17 +135,19 @@ pub(super) proof fn lemma_tail_leaf<M: Memory>(after: &Store<M>, mid: &Store<M>,
     }
 }
 
-/// The fences stay right when `t` joins leaf `k`, where it belongs, whose fence `t` lowers only
-/// when `k` is a directory's first leaf, and so (when `t` is below it) the hub's first.
-pub(in crate::bucket) proof fn lemma_tail_fences(fences: Seq<u32>, targets: Seq<Seq<u32>>, t: u32, k: int, first: bool)
+/// The fences stay right when `t` joins leaf `k` at index `i`, where it belongs, whose fence `t`
+/// lowers only when `k` is a directory's first leaf, and so (when `t` is below it) the hub's
+/// first.
+pub(in crate::bucket) proof fn lemma_tail_fences(fences: Seq<u32>, targets: Seq<Seq<u32>>, t: u32, k: int, first: bool, i: int)
     requires
         fenced(fences, targets),
         leaf_for(fences, t, k),
         k == 0 ==> first,
+        0 <= i <= targets[k].len(),
     ensures
         ({
             let f = if first && t < fences[k] { t } else { fences[k] };
-            &&& fenced(fences.update(k, f), targets.update(k, targets[k].push(t)))
+            &&& fenced(fences.update(k, f), targets.update(k, targets[k].insert(i, t)))
             &&& k > 0 ==> f == fences[k]
         }),
 {
@@ -153,12 +157,27 @@ pub(in crate::bucket) proof fn lemma_tail_fences(fences: Seq<u32>, targets: Seq<
     } else {
         assert(fences =~= fences.update(k, fences[k]));
     }
+    let pushed = targets.update(k, targets[k].push(t));
+    let put = targets.update(k, targets[k].insert(i, t));
+    assert forall|j: int, x: u32| 0 <= j < put.len() && #[trigger] put[j].contains(x) implies pushed[j].contains(x) by {
+        if j == k {
+            let s = targets[k];
+            let m = choose|m: int| 0 <= m < put[k].len() && put[k][m] == x;
+            if m < i {
+                assert(pushed[k][m] == x);
+            } else if m == i {
+                assert(pushed[k][s.len() as int] == x);
+            } else {
+                assert(pushed[k][m - 1] == x);
+            }
+        }
+    }
 }
 
 /// After a [`tail_put`] the hub is right and holds one more edge, `edge`.
-pub(super) proof fn lemma_tail_put<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>))
+pub(super) proof fn lemma_tail_put<M: Memory>(after: &Store<M>, mid: &Store<M>, before: &Store<M>, hub: (int, int, int), path: Path, edge: (u32, Seq<u8>), at: int)
     requires
-        tail_put(after, mid, before, hub, path, edge),
+        tail_put(after, mid, before, hub, path, edge, at),
     ensures
         ({
             let (top, count, w) = hub;
@@ -179,7 +198,7 @@ pub(super) proof fn lemma_tail_put<M: Memory>(after: &Store<M>, mid: &Store<M>, 
     let e = tail_grown(e0, edge.0, l == 0);
     let pos = path_pos(before, top, path);
     let r = path_r(before, hub.0, path);
-    lemma_tail_leaf(after, mid, before, hub, path, edge);
+    lemma_tail_leaf(after, mid, before, hub, path, edge, at);
     lemma_path(before, top, count, w, path);
     lemma_directory(before, top, count, w, r);
     if r > 0 {
@@ -189,9 +208,9 @@ pub(super) proof fn lemma_tail_put<M: Memory>(after: &Store<M>, mid: &Store<M>, 
     let targets = hub_targets(before, top, w);
     let old_edges = leaf_edges(before, e0, w);
     assert(fences[pos] == e0.fence);
-    lemma_tail_fences(fences, targets, edge.0, pos, l == 0);
     assert(targets[pos] == old_edges.map_values(|x: (u32, Seq<u8>)| x.0));
-    assert(leaf_edges(after, e, w).map_values(|x: (u32, Seq<u8>)| x.0) =~= targets[pos].push(edge.0));
+    lemma_tail_fences(fences, targets, edge.0, pos, l == 0, at);
+    assert(leaf_edges(after, e, w).map_values(|x: (u32, Seq<u8>)| x.0) =~= targets[pos].insert(at, edge.0));
     lemma_touched_leaf(after, before, hub, path, e);
     lemma_leaf_rewrite(after, before, hub, path, e);
     lemma_entry(e);
