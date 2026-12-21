@@ -32,6 +32,7 @@ crates/lara-graph/src/error.rs: unmarked: fn fmt
 crates/lara-graph/src/error.rs: unmarked: fn fmt
 crates/lara-graph/src/error.rs: unmarked: fn fmt
 crates/lara-graph/src/error.rs: unmarked: fn source
+crates/lara-graph/src/graph.rs: external: impl <M: Memory + Clone> Clone for Graph<M>
 crates/lara-graph/src/graph.rs: outside verus: impl <M: Durable> Graph<M>
 crates/lara-graph/src/graph.rs: outside verus: impl <M: Memory + Clone> Clone for Graph<M>
 crates/lara-graph/src/graph.rs: outside verus: impl Graph
@@ -89,7 +90,6 @@ crates/lara-graph/src/graph/valued/surface.rs: external: fn iter_edges
 crates/lara-graph/src/graph/valued/surface.rs: external_body: fn listed
 crates/lara-graph/src/graph/valued/surface.rs: unmarked: fn fmt
 crates/lara-graph/src/graph/valued/surface.rs: unmarked: fn from_edges
-crates/lara-graph/src/lib.rs: outside verus: mod memory
 crates/lara-graph/src/neighbors.rs: outside verus: fn size_hint
 crates/lara-graph/src/neighbors.rs: outside verus: fn size_hint
 crates/lara-graph/src/neighbors.rs: outside verus: impl ExactSizeIterator for IntoIter

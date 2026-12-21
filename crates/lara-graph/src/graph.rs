@@ -676,6 +676,18 @@ impl<M: Memory + Clone> Clone for Graph<M> {
     }
 }
 
+/// Under Verus a copy has the same signature as outside it, so that a crate that copies graphs
+/// compiles in a verification build too; Verus cannot copy the tokens a graph holds of its memory,
+/// so such a build has no copy to run, and this one is never called: verification builds are not
+/// run.
+#[cfg(verus_keep_ghost)]
+#[verifier::external]
+impl<M: Memory + Clone> Clone for Graph<M> {
+    fn clone(&self) -> Self {
+        unreachable!("a verification build is not run")
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
     /// The graph `memory` holds, or an empty one when the memory is empty: the call for a
