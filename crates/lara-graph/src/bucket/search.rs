@@ -228,7 +228,11 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
         r <= count,
 ))]
 pub(super) fn tail_slot<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
-    let (mut low, mut high) = (0, count);
+    // At the end when no target is above, as when edges come in ascending order: one read.
+    if count == 0 || word(store, at + u64::from(count - 1) * 4) <= target {
+        return count;
+    }
+    let (mut low, mut high) = (0, count - 1);
     // Bound: halves: a binary search.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant
