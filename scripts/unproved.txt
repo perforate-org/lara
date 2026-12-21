@@ -33,7 +33,7 @@ crates/lara-graph/src/error.rs: unmarked: fn fmt
 crates/lara-graph/src/error.rs: unmarked: fn fmt
 crates/lara-graph/src/error.rs: unmarked: fn source
 crates/lara-graph/src/graph.rs: outside verus: impl <M: Durable> Graph<M>
-crates/lara-graph/src/graph.rs: outside verus: impl Clone for Graph
+crates/lara-graph/src/graph.rs: outside verus: impl <M: Memory + Clone> Clone for Graph<M>
 crates/lara-graph/src/graph.rs: outside verus: impl Graph
 crates/lara-graph/src/graph.rs: outside verus: impl Graph<FileMemory>
 crates/lara-graph/src/graph.rs: outside verus: let Self

@@ -651,15 +651,17 @@ impl Default for Graph {
     }
 }
 
-/// A copy of a graph on the heap: its memory copied and every field beside it, so that the copy
-/// shares nothing with the graph and changing one leaves the other as it was. Copying takes time
-/// in proportion to the memory, free pages included.
+/// A copy of a graph: its memory copied by the memory's own [`Clone`] and every field beside it,
+/// so that changing one leaves the other as it was, as long as the memory's copies do. A copy of
+/// a [`HeapMemory`](crate::memory::HeapMemory) shares nothing and takes time in proportion to
+/// the memory, free pages included; a memory that shares its pages until one copy writes them
+/// copies in an instant.
 ///
 /// Outside the proofs: Verus cannot copy the tokens a graph holds of its memory, which belong to
 /// the memory they were made for. The copy is the same bytes and the same values the graph's
 /// own methods read.
 #[cfg(not(verus_keep_ghost))]
-impl Clone for Graph {
+impl<M: Memory + Clone> Clone for Graph<M> {
     fn clone(&self) -> Self {
         Self {
             store: self.store.clone(),
