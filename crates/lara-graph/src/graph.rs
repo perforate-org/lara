@@ -653,7 +653,7 @@ impl Default for Graph {
 
 /// A copy of a graph: its memory copied by the memory's own [`Clone`] and every field beside it,
 /// so that changing one leaves the other as it was, as long as the memory's copies do. A copy of
-/// a [`HeapMemory`](crate::memory::HeapMemory) shares nothing and takes time in proportion to
+/// a [`HeapMemory`] shares nothing and takes time in proportion to
 /// the memory, free pages included; a memory that shares its pages until one copy writes them
 /// copies in an instant.
 ///
