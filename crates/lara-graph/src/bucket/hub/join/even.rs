@@ -24,9 +24,11 @@ use crate::store::memory::Memory;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-/// The fewest free slots a neighbour needs to take edges from a full leaf.
+/// A neighbour takes edges from a full leaf only with this share of its slots free (one in
+/// `SPARE_SHARE`): enough that evening out moves many edges, so that the full leaf does not fill
+/// again a few inserts later and pay for another merge and evening.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
-const SPARE: u32 = 2;
+const SPARE_SHARE: u32 = 8;
 
 /// Evens out the merged, full leaf of `leaf.0` (whose entry is `leaf.1`) with its next
 /// neighbour, if that has room, or else its previous one, and returns the path and entry of the
@@ -143,8 +145,8 @@ enum Side {
     Previous,
 }
 
-/// The entry of leaf `i` of the directory of `path`, if it is one of its leaves with [`SPARE`]
-/// free slots of `cap`.
+/// The entry of leaf `i` of the directory of `path`, if it is one of its leaves with a
+/// [`SPARE_SHARE`] of its `cap` slots free.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(top): Ghost<int>, Ghost(count): Ghost<int>, Ghost(w): Ghost<int>
     requires
@@ -155,7 +157,7 @@ enum Side {
         r matches Some(e) ==> {
             &&& i < path.leaves
             &&& e == entry_in(store, path.directory as int, i as int)
-            &&& e.sorted + e.tail + SPARE <= cap
+            &&& e.sorted + e.tail + cap / SPARE_SHARE <= cap
         },
 ))]
 fn spare<M: Memory>(store: &Store<M>, path: Path, i: u32, cap: u32) -> Option<Entry> {
@@ -171,12 +173,28 @@ fn spare<M: Memory>(store: &Store<M>, path: Path, i: u32, cap: u32) -> Option<En
     proof! {
         lemma_entry_in_fits(store, path.directory as int, i as int);
     }
-    if e.sorted + e.tail + SPARE <= cap {
+    if e.sorted + e.tail + cap / SPARE_SHARE <= cap {
         Some(e)
     } else {
         None
     }
 }
+
+#[cfg(verus_keep_ghost)]
+verus! {
+
+/// A [`SPARE_SHARE`] of a leaf's slots is at least two, so that evening out moves an edge.
+proof fn lemma_spare_moves(w: int)
+    requires
+        0 <= w <= MAX_WIDTH,
+    ensures
+        leaf_cap_of(w) / SPARE_SHARE as int >= 2,
+{
+    assert(leaf_cap_of(w) >= 201int) by (nonlinear_arith)
+        requires leaf_cap_of(w) == 4032int / (4 + w), 0 <= w <= 16;
+}
+
+} // verus!
 
 /// Merges the tail of the neighbour on `at.1` of the full leaf in the pair whose first leaf is
 /// that of `at.0` (whose entries are `pair`), then evens the two out; returns their entries.
@@ -187,9 +205,9 @@ fn spare<M: Memory>(store: &Store<M>, path: Path, i: u32, cap: u32) -> Option<En
         old(scratch).ready(),
         pair_at(old(store), (top, count, width as int), at.0, pair),
         at.1 is Next ==> pair.0.tail == 0 && pair.0.sorted >= leaf_cap_of(width as int)
-            && pair.1.sorted + pair.1.tail + SPARE <= leaf_cap_of(width as int),
+            && pair.1.sorted + pair.1.tail + leaf_cap_of(width as int) / SPARE_SHARE as int <= leaf_cap_of(width as int),
         at.1 is Previous ==> pair.1.tail == 0 && pair.1.sorted >= leaf_cap_of(width as int)
-            && pair.0.sorted + pair.0.tail + SPARE <= leaf_cap_of(width as int),
+            && pair.0.sorted + pair.0.tail + leaf_cap_of(width as int) / SPARE_SHARE as int <= leaf_cap_of(width as int),
     ensures
         final(store).wf(),
         final(store).id() == old(store).id(),
@@ -243,6 +261,10 @@ fn merge_and_even<M: Memory>(
         let ghost merged = *store;
         lemma_path(&merged, top, count, width as int, path);
         lemma_path(&merged, top, count, width as int, next);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_spare_moves(width as int);
     }
     #[cfg(verus_keep_ghost)]
     proof_with!(Ghost(top), Ghost(count));
