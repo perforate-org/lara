@@ -148,7 +148,6 @@ mod edge;
 mod error;
 mod graph;
 mod labels;
-#[cfg(not(verus_keep_ghost))]
 pub mod memory {
     //! Where a graph's bytes live, for those who bring their own: the [`Memory`] trait a backend
     //! implements, and the backends this crate has.
@@ -168,7 +167,9 @@ pub mod memory {
     pub use crate::store::memory::FileMemory;
     #[cfg(all(feature = "mmap", not(verus_keep_ghost)))]
     pub use crate::store::memory::MmapMemory;
-    pub use crate::store::memory::{CowMemory, HeapMemory, Memory, PAGE_SIZE, Prefetch};
+    #[cfg(not(verus_keep_ghost))]
+    pub use crate::store::memory::CowMemory;
+    pub use crate::store::memory::{HeapMemory, Memory, PAGE_SIZE, Prefetch};
 }
 pub mod neighbors;
 mod node;
