@@ -215,6 +215,40 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
     high
 }
 
+/// Where `target` goes among the `count` targets of a tail at `at`: after every one not above it
+/// when they ascend, as a tail does unless a removal moved its last edge. Any index up to `count`
+/// keeps the leaf right; this one only keeps the tail in order.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        store.wf(),
+        store.owns(at as int, 4 * count),
+        at + 4 * count <= u64::MAX,
+    ensures
+        r <= count,
+))]
+pub(super) fn tail_slot<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u32) -> u32 {
+    let (mut low, mut high) = (0, count);
+    // Bound: halves: a binary search.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            store.wf(),
+            store.owns(at as int, 4 * count),
+            at + 4 * count <= u64::MAX,
+            low <= high <= count,
+        decreases high - low,
+    ))]
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if word(store, at + u64::from(mid) * 4) <= target {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
 /// Whether the `count` targets at `at`, which the graph owns, ascend.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
