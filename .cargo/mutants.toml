@@ -15,6 +15,9 @@ exclude_globs = ["examples/**", "benches/**"]
 # grows them on demand anyway; in release a shift by 64 or more wraps as `% 64` does, and a
 # node's word may be any one that no other node's bit shares.
 exclude_re = [
+    # The verification build's copy of a graph (`cfg(verus_keep_ghost)`), which a test build
+    # does not compile.
+    "graph\\.rs:(687):.*replace <impl Clone for Graph<M>>::clone \\-> Self with Default::default\\(\\)$",
     "petgraph\\.rs:.*replace <impl Visitable for View<'_, M, W, S>>::visit_map -> Visited with Default::default\\(\\)",
     "petgraph\\.rs:.*replace Visited::with_room -> Self with Default::default\\(\\)",
     "petgraph\\.rs:.*replace / with \\* in place$",
@@ -87,7 +90,7 @@ exclude_re = [
     "bucket/hub/fill\\.rs:(303):.*replace < with <= in append_run$",
     "bucket/hub\\.rs:.*replace > with >= in merge_tail$",
     "bucket/inline\\.rs:.*replace > with >= in removed$",
-    "bucket/merge\\.rs:(822:38): replace > with >= in insertion_sort$",
+    "bucket/merge\\.rs:(872:38): replace > with >= in insertion_sort$",
     "bucket/read\\.rs:.*replace > with >= in read_run$",
     "bucket/run\\.rs:(690):.*replace < with <= in scan$",
     "bucket/run\\.rs:.*replace > with >= in relay$",
@@ -244,7 +247,7 @@ exclude_re = [
     "store/slabs/walk\\.rs:.*replace Slabs::restart with \\(\\)$",
     "store/slabs/walk\\.rs:.*replace \\+ with \\* in Slabs::owe$",
     "store\\.rs:.*replace Store<M>::slice \\-> Option<\\&\\[u8\\]> with None$",
-    "bucket/merge\\.rs:922:10: replace <= with > in sort_tail$",
+    "bucket/merge\\.rs:972:10: replace <= with > in sort_tail$",
     "graph/adjacency/common\\.rs:51:41: replace < with == in Graph<M>::common_neighbors_inner$",
     "graph/adjacency/common\\.rs:51:26: replace \\* with / in Graph<M>::common_neighbors_inner$",
     "graph/adjacency/each\\.rs:104:42: replace > with >= in Graph<M>::neighbors_each$",
@@ -269,7 +272,7 @@ exclude_re = [
     "bucket/hub/grow\\.rs:.*replace \\* with / in put_evened$",
     "bucket/hub/grow\\.rs:.*replace \\* with \\+ in put_evened$",
     "bucket/hub/grow\\.rs:(287):.*replace \\+ with \\* in put_evened$",
-    "bucket/hub/join/even\\.rs:(109):.*replace \\- with / in even_out$",
+    "bucket/hub/join/even\\.rs:(111):.*replace \\- with / in even_out$",
     "bucket/hub/lone\\.rs:.*delete match arm \\(_, 0\\) in Bucket::stature$",
     "bucket/hub/lone\\.rs:.*replace != with == in give_lone$",
     "bucket/hub/lone\\.rs:(239):.*replace % with / in give_lone$",
