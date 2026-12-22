@@ -57,6 +57,19 @@ impl Record {
         }
     }
 
+    /// How many keys more the node can take buckets of, whatever keys leave it in between
+    /// ([`Self::has_room_for`]).
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == if self.room() > 0 { self.room() } else { 0 },
+    ))]
+    pub(crate) fn spare_keys(&self) -> u16 {
+        match self.shape() {
+            LIST if self.bytes[2] == TREE => LEAVES.saturating_sub(self.leaves()),
+            _ => LEAVES - 2,
+        }
+    }
+
     /// Makes an empty bucket of `key`, which the node lacks. The caller made sure the node has
     /// room ([`Self::has_room_for`]) and the store can take a page.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(heads): Ghost<Seq<Head>>

@@ -1118,7 +1118,7 @@ impl Bucket {
     /// Inserts an edge to `target` carrying `value` (of the bucket's label's width).
     ///
     /// The caller made sure the store can take [`PAGES_PER_EDGE`] pages, and that a hub's
-    /// directory has room ([`Self::has_room`]).
+    /// directory has room ([`Self::spare`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             old(store).wf(),
@@ -1186,16 +1186,17 @@ impl Bucket {
         }
     }
 
-    /// Whether an insert has the room it may need: a hub can count an edge more, and its root is
-    /// not full, so that it can split a directory.
+    /// How many edges more the bucket takes for certain, whatever their targets and whatever edges
+    /// leave it in between; none exactly when an insert may lack the room it needs: a hub that can
+    /// count no edge more, or whose top is full, so that it can split no root.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires
             store.wf(),
             self.ok(store, node, width),
         ensures
-            r == self.roomy_in(store),
+            (r > 0) == self.roomy_in(store),
     ))]
-    pub(crate) fn has_room<M: Memory>(&self, store: &Store<M>) -> bool {
+    pub(crate) fn spare<M: Memory>(&self, store: &Store<M>) -> u32 {
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_model(store, node, width);
@@ -1204,15 +1205,24 @@ impl Bucket {
             Tier::Hub { .. } => {
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(width.size() as int));
-                self.hub_room(store)
+                self.hub_spare(store)
             }
-            Tier::Inline { .. } | Tier::Array { .. } => true,
+            Tier::Inline { .. } | Tier::Array { .. } => Self::spare_new(),
         }
     }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
+    /// How many edges a new bucket takes for certain, as [`Self::spare`] counts them.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r > 0,
+    ))]
+    pub(crate) const fn spare_new() -> u32 {
+        hub::spare_under(1)
+    }
+
     /// Where an edge `want` admits to `target` is, if there is one.
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(node): Ghost<int>, Ghost(width): Ghost<Width>
         requires

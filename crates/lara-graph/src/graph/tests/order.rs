@@ -102,6 +102,29 @@ fn many_keys_on_one_node() {
 }
 
 #[test]
+fn a_node_takes_as_many_labels_as_it_says() {
+    let mut rng = Rng(7);
+    let mut g = Graph::new();
+    let a = g.add_node().unwrap();
+    let b = g.add_node().unwrap();
+    let mut left: Vec<(u16, NodeId, NodeId)> = (0..=u16::MAX)
+        .flat_map(|l| [(l, a, b), (l, b, a)])
+        .collect();
+    let mut promised: u32 = 0;
+    for added in 0.. {
+        let room = g.label_room(a).min(g.label_room(b));
+        promised = promised.max(added + room);
+        let pick = usize::try_from(rng.below(u64::try_from(left.len()).unwrap())).unwrap();
+        let (l, from, to) = left.swap_remove(pick);
+        if let Err(error) = g.add_edge_inner(from, label(l), to) {
+            assert_eq!((error, room), (Error::TooManyKeys, 0));
+            assert!(added >= promised, "{added} of {promised}");
+            return;
+        }
+    }
+}
+
+#[test]
 fn heads_whose_hints_collide_are_still_found() {
     // Labels 64 apart rank 256 apart: their hints, the rank's low byte, are the same.
     let ids: [u16; 6] = [0, 64, 1, 128, 65, 192];

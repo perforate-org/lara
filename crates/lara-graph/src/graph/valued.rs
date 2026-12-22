@@ -646,6 +646,7 @@ pub mod low_level;
 pub mod petgraph;
 mod properties;
 mod range;
+mod room;
 #[cfg(verus_keep_ghost)]
 pub use range::within;
 mod surface;
