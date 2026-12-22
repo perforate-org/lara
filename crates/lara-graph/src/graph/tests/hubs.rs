@@ -1,7 +1,9 @@
 //! Hubs filled in order and scattered, and parallel edges across leaves and directories.
 
 use super::*;
+use crate::Error;
 use crate::edge;
+use crate::graph::EdgeLabel;
 use core::ops::ControlFlow;
 
 /// How a test adds a hub's edges.
@@ -224,4 +226,81 @@ fn hubs_loaded_at_once() {
         check_down(&g, hub, n, &value);
         assert!(Graph::open_checked(g.into_memory()).is_ok());
     }
+}
+
+const OUT: Direction = Direction::Outgoing;
+
+/// The label of the hub's edges: 16-byte values make its leaves small, and so its directories
+/// split soon.
+const WIDE: EdgeLabel<[u8; 16]> = EdgeLabel::new(3);
+
+/// A graph with a hub, and other nodes for its edges' other ends.
+fn hub() -> (Graph, NodeId) {
+    let mut g = Graph::new();
+    g.declare_width(label(3), Width::new(16).unwrap()).unwrap();
+    let hub = g.add_node().unwrap();
+    g.add_nodes(1 << 16).unwrap();
+    (g, hub)
+}
+
+fn target(rng: &mut Rng) -> NodeId {
+    node(u32::try_from(rng.below(1 << 16)).unwrap() + 1)
+}
+
+/// Fills a hub until it takes no edge more, `next` choosing where each goes and how many of the
+/// last go out before it: at every point, the edges that were said to go in did.
+fn fill(mut next: impl FnMut(&mut Rng, u32) -> (NodeId, bool)) {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let (mut g, hub) = hub();
+    // The most edges promised so far, counted from the first one added.
+    let mut promised: u32 = 0;
+    let mut levels = Vec::new();
+    for added in 0.. {
+        let room = g.edge_room(hub, WIDE, OUT);
+        promised = promised.max(added + room);
+        if levels.last() != Some(&room) {
+            levels.push(room);
+        }
+        let (to, take) = next(&mut rng, added);
+        match g.add_edge_with(hub, label(3), to, &[0; 16]) {
+            Ok(()) => assert!(room > 0, "an edge with no room for it, at {added}"),
+            Err(error) => {
+                assert_eq!(error, Error::BucketFull);
+                assert_eq!(room, 0);
+                assert!(added >= promised, "{added} of {promised}");
+                assert!(levels.len() > 10, "{levels:?}");
+                return;
+            }
+        }
+        if take {
+            assert!(g.remove_edge_inner(hub, label(3), to));
+        }
+    }
+}
+
+#[test]
+fn a_hub_takes_as_many_edges_as_it_says_scattered() {
+    fill(|rng, _| (target(rng), rng.below(8) == 0));
+}
+
+#[test]
+fn a_hub_takes_as_many_edges_as_it_says_in_one_place() {
+    // Every edge at the end or the start: the same leaf splits again and again.
+    fill(|_, added| (node(added % (1 << 16) + 1), false));
+    fill(|_, added| (node((1 << 16) - added % (1 << 16)), false));
+}
+
+#[test]
+fn a_node_that_is_not_live_takes_nothing() {
+    let (mut g, hub) = hub();
+    let follows: EdgeLabel = EdgeLabel::new(0);
+    assert_eq!(g.edge_room(hub, follows, OUT), 14 * 8);
+    assert_eq!(g.label_room(hub), 510);
+    let beyond = node(u32::MAX);
+    assert_eq!(
+        (g.edge_room(beyond, follows, OUT), g.label_room(beyond)),
+        (0, 0)
+    );
+    g.begin_delete(hub).unwrap();
+    assert_eq!((g.edge_room(hub, follows, OUT), g.label_room(hub)), (0, 0));
 }

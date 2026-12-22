@@ -696,20 +696,50 @@ impl Entry {
     }
 }
 
-/// Whether the hub under `top`, of `edges` edges, can take an edge more: it can count one more,
-/// and its top can list a root more when it is over roots.
+/// How many edges more a hub of `roots` roots takes for certain, whatever their targets and
+/// whatever edges leave it in between; none exactly when its top can list no root more. One
+/// without roots yet, or not yet a hub, takes as many as one with a single root.
+///
+/// An edge splits at most one root, so a top with room for as many roots takes them. And a half
+/// of a root splits only once it lists half a page more: past the split each root of now may be
+/// about to make, it takes that many edges for each root more.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        (r > 0) == (roots < DIRECTORY_MAX),
+))]
+pub(super) const fn spare_under(roots: u32) -> u32 {
+    if roots >= DIRECTORY_MAX {
+        return 0;
+    }
+    if roots >= DIRECTORY_MAX / 2 {
+        return DIRECTORY_MAX - roots;
+    }
+    let (slots, half) = (DIRECTORY_MAX - 2 * roots, DIRECTORY_MAX / 2);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(0 < slots * half <= DIRECTORY_MAX * DIRECTORY_MAX) by (nonlinear_arith)
+            requires 0 < slots <= DIRECTORY_MAX, 0 < half <= DIRECTORY_MAX;
+    }
+    slots * half
+}
+
+/// How many edges more the hub under `top`, of `edges` edges, takes for certain, as
+/// [`spare_under`] says; none exactly when it cannot count one more or its top is full.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires
         store.wf(),
         store.owns(top as int, 4),
     ensures
-        r == (edges < u32::MAX && (level_of(word_of(store, top as int)) <= 1
+        (r > 0) == (edges < u32::MAX && (level_of(word_of(store, top as int)) <= 1
             || count_of(word_of(store, top as int)) < DIRECTORY_MAX)),
 ))]
-fn has_room<M: Memory>(store: &Store<M>, top: u64, edges: u32) -> bool {
+fn spare<M: Memory>(store: &Store<M>, top: u64, edges: u32) -> u32 {
     let (count, level) = header(store, top);
-    edges < u32::MAX && (level <= 1 || count < DIRECTORY_MAX)
+    let most = spare_under(if level <= 1 { 1 } else { count });
+    let countable = u32::MAX - edges;
+    if most < countable { most } else { countable }
 }
 
 /// Where an edge `want` admits to `target` is in the hub under `top`, if there is one.
@@ -1205,24 +1235,24 @@ impl Bucket {
         found
     }
 
-    /// Whether a hub can count an edge more and take a leaf more.
+    /// How many edges more a hub takes for certain ([`spare`]).
     #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(width): Ghost<int>
         requires
             store.wf(),
             hub_held(store, self.head_of(), width),
         ensures
-            r == hub_roomy(store, self.head_of()),
+            (r > 0) == hub_roomy(store, self.head_of()),
     ))]
-    pub(super) fn hub_room<M: Memory>(&self, store: &Store<M>) -> bool {
+    pub(super) fn hub_spare<M: Memory>(&self, store: &Store<M>) -> u32 {
         let Tier::Hub { count, directory } = self.head.tier else {
-            return false;
+            return 0;
         };
         #[cfg(verus_keep_ghost)]
         proof! {
             lemma_page_ok(store, directory as int, count as int, width, 0);
             lemma_pages(store, directory as int, count as int, width);
         }
-        has_room(store, directory, count)
+        spare(store, directory, count)
     }
 
     /// Inserts into the tail of the leaf where `target` belongs, making room first when the

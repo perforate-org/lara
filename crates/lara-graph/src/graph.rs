@@ -1563,8 +1563,8 @@ impl<M: Memory> Graph<M> {
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(n), Ghost(width));
-                let room = b.has_room(&self.store);
-                !room
+                let spare = b.spare(&self.store);
+                spare == 0
             }
             None => false,
         }

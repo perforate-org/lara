@@ -315,6 +315,7 @@ unseen):
 - Memory: 16 TiB of pages.
 - The labels and directions of one node, and the edges of one bucket, are bounded too; a write
   past them fails with `Error::TooManyKeys` or `Error::BucketFull`.
+  `Graph::label_room` and `Graph::edge_room` say how many more a node takes for certain.
 
 ## Persistent layout
 
