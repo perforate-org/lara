@@ -163,7 +163,7 @@ benches:
   column_delete_nodes_1024:
     total:
       calls: 1
-      instructions: 3318718
+      instructions: 3455934
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}

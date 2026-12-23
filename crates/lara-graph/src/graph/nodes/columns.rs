@@ -345,8 +345,12 @@ impl<M: Memory> Graph<M> {
     #[cfg_attr(verus_keep_ghost, verifier::external)]
     pub(crate) fn declared_columns(&self) -> impl Iterator<Item = u16> + '_ {
         let top = self.columns.read_top(&self.store);
+        // One of each directory page, and then each of the pages there are.
         (0..=u16::MAX)
-            .take_while(move |&id| u64::from(id) < top)
+            .step_by(256)
+            .take_while(move |&first| u64::from(first) < top)
+            .filter(|&first| !self.columns.none_beside(&self.store, first))
+            .flat_map(|first| first..=first.saturating_add(255))
             .filter(|&id| self.columns.width(&self.store, id) != 0)
     }
 
