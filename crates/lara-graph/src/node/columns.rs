@@ -127,17 +127,36 @@ const SECOND: u64 = 40;
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const WIDE_FLOOR: u64 = 48;
 
-/// Where a node's value would sit: its column, the column's directory page, width and index
-/// page, and the node's block and offset there.
+/// What a column's cell in its directory page says of it.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[derive(Clone, Copy)]
-struct Slot {
+struct Cell {
+    /// The directory page, or 0 while none is: all else is 0 then.
+    dir: u32,
+    /// The width of the column's values, or 0 while it is undeclared.
+    width: u32,
+    /// The column's first index page, or 0 while none is.
+    index: u32,
+    /// The column's top page, or 0 while none is.
+    top: u32,
+    /// The number of the values' kind, 0 for raw bytes.
+    kind: u32,
+}
+
+/// Where a node's value would sit: its column, the column's directory page, width, kind and index
+/// page, and the node's block and offset there. Found once ([`Columns::slot`]), it serves the
+/// checks of a write or a read and then the write or read itself.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[derive(Clone, Copy)]
+pub(crate) struct Slot {
     /// The column.
     column: u16,
     /// The column's directory page.
     dir: u32,
     /// The width of the column's values.
     width: u64,
+    /// The number of the kind of the column's values, 0 for raw bytes.
+    kind: u32,
     /// The column's first index page, or 0 while none is.
     index: u32,
     /// The column's top page, or 0 while none is.
@@ -146,6 +165,27 @@ struct Slot {
     block: u64,
     /// The node's offset within its block.
     offset: u64,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+impl Slot {
+    /// The width of the column's values.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.width_is(),
+    ))]
+    pub(crate) const fn width(&self) -> u64 {
+        self.width
+    }
+
+    /// The number of the kind of the column's values, 0 for raw bytes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r == self.kind_is(),
+    ))]
+    pub(crate) const fn kind(&self) -> u32 {
+        self.kind
+    }
 }
 
 /// The columns of a graph.
@@ -749,7 +789,7 @@ impl Columns {
     }
 
     /// `slot` is where node `n`'s value in `column` would sit, and the column is declared.
-    closed spec fn at(&self, slot: &Slot, column: u16, n: u64) -> bool {
+    pub(crate) closed spec fn at(&self, slot: &Slot, column: u16, n: u64) -> bool {
         &&& slot.column == column
         &&& slot.dir != 0
         &&& slot.dir == self.dir_id(column as int / 256)
@@ -757,9 +797,22 @@ impl Columns {
         &&& 1 <= slot.width <= 32
         &&& slot.index == self.index_of(column as int)
         &&& slot.top == self.top_of(column as int)
+        &&& slot.kind == self.kind_of(column as int)
         &&& slot.block == n / 256
         &&& slot.offset == n % 256
         &&& n < 0x1_0000_0000
+    }
+}
+
+impl Slot {
+    /// The width of the column's values.
+    pub(crate) closed spec fn width_is(&self) -> u64 {
+        self.width
+    }
+
+    /// The number of the kind of the column's values.
+    pub(crate) closed spec fn kind_is(&self) -> u32 {
+        self.kind
     }
 }
 
@@ -815,62 +868,56 @@ impl Columns {
         self.dir(store, column) == 0
     }
 
-    /// Slot `k` of `column`'s cell in its directory page `dir`: its width (0), first index page
-    /// (1) or top page (2).
+    /// `column`'s cell in its directory page: in one read past the page's.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             store.wf(),
             self.pages_ok(store.id()),
-            k < 3,
-            dir != 0,
-            dir == self.dir_id(column as int / 256),
         ensures
-            r == self.cell(column as int, k as int),
+            r.dir == self.dir_id(column as int / 256),
+            r.width != 0 ==> r.dir != 0,
+            r.width == self.width_of(column as int),
+            r.index == self.index_of(column as int),
+            r.top == self.top_of(column as int),
+            r.kind == self.kind_of(column as int),
     ))]
-    #[expect(
-        clippy::unused_self,
-        reason = "the proofs take the page's token from `self`"
-    )]
-    fn read_cell<M: Memory>(&self, store: &Store<M>, dir: u32, column: u16, k: u64) -> u32 {
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(self.dir_page(store.id(), column as int / 256)));
-        aside::page_word(store, dir, 4 * (u64::from(column) % CELLS) + k)
-    }
-
-    /// `column`'s first index page and top page, as its cell in its directory page `dir` names
-    /// them: in one read.
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        requires
-            store.wf(),
-            self.pages_ok(store.id()),
-            dir != 0,
-            dir == self.dir_id(column as int / 256),
-        ensures
-            r.0 == self.index_of(column as int),
-            r.1 == self.top_of(column as int),
-    ))]
-    #[expect(
-        clippy::unused_self,
-        reason = "the proofs take the page's token from `self`"
-    )]
-    fn read_pages<M: Memory>(&self, store: &Store<M>, dir: u32, column: u16) -> (u32, u32) {
+    #[inline]
+    fn read_cell<M: Memory>(&self, store: &Store<M>, column: u16) -> Cell {
+        let dir = self.dir(store, column);
+        if dir == 0 {
+            return Cell {
+                dir,
+                width: 0,
+                index: 0,
+                top: 0,
+                kind: 0,
+            };
+        }
         let x = u64::from(column) % CELLS;
-        let mut eight = [0; 8];
+        let mut cell = [0; 16];
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let tracked page = self.dir_page(store.id(), column as int / 256);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Tracked(page));
-        store.read_aside(u64::from(dir) * 4096 + 16 * x + 4, &mut eight);
+        store.read_aside(u64::from(dir) * 4096 + 16 * x, &mut cell);
         #[cfg(verus_keep_ghost)]
         proof! {
             let bytes = page.bytes();
-            assert(eight@ =~= bytes.subrange(16 * x + 4, 16 * x + 12));
-            assert(window(eight@, 0, 4) =~= bytes.subrange(4 * (4 * x + 1), 4 * (4 * x + 1) + 4));
-            assert(window(eight@, 4, 4) =~= bytes.subrange(4 * (4 * x + 2), 4 * (4 * x + 2) + 4));
+            assert(cell@ =~= bytes.subrange(16 * x, 16 * x + 16));
+            assert(window(cell@, 0, 4) =~= bytes.subrange(4 * (4 * x), 4 * (4 * x) + 4));
+            assert(window(cell@, 4, 4) =~= bytes.subrange(4 * (4 * x + 1), 4 * (4 * x + 1) + 4));
+            assert(window(cell@, 8, 4) =~= bytes.subrange(4 * (4 * x + 2), 4 * (4 * x + 2) + 4));
+            assert(window(cell@, 12, 4) =~= bytes.subrange(4 * (4 * x + 3), 4 * (4 * x + 3) + 4));
         }
-        (le::u32_at(&eight, 0), le::u32_at(&eight, 4))
+        Cell {
+            dir,
+            width: le::u32_at(&cell, 0),
+            index: le::u32_at(&cell, 4),
+            top: le::u32_at(&cell, 8),
+            kind: le::u32_at(&cell, 12),
+        }
     }
 
     /// `column`'s width, or 0 while it is undeclared.
@@ -882,22 +929,9 @@ impl Columns {
             r as u32 == self.width_of(column as int),
             r <= 32,
     ))]
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "a width of at most 32; Verus has no `u8::try_from`"
-    )]
     #[inline]
     pub(crate) fn width<M: Memory>(&self, store: &Store<M>, column: u16) -> u8 {
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(self.index_ok(store.id(), column as int));
-        }
-        let dir = self.dir(store, column);
-        if dir == 0 {
-            return 0;
-        }
-        self.read_cell(store, dir, column, 0) as u8
+        self.shape(store, column).0
     }
 
     /// `column`'s width, 0 while it is undeclared, and the number of its values' kind, 0 for raw
@@ -921,59 +955,41 @@ impl Columns {
         proof! {
             assert(self.index_ok(store.id(), column as int));
         }
-        let dir = self.dir(store, column);
-        if dir == 0 {
-            return (0, 0);
-        }
-        let x = u64::from(column) % CELLS;
-        let mut cell = [0; 16];
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            let tracked page = self.dir_page(store.id(), column as int / 256);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Tracked(page));
-        store.read_aside(u64::from(dir) * 4096 + 16 * x, &mut cell);
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let bytes = page.bytes();
-            assert(cell@ =~= bytes.subrange(16 * x, 16 * x + 16));
-            assert(window(cell@, 0, 4) =~= bytes.subrange(4 * (4 * x), 4 * (4 * x) + 4));
-            assert(window(cell@, 12, 4) =~= bytes.subrange(4 * (4 * x + 3), 4 * (4 * x + 3) + 4));
-        }
-        (le::u32_at(&cell, 0) as u8, le::u32_at(&cell, 12))
+        let cell = self.read_cell(store, column);
+        (cell.width as u8, cell.kind)
     }
 
     /// Where node `n`'s value in `column` would sit, if the column is declared.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             store.wf(),
-            self.pages_ok(store.id()),
+            self.wf(store),
             n < 0x1_0000_0000,
         ensures
             r is None <==> self.width_of(column as int) == 0,
-            r matches Some(s) ==> self.at(&s, column, n),
+            r matches Some(s) ==> {
+                &&& self.at(&s, column, n)
+                &&& s.width_is() == self.width_of(column as int)
+                &&& s.kind_is() == self.kind_of(column as int)
+            },
     ))]
-    fn slot<M: Memory>(&self, store: &Store<M>, column: u16, n: u64) -> Option<Slot> {
+    #[inline]
+    pub(crate) fn slot<M: Memory>(&self, store: &Store<M>, column: u16, n: u64) -> Option<Slot> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(self.index_ok(store.id(), column as int));
         }
-        let dir = self.dir(store, column);
-        if dir == 0 {
+        let cell = self.read_cell(store, column);
+        if cell.width == 0 {
             return None;
         }
-        let width = self.read_cell(store, dir, column, 0);
-        if width == 0 {
-            return None;
-        }
-        let (index, top) = self.read_pages(store, dir, column);
         Some(Slot {
             column,
-            dir,
-            width: u64::from(width),
-            index,
-            top,
+            dir: cell.dir,
+            width: u64::from(cell.width),
+            kind: cell.kind,
+            index: cell.index,
+            top: cell.top,
             block: n / BLOCK,
             offset: n % BLOCK,
         })
@@ -1249,6 +1265,7 @@ impl Columns {
         ensures
             r == self.entry(slot.column as int, slot.block as int),
     ))]
+    #[inline]
     fn entry_of<M: Memory>(&self, store: &Store<M>, slot: &Slot) -> u64 {
         let t = slot.block / ENTRIES;
         #[cfg(verus_keep_ghost)]
@@ -1405,7 +1422,6 @@ impl Columns {
             !(r matches Ok(true)) ==> final(out)@ == old(out)@,
             r matches Err(e) ==> e == if self.width_of(column as int) == 0 { Error::UndeclaredColumn } else { Error::WrongWidth },
     ))]
-    #[expect(clippy::as_conversions, reason = "Verus has no `u64::try_from`")]
     pub(crate) fn read<M: Memory>(
         &self,
         store: &Store<M>,
@@ -1416,12 +1432,43 @@ impl Columns {
         let Some(slot) = self.slot(store, column, n) else {
             return Err(Error::UndeclaredColumn);
         };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(column), Ghost(n));
+        self.read_slot(store, &slot, out)
+    }
+
+    /// Fills `out` with the value `slot` is of; whether there is one. `out` is unchanged when
+    /// there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] when `out` is not as wide as the column.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(column): Ghost<u16>, Ghost(n): Ghost<u64>
+        requires
+            store.wf(),
+            self.wf(store),
+            self.at(slot, column, n),
+        ensures
+            r is Ok <==> old(out)@.len() == self.width_of(column as int),
+            r matches Ok(has) ==> has == self.value(column as int, n as int) is Some
+                && (has ==> Some(final(out)@) == self.value(column as int, n as int)),
+            !(r matches Ok(true)) ==> final(out)@ == old(out)@,
+            r matches Err(e) ==> e == Error::WrongWidth,
+    ))]
+    #[expect(clippy::as_conversions, reason = "Verus has no `u64::try_from`")]
+    #[inline]
+    pub(crate) fn read_slot<M: Memory>(
+        &self,
+        store: &Store<M>,
+        slot: &Slot,
+        out: &mut [u8],
+    ) -> Result<bool, Error> {
         if out.len() as u64 != slot.width {
             return Err(Error::WrongWidth);
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n));
-        let e = self.entry_of(store, &slot);
+        let e = self.entry_of(store, slot);
         if e == 0 {
             return Ok(false);
         }
@@ -1445,7 +1492,7 @@ impl Columns {
         let from = if slot.width > ONE_PAGE {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(n));
-            self.wide_value(store, &slot, at)
+            self.wide_value(store, slot, at)
         } else {
             #[cfg(verus_keep_ghost)]
             proof_with!(Ghost(c), Ghost(b));

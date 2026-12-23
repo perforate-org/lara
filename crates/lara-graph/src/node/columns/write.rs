@@ -1460,9 +1460,42 @@ impl Columns {
         n: u64,
         value: &[u8],
     ) -> Result<(), Error> {
-        let Some(mut slot) = self.slot(store, column, n) else {
+        let Some(slot) = self.slot(store, column, n) else {
             return Err(Error::UndeclaredColumn);
         };
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(column), Ghost(n));
+        self.set_slot(store, slot, value)
+    }
+
+    /// Gives the node `slot` is of the value `value`, as wide as its column.
+    ///
+    /// # Errors
+    ///
+    /// None: with the pages it requires to spare, the proofs show it succeeds.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(column): Ghost<u16>, Ghost(n): Ghost<u64>
+        requires
+            old(store).wf(),
+            old(self).wf(old(store)),
+            old(self).at(&slot, column, n),
+            value@.len() == old(self).width_of(column as int),
+            old(store).spare() >= 6,
+        ensures
+            aside_kept(final(store), old(store)),
+            final(store).spare() + 6 >= old(store).spare(),
+            final(self).wf(final(store)),
+            final(self).kept_but(old(self), column as int, n as int / 256),
+            r is Ok ==> forall|m: int| 0 <= m < 0x1_0000_0000 && m / 256 == n / 256 ==> #[trigger] final(self).value(column as int, m)
+                == if m == n { Some(value@) } else { old(self).value(column as int, m) },
+            r is Ok,
+    ))]
+    pub(crate) fn set_slot<M: Memory>(
+        &mut self,
+        store: &mut Store<M>,
+        slot: Slot,
+        value: &[u8],
+    ) -> Result<(), Error> {
+        let mut slot = slot;
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(n));
         let index = self.ensure_index(store, &mut slot);

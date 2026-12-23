@@ -955,17 +955,10 @@ impl Columns {
                 reason = "below 65536; Verus has no `u16::try_from`"
             )]
             let column = c as u16;
-            let dir = self.dir(store, column);
-            let width = if dir == 0 {
-                0
-            } else {
-                self.read_cell(store, dir, column, 0)
-            };
+            let cell = self.read_cell(store, column);
+            let width = cell.width;
             #[cfg(verus_keep_ghost)]
             proof! {
-                if dir == 0 {
-                    assert(self.cell(c as int, 0) == 0);
-                }
                 assert(self.index_ok(id, c as int));
             }
             if width == 0 {
@@ -980,7 +973,6 @@ impl Columns {
                     }
                 }
             } else {
-                let (index, top) = self.read_pages(store, dir, column);
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
                     let ghost s1 = *store;
@@ -995,7 +987,13 @@ impl Columns {
                 }
                 #[cfg(verus_keep_ghost)]
                 proof_with!(Ghost(kept), Ghost(contents));
-                let ok = self.column_bodies(store, marks, (column, u64::from(width)), index, top);
+                let ok = self.column_bodies(
+                    store,
+                    marks,
+                    (column, u64::from(width)),
+                    cell.index,
+                    cell.top,
+                );
                 #[cfg(verus_keep_ghost)]
                 proof! {
                     lemma_narrowed(store, &s1, &s0, marks, &m1, &m0);
