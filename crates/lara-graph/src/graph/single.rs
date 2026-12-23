@@ -1536,12 +1536,13 @@ impl<M: Memory> Graph<M> {
             Key::lemma_both(label, d);
             NodeId::lemma_numbered(source, target);
         }
-        let Some((out, spot)) = self.find_near(ends, d, want) else {
+        let Some((out, spot, into)) = self.find_near(ends, d, want) else {
             return false;
         };
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             self.lemma_bucket_of(s, kout);
+            self.lemma_bucket_of(t, kin);
             let ghost width = self.labels.width_of(label);
             out.lemma_spot(&self.store, s, spot, width);
         }
@@ -1558,42 +1559,26 @@ impl<M: Memory> Graph<M> {
             self.lemma_linked(ends, was@, d);
             assert(half(&old(self).store, &self.labels, old(self).heads@, d).count(y) > 0);
         }
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
-        let out = self.apply(out, spot, change);
-        #[cfg(verus_keep_ghost)]
-        proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
-        let out_left = self.settle_removed(out, (change, spot));
         if matches!(d, Direction::Undirected) && source.id() == target.id() {
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
+            let out = self.apply(out, spot, change);
+            #[cfg(verus_keep_ghost)]
+            proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, spot)));
+            let left = self.settle_removed(out, (change, spot));
             #[cfg(verus_keep_ghost)]
             proof! {
                 assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
                 self.lemma_edited(old(self), x, change, d);
             }
             self.count_off(change.gone(d, (source, target)));
-            self.tidy_end(source, Key::new(label, d), out_left);
+            self.tidy_end(source, Key::new(label, d), left);
             return true;
         }
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            assert(half(&self.store, &self.labels, self.heads@, kin.direction_of()).count(y) > 0);
-            lemma_half_has(&self.store, &self.labels, self.heads@, t, kin, (source.number(), was@));
-            let ghost s1 = self.store;
-        }
-        let Some(into) = self.bucket(target, Key::new(label, d.opposite())) else {
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                assert(false);
-            }
-            return true;
-        };
-        #[cfg(verus_keep_ghost)]
-        proof_decl! {
-            self.lemma_bucket_of(t, kin);
-        }
+        // Found before the near end changes, so that the two searches wait for memory together.
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(width));
-        let Some(spot) = into.find(&self.store, source.id(), Want::Edge(was)) else {
+        let Some(twin) = into.find(&self.store, source.id(), Want::Edge(was)) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 let es = into.edges_in(&self.store, width);
@@ -1603,18 +1588,29 @@ impl<M: Memory> Graph<M> {
             return true;
         };
         #[cfg(verus_keep_ghost)]
-        proof! {
-            let e2 = into.edge_in(&self.store, spot, width);
+        proof_decl! {
+            let ghost e2 = into.edge_in(&self.store, twin, width);
             assert(edge_of(t, kin, e2) == y);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, twin)));
+        let out = self.apply(out, spot, change);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(s), Ghost(kout), Ghost((t, kin, twin)));
+        let out_left = self.settle_removed(out, (change, spot));
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost s1 = self.store;
+            assert(into.edge_in(&self.store, twin, width) == e2);
             assert(edge_opt(t, kin, change.after_of(e2)) == if d == Direction::Undirected { mirror_opt(change.after(x)) } else { change.after(x) });
             assert(edge_opt(s, kout, change.after_of(e)) == change.after(x));
         }
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
-        let into = self.apply(into, spot, change);
+        let into = self.apply(into, twin, change);
         #[cfg(verus_keep_ghost)]
         proof_with!(Ghost(t), Ghost(kin), Ghost((s, kout, spot)));
-        let into_left = self.settle_removed(into, (change, spot));
+        let into_left = self.settle_removed(into, (change, twin));
         #[cfg(verus_keep_ghost)]
         proof! {
             assert forall|m: int| 0 <= m < old(self).store.nodes() implies #[trigger] mark_of(&self.store, m) == mark_of(&old(self).store, m) && tail_of(&self.store, m) == tail_of(&old(self).store, m) by {
@@ -1676,8 +1672,8 @@ impl<M: Memory> Graph<M> {
         }
     }
 
-    /// The bucket of `label` in `d` at `ends.0` and the spot of an edge to `ends.2` that `want`
-    /// admits in it, if there is such an edge.
+    /// The bucket of `label` in `d` at `ends.0`, the spot of an edge to `ends.2` that `want`
+    /// admits in it, and the bucket at `ends.2` holding its other half, if there is such an edge.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires
             self.inv(),
@@ -1685,13 +1681,16 @@ impl<M: Memory> Graph<M> {
             want.wide(self.labels.width_of(ends.1).size() as int),
         ensures
             match r {
-                Some((b, spot)) => {
+                Some((b, spot, far)) => {
                     &&& has_key(self.heads@, ends.0.number() as int, Key::of(ends.1, d))
                     &&& b == bucket_at(&self.store, self.heads@, ends.0.number() as int,
                         key_at(self.heads@, ends.0.number() as int, Key::of(ends.1, d)))
                     &&& b.spot_in(&self.store, spot, self.labels.width_of(ends.1))
                     &&& want.admits(b.edge_in(&self.store, spot, self.labels.width_of(ends.1)), ends.2.number())
                     &&& b.edges_in(&self.store, self.labels.width_of(ends.1)).contains(b.edge_in(&self.store, spot, self.labels.width_of(ends.1)))
+                    &&& has_key(self.heads@, ends.2.number() as int, Key::of(ends.1, d.opposite_of()))
+                    &&& far == bucket_at(&self.store, self.heads@, ends.2.number() as int,
+                        key_at(self.heads@, ends.2.number() as int, Key::of(ends.1, d.opposite_of())))
                 },
                 None => !self.sought_in(ends, d, want),
             },
@@ -1702,18 +1701,21 @@ impl<M: Memory> Graph<M> {
         ends: (NodeId, Label, NodeId),
         d: Direction,
         want: Want<'_>,
-    ) -> Option<(Bucket, Spot)> {
+    ) -> Option<(Bucket, Spot, Bucket)> {
         let (source, label, target) = ends;
-        // The far end is looked for when this one is done: its record is fetched meanwhile.
+        // The two ends are apart in memory: hinted together, they are fetched together.
         self.hint_record(target);
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost s = source.number() as int;
             let ghost kout = Key::of(label, d);
-            Key::lemma_of(label, d);
+            Key::lemma_both(label, d);
             let ghost width = self.labels.width_of(label);
         }
-        let Some(out) = self.bucket(source, Key::new(label, d)) else {
+        let near = self.bucket(source, Key::new(label, d));
+        let far = self.bucket(target, Key::new(label, d.opposite()));
+        self.hint_both(near, far);
+        let (Some(out), Some(into)) = (near, far) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 if self.sought_in(ends, d, want) {
@@ -1745,7 +1747,7 @@ impl<M: Memory> Graph<M> {
             }
             return None;
         };
-        Some((out, spot))
+        Some((out, spot, into))
     }
 
     /// The cheaper end to search for an edge from `source` to `target` of direction `d`, with

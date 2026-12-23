@@ -230,7 +230,7 @@ pub(crate) struct Bucket {
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl Bucket {
-    /// Hints the memory at what an insert here reads first: the front of an array's targets and
+    /// Hints the memory at what an edit here reads first: the front of an array's targets and
     /// their end, or a hub's directory. The two ends of an edge are apart in memory, and hinted
     /// together they are fetched together, where reading one after the other waits for each.
     #[inline]
