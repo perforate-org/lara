@@ -722,6 +722,34 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
         self.graph.declare_width(label.label(), width)
     }
 
+    /// Declares that `label`'s edges carry values of `width` bytes and of `kind`, as
+    /// [`Graph::declare_label`] does of a type: for a caller that knows a value's type only as
+    /// it runs, such as one that applies writes sent to it.
+    ///
+    /// # Errors
+    ///
+    /// [`Graph::declare_label`]'s.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).graph().inv(),
+        ensures
+            forall|l: Label| l != label.named() ==> #[trigger] final(self).graph().width_of(l) == old(self).graph().width_of(l),
+            final(self).graph().keeps_columns(&old(self).graph()),
+            final(self).graph().inv(),
+            final(self).graph().nodes() == old(self).graph().nodes(),
+            final(self).graph().keeps_nodes(&old(self).graph()),
+            final(self).graph().edges() == old(self).graph().edges(),
+            final(self).graph().undirected() == old(self).graph().undirected(),
+    ))]
+    pub fn declare_kind<V>(
+        &mut self,
+        label: EdgeLabel<V>,
+        width: Width,
+        kind: ValueKind,
+    ) -> Result<(), Error> {
+        self.graph.declare_shape(label.label(), (width, kind))
+    }
+
     /// Adds an edge from `a` to `b` carrying `value`. The edges are as they were when it fails.
     ///
     /// # Errors
@@ -1175,6 +1203,35 @@ impl<'g, M: Memory> LowLevelMut<'g, M> {
     ))]
     pub fn declare_column<V>(&mut self, property: Property<V>, width: u8) -> Result<(), Error> {
         self.graph.declare_column(property.column(), width)
+    }
+
+    /// Declares `property` with values `width` bytes wide and of `kind`, as
+    /// [`Graph::declare_property`] does of a type: for a caller that knows a value's type only
+    /// as it runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Graph::declare_property`]'s.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).graph().inv(),
+        ensures
+            forall|c: Column| c != property.named() ==> #[trigger] final(self).graph().column_kind_of(c) == old(self).graph().column_kind_of(c),
+            final(self).graph().inv(),
+            final(self).graph().same_but_columns(&old(self).graph()),
+            forall|c: Column, n: NodeId| #[trigger] final(self).graph().value_of(n, c) == old(self).graph().value_of(n, c),
+            forall|c: Column| c != property.named() ==> #[trigger] final(self).graph().column_width_of(c) == old(self).graph().column_width_of(c),
+            r is Ok ==> final(self).graph().column_width_of(property.named()) == width,
+            r is Ok ==> kind == ValueKind::RawBytes || final(self).graph().column_kind_of(property.named()) == kind,
+    ))]
+    pub fn declare_column_kind<V>(
+        &mut self,
+        property: Property<V>,
+        width: u8,
+        kind: ValueKind,
+    ) -> Result<(), Error> {
+        self.graph
+            .declare_column_shape(property.column(), (width, kind))
     }
 
     /// Gives `v` the value `value` of `property`, as bytes.

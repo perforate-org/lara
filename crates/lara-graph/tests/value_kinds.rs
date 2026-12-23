@@ -285,3 +285,35 @@ fn a_property_declared_as_bytes_is_read_as_bytes_only() {
         .unwrap();
     assert_eq!(graph.property(a, AGE).unwrap(), Some(30));
 }
+
+/// Declaring by kind, as a caller that knows a type only as it runs does, is declaring by type.
+#[test]
+fn a_kind_declared_as_it_runs_is_the_types() {
+    let mut graph = Graph::new();
+    let a = graph.add_node().unwrap();
+    let four = Width::new(4).unwrap();
+    let mut low = LowLevelMut::new(&mut graph);
+    low.declare_kind(FAR, four, ValueKind::Unsigned).unwrap();
+    low.declare_kind(FAR, four, ValueKind::Unsigned).unwrap();
+    assert_eq!(
+        low.declare_kind(FAR, four, ValueKind::Signed),
+        Err(Error::WrongKind)
+    );
+    low.declare_column_kind(AGE, 4, ValueKind::Unsigned)
+        .unwrap();
+    low.declare_column_kind(AGE, 4, ValueKind::Unsigned)
+        .unwrap();
+    assert_eq!(
+        low.declare_column_kind(AGE, 4, ValueKind::Float),
+        Err(Error::WrongKind)
+    );
+    assert_eq!(
+        low.declare_column_kind(AGE, 8, ValueKind::Unsigned),
+        Err(Error::WrongWidth)
+    );
+    low.set_node_value(a, AGE, &31_u32.to_sortable_bytes())
+        .unwrap();
+    assert_eq!(graph.property(a, AGE), Ok(Some(31)));
+    assert_eq!(LowLevel::new(&graph).kind(FAR), ValueKind::Unsigned);
+    assert_eq!(LowLevel::new(&graph).width(FAR), four);
+}
