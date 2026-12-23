@@ -338,8 +338,36 @@ impl<M: Memory> Graph<M> {
     ))]
     pub fn declare_property<V: Value>(&mut self, property: Property<V>) -> Result<(), Error> {
         let width = sortable_width::<V>()?;
-        match self.column_typed(property.column(), (width, V::KIND))? {
-            Some(width) => self.declare_column_kind(property.column(), width, V::KIND),
+        self.declare_column_shape(property.column(), (width, V::KIND))
+    }
+
+    /// Declares `column` with values of `shape`'s width and kind, unless they are of another:
+    /// what [`Self::declare_property`] and
+    /// [`LowLevelMut::declare_column_kind`](crate::low_level::LowLevelMut::declare_column_kind)
+    /// do.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::declare_property`]'s.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            forall|c: Column| c != column ==> #[trigger] final(self).column_kind_of(c) == old(self).column_kind_of(c),
+            final(self).inv(),
+            final(self).same_but_columns(old(self)),
+            forall|c: Column, n: NodeId| #[trigger] final(self).value_of(n, c) == old(self).value_of(n, c),
+            forall|c: Column| c != column ==> #[trigger] final(self).column_width_of(c) == old(self).column_width_of(c),
+            r is Ok ==> final(self).column_width_of(column) == shape.0,
+            r is Ok ==> shape.1 == ValueKind::RawBytes || final(self).column_kind_of(column) == shape.1,
+    ))]
+    pub(crate) fn declare_column_shape(
+        &mut self,
+        column: Column,
+        shape: (u8, ValueKind),
+    ) -> Result<(), Error> {
+        match self.column_typed(column, shape)? {
+            Some(width) => self.declare_column_kind(column, width, shape.1),
             None => Ok(()),
         }
     }

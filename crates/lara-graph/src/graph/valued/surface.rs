@@ -860,11 +860,38 @@ impl<M: Memory> Graph<M> {
     ))]
     pub fn declare_label<V: Value>(&mut self, label: EdgeLabel<V>) -> Result<(), Error> {
         let want = width_of::<V>().ok_or(Error::WrongWidth)?;
-        match self.typed(label.label(), (want, V::KIND))? {
+        self.declare_shape(label.label(), (want, V::KIND))
+    }
+
+    /// Declares that `label`'s edges carry values of `shape`'s width and kind, unless they are
+    /// of another: what [`Self::declare_label`] and
+    /// [`LowLevelMut::declare_kind`](crate::low_level::LowLevelMut::declare_kind) do.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::declare_label`]'s.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            old(self).inv(),
+        ensures
+            forall|l: Label| l != label ==> #[trigger] final(self).width_of(l) == old(self).width_of(l),
+            final(self).keeps_columns(old(self)),
+            final(self).inv(),
+            final(self).nodes() == old(self).nodes(),
+            final(self).keeps_nodes(old(self)),
+            final(self).edges() == old(self).edges(),
+            final(self).undirected() == old(self).undirected(),
+    ))]
+    pub(crate) fn declare_shape(
+        &mut self,
+        label: Label,
+        shape: (Width, ValueKind),
+    ) -> Result<(), Error> {
+        match self.typed(label, shape)? {
             Typed::Already => Ok(()),
             Typed::First => {
-                self.declare_kind(label.label(), want, V::KIND)?;
-                if self.kind(label.label()) == V::KIND {
+                self.declare_kind(label, shape.0, shape.1)?;
+                if self.kind(label) == shape.1 {
                     Ok(())
                 } else {
                     Err(Error::WrongKind)
