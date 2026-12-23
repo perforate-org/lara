@@ -1,6 +1,7 @@
 // Baselines: a vector of neighbours per node (`vecvec <edges> vv`), and a static CSR built after
-// every insert (`vecvec <edges> csr`), whose inserts only append to a list.
-#include "bench.hpp"
+// every insert (`vecvec <edges> csr`), whose inserts only append to a list. `threads` after either
+// times its reads over several threads instead.
+#include "threads.hpp"
 
 struct Lists {
   std::vector<std::vector<uint32_t>> a;
@@ -8,6 +9,14 @@ struct Lists {
   void insert(uint32_t u, uint32_t v) {
     a[u].push_back(v);
     a[v].push_back(u);
+  }
+  void remove(uint32_t u, uint32_t v) {
+    drop(a[u], v);
+    drop(a[v], u);
+  }
+  static void drop(std::vector<uint32_t>& list, uint32_t x) {
+    auto at = std::find(list.begin(), list.end(), x);
+    if (at != list.end()) *at = list.back(), list.pop_back();
   }
   void finish() {}
   template <class F>
@@ -44,11 +53,12 @@ struct Csr {
 int main(int argc, char** argv) {
   Edges E = load(argv[1]);
   long r0 = rss_kb();
-  if (argc > 2 && !strcmp(argv[2], "csr")) {
+  bool threads = asked(argc, argv, "threads");
+  if (asked(argc, argv, "csr")) {
     Csr g(E.n);
-    run("csr(static)", g, E, r0);
+    threads ? run_threads("csr(static)", g, E) : run("csr(static)", g, E, r0);
   } else {
     Lists g(E.n);
-    run("vector<vector>", g, E, r0);
+    threads ? run_threads("vector<vector>", g, E) : run("vector<vector>", g, E, r0);
   }
 }

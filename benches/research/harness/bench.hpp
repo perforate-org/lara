@@ -1,7 +1,8 @@
 // The driver every structure runs: the same edges inserted one at a time, then the same reads.
 // A structure supplies `insert(u, v)`, which adds the undirected edge, `finish()`, which readies
-// it for reading, and `neigh(u, f)`, which calls `f` with each neighbour of `u`. lara's side is
-// `benches/compare/src/research.rs`, which prints the same line.
+// it for reading, and `neigh(u, f)`, which calls `f` with each neighbour of `u`; one that takes
+// removals also supplies `remove(u, v)`. lara's side is `benches/compare/src/research.rs`, which
+// prints the same line.
 #pragma once
 #include <algorithm>
 #include <chrono>
@@ -11,7 +12,9 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 // The edge file gen.cpp writes: u32 node count, u64 edge count, then each edge as two u32s.
@@ -104,9 +107,32 @@ void pagerank(G& g, const std::vector<uint32_t>& deg) {
   }
 }
 
+// Whether a structure has `remove(u, v)`.
+template <class G, class = void>
+struct removes : std::false_type {};
+template <class G>
+struct removes<G, std::void_t<decltype(std::declval<G&>().remove(0u, 0u))>> : std::true_type {};
+
+// Removes one inserted edge in ten, one at a time, and prints the time each took and how many
+// neighbours are left, both directions counted.
+template <class G>
+void remove_tenth(G& g, const Edges& E) {
+  if constexpr (removes<G>::value) {
+    uint64_t count = 0;
+    double a = now();
+    for (uint64_t i = 0; i < E.m(); i += 10, count++) g.remove(E.e[2 * i], E.e[2 * i + 1]);
+    double t = now() - a;
+    g.finish();
+    uint64_t left = 0;
+    for (uint32_t d : degrees(g, E.n)) left += d;
+    printf(",\"remove_ns\":%.1f,\"edges_left\":%lu", t / count * 1e9, left);
+  }
+}
+
 // Inserts every edge, then reads: 1-hop from a million random nodes, the degree of every node,
-// BFS from the node of highest degree and ten push iterations of PageRank. `rss0` is the
-// resident memory before the structure was made.
+// BFS from the node of highest degree and ten push iterations of PageRank. Then it removes a
+// tenth of the edges, where the structure can. `rss0` is the resident memory before the
+// structure was made.
 template <class G>
 void run(const char* name, G& g, const Edges& E, long rss0) {
   uint64_t m = E.m();
@@ -115,7 +141,10 @@ void run(const char* name, G& g, const Edges& E, long rss0) {
   insert_all(g, E, lat);
   double tins = now() - a;
   long mem = rss_kb() - rss0;
+  a = now();
   g.finish();
+  double tfin = now() - a;
+  long ready = rss_kb() - rss0;
 
   uint32_t n = E.n;
   std::mt19937 r(7);
@@ -144,8 +173,18 @@ void run(const char* name, G& g, const Edges& E, long rss0) {
       "{\"lib\":\"%s\",\"m\":%lu,\"insert_ns\":%.1f,\"p50_ns\":%.0f,\"p99_ns\":%.0f,"
       "\"p9999_ns\":%.0f,\"max_us\":%.1f,\"mem_mib\":%.1f,\"B_per_edge\":%.1f,\"hop1_ns\":%.1f,"
       "\"scan_ns_per_edge\":%.2f,\"bfs_ms\":%.1f,\"bfs_seen\":%lu,\"pr10_ms\":%.1f,"
-      "\"edges_seen\":%lu,\"chk\":%lu}\n",
+      "\"edges_seen\":%lu,\"chk\":%lu,\"finish_ms\":%.1f,\"ready_B_per_edge\":%.1f",
       name, m, tins / m * 1e9, lat[k / 2] * 1e9, lat[k * 99 / 100] * 1e9,
       lat[k * 9999 / 10000] * 1e9, lat[k - 1] * 1e6, mem / 1024.0, mem * 1024.0 / m,
-      t1 / q.size() * 1e9, tscan / tot * 1e9, tbfs * 1e3, seen, tpr * 1e3, tot, s);
+      t1 / q.size() * 1e9, tscan / tot * 1e9, tbfs * 1e3, seen, tpr * 1e3, tot, s, tfin * 1e3,
+      ready * 1024.0 / m);
+  remove_tenth(g, E);
+  printf("}\n");
+}
+
+// Whether `word` is among the arguments after the edge file.
+inline bool asked(int argc, char** argv, const char* word) {
+  for (int i = 2; i < argc; i++)
+    if (!strcmp(argv[i], word)) return true;
+  return false;
 }

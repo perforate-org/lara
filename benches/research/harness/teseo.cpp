@@ -24,6 +24,18 @@ struct G {
       tx.rollback();
     }
   }
+  // The reads' iterator is closed first: a writer waits for as long as it is open.
+  void remove(uint32_t u, uint32_t v) {
+    delete std::exchange(it, nullptr);
+    delete std::exchange(rtx, nullptr);
+    auto tx = db.start_transaction();
+    try {
+      tx.remove_edge(u + 1, v + 1);
+      tx.commit();
+    } catch (teseo::Exception&) {
+      tx.rollback();
+    }
+  }
   void finish() {
     fprintf(stderr, "teseo: %lu edges already there\n", dup);
     rtx = new teseo::Transaction(db.start_transaction(true));

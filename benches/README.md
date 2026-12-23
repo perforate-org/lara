@@ -57,10 +57,11 @@ The same driver (`harness/bench.hpp`), run over each structure's own neighbour i
 | Teseo | VLDB'21, [cwida/teseo](https://github.com/cwida/teseo) | one transaction per edge |
 | LiveGraph | VLDB'20, [thu-pacman/LiveGraph](https://github.com/thu-pacman/LiveGraph) | one transaction per edge, its default group commit |
 | Aspen | PLDI'19, [ldhulipala/aspen](https://github.com/ldhulipala/aspen) | one batch of two per edge, serial build |
+| RadixGraph | SIGMOD'26, [ForwardStar/RadixGraph](https://github.com/ForwardStar/RadixGraph) | a snapshot and a log per node, its multi-versioning off (the default); read right after the inserts, and after `CreateSnapshots` |
 | `vector<vector>`, static CSR | `harness/vecvec.cpp` | baselines; the CSR is built after the inserts |
 
 lara's side is `lara-graph-compare undirected <edges.bin>` (`compare/src/research.rs`), which
-prints the same line.
+prints the same line; `weighted` after the file gives each edge a 4-byte weight.
 
 The graphs come from `harness/gen.cpp`: Graph500's Kronecker generator and a uniform one, both
 at scale 20 (1,048,576 nodes, edge factor 16), self-loops and repeated pairs dropped, shuffled.
@@ -69,14 +70,18 @@ Every structure stores them undirected, one edge at a time, on one thread. Then:
 - 1-hop: the neighbours of a million random nodes;
 - scan: every node's degree;
 - BFS from the node of highest degree;
-- PageRank: ten push iterations.
+- PageRank: ten push iterations;
+- remove: every tenth edge, one at a time, where the structure can.
+
+Then `threads` runs of lara, RadixGraph and the static CSR build the graph on one thread and time
+1-hop, a level-by-level BFS and a pull PageRank over 1, 2, 4... threads that only read.
 
 One insert in 64 is timed for the latency distribution, so its maximum is a sample's.
 
 ```sh
 cd benches/research
 ./build.sh    # fetch the structures at the commits measured, build them, write the graphs
-./run.sh      # about an hour; tables in target/research/tables.md
+./run.sh      # about an hour and a half; tables in target/research/tables.md
 ```
 
 `build.sh` lists the system packages it needs (Ubuntu 24.04) and the changes each structure
@@ -85,6 +90,7 @@ takes to build and run here:
 - DGAP's pool shrinks from 512 GiB to 6 GiB, enough for scale 20.
 - Teseo's sources need `-include cstdint` on newer compilers.
 - LiveGraph is compiled from its two sources, as its CMake script no longer finds a current TBB.
+- RadixGraph is compiled from three of its sources, without its analytics.
 
 Teseo, LiveGraph and Aspen keep a set of edges, so the input's reverse pairs (about 2% of the
 Kronecker graph's edges) count once there and twice elsewhere.

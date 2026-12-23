@@ -25,12 +25,13 @@ fetch dgap DIR-LAB/DGAP 6f09a6c5db83600c8d9f63e603585ee64eb7644a
 fetch teseo cwida/teseo 2c37c2831c4d2acaaa838a86e1318363ce68c45b
 fetch livegraph thu-pacman/LiveGraph eea5a40ce6ee443f901e44323c1119f59113eaf3
 fetch aspen ldhulipala/aspen ecc3193da05aef3b4e5f5de7cab77b215c0b8211
+fetch radixgraph ForwardStar/RadixGraph 9feba538841c000364b07117c2494646ab0b0740
 
 h=$here/harness
 cxx="g++ -O3 -DNDEBUG -std=c++17 -march=native -w -I$h"
 
 $cxx "$h/gen.cpp" -o gen
-$cxx "$h/vecvec.cpp" -o vecvec
+$cxx -fopenmp "$h/vecvec.cpp" -o vecvec
 $cxx -fopenmp -Ivcsr/vcsr/src "$h/vcsr.cpp" -o vcsr_b
 # DGAP reserves a 512 GiB pool; 6 GiB holds a scale-20 graph and fits /dev/shm.
 sed -i 's|^#define DB_POOL_SIZE .*|#define DB_POOL_SIZE (((size_t)6) << 30)|' dgap/dgap/src/util.h
@@ -50,6 +51,10 @@ $cxx -fopenmp -pthread -Ilivegraph "$h/livegraph.cpp" livegraph/src/graph.cpp \
     livegraph/src/transaction.cpp -o livegraph_b -ltbb
 # Aspen's flags from its makefile, built serially (no PFLAGS).
 $cxx -DEDGELONG -mcx16 -DUSEMALLOC -Iaspen/code "$h/aspen.cpp" -o aspen_b -ldl
+# RadixGraph's sources are C++20; the later -std wins. Its CMake build adds its analytics.
+rg=radixgraph/src
+$cxx -std=c++20 -fopenmp -I$rg "$h/radixgraph.cpp" $rg/radixgraph.cpp $rg/sort.cpp $rg/utils.cpp \
+    -o radixgraph_b -ltbb
 
 cargo build --release --locked --manifest-path "$here/../compare/Cargo.toml" \
     --target-dir "$WORK/compare"
