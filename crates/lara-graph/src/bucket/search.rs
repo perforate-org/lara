@@ -165,6 +165,10 @@ pub(super) fn search<M: Memory>(store: &Store<M>, at: u64, count: u32, target: u
     ))]
     while high - low > WINDOW {
         let mid = low + (high - low) / 2;
+        // Either half's middle is read next: hinted, it is fetched while this one is waited for,
+        // whichever half it is.
+        let _left = store.prefetch(at + u64::from(low + (mid - low) / 2) * 4);
+        let _right = store.prefetch(at + u64::from(mid + (high - mid) / 2) * 4);
         if word(store, at + u64::from(mid) * 4) <= target {
             #[cfg(verus_keep_ghost)]
             proof! {
