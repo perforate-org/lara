@@ -341,6 +341,15 @@ impl<M: Memory> Graph<M> {
         Some((width, kind))
     }
 
+    /// The number of each column declared, ascending.
+    #[cfg_attr(verus_keep_ghost, verifier::external)]
+    pub(crate) fn declared_columns(&self) -> impl Iterator<Item = u16> + '_ {
+        let top = self.columns.read_top(&self.store);
+        (0..=u16::MAX)
+            .take_while(move |&id| u64::from(id) < top)
+            .filter(|&id| self.columns.width(&self.store, id) != 0)
+    }
+
     /// `column`'s width, if it is declared.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires

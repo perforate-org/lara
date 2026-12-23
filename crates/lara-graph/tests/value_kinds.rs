@@ -265,6 +265,23 @@ fn a_property_keeps_the_kind_of_its_first_value() {
 }
 
 #[test]
+fn the_properties_declared_are_told_in_order() {
+    let (mut graph, a, _) = pair();
+    let declared = |graph: &Graph| LowLevel::new(graph).columns().collect::<Vec<_>>();
+    assert_eq!(declared(&graph), [0_u16; 0]);
+    let last = Property::<u8>::new(u16::MAX);
+    let mut low = LowLevelMut::new(&mut graph);
+    low.declare_column(Property::<u8>::new(700), 1).unwrap();
+    assert_eq!(declared(&graph), [700]);
+    graph.set_property(a, last, 1).unwrap();
+    graph.set_property(a, Property::<u8>::new(0), 1).unwrap();
+    assert_eq!(declared(&graph), [0, 700, u16::MAX]);
+    // One whose last value went stays declared.
+    graph.remove_property(a, last).unwrap();
+    assert_eq!(declared(&graph), [0, 700, u16::MAX]);
+}
+
+#[test]
 fn a_property_declared_as_bytes_is_read_as_bytes_only() {
     let (mut graph, a, _) = pair();
     LowLevelMut::new(&mut graph).declare_column(AGE, 4).unwrap();

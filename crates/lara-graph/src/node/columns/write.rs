@@ -1695,7 +1695,7 @@ impl Columns {
             r <= 65536,
             r == self.declared_to() || (r == 65536 && self.declared_to() > 65536),
     ))]
-    fn read_top<M: Memory>(&self, store: &Store<M>) -> u64 {
+    pub(crate) fn read_top<M: Memory>(&self, store: &Store<M>) -> u64 {
         if self.root == 0 {
             return 0;
         }
