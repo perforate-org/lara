@@ -1,6 +1,7 @@
 // Aspen (ldhulipala/aspen, PLDI'19): compressed purely functional trees, versioned. Each insert
 // is a batch of the edge's two directions; built serially (no Cilk). Reads go through one
-// version taken after the last insert.
+// version taken after the last insert. Its removals print two lines each to std::cout, which is
+// shut so that they are not timed.
 #include "graph/api.h"
 #include "bench.hpp"
 
@@ -13,6 +14,10 @@ struct G {
     std::tuple<uintV, uintV> e[2] = {{u, v}, {v, u}};
     VG.insert_edges_batch(2, e, false, false, n, true);
   }
+  void remove(uint32_t u, uint32_t v) {
+    std::tuple<uintV, uintV> e[2] = {{u, v}, {v, u}};
+    VG.delete_edges_batch(2, e, false, false, n, true);
+  }
   void finish() { S = new decltype(VG.acquire_version())(VG.acquire_version()); }
   template <class F>
   void neigh(uint32_t u, F&& f) {
@@ -23,6 +28,7 @@ struct G {
 };
 
 int main(int, char** argv) {
+  std::cout.setstate(std::ios::failbit);
   Edges E = load(argv[1]);
   long r0 = rss_kb();
   G g(E.n);

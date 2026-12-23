@@ -18,6 +18,12 @@ struct G {
     tx.put_edge(v, 0, u, none);
     tx.commit();
   }
+  void remove(uint32_t u, uint32_t v) {
+    auto tx = g.begin_transaction();
+    tx.del_edge(u, 0, v);
+    tx.del_edge(v, 0, u);
+    tx.commit();
+  }
   void finish() {
     g.begin_transaction().commit(true);
     rtx = new livegraph::Transaction(g.begin_read_only_transaction());

@@ -5,7 +5,8 @@
 //! lara-graph-compare ops     <library> <graph> [nodes] [edges]   build one by one, read, remove
 //! lara-graph-compare bulk    <library> <graph> [nodes] [edges]   build from the whole edge list
 //! lara-graph-compare latency <library> <graph> [nodes] [edges]   time every insert
-//! lara-graph-compare undirected <edges.bin>                      the research driver (../research)
+//! lara-graph-compare undirected <edges.bin> [weighted]           the research driver (../research)
+//! lara-graph-compare threads    <edges.bin> [weighted]           its reads over several threads
 //! ```
 //!
 //! `run.sh` runs the whole comparison and `table.py` turns its output into tables.
@@ -30,7 +31,7 @@ enum Mode {
 fn usage() -> ! {
     eprintln!(
         "usage: lara-graph-compare (ops|bulk|latency) <library> <graph> [nodes] [edges]\n       \
-         lara-graph-compare undirected <edges.bin>\n\
+         lara-graph-compare (undirected|threads) <edges.bin> [weighted]\n\
          libraries: {}\ngraphs: {}",
         Library::NAMES.join(", "),
         Shape::NAMES.join(", ")
@@ -49,9 +50,18 @@ fn main() {
         Some("ops") => Mode::Ops,
         Some("bulk") => Mode::Bulk,
         Some("latency") => Mode::Latency,
-        Some("undirected") => {
+        Some(command @ ("undirected" | "threads")) => {
             let path = args.get(1).unwrap_or_else(|| usage());
-            return research::run(path);
+            let measure = if command == "threads" {
+                research::Measure::Threads
+            } else {
+                research::Measure::Alone
+            };
+            return match args.get(2).map(String::as_str) {
+                None => research::run::<()>(path, measure),
+                Some("weighted") => research::run::<f32>(path, measure),
+                Some(_) => usage(),
+            };
         }
         _ => usage(),
     };
