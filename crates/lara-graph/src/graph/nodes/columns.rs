@@ -20,7 +20,7 @@ use crate::graph::model::mark_of;
 use crate::node::NodeState;
 #[cfg(verus_keep_ghost)]
 use crate::node::columns::Columns;
-use crate::node::columns::{Column, MAX_COLUMN_WIDTH, ONE_PAGE};
+use crate::node::columns::{Column, MAX_COLUMN_WIDTH, ONE_PAGE, Slot};
 #[cfg(verus_keep_ghost)]
 use crate::node::columns::{halved, worth};
 #[cfg(verus_keep_ghost)]
@@ -202,6 +202,11 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// `slot` is where `v`'s value in `column` sits.
+    closed spec fn slotted(&self, slot: &Slot, v: NodeId, column: Column) -> bool {
+        self.columns.at(slot, column.number() as u16, v.number() as u64)
+    }
+
     /// A right graph's columns are held in its store.
     proof fn lemma_columns_held(&self)
         requires
@@ -243,6 +248,46 @@ impl<M: Memory> Graph<M> {
 }
 
 } // verus!
+
+/// The kind of a column's values whose number is `kind`: raw bytes for a number no kind has.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == ValueKind::tagged(if kind < 6 { kind as u8 } else { 0 }),
+))]
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "below 6; Verus has no `u8::try_from`"
+)]
+const fn kind_numbered(kind: u32) -> ValueKind {
+    ValueKind::of_tag(if kind < 6 { kind as u8 } else { 0 })
+}
+
+/// Checks that a column of values `width` bytes wide and of `kind` is read and written as
+/// `shape`'s width and kind: raw bytes, which any kind is read as, or its own.
+///
+/// # Errors
+///
+/// [`Error::WrongWidth`] or [`Error::WrongKind`] when it is not.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r is Ok <==> width == shape.0 && (shape.1 == ValueKind::RawBytes || kind == shape.1),
+))]
+#[expect(
+    clippy::as_conversions,
+    reason = "a widening cast; Verus has no `u64::from` in a `const fn`"
+)]
+const fn shaped_as(width: u64, kind: ValueKind, shape: (u8, ValueKind)) -> Result<(), Error> {
+    if width != shape.0 as u64 {
+        Err(Error::WrongWidth)
+    } else if shape.1.is(ValueKind::RawBytes) || kind.is(shape.1) {
+        Ok(())
+    } else {
+        Err(Error::WrongKind)
+    }
+}
 
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 impl<M: Memory> Graph<M> {
@@ -345,20 +390,7 @@ impl<M: Memory> Graph<M> {
         if width == 0 {
             return None;
         }
-        let kind = if tag == 1 {
-            ValueKind::Bool
-        } else if tag == 2 {
-            ValueKind::Unsigned
-        } else if tag == 3 {
-            ValueKind::Signed
-        } else if tag == 4 {
-            ValueKind::Float
-        } else if tag == 5 {
-            ValueKind::Custom
-        } else {
-            ValueKind::RawBytes
-        };
-        Some((width, kind))
+        Some((width, kind_numbered(tag)))
     }
 
     /// The number of each column declared, ascending.
@@ -464,13 +496,36 @@ impl<M: Memory> Graph<M> {
         proof! {
             self.lemma_columns_held();
         }
-        let width = self.columns.width(&self.store, column.id());
-        if width == 0 {
+        let Some(slot) = self.columns.slot(&self.store, column.id(), n) else {
             return Err(Error::UndeclaredColumn);
-        }
-        if value.len() as u64 != u64::from(width) {
+        };
+        if value.len() as u64 != slot.width() {
             return Err(Error::WrongWidth);
         }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(v), Ghost(column));
+        self.fill(slot, value)
+    }
+
+    /// Gives node `v` the value `value`, as wide as the column, in `column`: `slot` is where it
+    /// sits.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::OutOfMemory`] or [`Error::AddressSpaceExhausted`] when there is no room for it.
+    /// Nothing changes then.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r => with Ghost(v): Ghost<NodeId>, Ghost(column): Ghost<Column>
+        requires
+            old(self).inv(),
+            old(self).slotted(&slot, v, column),
+            value@.len() == old(self).column_width_of(column),
+        ensures
+            final(self).inv(),
+            final(self).revalued(old(self), v, column),
+            r is Ok ==> final(self).value_of(v, column) == Some(value@),
+            r is Err ==> final(self).value_of(v, column) == old(self).value_of(v, column),
+    ))]
+    fn fill(&mut self, slot: Slot, value: &[u8]) -> Result<(), Error> {
         #[cfg(verus_keep_ghost)]
         proof_decl! {
             let ghost before = *self;
@@ -482,7 +537,9 @@ impl<M: Memory> Graph<M> {
             self.lemma_columns_moved(&before);
         }
         ensured?;
-        let set = self.columns.set(&mut self.store, column.id(), n, value);
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(column.number()), Ghost(v.number() as u64));
+        let set = self.columns.set_slot(&mut self.store, slot, value);
         #[cfg(verus_keep_ghost)]
         proof! {
             self.lemma_columns_moved(&before);
@@ -1082,13 +1139,8 @@ impl<M: Memory> Graph<M> {
         let Some((have, kind)) = self.column_shape(column) else {
             return Ok(Some(shape.0));
         };
-        if have != shape.0 {
-            Err(Error::WrongWidth)
-        } else if shape.1.is(ValueKind::RawBytes) || kind.is(shape.1) {
-            Ok(None)
-        } else {
-            Err(Error::WrongKind)
-        }
+        shaped_as(u64::from(have), kind, shape)?;
+        Ok(None)
     }
 
     /// Gives `v` the value `value` of `column`, whose values are of `shape.0` bytes and of kind
@@ -1127,11 +1179,23 @@ impl<M: Memory> Graph<M> {
         shape: (u8, ValueKind),
         value: &[u8],
     ) -> Result<(), Error> {
-        self.known(v)?;
-        match self.column_typed(column, shape)? {
-            Some(width) => self.set_first_value(v, column, (width, shape.1), value),
-            None => self.set_node_value(v, column, value),
+        let n = self.known(v)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_columns_held();
         }
+        let Some(slot) = self.columns.slot(&self.store, column.id(), n) else {
+            return self.set_first_value(v, column, shape, value);
+        };
+        shaped_as(slot.width(), kind_numbered(slot.kind()), shape)?;
+        self.labelable(v)?;
+        // The caller spells `value` from a type of its own, which no proof covers.
+        if value.len() != usize::from(shape.0) {
+            return Err(Error::WrongWidth);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(v), Ghost(column));
+        self.fill(slot, value)
     }
 
     /// Reads `v`'s value of `column`, whose values are of `shape.0` bytes and of kind `shape.1`,
@@ -1159,18 +1223,25 @@ impl<M: Memory> Graph<M> {
         shape: (u8, ValueKind),
         out: &mut [u8],
     ) -> Result<bool, Error> {
-        self.known(v)?;
+        let n = self.known(v)?;
         // The caller sizes `out` from a type of its own, which no proof covers.
         if out.len() != usize::from(shape.0) {
             return Err(Error::WrongWidth);
         }
-        if self.column_typed(column, shape)?.is_some() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            self.lemma_columns_held();
+        }
+        let Some(slot) = self.columns.slot(&self.store, column.id(), n) else {
             #[cfg(verus_keep_ghost)]
             proof! {
                 self.lemma_unvalued(v, column);
             }
             return Ok(false);
-        }
-        self.node_value(v, column, out)
+        };
+        shaped_as(slot.width(), kind_numbered(slot.kind()), shape)?;
+        #[cfg(verus_keep_ghost)]
+        proof_with!(Ghost(column.number()), Ghost(n));
+        self.columns.read_slot(&self.store, &slot, out)
     }
 }

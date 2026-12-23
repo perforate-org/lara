@@ -6,8 +6,8 @@
     reason = "sampling each type from the same numbers"
 )]
 
-use super::Spelled;
 use super::numbers::*;
+use super::{Spelled, narrow, number};
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt::Debug;
@@ -151,5 +151,21 @@ proptest! {
         prop_assert_eq!(f32::of_spelled(&c.spelled()).to_bits(), a as u32);
         prop_assert_eq!(f32::of_sortable(&c.sortable()).to_bits(), a as u32);
         prop_assert_eq!(c.sortable().cmp(&d.sortable()), c.total_cmp(&d));
+    }
+}
+
+/// Runs of every length up to 16 read as the number they spell, the eight bytes written out too.
+#[test]
+fn runs_read_as_numbers() {
+    for n in numbers().take(2_000) {
+        let bytes = n.to_be_bytes();
+        for len in 0..=bytes.len() {
+            let run = &bytes[..len];
+            let spelled = run.iter().fold(0, |n, &b| n << 8 | u128::from(b));
+            assert_eq!(number(run), spelled);
+            if len <= 8 {
+                assert_eq!(u128::from(narrow(run)), spelled);
+            }
+        }
     }
 }

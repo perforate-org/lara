@@ -229,6 +229,28 @@ pub(crate) proof fn lemma_be_order(s: Seq<u8>, t: Seq<u8>)
     }
 }
 
+/// Eight bytes spell big-endian the sum of each times its place's worth.
+proof fn lemma_be_eight(s: Seq<u8>)
+    requires
+        s.len() == 8,
+    ensures
+        be(s) == s[0] * 0x100_0000_0000_0000 + s[1] * 0x1_0000_0000_0000 + s[2] * 0x100_0000_0000
+            + s[3] * 0x1_0000_0000 + s[4] * 0x100_0000 + s[5] * 0x1_0000 + s[6] * 0x100 + s[7],
+{
+    reveal_with_fuel(be, 9);
+    assert(s.take(8) =~= s);
+    assert forall|i: int| 0 < i <= 8 implies (#[trigger] s.take(i)).drop_last() =~= s.take(i - 1) by {}
+    assert(be(s.take(0)) == 0);
+    assert(be(s.take(1)) == be(s.take(0)) * 256 + s[0]);
+    assert(be(s.take(2)) == be(s.take(1)) * 256 + s[1]);
+    assert(be(s.take(3)) == be(s.take(2)) * 256 + s[2]);
+    assert(be(s.take(4)) == be(s.take(3)) * 256 + s[3]);
+    assert(be(s.take(5)) == be(s.take(4)) * 256 + s[4]);
+    assert(be(s.take(6)) == be(s.take(5)) * 256 + s[5]);
+    assert(be(s.take(7)) == be(s.take(6)) * 256 + s[6]);
+    assert(be(s.take(8)) == be(s.take(7)) * 256 + s[7]);
+}
+
 /// Little-endian bytes of one length spell the same number only when they are the same bytes.
 pub(crate) proof fn lemma_le_same(s: Seq<u8>, t: Seq<u8>)
     requires
@@ -253,6 +275,42 @@ pub(crate) proof fn lemma_le_same(s: Seq<u8>, t: Seq<u8>)
 
 } // verus!
 
+/// `bytes`, 8 of them, as a big-endian number: written out, which compilers make one load of.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires
+        bytes@.len() == 8,
+    ensures
+        r == be(bytes@),
+))]
+#[expect(
+    clippy::indexing_slicing,
+    clippy::missing_asserts_for_indexing,
+    reason = "Verus proves the indices in bounds"
+)]
+#[inline]
+fn eight(bytes: &[u8]) -> u64 {
+    let number = u64::from(bytes[0]) << 56
+        | u64::from(bytes[1]) << 48
+        | u64::from(bytes[2]) << 40
+        | u64::from(bytes[3]) << 32
+        | u64::from(bytes[4]) << 24
+        | u64::from(bytes[5]) << 16
+        | u64::from(bytes[6]) << 8
+        | u64::from(bytes[7]);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        lemma_be_eight(bytes@);
+        let (a, b, c, d) = (bytes@[0], bytes@[1], bytes@[2], bytes@[3]);
+        let (e, f, g, h) = (bytes@[4], bytes@[5], bytes@[6], bytes@[7]);
+        assert(number == a as u64 * 0x100_0000_0000_0000 + b as u64 * 0x1_0000_0000_0000 + c as u64 * 0x100_0000_0000
+            + d as u64 * 0x1_0000_0000 + e as u64 * 0x100_0000 + f as u64 * 0x1_0000 + g as u64 * 0x100 + h as u64)
+            by (bit_vector) requires number == (a as u64) << 56 | (b as u64) << 48 | (c as u64) << 40 | (d as u64) << 32
+                | (e as u64) << 24 | (f as u64) << 16 | (g as u64) << 8 | (h as u64);
+    }
+    number
+}
+
 /// `bytes`, at most 8, as a big-endian number.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -264,6 +322,9 @@ pub(crate) proof fn lemma_le_same(s: Seq<u8>, t: Seq<u8>)
 #[expect(clippy::indexing_slicing, reason = "Verus proves the index in bounds")]
 #[inline]
 pub(crate) fn narrow(bytes: &[u8]) -> u64 {
+    if bytes.len() == 8 {
+        return eight(bytes);
+    }
     let mut n: u64 = 0;
     let mut i: usize = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
