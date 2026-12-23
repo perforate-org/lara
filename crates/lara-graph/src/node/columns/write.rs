@@ -1600,8 +1600,8 @@ impl Columns {
     }
 
     /// Takes away every value of node `n`'s, in each column declared: what deleting it ends
-    /// with. The root page says how far the columns declared reach, so it reads each of those
-    /// columns' cells, and no other.
+    /// with. The root page says how far the columns declared reach, and which directory pages
+    /// there are, so it reads the cells of those pages up to there, and no other.
     #[cfg_attr(verus_keep_ghost, verus_spec(
         requires
             old(store).wf(),
@@ -1650,7 +1650,21 @@ impl Columns {
         ))]
         while c < top {
             let column = c as u16;
-            {
+            let cell = c % CELLS;
+            if cell == 0 && self.none_beside(store, column) {
+                let past = if top - c > CELLS { c + CELLS } else { top };
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert forall|e: int| 0 <= e < past implies #[trigger] self.value(e, n as int) is None by {
+                        if e >= c {
+                            assert(e / 256 == c as int / 256);
+                            assert(self.width_of(e) == 0);
+                            self.lemma_undeclared(e, n as int);
+                        }
+                    }
+                }
+                c = past;
+            } else {
                 #[cfg(verus_keep_ghost)]
                 proof_decl! {
                     let ghost before = *self;
@@ -1670,8 +1684,8 @@ impl Columns {
                         assert(self.value(e, n as int) == before.value(e, n as int));
                     }
                 }
+                c += 1;
             }
-            c += 1;
         }
         #[cfg(verus_keep_ghost)]
         proof! {

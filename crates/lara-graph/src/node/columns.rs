@@ -689,6 +689,20 @@ impl Columns {
         le::u32_at(&four, 0)
     }
 
+    /// Whether `column` and those beside it in its directory page have no such page: none of them
+    /// is declared then.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires
+            store.wf(),
+            self.wf(store),
+        ensures
+            r ==> forall|c: int| #![trigger self.width_of(c)]
+                0 <= c < 65536 && c / 256 == column as int / 256 ==> self.width_of(c) == 0,
+    ))]
+    pub(crate) fn none_beside<M: Memory>(&self, store: &Store<M>, column: u16) -> bool {
+        self.dir(store, column) == 0
+    }
+
     /// Slot `k` of `column`'s cell in its directory page `dir`: its width (0), first index page
     /// (1) or top page (2).
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>

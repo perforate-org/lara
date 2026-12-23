@@ -281,6 +281,34 @@ fn the_properties_declared_are_told_in_order() {
     assert_eq!(declared(&graph), [0, 700, u16::MAX]);
 }
 
+/// Properties far apart, some of whose numbers share their first 256 with none, all go with the
+/// node, and with it alone.
+#[test]
+fn a_node_goes_with_every_property_however_far_apart() {
+    let ids = [0, 255, 256, 1023, 40_000, 65_280, u16::MAX];
+    for count in 1..=ids.len() {
+        let (mut graph, a, b) = pair();
+        for id in &ids[..count] {
+            for node in [a, b] {
+                graph
+                    .set_property(node, Property::<u16>::new(*id), *id)
+                    .unwrap();
+            }
+        }
+        graph.remove_node(a).unwrap();
+        for id in &ids[..count] {
+            let property = Property::<u16>::new(*id);
+            assert_eq!(
+                graph.property(b, property).unwrap(),
+                Some(*id),
+                "{id} of {count}"
+            );
+            let left = graph.nodes_in_range(property, ..);
+            assert_eq!(left.collect::<Vec<_>>(), [(b, *id)], "{id} of {count}");
+        }
+    }
+}
+
 #[test]
 fn a_property_declared_as_bytes_is_read_as_bytes_only() {
     let (mut graph, a, _) = pair();
