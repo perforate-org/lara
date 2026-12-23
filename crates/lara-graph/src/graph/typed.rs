@@ -443,6 +443,32 @@ impl<M: Memory> Graph<M> {
         }
     }
 
+    /// Whether `label` takes values of `want`'s width and kind, as
+    /// [`Self::declare_shape`] would find, declaring nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::typed`]'s, and [`Error::LabelInUse`] when edges of `label` were added without
+    /// values.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures
+            r is Ok ==> !self.label_used(label) || self.width_of(label).size() == want.0.size()
+                && (want.1 == ValueKind::RawBytes || self.kind_of(label) == want.1),
+    ))]
+    pub(crate) fn check_shape(&self, label: Label, want: (Width, ValueKind)) -> Result<(), Error> {
+        match self.typed(label, want)? {
+            Typed::First if self.labels.is_used(label) => {
+                // The edges added keep the width and the kind they were added with.
+                Err(if self.labels.width(label).bytes() == want.0.bytes() {
+                    Error::WrongKind
+                } else {
+                    Error::LabelInUse
+                })
+            }
+            Typed::First | Typed::Already => Ok(()),
+        }
+    }
+
     /// What a write by `put` of a label's first value checks before it declares the label's
     /// width and kind. An error, or `Some` answer, is the write's own without writing: a write
     /// that cannot land then declares nothing, so takes no page for a label past the table's

@@ -317,3 +317,43 @@ fn a_kind_declared_as_it_runs_is_the_types() {
     assert_eq!(LowLevel::new(&graph).kind(FAR), ValueKind::Unsigned);
     assert_eq!(LowLevel::new(&graph).width(FAR), four);
 }
+
+/// Checking a kind says what declaring it would, whatever the label's edges carry, and declares
+/// nothing.
+#[test]
+fn a_kind_is_checked_as_it_would_be_declared() {
+    const PLAIN: EdgeLabel = EdgeLabel::new(0);
+    const RAW: EdgeLabel<[u8; 4]> = EdgeLabel::new(1);
+    const TYPED: EdgeLabel<u32> = EdgeLabel::new(2);
+    const DECLARED: EdgeLabel<u32> = EdgeLabel::new(3);
+    let (mut graph, a, b) = pair();
+    graph.add_edge(a, b, PLAIN).unwrap();
+    graph.add_edge_with_value(a, b, RAW, [1; 4]).unwrap();
+    graph.add_edge_with_value(a, b, TYPED, 1).unwrap();
+    graph.declare_label(DECLARED).unwrap();
+    let mut answers = Vec::new();
+    for id in 0..5 {
+        let label: EdgeLabel = EdgeLabel::new(id);
+        for (width, kind) in [
+            (0, ValueKind::RawBytes),
+            (4, ValueKind::RawBytes),
+            (4, ValueKind::Unsigned),
+            (4, ValueKind::Float),
+            (8, ValueKind::Unsigned),
+        ] {
+            let width = Width::new(width).unwrap();
+            let checked = LowLevel::new(&graph).check_kind(label, width, kind);
+            let mut other = graph.clone();
+            let declared = LowLevelMut::new(&mut other).declare_kind(label, width, kind);
+            assert_eq!(checked, declared, "{label:?} {width:?} {kind:?}");
+            answers.push(checked.err());
+        }
+    }
+    for error in [Error::LabelInUse, Error::WrongKind, Error::WrongWidth] {
+        assert!(answers.contains(&Some(error)), "{error:?} is met");
+    }
+    assert_eq!(
+        LowLevel::new(&graph).width(EdgeLabel::<()>::new(4)),
+        Width::none()
+    );
+}
