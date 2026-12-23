@@ -163,49 +163,49 @@ benches:
   column_delete_nodes_1024:
     total:
       calls: 1
-      instructions: 3453930
+      instructions: 3332054
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   column_overwrite_4096:
     total:
       calls: 1
-      instructions: 9435165
+      instructions: 6985725
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   column_read_4096:
     total:
       calls: 1
-      instructions: 5026035
+      instructions: 4333803
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   column_set_in_order_4096:
     total:
       calls: 1
-      instructions: 9954490
+      instructions: 7496033
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   column_set_scattered_4096:
     total:
       calls: 1
-      instructions: 9525143
+      instructions: 7074261
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   column_visit_65536:
     total:
       calls: 1
-      instructions: 5143030
+      instructions: 4803809
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
   column_visit_range_65536:
     total:
       calls: 1
-      instructions: 372107
+      instructions: 344522
       heap_increase: 0
       stable_memory_increase: 0
     scopes: {}
