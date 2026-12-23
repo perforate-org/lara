@@ -174,6 +174,23 @@ impl<'g, M: Memory> LowLevel<'g, M> {
         self.graph.kind(label.label())
     }
 
+    /// Checks that `label` takes values of `width` and `kind`, as
+    /// [`LowLevelMut::declare_kind`] would, and declares nothing: for a caller that promises
+    /// an edge before it adds it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::WrongWidth`] or [`Error::WrongKind`] when `label`'s values are of another
+    /// width or kind, [`Error::LabelInUse`] when edges of it were added without values.
+    pub fn check_kind<V>(
+        self,
+        label: EdgeLabel<V>,
+        width: Width,
+        kind: ValueKind,
+    ) -> Result<(), Error> {
+        self.graph.check_shape(label.label(), (width, kind))
+    }
+
     /// Calls `f` with each node at the other end of `node`'s edges of `label` in `direction`, in
     /// storage order: ascending, except within large buckets, where recent edges follow.
     #[cfg_attr(verus_keep_ghost, verifier::external)]
