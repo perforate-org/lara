@@ -25,7 +25,7 @@ use crate::record::Record;
 use crate::record::{places, relisted, room_of, same_front};
 #[cfg(verus_keep_ghost)]
 use crate::store::Store;
-use crate::store::memory::Memory;
+use crate::store::memory::{Memory, Prefetch};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::multiset::Multiset;
@@ -36,6 +36,16 @@ use vstd::prelude::*;
 /// modulo this.
 #[cfg_attr(verus_keep_ghost, verus_verify)]
 const TARGETS: u32 = 16;
+
+/// Edges a batch looks ahead at a time: enough for their memory waits to overlap, few enough for
+/// what they hint to stay in the cache until they are added.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const AHEAD: usize = 16;
+
+/// The bytes of memory from which a batch looks ahead. A smaller graph is in the cache, where
+/// looking ahead only costs its instructions.
+#[cfg_attr(verus_keep_ghost, verus_verify)]
+const FAR: u64 = 8 << 20;
 
 /// A bucket into a target at hand, put there while the edges at index `round` on left by one
 /// node: it counts only while they still do.
@@ -531,6 +541,7 @@ impl<M: Memory> Graph<M> {
             proof_decl! {
                 let ghost before = *self;
             }
+            self.hint_ahead(edges, i);
             match self.add_held(edge, held, i, &mut targets) {
                 Ok(h) => held = Some(h),
                 Err(error) => return Err(BatchError::new(i, error)),
@@ -552,6 +563,67 @@ impl<M: Memory> Graph<M> {
             assert(edges@.take(edges@.len() as int) =~= edges@);
         }
         Ok(())
+    }
+
+    /// Hints the memory at what adding the [`AHEAD`] edges of `edges` from index `from` reads, if
+    /// `from` is where the next so many begin: first the records of their ends, then, found in
+    /// those, the buckets they go into. Waited for one edge after another, these are most of the
+    /// time a large graph takes.
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        requires
+            self.inv(),
+            from < edges@.len(),
+    ))]
+    #[expect(
+        clippy::manual_is_multiple_of,
+        reason = "Verus has no specification of `usize::is_multiple_of`"
+    )]
+    #[inline]
+    fn hint_ahead(&self, edges: &[Edge<'_>], from: usize) {
+        // Asked first, a memory that takes no hints has all of this compiled away.
+        if !matches!(self.store.prefetch(0), Prefetch::Hinted)
+            || from % AHEAD != 0
+            || self.store.backed_len() < FAR
+        {
+            return;
+        }
+        let end = if edges.len() - from < AHEAD {
+            edges.len()
+        } else {
+            from + AHEAD
+        };
+        let mut i = from;
+        // Bound: constant: `AHEAD` edges.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.inv(),
+                end <= edges@.len(),
+            decreases end - i,
+        ))]
+        while i < end {
+            if let Some(edge) = edges.get(i) {
+                self.hint_record(edge.source());
+                self.hint_record(edge.target());
+            }
+            i += 1;
+        }
+        let mut i = from;
+        // Bound: constant: `AHEAD` edges.
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant
+                self.inv(),
+                end <= edges@.len(),
+            decreases end - i,
+        ))]
+        while i < end {
+            if let Some(edge) = edges.get(i) {
+                let (label, kind) = (edge.label(), edge.kind());
+                let out = self.bucket(edge.source(), Key::new(label, kind));
+                let into = self.bucket(edge.target(), Key::new(label, kind.opposite()));
+                self.hint_both(out, into);
+            }
+            i += 1;
+        }
     }
 
     /// Adds `edge`, the edge at index `round`, leaving by `held` if it is the node and label the
